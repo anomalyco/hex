@@ -2169,24 +2169,34 @@ pub(crate) mod tests {
     #[test]
     fn a_short_microphone_gap_is_filled_with_silence_instead_of_failing_the_capture() {
         // #619: a Bluetooth stream skips ~140 ms while the shortcut is held.
-        let (mut owner, input, _samples) = owner_for_test(true);
-        let released = intentional_capture(&mut owner, capture_time());
-        let resumed = released + Duration::from_millis(150);
-        owner.handle_input(RecoveringAudioInputEvent::Chunk {
-            samples: vec![0.25; 480],
-            captured_through: resumed,
-        });
-        assert!(input.is_recording(), "the held capture must survive");
-        assert!(input.try_recv_event().is_none(), "no failure is reported");
-        let Finish::Transcribe(clip) = finish_after(&mut owner, resumed, Duration::ZERO) else {
-            panic!("expected transcription");
-        };
-        // 10 ms pre-roll, 400 ms of speech, 140 ms of silence, 10 ms of speech.
-        assert!(
-            (555..=565).contains(&clip.duration_ms()),
-            "{}",
-            clip.duration_ms()
-        );
+        // #3753: a headset restarting its input for call mode skips ~285 ms.
+        for gap_ms in [140, 285] {
+            let (mut owner, input, _samples) = owner_for_test(true);
+            let released = intentional_capture(&mut owner, capture_time());
+            let resumed = released + Duration::from_millis(gap_ms + 10);
+            owner.handle_input(RecoveringAudioInputEvent::Chunk {
+                samples: vec![0.25; 480],
+                captured_through: resumed,
+            });
+            assert!(
+                input.is_recording(),
+                "{gap_ms} ms: the held capture must survive"
+            );
+            assert!(
+                input.try_recv_event().is_none(),
+                "{gap_ms} ms: no failure is reported"
+            );
+            let Finish::Transcribe(clip) = finish_after(&mut owner, resumed, Duration::ZERO) else {
+                panic!("{gap_ms} ms: expected transcription");
+            };
+            // 10 ms pre-roll, 400 ms of speech, the gap as silence, 10 ms of speech.
+            let expected = 420 + gap_ms;
+            assert!(
+                (expected - 5..=expected + 5).contains(&clip.duration_ms()),
+                "{gap_ms} ms: {}",
+                clip.duration_ms()
+            );
+        }
     }
 
     #[test]

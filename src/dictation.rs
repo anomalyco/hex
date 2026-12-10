@@ -164,11 +164,12 @@ pub const MAX_RELEASE_TAIL: Duration = Duration::from_millis(600);
 pub(crate) const TAIL_DELIVERY_GRACE: Duration = Duration::from_millis(100);
 /// A step in the microphone timeline larger than this is a gap.
 pub(crate) const CHUNK_GAP_TOLERANCE: Duration = Duration::from_millis(50);
-/// On macOS, gaps up to this long (a Bluetooth stream's startup hiccup is
-/// ~140 ms) are filled with silence so the capture keeps going; longer ones
-/// fail it.
+/// On macOS, gaps up to this long are filled with silence so the capture
+/// keeps going; longer ones fail it. A Bluetooth stream's startup hiccup is
+/// ~140 ms (#619), and a headset restarting its input as it switches into call
+/// mode skips 250-285 ms (#3753).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const MAX_PADDED_GAP: Duration = Duration::from_millis(250);
+pub(crate) const MAX_PADDED_GAP: Duration = Duration::from_millis(500);
 /// Speech frames in a row (20 ms each) that count as still talking: a key
 /// click is far shorter.
 const TAIL_SPEECH_FRAMES: usize = 5;
