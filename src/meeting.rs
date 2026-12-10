@@ -80,6 +80,7 @@ pub(crate) mod runtime;
 pub(crate) mod seen_calls;
 mod speakers;
 pub(crate) mod sweep;
+pub mod tags;
 mod transcript;
 mod turn;
 mod warning;
@@ -281,6 +282,10 @@ pub struct MeetingManifest {
     /// Topic chapters in time order (Labs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// The user's own labels, normalized by `tags::normalize`
+    /// (Labs › Meeting tags).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// The chapter boundaries were corrected over the whole transcript.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chapters_refined: bool,
@@ -522,6 +527,7 @@ pub fn record(
         calendar: start.calendar,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: true,
         export_sha256: None,
