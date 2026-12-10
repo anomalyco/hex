@@ -140,6 +140,14 @@ pub struct LabsSettings {
     /// the microphone named, leaving the saved one as it is (macOS; Labs ›
     /// Pick the microphone from the CLI).
     pub dictation_mic: bool,
+    /// When the saved microphone opens but delivers only silence, such as a
+    /// wireless receiver whose transmitter is off, that dictation records
+    /// from `backup_microphone_device` instead (macOS; Labs › Backup
+    /// microphone).
+    pub backup_microphone: bool,
+    /// The backup by name, or System default while `None`. One that isn't
+    /// connected falls back to System default.
+    pub backup_microphone_device: Option<String>,
     /// Capture dictation audio directly from connected AirPods over Bluetooth
     /// L2CAP/DoAP on Linux, keeping stereo A2DP playback active without
     /// switching into hands-free call audio (Linux; Labs › AirPods direct
@@ -635,6 +643,8 @@ impl Default for LabsSettings {
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
             keep_bluetooth_mic_warm: false,
             dictation_mic: false,
+            backup_microphone: false,
+            backup_microphone_device: None,
             airpods_direct_capture: false,
             airpods_stereo: false,
             keep_on_clipboard: false,

@@ -1360,7 +1360,10 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
         !crate::audio::watching_endpoints() && clock >= ui.microphones_listed_at + 3.0;
     #[cfg(not(target_os = "windows"))]
     let windows_fallback = false;
-    if ui.pane == Pane::General
+    // Labs › Backup microphone's menu names the inputs too.
+    let lists_microphones =
+        ui.pane == Pane::General || (ui.labs_open && ui.settings.labs.backup_microphone);
+    if lists_microphones
         && ui.live()
         && on_screen
         && (ui.microphones_route != Some(crate::audio::input_route_generation())

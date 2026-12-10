@@ -6,6 +6,7 @@
 //! Modes editor) joins the main sidebar while on and is hidden
 //! while off.
 
+mod backup_microphone;
 mod clipboard_phrase;
 mod group;
 #[cfg(target_os = "macos")]
@@ -978,6 +979,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::AirpodsStereo, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
         rows.push(row(Feature::DictationMic, Some(&MIC)));
+        rows.push(row(Feature::BackupMicrophone, Some(&MIC)));
     }
     if caps.airpods_direct_capture {
         rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
@@ -1201,6 +1203,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 .child(keep_microphone_open_for(ui, p, layer)),
         ),
         Lab::Feature(Feature::YoloMode) => Some(yolo_mode::body(ui, p, layer)),
+        Lab::Feature(Feature::BackupMicrophone) => Some(backup_microphone::body(ui, p, layer)),
         Lab::Feature(Feature::CapsLockDictation) => Some(
             row()
                 .key("caps-lock-light-row")

@@ -471,6 +471,18 @@ pub(super) const KEYS: &[Key] = &[
          named, without changing the saved microphone (macOS)",
     ),
     key(
+        "labs.backup_microphone",
+        Kind::Bool,
+        "Labs: when the saved microphone opens but delivers only silence, that dictation records \
+         from labs.backup_microphone_device; the next dictation checks the saved one again (macOS)",
+    ),
+    optional(
+        "labs.backup_microphone_device",
+        Kind::Text,
+        "Labs: the backup microphone by name; system-default (or none) uses the system's default \
+         input, as does a backup that isn't connected",
+    ),
+    key(
         "labs.airpods_direct_capture",
         Kind::Bool,
         "Labs: capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP without switching stereo A2DP playback into hands-free call audio (Linux)",

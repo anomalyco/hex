@@ -114,6 +114,7 @@ impl Feature {
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::DictationMic => "Pick the microphone from the CLI",
+            Self::BackupMicrophone => "Backup microphone",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
@@ -440,6 +441,9 @@ impl Feature {
             }
             Self::DictationMic => {
                 "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
+            }
+            Self::BackupMicrophone => {
+                "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again."
             }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."

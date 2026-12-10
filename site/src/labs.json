@@ -1086,6 +1086,17 @@
       "title": "Pick the microphone from the CLI"
     },
     {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "backup-microphone",
+      "oses": [
+        "macos"
+      ],
+      "summary": "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again.",
+      "title": "Backup microphone"
+    },
+    {
       "added": "2026-12-03",
       "group": "dictation",
       "groupTitle": "Dictation",
