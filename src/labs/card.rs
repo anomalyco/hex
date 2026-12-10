@@ -122,6 +122,7 @@ impl Feature {
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
+            Self::ShortcutPicksMode => "Each shortcut picks a mode",
         }
     }
 
@@ -462,6 +463,9 @@ impl Feature {
             }
             Self::SoundAlikeVocabulary => {
                 "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same"
+            }
+            Self::ShortcutPicksMode => {
+                "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
             }
         }
     }

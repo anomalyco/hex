@@ -23,6 +23,9 @@ pub(super) fn handle_hotkey_action(
     action: HotkeyAction,
     raw: bool,
     print: Option<PrintReply>,
+    // Labs › Each shortcut picks a mode: the mode the shortcut that started
+    // this capture names, if any.
+    picked_mode: Option<String>,
     action_at: CaptureInstant,
     dictation: &DictationAudio,
     worker: &DictationWorker,
@@ -53,7 +56,7 @@ pub(super) fn handle_hotkey_action(
             worker.set_started_by_shortcut(true);
             // The press started a capture, but it may still be provisional:
             // no page is read until the capture is held past its threshold.
-            context.begin();
+            context.begin(picked_mode);
             // The tone confirms the press at once; a chord or short tap
             // retracts it. A released microphone confirms only once it
             // delivers audio, and its output opens only then: opening a slow
@@ -283,6 +286,7 @@ pub(super) fn control_dictation(
                 HotkeyAction::CancelShortcut,
                 false,
                 None,
+                None,
                 input.captured_through(),
                 input,
                 worker,
@@ -337,6 +341,7 @@ pub(super) fn control_dictation(
             let accepted = handle_hotkey_action(
                 HotkeyAction::Start,
                 raw,
+                None,
                 None,
                 capture_boundary(input, release.press),
                 input,

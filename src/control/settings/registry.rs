@@ -564,6 +564,12 @@ pub(super) const KEYS: &[Key] = &[
          mode (extra_dictation_hotkeys, macOS)",
     ),
     key(
+        "labs.shortcut_picks_mode",
+        Kind::Bool,
+        "Labs: each extra dictation shortcut dictates with the mode it names, instead of the \
+         one matching the app in front (extra_dictation_hotkeys, macOS)",
+    ),
+    key(
         "labs.terminal_paste_shortcut",
         Kind::Bool,
         "Labs: terminal_paste_hotkey dictates like the dictation shortcut and always pastes \

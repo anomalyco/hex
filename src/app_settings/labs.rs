@@ -188,6 +188,10 @@ pub struct LabsSettings {
     /// Up to four more dictation shortcuts, each with its own activation
     /// mode (`extra_dictation_hotkeys`, macOS).
     pub more_dictation_shortcuts: bool,
+    /// Each extra dictation shortcut names the mode its dictations use, in
+    /// place of the mode matching the app in front (`extra_dictation_hotkeys`,
+    /// macOS).
+    pub shortcut_picks_mode: bool,
     /// `terminal_paste_hotkey` dictates like the dictation shortcut and always pastes
     /// with Ctrl+Shift+V (Windows, Linux).
     pub terminal_paste_shortcut: bool,
@@ -643,6 +647,7 @@ impl Default for LabsSettings {
             skip_short_rewrites: false,
             second_dictation_shortcut: false,
             more_dictation_shortcuts: false,
+            shortcut_picks_mode: false,
             terminal_paste_shortcut: false,
             smart_spacing: false,
             spoken_symbols: false,

@@ -55,6 +55,7 @@ mod routing;
 mod russian;
 mod screenshots;
 mod shortcut_paste;
+mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
 mod speaker_names;
@@ -479,6 +480,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(horizon_typing::TRANSLATIONS)
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
+        .chain(shortcut_picks_mode::TRANSLATIONS)
 }
 
 #[cfg(test)]
