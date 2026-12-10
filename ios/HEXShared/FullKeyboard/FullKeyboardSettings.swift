@@ -500,7 +500,8 @@ struct FullKeyboardSettings {
     /// `--join-unfolded-keyboard on|off` for the joined keyboard on the Duo unfolded,
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
     /// `--experiment-comma-period-keys` for the comma and period keys,
-    /// `--experiment-quick-accents` for the quick accents, and
+    /// `--experiment-quick-accents` for the quick accents,
+    /// `--experiment-apple-key-rows` for the four rows on Apple's lines, and
     /// `--experiment-smart-context` for Smart context autocorrect.
     func applyLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         if arguments.contains(Self.launchArgument) {
