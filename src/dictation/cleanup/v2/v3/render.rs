@@ -68,6 +68,100 @@ fn punctuation(core: &str, sep: &str, edit: usize, next: Option<&str>) -> (Strin
     (out, gap)
 }
 
+fn starts_uppercase_letter(word: &str) -> bool {
+    word.trim_start_matches(['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}', '\u{00ab}'])
+        .chars()
+        .next()
+        .is_some_and(char::is_uppercase)
+}
+
+fn dangling_nonseam_terminal(
+    left_raw: &str,
+    at_sentence_start: bool,
+    right_raw: &str,
+    clause_has_wh: bool,
+) -> bool {
+    let left = itn::norm(left_raw);
+    if matches!(left.as_str(), "the" | "an")
+        || left_raw == "a"
+        || at_sentence_start && left_raw == "A"
+    {
+        return true;
+    }
+    if clause_has_wh {
+        return false;
+    }
+    let is_preposition = matches!(
+        left.as_str(),
+        "about"
+            | "against"
+            | "among"
+            | "at"
+            | "between"
+            | "by"
+            | "despite"
+            | "during"
+            | "for"
+            | "from"
+            | "in"
+            | "into"
+            | "of"
+            | "on"
+            | "onto"
+            | "through"
+            | "to"
+            | "toward"
+            | "towards"
+            | "under"
+            | "upon"
+            | "via"
+            | "with"
+            | "within"
+            | "without"
+    );
+    let right = itn::norm(right_raw).replace('’', "'");
+    let is_auxiliary = matches!(
+        right.as_str(),
+        "am" | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "isn't"
+            | "aren't"
+            | "wasn't"
+            | "weren't"
+            | "do"
+            | "does"
+            | "did"
+            | "don't"
+            | "doesn't"
+            | "didn't"
+            | "have"
+            | "has"
+            | "had"
+            | "haven't"
+            | "hasn't"
+            | "hadn't"
+            | "can"
+            | "can't"
+            | "cannot"
+            | "could"
+            | "couldn't"
+            | "should"
+            | "shouldn't"
+            | "would"
+            | "wouldn't"
+            | "will"
+            | "won't"
+            | "shall"
+            | "may"
+            | "might"
+            | "must"
+    );
+    is_preposition && is_auxiliary
+}
+
 pub(super) fn render(
     atoms: &Atoms<'_>,
     logits: &[Logits],
@@ -83,6 +177,10 @@ pub(super) fn render(
         .filter_map(|(i, a)| (!a.is_delete()).then_some(i))
         .collect();
     let mut out = atoms.leading.to_owned();
+    let mut prev_ended_sentence = true;
+    let mut prev_ended_prose_sentence = true;
+    let mut clause_has_wh = false;
+    let mut prev_survivor_end: Option<usize> = None;
     let mut m = 0;
     while m < kept.len() {
         let start = kept[m];
@@ -103,16 +201,28 @@ pub(super) fn render(
                 itn::Kind::Unit,
             ][(spans[i] - 1) / 2];
             let words: Vec<_> = atoms.items[i..end].iter().map(|a| a.core).collect();
+            let prev_word = prev_survivor_end.map(|p| atoms.items[p].core);
+            let next_after_span = kept.get(m + (end - i)).map(|&j| atoms.items[j].core);
             if actions[i..end].iter().all(|a| !a.is_delete())
-                && let Some(formatted) = itn::format_with_punctuation(kind, &words)
+                && let Some(formatted) =
+                    itn::format_with_context(kind, &words, prev_word, next_after_span)
             {
                 core = formatted;
                 consumed = end - i;
                 i = end - 1;
             }
         }
+        if atoms.items[start..=i].iter().any(|a| {
+            matches!(
+                itn::norm(a.core).as_str(),
+                "what" | "which" | "who" | "whom" | "where" | "whatever" | "whichever"
+            )
+        }) {
+            clause_has_wh = true;
+        }
         let atom = atoms.items[i];
         let next = kept.get(m + consumed).copied();
+        let next_core = next.map(|j| atoms.items[j].core);
         let right = next.unwrap_or(actions.len());
         let seam = right > i + 1;
         let mut features = [0f32; 131];
@@ -157,7 +267,7 @@ pub(super) fn render(
             || atoms.items[start..=i]
                 .iter()
                 .any(|a| safety::surface_locked(a.core));
-        let punct = if locked {
+        let mut punct = if locked {
             0
         } else {
             winner(
@@ -169,6 +279,15 @@ pub(super) fn render(
                 },
             )
         };
+        if !seam
+            && !raw_punct
+            && matches!(punct, 3 | 4)
+            && next_core.is_some_and(|right_core| {
+                dangling_nonseam_terminal(atom.core, prev_ended_sentence, right_core, clause_has_wh)
+            })
+        {
+            punct = 0;
+        }
         let case = if safety::case_locked(&core)
             || atoms.items[start..=i]
                 .iter()
@@ -176,7 +295,26 @@ pub(super) fn render(
         {
             0
         } else {
-            winner(&logits[start].case, decode.min_case_edit_prob)
+            let mut edit = winner(&logits[start].case, decode.min_case_edit_prob);
+            let preserves_lower =
+                crate::dictation::english_casing::preserves_lowercase_sentence_start(
+                    &core, next_core,
+                );
+            if (!prev_ended_sentence || preserves_lower) && edit == 1 {
+                edit = 0;
+            }
+            let deleted_from = prev_survivor_end.map_or(0, |p| p + 1);
+            if prev_ended_prose_sentence
+                && deleted_from < start
+                && edit != 3
+                && !preserves_lower
+                && atoms.items[deleted_from..start]
+                    .iter()
+                    .any(|a| starts_uppercase_letter(a.core))
+            {
+                edit = 1;
+            }
+            edit
         };
         let core = casing(&core, case);
         let trailing = if next.is_none() && seam {
@@ -184,7 +322,16 @@ pub(super) fn render(
         } else {
             atom.trailing_sep
         };
-        let (core, sep) = punctuation(&core, trailing, punct, next.map(|j| atoms.items[j].core));
+        let (core, sep) = punctuation(&core, trailing, punct, next_core);
+        let ended_newline = sep.contains('\n');
+        let stem = core.trim_end_matches(['"', '\'', '”', '’', ')', ']', '}', '\u{00bb}']);
+        prev_ended_prose_sentence =
+            ended_newline || stem.ends_with(['.', '?', '!', '。', '？', '！']);
+        prev_ended_sentence = prev_ended_prose_sentence || stem.ends_with([':', '：']);
+        if prev_ended_sentence {
+            clause_has_wh = false;
+        }
+        prev_survivor_end = Some(i);
         out.push_str(&core);
         out.push_str(&sep);
         m += consumed;

@@ -144,6 +144,8 @@ struct LinuxDesktopHost {
     dismissed_failure_at: Option<u64>,
     /// What Hex's GNOME custom shortcuts were last written for (#781).
     gnome_shortcuts: Option<String>,
+    /// Hex is quitting, so its GNOME shortcuts stay put (#3681).
+    quitting: bool,
     settings_error: Option<String>,
     settings: AppSettings,
     // Dismissing a load error must not authorize recording with fallback defaults.
@@ -675,6 +677,7 @@ impl LinuxDesktopHost {
             error: None,
             dismissed_failure_at: None,
             gnome_shortcuts: None,
+            quitting: false,
             // A file that isn't a JSON object starts with defaults and says
             // so, but still dictates; only a failed load blocks recording.
             settings_valid: !failed,
@@ -851,9 +854,10 @@ impl LinuxDesktopHost {
 
     /// Keeps Hex's GNOME custom shortcuts (#781) in step: written while Hex
     /// listens with them on, for its current shortcuts; removed when Hex is
-    /// disabled or they're turned off.
+    /// disabled or they're turned off. Quitting leaves them in place: they
+    /// only run `hex` commands, which do nothing while Hex isn't running.
     fn sync_gnome_shortcuts(&mut self) {
-        if !self.settings_valid || !crate::linux::portal::gnome() {
+        if self.quitting || !self.settings_valid || !crate::linux::portal::gnome() {
             return;
         }
         let requested = self.settings.gnome_keyboard_shortcuts && self.listen_when_ready;
@@ -1013,10 +1017,7 @@ impl LinuxDesktopHost {
                             self.keyboard_switcher.fail(Instant::now());
                         }
                         self.note_model_check_failure();
-                        if was_swap
-                            && self.settings.labs.failure_notices
-                            && let Some(listener) = &self.listener
-                        {
+                        if was_swap && let Some(listener) = &self.listener {
                             listener.update(ListenerUpdate::Notice(tr_fill(
                                 "Couldn't switch the speech model: {}",
                                 &error,
@@ -1351,7 +1352,7 @@ impl LinuxDesktopHost {
 impl Drop for LinuxDesktopHost {
     fn drop(&mut self) {
         self.updater.stop();
-        self.stop();
+        self.stop_for_quit();
         self.cancel_transcription_preparation();
     }
 }

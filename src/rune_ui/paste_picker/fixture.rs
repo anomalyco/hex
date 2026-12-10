@@ -17,8 +17,13 @@ const MIN: u64 = 60_000;
 /// (2×), a display's 16:10.
 const SHOT: (u32, u32) = ((PICTURE_W * 2.0) as u32, (PICTURE_W * 2.0 / 1.6) as u32);
 
-const NEWEST_WORDS: &str = "Let's move the launch review to Thursday. Dana needs one more day on the pricing numbers, and I'd rather walk through the final deck than a draft.\n\nSame room, same time. I'll update the invite after lunch.";
+const NEWEST_WORDS: &str = "Let's move the launch review to Thursday. Dana needs one more day on the pricing numbers, and I'd rather walk through the final deck than a draft.\n\nSame room, same time. I'll update the invite after lunch and add the pricing appendix to the shared folder.\n\nIf Thursday doesn't work for the design team, Friday morning is the fallback. Let's keep it to forty-five minutes either way.";
+/// The same dictation as it was heard, before Hex cleaned it up.
+const NEWEST_RAW: &str = "um so let's move the launch review to thursday uh Dana needs like one more day on the pricing numbers and I'd rather walk through the final deck than a draft same room same time I'll update the invite after lunch and uh add the pricing appendix to the shared folder and if thursday doesn't work for the design team friday morning is the fallback let's keep it to forty five minutes either way";
 
+/// Rows across Today, Yesterday, and Earlier, wherever the scene renders:
+/// the newest within three hours of noon UTC, yesterday's a day and more
+/// before it, and the rest days back.
 pub(super) fn rows() -> Vec<Entry> {
     let words = |n, ago: u64, text: &str, app: Option<&str>| Entry {
         row: Row {
@@ -31,6 +36,8 @@ pub(super) fn rows() -> Vec<Entry> {
             text: text.into(),
             application: app.map(str::to_owned),
             model: Some("Parakeet Unified English".into()),
+            duration_ms: 1_000 + text.split_whitespace().count() as u64 * 380,
+            latency_ms: 420 + text.len() as u64 * 2,
             ..Detail::default()
         },
     };
@@ -51,16 +58,31 @@ pub(super) fn rows() -> Vec<Entry> {
             ..Detail::default()
         },
     };
-    let mut cancelled = words(4, 14, "Actually, scratch that last part.", None);
-    cancelled.row.cancelled = true;
-    cancelled.detail.model = None;
+    let cancel = |n, ago, text: &str| {
+        let mut entry = words(n, ago, text, None);
+        entry.row.cancelled = true;
+        entry.detail.model = None;
+        entry.detail.latency_ms = 0;
+        entry
+    };
+    let mut newest = words(12, 8, NEWEST_WORDS, Some("Slack"));
+    newest.detail.raw_text = Some(NEWEST_RAW.into());
     let mut raw = words(
-        2,
-        190,
+        9,
+        150,
         "Can you check whether the Windows build still fails on the ARM64 runner?",
         Some("Ghostty"),
     );
     raw.detail.raw = true;
+    let mut monday = words(
+        6,
+        1_620,
+        "Sounds good. Let's ship it on Monday and watch the numbers through the week.",
+        Some("Slack"),
+    );
+    monday.detail.raw_text = Some(
+        "sounds good let's uh ship it on monday and watch the numbers through the week".into(),
+    );
     vec![
         capture(
             1,
@@ -69,34 +91,52 @@ pub(super) fn rows() -> Vec<Entry> {
             18,
             CHART,
         ),
-        words(5, 8, NEWEST_WORDS, Some("Slack")),
-        cancelled,
+        newest,
+        cancel(
+            11,
+            14,
+            "Actually, scratch that last part. Let's keep Thursday's agenda as it is.",
+        ),
         words(
-            3,
+            10,
             52,
             "Thanks, that works. I'll send the notes after lunch.",
             Some("Messages"),
         ),
         raw,
         capture(
-            312,
+            170,
             "This row's switch sits a few points lower than the others.",
             "Hex",
             9,
             SETTINGS,
         ),
         words(
-            1,
-            1_480,
+            8,
+            1_560,
             "Remind me to renew the passport before the trip in March.",
             Some("Notes"),
         ),
+        monday,
         words(
-            0,
-            1_530,
-            "Sounds good. Let's ship it on Monday and watch the numbers through the week.",
-            Some("Slack"),
+            5,
+            1_700,
+            "Draft a reply saying the venue works for the offsite, and ask whether they can hold the room until five.",
+            Some("Mail"),
         ),
+        words(
+            4,
+            4_400,
+            "Add a test for the empty state before we merge.",
+            Some("Ghostty"),
+        ),
+        words(
+            3,
+            5_900,
+            "Pick up oat milk, coffee filters, and batteries on the way home.",
+            Some("Reminders"),
+        ),
+        cancel(2, 8_700, "Never mind, I'll call instead."),
     ]
 }
 

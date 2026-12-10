@@ -82,7 +82,13 @@ pub(super) fn process_dictation_job(
     transformations: &crate::personal_commands::TransformationClient,
 ) -> JobResult {
     let started = Instant::now();
-    let target = OutputTarget::from_flavour(job.flavour, job.print.is_some());
+    let target = match OutputTarget::from_flavour(job.flavour, job.print.is_some()) {
+        // A recording the microphone interrupted is copied, not pasted: what
+        // disrupted the microphone may have taken focus.
+        OutputTarget::Paste if job.salvaged => OutputTarget::CopyOnlyPaste,
+        OutputTarget::RawPaste if job.salvaged => OutputTarget::RawCopyOnlyPaste,
+        target => target,
+    };
     let inference_started = Instant::now();
     let mut transcription_model = None;
     let transcription = job.transcript.wait().map(|transcribed| {

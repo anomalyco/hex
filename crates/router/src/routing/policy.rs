@@ -1,5 +1,5 @@
-//! Who may send on their own (`routing.autoSend`), the apps no rule may name, and the rules
-//! Scrawl offers once picks agree (`router/learned.json`).
+//! Who may send on their own (`routing.autoSend`), which apps get a rule offered automatically,
+//! and the rules Scrawl offers once picks agree (`router/learned.json`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -204,8 +204,11 @@ pub const GENERAL_APPS: &[&str] = &[
     "net.kovidgoyal.kitty",
     "org.alacritty",
     "com.github.wez.wezterm",
-    // OpenCode, and the Mac's own
+    // OpenCode (Desktop and Rune), and the Mac's own
     "ai.opencode.desktop",
+    "anomaly.opencode-rune",
+    "com.kitlangton.opencode-rune",
+    "com.kitlangton.opencode-rune-desktop",
     "com.apple.finder",
     "com.apple.mobilesms",
     "com.apple.mail",
@@ -235,6 +238,11 @@ pub const GENERAL_APPS: &[&str] = &[
     "ghostty.exe",
     // Slack
     "slack.exe",
+    // OpenCode's desktop builds, and Windows' own shell
+    "opencode.exe",
+    "opencode-desktop.exe",
+    "rune-opencode.exe",
+    "explorer.exe",
 ];
 
 /// Whether `bundle_id` is, falls under or covers a general-purpose app (a rule for `com.apple`
@@ -252,17 +260,45 @@ pub fn is_general_app(bundle_id: &str) -> bool {
     })
 }
 
+/// Whether `bundle_id` is one of OpenCode's apps: OpenCode Desktop, or OpenCode (Rune) on macOS
+/// (by bundle ID) and Windows (by executable file name, lowercased). The captured app then says
+/// nothing about the project, and an OpenCode capture is about a session or OpenCode itself.
+/// The one place to add a new OpenCode build: rules, clues and window logs all read it here.
+pub fn is_opencode_app(bundle_id: &str) -> bool {
+    const BUNDLES: [&str; 4] = [
+        "ai.opencode.desktop",
+        "anomaly.opencode-rune",
+        "com.kitlangton.opencode-rune",
+        "com.kitlangton.opencode-rune-desktop",
+    ];
+    let id = bundle_id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return false;
+    }
+    let bundle = BUNDLES
+        .iter()
+        .any(|b| id == *b || id.strip_prefix(b).is_some_and(|rest| rest.starts_with('.')));
+    // Windows names an app by its executable's file name (`opencode.exe`,
+    // `rune-opencode.exe`, `opencode-desktop.exe`).
+    let exe = match id.strip_suffix(".exe") {
+        Some(stem) => stem == "rune-opencode" || stem.starts_with("opencode"),
+        None => false,
+    };
+    bundle || exe
+}
+
 /// The `routing.apps` rule covering `bundle_id`, the longest key first: its key and target.
+/// Every saved key is an explicit rule, so a general-purpose app matches one too; only automatic
+/// offers ([`rule_key`], [`learn`]) skip such apps. An empty `bundle_id` matches nothing.
 pub fn app_rule(bundle_id: &str, apps: &[(String, PathBuf)]) -> Option<(String, PathBuf)> {
     let id = bundle_id.trim().to_ascii_lowercase();
-    if id.is_empty() || is_general_app(&id) {
+    if id.is_empty() {
         return None;
     }
     apps.iter()
         .filter(|(key, _)| {
             let key = key.trim().to_ascii_lowercase();
             !key.is_empty()
-                && !is_general_app(&key)
                 && (id == key || id.strip_prefix(&key).is_some_and(|r| r.starts_with('.')))
         })
         .max_by_key(|(key, _)| key.len())
@@ -354,23 +390,47 @@ pub struct OfferRule {
     pub target: String,
 }
 
-/// The rule key a pick teaches: the tab's origin (never a loopback one), else the captured
-/// terminal's folder (never the home folder or `/`), else the app's bundle ID (never a
-/// general-purpose app's).
+/// The rule key a pick teaches: the tab's origin (never a loopback IP), or a `*.localhost`
+/// page's bare hostname (its dev proxy rotates ports), else the captured terminal's folder
+/// (never the home folder or `/`), else the app's bundle ID (never a general-purpose app's).
+///
+/// A plain `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0` page teaches nothing: 2-pick
+/// learning never keys one behind the user's back. Only their explicit `Always…` pick, a saved
+/// `routing.sites` rule, or `rule add` makes a `host:port` rule (the capsule's
+/// `RuleMatch::Site`), which `site_rule` then enforces like any other.
 pub fn rule_key(
     url: Option<&str>,
     terminal: Option<&Path>,
     bundle_id: Option<&str>,
 ) -> Option<(RuleKind, String)> {
+    rule_key_with_dev_build(url, terminal, bundle_id, None)
+}
+
+/// [`rule_key`] with the git checkout an unbundled dev build runs from as a last resort: such an
+/// app saves its rule as the folder a terminal rule keys on (`routing.terminals`), so the next
+/// capture of that build matches it.
+pub fn rule_key_with_dev_build(
+    url: Option<&str>,
+    terminal: Option<&Path>,
+    bundle_id: Option<&str>,
+    dev_build: Option<&Path>,
+) -> Option<(RuleKind, String)> {
     if let Some(parsed) = url.and_then(super::parse_url) {
-        // A dev server's port already says where it goes, and the next one gets another port.
+        if let Some(host) = super::localhost_rule_key(&parsed.host) {
+            return Some((RuleKind::Site, host));
+        }
+        // A direct dev server's port already says where it goes, and the next one gets another.
         return (!parsed.is_loopback()).then(|| (RuleKind::Site, parsed.origin()));
     }
     if let Some(folder) = terminal.filter(|folder| is_terminal_folder(folder)) {
         return Some((RuleKind::Terminal, folder.display().to_string()));
     }
-    let id = bundle_id.map(str::trim).filter(|id| !id.is_empty())?;
-    (!is_general_app(id)).then(|| (RuleKind::App, id.to_owned()))
+    if let Some(id) = bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return (!is_general_app(id)).then(|| (RuleKind::App, id.to_owned()));
+    }
+    // An unbundled dev build has no bundle ID to key on; its checkout is the folder rule.
+    let folder = dev_build.filter(|folder| is_terminal_folder(folder))?;
+    Some((RuleKind::Terminal, folder.display().to_string()))
 }
 
 /// Picks counted per key, in `learned.json`.
@@ -423,7 +483,7 @@ pub fn learn_counted(
     refused: &[String],
     ruled: bool,
 ) -> Result<(Option<Counted>, Option<OfferRule>)> {
-    if ruled || refused.iter().any(|r| r.trim() == key) {
+    if ruled || refused.iter().any(|r| same_rule_key(kind, r, key)) {
         return Ok((None, None));
     }
     if kind == RuleKind::App && is_general_app(key) {
@@ -522,6 +582,15 @@ pub fn learned_file() -> Option<PathBuf> {
     crate::env::get().dirs.learned.clone()
 }
 
+/// Whether two rule keys name the same rule. Site keys ignore a scheme and a host's case, so
+/// a legacy `https://host:port` and `host:port` are one site.
+pub fn same_rule_key(kind: RuleKind, a: &str, b: &str) -> bool {
+    match kind {
+        RuleKind::Site => super::site_key(a) == super::site_key(b),
+        RuleKind::App | RuleKind::Terminal => a.trim() == b.trim(),
+    }
+}
+
 /// Whether config already has a rule for `key` (for a terminal, one covering its folder).
 pub fn has_rule(kind: RuleKind, key: &str) -> bool {
     let config = &crate::env::get().config;
@@ -534,7 +603,7 @@ pub fn has_rule(kind: RuleKind, key: &str) -> bool {
     };
     rules
         .iter()
-        .any(|(k, _)| k.trim().eq_ignore_ascii_case(key.trim()))
+        .any(|(k, _)| same_rule_key(kind, k, key) || k.trim().eq_ignore_ascii_case(key.trim()))
 }
 
 /// Counts a pick of `session` for `url`, the `terminal`'s folder or `bundle_id` in the learned
@@ -572,10 +641,10 @@ pub fn learn_pick(
 
 // MARK: Writing rules
 
-/// A rule's key and target, checked: an app rule needs a bundle ID that isn't a
-/// general-purpose app's, a terminal rule an absolute folder that isn't the home folder or `/`,
-/// and a folder target (other than `~/…`) is made absolute against the working directory and
-/// must exist. A `ses_` ID stays as it is.
+/// A rule's key and target, checked: an app rule needs a bundle ID (no slash or space), a
+/// terminal rule an absolute folder that isn't the home folder or `/`, and a folder target
+/// (other than `~/…`) is made absolute against the working directory and must exist. A `ses_`
+/// ID stays as it is. An app rule for a general-purpose app is allowed: the user chose it.
 pub fn rule_target(kind: RuleKind, key: &str, target: &str) -> Result<(String, String)> {
     let key = key.trim();
     let target = target.trim();
@@ -586,9 +655,6 @@ pub fn rule_target(kind: RuleKind, key: &str, target: &str) -> Result<(String, S
             !key.contains('/') && !key.contains(' '),
             "{key:?} isn't a bundle ID"
         );
-        if is_general_app(key) {
-            bail!("{key} is a general-purpose app; its captures are about anything, so no rule")
-        }
     }
     if kind == RuleKind::Terminal {
         let folder = match key.strip_prefix("~/") {
@@ -627,14 +693,24 @@ pub fn add_rule(
     target: &str,
 ) -> Result<()> {
     let (key, target) = rule_target(kind, key, target)?;
+    let key = match kind {
+        RuleKind::Site => super::site_key(&key),
+        RuleKind::App | RuleKind::Terminal => key,
+    };
     let rules = routing
         .entry(kind.config_key())
         .or_insert_with(|| json!({}));
     if !rules.is_object() {
         *rules = json!({});
     }
+    if kind == RuleKind::Site {
+        rules
+            .as_object_mut()
+            .expect("an object")
+            .retain(|existing, _| !same_rule_key(kind, existing, &key));
+    }
     rules[key.as_str()] = json!(target);
-    unrefuse(routing, &key);
+    unrefuse(routing, kind, &key);
     Ok(())
 }
 
@@ -657,9 +733,9 @@ pub fn refuse_rule(routing: &mut serde_json::Map<String, Value>, key: &str) -> R
     Ok(())
 }
 
-fn unrefuse(routing: &mut serde_json::Map<String, Value>, key: &str) {
+fn unrefuse(routing: &mut serde_json::Map<String, Value>, kind: RuleKind, key: &str) {
     if let Some(Value::Array(list)) = routing.get_mut("refusedRules") {
-        list.retain(|v| v.as_str() != Some(key));
+        list.retain(|v| v.as_str().is_none_or(|k| !same_rule_key(kind, k, key)));
     }
 }
 
@@ -774,12 +850,16 @@ mod tests {
     }
 
     #[test]
-    fn general_purpose_apps_never_get_rules() {
+    fn general_purpose_apps_never_get_automatic_rules() {
         for id in [
             "com.brave.Browser",
             "com.google.Chrome.canary",
             "com.mitchellh.ghostty",
             "ai.opencode.desktop.beta",
+            "anomaly.opencode-rune",
+            "anomaly.opencode-rune.beta",
+            "com.kitlangton.opencode-rune",
+            "com.kitlangton.opencode-rune-desktop",
             "com.apple.finder",
             "com.apple.MobileSMS",
             "com.apple.mail",
@@ -796,6 +876,10 @@ mod tests {
             "windowsterminal.exe",
             "ghostty.exe",
             "slack.exe",
+            "opencode.exe",
+            "opencode-desktop.exe",
+            "rune-opencode.exe",
+            "explorer.exe",
         ] {
             assert!(is_general_app(id), "{id}");
         }
@@ -818,8 +902,101 @@ mod tests {
             app_rule("com.example.other", &apps).unwrap().0,
             "com.example"
         );
-        assert_eq!(app_rule("ai.opencode.desktop", &apps), None);
+        // A saved app rule is explicit, so even a general-purpose app's matches it;
+        // only rule_key/learn refuse to offer one on the user's behalf.
+        assert_eq!(
+            app_rule("ai.opencode.desktop", &apps).map(|(k, _)| k),
+            Some("ai.opencode.desktop".to_owned())
+        );
         assert_eq!(app_rule("com.examples", &apps), None);
+        assert_eq!(
+            rule_key(None, None, Some("ai.opencode.desktop")),
+            None,
+            "never auto-offered"
+        );
+    }
+
+    #[test]
+    fn every_opencode_build_is_recognized_by_one_helper() {
+        for id in [
+            "ai.opencode.desktop",
+            "ai.opencode.desktop.beta",
+            "Ai.OpenCode.Desktop",
+            "anomaly.opencode-rune",
+            "anomaly.opencode-rune.beta",
+            "com.kitlangton.opencode-rune",
+            "com.kitlangton.opencode-rune-desktop",
+            "opencode.exe",
+            "OpenCode.EXE",
+            "opencode-desktop.exe",
+            "rune-opencode.exe",
+        ] {
+            assert!(is_opencode_app(id), "{id}");
+        }
+        // A bundle that merely starts the same letters, and other apps, aren't OpenCode.
+        for id in [
+            "ai.opencode",
+            "com.kitlangton.opencode",
+            "anomaly.opencode",
+            "anomaly.hex",
+            "myopencode.exe",
+            "rune.exe",
+            "",
+        ] {
+            assert!(!is_opencode_app(id), "{id}");
+        }
+        // OpenCode is general-purpose wherever it's listed, so it's never offered
+        // automatically — but an explicit saved rule for it is honoured.
+        for id in [
+            "anomaly.opencode-rune",
+            "com.kitlangton.opencode-rune-desktop",
+        ] {
+            assert!(is_general_app(id), "{id}");
+            assert_eq!(rule_key(None, None, Some(id)), None, "{id}");
+            assert_eq!(
+                app_rule(id, &[(id.to_owned(), PathBuf::from("/code/rune"))]),
+                Some((id.to_owned(), PathBuf::from("/code/rune"))),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unbundled_dev_build_saves_a_folder_rule_that_matches_it_again() {
+        let base = temp("dev-rule");
+        let root = base.join("anomaly-rune-ui");
+        std::fs::create_dir_all(root.join("target/release")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let exe = root.join("target/release/rune-ui");
+        std::fs::write(&exe, b"").unwrap();
+        let checkout = dev_build_root(&exe).expect("a checkout");
+        // No bundle ID, URL or terminal: the checkout is what the rule keys on.
+        let (kind, key) = rule_key_with_dev_build(None, None, None, Some(&checkout)).unwrap();
+        assert_eq!(kind, RuleKind::Terminal);
+        assert_eq!(key, checkout.display().to_string());
+        // Saving it writes routing.terminals, and the very next capture matches it.
+        let mut routing = serde_json::Map::new();
+        add_rule(&mut routing, kind, &key, "ses_rune").unwrap();
+        let saved: Vec<(String, PathBuf)> = routing["terminals"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), PathBuf::from(v.as_str().unwrap())))
+            .collect();
+        assert_eq!(
+            terminal_rule(&checkout, &saved).map(|(k, _)| k),
+            Some(checkout.display().to_string())
+        );
+        // A bundle ID still wins for a bundled app, and a general app never saves a rule.
+        assert_eq!(
+            rule_key_with_dev_build(None, None, Some("anomaly.hex"), Some(&checkout)),
+            Some((RuleKind::App, "anomaly.hex".to_owned()))
+        );
+        assert_eq!(
+            rule_key_with_dev_build(None, None, Some("com.mitchellh.ghostty"), Some(&checkout)),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -926,6 +1103,18 @@ mod tests {
             ),
             Some((RuleKind::Site, "https://board.example.com".to_owned()))
         );
+        // A `*.localhost` dev site keys on its bare hostname: the proxy rotates its port.
+        assert_eq!(
+            rule_key(Some("http://myapp.localhost:1355/board"), None, None),
+            Some((RuleKind::Site, "myapp.localhost".to_owned()))
+        );
+        assert_eq!(
+            rule_key(Some("https://api.myapp.localhost/x"), None, None),
+            Some((RuleKind::Site, "api.myapp.localhost".to_owned()))
+        );
+        // Plain localhost and loopback IPs run any project: no rule.
+        assert_eq!(rule_key(Some("http://localhost:3000/"), None, None), None);
+        assert_eq!(rule_key(Some("http://127.0.0.1:3000/"), None, None), None);
         assert_eq!(
             rule_key(None, None, Some("com.example.tool")),
             Some((RuleKind::App, "com.example.tool".to_owned()))
@@ -949,6 +1138,89 @@ mod tests {
                 "{folder:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_explicit_loopback_site_rule_keeps_its_port_and_only_covers_it() {
+        // The user's explicit rule (`Always…`, Settings, or `rule add`) is theirs: a plain
+        // loopback site keeps the exact port, and it matches paths below it on that port only.
+        for (key, url, subpath_url, other_port) in [
+            (
+                "127.0.0.1:5295",
+                "http://127.0.0.1:5295/deep/path",
+                "http://127.0.0.1:5295/hex/annotate/",
+                "http://127.0.0.1:4325/",
+            ),
+            (
+                "localhost:4325",
+                "http://localhost:4325/hex/annotate/",
+                "https://localhost:4325/",
+                "http://localhost:5295/",
+            ),
+            (
+                "[::1]:8080",
+                "http://[::1]:8080/tasks",
+                "http://[::1]:8080/",
+                "http://[::1]:8081/",
+            ),
+        ] {
+            let (key, target) = rule_target(RuleKind::Site, key, "ses_hex").unwrap();
+            let mut routing = serde_json::Map::new();
+            add_rule(&mut routing, RuleKind::Site, &key, &target).unwrap();
+            let sites: Vec<(String, PathBuf)> = routing["sites"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, target)| {
+                    (
+                        key.clone(),
+                        PathBuf::from(target.as_str().expect("a target")),
+                    )
+                })
+                .collect();
+            assert_eq!(sites.len(), 1);
+            let session = Some((
+                key.clone(),
+                crate::routing::SiteTarget::Session("ses_hex".into()),
+            ));
+            for url in [url, subpath_url] {
+                assert_eq!(
+                    crate::routing::site_rule(url, &sites),
+                    session,
+                    "{key} covers {url}"
+                );
+            }
+            // Port-specific: another dev server on the same host is someone else's.
+            assert_eq!(
+                crate::routing::site_rule(other_port, &sites),
+                None,
+                "{key} doesn't cover {other_port}"
+            );
+        }
+        // The subpath option `Always…` offers for a dev server covers only that path.
+        let mut routing = serde_json::Map::new();
+        add_rule(
+            &mut routing,
+            RuleKind::Site,
+            "localhost:4325/hex/",
+            "ses_hex",
+        )
+        .unwrap();
+        let sites: Vec<(String, PathBuf)> = routing["sites"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, target)| (key.clone(), PathBuf::from(target.as_str().unwrap())))
+            .collect();
+        assert_eq!(
+            crate::routing::site_rule("http://localhost:4325/hex/annotate/", &sites)
+                .map(|(key, _)| key),
+            Some("localhost:4325/hex/".to_owned())
+        );
+        assert_eq!(
+            crate::routing::site_rule("http://localhost:4325/other/", &sites),
+            None
+        );
     }
 
     #[test]
@@ -985,12 +1257,66 @@ mod tests {
         )
         .unwrap();
         add_rule(&mut routing, RuleKind::App, "com.example.tool", "ses_abc").unwrap();
-        assert!(add_rule(&mut routing, RuleKind::App, "com.brave.Browser", "~/code/x").is_err());
+        // A general-purpose app is the user's to rule explicitly…
+        add_rule(&mut routing, RuleKind::App, "com.brave.Browser", "~/code/x").unwrap();
+        // …though a key with a slash still isn't a bundle ID.
+        assert!(add_rule(&mut routing, RuleKind::App, "com.brave/Browser", "~/code/x").is_err());
         refuse_rule(&mut routing, "com.example.other").unwrap();
         refuse_rule(&mut routing, "com.example.other").unwrap();
         assert_eq!(routing["aliases"]["scroll"], "SCRAWL");
-        assert_eq!(routing["sites"]["https://x.example"], "~/code/x");
+        assert_eq!(routing["sites"]["x.example"], "~/code/x");
+        assert!(
+            routing["sites"].get("https://x.example").is_none(),
+            "the rule is saved without its scheme"
+        );
         assert_eq!(routing["apps"]["com.example.tool"], "ses_abc");
+        assert_eq!(routing["apps"]["com.brave.Browser"], "~/code/x");
         assert_eq!(routing["refusedRules"], json!(["com.example.other"]));
+    }
+
+    #[test]
+    fn a_site_rule_saved_into_config_replaces_a_scheme_prefixed_duplicate() {
+        let mut routing = json!({"sites": {"https://example.test:8444": "ses_old"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        add_rule(&mut routing, RuleKind::Site, "example.test:8444", "ses_new").unwrap();
+        assert_eq!(
+            routing["sites"],
+            json!({"example.test:8444": "ses_new"}),
+            "one rule remains"
+        );
+    }
+
+    #[test]
+    fn explicit_rules_for_any_app_save_and_match() {
+        for id in [
+            "anomaly.opencode-rune",
+            "ai.opencode.desktop",
+            "com.mitchellh.ghostty",
+            "com.tinyspeck.slackmacgap",
+        ] {
+            // The user's explicit rule saves for any app…
+            let (key, target) = rule_target(RuleKind::App, id, "ses_work").unwrap();
+            assert_eq!((key.as_str(), target.as_str()), (id, "ses_work"));
+            // …survives the config round-trip…
+            let config = crate::RouterConfig::default()
+                .with_rule(RuleKind::App, &key, &target)
+                .unwrap();
+            assert_eq!(
+                config.apps.get(id).map(String::as_str),
+                Some("ses_work"),
+                "{id}"
+            );
+            // …and the next capture of that app matches it.
+            assert_eq!(
+                app_rule(id, &config.app_rules()),
+                Some((id.to_owned(), PathBuf::from("ses_work"))),
+                "{id}"
+            );
+            // A key that isn't a bundle ID is still refused.
+            assert!(rule_target(RuleKind::App, "not a bundle id", "ses_work").is_err());
+            assert!(rule_target(RuleKind::App, "", "ses_work").is_err());
+        }
     }
 }

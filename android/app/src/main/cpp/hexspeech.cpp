@@ -413,7 +413,7 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     // detection encodes a second, full window: about 2 s) and keeps the keyboard's unless another is at least 99% likely
     // among them, or 95% from 4 s of audio. On 2,466 cuts of 1.5-10 s in 14 languages the most a wrong language reached
     // was 0.98 below 3 s, 0.90 at 4 s and 0.56 from 5 s (benchmark/README.md). Whisper calls short Bokmål Nynorsk, so
-    // "no" counts both; Danish and Swedish are never candidates. Only Spanish is translated; the others are transcribed.
+    // "no" counts both; Danish is never a candidate. Only Spanish is translated; the others are transcribed.
     std::vector<int> ids, of;
     for (size_t i = 0; languages.size() > 1 && i < languages.size(); ++i) {
         for (const char *alias : {languages[i].c_str(), languages[i] == "no" ? "nn" : nullptr}) {

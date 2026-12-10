@@ -26,6 +26,7 @@ fn list(library: &Library, include_in_progress: bool) -> String {
                 query: None,
                 limit: 20,
                 include_in_progress,
+                tag: None,
             },
             NOW,
         )
@@ -44,6 +45,7 @@ fn search(query: &str, fuzzy: bool) -> String {
                 fuzzy,
                 include_in_progress: true,
                 vocabulary: Vec::new(),
+                tag: None,
             },
             NOW,
         )
@@ -101,6 +103,7 @@ fn list_filters_by_title_and_time() {
                     query: title.map(Into::into),
                     limit: 20,
                     include_in_progress: true,
+                    tag: None,
                 },
                 NOW,
             )
@@ -164,6 +167,7 @@ fn ranked(query: &str) -> String {
                 fuzzy: true,
                 include_in_progress: true,
                 vocabulary: Vec::new(),
+                tag: None,
             },
             NOW,
         )
@@ -916,11 +920,15 @@ fn imported_meetings_render_speaker_consistently_across_export_query_chapters_an
             summary: "Intro notes.".into(),
             start_ms: 0,
         }],
+        tags: Vec::new(),
         chapters_refined: true,
         retention_applies: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: true,
         speakers: Default::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
     };
     let entries = vec![
         TranscriptEntry {
@@ -1026,6 +1034,7 @@ fn imported_meetings_render_speaker_consistently_across_export_query_chapters_an
                 fuzzy: false,
                 include_in_progress: true,
                 vocabulary: Vec::new(),
+                tag: None,
             },
             NOW,
         )

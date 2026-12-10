@@ -142,29 +142,23 @@ impl Transcriber {
         match self {
             Self::Gguf(model) => {
                 pad_gguf_samples(&mut samples, model.model_id());
-                model
-                    .transcribe_segments(&samples)
-                    .map(|result| Transcript {
-                        text: result.text,
-                        segments: result
-                            .segments
-                            .into_iter()
-                            .map(|segment| TranscriptSegment {
-                                start_ms: segment.t0_ms,
-                                end_ms: segment.t1_ms,
-                                text: segment.text,
-                            })
-                            .collect(),
-                        words: result
-                            .words
-                            .into_iter()
-                            .map(|word| TranscriptSegment {
-                                start_ms: word.t0_ms,
-                                end_ms: word.t1_ms,
-                                text: word.text,
-                            })
-                            .collect(),
-                    })
+                model.transcribe_segments(&samples)
+            }
+            Self::AppleSpeech(model) => model.transcribe(&samples),
+        }
+    }
+
+    /// [`Self::transcribe_segments`] in `language` for this run only. Apple
+    /// Speech keeps the locale it was loaded with.
+    pub fn transcribe_segments_in(
+        &mut self,
+        mut samples: Vec<f32>,
+        language: &str,
+    ) -> Result<Transcript> {
+        match self {
+            Self::Gguf(model) => {
+                pad_gguf_samples(&mut samples, model.model_id());
+                model.transcribe_segments_in(&samples, language)
             }
             Self::AppleSpeech(model) => model.transcribe(&samples),
         }

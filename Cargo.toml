@@ -1,6 +1,6 @@
 [package]
 name = "hex"
-version = "3.7.0"
+version = "3.8.0"
 edition = "2024"
 default-run = "hex"
 license = "MIT"
@@ -53,9 +53,9 @@ strip = true
 # (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
 # Drop this once a transcribe.cpp release carries them.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,
@@ -139,6 +139,10 @@ ratatui = "0.30.2"
 screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The `xx-hotkey-v1` modifiers `wayland_scanner` generates in
+# `src/linux/input/compositor_hotkeys.rs` are `bitflags`; wayland-client
+# already depends on it, so this adds no crate to Cargo.lock.
+bitflags = "2.13.2"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
@@ -181,6 +185,9 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
+# The Schannel connector `net::tls12` builds; the same crate and version ureq
+# already uses for TLS, so nothing new is compiled.
+native-tls = { version = "0.2.18", default-features = false }
 winreg = "0.55.0"
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",

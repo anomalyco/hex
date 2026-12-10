@@ -36,99 +36,14 @@ nonisolated enum CohereNanoFrontend {
         return win
     }()
 
-    /// Loads any `AVAudioFile`-readable recording into 16 kHz mono float32 PCM samples.
+    /// Loads any `AVAudioFile`-readable recording into 16 kHz mono float32 PCM samples,
+    /// fast-pathing 16 kHz mono inputs without allocating a full-file duplicate `AVAudioPCMBuffer`.
     static func loadAudio16kMono(from url: URL) throws -> [Float] {
-        let file = try AVAudioFile(forReading: url)
-        let totalSourceFrames = file.length
-        guard totalSourceFrames > 0 else { return [] }
-
-        let sourceFormat = file.processingFormat
-        if sourceFormat.sampleRate == sampleRate,
-           sourceFormat.channelCount == 1,
-           sourceFormat.commonFormat == .pcmFormatFloat32,
-           !sourceFormat.isInterleaved {
-            let count = AVAudioFrameCount(totalSourceFrames)
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: count) else {
-                throw CohereNanoRuntimeError.invalidAudio
-            }
-            try file.read(into: buffer)
-            let readCount = Int(buffer.frameLength)
-            guard readCount > 0, let channel = buffer.floatChannelData?[0] else { return [] }
-            return Array(UnsafeBufferPointer(start: channel, count: readCount))
-        }
-
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: sampleRate,
-            channels: 1,
-            interleaved: false
-        ), let converter = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
+        do {
+            return try StreamingAudioResampler.loadMono16kHz(from: url)
+        } catch is StreamingAudioResamplerError {
             throw CohereNanoRuntimeError.invalidAudio
         }
-
-        let inputChunkFrames: AVAudioFrameCount = 16_384
-        let ratio = sampleRate / max(sourceFormat.sampleRate, 1)
-        let outputChunkFrames = max(AVAudioFrameCount(4096), AVAudioFrameCount(ceil(Double(inputChunkFrames) * ratio)) + 64)
-        guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: inputChunkFrames),
-              let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputChunkFrames) else {
-            throw CohereNanoRuntimeError.invalidAudio
-        }
-
-        var samples: [Float] = []
-        let estimated = Int(ceil(Double(totalSourceFrames) * ratio))
-        if estimated > 0, estimated < 32_000_000 {
-            samples.reserveCapacity(estimated)
-        }
-
-        var reachedEOF = false
-        var readError: Error?
-        while true {
-            outputBuffer.frameLength = 0
-            var convertError: NSError?
-            let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
-                if reachedEOF {
-                    outStatus.pointee = .endOfStream
-                    return nil
-                }
-                let remaining = totalSourceFrames - file.framePosition
-                if remaining <= 0 {
-                    reachedEOF = true
-                    outStatus.pointee = .endOfStream
-                    return nil
-                }
-                do {
-                    inputBuffer.frameLength = 0
-                    let toRead = AVAudioFrameCount(min(Int64(inputChunkFrames), remaining))
-                    try file.read(into: inputBuffer, frameCount: toRead)
-                    if inputBuffer.frameLength == 0 {
-                        reachedEOF = true
-                        outStatus.pointee = .endOfStream
-                        return nil
-                    }
-                    outStatus.pointee = .haveData
-                    return inputBuffer
-                } catch {
-                    readError = error
-                    reachedEOF = true
-                    outStatus.pointee = .endOfStream
-                    return nil
-                }
-            }
-            if let readError { throw readError }
-            if let convertError { throw convertError }
-
-            let produced = Int(outputBuffer.frameLength)
-            if produced > 0, let channel = outputBuffer.floatChannelData?[0] {
-                samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: produced))
-            }
-            if status == .endOfStream || (status == .inputRanDry && reachedEOF) {
-                break
-            }
-            if status == .error {
-                throw CohereNanoRuntimeError.invalidAudio
-            }
-        }
-        return samples
     }
 
     static func isSilent(_ samples: ArraySlice<Float>, rmsThreshold: Float = silenceRMSThreshold) -> Bool {
@@ -310,6 +225,29 @@ nonisolated enum CohereNanoFrontend {
         }
         return (mel, validFrames)
     }
+
+    /// One chunk's transcript without a pair of quotes wrapping all of it. Cohere Transcribe 2
+    /// Nano sometimes puts a whole dictation in quotation marks nobody said (issue #3716), and
+    /// this is the raw model text: a quotation the person did dictate is still the words "open
+    /// quote … close quote", which turn into marks further on (`SpokenPunctuation`), so a pair
+    /// wrapping the whole chunk came from the model. A half of a pair, a pair with nothing
+    /// inside, or quotes only part of the way in are the person's and stay.
+    static func unwrapped(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (open, close) in wrappedQuotePairs where trimmed.hasPrefix(open) && trimmed.hasSuffix(close) {
+            let inner = trimmed.dropFirst(open.count).dropLast(close.count)
+            guard inner.contains(where: { !$0.isWhitespace }) else { return trimmed }
+            return inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    /// The quote pairs a speech model may wrap its answer in: straight, and the curly pair
+    /// `SpokenPunctuation` writes, which a model trained on quoted transcripts also uses.
+    private static let wrappedQuotePairs: [(String, String)] = [
+        ("\"", "\""),
+        ("\u{201C}", "\u{201D}"),
+    ]
 
     /// Joins non-empty chunk transcripts with a space, omitting spaces between CJK characters.
     static func joinTranscripts(_ parts: [String]) -> String {

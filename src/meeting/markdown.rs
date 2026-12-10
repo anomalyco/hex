@@ -72,7 +72,8 @@ pub(super) fn folder_line(labels: Labels<'_>, entry: &TranscriptEntry) -> String
 }
 
 /// The full exported Markdown document for a meeting: title, metadata, and
-/// `## Transcript` with coalesced speaker turns.
+/// `## Transcript` with coalesced speaker turns, under YAML frontmatter with
+/// its tags while Labs › Meeting tags is on.
 pub(super) fn render_document(manifest: &MeetingManifest, entries: &[TranscriptEntry]) -> String {
     let started = LocalTime::from_ms(manifest.created_at_ms);
     let mut markdown = format!("# {}\n\n", display_title(manifest).trim());
@@ -109,7 +110,7 @@ pub(super) fn render_document(manifest: &MeetingManifest, entries: &[TranscriptE
         markdown.push_str(&body);
         markdown.push_str("\n\n");
     }
-    markdown
+    super::tags::with_frontmatter(markdown, manifest)
 }
 
 /// Parses the turns of an exported meeting Markdown file (`**You** · 01:02`

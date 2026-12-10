@@ -71,6 +71,27 @@ class SignatureTest {
     }
     @Test fun aTextThatIsOnlyTheSignatureIsNotSignedAgain() {
         assertNull(Signature.append(Signature.DEFAULT_TEXT, Signature.DEFAULT_TEXT, true))
+        assertNull(Signature.append(Signature.DEFAULT_TEXT, Signature.DEFAULT_TEXT, true, true))
+    }
+    @Test fun onTheSameLineTheSignatureEndsTheMessage() {
+        assertEquals("see you soon x", Signature.append("see you soon", "x", true, true))
+        assertEquals("see you soon x", Signature.append("see you soon", "  x  ", true, true))
+        assertNull(Signature.append("see you soon", "x", false, true))
+        assertNull(Signature.append("", "x", true, true))
+        assertNull(Signature.append("see you soon", "", true, true))
+    }
+    @Test fun aMessageAlreadyEndingWithTheSignatureIsLeftAloneOnEitherLine() {
+        for (text in listOf("see you soon x", "see you soon  x", "see you soon\tx",
+            "see you soon\nx", "see you soon\n x", "x")) {
+            assertNull(text, Signature.append(text, "x", true, true))
+        }
+    }
+    @Test fun onTheSameLineProseEndingWithTheSignatureIsSigned() {
+        // "thanks x" already ends the message with it, but an own-line "Hex" at the end of a sentence is not signed.
+        assertNull(Signature.append("thanks x", "x", true, true))
+        assertNull(Signature.append("I love Hex", "Hex", true, true))
+        assertEquals("I love Hex\nHex", Signature.append("I love Hex", "Hex", true))
+        assertNull(Signature.append("we ship friday, Hex", "Hex", true, true))
     }
 }
 

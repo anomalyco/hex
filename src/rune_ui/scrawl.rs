@@ -478,7 +478,9 @@ fn transcriber_row(ui: &Ui, p: Paint) -> El {
         segmented(
             p,
             "capture-transcriber-choice",
-            &["Parakeet", "Apple"],
+            // The first choice runs whichever speech model General selects,
+            // so it is named for that, not for one model.
+            &[tr("Dictation model"), "Apple"],
             selected,
             |ui: &mut Ui, index| {
                 let transcriber = CaptureTranscriber::ALL[index];

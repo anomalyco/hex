@@ -5,6 +5,14 @@ import java.util.Locale
 /** Deletion-only repairs. ES/DE/NO mirror SpokenCleanupRules; English uses explicit
  * markers and safe replacement anchors in lieu of iOS's learned English tagger. */
 internal object SpokenCleanup {
+    /** Whether cleanup has rules for [code]: English, Spanish, German and Norwegian (Bokmål or
+     * Nynorsk, written "no" by Whisper). Another language keeps its words as heard, so a switch
+     * reading On there would promise a cleanup nothing runs. */
+    fun supports(code: String): Boolean =
+        code.substringBefore('-').substringBefore('_').lowercase(Locale.ROOT) in supportedLanguages
+
+    private val supportedLanguages = setOf("en", "es", "de", "no", "nb", "nn")
+
     val sounds = mapOf("en" to "um+|uh+|er+|ah+", "es" to "e+h+m*|e+m+|m{2,}|hm+",
         "de" to "ä+h+m*|ö+h+m*|hm+", "no" to "e+h+m*|ø+h+m*|ö+h+m*|hm+")
     private const val open = "¿¡\"“«(„"

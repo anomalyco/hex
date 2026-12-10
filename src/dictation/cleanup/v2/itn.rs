@@ -441,92 +441,24 @@ fn amount(symbol: &str, parsed: &Parsed) -> String {
     }
 }
 
-fn hour(word: &str) -> Option<u128> {
-    int_words(&[word.to_owned()]).filter(|hour| (1..=12).contains(hour))
-}
-
-/// A clock time: "seven thirty" is 7:30, "seven oh five pm" is 7:05 pm.
-fn time(words: &[String]) -> Option<String> {
-    if words.len() < 2 {
-        return None;
-    }
-    let mut core = words.to_vec();
-    let mut ampm = String::new();
-    if matches!(
-        core.last().map(String::as_str),
-        Some("am" | "pm" | "a.m" | "p.m")
-    ) {
-        ampm = core.pop().unwrap_or_default().replace('.', "");
-    } else if core.len() >= 3 {
-        let tail = [core[core.len() - 2].as_str(), core[core.len() - 1].as_str()];
-        if tail == ["a", "m"] || tail == ["p", "m"] {
-            ampm = tail.concat();
-            core.truncate(core.len() - 2);
-        }
-    }
-    if core.is_empty() {
-        return None;
-    }
-    let clock_anchor = core
-        .last()
-        .is_some_and(|word| matches!(word.as_str(), "hours" | "local" | "utc" | "gmt"));
-    if clock_anchor {
-        core.pop();
-    }
-    let suffixed = |time: String| {
-        if ampm.is_empty() {
-            time
-        } else {
-            format!("{time} {ampm}")
-        }
-    };
-    if core.len() == 2 && core[1] == "o'clock" {
-        return hour(&core[0]).map(|hh| suffixed(format!("{hh}:00")));
-    }
-    if !ampm.is_empty() && core.len() == 1 {
-        return hour(&core[0]).map(|hh| format!("{hh} {ampm}"));
-    }
-    if core.len() >= 2 {
-        let split = if core.len() >= 3
-            && core[0] == "twenty"
-            && matches!(core[1].as_str(), "one" | "two" | "three")
-        {
-            2
-        } else {
-            1
-        };
-        let hh = if ampm.is_empty() {
-            int_words(&core[..split]).filter(|hh| *hh <= 23)?
-        } else {
-            hour(&core[0])?
-        };
-        if ampm.is_empty() && !clock_anchor && matches!(hh, 19 | 20) {
-            return None;
-        }
-        let rest = &core[split..];
-        if rest[0] == "oh" && rest.len() == 2 {
-            // "four oh one" stays a digit string unless am or pm says it
-            // is a time.
-            if ampm.is_empty() {
-                return None;
-            }
-            let mm = int_words(&rest[1..]).filter(|mm| (1..=9).contains(mm))?;
-            return Some(format!("{hh}:{mm:02} {ampm}"));
-        }
-        let explicit_minutes =
-            rest.len() == 1 && rest[0].len() == 2 && rest[0].bytes().all(|b| b.is_ascii_digit());
-        let mm = int_words(rest).filter(|mm| *mm <= 59 && (explicit_minutes || *mm >= 10))?;
-        return Some(suffixed(format!("{hh}:{mm:02}")));
-    }
-    None
-}
-
 /// A NUMBER span: amounts, percentages, times, ordinals, digit strings,
 /// and cardinals.
 pub(super) fn number(tokens: &[&str]) -> Option<String> {
+    number_in_context(tokens, None, None)
+}
+
+fn number_in_context(tokens: &[&str], prev: Option<&str>, next: Option<&str>) -> Option<String> {
     let norms = norms(tokens);
     let count = norms.len();
     if count == 0 {
+        return None;
+    }
+    if next.is_some_and(|n| {
+        matches!(
+            norm(n).as_str(),
+            "hundred" | "thousand" | "million" | "billion" | "trillion"
+        )
+    }) {
         return None;
     }
     // Already written: "250", "$500", "7:30", "3.5", "20%".
@@ -568,12 +500,25 @@ pub(super) fn number(tokens: &[&str]) -> Option<String> {
     {
         return Some(format!("{}%", parsed.written));
     }
-    if let Some(time) = time(&norms) {
+    let time_lead = prev.is_some_and(super::clock::is_time_lead);
+    let time_follower = next.is_some_and(super::clock::is_time_follower);
+    if let Some(time) = time(&norms, time_lead, time_follower) {
         return Some(time);
     }
     if let Some(&(_, value, suffix)) = ORDINALS.iter().find(|(said, ..)| *said == norms[count - 1])
     {
         if count == 1 {
+            if next.is_some_and(|n| matches!(norm(n).as_str(), "one" | "ones"))
+                || norms[0] == "second"
+                    && prev.is_some_and(|p| {
+                        matches!(
+                            norm(p).as_str(),
+                            "a" | "another" | "each" | "every" | "one" | "per" | "split"
+                        )
+                    })
+            {
+                return None;
+            }
             return Some(format!("{value}{suffix}"));
         }
         if let Some(prefix) = int_words(&norms[..count - 1]) {
@@ -717,34 +662,19 @@ pub(super) fn url(tokens: &[&str]) -> Option<String> {
     (scheme || bare).then_some(joined)
 }
 
-/// A CODE span: "foo underscore bar" is foo_bar, "use state" is useState.
-pub(super) fn code(tokens: &[&str]) -> Option<String> {
-    let norms = norms(tokens);
-    if norms.is_empty() {
-        return None;
-    }
-    if norms
-        .iter()
-        .any(|word| symbol(word).is_some() || word == "forward")
-    {
-        let joined = symbol_join(&norms);
-        return CODE_MARK.is_match(&joined).then_some(joined);
-    }
-    if (2..=6).contains(&norms.len()) && norms.iter().all(|word| IDENTIFIER.is_match(word)) {
-        let mut out = norms[0].clone();
-        for word in &norms[1..] {
-            out.push_str(&word[..1].to_ascii_uppercase());
-            out.push_str(&word[1..]);
-        }
-        return Some(out);
-    }
-    None
-}
+mod code;
+mod time;
+pub(super) use code::code;
+use time::time;
 
-/// A span formatted by its kind's grammar, or `None` to keep it as heard.
-pub(super) fn format(kind: Kind, tokens: &[&str]) -> Option<String> {
+fn format_in_context(
+    kind: Kind,
+    tokens: &[&str],
+    prev: Option<&str>,
+    next: Option<&str>,
+) -> Option<String> {
     match kind {
-        Kind::Number => number(tokens),
+        Kind::Number => number_in_context(tokens, prev, next),
         Kind::Unit => unit(tokens),
         Kind::Email => email(tokens),
         Kind::Url => url(tokens),
@@ -754,10 +684,23 @@ pub(super) fn format(kind: Kind, tokens: &[&str]) -> Option<String> {
 
 /// A span formatted with the punctuation around it kept: "(two hundred
 /// fifty dollars)," is "($250),".
+#[cfg(test)]
 pub(super) fn format_with_punctuation(kind: Kind, tokens: &[&str]) -> Option<String> {
+    format_with_context(kind, tokens, None, None)
+}
+
+/// Formats `tokens` under `kind`, consulting surviving neighboring words so
+/// partial number runs (`"[one] hundred"`), prose ordinals (`"the [second] one"`),
+/// and unanchored two-number pairs (`"ten thirteen"`) stay prose.
+pub(super) fn format_with_context(
+    kind: Kind,
+    tokens: &[&str],
+    prev: Option<&str>,
+    next: Option<&str>,
+) -> Option<String> {
     let mut cores: Vec<&str> = tokens.to_vec();
     let Some(&first) = cores.first() else {
-        return format(kind, &cores);
+        return format_in_context(kind, &cores, prev, next);
     };
     let mut lead = "";
     if let Some(found) = LEAD.find(first)
@@ -775,7 +718,15 @@ pub(super) fn format_with_punctuation(kind: Kind, tokens: &[&str]) -> Option<Str
         trail = found.as_str();
         cores[last_index] = &last[..found.start()];
     }
-    format(kind, &cores).map(|formatted| format!("{lead}{formatted}{trail}"))
+    let prev_in_clause = prev.filter(|p| {
+        !p.trim_end_matches(['"', '\'', '”', '’', ')', ']', '}'])
+            .ends_with([',', '.', '?', '!', ';', ':'])
+    });
+    let next_in_clause = (!trail.contains([',', '.', '?', '!', ';', ':']))
+        .then_some(next)
+        .flatten();
+    format_in_context(kind, &cores, prev_in_clause, next_in_clause)
+        .map(|formatted| format!("{lead}{formatted}{trail}"))
 }
 
 #[cfg(test)]

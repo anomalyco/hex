@@ -27,10 +27,10 @@ const PAUSE: Duration = Duration::from_millis(600);
 const LONG_PIECE: Duration = Duration::from_secs(8);
 const LONG_PIECE_PAUSE: Duration = Duration::from_millis(300);
 
-/// Dictation pause-chunking thresholds: short dictations (<12 s) stay on the
-/// single-clip path untouched, while long dictations seal completed chunks at
+/// Dictation pause-chunking thresholds: short dictations (<5 s) stay on the
+/// single-clip path untouched, while longer dictations seal completed chunks at
 /// natural ≥650 ms pauses (or ≥480 ms once a piece reaches 18 s).
-const DICTATION_MINIMUM_PIECE: Duration = Duration::from_secs(12);
+const DICTATION_MINIMUM_PIECE: Duration = Duration::from_secs(5);
 const DICTATION_PAUSE: Duration = Duration::from_millis(650);
 const DICTATION_LONG_PIECE: Duration = Duration::from_secs(18);
 const DICTATION_LONG_PIECE_PAUSE: Duration = Duration::from_millis(480);
@@ -145,7 +145,7 @@ pub struct PauseSegmenter {
 }
 
 impl PauseSegmenter {
-    /// A segmenter tuned for long dictations: leaves short dictations (<12 s)
+    /// A segmenter tuned for dictations: leaves short dictations (<5 s)
     /// whole and seals completed chunks at natural pauses so they can decode
     /// offline while the speaker keeps talking.
     pub fn for_dictation() -> Self {
@@ -361,8 +361,18 @@ pub(crate) mod tests {
             .collect();
         assert!(
             short_cuts.is_empty(),
-            "short dictations under 12 s must stay whole: {short_cuts:?}"
+            "short dictations under 5 s must stay whole: {short_cuts:?}"
         );
+
+        let medium = utterance(&[(5_200, 800), (2_000, 0)], -70.0);
+        let mut segmenter = PauseSegmenter::for_dictation();
+        let medium_cuts: Vec<_> = medium
+            .chunks(320)
+            .filter_map(|chunk| segmenter.push(chunk))
+            .collect();
+        assert_eq!(medium_cuts.len(), 1, "{medium_cuts:?}");
+        // 650 ms rounds up to 660 ms frames; the cut retains half that pause.
+        assert_eq!(ms(medium_cuts[0]), 5_530);
 
         let long = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut segmenter = PauseSegmenter::for_dictation();
@@ -404,7 +414,9 @@ pub(crate) mod tests {
     #[test]
     fn dictation_waits_for_clause_pauses_and_relaxes_after_eighteen_seconds() {
         for (parts, expected) in [
-            (vec![(10_500, 800), (1_000, 0)], vec![]),
+            (vec![(4_000, 800), (1_000, 0)], vec![]),
+            (vec![(5_200, 600), (1_000, 0)], vec![]),
+            (vec![(5_200, 660), (1_000, 0)], vec![5_530]),
             (vec![(12_500, 600), (1_000, 0)], vec![]),
             (vec![(12_500, 660), (1_000, 0)], vec![12_830]),
             (vec![(18_500, 460), (1_000, 0)], vec![]),

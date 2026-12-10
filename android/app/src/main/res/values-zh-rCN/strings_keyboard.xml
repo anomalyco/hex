@@ -3,6 +3,8 @@
     <string name="keyboard_hint_hold">按住 Hex 说话</string>
     <string name="keyboard_hint_password">密码框中不能听写</string>
     <string name="keyboard_hint_microphone">请在 Hex 中允许使用麦克风</string>
+    <!-- Labs › Keyboard › Hardware keyboard: 连接蓝牙或 USB 键盘时的不带按键的条。 -->
+    <string name="keyboard_hint_hardware">点按 Hex 或按 Ctrl+Space 开始听写</string>
     <string name="voice_only_hint">说出你想输入的内容</string>
     <string name="voice_only_listening">正在聆听…</string>
     <string name="voice_only_unavailable">此处无法开始听写</string>
@@ -31,6 +33,7 @@
     <string name="keyboard_more_characters">显示更多字符</string>
     <string name="keyboard_type_held">输入 %1$s</string>
     <string name="keyboard_space_language_action">听写语言，%1$s</string>
+    <string name="keyboard_space_dictate_action">听写</string>
     <string name="keyboard_transcribing">正在转录</string>
     <string name="keyboard_recording">正在录音</string>
     <string name="keyboard_keep">保留 %1$s</string>
@@ -99,6 +102,7 @@
     <string name="keyboard_paste_english">以英语粘贴</string>
     <string name="keyboard_paste_spoken">按原话粘贴</string>
     <string name="keyboard_menu_clean">整理我说的话</string>
+    <string name="keyboard_menu_clean_unavailable">此语言不可用</string>
     <string name="keyboard_menu_translate">翻译我说的话</string>
     <string name="keyboard_menu_popups">字符预览</string>
     <string name="keyboard_menu_haptics">按键触感</string>

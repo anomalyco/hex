@@ -130,6 +130,11 @@ private actor ControlledTranscriber: LocalTranscribing {
     private(set) var vocabularyArguments: [[String]] = []
     private var suspendNext = false
     private var nextError: Error?
+    private(set) var lastTranscriptLanguage: String?
+
+    func setLastTranscriptLanguage(_ language: String?) {
+        lastTranscriptLanguage = language
+    }
 
     func failNext(with error: Error) {
         nextError = error
@@ -1503,6 +1508,34 @@ final class DictationControllerTests: XCTestCase {
     /// (TestFlight build 56: Spanish speech transcribed as English was "incomprehensible"); a
     /// language picked by hand stays put. With the switch off, a switch on the space bar
     /// prepares nothing (TestFlight build 150: English speech came out as German).
+    /// Labs › Two-language dictation on an English iPhone: the German reading won, so the steps
+    /// after it run in German. In English, the filler rules dropped "Er" and "um" from German
+    /// ("Er kommt um acht." -> "Kommt acht."; https://x.com/hybridherbst/status/2130799274170490957).
+    func testTheStepsAfterTranscriptionRunInTheLanguageTheTranscriptCameOutIn() async throws {
+        let transcriber = ControlledTranscriber()
+        await transcriber.setCannedOutput("Er kommt um acht.")
+        await transcriber.setLastTranscriptLanguage("de-DE")
+        let bridge = KeyboardBridge(defaults: defaults)
+        bridge.style = .polished
+        let controller = DictationController(
+            audio: FakeAudioManager(),
+            keyboardBridge: bridge,
+            transcriber: transcriber,
+            transcriberFactory: { transcriber },
+            autoPrepareOnInit: false,
+            cleanupTaggerSettings: CleanupTaggerSettings(defaults: defaults),
+            languageSettings: LanguageSettings(defaults: defaults)
+        )
+        controller.prepareModel()
+        try await settle()
+        XCTAssertEqual(controller.transcriptionLanguageID, "en-US", "the engine's language is English")
+        controller.startRecording()
+        try await settle()
+        controller.finishRecording()
+        try await settle()
+        XCTAssertEqual(controller.transcript, "Er kommt um acht.")
+    }
+
     func testAutomaticDictationFollowsTheKeyboardsLanguage() async throws {
         let transcriber = ControlledTranscriber()
         let languages = LanguageSettings(defaults: defaults)
@@ -1557,6 +1590,56 @@ final class DictationControllerTests: XCTestCase {
         try await settle()
         XCTAssertEqual(preparations, 5, "a language picked by hand doesn't follow")
         XCTAssertEqual(languages.effectiveDictationLanguage, "es-MX")
+    }
+
+    /// Automatic made German speech come out as German-looking gibberish until the language
+    /// was switched to English and back in Settings (https://x.com/hybridherbst/status/2130957110624067842):
+    /// Hex picks its engine once, and an App Group change it didn't hear about (the keyboard's
+    /// language switch outside a warm session; a launch before the first unlock, which reads
+    /// Multilingual as off) kept the engine picked before. Back in front, Hex picks again.
+    func testComingToTheFrontPicksTheEngineTheAppGroupNowAsksFor() async throws {
+        let transcriber = ControlledTranscriber()
+        let languages = LanguageSettings(defaults: defaults)
+        languages.supportedDictationLanguages = ["en-US", "de-DE"]
+        var switches = EngineSettings(multilingual: false, cohereNano: false)
+        var preparations = 0
+        let controller = DictationController(
+            audio: FakeAudioManager(),
+            keyboardBridge: KeyboardBridge(defaults: defaults),
+            transcriber: transcriber,
+            transcriberFactory: {
+                preparations += 1
+                return transcriber
+            },
+            autoPrepareOnInit: false,
+            languageSettings: languages,
+            engineSettings: { switches }
+        )
+        controller.prepareModel()
+        try await settle()
+        XCTAssertEqual(preparations, 1)
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 1, "nothing changed, nothing prepared")
+
+        // Multilingual reads on once the App Group can be read.
+        switches.multilingual = true
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 2, "the engine Multilingual picks")
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 2, "once")
+
+        // The keyboard's language switch wrote German while Hex wasn't warm.
+        languages.dictationLanguage = "de-DE"
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(controller.dictationLanguage, "de-DE")
+        XCTAssertEqual(preparations, 3, "German's model")
     }
 
     /// Parakeet V2 knows only English: Spanish goes to Apple Speech whatever happens, even when
@@ -1944,6 +2027,38 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "parakeet.loadInterrupted"))
     }
 
+    /// #2574: one interrupted Ultra load before an update and one after it set the downloaded
+    /// model aside, until the experiment was turned off and on (a 632 MB download again).
+    func testAnUpdateStartsTheInterruptedLoadCountAgain() {
+        func guardOn(_ build: String) -> ParakeetLoadGuard {
+            ParakeetLoadGuard(model: ParakeetUltraTranscriber.loadGuardModel, defaults: defaults, build: build)
+        }
+        let before = guardOn("148")
+        before.noteLaunch()
+        before.begin()
+        // The update ends build 148 mid-load; build 149 launches.
+        let after = guardOn("149")
+        after.noteLaunch()
+        XCTAssertFalse(after.lastLoadWasInterrupted, "a load the update ended is no strike")
+        after.begin()
+        after.noteLaunch()
+        XCTAssertFalse(after.lastLoadWasInterrupted, "one strike on this build tries again")
+        after.begin()
+        after.noteLaunch()
+        XCTAssertTrue(after.lastLoadWasInterrupted, "two in a row on one build still set it aside")
+
+        // Strikes counted before an update never carry over, even from a build that kept no record.
+        let legacy = guardOn("150")
+        defaults.removeObject(forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadCountBuild")
+        defaults.set(1, forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadInterruptions")
+        defaults.set(Date().timeIntervalSince1970, forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadStartedAt")
+        legacy.noteLaunch()
+        XCTAssertFalse(legacy.lastLoadWasInterrupted)
+        legacy.begin()
+        legacy.noteLaunch()
+        XCTAssertFalse(legacy.lastLoadWasInterrupted, "the old build's strike was forgotten")
+    }
+
     // MARK: - Settings › Dictation › Model: Multilingual
 
     /// 6 GB and 4 GB iPhones report about this much.
@@ -2023,6 +2138,39 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(keyboard.handoffReason(osMajorVersion: 18, includeRecentHandoff: false), .openedHex, "before iOS 26, as before")
     }
 
+    /// #2526: with Labs › Two-language dictation and the multilingual model both on, the
+    /// keyboard's Parakeet plan never loads the multilingual model, so the keyboard dictates in
+    /// place with two-language Apple Speech instead of waiting on a model it never loads and
+    /// sending every dictation to Hex (TestFlight 147, before #2707 removed that handoff).
+    func testTwoLanguageDictationWithTheMultilingualModelDictatesInTheKeyboard() {
+        LanguageSettings(defaults: defaults).chooseDictationLanguage("de-DE")
+        MultilingualParakeetSettings(defaults: defaults).isEnabled = true
+        TwoLanguageDictationSettings(defaults: defaults).isEnabled = true
+
+        let plan = KeyboardParakeetPlan.resolve(
+            isEnabled: true,
+            fitsDevice: true,
+            twoLanguageEnabled: TwoLanguageDictationSettings(defaults: defaults).isEnabled,
+            multilingualLanguage: "de-DE",
+            wantedLanguage: "de-DE",
+            keyboardLimit: 177 * KeyboardParakeetBudget.megabyte,
+            v2Downloaded: true,
+            ultraDownloaded: true
+        )
+        XCTAssertEqual(plan, .twoLanguage)
+        XCTAssertNil(plan.modelChoice, "Apple Speech, two languages, in the keyboard")
+
+        let reason = KeyboardSelfDictation(defaults: defaults).handoffReason(osMajorVersion: 26, includeRecentHandoff: false)
+        XCTAssertNil(reason, "nothing about the multilingual model sends the dictation to Hex")
+        XCTAssertEqual(
+            DictationRoute.resolve(
+                hasFullAccess: true, isModelInstalled: true, isWarmAvailable: false,
+                localAvailable: reason == nil, opensHexReason: reason
+            ),
+            .inKeyboard
+        )
+    }
+
     func testOnlyASwitchTurnedOffDeletesTheMultilingualModelAtLaunch() {
         let settings = MultilingualParakeetSettings(defaults: defaults)
         XCTAssertFalse(settings.isTurnedOff, "never set: nothing to delete")
@@ -2089,7 +2237,11 @@ final class DictationControllerTests: XCTestCase {
 
     func testALongDictationGoesToApplesEngineWhichStreamsIt() {
         let mb = KeyboardParakeetBudget.megabyte
-        XCTAssertEqual(KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60), 54 * mb, "24 MB and 0.5 MB a second")
+        XCTAssertEqual(
+            KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60),
+            31 * mb + mb / 2,
+            "24 MB and 0.125 MB a second once capture downsamples to 16 kHz"
+        )
         // The iPhone 17 Pro's keyboard after many dictations: 91 MB of its 177 MB.
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 60))
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 90))
@@ -2097,11 +2249,14 @@ final class DictationControllerTests: XCTestCase {
             KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 91),
             "longer than 90 s goes to Apple's engine, whatever the room"
         )
+        // Streaming 16 kHz capture frees ~35-40 MB of post-stop resample buffers, so 50 MB free now fits 60-90 s.
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 90))
         XCTAssertFalse(
-            KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60),
-            "a keyboard with less room: 60 s needs 54 MB"
+            KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 60),
+            "a keyboard at the 131 MB floor with 30 MB free: 60 s needs 31.5 MB"
         )
-        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 40))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 40))
         XCTAssertFalse(
             KeyboardParakeetBudget.allowsTranscription(footprint: 20 * mb, available: 0, audioSeconds: 120),
             "the cap holds where iOS sets no limit (the simulator)"

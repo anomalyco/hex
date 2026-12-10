@@ -161,12 +161,26 @@ struct Entry {
     /// The shot as sharp as it was taken, while the card is still larger
     /// than its own picture; dropped once it lands.
     sharp: Option<rune::Image>,
+    /// A recording's first frame, as sharp, kept for the editor to open on:
+    /// a shot's editor reads its PNG at once, but a recording's takes a
+    /// second to read its movie, and would show the thumbnail until then.
+    poster: Option<rune::Image>,
     /// A short note on it and the animation seconds it appeared.
     note: Option<(String, f64)>,
     lent: Lent,
     /// Animation seconds it last began waiting untouched, for Labs ›
     /// Auto-close screenshot cards; none while it can't close itself.
     idle: Option<f64>,
+}
+
+impl Entry {
+    /// The sharpest picture of it in memory, which the editor opens on.
+    fn opens_on(&self) -> &rune::Image {
+        self.sharp
+            .as_ref()
+            .or(self.poster.as_ref())
+            .unwrap_or(&self.shot.image)
+    }
 }
 
 /// A card open in the editor: the editor draws its shot from where the
@@ -287,6 +301,7 @@ impl Cards {
     fn push(&mut self, shot: Shot, capture: Option<[f32; 4]>, sharp: Option<rune::Image>) -> u64 {
         self.next += 1;
         let id = self.next;
+        let poster = sharp.clone().filter(|_| shot.recording.is_some());
         self.cards.push(Entry {
             id,
             shot,
@@ -294,6 +309,7 @@ impl Cards {
             launch: Launch::new(capture.is_some()),
             drawn: Cell::new(false),
             sharp,
+            poster,
             note: None,
             lent: Lent::No,
             idle: None,
@@ -350,6 +366,7 @@ impl Cards {
         if let Some(mut card) = self.remove(id) {
             card.note = None;
             card.sharp = None;
+            card.poster = None;
             card.lent = Lent::No;
             card.idle = None;
             self.closed.push(card);
@@ -486,7 +503,7 @@ impl Cards {
         };
         let path = card.shot.path.clone();
         let preview = editor::CardPreview {
-            image: card.sharp.as_ref().unwrap_or(&card.shot.image).clone(),
+            image: card.opens_on().clone(),
             size: card.shot.full_size.unwrap_or(card.shot.size),
             scale: card.shot.scale.max(1.0),
             display_id: self.display_id,

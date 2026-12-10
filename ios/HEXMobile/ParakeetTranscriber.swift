@@ -12,6 +12,10 @@ protocol LocalTranscribing: Actor {
     var languageName: String { get }
     /// The BCP 47 identifier of the language it transcribes.
     var languageIdentifier: String { get }
+    /// The language (BCP 47) the last transcript came out in when it differs from
+    /// `languageIdentifier`: Labs › Two-language dictation's second language, when its
+    /// reading held most of the audio. Nil otherwise.
+    var lastTranscriptLanguage: String? { get }
 
     func prepare(
         progressHandler: @escaping @Sendable (ModelPreparationProgress) -> Void
@@ -26,6 +30,8 @@ extension LocalTranscribing {
 
     /// English unless the engine says otherwise.
     var languageIdentifier: String { "en-US" }
+
+    var lastTranscriptLanguage: String? { nil }
 
     /// Engines without a recognition hint ignore the list and transcribe exactly as before.
     nonisolated func transcribe(_ audioURL: URL, vocabulary: [String]) async throws -> String {

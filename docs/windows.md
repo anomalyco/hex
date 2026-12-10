@@ -297,6 +297,16 @@ hex app
   raw keyboard input plus Hex's own `WH_KEYBOARD_LL` hook made Windows stop
   calling every app's low-level keyboard hook while a Hex window was in
   front, so NVDA's Insert and Caps Lock commands did nothing there (#3348).
+- The listener's watchdog (`windows/input/watchdog.rs`) re-arms the
+  keyboard and mouse hooks when the session's input stops reaching them.
+  A streak's first line logs the app in front (file name only), whether it
+  is elevated (`yes`, `no`, `refused` when Windows will not show Hex its
+  token, or `unknown`), and how long the hooks were silent; the recovery
+  line logs the streak's length. Only when the window's token says
+  elevated and Hex's says not does the watchdog log that once and skip the
+  re-arm, since Windows keeps that input from Hex's hooks. A refused token
+  proves no extra rights (anti-cheat, protected processes, another
+  account), so it re-arms as before (#3633).
 - The window gets the executable's icon from Rune's `App::on_window` hook
   (its HWND through `WindowHandle::with_raw_handle`) for the taskbar,
   Alt-Tab, and the caption. The native title bar keeps its icon and title,
@@ -369,6 +379,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | Vocabulary as Whisper and Qwen3-ASR's context prompt | Implemented |
 | Release microphone while idle | Implemented; mutually exclusive with audio pre-roll, as documented in Settings |
 | Digital-silence recovery | Implemented; a dictation whose every sample is zero reopens the microphone, and that device's next opens try the other capture path (cpal's default format, or the direct WASAPI mix-format path) for the rest of the session (#3228) |
+| Interrupted dictation keep | Implemented; a shortcut dictation whose microphone stops mid-recording keeps the audio heard before the loss, transcribes it, saves it to History, and copies it instead of pasting, as on macOS. One with nothing worth keeping plays the error sound and shows the HUD's failed state (#3629) |
 | While-dictating audio control (mute other apps or pause media) | Implemented via WASAPI session volumes and GSMTC |
 | Signed automatic self-update for managed installs | Implemented for x64 and ARM64; the same ed25519 key and `https://anoma.ly/hex/files` origin as Linux, one feed per architecture, activating into a user-local versions directory. Checks 10 s after launch and every 6 h (or Check for updates); a staged update shows Restart to update in the tray menu and the window's sidebar footer, and the tray tooltip says an update is available. Source builds keep the GitHub release link (Download update); CI test builds never check |
 | Web-domain mode rules and browser context via UI Automation | Implemented; the page URL comes from the browser's UIA document element, bounded so a hung provider degrades to application-only context. Meeting detection reads the microphone-holding browser's own windows the same way (titles first, then document addresses, one read in flight within a 2 s deadline, never searching a page's content), so a Meet or Teams page is named by its site |
@@ -399,10 +410,11 @@ the lab adds
 the default distribution's registration and a Linux workspace path for
 `x-opencode-directory`. With the lab on, a WSL service that answers is used
 ahead of a Windows one; the Windows service is used when WSL answers nothing.
-Annotate's capture sends use the same service: the prompt's "Recorded at"
-line names the capture folder as a Linux `/mnt/…` path while the summary
-header keeps the Windows path. Off, Hex reads only the
-Windows registration and an OpenCode in WSL isn't found.
+Annotate's capture sends use the same service: the summary header and the
+prompt's "Recorded at" line both name the capture folder as a Linux `/mnt/…`
+path. Annotate's Copy and Paste keep the Windows path in the header and add
+an "Open the folder at /mnt/…" line under it while that service answers.
+Off, Hex reads only the Windows registration and an OpenCode in WSL isn't found.
 Remaining panes should be added only with their complete Windows behavior;
 empty look-alike screens do not count as parity.
 

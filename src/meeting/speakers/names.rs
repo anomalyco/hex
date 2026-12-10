@@ -43,6 +43,7 @@ impl Named {
         for Speaker {
             id,
             name,
+            voice,
             from,
             key,
         } in self.speakers.0
@@ -52,7 +53,9 @@ impl Named {
                 !taken[*index]
                     && match (key, before.key) {
                         (Some(key), Some(previous)) => key == previous,
-                        (None, None) => before.name == name && before.from == from,
+                        (None, None) => {
+                            before.name == name && before.voice == voice && before.from == from
+                        }
                         _ => false,
                     }
             });
@@ -60,20 +63,36 @@ impl Named {
                 Some((index, before)) => {
                     taken[index] = true;
                     let kept = before.id.clone();
-                    known.0[index].name = name.clone();
+                    known.0[index].name.clone_from(&name);
+                    known.0[index].voice.clone_from(&voice);
                     known.0[index].from = from;
                     kept
                 }
                 None => {
                     taken.push(true);
-                    let kept = known.add(name.clone(), from);
-                    known.0.last_mut().expect("just added").key = key;
-                    kept
+                    match (&name, &voice) {
+                        (Some(named), _) => {
+                            let kept = known.add(named.clone(), from);
+                            let slot = known.0.last_mut().expect("just added");
+                            slot.key = key;
+                            slot.voice.clone_from(&voice);
+                            kept
+                        }
+                        (None, Some(vc)) => {
+                            let kept = known.add_voice(vc.clone());
+                            let slot = known.0.last_mut().expect("just added");
+                            slot.key = key;
+                            slot.from = from;
+                            kept
+                        }
+                        (None, None) => continue,
+                    }
                 }
             };
             ids.push((id, kept.clone()));
             speakers.0.push(Speaker {
                 key,
+                voice,
                 id: kept,
                 name,
                 from,

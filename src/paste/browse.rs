@@ -3,24 +3,44 @@
 //! Its rows are read from the press, so the picker opens the moment the hold
 //! passes, and once open it stays open until a choice, Escape, or a click
 //! outside it. The first rows open it; the deep list replaces them once
-//! read, the selection kept on the item it was on.
-use super::recent::{Entry, Id};
+//! read, the selection kept on the item it was on. The picker never takes
+//! focus, so what's typed while it's open reaches it from the session tap:
+//! letters filter the rows, digits paste one, and ⌘C copies the selection.
+use super::recent::{Entry, Id, Version};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 
+pub(crate) mod filter;
+pub(crate) use filter::Scope;
+
 #[derive(Clone, Default)]
 pub(crate) struct View {
     pub epoch: u64,
     pub revision: u64,
+    /// The rows the scope and the query keep, newest first.
     pub rows: Arc<[Entry]>,
     pub cursor: usize,
     pub open: bool,
+    /// What's typed to filter the rows.
+    pub query: String,
+    pub scope: Scope,
+    /// The scopes this list offers ([`filter::scopes`]).
+    pub scopes: Arc<[Scope]>,
+    /// Every row read, whatever the filter keeps.
+    pub total: usize,
+    /// The Raw view: a dictation's transcript before processing, shown and
+    /// pasted in place of what was pasted.
+    pub raw: bool,
+    /// Closed by ⌘C: the panel copies the selection as it closes.
+    pub copied: bool,
 }
 #[derive(Default)]
 struct State {
     view: View,
+    /// Every row read for this invocation, unfiltered.
+    all: Arc<[Entry]>,
     outcome: Option<Choice>,
     armed: bool,
     /// Rows read before the hold passed, shown once it does.
@@ -30,16 +50,35 @@ struct State {
 }
 pub(crate) enum Choice {
     Cancel,
-    Item(Id),
+    /// Pastes a row, in the version its preview shows.
+    Item(Id, Version),
     /// A capture to open in the editor. Nothing is pasted.
     Open(Id),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Nav {
+    /// Closes the picker without a paste.
     Cancel,
+    /// Clears what's typed, or closes the picker when nothing is.
+    Escape,
+    /// ↑ and ↓: stop at either end.
     Previous,
     Next,
+    /// Paste Last's shortcut again: the next row, past the end to the first.
+    Cycle,
     Commit,
+    /// 1–9: pastes that row while nothing is typed, else types the digit.
+    Digit(u8),
+    Type(char),
+    /// Backspace: the last character typed.
+    Erase,
+    /// ⌘C: copies the selection and closes.
+    Copy,
+    /// Tab: shows (and pastes) a dictation's transcript before processing.
+    Raw,
+    /// ← and →: the scope before or after this one.
+    PreviousScope,
+    NextScope,
 }
 
 impl State {
@@ -49,8 +88,12 @@ impl State {
         self.armed = true;
         self.staged = None;
         self.due = false;
-        self.view.open = false;
-        self.view.rows = Arc::default();
+        self.all = Arc::default();
+        self.view = View {
+            epoch: self.view.epoch,
+            revision: self.view.revision,
+            ..View::default()
+        };
         self.view.epoch
     }
     fn current(&self, epoch: u64) -> bool {
@@ -76,9 +119,50 @@ impl State {
         }
     }
     fn open(&mut self, rows: Vec<Entry>) {
-        self.view.rows = rows.into();
-        self.view.cursor = initial(&self.view.rows);
+        self.all = rows.into();
+        self.refilter(None);
         self.view.open = true;
+    }
+    /// The rows the scope and query keep, the selection on `keep` while
+    /// it's among them, else on the first that fits.
+    fn refilter(&mut self, keep: Option<Id>) {
+        let view = &mut self.view;
+        let rows: Arc<[Entry]> = filter::keep(&self.all, view.scope, &view.query).into();
+        let unfiltered = view.scope == Scope::All && view.query.trim().is_empty();
+        view.cursor = keep
+            .and_then(|id| rows.iter().position(|r| r.row.id == id))
+            .unwrap_or_else(|| if unfiltered { initial(&rows) } else { 0 });
+        view.scopes = filter::scopes(&self.all);
+        view.total = self.all.len();
+        view.rows = rows;
+    }
+    /// The version a paste of `entry` inserts: what its preview shows.
+    fn version(&self, entry: &Entry) -> Version {
+        if self.view.raw && entry.detail.raw_text.is_some() {
+            Version::Raw
+        } else {
+            Version::Cleaned
+        }
+    }
+    fn choose(&mut self, at: usize) {
+        if let Some(entry) = self.view.rows.get(at) {
+            let choice = Choice::Item(entry.row.id.clone(), self.version(entry));
+            self.finish(choice);
+        }
+    }
+    fn step_scope(&mut self, by: isize) {
+        let scopes = &self.view.scopes;
+        let Some(at) = scopes.iter().position(|s| *s == self.view.scope) else {
+            return;
+        };
+        let next = (at as isize + by).clamp(0, scopes.len() as isize - 1) as usize;
+        self.set_scope(scopes[next]);
+    }
+    fn set_scope(&mut self, scope: Scope) {
+        if scope != self.view.scope && self.view.scopes.contains(&scope) {
+            self.view.scope = scope;
+            self.refilter(None);
+        }
     }
     /// The deep list, read after the first rows: it replaces them, and the
     /// selection stays on the item it was on (or, with nothing selected yet,
@@ -95,10 +179,8 @@ impl State {
             .rows
             .get(self.view.cursor)
             .map(|r| r.row.id.clone());
-        self.view.rows = rows.into();
-        self.view.cursor = selected
-            .and_then(|id| self.view.rows.iter().position(|r| r.row.id == id))
-            .unwrap_or_else(|| initial(&self.view.rows));
+        self.all = rows.into();
+        self.refilter(selected);
     }
     fn finish(&mut self, choice: Choice) {
         if self.armed {
@@ -107,6 +189,7 @@ impl State {
             self.outcome = Some(choice);
             self.view.open = false;
             self.view.rows = Arc::default();
+            self.all = Arc::default();
         }
     }
     fn tap(&mut self, epoch: u64) -> bool {
@@ -121,36 +204,67 @@ impl State {
         if !self.armed {
             return false;
         }
-        if matches!(nav, Nav::Cancel) {
+        let typed = !self.view.query.is_empty();
+        if nav == Nav::Cancel || (nav == Nav::Escape && !(self.view.open && typed)) {
             self.finish(Choice::Cancel);
             return true;
         }
         if !self.view.open {
             return false;
         }
-        let n = self.view.rows.len();
+        let (n, cursor) = (self.view.rows.len(), self.view.cursor);
+        // With nothing selected (only cancelled rows), any move selects the first.
+        let selected = cursor < n;
         match nav {
             Nav::Cancel => unreachable!(),
-            Nav::Previous if n > 0 => self.view.cursor = (self.view.cursor + n - 1) % n,
-            Nav::Next if n > 0 => {
-                self.view.cursor = if self.view.cursor >= n {
-                    0
+            Nav::Escape => {
+                self.view.query.clear();
+                self.refilter(None);
+            }
+            Nav::Previous if n > 0 => {
+                self.view.cursor = if selected {
+                    cursor.saturating_sub(1)
                 } else {
-                    (self.view.cursor + 1) % n
+                    0
                 }
             }
-            Nav::Commit => {
-                let choice = self
-                    .view
-                    .rows
-                    .get(self.view.cursor)
-                    .map(|r| Choice::Item(r.row.id.clone()))
-                    .unwrap_or(Choice::Cancel);
-                self.finish(choice);
+            Nav::Next if n > 0 => {
+                self.view.cursor = if selected { (cursor + 1).min(n - 1) } else { 0 }
             }
+            Nav::Cycle if n > 0 => self.view.cursor = if selected { (cursor + 1) % n } else { 0 },
+            // Nothing matches what's typed: Return waits for better words.
+            Nav::Commit if !selected && typed => {}
+            Nav::Commit if !selected => self.finish(Choice::Cancel),
+            Nav::Commit => self.choose(cursor),
+            Nav::Digit(digit) if !typed => self.choose(usize::from(digit.max(1)) - 1),
+            Nav::Digit(digit) => self.type_char(char::from(b'0' + digit.min(9))),
+            Nav::Type(c) => self.type_char(c),
+            Nav::Erase => {
+                if self.view.query.pop().is_some() {
+                    self.refilter(None);
+                }
+            }
+            Nav::Copy if selected => {
+                self.finish(Choice::Cancel);
+                self.view.copied = true;
+            }
+            // Only a row with a raw transcript has a Raw view: Tab on any
+            // other leaves the next one on Cleaned.
+            Nav::Raw if selected && self.view.rows[cursor].detail.raw_text.is_some() => {
+                self.view.raw = !self.view.raw
+            }
+            Nav::PreviousScope => self.step_scope(-1),
+            Nav::NextScope => self.step_scope(1),
             _ => {}
         }
         true
+    }
+    fn type_char(&mut self, c: char) {
+        // A leading space filters nothing; it would only hide the digits.
+        if !(c.is_whitespace() && self.view.query.is_empty()) {
+            self.view.query.push(c);
+            self.refilter(None);
+        }
     }
     fn position(&self, epoch: u64, id: &Id) -> Option<usize> {
         (self.view.open && self.view.epoch == epoch)
@@ -158,15 +272,15 @@ impl State {
             .flatten()
     }
     fn pick(&mut self, epoch: u64, id: Id) {
-        if self.position(epoch, &id).is_some() {
-            self.finish(Choice::Item(id));
+        if let Some(at) = self.position(epoch, &id) {
+            self.choose(at);
         }
     }
     /// A click on a row: it becomes the selection, and a click on the
     /// selection pastes it, so a double click pastes any row.
     fn select(&mut self, epoch: u64, id: Id) {
         match self.position(epoch, &id) {
-            Some(at) if at == self.view.cursor => self.finish(Choice::Item(id)),
+            Some(at) if at == self.view.cursor => self.choose(at),
             Some(at) => self.view.cursor = at,
             None => {}
         }
@@ -262,9 +376,25 @@ pub(crate) fn open_capture(epoch: u64, id: Id) {
 pub(crate) fn dismiss(epoch: u64) -> bool {
     update(|s| s.view.epoch == epoch && s.view.open && s.navigate(Nav::Cancel))
 }
+/// A scope picked with the pointer.
+pub(crate) fn scope(epoch: u64, scope: Scope) {
+    update(|s| {
+        if s.view.epoch == epoch && s.view.open {
+            s.set_scope(scope);
+        }
+    });
+}
+/// The Raw view turned on or off with the pointer.
+pub(crate) fn raw(epoch: u64, on: bool) {
+    update(|s| {
+        if s.view.epoch == epoch && s.view.open {
+            s.view.raw = on;
+        }
+    });
+}
 
 /// A key press the session tap sees while a picker is armed or open.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Key {
     pub code: u16,
     pub repeat: bool,
@@ -274,6 +404,35 @@ pub(crate) struct Key {
     pub trigger_key: bool,
     /// Another of Hex's shortcuts.
     pub other_shortcut: bool,
+    /// ⌘C in the active layout.
+    pub copy: bool,
+    /// The one printable character the key types in the active layout;
+    /// none with ⌘ or ⌃ down.
+    pub typed: Option<char>,
+}
+
+impl Key {
+    /// Whether a press is ⌘C in the active layout (its typed text when the
+    /// layout isn't read yet).
+    pub(crate) fn copies(code: u16, flags: u64, typed: &str) -> bool {
+        use crate::app_settings::{COMMAND_KEY_MASK, CONTROL_KEY_MASK, OPTION_KEY_MASK};
+        flags & (COMMAND_KEY_MASK | CONTROL_KEY_MASK | OPTION_KEY_MASK) == COMMAND_KEY_MASK
+            && crate::keyboard::is_command_char(code, 'c')
+                .unwrap_or_else(|| typed.eq_ignore_ascii_case("c"))
+    }
+
+    /// The one printable character a press types into the filter; none
+    /// with ⌘ or ⌃ down.
+    pub(crate) fn types(flags: u64, typed: &str) -> Option<char> {
+        use crate::app_settings::{COMMAND_KEY_MASK, CONTROL_KEY_MASK};
+        let mut chars = typed.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if flags & (COMMAND_KEY_MASK | CONTROL_KEY_MASK) == 0 => {
+                (!c.is_control()).then_some(c)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -289,20 +448,34 @@ pub(crate) enum KeyUse {
 }
 
 /// What a key does to the picker. Once open it stays open with every key up:
-/// the arrows, Tab, and Paste Last's key (alone or with its modifiers) move,
-/// Return chooses, Escape closes, and any other key closes and reaches the
+/// ↑ and ↓ move, Paste Last's shortcut moves on round the list, Return
+/// pastes, 1–9 paste that row, ⌘C copies, Tab shows the raw transcript, ←
+/// and → change the scope, typing filters (Backspace erases), and Escape
+/// clears what's typed, then closes. Any other key closes and reaches the
 /// app.
 pub(crate) fn key_use(key: Key, open: bool) -> KeyUse {
     match key.code {
-        53 => KeyUse::Nav(Nav::Cancel),
+        53 => KeyUse::Nav(Nav::Escape),
+        _ if key.copy => KeyUse::Nav(Nav::Copy),
         _ if key.other_shortcut => KeyUse::Close,
-        125 | 48 => KeyUse::Nav(Nav::Next),
+        125 => KeyUse::Nav(Nav::Next),
         126 => KeyUse::Nav(Nav::Previous),
         36 | 76 => KeyUse::Nav(Nav::Commit),
         _ if open && key.trigger_key && key.repeat => KeyUse::Swallow,
-        _ if open && key.trigger_key => KeyUse::Nav(Nav::Next),
+        _ if open && key.trigger => KeyUse::Nav(Nav::Cycle),
         _ if key.trigger => KeyUse::Pass,
-        _ => KeyUse::Close,
+        _ if !open => KeyUse::Close,
+        48 => KeyUse::Nav(Nav::Raw),
+        51 => KeyUse::Nav(Nav::Erase),
+        123 => KeyUse::Nav(Nav::PreviousScope),
+        124 => KeyUse::Nav(Nav::NextScope),
+        _ => match key.typed {
+            Some(c) => match c.to_digit(10) {
+                Some(digit @ 1..=9) => KeyUse::Nav(Nav::Digit(digit as u8)),
+                _ => KeyUse::Nav(Nav::Type(c)),
+            },
+            None => KeyUse::Close,
+        },
     }
 }
 /// What an Annotate capture records of the session's input while the
@@ -376,7 +549,7 @@ mod tests {
         assert_eq!(s.view.cursor, 2);
         assert!(s.outcome.is_none() && s.view.open);
         s.select(epoch, row(1).row.id);
-        assert!(matches!(s.outcome.take(), Some(Choice::Item(id)) if id == row(1).row.id));
+        assert!(matches!(s.outcome.take(), Some(Choice::Item(id, _)) if id == row(1).row.id));
         assert!(!s.view.open);
 
         let epoch = s.begin();
@@ -387,6 +560,24 @@ mod tests {
         s.open_capture(epoch, capture(2).row.id);
         assert!(matches!(s.outcome.take(), Some(Choice::Open(id)) if id == capture(2).row.id));
         assert!(!s.view.open);
+    }
+    /// Tab shows Raw only on a row that kept a raw transcript.
+    #[test]
+    fn tab_toggles_raw_only_where_there_is_a_raw_transcript() {
+        let mut s = State::default();
+        let epoch = s.begin();
+        s.reveal(epoch);
+        let mut cleaned = row(2);
+        cleaned.detail.raw_text = Some("um note two".into());
+        s.show(epoch, vec![cleaned, row(1)]);
+        s.view.cursor = 1;
+        s.navigate(Nav::Raw);
+        assert!(!s.view.raw, "nothing raw to show");
+        s.view.cursor = 0;
+        s.navigate(Nav::Raw);
+        assert!(s.view.raw);
+        s.navigate(Nav::Raw);
+        assert!(!s.view.raw);
     }
     /// Newest first, as the reader lists them: ids `n - 1` down to 0.
     fn list(n: u64) -> Vec<Entry> {
@@ -411,16 +602,22 @@ mod tests {
         s.extend(epoch, deep.clone());
         assert_eq!(s.view.rows.len(), 300);
         assert_eq!(s.view.rows[s.view.cursor].row.id, selected);
-        // ↑ from the top wraps to the oldest row, which only the deep list has.
+        // ↑ and ↓ stop at either end; Paste Last again goes round, and the
+        // oldest row is one only the deep list has.
         s.view.cursor = 0;
         s.navigate(Nav::Previous);
+        assert_eq!(s.view.cursor, 0);
+        s.view.cursor = 299;
+        s.navigate(Nav::Next);
         assert_eq!(s.view.cursor, 299);
+        s.navigate(Nav::Cycle);
+        assert_eq!(s.view.cursor, 0);
         // A click deep in the list selects that very item; a second pastes it.
         let far = deep[250].row.id.clone();
         s.select(epoch, far.clone());
         assert_eq!(s.view.cursor, 250);
         s.select(epoch, far.clone());
-        assert!(matches!(s.outcome.take(), Some(Choice::Item(id)) if id == far));
+        assert!(matches!(s.outcome.take(), Some(Choice::Item(id, _)) if id == far));
 
         // Read before the hold passed: it waits for the hold, deep.
         let epoch = s.begin();
@@ -533,7 +730,7 @@ mod tests {
         state.show(epoch, vec![cancelled.clone(), row(2)]);
         assert_eq!(state.view.cursor, 1);
         state.navigate(Nav::Commit);
-        assert!(matches!(state.outcome.take(),Some(Choice::Item(id)) if id==row(2).row.id));
+        assert!(matches!(state.outcome.take(),Some(Choice::Item(id, _)) if id==row(2).row.id));
         let epoch = state.begin();
         state.reveal(epoch);
         state.show(epoch, vec![cancelled.clone()]);
@@ -544,7 +741,7 @@ mod tests {
         state.show(epoch, vec![cancelled.clone()]);
         state.navigate(Nav::Next);
         state.navigate(Nav::Commit);
-        assert!(matches!(state.outcome.take(),Some(Choice::Item(id)) if id==cancelled.row.id));
+        assert!(matches!(state.outcome.take(),Some(Choice::Item(id, _)) if id==cancelled.row.id));
     }
     #[test]
     fn escape_and_delayed_click_never_commit_to_another_invocation() {
@@ -560,7 +757,7 @@ mod tests {
         assert!(s.outcome.is_none());
         s.navigate(Nav::Next);
         s.navigate(Nav::Commit);
-        assert!(matches!(s.outcome.take(),Some(Choice::Item(id)) if id==row(1).row.id));
+        assert!(matches!(s.outcome.take(),Some(Choice::Item(id, _)) if id==row(1).row.id));
         s.pick(two, row(2).row.id);
         assert!(s.outcome.is_none());
     }
@@ -602,9 +799,9 @@ mod tests {
         let key = |code, trigger_key, repeat| Key {
             code,
             repeat,
-            trigger: false,
+            trigger: trigger_key,
             trigger_key,
-            other_shortcut: false,
+            ..Key::default()
         };
         let mut hold = Gesture::default();
         let mut s = State::default();
@@ -625,7 +822,7 @@ mod tests {
 
         let open = s.view.open;
         for (k, expected) in [
-            (key(9, true, false), KeyUse::Nav(Nav::Next)),
+            (key(9, true, false), KeyUse::Nav(Nav::Cycle)),
             (key(9, true, true), KeyUse::Swallow),
             (key(125, false, false), KeyUse::Nav(Nav::Next)),
             (key(126, false, false), KeyUse::Nav(Nav::Previous)),
@@ -642,14 +839,179 @@ mod tests {
             key_use(key(36, false, false), open),
             KeyUse::Nav(Nav::Commit)
         );
-        assert_eq!(key_use(key(0, false, false), open), KeyUse::Close);
+        assert_eq!(key_use(key(122, false, false), open), KeyUse::Close);
 
         assert_eq!(
             key_use(key(53, false, false), open),
-            KeyUse::Nav(Nav::Cancel)
+            KeyUse::Nav(Nav::Escape)
         );
-        s.navigate(Nav::Cancel);
+        s.navigate(Nav::Escape);
         assert!(!s.view.open);
         assert!(matches!(s.outcome.take(), Some(Choice::Cancel)));
+    }
+    fn open_on(s: &mut State, rows: Vec<Entry>) -> u64 {
+        let epoch = s.begin();
+        s.reveal(epoch);
+        s.show(epoch, rows);
+        epoch
+    }
+
+    fn said(id: u64, text: &str) -> Entry {
+        let mut entry = row(id);
+        entry.detail.text = text.into();
+        entry.row.preview = text.into();
+        entry
+    }
+
+    /// Keys while the picker is open: what's typed filters, digits paste,
+    /// Tab shows the raw transcript, the arrows change the scope, and ⌘C
+    /// copies; nothing reaches the app. Closed, a stray key still closes it.
+    #[test]
+    fn typing_filters_digits_paste_and_command_c_copies() {
+        let typed = |c| Key {
+            code: 0,
+            typed: Some(c),
+            ..Key::default()
+        };
+        assert_eq!(key_use(typed('l'), true), KeyUse::Nav(Nav::Type('l')));
+        assert_eq!(key_use(typed('V'), true), KeyUse::Nav(Nav::Type('V')));
+        assert_eq!(key_use(typed('3'), true), KeyUse::Nav(Nav::Digit(3)));
+        assert_eq!(key_use(typed('0'), true), KeyUse::Nav(Nav::Type('0')));
+        assert_eq!(key_use(typed('l'), false), KeyUse::Close);
+        let code = |code| Key {
+            code,
+            ..Key::default()
+        };
+        assert_eq!(key_use(code(48), true), KeyUse::Nav(Nav::Raw));
+        assert_eq!(key_use(code(51), true), KeyUse::Nav(Nav::Erase));
+        assert_eq!(key_use(code(123), true), KeyUse::Nav(Nav::PreviousScope));
+        assert_eq!(key_use(code(124), true), KeyUse::Nav(Nav::NextScope));
+        let copy = Key {
+            code: 8,
+            copy: true,
+            other_shortcut: true,
+            ..Key::default()
+        };
+        assert_eq!(key_use(copy, true), KeyUse::Nav(Nav::Copy));
+        assert_eq!(key_use(code(122), true), KeyUse::Close);
+
+        let mut s = State::default();
+        let rows = vec![
+            said(4, "Move the launch review"),
+            said(3, "Thanks, that works"),
+            said(2, "Launch notes for the team"),
+        ];
+        open_on(&mut s, rows.clone());
+        for c in "LAUNCH".chars() {
+            s.navigate(Nav::Type(c));
+        }
+        assert_eq!((s.view.rows.len(), s.view.total), (2, 3));
+        s.navigate(Nav::Next);
+        assert_eq!(s.view.rows[s.view.cursor].row.id, rows[2].row.id);
+        // Typed, a digit is a character, not a paste.
+        s.navigate(Nav::Digit(2));
+        assert!(s.view.rows.is_empty() && s.view.query == "LAUNCH2");
+        // Nothing matches: Return waits, Backspace brings the rows back.
+        s.navigate(Nav::Commit);
+        assert!(s.view.open && s.outcome.is_none());
+        s.navigate(Nav::Erase);
+        assert_eq!(s.view.rows.len(), 2);
+        // Escape clears what's typed, and only then closes.
+        s.navigate(Nav::Escape);
+        assert!(s.view.open && s.view.query.is_empty() && s.view.rows.len() == 3);
+        // Nothing typed: 2 pastes the second row.
+        s.navigate(Nav::Digit(2));
+        assert!(
+            matches!(s.outcome.take(), Some(Choice::Item(id, Version::Cleaned)) if id == rows[1].row.id)
+        );
+
+        // ⌘C closes with the selection to copy; nothing pastes.
+        open_on(&mut s, rows.clone());
+        s.navigate(Nav::Copy);
+        assert!(s.view.copied && !s.view.open);
+        assert!(matches!(s.outcome.take(), Some(Choice::Cancel)));
+        open_on(&mut s, rows.clone());
+        assert!(!s.view.copied, "a new picker starts uncopied");
+        s.navigate(Nav::Escape);
+        assert!(!s.view.open && matches!(s.outcome.take(), Some(Choice::Cancel)));
+    }
+
+    /// A press types one printable character, with Shift or ⌥ but never ⌘
+    /// or ⌃; ⌘C copies, ⌘⌥C doesn't.
+    #[test]
+    fn a_press_types_one_printable_character_and_command_c_copies() {
+        use crate::app_settings::{
+            COMMAND_KEY_MASK, CONTROL_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+        };
+        assert_eq!(Key::types(0, "l"), Some('l'));
+        assert_eq!(Key::types(SHIFT_KEY_MASK, "L"), Some('L'));
+        assert_eq!(Key::types(OPTION_KEY_MASK, "@"), Some('@'));
+        assert_eq!(Key::types(0, " "), Some(' '));
+        assert_eq!(Key::types(COMMAND_KEY_MASK, "l"), None);
+        assert_eq!(Key::types(CONTROL_KEY_MASK, "l"), None);
+        assert_eq!(Key::types(0, "\u{7f}"), None, "Backspace types nothing");
+        assert_eq!(Key::types(0, "\r"), None);
+        assert_eq!(Key::types(0, ""), None);
+        assert_eq!(Key::types(0, "ab"), None);
+        assert!(Key::copies(8, COMMAND_KEY_MASK, "c"));
+        assert!(!Key::copies(8, 0, "c"));
+        assert!(!Key::copies(8, COMMAND_KEY_MASK | OPTION_KEY_MASK, "c"));
+    }
+
+    /// The Raw view pastes the transcript before processing, for a row that
+    /// has one; a row whose words were never processed pastes them as they
+    /// are.
+    #[test]
+    fn the_raw_view_pastes_the_raw_transcript_where_there_is_one() {
+        let mut s = State::default();
+        let mut cleaned = said(2, "Ship it Monday.");
+        cleaned.detail.raw_text = Some("um ship it monday".into());
+        let rows = vec![cleaned.clone(), said(1, "as said")];
+        open_on(&mut s, rows.clone());
+        s.navigate(Nav::Raw);
+        assert!(s.view.raw);
+        s.navigate(Nav::Commit);
+        assert!(
+            matches!(s.outcome.take(), Some(Choice::Item(id, Version::Raw)) if id == cleaned.row.id)
+        );
+        open_on(&mut s, rows.clone());
+        assert!(!s.view.raw, "each picker opens on the cleaned text");
+        s.navigate(Nav::Raw);
+        s.navigate(Nav::Next);
+        s.navigate(Nav::Commit);
+        assert!(matches!(
+            s.outcome.take(),
+            Some(Choice::Item(_, Version::Cleaned))
+        ));
+    }
+
+    /// ← and → step through the scopes this list offers and stop at either
+    /// end; a scope selects its first row, a cancelled one included.
+    #[test]
+    fn the_arrows_step_through_the_scopes_the_list_offers() {
+        let mut s = State::default();
+        let mut cancelled = said(3, "scratch that");
+        cancelled.row.cancelled = true;
+        open_on(&mut s, vec![cancelled.clone(), said(2, "two"), capture(1)]);
+        assert_eq!(s.view.cursor, 1, "a cancelled row waits to be chosen");
+        assert_eq!(
+            &*s.view.scopes,
+            [
+                Scope::All,
+                Scope::Dictations,
+                Scope::Annotations,
+                Scope::Cancelled
+            ]
+        );
+        s.navigate(Nav::PreviousScope);
+        assert_eq!(s.view.scope, Scope::All);
+        for _ in 0..5 {
+            s.navigate(Nav::NextScope);
+        }
+        assert_eq!(s.view.scope, Scope::Cancelled);
+        assert_eq!(s.view.rows.len(), 1);
+        assert_eq!((s.view.cursor, s.view.total), (0, 3));
+        s.navigate(Nav::Commit);
+        assert!(matches!(s.outcome.take(), Some(Choice::Item(id, _)) if id == cancelled.row.id));
     }
 }

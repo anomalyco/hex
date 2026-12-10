@@ -12,7 +12,7 @@ final class CompactValidWordsTests: XCTestCase {
 
     func testPolishMembershipAndOptionalExhaustiveSourceEquivalence() throws {
         let list = try XCTUnwrap(HexWordList.bundled("pl"))
-        XCTAssertEqual(list.byteCount, 1_277_076)
+        XCTAssertEqual(list.byteCount, 1_276_987)
         for word in ["aalborg", "aalborgiem", "aalborgu"] {
             XCTAssertTrue(list.contains(word), word)
         }
@@ -32,6 +32,16 @@ final class CompactValidWordsTests: XCTestCase {
             }
             let micros = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000
             print("HXVB: \(words.count) positives + \(words.count) negatives, \(micros / Double(words.count * 2)) µs/lookup")
+        }
+    }
+
+    /// Words people type that NKJP and ParlaMint never write ("postować", "postuje"):
+    /// `scripts/add-polish-valid-words.py` adds them, so Polish reads them as words instead
+    /// of as new ones (issue #3717).
+    func testPolishKeepsEverydayWordsTheCorpusMisses() throws {
+        let list = try XCTUnwrap(HexWordList.bundled("pl"))
+        for word in ["postować", "postuje", "postuję", "postujesz", "postują"] {
+            XCTAssertTrue(list.contains(word), word)
         }
     }
 

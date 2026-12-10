@@ -3,10 +3,11 @@ use rune::{Env, Runtime};
 use serde_json::Value;
 
 use super::unified::{
-    AnnotateAim, Bar, BarAction, Look, Purpose, READOUT_H, badge_metrics, resolve_annotate_aim,
-    veil_alpha,
+    AnnotateAim, Bar, BarAction, Look, Purpose, READOUT_H, RecordOption, RecordOptions,
+    badge_metrics, resolve_annotate_aim, veil_alpha,
 };
 use super::{Aim, Kind, Mode, PickerState, Scene, tests as classic, view};
+use crate::app_settings::MaxResolution;
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 use crate::capture_host::CaptureTarget;
 
@@ -80,9 +81,27 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         microphones: Some(vec!["Built-in Microphone".into()]),
         load_microphones: empty_mics,
         system_audio: true,
+        options: full_quality(),
+        options_open: false,
         over: false,
         act: noop,
     }
+}
+
+/// A record bar making a 1×, 1080p, 30 fps recording, which it says.
+fn reduced_bar(options_open: bool) -> Bar {
+    let mut bar = sample_bar(Purpose::Record, true);
+    bar.options.set(RecordOption::OneX(true));
+    bar.options
+        .set(RecordOption::MaxResolution(MaxResolution::P1080));
+    bar.options.set(RecordOption::Fps(30));
+    bar.options_open = options_open;
+    bar
+}
+
+/// Every Retina pixel at 60 fps: nothing for the bar to call out.
+fn full_quality() -> RecordOptions {
+    RecordOptions::of(&crate::app_settings::ScreenshotSettings::default())
 }
 
 pub(super) fn unified_state(aim: Aim, bar: Bar) -> PickerState {
@@ -100,7 +119,7 @@ pub(super) fn unified_state(aim: Aim, bar: Bar) -> PickerState {
     state
 }
 
-fn runtime(state: PickerState, dark: bool) -> Runtime<PickerState> {
+pub(super) fn runtime(state: PickerState, dark: bool) -> Runtime<PickerState> {
     let size = (state.scene.size[0], state.scene.size[1]);
     let mut rt = crate::rune_ui::offscreen::runtime(
         state,
@@ -117,7 +136,7 @@ fn runtime(state: PickerState, dark: bool) -> Runtime<PickerState> {
     rt
 }
 
-fn a11y_nodes(tree: &Value) -> Vec<&Value> {
+pub(super) fn a11y_nodes(tree: &Value) -> Vec<&Value> {
     fn walk<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
         out.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
@@ -774,6 +793,24 @@ fn renders_unified_picker_stills() {
             "screen-record",
             classic::aim(Mode::Screen, [640.0, 380.0]),
             sample_bar(Purpose::Record, true),
+        ),
+        (
+            "record-reduced",
+            classic::aim(Mode::Screen, [640.0, 380.0]),
+            reduced_bar(false),
+        ),
+        (
+            "record-options",
+            classic::aim(Mode::Screen, [640.0, 380.0]),
+            Bar {
+                options_open: true,
+                ..sample_bar(Purpose::Record, true)
+            },
+        ),
+        (
+            "record-options-reduced",
+            classic::aim(Mode::Screen, [640.0, 380.0]),
+            reduced_bar(true),
         ),
     ];
     for (name, aim, bar) in cases {

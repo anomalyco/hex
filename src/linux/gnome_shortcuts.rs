@@ -9,7 +9,9 @@ use color_eyre::eyre::Result;
 
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::desktop::host::DesktopShortcuts;
-use crate::linux::gsettings::{gsettings, string_list, string_list_text, string_text};
+use crate::linux::gsettings::{
+    gsettings, string_list, string_list_text, string_text, string_value,
+};
 
 const LIST_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const ENTRY_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
@@ -50,49 +52,61 @@ pub(crate) fn wanted(requested: bool, shortcuts: Option<DesktopShortcuts>) -> Op
 /// Writes Hex's entries for `settings`' shortcuts, starting `hex`, and
 /// removes Hex's entries it no longer has a shortcut for. An entry already
 /// listed keeps its key, which the person may have changed in GNOME Settings.
+/// Only what differs is written: every write makes GNOME's shortcut daemon
+/// rebuild its keys, and a burst of them can leave it holding a stale key
+/// that no shortcut fires through (#3207, #3681).
 pub(crate) fn install(settings: &AppSettings, hex: &std::path::Path) -> Result<()> {
     let entries = entries(settings);
-    let listed = string_list(&gsettings(&["get", LIST_SCHEMA, "custom-keybindings"])?);
+    let listed = listed()?;
     let command_path = hex.to_string_lossy();
     for entry in &entries {
         let path = format!("{ENTRY_SCHEMA}:{BASE}{}/", entry.id);
         let command = format!("{} {}", shell_word(&command_path), entry.arguments);
-        gsettings(&["set", &path, "name", &string_text(entry.name)])?;
-        gsettings(&["set", &path, "command", &string_text(&command)])?;
+        set_if_changed(&path, "name", entry.name)?;
+        set_if_changed(&path, "command", &command)?;
         if !listed.contains(&format!("{BASE}{}/", entry.id)) {
-            gsettings(&["set", &path, "binding", &string_text(&entry.accelerator)])?;
+            set_if_changed(&path, "binding", &entry.accelerator)?;
         }
     }
     let kept = entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
-    write_list(&kept)
+    write_list(&listed, &kept)
 }
 
 /// Removes every entry Hex wrote.
 pub(crate) fn remove() -> Result<()> {
-    write_list(&[])
+    write_list(&listed()?, &[])
+}
+
+fn listed() -> Result<Vec<String>> {
+    Ok(string_list(&gsettings(&[
+        "get",
+        LIST_SCHEMA,
+        "custom-keybindings",
+    ])?))
+}
+
+/// Sets the string `key` of the entry at `path` to `value`, unless it
+/// already holds it.
+fn set_if_changed(path: &str, key: &str, value: &str) -> Result<()> {
+    let current = gsettings(&["get", path, key]).ok();
+    if current.as_deref().and_then(string_value).as_deref() == Some(value) {
+        return Ok(());
+    }
+    gsettings(&["set", path, key, &string_text(value)])?;
+    Ok(())
 }
 
 /// Lists Hex's entries `kept` (and every entry that isn't Hex's) in GNOME's
-/// custom shortcuts, and resets Hex's others.
-fn write_list(kept: &[&str]) -> Result<()> {
-    let listed = string_list(&gsettings(&["get", LIST_SCHEMA, "custom-keybindings"])?);
-    let ours = |path: &str| {
-        ENTRIES
-            .iter()
-            .find(|id| path == format!("{BASE}{id}/"))
-            .copied()
-    };
-    for id in ENTRIES.iter().filter(|id| !kept.contains(id)) {
-        if listed.iter().any(|path| ours(path) == Some(id)) {
-            gsettings(&["reset-recursively", &format!("{ENTRY_SCHEMA}:{BASE}{id}/")])?;
-        }
+/// custom shortcuts, and resets Hex's others. The list is written only when
+/// it changes.
+fn write_list(listed: &[String], kept: &[&str]) -> Result<()> {
+    let (reset, paths) = list_after(listed, kept);
+    for id in reset {
+        gsettings(&["reset-recursively", &format!("{ENTRY_SCHEMA}:{BASE}{id}/")])?;
     }
-    let mut paths = listed
-        .iter()
-        .filter(|path| ours(path).is_none())
-        .cloned()
-        .collect::<Vec<_>>();
-    paths.extend(kept.iter().map(|id| format!("{BASE}{id}/")));
+    if paths == listed {
+        return Ok(());
+    }
     let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
     gsettings(&[
         "set",
@@ -101,6 +115,40 @@ fn write_list(kept: &[&str]) -> Result<()> {
         &string_list_text(&paths),
     ])?;
     Ok(())
+}
+
+/// For GNOME's custom shortcut list `listed`: Hex's listed entries to reset
+/// (those not `kept`), and the list with only Hex's `kept` entries. Entries
+/// keep their order, so an unchanged list comes back equal.
+fn list_after(listed: &[String], kept: &[&str]) -> (Vec<&'static str>, Vec<String>) {
+    let ours = |path: &str| {
+        ENTRIES
+            .iter()
+            .find(|id| path == format!("{BASE}{id}/"))
+            .copied()
+    };
+    let mut reset = Vec::new();
+    let mut paths = Vec::new();
+    for path in listed {
+        match ours(path) {
+            Some(id) if !kept.contains(&id) => {
+                if !reset.contains(&id) {
+                    reset.push(id);
+                }
+            }
+            // Only Hex's own duplicates go; the person's entries stay as
+            // they are.
+            Some(_) if paths.contains(path) => {}
+            _ => paths.push(path.clone()),
+        }
+    }
+    for id in kept {
+        let path = format!("{BASE}{id}/");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    (reset, paths)
 }
 
 /// Hex's entries for the shortcuts `settings` records. A shortcut GNOME
@@ -239,6 +287,52 @@ mod tests {
         assert_eq!(wanted(true, None), None);
         assert_eq!(wanted(false, Some(DesktopShortcuts::Commands)), Some(false));
         assert_eq!(wanted(false, None), Some(false));
+    }
+
+    /// #3681: a restart with the same shortcuts leaves GNOME's list as it
+    /// was, so nothing is written; only Hex's dropped entries are reset.
+    #[test]
+    fn an_unchanged_list_is_left_alone() {
+        let own = |name: &str| format!("{BASE}{name}/");
+        let listed = [
+            own("custom0"),
+            own("hex-dictation"),
+            own("custom1"),
+            own("hex-paste-last"),
+        ];
+        let (reset, paths) = list_after(&listed, &["hex-paste-last", "hex-dictation"]);
+        assert!(reset.is_empty());
+        assert_eq!(paths, listed);
+
+        let (reset, paths) = list_after(&listed, &["hex-dictation", "hex-model-switch"]);
+        assert_eq!(reset, ["hex-paste-last"]);
+        assert_eq!(
+            paths,
+            [
+                own("custom0"),
+                own("hex-dictation"),
+                own("custom1"),
+                own("hex-model-switch"),
+            ]
+        );
+
+        let (reset, paths) = list_after(&listed, &[]);
+        assert_eq!(reset, ["hex-dictation", "hex-paste-last"]);
+        assert_eq!(paths, [own("custom0"), own("custom1")]);
+
+        // A duplicate of Hex's goes; a duplicate of the person's stays.
+        let doubled = [
+            own("custom0"),
+            own("hex-dictation"),
+            own("custom0"),
+            own("hex-dictation"),
+        ];
+        let (reset, paths) = list_after(&doubled, &["hex-dictation"]);
+        assert!(reset.is_empty());
+        assert_eq!(
+            paths,
+            [own("custom0"), own("hex-dictation"), own("custom0")]
+        );
     }
 
     #[test]

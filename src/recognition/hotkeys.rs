@@ -66,6 +66,10 @@ pub(super) struct Hotkeys {
     /// Labs › Caps Lock dictation's hands-free toggle. Its binding is empty:
     /// presses arrive from the caps-lock worker, not the shortcut matcher.
     pub(super) caps_lock: DictationHotkey,
+    /// Whether Labs › Caps Lock dictation is on. Its machine takes no input
+    /// while off: an idle machine would track every key and double the
+    /// listener's stale-key recoveries without ever acting on them.
+    pub(super) caps_lock_enabled: bool,
     /// Output metadata for the recording currently in progress, if any.
     pub(super) active: Option<ActiveCapture>,
     /// Whether the listener last saw shortcuts suspended, so that a capture
@@ -83,6 +87,7 @@ impl Hotkeys {
             raw: None,
             extra: std::array::from_fn(|_| None),
             caps_lock,
+            caps_lock_enabled: false,
             active: None,
             suspended: false,
         }
@@ -103,6 +108,32 @@ impl Hotkeys {
             .chain(self.raw.as_mut())
             .chain(Some(&mut self.caps_lock))
             .chain(self.extra.iter_mut().flatten())
+    }
+
+    /// The machines that follow ordinary keyboard input, leaving out a Caps
+    /// Lock machine whose Lab is off. Its presses arrive from the caps-lock
+    /// worker, so tracking keys for it could only duplicate a recovery.
+    fn tracked_machines(&mut self) -> impl Iterator<Item = &mut DictationHotkey> {
+        let caps_lock = self.caps_lock_enabled.then_some(&mut self.caps_lock);
+        std::iter::once(&mut self.dictation)
+            .chain(self.second.as_mut())
+            .chain(self.raw.as_mut())
+            .chain(caps_lock)
+            .chain(self.extra.iter_mut().flatten())
+    }
+
+    /// Follows Labs › Caps Lock dictation, clearing its machine's tracked keys
+    /// as the Lab turns off so a held key from before can never leak into a
+    /// later lock or a stale-key recovery. A recording it no longer serves is
+    /// left for `stop_caps_lock` to cancel, which answers any waiting command.
+    fn set_caps_lock_enabled(&mut self, enabled: bool) {
+        if self.caps_lock_enabled == enabled {
+            return;
+        }
+        self.caps_lock_enabled = enabled;
+        if !enabled {
+            self.caps_lock.forget_tracked_input();
+        }
     }
 
     fn machine(&self, shortcut: Shortcut) -> Option<&DictationHotkey> {
@@ -190,6 +221,15 @@ impl Hotkeys {
             .find_map(DictationHotkey::recording_cancel)
     }
 
+    /// The cancel shortcut a held capture takes by its key alone (Labs ›
+    /// Cancel in any mode), for the tap to keep from the app in front while
+    /// the trigger's modifiers are down.
+    pub(super) fn held_cancel(&self) -> Option<crate::app_settings::RuntimeHotkey> {
+        Shortcut::all()
+            .filter_map(|shortcut| self.machine(shortcut))
+            .find_map(DictationHotkey::held_cancel)
+    }
+
     /// Whether a held capture takes Escape at `now`, for the tap to keep it
     /// from the app in front.
     pub(super) fn takes_escape(&self, now: CaptureInstant) -> bool {
@@ -240,13 +280,13 @@ impl Hotkeys {
     }
 
     pub(super) fn track_key_state(&mut self, event: InputEvent, at: CaptureInstant) {
-        for machine in self.machines() {
+        for machine in self.tracked_machines() {
             machine.track_key_state(event, at);
         }
     }
 
     pub(super) fn recover_stale_keys(&mut self) {
-        self.machines()
+        self.tracked_machines()
             .for_each(DictationHotkey::recover_stale_keys);
     }
 
@@ -261,7 +301,17 @@ impl Hotkeys {
     /// reports true: the caller cancels that recording. The same goes for an
     /// extra shortcut whose row disappears.
     pub(super) fn configure(&mut self, now: CaptureInstant) -> bool {
-        let hotkeys = crate::app_settings::runtime_hotkeys();
+        self.configure_with(crate::app_settings::runtime_hotkeys(), now)
+    }
+
+    /// [`Self::configure`] for explicit shortcuts, so a test need not
+    /// publish them to the whole process.
+    pub(super) fn configure_with(
+        &mut self,
+        hotkeys: crate::app_settings::RuntimeHotkeys,
+        now: CaptureInstant,
+    ) -> bool {
+        self.set_caps_lock_enabled(crate::labs::caps_lock_dictation());
         let raw_cancelled = rebind(&mut self.raw, hotkeys.raw_dictation, now);
         let second_cancelled = rebind(&mut self.second, hotkeys.second_dictation, now);
         let extra_cancelled = self.rebind_extra(hotkeys.extra_dictation, now);
@@ -278,6 +328,9 @@ impl Hotkeys {
             machine.set_double_tap_only(crate::app_settings::double_tap_only());
             machine.set_toggle(crate::app_settings::shortcut_toggle());
             machine.set_cancel(hotkeys.cancel);
+            // Labs › Cancel in any mode: a held Hold capture and a
+            // double-tap lock take the cancel shortcut a toggled one does.
+            machine.set_cancel_in_any_mode(hotkeys.cancel_any_mode);
         }
         // Caps Lock is hands-free by definition: its own machine always
         // treats a press as Toggle, and Escape cancels it in every mode.
@@ -517,6 +570,10 @@ impl Hotkeys {
     ) -> Vec<(Shortcut, HotkeyAction)> {
         let mut actions = Vec::new();
         for shortcut in Shortcut::all() {
+            // A Caps Lock machine whose Lab is off takes no input at all.
+            if shortcut == Shortcut::CapsLock && !self.caps_lock_enabled {
+                continue;
+            }
             let others_recording = self.recording_besides(shortcut);
             let Some(machine) = self.machine_mut(shortcut) else {
                 continue;
@@ -627,6 +684,76 @@ mod tests {
         assert!(extra.lock());
         machines.extra[0] = Some(extra);
         assert_eq!(machines.recording_cancel(), Some(escape));
+    }
+
+    /// Labs › Cancel in any mode: the saved cancel shortcut reaches the
+    /// dictation machine in Hold through `configure`; off, a Hold recording
+    /// still takes none (issue 3399).
+    #[test]
+    fn cancel_any_mode_wires_the_saved_cancel_key_into_a_hold_recording() {
+        use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers, RuntimeHotkeys};
+        let base = CaptureInstant::ZERO;
+        let trigger = RuntimeHotkey {
+            modifiers: HotkeyModifiers {
+                shift: Some(crate::app_settings::ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key_code: Some(49),
+        };
+        let press = InputEvent::Key {
+            code: 49,
+            down: true,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let release = InputEvent::Key {
+            code: 49,
+            down: false,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let cancel = HotkeyBinding {
+            modifiers: HotkeyModifiers::default(),
+            key: Some(HotkeyKey {
+                code: 105,
+                label: "F13".into(),
+            }),
+        };
+        let cancel_press = InputEvent::Key {
+            code: 105,
+            down: true,
+            flags: crate::app_settings::FUNCTION_KEY_MASK | crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let ms = |millis| base + Duration::from_millis(millis);
+        for armed in [false, true] {
+            let mut machines = hotkeys();
+            machines.configure_with(
+                RuntimeHotkeys {
+                    dictation: trigger,
+                    cancel: Some(cancel.runtime()),
+                    cancel_any_mode: armed,
+                    ..RuntimeHotkeys::default()
+                },
+                base,
+            );
+            assert_eq!(
+                machines.process(press, ms(10)),
+                vec![(Shortcut::Dictation, HotkeyAction::Start)],
+                "a held Hold recording starts"
+            );
+            let actions = machines.process(cancel_press, ms(500));
+            if armed {
+                assert_eq!(
+                    actions,
+                    vec![(Shortcut::Dictation, HotkeyAction::CancelShortcut)],
+                    "the saved cancel key cancels a held Hold recording"
+                );
+                assert!(!machines.any_recording());
+            } else {
+                assert!(actions.is_empty(), "off, the lab changes nothing");
+                assert!(machines.any_recording());
+                machines.suspend_all();
+            }
+            machines.process(release, ms(600));
+        }
     }
 
     #[test]
@@ -796,5 +923,37 @@ mod tests {
             hotkeys.resolve_action(Shortcut::Dictation, HotkeyAction::Finish),
             (false, None)
         );
+    }
+
+    /// Labs › Caps Lock dictation off means its machine takes no input: it
+    /// tracks no keys, so it can never double the listener's stale-key
+    /// recovery, and turning the Lab off forgets anything it tracked before.
+    #[test]
+    fn an_inactive_caps_lock_machine_tracks_no_keys_and_forgets_its_old_ones() {
+        let at = CaptureInstant::ZERO + Duration::from_millis(10);
+        let key_down = |code| InputEvent::Key {
+            code,
+            down: true,
+            flags: 0,
+        };
+        let mut machines = hotkeys();
+
+        machines.set_caps_lock_enabled(true);
+        machines.track_key_state(key_down(48), at);
+        assert_eq!(machines.caps_lock.tracked_key_codes(), vec![48]);
+        assert_eq!(machines.dictation.tracked_key_codes(), vec![48]);
+
+        // Turning the Lab off clears the keys it was tracking.
+        machines.set_caps_lock_enabled(false);
+        assert!(machines.caps_lock.tracked_key_codes().is_empty());
+        assert_eq!(machines.dictation.tracked_key_codes(), vec![48]);
+
+        // While off it takes no input, whether the listener tracks a key or
+        // the shortcut matcher sees one, so no swallowed release can ever
+        // make it report a recovery of its own.
+        machines.track_key_state(key_down(49), at);
+        machines.process(key_down(50), at);
+        assert!(machines.caps_lock.tracked_key_codes().is_empty());
+        assert_eq!(machines.dictation.tracked_key_codes().len(), 3);
     }
 }

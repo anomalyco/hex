@@ -121,6 +121,12 @@ extension AutocorrectEngine {
                 return 0.15 + 0.05 * Double(missed.count - 1)
             }
         }
+        // German: ä, ö and ü typed as ae, oe and ue ("koennen" -> "können"), as cheap as a
+        // missing accent, a little more for each further one, so a guess one letter off
+        // ("kennen") never outranks it.
+        if language == .german, let spelled = Self.umlautsAsDigraphs(target), spelled == source {
+            return 0.15 + 0.05 * Double(target.filter { "äöü".contains($0) }.count - 1)
+        }
         let ds = s.count - t.count
         guard abs(ds) <= 1 else { return nil }
 

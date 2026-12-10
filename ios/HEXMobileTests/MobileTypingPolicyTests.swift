@@ -193,29 +193,34 @@ final class MobileTypingPolicyTests: XCTestCase {
         }
     }
 
-    func testGaussianFallbackKeepsNatScaleAndUsesAnisotropy() throws {
-        let p = TypingDecoder.Parameters()
-        let fallback = SwipeDecoder.KeyGaussian(sigmaX: p.sigmaX, sigmaY: p.sigmaY)
-        XCTAssertEqual(TypingDecoder.gaussianCost(dx: p.sigmaX, dy: p.sigmaY, gaussian: fallback, parameters: p), 1, accuracy: 1e-12)
-        let anisotropic = SwipeDecoder.KeyGaussian(muX: 0.1, muY: -0.1, sigmaX: 0.4, sigmaY: 0.15, rho: 0.3)
-        let center = TypingDecoder.gaussianCost(dx: 0.1, dy: -0.1, gaussian: anisotropic, parameters: p)
-        let horizontal = TypingDecoder.gaussianCost(dx: 0.3, dy: -0.1, gaussian: anisotropic, parameters: p)
-        let vertical = TypingDecoder.gaussianCost(dx: 0.1, dy: 0.1, gaussian: anisotropic, parameters: p)
-        XCTAssertGreaterThan(vertical - center, horizontal - center)
+    func testAllCrossRowAdjacentQwertyCentersStayWithinMaxTapCostAndSwipeKeepsGaussians() throws {
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let p = TypingDecoder.Parameters.tuned(for: "en")
         let keys = try XCTUnwrap(TypingDecoder.Keys(layout: KeyboardLayout(width: 393)))
-        let taps = [try XCTUnwrap(keys.centres["e"])]
-        let isotropic = try XCTUnwrap(TypingDecoder.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: p))
-        let table = try XCTUnwrap(SwipeDecoder.KeyGaussians.bundled("en"))
-        let calibrated = try XCTUnwrap(TypingDecoder.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: p, gaussians: table))
-        XCTAssertNotEqual(isotropic, calibrated)
-        XCTAssertEqual(calibrated[0][Int(try XCTUnwrap(model.codes["e"]))], 0, accuracy: 1e-12)
-        // A non-QWERTY layout must never inherit English thumb calibration.
-        let german = try XCTUnwrap(TypingDecoder.Keys(layout: KeyboardLayout(width: 393, language: .german)))
-        XCTAssertEqual(
-            TypingDecoder.tapCostMatrix(taps: taps, model: model, keys: german, parameters: p, gaussians: table),
-            TypingDecoder.tapCostMatrix(taps: taps, model: model, keys: german, parameters: p)
-        )
+        let rows: [[Character]] = [Array("qwertyuiop"), Array("asdfghjkl"), Array("zxcvbnm")]
+        var rowOf: [Character: Int] = [:]
+        for (r, row) in rows.enumerated() {
+            for ch in row { rowOf[ch] = r }
+        }
+        var checked = 0
+        for (from, fromPt) in keys.centres {
+            guard let r0 = rowOf[from] else { continue }
+            let row = try XCTUnwrap(TypingDecoder.tapCostMatrix(taps: [fromPt], model: model, keys: keys, parameters: p)).first!
+            XCTAssertEqual(row[Int(try XCTUnwrap(model.codes[from]))], 0, accuracy: 1e-12)
+            for (to, toPt) in keys.centres {
+                guard let r1 = rowOf[to], abs(r0 - r1) == 1 else { continue }
+                let dx = abs(fromPt.x - toPt.x) / keys.pitch.width
+                guard dx <= 0.55 else { continue }
+                let cost = row[Int(try XCTUnwrap(model.codes[to]))]
+                XCTAssertLessThanOrEqual(cost, p.maxTapCost, "\(from)->\(to) cost \(cost) exceeds maxTapCost \(p.maxTapCost)")
+                checked += 1
+            }
+        }
+        // 36 directed row-0 <-> row-1 pairs + 14 directed row-1 <-> row-2 pairs.
+        XCTAssertEqual(checked, 50)
+        // SwipeDecoder still loads swipe-fitted en.hxkg untouched.
+        let swipeDecoder = SwipeDecoder(model: model)
+        XCTAssertNotNil(swipeDecoder.keyGaussians)
     }
 
     func testWorkerDiscardsRunningAndQueuedStaleResults() async {
@@ -288,5 +293,281 @@ final class MobileTypingPolicyTests: XCTestCase {
         XCTAssertEqual(actual.text, expected.text)
         XCTAssertTrue(actual.text.contains("the "))
         XCTAssertEqual(background.suggestions, immediate.suggestions, "Space publishes current next-word predictions, not old lexical readings")
+    }
+
+    func testUnknownTwoLetterTokenRequiresTwoExplicitKeepsAcrossSessions() throws {
+        let name = "TwoLetterKeep-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        func makeEngine(context: String = "that ") -> (FixtureTextTarget, FullKeyboardEngine) {
+            let target = FixtureTextTarget(text: context)
+            target.autocapitalizationType = .sentences
+            let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
+            ac.contextModel = model
+            ac.decoder = TypingDecoder(model: model)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
+            engine.width = 402
+            engine.letterOdds = model
+            var now = 1_000.0
+            engine.clock = { now += 0.1; return now }
+            engine.configureForField()
+            return (target, engine)
+        }
+        func typeLowJs(_ engine: FullKeyboardEngine) throws {
+            let jHit = try XCTUnwrap(engine.layout.key(.character("j"))).hitFrame
+            let lowI = CGPoint(x: jHit.minX + 0.5 * jHit.width, y: jHit.minY + 20)
+            let s = try XCTUnwrap(engine.layout.key(.character("s"))).frame
+            let sp = try XCTUnwrap(engine.layout.key(.space)).frame
+            for pt in [lowI, CGPoint(x: s.midX, y: s.midY), CGPoint(x: sp.midX, y: sp.midY)] {
+                engine.touchBegan(id: 1, at: pt)
+                engine.touchEnded(id: 1, at: pt)
+            }
+        }
+
+        // Session 1: revert "is" -> "js" once; pending keeps == 1, not yet learned.
+        let (t1, e1) = makeEngine()
+        try typeLowJs(e1)
+        XCTAssertEqual(t1.text, "that is ")
+        e1.deleteBackward()
+        let revert1 = try XCTUnwrap(e1.suggestions.first { $0.kind == .revert })
+        e1.acceptSuggestion(revert1)
+        XCTAssertEqual(t1.text, "that js")
+        XCTAssertFalse(LearnedWordsStore(defaults: defaults).contains("js"))
+        XCTAssertEqual(LearnedWordsStore(defaults: defaults).pendingCounts(for: "js")?.keeps, 1)
+
+        // Session 2: fresh engine still corrects "that js" -> "that is"; second keep persists it.
+        let (t2, e2) = makeEngine()
+        try typeLowJs(e2)
+        XCTAssertEqual(t2.text, "that is ")
+        e2.deleteBackward()
+        let revert2 = try XCTUnwrap(e2.suggestions.first { $0.kind == .revert })
+        e2.acceptSuggestion(revert2)
+        XCTAssertTrue(LearnedWordsStore(defaults: defaults).contains("js"))
+        XCTAssertNil(LearnedWordsStore(defaults: defaults).pendingCounts(for: "js"))
+
+        // Session 3: once learned after two keeps, "that js" stays literal.
+        let (t3, e3) = makeEngine()
+        try typeLowJs(e3)
+        XCTAssertEqual(t3.text, "that js ")
+
+        // Known two-letter words and 3+ letter words still persist on the first keep.
+        let (_, e4) = makeEngine()
+        e4.autocorrect.suppressAndKeep("jo")
+        e4.autocorrect.suppressAndKeep("id")
+        e4.autocorrect.suppressAndKeep("teh")
+        let store = LearnedWordsStore(defaults: defaults)
+        XCTAssertTrue(store.contains("jo"))
+        XCTAssertTrue(store.contains("id"))
+        XCTAssertTrue(store.contains("teh"))
+
+        // Legacy Pending JSON without `keeps` still decodes cleanly.
+        let legacy = Data(#"{"moonquill":{"sessions":2,"day":20795}}"#.utf8)
+        let decoded = try JSONDecoder().decode([String: LearnedWordsStore.Pending].self, from: legacy)
+        XCTAssertEqual(decoded["moonquill"], LearnedWordsStore.Pending(sessions: 2, keeps: 0, day: 20795))
+
+        // TypingLearning.derive requires two rejections for 2-letter tokens, one for 3+.
+        let derived1 = TypingLearning.derive(from: [
+            TypingJournalCorrection(kind: .undone, typed: "is", final: "js", at: 1),
+            TypingJournalCorrection(kind: .undone, typed: "the", final: "teh", at: 2),
+        ])
+        XCTAssertFalse(derived1.rejected.contains("js"))
+        XCTAssertTrue(derived1.rejected.contains("teh"))
+        let derived2 = TypingLearning.derive(from: [
+            TypingJournalCorrection(kind: .undone, typed: "is", final: "js", at: 1),
+            TypingJournalCorrection(kind: .keptTyped, typed: "is", final: "js", at: 2),
+        ])
+        XCTAssertTrue(derived2.rejected.contains("js"))
+    }
+
+    func testMidWordTypingNeverBlanksSuggestionTailAndRejectsStaleTailTaps() async throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let target = FixtureTextTarget()
+        target.autocapitalizationType = UITextAutocapitalizationType.none
+        let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: nil))
+        ac.decoder = TypingDecoder(model: model)
+        let engine = FullKeyboardEngine(suggestionExecution: .background, target: target, autocorrect: ac)
+        engine.width = 402
+        engine.letterOdds = model
+        var now = 100.0
+        engine.clock = { now += 0.08; return now }
+        engine.configureForField()
+        XCTAssertEqual(engine.suggestions.count, 3, "sentence starters fill all 3 slots")
+
+        var observed: [[KeyboardSuggestion]] = []
+        engine.onChange = { [weak engine] in
+            guard let engine else { return }
+            if observed.last != engine.suggestions {
+                observed.append(engine.suggestions)
+            }
+        }
+
+        func drainStrip() async {
+            engine.suggestionWorker.queue.sync {}
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        for letter in "every" {
+            let frame = try XCTUnwrap(engine.layout.key(.character(String(letter)))).frame
+            let pt = CGPoint(x: frame.midX, y: frame.midY)
+            engine.touchBegan(id: 1, at: pt)
+            engine.touchEnded(id: 1, at: pt)
+            await drainStrip()
+        }
+
+        XCTAssertFalse(observed.isEmpty)
+        for snapshot in observed {
+            XCTAssertGreaterThan(
+                snapshot.count, 1,
+                "mid-word typing must never emit an intermediate 1-slot [keepLiteral] wipe: \(snapshot)"
+            )
+        }
+
+        // Hold the worker busy while typing a new letter; tapping a carried stale tail pill must
+        // be ignored while slot 0 keepLiteral still works.
+        let gate = DispatchSemaphore(value: 0)
+        let started = expectation(description: "worker blocked")
+        engine.suggestionWorker.submit({
+            started.fulfill()
+            gate.wait()
+            return 0
+        }, completion: { _ in })
+        await fulfillment(of: [started], timeout: 5)
+        defer { gate.signal() }
+
+        let prevTail = try XCTUnwrap(engine.suggestions.dropFirst().first)
+        let zFrame = try XCTUnwrap(engine.layout.key(.character("z"))).frame
+        engine.touchBegan(id: 2, at: CGPoint(x: zFrame.midX, y: zFrame.midY))
+        engine.touchEnded(id: 2, at: CGPoint(x: zFrame.midX, y: zFrame.midY))
+        XCTAssertEqual(target.text, "everyz")
+        XCTAssertEqual(engine.suggestions.first?.replacement, "everyz")
+        XCTAssertTrue(engine.suggestions.dropFirst().contains(prevTail), "tail held visually without flashing")
+
+        engine.acceptSuggestion(prevTail)
+        XCTAssertEqual(target.text, "everyz", "stale carried-over tail tap must not corrupt the new buffer")
+
+        // Synchronous rollover border tap must still resolve continuationMass immediately.
+        let mass = engine.continuationMass(model, computeIfMissing: true)
+        XCTAssertNil(mass, "no English continuation after 'everyz', but cache is populated without error")
+
+        // Slot 0 keepLiteral remains tappable while the background worker is still in flight.
+        engine.acceptSuggestion(try XCTUnwrap(engine.suggestions.first))
+        XCTAssertEqual(target.text, "everyz ")
+        let tTarget = FixtureTextTarget()
+        tTarget.autocapitalizationType = UITextAutocapitalizationType.none
+        let tAc = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: nil))
+        tAc.decoder = TypingDecoder(model: model)
+        let tEngine = FullKeyboardEngine(suggestionExecution: .background, target: tTarget, autocorrect: tAc)
+        tEngine.width = 402
+        tEngine.letterOdds = model
+        tEngine.configureForField()
+        let tKey = try XCTUnwrap(tEngine.layout.key(.character("t")))
+        let hKey = try XCTUnwrap(tEngine.layout.key(.character("h")))
+        // Two-thumb rollover: hold 't', press near 'h'/'g' border before releasing 't'.
+        tEngine.touchBegan(id: 1, at: CGPoint(x: tKey.frame.midX, y: tKey.frame.midY))
+        tEngine.touchBegan(id: 2, at: CGPoint(x: hKey.hitFrame.minX - 1, y: hKey.frame.midY))
+        XCTAssertNotNil(tEngine.continuationMass(model), "rollover border tap fills continuationCache immediately")
+        XCTAssertEqual(tEngine.touches[2]?.key.character, "h", "letterOdds still biases toward 'h' after 't' on rollover")
+        tEngine.touchEnded(id: 1, at: CGPoint(x: tKey.frame.midX, y: tKey.frame.midY))
+        tEngine.touchEnded(id: 2, at: CGPoint(x: hKey.hitFrame.minX - 1, y: hKey.frame.midY))
+    }
+
+    func testCenteredCrossRowTyposAutoCorrectAndNearMissesShowInStrip() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        func makeEngine() -> (FixtureTextTarget, FullKeyboardEngine) {
+            let target = FixtureTextTarget()
+            target.autocapitalizationType = UITextAutocapitalizationType.none
+            let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: nil))
+            ac.contextModel = model
+            ac.decoder = TypingDecoder(model: model)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
+            engine.width = 402
+            engine.letterOdds = model
+            var now = 100.0
+            engine.clock = { now += 0.1; return now }
+            engine.configureForField()
+            return (target, engine)
+        }
+        func tapCentered(_ word: String, on engine: FullKeyboardEngine) throws {
+            for ch in word {
+                let kind: KeyKind = ch == " " ? .space : .character(String(ch))
+                let frame = try XCTUnwrap(engine.layout.key(kind)).frame
+                let pt = CGPoint(x: frame.midX, y: frame.midY)
+                engine.touchBegan(id: 1, at: pt)
+                engine.touchEnded(id: 1, at: pt)
+            }
+        }
+
+        let (t1, e1) = makeEngine()
+        try tapCentered("everythjnf ", on: e1)
+        XCTAssertEqual(t1.text, "everything ")
+
+        let (t2, e2) = makeEngine()
+        try tapCentered("versikn ", on: e2)
+        XCTAssertEqual(t2.text, "version ")
+
+        let (t3, e3) = makeEngine()
+        try tapCentered("tversikn", on: e3)
+        XCTAssertTrue(
+            e3.suggestions.dropFirst().contains { $0.replacement.lowercased() == "version" },
+            "tversikn strip should surface 'version' via widened beam + near-miss: \(e3.suggestions)"
+        )
+        try tapCentered(" ", on: e3)
+        XCTAssertEqual(t3.text, "tversikn ", "near-miss must not auto-replace when below autoMargin")
+
+        let (t4, e4) = makeEngine()
+        try tapCentered("suxjss", on: e4)
+        XCTAssertTrue(
+            e4.suggestions.dropFirst().contains { $0.replacement.lowercased() == "sucks" },
+            "suxjss strip should surface 'sucks' as a tappable near-miss: \(e4.suggestions)"
+        )
+        try tapCentered(" ", on: e4)
+        XCTAssertEqual(t4.text, "suxjss ", "near-miss 'sucks' must stay strip-only on space")
+    }
+
+    func testLowercaseRewritePenalizesStrongEnglishProperNouns() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let names = try XCTUnwrap(HexWordList.bundled("en", "names"))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(names.value(of: "lakers")), 90)
+
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: KeyboardLayout(width: 402)))
+        func nudgedLakts() throws -> [CGPoint] {
+            let l = try XCTUnwrap(keys.centres["l"])
+            let a = try XCTUnwrap(keys.centres["a"])
+            let k = try XCTUnwrap(keys.centres["k"])
+            let t = try XCTUnwrap(keys.centres["t"])
+            let r = try XCTUnwrap(keys.centres["r"])
+            let s = try XCTUnwrap(keys.centres["s"])
+            // Nudge 't' 30% toward 'r': without proper-noun penalty, 'lakers' clears autoMargin.
+            let tNearR = CGPoint(x: t.x + 0.30 * (r.x - t.x), y: t.y)
+            return [l, a, k, tNearR, s]
+        }
+
+        let taps = try nudgedLakts()
+        let unpenalized = TypingDecoder(model: model)
+        XCTAssertEqual(unpenalized.decide(taps: taps, typed: "lakts", previous: "have", literalIsValid: false, keys: keys)?.replacement, "lakers")
+
+        var penalized = TypingDecoder(model: model)
+        penalized.properNouns = names
+        XCTAssertNil(
+            penalized.decide(taps: taps, typed: "lakts", previous: "have", literalIsValid: false, keys: keys)?.replacement,
+            "lowercase 'lakts' must not auto-replace into proper noun 'Lakers'"
+        )
+
+        // End-to-end through AutocorrectEngine: lowercase stays literal, exact 'lakers' still capitalises,
+        // and unambiguous proper-noun typos ('mray' -> 'Mary') still correct.
+        let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: nil))
+        ac.contextModel = model
+        ac.decoder = TypingDecoder(model: model)
+        ac.decoderKeys = keys
+        ac.decoderBaselineKeys = keys
+        ac.decoderTaps = taps
+        XCTAssertNil(ac.replacementOnSpace(beforeInput: "we have lakts", field: .text, autocorrectionType: .default))
+        XCTAssertEqual(ac.replacementOnSpace(beforeInput: "we have Lakts", field: .text, autocorrectionType: .default)?.replacement, "Lakers")
+        ac.decoderTaps = try "lakers".map { try XCTUnwrap(keys.centres[$0]) }
+        XCTAssertEqual(ac.replacementOnSpace(beforeInput: "the lakers", field: .text, autocorrectionType: .default)?.replacement, "Lakers")
+        ac.decoderTaps = try "mray".map { try XCTUnwrap(keys.centres[$0]) }
+        XCTAssertEqual(ac.replacementOnSpace(beforeInput: "ask mray", field: .text, autocorrectionType: .default)?.replacement, "Mary")
     }
 }

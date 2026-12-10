@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use screencapturekit::shareable_content::SCShareableContent;
 
-use super::MovieQuality;
+use super::{MovieCodec, MovieQuality};
 use crate::log::scrawl_log;
 use crate::model::{CaptureMode, TargetInfo};
 
@@ -63,29 +63,46 @@ pub(super) fn offset_ms(started: capture_core::HostTime, at_ns: u64) -> u64 {
         / 1_000_000
 }
 
-/// What a capture of `target` records: its window while it's listed, else its display (or the
-/// first one), as the area for a region.
-pub(super) fn recording_source(
+/// What a capture of `target` records: its window, else its display (or the first one), as the
+/// area for a region.
+fn recording_source(
     content: &SCShareableContent,
     target: &TargetInfo,
     region_rect: [f64; 4],
-) -> Option<capture_core::Source> {
-    if let Some(window_id) = target.window_id
-        && content.windows().iter().any(|w| w.window_id() == window_id)
-    {
-        return Some(capture_core::Source::Window(window_id));
+) -> Result<capture_core::Source, String> {
+    let windows: Vec<u32> = content.windows().iter().map(|w| w.window_id()).collect();
+    let displays: Vec<u32> = content.displays().iter().map(|d| d.display_id()).collect();
+    source_among(target, region_rect, &windows, &displays)
+}
+
+/// [`recording_source`] among the `windows` and `displays` there are to record. A window that
+/// has closed since it was picked is an error: recording the display behind it instead would
+/// film everything else on the screen.
+pub(super) fn source_among(
+    target: &TargetInfo,
+    region_rect: [f64; 4],
+    windows: &[u32],
+    displays: &[u32],
+) -> Result<capture_core::Source, String> {
+    if let Some(window_id) = target.window_id {
+        if windows.contains(&window_id) {
+            return Ok(capture_core::Source::Window(window_id));
+        }
+        return Err(
+            "The window closed before the recording started, so nothing was recorded".to_owned(),
+        );
     }
-    let display = content
-        .displays()
-        .into_iter()
-        .find(|d| d.display_id() == target.display_id)
-        .or_else(|| content.displays().into_iter().next())?
-        .display_id();
+    let display = displays
+        .iter()
+        .find(|id| **id == target.display_id)
+        .or_else(|| displays.first())
+        .copied()
+        .ok_or_else(|| "the selected display is no longer available".to_owned())?;
     if target.mode != CaptureMode::Region {
-        return Some(capture_core::Source::Display(display));
+        return Ok(capture_core::Source::Display(display));
     }
     let [x, y, width, height] = region_rect;
-    Some(capture_core::Source::Region {
+    Ok(capture_core::Source::Region {
         display,
         rect: capture_core::Rect {
             x,
@@ -107,7 +124,7 @@ pub(super) fn recording_long_edge(mode: CaptureMode) -> u32 {
 }
 
 /// The movie's size, encoder, and frame rate: compact H.264 for agents at
-/// [`RECORDING_FPS`], or HEVC at the size, frame rate, and quality asked.
+/// [`RECORDING_FPS`], or the codec, size, frame rate, and quality asked.
 /// `points` is the source's size in points.
 pub(super) fn recording_plan(
     source: capture_core::Source,
@@ -129,7 +146,10 @@ pub(super) fn recording_plan(
             capture_core::SourcePlan {
                 source,
                 long_edge: size.long_edge_for(points),
-                encoder: capture_core::Encoder::Hevc,
+                encoder: match size.codec {
+                    MovieCodec::H264 => capture_core::Encoder::H264,
+                    MovieCodec::Hevc => capture_core::Encoder::Hevc,
+                },
                 quality: f64::from(size.quality.min(100)) / 100.0,
             },
             size.fps.clamp(1, RECORDING_FPS),
@@ -146,8 +166,9 @@ pub(super) fn start_recording(
     exclude: capture_core::Exclusions,
     quality: MovieQuality,
 ) -> Result<(capture_core::Recording, PathBuf), String> {
-    let source = recording_source(content, target, region_rect)
-        .ok_or_else(|| "the selected window or display is no longer available".to_owned())?;
+    let source = recording_source(content, target, region_rect).inspect_err(|error| {
+        scrawl_log(format!("Could not start the screen recording: {error}"));
+    })?;
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("invalid recording output path".to_owned());
     };

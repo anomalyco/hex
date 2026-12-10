@@ -346,7 +346,7 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
             );
         }
         match plan.selection {
-            Selection::InUse => {}
+            Selection::InUse | Selection::Silent => {}
             Selection::Unlisted => tracing::info!(
                 selected = request.selected_device.as_deref(),
                 "the saved microphone is not connected; using the system default"

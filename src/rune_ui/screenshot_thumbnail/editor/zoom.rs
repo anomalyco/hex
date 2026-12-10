@@ -18,7 +18,7 @@ use rune::{Anim, El, Spring, Transition, Tx, el};
 
 use super::super::flight::{FLY, FLY_OUT, Flight, lifted, mix};
 use super::super::{Lent, RADIUS as CARD_RADIUS, home, lend};
-use super::Editor;
+use super::{Editor, Shot};
 use crate::rune_ui::controls::Paint;
 use crate::rune_ui::glass;
 
@@ -49,9 +49,9 @@ const SHOT_RADIUS: f32 = CARD_RADIUS - super::PAD;
 const UNSEEN_S: f64 = 1.0;
 /// Frame-paced wake while waiting for the editor panel's first frame to draw.
 const POLL_UNSEEN_S: f64 = 1.0 / 120.0;
-/// Cap on the very first moving frame's `dt` so a cold surface or card-hide
-/// hiccup right after frame 0 never turns into a forward lurch.
-const FIRST_STEP_MAX: f64 = 1.0 / 60.0;
+/// Cap on any moving frame's `dt`, so a cold surface, a card-hide hiccup,
+/// or any dropped frame never turns the spring into a sudden lurch.
+const STEP_MAX: f64 = 1.0 / 60.0;
 
 /// The card a shot was opened from.
 #[derive(Clone, Copy, Debug)]
@@ -80,8 +80,6 @@ pub(super) struct Zoom {
     drawn: Cell<bool>,
     /// Animation seconds we first waited for frame 0 to draw.
     unseen_born: Option<f64>,
-    /// True on the first spring step after frame 0 handoff, capping `dt`.
-    first_step: bool,
     stepped: Option<f64>,
     lent: bool,
     /// Animation seconds it landed, in the panel or on its card.
@@ -102,7 +100,6 @@ impl Zoom {
             card_rect: from.rect,
             drawn: Cell::new(false),
             unseen_born: None,
-            first_step: false,
             stepped: None,
             lent: false,
             landed: None,
@@ -127,7 +124,7 @@ impl Zoom {
         self.gone || self.handed_back() || (self.way == Way::In && self.landed.is_some())
     }
 
-    fn flies(&self, now: f64) -> bool {
+    pub(super) fn flies(&self, now: f64) -> bool {
         !self.reduced
             && match self.way {
                 Way::In => self.landed.is_none_or(|at| now - at < CHROME_S),
@@ -164,6 +161,32 @@ impl Editor {
         let [px, py, ..] = layout.panel;
         let [ix, iy, iw, ih] = layout.image;
         [px + ix, py + iy, iw, ih]
+    }
+
+    /// Whether the flying shot is still in the air, entering or leaving.
+    fn shot_flying(&self) -> bool {
+        self.zoom.as_ref().is_some_and(|zoom| zoom.flies(self.now))
+    }
+
+    /// Takes a decoded full-resolution shot. While the card's preview flies
+    /// it is held back, so its texture upload happens on a still frame
+    /// instead of stalling a moving one.
+    pub(super) fn stage_shot(&mut self, shot: Shot) {
+        if self.shot_flying() {
+            self.pending_shot = Some(shot);
+        } else {
+            self.shot = Some(shot);
+        }
+    }
+
+    /// Swaps in the shot held during the flight, once it has landed; true
+    /// when the picture changed.
+    pub(super) fn settle_shot(&mut self) -> bool {
+        if self.pending_shot.is_none() || self.shot_flying() {
+            return false;
+        }
+        self.shot = self.pending_shot.take();
+        true
     }
 
     /// Whether the shot is flying back to its card, or fading, after a
@@ -235,7 +258,6 @@ impl Editor {
             lend(zoom.card, Lent::Away);
             if !zoom.reduced {
                 zoom.stepped = Some(now);
-                zoom.first_step = true;
                 tx.wake_after(Duration::ZERO);
                 return false;
             }
@@ -243,11 +265,7 @@ impl Editor {
         if zoom.reduced {
             return false;
         }
-        let mut dt = super::super::flight::tick(&mut zoom.stepped, now);
-        if zoom.first_step {
-            zoom.first_step = false;
-            dt = dt.min(FIRST_STEP_MAX);
-        }
+        let dt = super::super::flight::tick(&mut zoom.stepped, now).min(STEP_MAX);
         let to = match zoom.way {
             Way::In => shot,
             Way::Out => match home(zoom.card).filter(|_| !zoom.gone) {
@@ -305,6 +323,7 @@ impl Editor {
                 self.zoom = None;
                 self.leaving = None;
                 self.shot = None;
+                self.pending_shot = None;
                 self.clip = None;
                 if let Some(overlay) = &self.overlay {
                     overlay.hide();

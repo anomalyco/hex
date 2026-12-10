@@ -10,6 +10,8 @@ use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, MAX_HEADERS, MAX_PATH_BYTES};
 pub(super) struct HttpRequest {
     pub(super) method: String,
     pub(super) path: String,
+    /// The `Host` header, for the loopback-origin check before the bearer is read.
+    pub(super) host: Option<String>,
     pub(super) authorization: Option<String>,
     pub(super) dictation_token: Option<String>,
     pub(super) stream_token: Option<String>,
@@ -253,6 +255,7 @@ pub(super) fn read_request_until(
     {
         return Err(RequestReadError::Invalid);
     }
+    let mut host = None;
     let mut authorization = None;
     let mut dictation_token = None;
     let mut stream_token = None;
@@ -263,7 +266,12 @@ pub(super) fn read_request_until(
             return Err(RequestReadError::TooLarge);
         }
         let (name, value) = line.split_once(':').ok_or(RequestReadError::Invalid)?;
-        if name.eq_ignore_ascii_case("authorization") {
+        if name.eq_ignore_ascii_case("host") {
+            if host.is_some() {
+                return Err(RequestReadError::Invalid);
+            }
+            host = Some(value.trim().to_owned());
+        } else if name.eq_ignore_ascii_case("authorization") {
             authorization = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("x-hex-dictation-token") {
             if dictation_token.is_some() {
@@ -298,6 +306,7 @@ pub(super) fn read_request_until(
     Ok(HttpRequest {
         method: method.into(),
         path: path.into(),
+        host,
         authorization,
         dictation_token,
         stream_token,

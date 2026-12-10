@@ -18,6 +18,11 @@ hex meetings show 1790003000000-1005 --chapter 2
 hex meetings show latest --srt > call.srt
 hex meetings search 'release schedule'
 hex meetings search --meeting latest 'release schedule'
+hex meetings search pricing --tag Acme --json     # Labs › Meeting tags
+hex meetings list --tag Acme --since 7d --json
+hex meetings tags list --prefix ac --json
+hex meetings tags add 1790000500000-1002 Kickoff
+hex meetings tags remove 1790000500000-1002 Kickoff
 ```
 
 ## History filters apply before the limit
@@ -129,8 +134,33 @@ can't break.
 transcripts and stored notes. Quoted phrases constrain the search. `--meeting ID`
 (exact ID, unique prefix, or `latest`) limits the search to one meeting.
 `--since`, `--until`, and `--limit` (default 10, maximum 50) are supported;
-output is text. Search for a timestamp, then read around it with
-`show --from/--to`.
+output is text, or `MeetingSearch` with `--json`. Search for a timestamp, then
+read around it with `show --from/--to`.
+
+## Meeting tags (Labs)
+
+With Labs › Meeting tags on (`hex labs on meeting-tags`), the commands read and
+write the same tags as the Meetings pane:
+
+- `meetings list --tag NAME` lists only meetings with that tag, and
+  `meetings search QUERY --tag NAME` searches only them; matches are still
+  words in their transcripts and notes, so a meeting tagged `Acme` is searched
+  even if nobody said "Acme". Tags match ignoring case. `--tag` conflicts with
+  `--meeting`.
+- `meetings tags list [--prefix P] [--json]` lists every tag on any meeting,
+  once regardless of case, sorted, with how many meetings carry it; `--prefix`
+  keeps those starting with `P` (ignoring case).
+- `meetings tags add ID TAG` and `meetings tags remove ID TAG` (same IDs as
+  `show`; `--json` prints `{version, id, tags}`) behave like the picker: a tag
+  another meeting has in any case is reused with its spelling, adding a tag the
+  meeting has or removing one it lacks changes nothing, other tags stay, and
+  the exported Markdown's `tags:` frontmatter follows. A recording in progress
+  can't be tagged, and a meeting holds at most 20 tags.
+- Meeting JSON rows (`list`, `show`, `chapters`, `search`) carry `tags`, `[]`
+  for an untagged meeting.
+
+While the lab is off, `--tag` and `meetings tags` refuse with an error and rows
+carry no `tags` field.
 
 Exact stems clearly outrank fuzzy matches. Passages matching every unquoted
 term exactly come first, whatever their scores. Within each tier a prefix
@@ -158,8 +188,13 @@ it (0.3) unless they are common. Neither ever counts as an exact match.
 Debug builds retain `meeting record`, `watch`, `probe`, `transcribe`, and other
 developer commands. Their `meeting list/show` commands use the read-only query
 path too. The plural `meetings` commands are available in release builds.
-Everything above only reads; `meetings delete <id>` goes through the running
-Hex over `/control` ([`cli.md`](cli.md#commands)).
+Everything above only reads, except `meetings tags add`/`remove`, which
+rewrite that meeting's `manifest.json` (and its exported Markdown) on disk
+without contacting the app, which shows the change on its next rescan.
+`meetings delete <id>`, `meetings retranscribe <id>`, and
+`meetings restore-transcript <id>` go through the running Hex over `/control`
+([`cli.md`](cli.md#commands)). A meeting transcribed again in another language
+carries `transcript_language` in its manifest.
 
 ## JSON version 1
 
@@ -173,7 +208,8 @@ is omitted unless Labs › Keep recordings still holds the entry's audio file,
 is omitted without `--from` or `--to`, `chapters`, which is omitted when a
 meeting has none, `chapter`, which is omitted without `--chapter`, and a
 meeting's `speakers` and an entry's `speaker`, which are omitted unless the
-meeting has named speakers (macOS and Windows, `meetings.speaker_names`). `yearly`
+meeting has named speakers (macOS and Windows, `meetings.speaker_names`), and a
+meeting's `tags`, which is omitted while Labs › Meeting tags is off. `yearly`
 is always present in `hex history stats` output, which refuses while Labs ›
 Dictation stats is off.
 JSON goes to stdout; errors go to stderr with a nonzero exit status. Empty
@@ -235,11 +271,13 @@ type Meeting = {
   in_progress: boolean
   transcript_source: "final" | "rolling" | "missing" // older builds also reported "draft"
   warnings: string[]
-  speakers?: { // only when the meeting has named speakers (macOS and Windows, meetings.speaker_names)
+  speakers?: { // only when the meeting has named or voice-clustered speakers (meetings.speaker_names or Labs › Speaker diarization)
     id: string // per meeting, short and opaque ("s1"); never a call app's user id
-    name: string // as the call showed it: untrusted text, cleaned to one plain line
-    from: "call_app" | "calendar" | "user"
+    name: string // cleaned participant name, or "Speaker 1", "Speaker 2", … when separated by voice
+    voice?: number // 1-based anonymous voice cluster number when separated by voice
+    from: "call_app" | "calendar" | "user" | "voice"
   }[]
+  tags?: string[] // only while Labs › Meeting tags is on; [] when untagged
 }
 type MeetingList = {
   version: 1
@@ -268,6 +306,25 @@ type Chapter = {
   summary: string // one line; may be empty
   start_ms: number // relative to the meeting start
   end_ms: number // the next chapter's start, or the meeting's end (now while recording)
+}
+type MeetingSearch = { // hex meetings search --json
+  version: 1
+  query: string
+  meetings_searched: number
+  hits: { // best first, at most --limit
+    meeting: Meeting
+    offset_ms: number | null // relative to the meeting start; null for stored notes
+    speaker: string // "Notes" for stored notes
+    score: number
+    snippet: string // matches wrapped in **
+    matched: string[] // the query terms or phrases the passage matched
+  }[]
+  skipped: { id: string; reason: string }[]
+  truncated: boolean
+}
+type MeetingTags = { // hex meetings tags list --json
+  version: 1
+  tags: { name: string; meetings: number }[]
 }
 type MeetingChapters = {
   version: 1

@@ -48,8 +48,8 @@ use gates::{
     UtteranceSignals, corrected_spans, decide_sandwich_speaker,
     decide_unnamed_speaker_with_signals, has_conflicting_speaker, merge_voice_attributions,
 };
-use wav::WavSpanReader;
 use wordless::{clear_split_conflicts, try_floor_wordless_handoff};
+pub(in crate::meeting::speakers) use {wav::WavSpanReader, wordless::voiced_handoff_bounds};
 
 /// Hard floor below which neutral zero-ring vocalizations abstain unless
 /// VAD-bounded voiced context confirms >= 750 ms of consistent speech.
@@ -70,7 +70,7 @@ const SHORT_SLIDE_HOP_MS: u64 = 100;
 /// (model weights only, zero user data).
 type CachedEmbedder = Mutex<Option<(PathBuf, Arc<CampPlus>)>>;
 
-fn shared_embedder(model_path: &Path) -> Option<Arc<CampPlus>> {
+pub(in crate::meeting::speakers) fn shared_embedder(model_path: &Path) -> Option<Arc<CampPlus>> {
     static LOADED: OnceLock<CachedEmbedder> = OnceLock::new();
     let slot = LOADED.get_or_init(|| Mutex::new(None));
     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -438,7 +438,9 @@ fn bridge_acoustic_sandwiches(
 
 /// For each entry index, returns `(prev_system_end_ms, next_system_start_ms)`
 /// so acoustic padding/expansion never crosses into an adjacent remote utterance.
-fn system_neighbor_bounds(entries: &[TranscriptEntry]) -> Vec<(u64, u64)> {
+pub(in crate::meeting::speakers) fn system_neighbor_bounds(
+    entries: &[TranscriptEntry],
+) -> Vec<(u64, u64)> {
     let mut out = vec![(0_u64, u64::MAX); entries.len()];
     let mut last_sys_end = 0_u64;
     for (i, e) in entries.iter().enumerate() {

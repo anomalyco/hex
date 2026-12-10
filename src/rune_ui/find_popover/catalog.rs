@@ -124,6 +124,13 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     add(g, "microphone", false, tr("Microphone"), "");
     add(
         g,
+        crate::rune_ui::agent_card::Prompt::ALL[0].key(),
+        false,
+        tr("Control with an agent"),
+        tr("Copies a prompt for your agent"),
+    );
+    add(
+        g,
         "microphone-mode",
         false,
         tr("Turn off the mic when not dictating"),

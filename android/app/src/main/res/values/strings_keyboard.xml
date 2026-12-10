@@ -4,6 +4,8 @@
     <string name="keyboard_hint_hold">Hold Hex to talk</string>
     <string name="keyboard_hint_password">Dictation off in password fields</string>
     <string name="keyboard_hint_microphone">Allow the microphone in Hex</string>
+    <!-- Labs › Keyboard › Hardware keyboard: the strip without keys while a Bluetooth or USB keyboard is attached. -->
+    <string name="keyboard_hint_hardware">Tap Hex or press Ctrl+Space to dictate</string>
     <!-- Labs › Keyboard › Voice-only mode's bar. -->
     <string name="voice_only_hint">Say what you want to type</string>
     <string name="voice_only_listening">Listening…</string>
@@ -45,6 +47,8 @@
     <string name="keyboard_more_characters">Show more characters</string>
     <string name="keyboard_type_held">Type %1$s</string>
     <string name="keyboard_space_language_action">Dictation language, %1$s</string>
+    <!-- Labs › Keyboard › Hold space to dictate: TalkBack's long click on the space bar dictates on and off. -->
+    <string name="keyboard_space_dictate_action">Dictate</string>
     <string name="keyboard_transcribing">Transcribing</string>
     <string name="keyboard_recording">Recording</string>
     <string name="keyboard_literal" translatable="false">“%1$s”</string>
@@ -56,8 +60,11 @@
     <string name="keyboard_menu_done">Done</string>
     <string name="keyboard_menu_more" translatable="false">⋯</string>
     <string name="keyboard_numbers_label" translatable="false">\?123</string>
+    <!-- Labs › Keyboard › Arabic layout: Apple's Arabic keyboard's own labels for the same two pages. -->
+    <string name="keyboard_numbers_label_arabic" translatable="false">١٢٣</string>
     <string name="keyboard_numbers">Numbers and symbols</string>
     <string name="keyboard_letters_label" translatable="false">ABC</string>
+    <string name="keyboard_letters_label_arabic" translatable="false">أبج</string>
     <string name="keyboard_letters">Letters</string>
     <string name="keyboard_emoji">Emoji</string>
     <string name="emoji_search_hint">Search emoji</string>
@@ -125,6 +132,7 @@
     <string name="keyboard_paste_english">Paste in English</string>
     <string name="keyboard_paste_spoken">Paste as spoken</string>
     <string name="keyboard_menu_clean">Clean up what I say</string>
+    <string name="keyboard_menu_clean_unavailable">Not for this language</string>
     <string name="keyboard_menu_translate">Translate what I say</string>
     <string name="keyboard_menu_popups">Key pop-ups</string>
     <string name="keyboard_menu_haptics">Key haptics</string>

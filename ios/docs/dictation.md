@@ -289,7 +289,37 @@ preview: with the speech model in keyboard (Parakeet, English's default) the pre
 words are Apple's and the text Parakeet's ("10" can go in as "ten"). The words on screen
 are never what goes in: ✓ (or a tap on the words) while some are still muted throws none
 of what was said away, since the recogniser is stopped and the whole recording is read
-again for the text. **Into field**:
+again for the text. Two passes, by design: the preview is one streaming read (Apple's,
+always the dictation language alone) and the text is a second, full read of the clip
+through the speech model in keyboard (Parakeet V2 or the Multilingual model when the
+keyboard uses it), Labs › Two-language dictation's merge, Clean up what I say, Spoken
+punctuation, Numbers as digits and the style, so numbers, names and wording can come out
+differently, and it is never the same text the preview showed. Settings › Labs › **Show
+what goes in** (off by default, `experiments.showWhatGoesIn`) holds the text it inserts:
+the preview's words become that text the moment it is ready and stay 450 ms before going
+in (`KeyboardLocalDictation.showAndHoldFinalWords`), so the last words seen are the words
+that land. It runs only where the preview showed words, with the keyboard still in front
+(a dictation the keyboard left is held for its next visit), and never on a dictation cut
+short. It applies to in-keyboard dictation, not to a warm session's, whose text goes in
+from the app. Settings › Labs › **Live words from the speech model** (off by default,
+`experiments.parakeetLiveWords`, `ParakeetLiveWordsSettings`) makes the words Parakeet's too,
+when the speech model in keyboard is loaded for the dictation (`KeyboardParakeet.readsLiveWords`;
+never with the 14-language model taking over): `ParakeetLiveTranscriber` replaces Apple's
+recogniser, keeps the capture resampled to 16 kHz, and once there's a second of audio, and
+again each time another second came in, the loaded model reads the whole recording so far
+(`KeyboardParakeet.preview`, one read at a time). Each read replaces the words, all but its
+last two settled and those two the muted tail. Apple's streaming results guess each word from
+the audio heard so far and can start a dictation with nonsense ("Kanju" for "can you"); a read
+of the whole clip doesn't, and its words are the model's that write the text, so the preview
+reads like what goes in, before the style and clean-up. One `BatchWindowReuseContext` per
+recording (FluidAudio 0.18.5): past one 15 s window, windows whose audio a read already
+decoded aren't decoded again. Each read needs the room a transcription of that much audio
+does (`KeyboardParakeetBudget.allowsTranscription`) and is skipped without it; four reads in
+a row that can't run give up, keeping the words shown. Past `longestAudio` (90 s) no more
+reads, since the text is Apple's from there. The dictation's own read waits for a read still
+running and no new one starts meanwhile, so it never goes to Apple's speech recognition for
+"another transcription running". Unmeasured on an iPhone: the reads' battery, heat and how far
+behind the words are. **Into field**:
 the words are typed into the field as they come
 (`LiveFieldTyping`), only the changed tail retyped. It keeps exactly what it typed and
 edits only while the text before the cursor still ends with it; when the dictation's
@@ -465,10 +495,11 @@ else Core ML's compute plan before iOS 27), another transcription runs, the keyb
 memory limit (footprint plus `os_proc_available_memory`) is under 131 MB (V2 and Ultra
 alike: with the model loaded the keyboard records at up to 91 MB, and Ultra's
 transcription rose 9 MB in Hex's keyboard, V2's 16 MB), too little is
-left, the recording is longer than 90 s or there isn't room for it (FluidAudio holds the
-whole recording in memory, about 0.42 MB a second measured, counted at 0.5 MB on top of
-the 24 MB transcription headroom; Apple's speech recognition streams the file, so a long
-dictation goes there and arrives a little later), it hears nothing, or it fails
+left, the recording is longer than 90 s or there isn't room for it (`KeyboardPCMFile`
+downsamples capture chunks incrementally to a 16 kHz mono PCM16 WAV so transcription avoids
+48 kHz resample spikes and maps clips over 15 s in place, counted at 0.125 MB a second on
+top of the 24 MB transcription headroom; Apple's speech recognition streams longer files),
+it hears nothing, or it fails
 (`KeyboardParakeetBudget` has the measured numbers). Core ML keys what it compiled to the files themselves: a model downloaded
 again, or moved, compiles again, so the log calls a load "cold" by its time (5 s or
 more), and moving a legacy folder forgets the app's compile record for it
@@ -479,7 +510,12 @@ downloaded, getting ready in the keyboard, ready, or why the keyboard couldn't u
 too little memory left when it last opened ("It tries again the next time it opens"), no
 Neural Engine, or a load that failed or didn't land on the Neural Engine (with **Try again**,
 which has the keyboard drop its compiled copies and load it again at its next open, even in
-the process that set it aside, via `purgesCompiled`). A keyboard limit under 131 MB says this
+the process that set it aside, via `purgesCompiled`). A load or transcription iOS ended the
+keyboard during (past its memory limit, so the system keyboard showed) is noted in the App
+Group (`KeyboardParakeetKillGuard`, a `ParakeetLoadGuard` per model): after two in a row the
+keyboard keeps that model out for a day on this build and says the load failed, so the next
+keyboard doesn't load it again and end the same way each time it opens; Try again forgets
+them. A keyboard limit under 131 MB says this
 iPhone's keyboard doesn't have the memory for it. Until 2026-11-25 all of these read "The
 keyboard can't use it right now", which stayed up after the cause had passed: only the
 keyboard's next load, the switch or removing the model clears what it said, and unlike
@@ -541,6 +577,13 @@ package content hash, loads on `.cpuOnly`, warms on a serial worker queue, unloa
 warnings or when toggled off, and enforces pure safety invariants (`CleanupV3Safety`) plus
 post-tagger compound, email, 24-hour clock, and developer-token normalization within a
 350 ms–1,000 ms windowed budget while preserving every newline and paragraph break.
+
+While the model isn't on the iPhone, the row under Settings › Dictation › Clean up what I say
+says where its download stands (`CleanupV3ModelStatus`): **Waiting for Wi-Fi (30 MB)** off
+Wi-Fi, with **Download on cellular**, kept in the App Group
+(`experiments.cleanupTagger.cellular`, off until tapped), so a cellular-only iPhone still gets
+it; on Wi-Fi or after the opt-in, **Getting the cleanup model ready (30 MB)**. The row also says
+English cleanup runs in the Hex app, not in the keyboard.
 
 ## Custom vocabulary (Settings › Dictation › Custom vocabulary)
 
@@ -768,7 +811,12 @@ Off by default (`experiments.twoLanguageDictation`, App Group). While on, and wh
 dictation uses Apple Speech's `SpeechTranscriber`, one recording is read twice: in the
 language dictation resolved (unchanged) and in the first other language in Settings ›
 Keyboard › Languages whose base language differs from it, mapped by the same rule the
-keyboard-follow language uses (`LanguageSettings.dictationLanguage(for:)`). Both must
+keyboard-follow language uses (`LanguageSettings.dictationLanguage(for:)`), else the
+iPhone's next preferred language (`AppleSpeechTwoLanguage.secondaryCandidates`): with
+the keyboard on Automatic there was no second language, and an English iPhone's German was
+read only in English, which writes German as German-looking pseudo-words ("über
+dieschbrach, erke nunges sprockhen"). In Hex, Multilingual takes its languages ahead of
+it; the keyboard keeps Two-language over Multilingual (`KeyboardParakeetPlan`, #2526). Both must
 resolve to `SpeechTranscriber`, and the second language's model must already be installed
 (`AssetInventory.status`): dictation never downloads for it, and a language whose
 `SpeechTranscriber` model was set aside as failing is skipped. So the switch does
@@ -797,7 +845,13 @@ winning runs are joined with their own characters, inserting one space at a lang
 change only when neither side has whitespace there. Whenever the second language wins no
 piece, the primary's original text is used unchanged, so Chinese, Thai, punctuation and
 untimed runs are exactly as Apple gave them. The text then runs through the same pipeline
-with the primary language. No second installed language, a second analyzer that throws,
+in the language of the reading that held most of the audio (`Transcript.language`; Hex's
+`lastTranscriptLanguage`, the keyboard's returned `SpeechLanguage`): English's filler rules
+over German text dropped "Er" and "um" ("Er kommt um acht." -> "Kommt acht.").
+A short phrase in the other language inside a sentence is usually lost: each reading glues
+the other language into long, fairly confident words ("weil" + "deployment" ->
+"weilloyment"), so no cut separates it (`testShortEnglishClauseInsideGermanIsLost`, an
+expected failure). No second installed language, a second analyzer that throws,
 or no timed words in either reading dictates exactly as before; a primary reading that
 finished without hearing anything reports empty so its caller throws its own no-speech
 error without transcribing again; with the switch off no two-language work starts.

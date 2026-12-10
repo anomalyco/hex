@@ -1,6 +1,6 @@
 ---
 name: hex
-description: Read Hex's local dictation history and meeting transcripts, or drive Hex dictation, settings, and models from the command line. Use when asked what was said in a meeting, for a transcript or notes, to search past dictations, or to install and manage Hex. Everything is local; Hex has no cloud API.
+description: Read Hex's local dictation history and meeting transcripts, or drive Hex dictation, settings, vocabulary, and models from the command line. Use when asked what was said in a meeting, for a transcript or notes, to search past dictations, to teach Hex a name it mishears, or to install, configure, and manage Hex. Everything is local; Hex has no cloud API.
 ---
 
 # Hex
@@ -19,8 +19,11 @@ hex --version
 hex status --json
 ```
 
-`hex status --json` names what Hex is doing and the OS's capabilities. If
-`hex` is missing on a Mac, the app may still be installed:
+`hex status --json` names what Hex is doing and the OS's capabilities. On a
+Mac, Hex links `hex` into `/opt/homebrew/bin`, `/usr/local/bin`, or
+`~/.local/bin` the first time it launches, and General › Control with an agent
+does it on request. If `hex` is still missing, the app may be installed
+without the link:
 
 ```sh
 ln -s /Applications/Hex.app/Contents/MacOS/hex ~/.local/bin/hex
@@ -68,10 +71,39 @@ History keeps 7 days by default, up to 10,000 entries or 16 MiB. It stores text,
 never audio, unless Keep recordings was turned on. Do not clear history without
 an explicit request: `hex history clear --yes` is permanent.
 
-## Use MCP instead of shelling out
+## Manage vocabulary
 
-If the client supports MCP, prefer the server: it exposes typed tools and never
-starts Hex.
+Vocabulary is the list of names and terms Hex should spell right: people,
+products, projects. A term can carry "sounds like" spellings, which are what a
+transcript shows when Hex mishears it. These commands go through the running
+app, which saves the change as an edit in its window would.
+
+```sh
+hex vocabulary list --json                   # every term with its spellings
+hex vocabulary add OpenCode                  # a term on its own
+hex vocabulary add OpenCode --sounds-like "open code,opencoat"
+hex vocabulary add "Ada Lovelace" --sounds-like "aid a lovelace"
+hex vocabulary remove OpenCode
+```
+
+- `--sounds-like` takes the misheard spellings, comma-separated. There is no
+  other flag: the term is the one positional argument, so quote one with
+  spaces.
+- Adding a term that is already listed merges the new spellings into it, and
+  answers `changed: false` when there are none. Terms match in any case.
+- To find what to add, read `hex history --since 7d --json` and look in
+  `final_text` for a name or word that comes out wrong the same way more than
+  once. Add the right spelling as the term and the wrong ones as
+  `--sounds-like`. One odd transcript is not a pattern.
+- Say what you added. Don't remove or respell a term the person didn't name.
+- Hex has to be running: without it these exit 3 with `not-running`. Start it
+  with `hex start` only if the person asks.
+
+## MCP for apps without a shell
+
+An agent with a shell should run `hex`: it does everything on this page. For a
+client without one (Claude Desktop, Cursor), the MCP server reads meetings
+through typed tools and never starts Hex.
 
 OpenCode, `opencode.json`:
 
@@ -106,7 +138,7 @@ hex start
 hex dictation toggle
 hex dictation stop --print                    # answers with the transcript
 hex transcribe meeting.m4a                   # a file, no app needed
-hex settings list                            # every setting key
+hex settings list --json                     # every setting, its value and kind
 hex settings get dictation_hotkey
 hex settings set dictation_hotkey menu
 hex settings set meetings.enabled true

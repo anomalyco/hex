@@ -518,18 +518,20 @@ fn plan(dir: &Path) -> Plan {
 }
 
 #[test]
-fn an_hevc_movie_refuses_a_microphone_device() {
-    let dir = crate::test_dir::tempdir().unwrap();
-    let mut hevc = plan(dir.path());
-    hevc.sources[0].encoder = crate::Encoder::Hevc;
-    hevc.audio.mic = crate::Mic::Device {
-        id: "any".into(),
-        warmup: Duration::ZERO,
-    };
-    assert!(matches!(
-        crate::Recorder::start(hevc),
-        Err(crate::Error::ConfigureRecording(_))
-    ));
+fn a_movie_hex_encodes_refuses_a_microphone_device() {
+    for encoder in [crate::Encoder::H264, crate::Encoder::Hevc] {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let mut plan = plan(dir.path());
+        plan.sources[0].encoder = encoder;
+        plan.audio.mic = crate::Mic::Device {
+            id: "any".into(),
+            warmup: Duration::ZERO,
+        };
+        assert!(matches!(
+            crate::Recorder::start(plan),
+            Err(crate::Error::ConfigureRecording(_))
+        ));
+    }
 }
 
 #[test]

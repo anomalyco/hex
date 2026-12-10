@@ -16,6 +16,7 @@ extension FullKeyboardEngine {
     func syncDecoderKeys() {
         hitOffsets = [:]
         guard let keys = TypingDecoder.Keys(layout: layout, offsets: tapOffsets) else { return }
+        autocorrect.decoderGeometricKeys = tapOffsets.isEmpty ? keys : TypingDecoder.Keys(layout: layout)
         guard let adaptive = adaptiveTouch?.offsets(for: layout), !adaptive.isEmpty,
               let personal = TypingDecoder.Keys(layout: layout, offsets: adaptive) else {
             autocorrect.decoderKeys = keys
@@ -51,19 +52,26 @@ extension FullKeyboardEngine {
               let pitch = autocorrect.decoderKeys?.pitch, pitch.width > 0, pitch.height > 0 else { return nil }
         let spread = TypingDecoder.Parameters()
         let sx = pitch.width * CGFloat(spread.sigmaX), sy = pitch.height * CGFloat(spread.sigmaY)
-        func cost(_ key: KeyboardKey) -> Double {
-            let offset = Self.letter(of: key).flatMap { hitOffsets[$0] } ?? .zero
+        func cost(_ key: KeyboardKey, shifted: Bool) -> Double {
+            let offset = shifted ? (Self.letter(of: key).flatMap { hitOffsets[$0] } ?? .zero) : .zero
             let dx = (point.x - key.frame.midX - Self.hitShrink * offset.dx) / sx
             let dy = (point.y - key.frame.midY - Self.hitShrink * offset.dy) / sy
             return Double(0.5 * (dx * dx + dy * dy))
         }
+        let personalStock = cost(stock, shifted: true)
+        let stockStock = cost(stock, shifted: false)
         var best = stock
-        var bestCost = cost(stock) - Self.hitMargin
+        var bestCost = personalStock - Self.hitMargin
         for other in layout.keys where other.kind != stock.kind && Self.letter(of: other) != nil {
             let dx = max(other.hitFrame.minX - point.x, 0, point.x - other.hitFrame.maxX)
             let dy = max(other.hitFrame.minY - point.y, 0, point.y - other.hitFrame.maxY)
             guard dx <= Self.hitReach * pitch.width, dy <= Self.hitReach * pitch.height else { continue }
-            let fit = cost(other)
+            let fit = cost(other, shifted: true)
+            // On staggered rows a corner of `stock`'s flat hitFrame can already sit closer to
+            // `other`'s unshifted centre (e.g. `i`'s lower-left corner vs `j`). Compare against
+            // any pre-existing stock advantage so zero/irrelevant offsets never move a border.
+            let stockAdvantage = max(0, stockStock - cost(other, shifted: false))
+            guard personalStock - fit > stockAdvantage + Self.hitMargin else { continue }
             if fit < bestCost {
                 best = other
                 bestCost = fit
@@ -150,7 +158,7 @@ extension FullKeyboardEngine {
         let near = layout.keys.filter {
             $0.character != nil && !$0.isNumberRow && $0.kind != key.kind && Self.distance(from: point, to: $0.hitFrame) < reach
         }
-        guard !near.isEmpty, let continuations = continuationMass(model) else { return key }
+        guard !near.isEmpty, let continuations = continuationMass(model, computeIfMissing: true) else { return key }
         // An accented letter without a key of its own is typed from its base letter's (é from e).
         var mass = [Double](repeating: 0, count: continuations.count)
         let keyed = Set(layout.keys.compactMap { key in
@@ -178,6 +186,28 @@ extension FullKeyboardEngine {
         return best
     }
 
+    /// The word list's next-letter frequencies after the word being typed, or nil when they
+    /// can't help: inside something that isn't a word, or a word the list doesn't have.
+    func continuationMass(_ model: TypingDecoderModel, computeIfMissing: Bool = false) -> [Double]? {
+        guard model === letterOdds else { return nil }
+        let before = typingContext ?? ""
+        let token = AutocorrectEngine.currentToken(in: before)
+        if token == nil, let last = before.last, last.isLetter || last.isNumber || last == "'" { return nil }
+        guard let prefix = model.encode((token ?? "").lowercased()) else { return nil }
+        if prefix.isEmpty {
+            if let cached = wordStartMass { return cached }
+            guard computeIfMissing else { return nil }
+            let mass = model.continuations(after: [])
+            wordStartMass = .some(mass)
+            return mass
+        }
+        if let cache = continuationCache, cache.prefix == prefix { return cache.mass }
+        guard computeIfMissing else { return nil }
+        let mass = model.continuations(after: prefix)
+        continuationCache = (prefix, mass)
+        return mass
+    }
+
     /// Whether a shift press goes down while another finger holds an uncommitted space or
     /// delete: Caps Lock stays on through that quick rollover, as Apple's does.
     func capsLockHoldsThroughRollover(for key: KeyboardKey) -> Bool {
@@ -195,7 +225,8 @@ extension FullKeyboardEngine {
               let space = layout.hitTest(point), space.kind == .space else { return nil }
         let dx = point.x - touch.downPoint.x
         let dy = point.y - touch.downPoint.y
-        guard dy >= 8, dy > abs(dx) else { return nil }
+        let minDY: CGFloat = isMidTappedWord ? 14 : 8
+        guard dy >= minDY, dy > abs(dx) else { return nil }
         var retargeted = touch
         retargeted.claimed = false
         retargeted.key = space

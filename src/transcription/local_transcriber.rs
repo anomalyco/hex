@@ -60,8 +60,24 @@ const COMPARE_SAMPLES: usize = 8 * 16_000;
 /// Settings › Speech engine (`transcription_device`), for every later load.
 static DEVICE: AtomicU8 = AtomicU8::new(0);
 
+/// Whether [`set_device`] ran in this process; a command that never loaded
+/// settings reads the saved choice instead ([`chosen_device`]).
+static DEVICE_SET: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn set_device(device: TranscriptionDevice) {
     DEVICE.store(device as u8, Ordering::Relaxed);
+    DEVICE_SET.store(true, Ordering::Relaxed);
+}
+
+/// Settings › Speech engine as this process applied it, or as saved when it
+/// never loaded settings (`hex model import`), so a gate that depends on it
+/// reads the person's choice. A test starts from Auto.
+pub(crate) fn chosen_device() -> TranscriptionDevice {
+    if DEVICE_SET.load(Ordering::Relaxed) || cfg!(test) {
+        device()
+    } else {
+        crate::app_settings::AppSettings::saved_transcription_device()
+    }
 }
 
 pub(crate) fn device() -> TranscriptionDevice {
@@ -679,8 +695,14 @@ impl LocalTranscriber {
         if self.session.ran_recently() {
             return Ok(());
         }
+        let started = Instant::now();
         self.warm_on_silence()
-            .wrap_err("could not prewarm transcription model")
+            .wrap_err("could not prewarm transcription model")?;
+        tracing::info!(
+            prewarm_ms = started.elapsed().as_millis(),
+            "prewarmed idle local transcription model"
+        );
+        Ok(())
     }
 
     /// Transcribes a complete 16 kHz clip, padded as a dictation's clip is:
@@ -755,6 +777,20 @@ impl LocalTranscriber {
     ) -> Result<crate::transcription::transcript::Transcript> {
         crate::dictation::pad_for_parakeet(&mut samples);
         self.timed(&samples)
+    }
+
+    /// [`Self::transcribe_segments`] in `language` for this run only, on the
+    /// weights already loaded (Labs › Transcribe meetings again).
+    pub(crate) fn transcribe_segments_in(
+        &mut self,
+        samples: Vec<f32>,
+        language: &str,
+    ) -> Result<crate::transcription::transcript::Transcript> {
+        let hint = crate::transcription::models::language_hint(self.selection.model, language);
+        let saved = std::mem::replace(&mut self.options.language, hint);
+        let result = self.transcribe_segments(samples);
+        self.options.language = saved;
+        result
     }
 
     /// Text, segments, and words, in chunks the model takes whole.

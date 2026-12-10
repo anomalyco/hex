@@ -1,7 +1,6 @@
-//! Labs › Screenshots: talking over a shot. Normal dictation shortcuts always
-//! paste where the person is typing, even while a shot's editor is open; only
-//! a dictation explicitly started from the editor's own microphone button
-//! routes its words onto the shot.
+//! Labs › Screenshots: talking over a shot. A dictation the editor armed
+//! routes its words onto the shot; normal dictation shortcuts always paste
+//! where the person is typing, even while a shot's editor is open.
 //!
 //! The listener calls [`started`], [`claim`], and [`ended`] from its own
 //! thread at the dictation's start, finish, and discard or cancel.
@@ -11,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::control::{CaptureAction, PrintReply, PrintedTranscript};
 use crate::rune_ui::screenshot_thumbnail::editor;
-use editor::{Listen, Talk};
+use editor::Listen;
 
 /// Whether the dictation now recording talks over the open shot.
 static OVER: Mutex<Option<Arc<editor::Narration>>> = Mutex::new(None);
@@ -75,35 +74,22 @@ pub(crate) fn claim() -> Option<PrintReply> {
     }
 }
 
-/// The editor's microphone and Escape, through the listener as `hex
-/// dictation` goes. Arms screenshot-narration capture only when starting
-/// from the editor's button.
-pub(crate) fn talk(talk: Talk) {
+/// Escape while a dictation talks over the shot: cancel it through the
+/// listener as `hex dictation` goes, so nothing is transcribed or sent.
+pub(crate) fn cancel() {
+    ARMED.store(false, Ordering::Release);
     let Some(runtime) = crate::macos_rune::runtime() else {
         return;
-    };
-    let action = match talk {
-        Talk::Toggle => {
-            let active = OVER.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-            if !active {
-                ARMED.store(true, Ordering::Release);
-            }
-            CaptureAction::Toggle
-        }
-        Talk::Cancel => {
-            ARMED.store(false, Ordering::Release);
-            CaptureAction::Cancel
-        }
     };
     // The listener answers a reply nobody waits for.
     let (reply, _) = std::sync::mpsc::sync_channel(1);
     if let Err(error) = runtime.recognition(crate::recognition::RecognitionControl::Capture {
-        action,
+        action: CaptureAction::Cancel,
         print: None,
         raw: false,
+        microphone: None,
         reply,
     }) {
-        ARMED.store(false, Ordering::Release);
         tracing::warn!(%error, "could not reach the listener for the screenshot");
     }
 }

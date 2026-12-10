@@ -62,6 +62,25 @@ internal object ContextWords {
     /** Whether [language] has words its context decides. */
     fun decides(language: String) = language in groups
 
+    // Portuguese verbs whose accent makes a noun or adjective ("pratica" or "prática"), and the words
+    // before that say a verb follows: a subject pronoun, an unstressed object pronoun, "não" and a few
+    // adverbs ("ela pratica", "isso me magoa", "não duvida"). The pairs come from the news, where the
+    // noun is far commoner and these words rarely precede either, so they alone turned 95 of 124 such
+    // verbs in Tatoeba sentences outside the held-out set into the noun. Left out: "ira"/"irá" and
+    // "peca"/"peça", whose plain form isn't the verb, and "que", "o", "a" and "nos", which as often
+    // come before a noun.
+    private val ptVerbs = setOf("duvida", "duvidas", "pratica", "praticas", "pratico", "critica", "criticas", "analise",
+        "divida", "calculo", "media", "formula", "anuncio", "noticia", "fabrica", "valida", "numero", "inicio", "estimulo",
+        "copia", "magoa", "negocio", "publica", "publico", "sabia")
+    private val ptVerbCues = setOf("eu", "tu", "ele", "ela", "você", "voce", "vc", "nós", "eles", "elas", "vocês", "voces",
+        "vcs", "gente", "me", "te", "se", "lhe", "lhes", "vos", "não", "nao", "nunca", "jamais", "sempre", "ainda",
+        "também", "tambem", "já")
+
+    /** Whether [word], a Portuguese verb its accent would make a noun, stays a verb because the word
+     * before it, [previous], says a verb follows ("ela pratica", not "ela prática"). */
+    fun keepsVerb(language: String, word: String, previous: String?) = language == "pt" && previous != null &&
+        word.lowercase(java.util.Locale.ROOT) in ptVerbs && previous.lowercase(java.util.Locale.ROOT) in ptVerbCues
+
     /** Whether [typed], a word typed with an accent held for it, stays as typed whatever follows it:
      * in Portuguese, where "é" and "à" are among the commonest words, a held accent is the typist's
      * choice. French and Italian still let the next word revise one ("il à faim" -> "il a faim"). */
@@ -88,6 +107,7 @@ internal object ContextWords {
     fun choice(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
+        if (keepsVerb(model.language, lower, previous)) return null
         val own = cost(model, word, previous, next, startsSentence)
         var best: String? = null
         var bestCost = Double.POSITIVE_INFINITY

@@ -120,7 +120,7 @@ pub(crate) fn open_folder(path: &Path) {
     }
 }
 
-pub(super) fn move_to_trash(path: &Path) -> Result<()> {
+pub(crate) fn move_to_trash(path: &Path) -> Result<()> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     NSFileManager::defaultManager()

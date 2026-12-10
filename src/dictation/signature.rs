@@ -16,26 +16,48 @@ pub const MAX_CHARS: usize = 200;
 /// trimming, the signature is empty after trimming, or the text already ends
 /// with it on a line of its own. The saved signature is trimmed, so its own
 /// edges never add blank lines.
+#[cfg(test)]
 pub fn append(text: &str, signature: &str, enabled: bool) -> Option<String> {
+    append_with(text, signature, enabled, false)
+}
+
+/// [`append`] with the labs' "Put it on the same line" option: `same_line`
+/// ends the message with it ("see you soon x") instead of taking a line of its
+/// own.
+pub fn append_with(text: &str, signature: &str, enabled: bool, same_line: bool) -> Option<String> {
     if !enabled || text.trim().is_empty() {
         return None;
     }
     let signature = signature.trim();
-    if signature.is_empty() || already_signed(text.trim(), signature) {
+    if signature.is_empty() || already_signed(text.trim(), signature, same_line) {
         return None;
     }
-    Some(format!("{text}\n{signature}"))
+    Some(if same_line {
+        format!("{text} {signature}")
+    } else {
+        format!("{text}\n{signature}")
+    })
 }
 
-/// Whether the text already carries the signature as a line of its own: it is
-/// only the signature, or the signature follows a line break with nothing but
-/// spaces or tabs in between. A signature that merely ends a line of prose,
-/// such as "Hex" in "I love Hex", does not make the line signed.
-fn already_signed(text: &str, signature: &str) -> bool {
-    text == signature
-        || text
-            .strip_suffix(signature)
-            .is_some_and(|rest| rest.trim_end_matches([' ', '\t']).ends_with(['\n', '\r']))
+/// Whether the text already carries the signature where the lab would put it:
+/// it is only the signature, the signature follows a line break with nothing
+/// but spaces or tabs in between, or, on the same line, it follows a space.
+/// A signature that merely ends a line of prose, such as "Hex" in "I love
+/// Hex", does not make the line signed on its own line, though it does read
+/// as signed at the end of the same line.
+fn already_signed(text: &str, signature: &str, same_line: bool) -> bool {
+    if text == signature {
+        return true;
+    }
+    let Some(before) = text.strip_suffix(signature) else {
+        return false;
+    };
+    if same_line {
+        before.ends_with([' ', '\t'])
+            || before.trim_end_matches([' ', '\t']).ends_with(['\n', '\r'])
+    } else {
+        before.trim_end_matches([' ', '\t']).ends_with(['\n', '\r'])
+    }
 }
 
 /// Why a saved signature is refused, if it is: it is one line of at most
@@ -173,5 +195,52 @@ mod tests {
     #[test]
     fn a_text_that_is_only_the_signature_is_not_signed_again() {
         assert_eq!(append(DEFAULT_TEXT, DEFAULT_TEXT, true), None);
+        assert_eq!(append_with(DEFAULT_TEXT, DEFAULT_TEXT, true, true), None);
+    }
+
+    #[test]
+    fn on_the_same_line_the_signature_ends_the_message() {
+        assert_eq!(
+            append_with("see you soon", "x", true, true),
+            Some("see you soon x".to_owned())
+        );
+        assert_eq!(
+            append_with("see you soon", "  x  ", true, true),
+            Some("see you soon x".to_owned())
+        );
+        assert_eq!(append_with("see you soon", "x", false, true), None);
+        assert_eq!(append_with("", "x", true, true), None);
+        assert_eq!(append_with("see you soon", "", true, true), None);
+    }
+
+    #[test]
+    fn a_message_already_ending_with_the_signature_is_left_alone_on_either_line() {
+        for text in [
+            "see you soon x",
+            "see you soon  x",
+            "see you soon\tx",
+            "see you soon\nx",
+            "see you soon\n x",
+            "x",
+        ] {
+            assert_eq!(append_with(text, "x", true, true), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn on_the_same_line_prose_ending_with_the_signature_is_signed() {
+        // "x" at the end of a message is the signature, but an own-line "Hex"
+        // at the end of a sentence is not.
+        assert_eq!(append_with("thanks x", "x", true, true), None);
+        assert_eq!(
+            append_with("I love Hex", "Hex", true, true),
+            None,
+            "on the same line, the words already end the message"
+        );
+        assert_eq!(
+            append("I love Hex", "Hex", true),
+            Some("I love Hex\nHex".to_owned())
+        );
+        assert_eq!(append_with("we ship friday, Hex", "Hex", true, true), None);
     }
 }

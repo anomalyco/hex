@@ -308,7 +308,6 @@ let saiyan = 0 // 0..1, drives renderer.setSaiyan
 let powerStage = null // null | charge | on
 let beatIndex = 0
 function targetIntensity() {
-  if (reduced) return 0.06
   if (v.intensity >= 0) return v.intensity
   if (blastStage) return blastStage === "after" ? 0 : 1
   if (!started) return 0
@@ -1568,7 +1567,7 @@ function updateHead(dt) {
   spring(head.lid, lid, 5, 0.9, dt)
   spring(head.squint, squint, 4 * fast, 0.9, dt)
   spring(head.asym, asym, 3, 0.8, dt)
-  const tr = tremble + (blastStage === "windup" ? 7 * clamp(head.t / F.fire, 0, 1) : 0) + (blastStage === "fire" ? 3 : 0) + (powerStage === "charge" && !reduced ? 9 * clamp(head.t / 3, 0, 1) : 0)
+  const tr = reduced ? 0 : tremble + (blastStage === "windup" ? 7 * clamp(head.t / F.fire, 0, 1) : 0) + (blastStage === "fire" ? 3 : 0) + (powerStage === "charge" ? 9 * clamp(head.t / 3, 0, 1) : 0)
   // Dizzy: the head drifts in a shrinking circle.
   spring(head.lx, d.x * lean + Math.sin(time * 47) * tr + wobble * 22 * Math.cos(time * 3.3), 5, 0.45, dt)
   spring(head.ly, d.y * lean * 0.6 + Math.cos(time * 41) * tr * 0.6 + wobble * 12 * Math.sin(time * 3.3), 5, 0.45, dt)
@@ -1592,15 +1591,10 @@ function director(dt) {
   if (!started) return
   if (v.intensity < 0) {
     clock += dt
-    // Reduced motion stays in the calm stage, OpenCode beats included.
-    if (reduced && clock >= arcAt("clipped")) {
-      clock = 0
-      beatIndex = 0
-      for (const b of BEATS) b.spawned = false
-    }
     if (!powerStage && !blastStage && clock >= arcAt("powerup") && clock < arcAt("saiyan")) startPowerUp()
     if (!blastStage && clock >= arcAt("blast")) startBlast()
-    if (clock >= v.cycle) {
+    const cycleLen = reduced ? 88 : v.cycle
+    if (clock >= cycleLen) {
       clock = 0
       blastStage = null
       powerStage = null
@@ -1767,7 +1761,7 @@ function updatePower(dt) {
     hitStop.remaining = 0.08
     cam.trauma = 1
     const hp = headPos()
-    fx.push({ kind: 2, x: 0, y: 0, r: 0, t: 0, k: 0.22 * v.fx, age: 0, life: 0.14 })
+    if (!reduced) fx.push({ kind: 2, x: 0, y: 0, r: 0, t: 0, k: 0.22 * v.fx, age: 0, life: 0.14 })
     fx.push({ kind: 0, x: hp.x, y: hp.y, r: 0, rMax: Math.hypot(W, H) * 0.6, width: 4, t: 0, k: 1, age: 0, life: 0.6 })
     fx.push({ kind: 8, x: hp.x, y: hp.y, vx: 0, vy: -35, r: headR() * 1.15, r0: headR() * 1.15, rMax: headR() * 2.55, t: 0, k: 1.45, seed: 77.7, age: 0, life: 0.72 })
     addBlastLight(hp.x, hp.y, Math.hypot(W, H) * 0.55, 1.65, 0.52)
@@ -1935,7 +1929,7 @@ function finalBlast() {
   audio.sfx("thump", { bus: "impacts", gain: 1, rate: 0.8 })
   hitStop.remaining = 0.12
   cam.trauma = 1
-  fx.push({ kind: 2, x: 0, y: 0, r: 0, t: 0, k: 0.32 * v.fx, age: 0, life: 0.16 })
+  if (!reduced) fx.push({ kind: 2, x: 0, y: 0, r: 0, t: 0, k: 0.32 * v.fx, age: 0, life: 0.16 })
   fx.push({ kind: 0, x: hp.x, y: hp.y, r: 0, rMax: diag, width: 5, t: 0, k: 1.2, age: 0, life: 0.75 })
   fx.push({ kind: 0, x: hp.x, y: hp.y, r: 0, rMax: diag * 0.7, width: 2.5, t: 0, k: 0.8, age: -0.08, life: 0.75 })
   fx.push({ kind: 8, x: hp.x, y: hp.y, vx: 0, vy: -30, r: headR() * 1.35, r0: headR() * 1.35, rMax: headR() * 3.1, t: 0, k: 1.55, seed: 88.8, age: 0, life: 0.82 })
@@ -1948,7 +1942,7 @@ function finalBlast() {
   let kept = 0
   for (const c of live) {
     if (c.state === "dead") continue
-    if (kept < 6) {
+    if (!reduced && kept < 6) {
       kept++
       continue
     }

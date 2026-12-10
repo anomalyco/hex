@@ -245,6 +245,183 @@ final class SwipeDecoderTests: XCTestCase {
         XCTAssertEqual(en.decode(jitterTo, keys: keys).first?.text, "to")
     }
 
+    func testTimedJitteredHairpinAndSlowGlideNeverTriggerFalseRepeats() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        var en = SwipeDecoder(model: model)
+        var extra = SwipeDecoder.ExtraWords()
+        extra.add(
+            AutocorrectEngine.englishContractions, cost: { SwipeDecoder.costOfContraction($0) }, model: model, contractions: true
+        )
+        en.extraWords = extra
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: KeyboardLayout(width: 402, language: .english)))
+        let pitch = SwipeDecoder.Vec(x: Double(keys.pitch.width), y: Double(keys.pitch.height))
+        let pw = Double(keys.pitch.width)
+
+        func jitteredTimed(_ word: String, hz: Double, speedPitchesPerSec: Double, hairpinArcPitch: Double, decelerateTail: Bool = false) -> ([CGPoint], [TimeInterval]) {
+            var centres: [CGPoint] = []
+            for ch in word where ch != "'" {
+                if let c = keys.centres[ch], centres.last != c { centres.append(c) }
+            }
+            var waypoints: [(pt: CGPoint, slow: Bool)] = [(centres[0], false)]
+            for i in 1..<(centres.count - 1) {
+                let a = centres[i - 1], b = centres[i], c = centres[i + 1]
+                let ux = Double(b.x - a.x), uy = Double(b.y - a.y)
+                let wx = Double(c.x - b.x), wy = Double(c.y - b.y)
+                let lu = max(1e-6, hypot(ux, uy)), lw = max(1e-6, hypot(wx, wy))
+                let cosT = (ux * wx + uy * wy) / (lu * lw)
+                if hairpinArcPitch > 0, cosT <= -0.75 {
+                    let r = hairpinArcPitch * 0.5 * pw
+                    let tx = ux / lu, ty = uy / lu
+                    let nx = -ty, ny = tx
+                    for s in 0...5 {
+                        let phi = -Double.pi / 2 + Double.pi * Double(s) / 5.0
+                        waypoints.append((CGPoint(
+                            x: Double(b.x) + r * cos(phi) * tx + r * (sin(phi) + 1.0) * nx,
+                            y: Double(b.y) + r * cos(phi) * ty + r * (sin(phi) + 1.0) * ny
+                        ), true))
+                    }
+                } else {
+                    waypoints.append((b, cosT <= cos(25.0 * .pi / 180.0)))
+                }
+            }
+            waypoints.append((centres[centres.count - 1], false))
+
+            let dt = 1.0 / hz
+            var pts: [CGPoint] = [], times: [TimeInterval] = []
+            var t = 0.0, sampleIdx = 0
+            for seg in 1..<waypoints.count {
+                let a = waypoints[seg - 1].pt, b = waypoints[seg].pt
+                let scale = (waypoints[seg - 1].slow && waypoints[seg].slow) ? 0.45 : ((waypoints[seg - 1].slow || waypoints[seg].slow) ? 0.75 : 1.0)
+                let dist = hypot(Double(b.x - a.x), Double(b.y - a.y))
+                let steps = max(1, Int((max(dt, dist / (speedPitchesPerSec * pw * scale)) / dt).rounded()))
+                for s in (seg == 1 ? 0 : 1)...steps {
+                    let u = Double(s) / Double(steps)
+                    // Deterministic ~0.7 pt 2D sensor jitter.
+                    let phase = Double(sampleIdx) * 1.9
+                    let jx = 0.7 * cos(phase)
+                    let jy = 0.7 * sin(phase * 1.37)
+                    pts.append(CGPoint(x: Double(a.x) + Double(b.x - a.x) * u + jx, y: Double(a.y) + Double(b.y - a.y) * u + jy))
+                    times.append(t)
+                    let isTail = decelerateTail && seg == waypoints.count - 1 && u > 0.75
+                    t += isTail ? dt * 3.5 : dt
+                    sampleIdx += 1
+                }
+            }
+            return (pts, times)
+        }
+
+        // 120 Hz and 240 Hz timed hairpin strokes and slow glides with 0.7 pt jitter must neither
+        // strip corners nor emit false double-letter loops or dwells.
+        let cases: [(word: String, prev: String?, startsSentence: Bool)] = [
+            ("typing", "but", false),
+            ("updated", nil, true),
+            ("stock", nil, false),
+            ("word", "the", false),
+            ("example", nil, false),
+            ("keyboard", "stock", false),
+        ]
+        for hz in [120.0, 240.0] {
+            for item in cases {
+                let (pts, times) = jitteredTimed(item.word, hz: hz, speedPitchesPerSec: 8.5, hairpinArcPitch: 0.22)
+                let gesture = try XCTUnwrap(SwipeDecoder.Gesture(pts, times: times, pitch: pitch, parameters: en.parameters))
+                XCTAssertTrue(gesture.repeats.isEmpty, "\\(item.word) @ \\(Int(hz))Hz spawned false repeats: \\(gesture.repeats)")
+                let top = en.decode(pts, times: times, keys: keys, previous: item.prev, startsSentence: item.startsSentence).first?.text
+                XCTAssertEqual(top, item.word, "\\(item.word) @ \\(Int(hz))Hz")
+            }
+            // Slow glide with gradual deceleration before lift-off never doubles the ending or corner.
+            for word in ["the", "to", "of", "son"] {
+                let (pts, times) = jitteredTimed(word, hz: hz, speedPitchesPerSec: 4.5, hairpinArcPitch: 0.18, decelerateTail: true)
+                let gesture = try XCTUnwrap(SwipeDecoder.Gesture(pts, times: times, pitch: pitch, parameters: en.parameters))
+                XCTAssertTrue(gesture.repeats.isEmpty, "slow \\(word) @ \\(Int(hz))Hz spawned false repeats: \\(gesture.repeats)")
+                XCTAssertEqual(en.decode(pts, times: times, keys: keys).first?.text, word, "slow \\(word) @ \\(Int(hz))Hz")
+            }
+        }
+    }
+
+    func testTimedJitteredDeliberateLoopsRepeatDedupeAndEndpointLogDet() throws {
+        let (en, keys) = try decoder(.english)
+        let pitch = SwipeDecoder.Vec(x: Double(keys.pitch.width), y: Double(keys.pitch.height))
+        let radius = keys.pitch.width * 0.28
+
+        func timedLoop(_ word: String, repeating index: Int, ccw: Bool) -> ([CGPoint], [TimeInterval]) {
+            var centres: [CGPoint] = []
+            for ch in word {
+                if let c = keys.centres[ch], centres.last != c { centres.append(c) }
+            }
+            let dt = 1.0 / 240.0
+            let sign: CGFloat = ccw ? -1 : 1
+            var pts = [centres[0]], times: [TimeInterval] = [0]
+            var idx = 1
+            for (segIdx, (a, b)) in zip(centres, centres.dropFirst()).enumerated() {
+                let steps = max(1, Int((hypot(b.x - a.x, b.y - a.y) / 3.0).rounded(.up)))
+                for s in 1...steps {
+                    let u = CGFloat(s) / CGFloat(steps)
+                    let jx = CGFloat(0.6 * cos(Double(idx) * 1.7))
+                    let jy = CGFloat(0.6 * sin(Double(idx) * 2.1))
+                    pts.append(CGPoint(x: a.x + (b.x - a.x) * u + jx, y: a.y + (b.y - a.y) * u + jy))
+                    times.append(times[times.count - 1] + dt)
+                    idx += 1
+                }
+                if segIdx + 1 == index {
+                    for s in 1...28 {
+                        let theta = sign * (2 * .pi * CGFloat(s)) / 28
+                        let jx = CGFloat(0.6 * cos(Double(idx) * 1.7))
+                        let jy = CGFloat(0.6 * sin(Double(idx) * 2.1))
+                        pts.append(CGPoint(x: b.x + radius * (cos(theta) - 1) + jx, y: b.y + radius * sin(theta) + jy))
+                        times.append(times[times.count - 1] + dt)
+                        idx += 1
+                    }
+                }
+            }
+            return (pts, times)
+        }
+
+        // Deliberate 240 Hz jittered micro-loops (both CW and CCW) still decode doubled words.
+        for (base, repIdx, expected) in [("to", 1, "too"), ("pol", 1, "pool"), ("ad", 1, "add"), ("of", 1, "off")] {
+            for ccw in [false, true] {
+                let (pts, times) = timedLoop(base, repeating: repIdx, ccw: ccw)
+                let gesture = try XCTUnwrap(SwipeDecoder.Gesture(pts, times: times, pitch: pitch, parameters: en.parameters))
+                XCTAssertEqual(gesture.repeats.filter(\.isLoop).count, 1, "\\(expected) ccw=\\(ccw)")
+                XCTAssertEqual(en.decode(pts, times: times, keys: keys).first?.text, expected, "\\(expected) ccw=\\(ccw)")
+            }
+        }
+
+        // Setting loopMaxExtent <= 0 disables loop extraction cleanly without modifying raw points.
+        let (tooPts, tooTimes) = timedLoop("to", repeating: 1, ccw: false)
+        var disabled = en.parameters
+        disabled.loopMaxExtent = 0
+        let disabledGesture = try XCTUnwrap(SwipeDecoder.Gesture(tooPts, times: tooTimes, pitch: pitch, parameters: disabled))
+        XCTAssertTrue(disabledGesture.repeats.filter(\.isLoop).isEmpty)
+
+        // Multiple RepeatSites near the same repeated-letter vertex never stack above one bonus.
+        let verts = [SwipeDecoder.Vec(x: 0, y: 0), SwipeDecoder.Vec(x: 1, y: 0)]
+        let sites = [
+            SwipeDecoder.RepeatSite(point: SwipeDecoder.Vec(x: 1, y: 0), strength: 0.6, isLoop: true),
+            SwipeDecoder.RepeatSite(point: SwipeDecoder.Vec(x: 1, y: 0), strength: 1.0, isLoop: true),
+            SwipeDecoder.RepeatSite(point: SwipeDecoder.Vec(x: 1.05, y: 0), strength: 0.9, isLoop: false),
+        ]
+        let credit = verts.withUnsafeBufferPointer { buf in
+            SwipeDecoder.repeatScore(buf.baseAddress!, count: buf.count, mask: 1 << 1, repeats: sites, bonus: 6.5)
+        }
+        XCTAssertEqual(credit, 6.5, accuracy: 1e-9)
+
+        // Log-determinant normalization penalizes wider-variance Gaussians at the centre and keeps geo == cost delta.
+        let tight = SwipeDecoder.KeyGaussian(muX: 0, muY: 0, sigmaX: 0.22, sigmaY: 0.16, rho: 0)
+        let wide = SwipeDecoder.KeyGaussian(muX: 0, muY: 0, sigmaX: 0.40, sigmaY: 0.20, rho: 0)
+        let rawCentres = [SwipeDecoder.Vec(x: 0, y: 0), SwipeDecoder.Vec(x: 0, y: 0)]
+        var scored: [(word: Int, firstKey: Int, lastKey: Int, geo: Double, cost: Double)] = [
+            (0, 0, 0, 5.0, 12.0),
+            (1, 1, 0, 5.0, 12.0),
+        ]
+        SwipeDecoder.applyAnisotropicEndpointCosts(
+            &scored, rawCentres: rawCentres, gaussians: [tight, wide],
+            start: SwipeDecoder.Vec(x: 0, y: 0), end: SwipeDecoder.Vec(x: 0, y: 0), weight: 1.0
+        )
+        XCTAssertLessThan(scored[0].cost, scored[1].cost, "tighter Gaussian must score lower at its own centre")
+        XCTAssertEqual(scored[0].geo - 5.0, scored[0].cost - 12.0, accuracy: 1e-12)
+        XCTAssertEqual(scored[1].geo - 5.0, scored[1].cost - 12.0, accuracy: 1e-12)
+    }
+
     func testCoalescedTouchesDropOutOfOrderStaleSamplesAndBoundStationaryHoldMemory() throws {
         var stroke = SwipeTyping.Stroke()
         stroke.add(CGPoint(x: 40, y: 80), at: 10.0)

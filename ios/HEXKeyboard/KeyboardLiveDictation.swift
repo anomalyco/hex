@@ -110,6 +110,14 @@ final class KeyboardLiveDictation {
             return
         }
         let rate = sampleRate
+        // Labs › Live words from the speech model: the model that writes the text reads the
+        // words too, when it's loaded for this dictation. Apple's recogniser otherwise.
+        if KeyboardParakeet.shared.readsLiveWords,
+           let source = ParakeetLiveTranscriber(sampleRate: rate, log: { KeyboardProbeLog.shared.write($0) }) {
+            KeyboardProbeLog.shared.write("live: parakeet")
+            attach(source)
+            return
+        }
         resolving = Task { [weak self] in
             let settings = LanguageSettings()
             let picked = await AppleSpeechLanguages.resolve(settings: settings)

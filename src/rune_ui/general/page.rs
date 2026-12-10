@@ -13,7 +13,9 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !ui.records_shortcuts() {
         content = content.child(s::desktop_commands(ui, p));
     }
-    content = content.children(basics(ui, p, layer));
+    content = content
+        .children(basics(ui, p, layer))
+        .child(crate::rune_ui::agent_card::section(ui, p));
     for (key, title, rows) in [
         ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
         ("output", tr("Output"), output(ui, p, layer)),
@@ -126,10 +128,11 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     section(p, "history", tr("History"), rows)
 }
 
-/// Toggle's cancel shortcut. A shortcuts portal would hold its key from
-/// every app for as long as Hex runs, so on Wayland it says to bind
-/// `hex dictation cancel` in the desktop instead. Its description comes back
-/// for search too.
+/// A cancel shortcut. In Toggle it discards the recording; Labs › Cancel in
+/// any mode makes it do the same in Hold and double-tap. A shortcuts portal
+/// would hold its key from every app for as long as Hex runs, so on Wayland
+/// it says to bind `hex dictation cancel` in the desktop instead. Its
+/// description comes back for search too.
 pub(super) fn cancel_rows(ui: &Ui, p: Paint) -> (&'static str, Vec<CardRow>) {
     if matches!(
         ui.shortcuts(),

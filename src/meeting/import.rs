@@ -121,6 +121,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
             calendar: None,
             title_source: None,
             chapters: Vec::new(),
+            tags: Vec::new(),
             chapters_refined: false,
             retention_applies: true,
             export_sha256: None,
@@ -128,8 +129,11 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
             notes_export_sha256: None,
             notes_export_removed: false,
             audio_removed_at_ms: None,
+            transcript_language: None,
             imported: true,
             speakers: Default::default(),
+            diarizer_version: None,
+            warnings: Vec::new(),
         };
         let system_path = directory.join("system.wav");
         fs::rename(&decoded, &system_path).wrap_err("could not keep the imported audio")?;
@@ -164,6 +168,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
         );
         return Ok(manifest);
     }
+    super::speakers::kick_diarization_model_if_enabled();
     finish_transcription(&directory, manifest, &selection)
 }
 

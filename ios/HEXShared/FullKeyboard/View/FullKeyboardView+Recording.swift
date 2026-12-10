@@ -12,7 +12,7 @@ extension FullKeyboardView {
     func setRecording(_ recording: Bool) {
         showsRecording = recording
         dismissStyleMenu()
-        if recording { closeEmojiPanel(); hideModelNotice() }
+        if recording { closeEmojiPanel(); closeClipboardPanel(); hideModelNotice() }
         let animated = window != nil
         let travels = animated && !StripMotion.reduced && engine.layout.key(.hex).map { $0.row < 0 } == true
         stripView.holdsStill = recording || recordingPanel != nil

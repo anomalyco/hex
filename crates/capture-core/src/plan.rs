@@ -81,7 +81,8 @@ pub struct SourcePlan {
     /// [`Encoder`] takes.
     pub long_edge: Option<u32>,
     pub encoder: Encoder,
-    /// [`Encoder::Hevc`]'s constant quality, from 0 to 1; the system encoder ignores it.
+    /// How much detail [`Encoder::H264`] and [`Encoder::Hevc`] keep, from 0 to 1; the system
+    /// encoder ignores it.
     pub quality: f64,
 }
 
@@ -106,20 +107,45 @@ pub enum Encoder {
     /// files small and starves fine text. A [`Mic::Device`] records into its movie.
     #[default]
     System,
-    /// Hardware HEVC at a constant quality, sized for crisp text: Rec. 709 tags, no B-frames, a
-    /// keyframe at least every 2 s, frames only when the picture changes. At most 8192×4320
-    /// pixels (4320×8192 tall), the hardware encoder's limit; a larger source is scaled to fit.
+    /// Hardware HEVC at a quality sized for crisp text, under a rate ceiling that grows with the
+    /// picture: Rec. 709 tags, no B-frames, a keyframe at least every 2 s, frames only when the
+    /// picture changes. At most 8192×4320 pixels (4320×8192 tall), the hardware encoder's limit;
+    /// a larger source is scaled to fit.
     /// The movie holds video only: a plan with a [`Mic::Device`] is refused, and system audio
     /// goes only to [`Names::system_audio`].
     Hevc,
+    /// Hardware H.264 High profile, which every browser, chat app and player shows in place:
+    /// the same tags, keyframes and frame pacing as [`Encoder::Hevc`], and video only as it is.
+    /// At most 4096 pixels a side and 4096×2304 in all (level 5.2, and the most the hardware
+    /// encoder takes a side); a larger source is scaled to fit 3840×2160.
+    H264,
 }
 
+/// The most [`Encoder::H264`] records at a source's own pixels: a side, and in all.
+const H264_NATIVE: (f64, f64) = (4_096.0, 4_096.0 * 2_304.0);
+/// What a larger source is scaled to fit: 4K UHD's side and pixels.
+const H264_FIT: (f64, f64) = (3_840.0, 3_840.0 * 2_160.0);
+
 impl Encoder {
-    /// The largest frame the encoder takes, as (long side, short side).
-    const fn max_size(self) -> (u32, u32) {
+    /// How much a `long`×`short` pixel frame shrinks to be one the encoder takes: 1 when it
+    /// already is.
+    fn fit(self, long: f64, short: f64) -> f64 {
         match self {
-            Self::System => (u32::MAX, u32::MAX),
-            Self::Hevc => (8_192, 4_320),
+            Self::System => 1.0,
+            Self::Hevc => (8_192.0 / long).min(4_320.0 / short).min(1.0),
+            Self::H264 if long <= H264_NATIVE.0 && long * short <= H264_NATIVE.1 => 1.0,
+            Self::H264 => (H264_FIT.0 / long)
+                .min((H264_FIT.1 / (long * short)).sqrt())
+                .min(1.0),
+        }
+    }
+
+    /// The codec the core's own writer encodes with; none for the system's recording output.
+    pub(crate) const fn codec(self) -> Option<crate::av_writer::ScreenCodec> {
+        match self {
+            Self::System => None,
+            Self::Hevc => Some(crate::av_writer::ScreenCodec::Hevc),
+            Self::H264 => Some(crate::av_writer::ScreenCodec::H264),
         }
     }
 }
@@ -178,14 +204,10 @@ pub(crate) fn output_size(
     } else {
         1.0
     };
-    let (max_long, max_short) = encoder.max_size();
-    let fit =
-        (f64::from(max_long) / width.max(height)).min(f64::from(max_short) / width.min(height));
-    let scale = long_edge
-        .map_or(native, |edge| {
-            (f64::from(edge) / width.max(height)).min(native)
-        })
-        .min(fit);
+    let scale = long_edge.map_or(native, |edge| {
+        (f64::from(edge) / width.max(height)).min(native)
+    });
+    let scale = scale * encoder.fit(width.max(height) * scale, width.min(height) * scale);
     let side = |points: f64| {
         let pixels = (points * scale).round();
         if !pixels.is_finite() || pixels > f64::from(u32::MAX) {
@@ -395,6 +417,51 @@ mod tests {
         assert_eq!(
             output_size((3_008.0, 1_692.0), 2.0, None, Encoder::System),
             Some((6_016, 3_384))
+        );
+    }
+
+    #[test]
+    fn h264_records_native_retina_pixels_and_fits_a_larger_source_into_4k() {
+        let h264 = Encoder::H264;
+        // An area or a window up to 2048 points wide keeps every Retina pixel.
+        assert_eq!(
+            output_size((1_226.0, 663.0), 2.0, None, h264),
+            Some((2_452, 1_326))
+        );
+        assert_eq!(
+            output_size((2_048.0, 1_152.0), 2.0, None, h264),
+            Some((4_096, 2_304))
+        );
+        assert_eq!(
+            output_size((1_152.0, 2_048.0), 2.0, None, h264),
+            Some((2_304, 4_096))
+        );
+        // A 5K or 6K display is past the hardware encoder's 4096: 4K UHD, as HEVC keeps 5K.
+        assert_eq!(
+            output_size((2_560.0, 1_440.0), 2.0, None, h264),
+            Some((3_840, 2_160))
+        );
+        assert_eq!(
+            output_size((3_008.0, 1_692.0), 2.0, None, h264),
+            Some((3_840, 2_160))
+        );
+        assert_eq!(
+            output_size((2_560.0, 1_440.0), 2.0, None, Encoder::Hevc),
+            Some((5_120, 2_880))
+        );
+        // Within 4096 a side but more pixels than level 5.2 takes: 4K's pixels, its own shape.
+        assert_eq!(
+            output_size((2_048.0, 2_048.0), 2.0, None, h264),
+            Some((2_880, 2_880))
+        );
+        // A long edge asked for still wins when it is smaller.
+        assert_eq!(
+            output_size((2_560.0, 1_440.0), 2.0, Some(1_920), h264),
+            Some((1_920, 1_080))
+        );
+        assert_eq!(
+            output_size((2_560.0, 1_440.0), 2.0, Some(2_560), h264),
+            Some((2_560, 1_440))
         );
     }
 

@@ -105,6 +105,7 @@
     <string name="settings_translate_needs_spanish">Spanish to English only. Set Dictation language to Español to use it</string>
     <string name="settings_clean">Clean up what I say</string>
     <string name="settings_clean_detail">Drops ums, repeats and corrected words</string>
+    <string name="settings_clean_unavailable">Available for English, Spanish, German and Norwegian</string>
     <string name="dictation_vocabulary">Custom vocabulary</string>
     <string name="dictation_vocabulary_detail">Spell names and terms your way</string>
     <string name="dictation_vocabulary_hint">One name or term per line</string>
@@ -145,6 +146,7 @@
     <string name="settings_privacy_lab_clipboard">Reads what you copy and keeps the last 20 texts, each for an hour unless you pin it, skipping text an app marks as sensitive and anything copied while a password field is open. Turning it off deletes them.</string>
     <string name="settings_privacy_lab_words">The words from a file you choose to import. Turning it off stops the suggestions; Remove imported words deletes them.</string>
     <string name="settings_privacy_lab_learned">Words you keep as typed, added to Android’s personal dictionary, which other keyboards can read too. Remove them there, or tap the line Hex shows when it adds one; uninstalling Hex leaves them.</string>
+    <string name="settings_privacy_speech_recognizer">Speech recognizer for apps, in Labs, dictates on this phone when an app asks Android’s speech recognizer for Hex, and gives the text to that app, which handles it under its own policy. Hex keeps no recording or copy.</string>
     <string name="settings_privacy_speech_requests">Answer apps’ speech requests, in Labs, dictates on this phone when an app or another keyboard asks for voice input and gives the text to that app, which handles it under its own policy. Hex keeps no recording or copy.</string>
     <string name="settings_privacy_feedback">Feedback leaves the phone only when you tap Send in Send feedback: then your message, the pictures you keep, your email if you add one and details about Hex and this phone go to Anomaly’s feedback inbox (Bellhop). Your dictations, recordings, vocabulary and corrections are never included.</string>
     <string name="settings_privacy_updates"></string>
@@ -198,6 +200,7 @@
     <string name="signature_detail">Add a line to the end of each dictation, such as “Sent from Hex”</string>
     <string name="signature_one_line">Use one line</string>
     <string name="signature_too_long">Use 200 characters or fewer</string>
+    <string name="signature_same_line">Put it on the same line</string>
     <string name="letter_symbols">Symbols on letter keys</string>
     <string name="letter_symbols_detail">Hold a letter to type a symbol, like m for ?</string>
     <string name="number_row">Number row</string>
@@ -212,16 +215,29 @@
     <string name="smart_quotes_detail">Types ’ ‘ “ ” for \' and \"</string>
     <string name="swipe_delete_letters">Delete swiped words letter by letter</string>
     <string name="swipe_delete_letters_detail">Delete after a swipe removes one letter, not the word</string>
-    <string name="space_hold_cursor">Hold space to move the cursor</string>
-    <string name="space_hold_cursor_detail">Hold the space bar, then slide to move the cursor. Change language from the Hex menu</string>
+    <!-- Labs › Keyboard › Hold space: one choice for what a still hold of the space bar does. -->
+    <string name="hold_space">Hold space</string>
+    <string name="hold_space_detail">What holding the space bar still does, then slide to move the cursor as before</string>
+    <string name="hold_space_languages">Change language</string>
+    <string name="hold_space_languages_detail">The dictation language list opens as you hold, as before</string>
+    <string name="hold_space_cursor_choice">Move the cursor</string>
+    <string name="hold_space_cursor_detail_choice">The key is a trackpad while you hold it. Change language from the Hex menu</string>
+    <string name="hold_space_dictation">Dictate</string>
+    <string name="hold_space_dictation_detail">Hex listens while you hold the key and writes when you lift</string>
     <string name="hold_delay">Hold delay</string>
     <string name="hold_delay_detail">How long to hold a key before its accents and symbols, or the space bar’s hold, kick in</string>
+    <string name="hold_delay_very_short">Very short</string>
     <string name="hold_delay_short">Short</string>
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji search</string>
     <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
+    <!-- Labs › Keyboard › Emoji favourites: a row of pinned emoji above the picker's grid. -->
+    <string name="emoji_favourites">Emoji favourites</string>
+    <string name="emoji_favourites_detail">A row above the emoji picker: the emoji you pin first, then the ones you use most. Hold an emoji in the row to pin it or unpin it</string>
+    <string name="emoji_favourites_hold_pin">%1$s, hold to pin</string>
+    <string name="emoji_favourites_hold_unpin">%1$s, favourite, hold to unpin</string>
     <string name="imported_words">SwiftKey words</string>
     <string name="imported_words_detail">Suggests the words SwiftKey learned from you, from its export. Stays on this phone.</string>
     <string name="imported_words_import">Import words…</string>
@@ -266,6 +282,10 @@
     <string name="swiftkey_layout_detail">SwiftKey\'s held symbols, bottom row and symbol pages; hold comma to talk</string>
     <string name="compact_german">Compact German layout</string>
     <string name="compact_german_detail">German QWERTZ without the ü, ö and ä keys; hold a, o or u for them</string>
+    <string name="hungarian_qwerty">Hungarian QWERTY layout</string>
+    <string name="hungarian_qwerty_detail">Hungarian on QWERTY instead of QWERTZ, the same held accents</string>
+    <string name="arabic_layout">Arabic layout</string>
+    <string name="arabic_layout_detail">Adds العربية to Keyboard › Keyboard layout, with Apple\'s Arabic keys; letters type as tapped (no typing model yet)</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
     <string name="fast_taps">Looser fast taps</string>
@@ -288,15 +308,21 @@
     <string name="password_manager_suggestions">Password manager suggestions</string>
     <string name="password_manager_suggestions_detail">Show logins, codes and cards from your autofill service in the suggestion strip</string>
     <string name="voice_only_mode">Voice-only mode</string>
-    <string name="voice_only_detail">Lets you switch to Hex just to dictate from another keyboard, then switches back</string>
+    <string name="voice_only_detail">Lets you switch to Hex just to dictate from another keyboard, such as Gboard, then switches back. Pick Voice only in Android’s keyboard switcher; if it isn’t listed, tick it under Hex in Android’s on-screen keyboard settings.</string>
     <string name="speech_requests">Answer apps’ speech requests</string>
-    <string name="speech_requests_detail">When another keyboard’s mic, such as SwiftKey’s, or an app asks Android for voice input, Hex listens and sends back the text. The first time, Android asks which app to use: choose Hex and Always.</string>
+    <string name="speech_requests_detail">When another keyboard’s mic, such as SwiftKey’s, or an app asks Android for voice input, Hex listens and sends back the text. The first time, Android asks which app to use: choose Hex and Always. Gboard’s mic doesn’t ask Android, so it keeps Google’s voice typing: use Voice-only mode above instead.</string>
     <string name="voice_bar_from_menu">Voice bar from the Hex menu</string>
     <string name="voice_bar_from_menu_detail">Adds Voice only to the Hex menu, which folds the keys into a small dictation bar in the same field</string>
+    <string name="voice_bar_first">Open as the voice bar</string>
+    <string name="voice_bar_first_detail">With Voice bar from the Hex menu on, the keyboard opens as the small dictation bar. Show keyboard brings the keys back until the keyboard closes. Password fields always get their keys.</string>
+    <string name="hardware_keyboard">Hardware keyboard</string>
+    <string name="hardware_keyboard_detail">With a Bluetooth or USB keyboard connected, keeps a strip with the mic and suggestions instead of hiding the keyboard, and corrects what you type on it. Ctrl+Space dictates</string>
     <string name="hex_key_left">Hex key on the left</string>
     <string name="hex_key_left_detail">Moves the Hex key you hold to talk to the left end of the suggestion strip</string>
     <string name="volume_in_menu">Volume in the Hex menu</string>
     <string name="volume_in_menu_detail">Adds Volume to the Hex menu, which opens the phone’s volume controls</string>
+    <string name="recent_languages_first">Recent languages first</string>
+    <string name="recent_languages_first_detail">Lists the languages you last picked in the Hex menu first, after Automatic</string>
     <string name="key_click_volume">Key click volume</string>
     <string name="key_click_volume_detail">Plays the key click at the level you set instead of the phone’s. Follows Touch sounds</string>
     <string name="key_click_volume_percent">%1$d%%</string>
@@ -419,6 +445,8 @@
     <string name="words_refused_cant_open">Hex couldn’t open that file.</string>
     <!-- Labs › Dictate from Quick Settings: the Labs row, the tile's label and the sheet's lines. -->
     <string name="quick_dictation">Dictate from Quick Settings</string>
+    <string name="speech_recognizer">Speech recognizer for apps</string>
+    <string name="speech_recognizer_detail">Apps that use Android’s speech recognizer, such as a voice assistant or the app for your smart glasses, can use Hex instead of Google. Hex listens until you stop talking, through your Bluetooth headset when one is connected, even with the screen off, and sends back the text. Choose Hex in that app, or as the phone’s voice input where Android offers it. Gboard’s mic doesn’t ask Android, so it keeps Google’s voice typing: to dictate with Hex while Gboard types, turn on Voice-only mode in Keyboard below.</string>
     <string name="quick_dictation_detail">Adds a Hex tile to Quick Settings. Tap it in any app, speak, and Hex copies the text for you to paste. For apps where Hex can’t be your keyboard, such as work apps.</string>
     <!-- Labs › Dictation sounds: desktop Hex's sound sets, with its names. -->
     <string name="dictation_sounds">Dictation sounds</string>

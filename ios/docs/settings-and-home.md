@@ -71,11 +71,16 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   learned below the switch), and under **Advanced**, Record typing logs (off
   by default) with its Typing logs viewer while it's on; last, under **Feedback**, what
   Send feedback sends and when (only in a build with a report key).
-- **Labs**, in four groups: **Dictation**: Two-language dictation, Voice isolation and Clean up with Apple Intelligence;
+- **Labs**, in five groups: **Dictation**: While dictating, Two-language dictation, Show what goes in,
+  Live words from the speech model, Voice isolation and Clean up with Apple Intelligence;
+  **Output**: Signature (below the switch while it's on, its one line, at most 200 characters,
+  empty appending nothing; on, every normal dictation in the app and in the keyboard ends with
+  it on a line of its own, and one it already ends with is not added twice);
   **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in Latin letters),
   Korean keyboard (두벌식), Swipe typing in more languages (on until turned off) and German spatial autocorrect
   (greyed, its value kept, unless Autocorrect and Spatial autocorrect are on); **Keyboard
-  layout**: Comma and period keys, Dvorak punctuation keys, Quick accents, ABC under the
+  layout**: Comma and period keys, Punctuation on the period key, Dvorak
+  punctuation keys, Quick accents, ABC under the
   emoji key, Key colors (its Color menu below the switch while it's on) and Join the
   keyboard when unfolded (only on a foldable iPhone, `FullKeyboardView.isFoldable`);
   **Typing**: Smart context autocorrect (on until turned off on 6 GB+ iPhones, where the app

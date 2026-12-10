@@ -463,7 +463,10 @@ pub(super) fn sound_volume(settings: &AppSettings) -> f32 {
 
 pub(super) fn toggle_menu(ui: &mut Ui, menu: Menu) {
     ui.open = (ui.open != Some(menu)).then_some(menu);
-    if matches!(ui.open, Some(Menu::Microphone)) {
+    if matches!(
+        ui.open,
+        Some(Menu::Microphone | Menu::Pick("backup-microphone"))
+    ) {
         refresh_microphones(ui);
     }
     if matches!(ui.open, Some(Menu::Pick("meeting-audio-source"))) {

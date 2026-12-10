@@ -254,6 +254,7 @@ fn meeting_live_replay() {
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
         export_sha256: None,
@@ -261,8 +262,11 @@ fn meeting_live_replay() {
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
 

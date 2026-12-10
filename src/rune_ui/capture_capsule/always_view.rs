@@ -1,6 +1,6 @@
 //! The inline `Always…` rule configurator hanging right under the `Sent to …`
 //! capsule: lets the user scope the rule (subpath vs whole site, terminal
-//! working folder, or non-general app) and choose whether it targets this
+//! working folder, or app) and choose whether it targets this
 //! specific session or the project's newest session, then save it or jump
 //! straight to Hex's `Auto-send rules` sheet.
 

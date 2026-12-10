@@ -24,20 +24,45 @@ pub(super) const fn default_learn_from_corrections() -> bool {
     true
 }
 
-fn any_english_configured(settings: &AppSettings) -> bool {
-    let english = crate::dictation::cleanup::applies_to;
-    english(&settings.transcription.language)
-        || settings
-            .dictation_processing
-            .default_mode
-            .speech
-            .as_ref()
-            .is_some_and(|choice| english(&choice.language))
-        || settings.dictation_processing.modes.iter().any(|mode| {
-            mode.speech
-                .as_ref()
-                .is_some_and(|choice| english(&choice.language))
-        })
+/// Every language a dictation can be asked for: the dictation's, the modes'
+/// own speech choices, and the keyboard layouts' while Labs › Switch model with
+/// keyboard language is on.
+fn configured_languages(settings: &AppSettings) -> impl Iterator<Item = &str> {
+    let processing = &settings.dictation_processing;
+    let layouts = settings
+        .keyboard_model_switching
+        .enabled
+        .then_some(&settings.keyboard_model_switching.mappings);
+    std::iter::once(settings.transcription.language.as_str())
+        .chain(
+            std::iter::once(&processing.default_mode)
+                .chain(&processing.modes)
+                .filter_map(|mode| mode.speech.as_ref())
+                .map(|choice| choice.language.as_str()),
+        )
+        .chain(
+            layouts
+                .into_iter()
+                .flat_map(|mappings| mappings.values())
+                .map(|choice| choice.language.as_str()),
+        )
+}
+
+/// Whether any language the cleanup tagger reads is English. The Output pane
+/// asks this of its settings, so a language changed there reads honestly
+/// before any save.
+pub(crate) fn any_english_configured(settings: &AppSettings) -> bool {
+    configured_languages(settings).any(crate::dictation::cleanup::applies_to)
+}
+
+/// Whether any dictation is asked to detect its language, which the English
+/// cleanup leaves as heard (#3767).
+pub(crate) fn any_detect_configured(settings: &AppSettings) -> bool {
+    configured_languages(settings).any(|language| {
+        language
+            .trim()
+            .eq_ignore_ascii_case(crate::transcription::models::AUTO_LANGUAGE)
+    })
 }
 
 pub(crate) fn apply_dictation_defaults(settings: &AppSettings) {
@@ -90,5 +115,25 @@ mod tests {
         settings.transcription.language = "zh".into();
         apply_dictation_defaults(&settings);
         assert!(!crate::app_settings::clean_up_uses_english());
+    }
+
+    /// A keyboard layout's own language counts while its lab is on, so an
+    /// English layout warms the cleanup and a Detect one is named (#3767).
+    #[test]
+    fn keyboard_layout_languages_count_while_switching_is_on() {
+        let mut settings = AppSettings::default();
+        settings.transcription.language = "ru".into();
+        let choice = |language: &str| crate::app_settings::KeyboardModelChoice {
+            model: TranscriptionModelId::Qwen3Asr17B,
+            language: language.into(),
+        };
+        let mappings = &mut settings.keyboard_model_switching.mappings;
+        mappings.insert("abc".into(), choice("en"));
+        mappings.insert("us".into(), choice("auto"));
+        assert!(!any_english_configured(&settings));
+        assert!(!any_detect_configured(&settings));
+        settings.keyboard_model_switching.enabled = true;
+        assert!(any_english_configured(&settings));
+        assert!(any_detect_configured(&settings));
     }
 }

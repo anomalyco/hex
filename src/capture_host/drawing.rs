@@ -293,6 +293,12 @@ pub fn drawing() -> bool {
     state().drawing(wants_input(), Instant::now())
 }
 
+/// Whether the capsule's pen is on while a capture records: the overlay
+/// takes the pointer until the pen is clicked off.
+pub fn pen_on() -> bool {
+    wants_input() && state().pen_is_on()
+}
+
 /// Whether a pointer move lays ink now: the held key draws as the pointer
 /// moves, with no click; the pen, like a real one, only while the button is
 /// down.

@@ -965,4 +965,43 @@ extension FullKeyboardEngineTests {
         }
         XCTAssertEqual(target.text, "yes zoo ")
     }
+
+    /// Settings › Labs › Hold space to dictate: the hold starts a dictation where the trackpad
+    /// would move the cursor, once, and letting go types no space; off, the hold is Apple's
+    /// trackpad and nothing dictates; a tap still types a space either way.
+    func testHoldSpaceDictatesInsteadOfTheTrackpadWhenTheLabIsOn() {
+        // The word typed stays as typed, so a space or its absence is the only difference.
+        engine.autocorrect.isEnabled = false
+        engine.holdSpaceDictates = true
+        var dictated = 0
+        engine.onHoldSpaceDictate = { dictated += 1 }
+        type("helo")
+        let spaceStart = point(.space)
+        engine.touchBegan(id: 1, at: spaceStart)
+        engine.holdSpace(forTouch: 1)
+        XCTAssertEqual(dictated, 1, "the hold dictates")
+        XCTAssertFalse(engine.isTrackpadActive, "and does not take the cursor")
+        // A repeat of the same touch's hold dictates only once.
+        engine.holdSpace(forTouch: 1)
+        XCTAssertEqual(dictated, 1)
+        // Dragging after the hold moves nothing: the dictation has the keyboard.
+        engine.touchMoved(id: 1, to: CGPoint(x: spaceStart.x - 16, y: spaceStart.y))
+        engine.touchEnded(id: 1, at: CGPoint(x: spaceStart.x - 16, y: spaceStart.y))
+        XCTAssertEqual(target.text, "helo", "the hold typed no space")
+        XCTAssertEqual(target.cursorIndex, 4, "and moved no cursor")
+
+        // Off (the default), the same hold is the trackpad and nothing dictates.
+        engine.holdSpaceDictates = false
+        engine.touchBegan(id: 3, at: spaceStart)
+        engine.holdSpace(forTouch: 3)
+        XCTAssertEqual(dictated, 1, "no dictation with the Lab off")
+        XCTAssertTrue(engine.isTrackpadActive, "the trackpad takes the hold instead")
+        engine.touchEnded(id: 3, at: spaceStart)
+
+        // A tap is still a space with the Lab on.
+        engine.holdSpaceDictates = true
+        engine.touchBegan(id: 2, at: spaceStart)
+        engine.touchEnded(id: 2, at: spaceStart)
+        XCTAssertEqual(target.text, "helo ", "a tap types a space")
+    }
 }

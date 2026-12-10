@@ -23,6 +23,10 @@ mod perf_tests;
 mod presentation;
 pub(crate) mod unified;
 mod unified_bar;
+#[cfg(target_os = "macos")]
+mod unified_options;
+#[cfg(all(test, target_os = "macos"))]
+mod unified_options_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
 
@@ -1185,6 +1189,8 @@ impl PickerOverlay {
     ) -> Self {
         use rune::{OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec};
         let created = role.created;
+        #[cfg(target_os = "windows")]
+        let name = role.name;
         let spec = OverlaySpec::new(role.name, (1440.0, 900.0), view)
             .options(OverlayOptions {
                 placement: Some(OverlayPlacement::FullScreen),
@@ -1199,6 +1205,8 @@ impl PickerOverlay {
             .release_gpu_when_hidden()
             .poll(poll)
             .on_created(move |c| {
+                #[cfg(target_os = "windows")]
+                crate::windows::full_screen::mark_overlay(name);
                 if let Some(window) = c.window_number {
                     created(window);
                 }

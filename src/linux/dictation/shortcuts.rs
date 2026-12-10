@@ -11,6 +11,9 @@ pub(super) fn shortcuts(settings: &AppSettings) -> (LinuxHotkey, HotkeyOptions) 
             && settings.double_tap_only
             && settings.dictation_hotkey.key.is_some(),
         toggle: settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle,
+        // Labs › Cancel in any mode, off by default; it arms the cancel
+        // shortcut outside Toggle.
+        cancel_any_mode: settings.cancel_in_any_mode(),
         // Labs › Tap or hold, off by default; it acts only in Toggle mode.
         tap_or_hold: settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle
             && crate::labs::Feature::TapOrHold.on(settings),
@@ -33,6 +36,9 @@ pub(super) fn shortcuts(settings: &AppSettings) -> (LinuxHotkey, HotkeyOptions) 
         // saved, it registers nothing.
         model_switch: settings.active_model_switch_hotkey().map(LinuxHotkey::from),
         meeting: settings.active_meeting_hotkey().map(LinuxHotkey::from),
+        // Labs › Compositor shortcuts, off by default: off, Wayland binds
+        // through the shortcuts portal only.
+        compositor_shortcuts: crate::labs::Feature::CompositorShortcuts.saved_on(settings),
         capture: settings
             .capture
             .enabled

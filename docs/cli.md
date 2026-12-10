@@ -24,6 +24,8 @@ code, and can be captured like any other (`docs/windows.md`).
 
 The read-only `hex history` and `hex meetings list|show|chapters|search` commands, and
 `hex mcp`, read files rather than the running Hex; see `docs/transcript-cli.md`.
+`hex meetings tags add|remove` (Labs › Meeting tags) also work on the files
+directly, without the running Hex.
 
 ## Commands
 
@@ -36,7 +38,8 @@ hex
 ├── dictation start|stop|toggle
 │   ├── start --print              (macOS) answer with the transcript when the recording ends
 │   ├── stop --print               print the transcript instead of pasting it (below)
-│   └── start|toggle --raw         paste the transcript as heard, skipping the Output steps
+│   ├── start|toggle --raw         paste the transcript as heard, skipping the Output steps
+│   └── start|toggle --mic <name>  Labs (macOS): record this dictation from that microphone (below)
 ├── paste-last                     paste the last dictation (Option-Shift-V); refused while recording
 ├── typed-text                     Labs › Transform typed text (Linux): replace the focused field's text
 ├── transcribe <file> [--model <id>] [--language L]  print an audio or video file's transcript
@@ -46,6 +49,7 @@ hex
 │   ├── stop                       Stop & Transcribe; unchanged once it is stopping
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
+│   ├── tags list|add|remove        Labs › Meeting tags: edits the meeting on disk (docs/transcript-cli.md)
 │   └── list | show | search       read-only (docs/transcript-cli.md)
 ├── settings
 │   ├── list                       every setting: key, value, kind, choices, writable, about
@@ -61,7 +65,7 @@ hex
 │   ├── import <path> [--name N]   check and copy in a GGUF; prints its custom-… id
 │   ├── rename <id> <name>         an import's picker name
 │   ├── repair <id>                rehash Hex's copy; ready again if it still matches
-│   ├── remove <id>                Hex's copy of an import (not the selected model)
+│   ├── remove <id>                a downloaded model or an import (not the selected model)
 │   └── status|devices|check|transcribe <wav>  Linux and Windows, run in this process
 ├── commands
 │   ├── init                       create ~/.config/hex (local, no running Hex needed)
@@ -144,6 +148,35 @@ processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
 
+`dictation start --mic <name>` and `toggle --mic <name>` (macOS, Labs › Pick
+the microphone from the CLI, off by default: `hex labs on dictation-mic`)
+record the dictation they start from that connected microphone, without
+changing the
+saved `microphone` setting: the next dictation records from the saved one
+again. The name matches an input as Settings lists it, exactly, then in any
+case, then as the only input whose name contains it (`--mic shure` picks
+"Shure MV7"). A name that matches nothing answers `not-found` and one that
+matches several `invalid-value`; both list the inputs, and nothing records.
+The microphone is used as named, like `hex app --device`: never passed over
+for being Bluetooth, and a route change doesn't move it while it records. When
+another microphone was open, it closes and the named one opens for the
+recording, as a press does with the microphone released while idle: the
+recording starts and the start tone plays once its first audio arrives. If
+the microphone goes away while it records, the recording is lost as with
+`--device`. `--mic` combines with `--print` and `--raw`; with `stop` or
+`cancel` it is a usage error (exit 2), and a `toggle` that stops ignores it.
+A start answers `Recording from <microphone>; …`; an older running Hex
+ignores `--mic` and answers without the name. With the lab off it answers
+`disabled` and nothing records; on Linux and Windows it answers `unsupported`.
+
+A USB foot pedal can drive dictation two ways. Set the pedal (in its own
+software, Karabiner-Elements, or similar) to send a key nothing else uses,
+such as F18, and make it the shortcut (`hex settings set dictation_hotkey
+f18`): with `shortcut_mode` `hold` the recording lasts while the pedal is
+down. To also pick the microphone, turn on the lab and have the pedal run `hex dictation start
+--mic <name>` when pressed and `hex dictation stop` when released, or
+`hex dictation toggle --mic <name>` on each press.
+
 `dictation cancel` discards the recording in any shortcut mode: nothing is
 transcribed, pasted, or saved to History, and dictations already transcribing
 finish. With nothing recording it answers `unchanged`. In Toggle mode the
@@ -164,8 +197,7 @@ same.
 with `busy` while anything records or a shortcut gesture is in progress. The
 menu bar's Paste Last Dictation does nothing in that case.
 
-On a Mac with Labs › Paste Last picker
-on, the same command immediately pastes the newest eligible dictation or
+On a Mac, the same command immediately pastes the newest eligible dictation or
 Annotate capture. It does not open a picker or send the capture anywhere. Its
 reply acknowledges queue admission, not receipt by the focused app.
 
@@ -235,8 +267,19 @@ Importing the same file again rereads what its header declares.
 comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
 compatible file there that isn't a catalog model is listed as `custom-<first 16
 hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
-in full and uses it where it is. `remove` on a found file only forgets it
-(see [Speech models](../README.md#speech-models)).
+in full and uses it where it is. `remove` deletes a downloaded catalog model
+(or Hex's copy of an import) as the picker's Delete does, and refuses the
+selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
+`model list --json` also gives each model `supports_language_detection`
+(it offers `auto`), `accepts_language_hint` (whether the selected language
+reaches transcription; `false` for models that transcribe every language they
+know whatever is selected), `realtime` (seconds of speech per second of
+transcription, `~33x` → `33`; `null` where Hex has no figure, as for imports),
+and `architecture` (`parakeet`, `whisper`, `qwen3_asr`, `cohere_asr`,
+`cohere_v2`, `gigaam`, `sensevoice`, or `granite_speech5_ctc`). A found file
+Hex hasn't checked reports `null` for the first three and the architecture its
+header declares. All four are optional, so a reply from an older Hex reads
+without them.
 
 `model use` switches only to a downloaded model and checks it on disk; it never
 downloads or repairs one (`model install` does). It keeps that model's own
@@ -384,6 +427,32 @@ the final transcript of a run Hex quit during, is refused with its own code
 (see Error codes) and exit 1, and nothing moves. It asks no confirmation and
 works whether or not Meetings is on, so a caller should ask the person first
 and offer the same two-step confirmation the pane does.
+
+`meetings retranscribe <id> [--language L]` (Labs › Transcribe meetings again,
+`labs.meeting_retranscribe`) transcribes a finished or failed meeting again
+from its saved WAV tracks, in language code `L` (such as `de` or `auto`, one
+the dictation model offers) or dictation's language, on the model dictation
+has loaded: it runs between dictations and never loads a second copy. It
+answers once the run is under way; the Meetings pane shows its progress and
+any failure. Nothing changes until it succeeds. The new transcript replaces
+the old one, rebuilds speaker names, clears the summary and chapters (a
+summary is written again when meetings are summarized automatically), and
+rewrites the exported Markdown unless it was edited. A meeting whose final
+transcription failed can run too, as its retry: the run publishes its first
+transcript, exports the Markdown, keeps its live chapters, and marks it
+finished. The old transcript, with its summary and chapters, is kept in the
+meeting's `previous/` folder until the meeting expires;
+`meetings restore-transcript <id>` swaps the two back, and swapping again
+returns the newer one. `--cancel` stops a run under way. It is refused, with
+exit 1 and nothing changed, when the lab or Meetings is off (`disabled`), for
+an unknown id (`not-found`), while a meeting records, another run is under
+way, or Hex is writing the meeting's notes (`busy`), for a meeting that is
+neither finished nor failed (`meeting-not-finished`), once its audio is gone
+(`meeting-audio-gone`, see Keep audio in Meetings › Settings), for a language
+the model doesn't take (`invalid-value`) or a model that isn't installed
+(`not-installed`), and, for restore, when nothing was replaced
+(`no-previous-transcript`). There is no model override: another model would
+need a second copy in memory beside dictation's.
 
 ## `hex dev call-window` (dev builds, macOS)
 
@@ -533,6 +602,7 @@ dictation {action, print?, raw?}                 action: start | stop | toggle |
 paste-last
 typed-text
 meeting-record {title?} | meeting-stop {id?} | meeting-copy-last | meeting-delete {id}
+meeting-retranscribe {id, language?} | meeting-retranscribe-cancel {id} | meeting-restore-transcript {id}
 settings-get {key?} | settings-set {key, value} | settings-apply {values}
 model-list | model-use {model, language?} | model-switch {model, language?} | model-install {model, language?} | model-cancel
 window-show {pane?} | window-hide | screenshot {action?}
@@ -559,7 +629,9 @@ Replies are tagged by `status`:
   "kind": "bool", "writable": true, "about": "Play recording and error tones"}]}
 {"version": 6, "status": "models", "models": [{"id": "parakeet_v3", "name": "…",
   "languages": ["en", "…"], "size": "…", "installed": true, "selected": true,
-  "streams": true, "vocabulary": "bias", "supports_recognition_hints": false}]}
+  "streams": true, "vocabulary": "bias", "supports_recognition_hints": false,
+  "source": "hex", "supports_language_detection": true, "accepts_language_hint": false,
+  "realtime": 33.0, "architecture": "parakeet"}]}
 {"version": 6, "status": "vocabulary", "entries": [{"term": "OpenCode",
   "sounds_like": ["open code"]}, {"term": "Rune"}]}
 {"version": 6, "status": "scrawl-capture", "changed": true, "state": "idle",
@@ -655,7 +727,8 @@ read-only              the key can't be set here (the message says where)
 invalid-value          the value doesn't parse or is out of range
 confirmation-required  clears history; pass --yes
 shortcut-in-use        another Hex shortcut already uses that binding
-not-found              no such capture (or no readable supported annotation manifest), or no meeting with that id
+not-found              no such capture (or no readable supported annotation manifest), no meeting with that id,
+                       or no connected microphone for `dictation --mic`
 meeting-recording      deleting a meeting that is still recording
 meeting-mismatch       `meeting-stop` named an id, but another meeting (or one still
                        starting) is recording; it keeps recording
@@ -663,6 +736,11 @@ meeting-transcribing   deleting a meeting that is still transcribing
 meeting-notes          deleting a meeting while Hex writes its notes
 meeting-final-pending  deleting a meeting that is waiting for its final transcript
                        (Hex quit during it; the next launch finishes it)
+meeting-not-finished   `meeting-retranscribe` on a meeting neither finished nor failed,
+                       or `meeting-restore-transcript` on one not finished
+meeting-audio-gone     `meeting-retranscribe` on a meeting whose WAV tracks are gone
+no-previous-transcript `meeting-restore-transcript` with nothing replaced to restore
+not-running            `meeting-retranscribe-cancel` with no run for that meeting
 unknown-model          no such model id (`hex model list`)
 model-unavailable      an imported model that is missing, changed, or behind its Labs toggle,
                        or one `hex transcribe` named that isn't downloaded or ready

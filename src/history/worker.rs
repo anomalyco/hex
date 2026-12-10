@@ -3,8 +3,62 @@
 //! serialization and filesystem calls run after releasing the store lock.
 
 use super::*;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
+
+/// Blocks early callers until an async initial disk load finishes; once set,
+/// every subsequent call takes a single acquire load with no lock.
+struct ReadyGate {
+    loaded: AtomicBool,
+    state: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl ReadyGate {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn ready() -> Arc<Self> {
+        Arc::new(Self {
+            loaded: AtomicBool::new(true),
+            state: Mutex::new(true),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn pending() -> Arc<Self> {
+        Arc::new(Self {
+            loaded: AtomicBool::new(false),
+            state: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn mark_ready(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state = true;
+        self.loaded.store(true, Ordering::Release);
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !*state {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Ensures waiters unblock even if the initial load ever panics.
+struct ReadyOnDrop(Arc<ReadyGate>);
+
+impl Drop for ReadyOnDrop {
+    fn drop(&mut self) {
+        self.0.mark_ready();
+    }
+}
 
 /// Thread-safe shared handle over one history store. Its worker prunes
 /// expired entries and saves records in the background, coalescing a burst
@@ -14,23 +68,80 @@ use std::thread;
 #[derive(Clone)]
 pub struct History {
     pub(super) store: Arc<Mutex<HistoryStore>>,
+    ready: Arc<ReadyGate>,
     io: Arc<Mutex<()>>,
     /// Asks the worker to save a deferred record. Only handles own senders:
     /// dropping the last clone saves what is left and stops the worker.
     saves: mpsc::SyncSender<()>,
 }
 
+fn run_worker_loop(
+    worker_store: Arc<Mutex<HistoryStore>>,
+    worker_io: Arc<Mutex<()>>,
+    requests: mpsc::Receiver<()>,
+    interval: Duration,
+    clock: impl Fn() -> u64,
+    initial_save: bool,
+) {
+    use std::time::Instant;
+    let mut backoff: Option<(Duration, Instant)> = None;
+    if initial_save {
+        step_save_backoff(&worker_store, &worker_io, interval, &mut backoff);
+    }
+    let mut next_prune = Instant::now() + interval;
+    loop {
+        let now = Instant::now();
+        let mut wait = next_prune.saturating_duration_since(now);
+        if let Some((_, retry_at)) = backoff {
+            wait = wait.min(retry_at.saturating_duration_since(now));
+        }
+        match requests.recv_timeout(wait) {
+            Ok(()) => {
+                while requests.try_recv().is_ok() {}
+                if backoff.is_none_or(|(_, retry_at)| Instant::now() >= retry_at) {
+                    step_save_backoff(&worker_store, &worker_io, interval, &mut backoff);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                if backoff.is_some_and(|(_, retry_at)| now >= retry_at) {
+                    step_save_backoff(&worker_store, &worker_io, interval, &mut backoff);
+                }
+                if now >= next_prune {
+                    next_prune = now + interval;
+                    let _io = worker_io.lock().unwrap_or_else(|e| e.into_inner());
+                    persistence::refresh(&worker_store);
+                    {
+                        let mut store = worker_store.lock().unwrap_or_else(|e| e.into_inner());
+                        store.prune(clock());
+                    }
+                    if backoff.is_none() && !save_locked(&worker_store) {
+                        backoff = Some((interval, Instant::now() + interval));
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                save_unsaved(&worker_store, &worker_io);
+                return;
+            }
+        }
+    }
+}
+
 impl History {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(store: HistoryStore) -> Self {
         Self::with_clock(store, PRUNE_INTERVAL, now_ms)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn with_clock(
         store: HistoryStore,
         interval: Duration,
         clock: impl Fn() -> u64 + Send + 'static,
     ) -> Self {
         let store = Arc::new(Mutex::new(store));
+        let ready = ReadyGate::ready();
         let (saves, requests) = mpsc::sync_channel(1);
         let io = Arc::new(Mutex::new(()));
         let worker_io = Arc::clone(&io);
@@ -38,57 +149,7 @@ impl History {
         let spawned = thread::Builder::new()
             .name("history-retention".into())
             .spawn(move || {
-                use std::time::Instant;
-                let mut backoff: Option<(Duration, Instant)> = None;
-                let mut next_prune = Instant::now() + interval;
-                loop {
-                    let now = Instant::now();
-                    let mut wait = next_prune.saturating_duration_since(now);
-                    if let Some((_, retry_at)) = backoff {
-                        wait = wait.min(retry_at.saturating_duration_since(now));
-                    }
-                    match requests.recv_timeout(wait) {
-                        Ok(()) => {
-                            while requests.try_recv().is_ok() {}
-                            if backoff.is_none_or(|(_, retry_at)| Instant::now() >= retry_at) {
-                                step_save_backoff(
-                                    &worker_store,
-                                    &worker_io,
-                                    interval,
-                                    &mut backoff,
-                                );
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            let now = Instant::now();
-                            if backoff.is_some_and(|(_, retry_at)| now >= retry_at) {
-                                step_save_backoff(
-                                    &worker_store,
-                                    &worker_io,
-                                    interval,
-                                    &mut backoff,
-                                );
-                            }
-                            if now >= next_prune {
-                                next_prune = now + interval;
-                                let _io = worker_io.lock().unwrap_or_else(|e| e.into_inner());
-                                persistence::refresh(&worker_store);
-                                {
-                                    let mut store =
-                                        worker_store.lock().unwrap_or_else(|e| e.into_inner());
-                                    store.prune(clock());
-                                }
-                                if backoff.is_none() && !save_locked(&worker_store) {
-                                    backoff = Some((interval, Instant::now() + interval));
-                                }
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            save_unsaved(&worker_store, &worker_io);
-                            return;
-                        }
-                    }
-                }
+                run_worker_loop(worker_store, worker_io, requests, interval, clock, false);
             });
         match spawned {
             Ok(_) => {
@@ -99,13 +160,69 @@ impl History {
             }
             Err(error) => tracing::warn!(%error, "could not start history retention worker"),
         }
-        Self { store, saves, io }
+        Self {
+            store,
+            ready,
+            saves,
+            io,
+        }
     }
 
-    /// Open the default store in Application Support.
+    /// Loads `path` on the retention worker thread so desktop startup never
+    /// blocks the main thread on `history.json`. Any access before load
+    /// completes joins on `ready` with zero race or lost dictations.
+    pub(super) fn open_async(
+        path: PathBuf,
+        retention: HistoryRetention,
+        interval: Duration,
+        clock: impl Fn() -> u64 + Send + 'static,
+    ) -> Self {
+        let store = Arc::new(Mutex::new(HistoryStore::empty(path.clone(), retention)));
+        let ready = ReadyGate::pending();
+        let (saves, requests) = mpsc::sync_channel(1);
+        let io = Arc::new(Mutex::new(()));
+        let worker_io = Arc::clone(&io);
+        let worker_store = Arc::clone(&store);
+        let worker_ready = Arc::clone(&ready);
+        let worker_path = path.clone();
+        let spawned = thread::Builder::new()
+            .name("history-retention".into())
+            .spawn(move || {
+                let initial_save = {
+                    let _signal = ReadyOnDrop(worker_ready);
+                    let loaded = HistoryStore::open_deferred(worker_path, retention, clock());
+                    let dirty = loaded.unsaved || loaded.prune_pending;
+                    *worker_store.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+                    dirty
+                };
+                run_worker_loop(
+                    worker_store,
+                    worker_io,
+                    requests,
+                    interval,
+                    clock,
+                    initial_save,
+                );
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not start history retention worker");
+            *store.lock().unwrap_or_else(|e| e.into_inner()) =
+                HistoryStore::open(path, retention, now_ms());
+            ready.mark_ready();
+        }
+        Self {
+            store,
+            ready,
+            saves,
+            io,
+        }
+    }
+
+    /// Open the default store in Application Support, loading off-thread on
+    /// the retention worker.
     pub fn open_default(retention: HistoryRetention) -> color_eyre::Result<Self> {
         let path = crate::app_paths::support_dir()?.join("history.json");
-        Ok(Self::new(HistoryStore::open(path, retention, now_ms())))
+        Ok(Self::open_async(path, retention, PRUNE_INTERVAL, now_ms))
     }
 
     /// Records `draft` in memory at once; the worker saves it right after.
@@ -125,6 +242,7 @@ impl History {
     /// ends, subject to the desktop host's existing exit deadline.
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     pub fn flush(&self) {
+        self.ready.wait();
         save_unsaved(&self.store, &self.io);
     }
 
@@ -250,7 +368,14 @@ impl History {
             .map(|entry| entry.final_text.clone())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn lock_store(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
+        self.ready.wait();
+        self.store.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     pub(super) fn synced(&self) -> StoreGuard<'_> {
+        self.ready.wait();
         let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
         store.sync();
         StoreGuard {
@@ -260,6 +385,7 @@ impl History {
     }
 
     fn synced_read(&self) -> StoreGuard<'_> {
+        self.ready.wait();
         // A slow writer never stalls readers. When idle, preserve immediate
         // cross-process refresh without holding the in-memory mutex during I/O.
         if let Ok(_io) = self.io.try_lock() {
@@ -276,6 +402,7 @@ impl Drop for History {
     fn drop(&mut self) {
         // This handle and the worker's.
         if Arc::strong_count(&self.store) <= 2 {
+            self.ready.wait();
             save_unsaved(&self.store, &self.io);
         }
     }

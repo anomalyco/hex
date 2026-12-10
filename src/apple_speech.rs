@@ -106,7 +106,18 @@ impl AppleSpeech {
         let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
         let decoded = serde_json::from_slice::<Transcript>(bytes).map_err(Into::into);
         unsafe { hex_apple_speech_free_string(json) };
-        decoded
+        // Apple Speech takes no vocabulary; Labs › Misheard as for every
+        // model still writes each term in place of its listed spellings, and
+        // Labs › Sound-alike vocabulary spells its names and split compounds
+        // as listed.
+        decoded.map(|mut transcript| {
+            crate::dictation::vocabulary::correct_spellings_only(&mut transcript);
+            crate::dictation::vocabulary::correct_sound_alikes_in(
+                &mut transcript,
+                &self.selection.language,
+            );
+            transcript
+        })
     }
 }
 

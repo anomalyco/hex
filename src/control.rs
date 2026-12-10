@@ -99,6 +99,11 @@ pub enum ControlCommand {
         /// transcript as heard, skipping the Output pane's steps.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         raw: bool,
+        /// `start` and `toggle` only (macOS): the dictation this starts
+        /// records from this connected microphone ([`resolve_microphone`]);
+        /// the saved `microphone` setting stays as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mic: Option<String>,
     },
     PasteLast,
     /// Labs › Transform typed text (Linux): runs the focused field's text
@@ -129,6 +134,22 @@ pub enum ControlCommand {
     /// does: its exported Markdown and notes file, then its recording folder.
     MeetingDelete {
         /// The exact id `hex meetings list --json` prints.
+        id: String,
+    },
+    /// Labs › Transcribe meetings again: transcribe finished or failed
+    /// meeting `id` again from its saved audio, in `language` or
+    /// dictation's. Answers once it is under way.
+    MeetingRetranscribe {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+    /// Stop meeting `id`'s run of Transcribe again; nothing changes.
+    MeetingRetranscribeCancel {
+        id: String,
+    },
+    /// Swap meeting `id`'s transcript with the one Transcribe again replaced.
+    MeetingRestoreTranscript {
         id: String,
     },
     SettingsGet {
@@ -322,6 +343,31 @@ pub fn meeting_deleted(
             ControlReply::done(format!("Deleted “{}”; moved to the Trash", meeting.title))
         }
         Err(error) => ControlReply::error(error.code(), error.message()),
+    }
+}
+
+/// `hex meetings retranscribe` and `restore-transcript`: the meeting
+/// module's answer as a reply, with its refusal code.
+pub fn meeting_again(request: crate::meeting::retranscribe::Request) -> ControlReply {
+    use crate::meeting::retranscribe::Request;
+    let message = match &request {
+        Request::Start {
+            language: Some(language),
+            ..
+        } => format!(
+            "Transcribing the meeting again in {}; Meetings shows its progress",
+            crate::transcription::models::language_name(language)
+        ),
+        Request::Start { .. } => {
+            "Transcribing the meeting again; Meetings shows its progress".to_string()
+        }
+        Request::Cancel(_) => "Stopped transcribing the meeting again".to_string(),
+        Request::Restore(_) => "Restored the previous transcript".to_string(),
+        Request::Dismiss(_) => String::new(),
+    };
+    match crate::meeting::retranscribe::perform_typed(request) {
+        Ok(()) => ControlReply::done(message),
+        Err(refusal) => ControlReply::error(refusal.code(), refusal.message()),
     }
 }
 
@@ -550,11 +596,13 @@ pub fn await_printed(receiver: &Receiver<PrintedTranscript>, wait: Duration) -> 
     }
 }
 
-/// The action a request asks for; `print` applies only to `start` and `stop`.
+/// The action a request asks for; `print` applies only to `start` and
+/// `stop`, `raw` and `mic` only to `start` and `toggle`.
 pub fn check_flags(
     action: CaptureAction,
     print: bool,
     raw: bool,
+    mic: bool,
 ) -> Result<CaptureAction, ControlError> {
     if print && !matches!(action, CaptureAction::Start | CaptureAction::Stop) {
         return Err(ControlError::new(
@@ -568,7 +616,60 @@ pub fn check_flags(
             "--raw works only with `hex dictation start` and `hex dictation toggle`",
         ));
     }
+    if mic && !matches!(action, CaptureAction::Start | CaptureAction::Toggle) {
+        return Err(ControlError::new(
+            "invalid-value",
+            "--mic works only with `hex dictation start` and `hex dictation toggle`",
+        ));
+    }
     Ok(action)
+}
+
+/// `hex dictation start --mic`: the connected microphone `requested` names,
+/// exactly as Settings lists it, else ignoring case, else the only one whose
+/// name contains it.
+pub fn resolve_microphone(requested: &str, connected: &[String]) -> Result<String, ControlError> {
+    let wanted = requested.trim();
+    let lower = wanted.to_lowercase();
+    let listed = || match connected {
+        [] => "no microphone is connected".to_owned(),
+        names => format!("connected: {}", names.join(", ")),
+    };
+    if wanted.is_empty() {
+        return Err(ControlError::new(
+            "invalid-value",
+            format!("--mic needs a microphone name; {}", listed()),
+        ));
+    }
+    let found = connected
+        .iter()
+        .find(|name| *name == wanted)
+        .or_else(|| connected.iter().find(|name| name.to_lowercase() == lower));
+    if let Some(name) = found {
+        return Ok(name.clone());
+    }
+    let partial = connected
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&lower))
+        .collect::<Vec<_>>();
+    match partial.as_slice() {
+        [name] => Ok((*name).clone()),
+        [] => Err(ControlError::new(
+            "not-found",
+            format!("no connected microphone is named “{wanted}”; {}", listed()),
+        )),
+        several => Err(ControlError::new(
+            "invalid-value",
+            format!(
+                "“{wanted}” matches several microphones ({}); name one exactly",
+                several
+                    .iter()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
 }
 
 /// One request from a transport to the app's control host.
@@ -833,6 +934,24 @@ pub struct ModelInfo {
     /// Hugging Face cache, used where it is).
     #[serde(default)]
     pub source: String,
+    /// Whether the model hears which language is spoken (it offers `auto`).
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub supports_language_detection: Option<bool>,
+    /// Whether the selected language reaches transcription. `false` for
+    /// models that transcribe every language they know whatever is selected.
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub accepts_language_hint: Option<bool>,
+    /// How many seconds of speech one second of transcription covers
+    /// (`~33x` → 33). `null` where Hex has no figure (imports, found files).
+    #[serde(default)]
+    pub realtime: Option<f32>,
+    /// The model file's architecture: `parakeet`, `whisper`, `qwen3_asr`,
+    /// `cohere_asr`, `cohere_v2`, `gigaam`, `sensevoice`, or
+    /// `granite_speech5_ctc`. `null` when Hex doesn't know it.
+    #[serde(default)]
+    pub architecture: Option<String>,
 }
 
 /// Every model `hex model` can name, with what this computer has installed.
@@ -845,18 +964,7 @@ pub fn model_infos(
     let found = found_models::scan();
     let mut infos: Vec<ModelInfo> = readiness::catalog_models(&selection.language)
         .into_iter()
-        .map(|model| ModelInfo {
-            id: model.id.as_str().into(),
-            name: model.name.into(),
-            languages: model.languages.into_iter().map(Into::into).collect(),
-            size: model.size,
-            installed: model.readiness.installed,
-            selected: model.id == selection.model,
-            streams: model.streams,
-            vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
-            supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
-            source: model.source,
-        })
+        .map(|model| listed_catalog_model(model, selection.model))
         .collect();
     // Compatible files that aren't catalog models and aren't in use yet:
     // `hex model use` takes their id and checks them in full first.
@@ -878,9 +986,39 @@ pub fn model_infos(
             vocabulary: readiness::vocabulary_use_label(vocabulary).into(),
             supports_recognition_hints: vocabulary == VocabularyUse::Prompt,
             source: format!("found: {} (not tested by Hex)", model.source()),
+            supports_language_detection: None,
+            accepts_language_hint: None,
+            realtime: None,
+            architecture: Some(model.architecture.clone()),
         });
     }
     infos
+}
+
+/// How `hex model list` shows one catalog or imported model; `selected` is
+/// the model dictation uses now.
+fn listed_catalog_model(
+    model: crate::transcription::readiness::CatalogModelInfo,
+    selected: crate::transcription::models::TranscriptionModelId,
+) -> ModelInfo {
+    use crate::transcription::models::VocabularyUse;
+    use crate::transcription::readiness;
+    ModelInfo {
+        id: model.id.as_str().into(),
+        name: model.name.into(),
+        languages: model.languages.into_iter().map(Into::into).collect(),
+        size: model.size,
+        installed: model.readiness.installed,
+        selected: model.id == selected,
+        streams: model.streams,
+        vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
+        supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
+        source: model.source,
+        supports_language_detection: Some(model.supports_language_detection),
+        accepts_language_hint: Some(model.accepts_language_hint),
+        realtime: model.realtime,
+        architecture: model.architecture.map(Into::into),
+    }
 }
 
 /// The selection `hex model use` or `install` asks for: a known, available
@@ -909,10 +1047,21 @@ pub fn model_selection_in(
     use crate::labs::Feature;
     let policy = crate::policy::Policy::current();
     let labs = ModelLabs {
-        k_quants: Feature::KQuantModels.enabled_under(settings, policy),
+        k_quants: Feature::KQuantModels.enabled_under(settings, policy)
+            && crate::labs::k_quants_run_on(settings.transcription_device),
         parakeet_ultra: Feature::ParakeetUltra.enabled_under(settings, policy),
     };
     model_selection_where(settings, model, language, labs)
+}
+
+/// What an import with K-quant weights needs before it can be chosen.
+fn k_quant_requirement() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "its weights need Labs › Smaller model files: hex labs on k-quant-models"
+    } else {
+        "its weights need Labs › Smaller model files and the speech engine on the CPU: \
+         hex labs on k-quant-models && hex settings set transcription_device cpu"
+    }
 }
 
 /// The Labs that gate which models can be chosen.
@@ -984,18 +1133,15 @@ fn model_selection_where(
             ),
         ));
     }
-    // An import whose weights use the K quants runs only on macOS, with its
-    // Labs toggle on.
+    // An import whose weights use the K quants runs only with its Labs
+    // toggle on, and on Linux and Windows only on the CPU.
     if let Some(TranscriptionModelId::Custom(id)) = parsed
         && custom_models::uses_k_quants(id)
         && !k_quants
     {
         return Err(ControlError::new(
             "model-unavailable",
-            format!(
-                "`{model}` can't be used: its weights need Labs › Smaller model files on macOS: \
-                 hex labs on k-quant-models"
-            ),
+            format!("`{model}` can't be used: {}", k_quant_requirement()),
         ));
     }
     let id = parsed
@@ -1135,6 +1281,54 @@ pub fn memory_footprint() -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// A listing says what the language setting does, how fast the model is
+    /// and its family, under the CLI's snake_case names.
+    #[test]
+    fn a_model_listing_says_what_the_language_setting_does_how_fast_it_is_and_its_family() {
+        use crate::transcription::models::TranscriptionModelId;
+        let catalog = crate::transcription::readiness::catalog_models("en");
+        let listed = |id: TranscriptionModelId| {
+            let model = catalog
+                .iter()
+                .find(|model| model.id == id)
+                .expect("catalog model listed")
+                .clone();
+            let info = listed_catalog_model(model, id);
+            serde_json::to_value(info).unwrap()
+        };
+
+        // Parakeet v3 hears the language but transcribes whatever it hears.
+        let parakeet = listed(TranscriptionModelId::ParakeetV3);
+        assert_eq!(parakeet["supports_language_detection"], true);
+        assert_eq!(parakeet["accepts_language_hint"], false);
+        assert_eq!(parakeet["realtime"], 33.0);
+        assert_eq!(parakeet["architecture"], "parakeet");
+        assert_eq!(parakeet["selected"], true);
+
+        // Whisper hears the language and takes the one selected.
+        let whisper = listed(TranscriptionModelId::WhisperLargeV3Turbo);
+        assert_eq!(whisper["supports_language_detection"], true);
+        assert_eq!(whisper["accepts_language_hint"], true);
+        assert_eq!(whisper["realtime"], 19.0);
+        assert_eq!(whisper["architecture"], "whisper");
+    }
+
+    /// The newer fields are optional, so a reply from an older Hex still reads.
+    #[test]
+    fn a_model_listing_from_an_older_hex_reads_without_the_newer_fields() {
+        let info: ModelInfo = serde_json::from_value(serde_json::json!({
+            "id": "parakeet_v3", "name": "Parakeet", "languages": ["en"],
+            "size": "640 MB", "installed": true, "selected": true, "streams": false,
+            "vocabulary": "bias", "supports_recognition_hints": false,
+        }))
+        .unwrap();
+        assert_eq!(info.source, "");
+        assert_eq!(info.supports_language_detection, None);
+        assert_eq!(info.accepts_language_hint, None);
+        assert_eq!(info.realtime, None);
+        assert_eq!(info.architecture, None);
+    }
+
     /// A K-quant import can't be chosen while Labs › Smaller model files is
     /// off; an ordinary import is unaffected. The explicit flag keeps this off
     /// the process-wide switch.
@@ -1184,9 +1378,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "model-unavailable");
         assert!(
-            error
-                .message
-                .contains("Labs › Smaller model files on macOS"),
+            error.message.contains("Labs › Smaller model files"),
             "{}",
             error.message
         );
@@ -1210,29 +1402,34 @@ mod tests {
             crate::transcription::models::TranscriptionModelId::Custom(plain)
         );
         // `hex settings apply` turns the lab on and chooses these weights in
-        // one payload, while this process's own switch stays off (the lab is
-        // macOS only).
-        if cfg!(target_os = "macos") {
-            let rules = settings::ShortcutRules {
-                key_named: |name| Err(format!("no key {name}")),
-                rule: |_, _| Ok(()),
-            };
-            let payload = serde_json::json!({
-                "transcription.model": k_quant.as_str(),
-                "labs.k_quant_models": true,
-            });
-            let refused = serde_json::json!({ "transcription.model": k_quant.as_str() });
-            let error =
-                settings::apply_all(&settings, refused.as_object().unwrap(), &rules).unwrap_err();
-            assert_eq!(error.code, "model-unavailable");
-            let change =
-                settings::apply_all(&settings, payload.as_object().unwrap(), &rules).unwrap();
-            assert!(change.settings.labs.k_quant_models);
-            assert_eq!(
-                change.settings.transcription.model,
-                crate::transcription::models::TranscriptionModelId::Custom(k_quant)
-            );
-        }
+        // one payload, while this process's own switch stays off. On Linux
+        // and Windows they run only on the CPU, so the lab alone isn't enough
+        // there (#3590).
+        let rules = settings::ShortcutRules {
+            key_named: |name| Err(format!("no key {name}")),
+            rule: |_, _| Ok(()),
+        };
+        let apply = |payload: serde_json::Value| {
+            settings::apply_all(&settings, payload.as_object().unwrap(), &rules)
+        };
+        let refused = apply(serde_json::json!({ "transcription.model": k_quant.as_str() }));
+        assert_eq!(refused.unwrap_err().code, "model-unavailable");
+        let lab_only = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+        }));
+        assert_eq!(lab_only.is_ok(), cfg!(target_os = "macos"));
+        let change = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+            "transcription_device": "cpu",
+        }))
+        .unwrap();
+        assert!(change.settings.labs.k_quant_models);
+        assert_eq!(
+            change.settings.transcription.model,
+            crate::transcription::models::TranscriptionModelId::Custom(k_quant)
+        );
         crate::transcription::custom_models::remove(k_quant).unwrap();
         crate::transcription::custom_models::remove(plain).unwrap();
         crate::transcription::models::set_test_models_dir(None);
@@ -1283,19 +1480,20 @@ mod tests {
             );
         }
         // Both start and stop print; toggle and cancel take no flag.
-        assert!(check_flags(CaptureAction::Start, true, false).is_ok());
-        assert!(check_flags(CaptureAction::Start, true, true).is_ok());
-        assert!(check_flags(CaptureAction::Stop, true, false).is_ok());
-        assert!(check_flags(CaptureAction::Toggle, true, false).is_err());
-        assert!(check_flags(CaptureAction::Cancel, true, false).is_err());
-        assert!(check_flags(CaptureAction::Toggle, false, true).is_ok());
-        assert!(check_flags(CaptureAction::Stop, false, true).is_err());
+        assert!(check_flags(CaptureAction::Start, true, false, false).is_ok());
+        assert!(check_flags(CaptureAction::Start, true, true, false).is_ok());
+        assert!(check_flags(CaptureAction::Stop, true, false, false).is_ok());
+        assert!(check_flags(CaptureAction::Toggle, true, false, false).is_err());
+        assert!(check_flags(CaptureAction::Cancel, true, false, false).is_err());
+        assert!(check_flags(CaptureAction::Toggle, false, true, false).is_ok());
+        assert!(check_flags(CaptureAction::Stop, false, true, false).is_err());
         // A printing start waits for the dictation, not for a paste.
         assert_eq!(
             ControlCommand::Dictation {
                 action: CaptureAction::Start,
                 print: true,
                 raw: false,
+                mic: None,
             }
             .deadline(),
             PRINT_START_WAIT + Duration::from_secs(5)
@@ -1305,6 +1503,7 @@ mod tests {
                 action: CaptureAction::Stop,
                 print: true,
                 raw: false,
+                mic: None,
             }
             .deadline(),
             PRINT_WAIT + Duration::from_secs(5)
@@ -1319,6 +1518,7 @@ mod tests {
                 action: CaptureAction::Stop,
                 print: false,
                 raw: false,
+                mic: None,
             }
         );
     }
@@ -1334,9 +1534,75 @@ mod tests {
             panic!("a dictation command");
         };
         assert_eq!(action, CaptureAction::Cancel);
-        assert_eq!(check_flags(action, false, false), Ok(CaptureAction::Cancel));
-        assert!(check_flags(action, true, false).is_err());
-        assert!(check_flags(action, false, true).is_err());
+        assert_eq!(
+            check_flags(action, false, false, false),
+            Ok(CaptureAction::Cancel)
+        );
+        assert!(check_flags(action, true, false, false).is_err());
+        assert!(check_flags(action, false, true, false).is_err());
+    }
+
+    /// `--mic` rides only with a start, and an older request without it
+    /// still parses.
+    #[test]
+    fn dictation_mic_is_an_optional_start_field() {
+        assert!(check_flags(CaptureAction::Start, false, false, true).is_ok());
+        assert!(check_flags(CaptureAction::Start, true, true, true).is_ok());
+        assert!(check_flags(CaptureAction::Toggle, false, false, true).is_ok());
+        assert!(check_flags(CaptureAction::Stop, false, false, true).is_err());
+        assert!(check_flags(CaptureAction::Cancel, false, false, true).is_err());
+        let start = ControlCommand::Dictation {
+            action: CaptureAction::Start,
+            print: false,
+            raw: false,
+            mic: Some("Shure MV7".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(ControlRequest::new(start.clone())).unwrap(),
+            serde_json::json!({"version": CONTROL_VERSION, "command": "dictation",
+                "action": "start", "mic": "Shure MV7"}),
+        );
+        round_trip_request(start);
+    }
+
+    #[test]
+    fn a_mic_resolves_exactly_then_by_case_then_by_a_unique_part() {
+        let connected = [
+            "MacBook Pro Microphone".to_owned(),
+            "Shure MV7".to_owned(),
+            "USB Audio Device".to_owned(),
+            "USB Audio Device 2".to_owned(),
+        ];
+        let resolve = |requested| resolve_microphone(requested, &connected);
+        assert_eq!(resolve("Shure MV7").unwrap(), "Shure MV7");
+        assert_eq!(resolve("shure mv7").unwrap(), "Shure MV7");
+        assert_eq!(resolve(" shure ").unwrap(), "Shure MV7");
+        assert_eq!(resolve("macbook").unwrap(), "MacBook Pro Microphone");
+        // An exact name wins over the longer names that contain it.
+        assert_eq!(resolve("usb audio device").unwrap(), "USB Audio Device");
+        let several = resolve("usb").unwrap_err();
+        assert_eq!(several.code, "invalid-value");
+        assert!(
+            several.message.contains("USB Audio Device 2"),
+            "{}",
+            several.message
+        );
+        let missing = resolve("Yeti").unwrap_err();
+        assert_eq!(missing.code, "not-found");
+        assert!(
+            missing
+                .message
+                .contains("connected: MacBook Pro Microphone, Shure MV7"),
+            "{}",
+            missing.message
+        );
+        assert_eq!(resolve("").unwrap_err().code, "invalid-value");
+        assert!(
+            resolve_microphone("Yeti", &[])
+                .unwrap_err()
+                .message
+                .contains("no microphone is connected")
+        );
     }
 
     fn round_trip_request(command: ControlCommand) {
@@ -1358,16 +1624,19 @@ mod tests {
                 action: CaptureAction::Toggle,
                 print: false,
                 raw: false,
+                mic: None,
             },
             ControlCommand::Dictation {
                 action: CaptureAction::Stop,
                 print: true,
                 raw: false,
+                mic: None,
             },
             ControlCommand::Dictation {
                 action: CaptureAction::Start,
                 print: false,
                 raw: true,
+                mic: None,
             },
             ControlCommand::PasteLast,
             ControlCommand::TypedText,
@@ -1383,6 +1652,16 @@ mod tests {
             },
             ControlCommand::MeetingCopyLast,
             ControlCommand::MeetingDelete {
+                id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingRetranscribe {
+                id: "1790000500000-1002".into(),
+                language: Some("nl".into()),
+            },
+            ControlCommand::MeetingRetranscribeCancel {
+                id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingRestoreTranscript {
                 id: "1790000500000-1002".into(),
             },
             ControlCommand::SettingsGet { key: None },

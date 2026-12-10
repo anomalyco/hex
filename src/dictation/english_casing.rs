@@ -10,6 +10,9 @@
 //!    lowercase word, while leaving missing-period question/clause starts
 //!    (`"Are we"`, `"Do we"`, `"Is anyone"`, `"There's"`), Title Case titles,
 //!    proper nouns, acronyms, camelCase, and active vocabulary untouched.
+//!
+//! It also joins a trailing subordinate clause the recognizer split off with
+//! a period at a pause ("keep the layout. Until we confirm it works").
 
 use crate::app_settings::DictationStyle;
 use crate::dictation::vocabulary::VocabularyEntry;
@@ -203,6 +206,11 @@ const CLAUSE_DANGLERS: &[&str] = &[
     "with", "without", "would", "you", "your",
 ];
 
+/// Sorted subordinators that cannot open a sentence on their own: a sentence
+/// they start puts a comma before its main clause ("Until then, we wait"), so
+/// one that reaches its end without a comma is a clause cut off by a period.
+const TRAILING_SUBORDINATORS: &[&str] = &["although", "because", "unless", "until", "whereas"];
+
 /// Sorted, deduplicated closed-class words that may open a sentence without
 /// turning the following word into a Title Case proper title (`"And Just"`,
 /// `"We Just"`, `"For Maybe"`).
@@ -360,6 +368,15 @@ fn apply_with(text: &str, load_terms: impl Fn() -> Vec<String>) -> String {
         .map(|span| text[span.start..span.end].to_owned())
         .collect();
     let mut changed = false;
+
+    // 0. A trailing subordinate clause split off by a period at a pause.
+    for idx in 1..words.len() {
+        if let Some((previous, joined)) = join_false_break(&spans, &words, idx) {
+            words[idx - 1] = previous;
+            words[idx] = joined;
+            changed = true;
+        }
+    }
 
     // 1. Standalone English pronoun "i" and its contractions ("i'm", "i'll", "i've", "i'd").
     for idx in 0..words.len() {
@@ -631,6 +648,51 @@ fn lowercase_stray_continuation(
     Some(format!("{lower}{trail}"))
 }
 
+/// Joins "layout. Until we confirm it works." into one sentence: the
+/// recognizer ended the sentence at a pause, but a clause opened by a
+/// [TRAILING_SUBORDINATORS] word with no comma or other clause mark before its
+/// own sentence end cannot stand alone. A break after `?` or `!`, at a line
+/// start, or in code stays, as does a clause that ends in a question or is
+/// only one word long.
+fn join_false_break(spans: &[TokenSpan], words: &[String], idx: usize) -> Option<(String, String)> {
+    if spans[idx].in_code || spans[idx - 1].in_code || spans[idx].line_start {
+        return None;
+    }
+    let previous = &words[idx - 1];
+    let stem = previous.strip_suffix('.')?;
+    if !stem.ends_with(|c: char| c.is_ascii_lowercase())
+        || !ends_prose_sentence(previous, spans[idx - 1].line_start)
+    {
+        return None;
+    }
+    let opener = &words[idx];
+    let mut letters = opener.chars();
+    let lower = opener.to_ascii_lowercase();
+    if !letters.next().is_some_and(|c| c.is_ascii_uppercase())
+        || !letters.all(|c| c.is_ascii_lowercase())
+        || TRAILING_SUBORDINATORS
+            .binary_search(&lower.as_str())
+            .is_err()
+    {
+        return None;
+    }
+    let mut clause_words = 0;
+    for (word, span) in words[idx + 1..].iter().zip(&spans[idx + 1..]) {
+        if span.in_code || span.line_start {
+            return None;
+        }
+        clause_words += 1;
+        let core = word.trim_end_matches(CLOSERS_AFTER_TERMINAL);
+        if core.contains([',', ';', ':', '?', '\u{2014}']) || core.ends_with("...") {
+            return None;
+        }
+        if core.ends_with(['.', '!']) {
+            break;
+        }
+    }
+    (clause_words >= 2).then(|| (stem.to_owned(), lower))
+}
+
 fn ends_prose_sentence(prev: &str, at_line_start: bool) -> bool {
     let stem = prev.trim_end_matches(CLOSERS_AFTER_TERMINAL);
     if stem.ends_with('?') || stem.ends_with('!') {
@@ -663,6 +725,29 @@ fn ends_prose_sentence(prev: &str, at_line_start: bool) -> bool {
     ABBREVIATIONS.binary_search(&lower.as_str()).is_err()
 }
 
+pub(crate) fn preserves_lowercase_sentence_start(word: &str, next: Option<&str>) -> bool {
+    let rest = word.trim_start_matches(LEAD_OPENERS_BEFORE_ABBREV);
+    let rest_no_close = rest.trim_end_matches(PROSE_SENTENCE_CLOSERS);
+    let core = match rest_no_close.strip_suffix('.') {
+        Some(stem) if !stem.contains('.') => stem,
+        _ => rest_no_close,
+    };
+    if matches!(core, "etc" | "vs") || CLI_ONLY_COMMANDS.binary_search(&core).is_ok() {
+        return true;
+    }
+    if matches!(core, "git" | "cargo")
+        && let Some(arg) = next
+    {
+        let arg_core = arg
+            .trim_end_matches(PROSE_SENTENCE_CLOSERS)
+            .trim_end_matches('.');
+        if arg_core.starts_with('-') || CLI_SUBCOMMANDS.binary_search(&arg_core).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn capitalize_sentence_follower(words: &[String], idx: usize) -> Option<String> {
     let next = &words[idx];
     let lead_len = next.len() - next.trim_start_matches(['"', '\u{201c}']).len();
@@ -675,15 +760,8 @@ fn capitalize_sentence_follower(words: &[String], idx: usize) -> Option<String> 
     };
     let trail = &rest[core.len()..];
 
-    if !is_pure_lowercase_prose_word(core) || matches!(core, "etc" | "vs") {
-        return None;
-    }
-    if CLI_ONLY_COMMANDS.binary_search(&core).is_ok() {
-        return None;
-    }
-    if matches!(core, "git" | "cargo")
-        && let Some(arg) = words.get(idx + 1)
-        && (arg.starts_with('-') || CLI_SUBCOMMANDS.binary_search(&arg.as_str()).is_ok())
+    if !is_pure_lowercase_prose_word(core)
+        || preserves_lowercase_sentence_start(next, words.get(idx + 1).map(String::as_str))
     {
         return None;
     }
@@ -709,6 +787,7 @@ mod tests {
                 DANGLING_CONTINUATION_ADVERBS,
             ),
             ("CLAUSE_DANGLERS", CLAUSE_DANGLERS),
+            ("TRAILING_SUBORDINATORS", TRAILING_SUBORDINATORS),
             (
                 "SENTENCE_INITIAL_FUNCTION_WORDS",
                 SENTENCE_INITIAL_FUNCTION_WORDS,
@@ -788,11 +867,18 @@ mod tests {
             "Done. --flag works.",
             "Done. npm install passed.",
             "Done. git status is clean.",
+            "Done. git status.",
+            "Done. cargo check.",
+            "Done. git --version",
             "1. first list item",
             "Run `done. and` now.",
         ] {
             assert_eq!(apply(untouched, "en", &[]), untouched, "{untouched}");
         }
+        assert_eq!(
+            apply("Done. git history is clean.", "en", &[]),
+            "Done. Git history is clean."
+        );
     }
 
     #[test]
@@ -899,6 +985,44 @@ mod tests {
             "it", "it-IT", "es", "de", "fr", "pt-BR", "zh-CN", "auto", "",
         ] {
             assert_eq!(apply(sample, lang, &[]), sample, "{lang}");
+        }
+    }
+
+    #[test]
+    fn joins_a_trailing_clause_split_off_by_a_pause_period() {
+        for (heard, expected) in [
+            (
+                "I want to keep the current layout. Until we confirm the new one works.",
+                "I want to keep the current layout until we confirm the new one works.",
+            ),
+            (
+                "leave it running. Unless the build fails",
+                "leave it running unless the build fails",
+            ),
+            (
+                "I skipped the call. Because the agenda moved. Then I wrote the notes.",
+                "I skipped the call because the agenda moved. Then I wrote the notes.",
+            ),
+        ] {
+            assert_eq!(apply(heard, "en", &[]), expected, "{heard}");
+        }
+    }
+
+    #[test]
+    fn keeps_real_sentences_opened_by_a_subordinator() {
+        for text in [
+            "keep the layout. Until then, we wait.",
+            "keep the layout. Until we confirm it, nothing ships.",
+            "why did it fail? Because the disk was full.",
+            "it stopped! Because the disk was full.",
+            "keep the layout. Until when?",
+            "keep the layout. Until.",
+            "keep the layout.\nUntil we confirm the new one works.",
+            "ship it Jan. Until we hear back.",
+            "we use the API. Until we confirm the new one works.",
+            "keep the layout. Until we confirm\nthe new one works.",
+        ] {
+            assert_eq!(apply(text, "en", &[]), text, "{text}");
         }
     }
 }

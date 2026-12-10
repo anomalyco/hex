@@ -230,6 +230,14 @@ pub fn definition(id: TranscriptionModelId) -> ModelRef {
     )
 }
 
+/// The hint `model` runs with in `language`: `None` for Auto, or for a model
+/// that hears the language itself.
+pub fn language_hint(model: TranscriptionModelId, language: &str) -> Option<String> {
+    definition(model)
+        .runtime_language_hint(language)
+        .map(str::to_string)
+}
+
 /// Every catalog model, then the imports while their Labs toggle is on.
 pub fn all_models() -> Vec<ModelRef> {
     MODELS
@@ -246,14 +254,14 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
         ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
         "en" => &[
             (ParakeetUnifiedEnglish, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
@@ -266,14 +274,14 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         // vocabulary, so it stays unbadged (Hex's run).
         "ja" => &[(WhisperLargeV3Turbo, Recommended)],
         "el" => &[
-            (CohereTranscribe, Recommended),
+            (CohereTranscribe2, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "fi" | "da" => &[(WhisperLargeV3Turbo, Recommended), (ParakeetV3, Fastest)],
         "mt" => &[(ParakeetV3, Recommended)],
         "ar" => &[
             (WhisperLargeV3Turbo, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
         ],
         "tr" | "ms" | "fil" | "fa" | "mk" => &[(WhisperLargeV3Turbo, Recommended)],
         // FLEURS Hebrew test: 18.45% WER against stock Whisper's 29.69%.
@@ -300,7 +308,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "vi" => &[
             (Qwen3Asr06B, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         language if PARAKEET_V3_LANGUAGES.contains(&language) => {
@@ -568,6 +576,17 @@ pub fn remove_installed(model: &ModelDefinition) -> Result<()> {
 }
 
 pub(crate) fn remove_installed_at(path: &Path) -> Result<()> {
+    remove_installed_at_with(path, crate::meeting::move_to_trash)
+}
+
+/// `remove_installed_at` with the Trash handed in, so a test reads every file
+/// it would have moved. A model's weights, its verification receipt, and a
+/// half-finished download all go to the Trash, never `rm`: a model deleted by
+/// mistake comes back out of the Trash, as a meeting's folder does.
+pub(crate) fn remove_installed_at_with(
+    path: &Path,
+    mut move_to_trash: impl FnMut(&Path) -> Result<()>,
+) -> Result<()> {
     let directory = path.parent().expect("model directory");
     if !directory.is_dir() {
         return Ok(());
@@ -586,16 +605,17 @@ pub(crate) fn remove_installed_at(path: &Path) -> Result<()> {
         verification_receipt_path(path),
         path.with_extension("gguf.partial"),
     ] {
-        let removed = match fs::remove_file(&file) {
-            Err(error) if is_mapped(&error) => set_aside(&file),
-            removed => removed,
-        };
-        match removed {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).wrap_err_with(|| format!("could not delete {}", file.display()));
+        if !file.exists() {
+            continue;
+        }
+        if let Err(error) = move_to_trash(&file) {
+            // Windows refuses to move a file another view still maps, and
+            // transcribe.cpp maps the loaded weights; setting it aside lets
+            // the next launch finish the job.
+            if cfg!(windows) && set_aside(&file).is_ok() {
+                continue;
             }
+            return Err(error).wrap_err_with(|| format!("could not delete {}", file.display()));
         }
     }
     sync_directory(directory)?;
@@ -1264,7 +1284,7 @@ mod tests {
             TranscriptionModelId::ParakeetUnifiedEnglish
         );
         assert_eq!(english[0].recommendation, Recommendation::Recommended);
-        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe);
+        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe2);
         assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
         let mandarin = choices_for_runtime("zh");
         assert_eq!(mandarin[0].model.id, TranscriptionModelId::Qwen3Asr06B);
@@ -1626,12 +1646,12 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
+            CohereTranscribe2, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
             [
-                (CohereTranscribe, Recommended),
+                (CohereTranscribe2, Recommended),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1642,7 +1662,7 @@ mod tests {
             routing("ar"),
             [
                 (WhisperLargeV3Turbo, Recommended),
-                (CohereTranscribe, MostAccurate)
+                (CohereTranscribe2, MostAccurate)
             ]
         );
         for language in ["fi", "da"] {
@@ -1669,7 +1689,7 @@ mod tests {
             routing("vi"),
             [
                 (Qwen3Asr06B, Recommended),
-                (CohereTranscribe, MostAccurate),
+                (CohereTranscribe2, MostAccurate),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1694,7 +1714,7 @@ mod tests {
         }
         assert_eq!(
             recommended_selection("el").model,
-            TranscriptionModelId::CohereTranscribe
+            TranscriptionModelId::CohereTranscribe2
         );
         assert_eq!(
             recommended_selection("tr").model,
@@ -1719,7 +1739,7 @@ mod tests {
             greek[..2],
             [
                 (
-                    TranscriptionModelId::CohereTranscribe,
+                    TranscriptionModelId::CohereTranscribe2,
                     Some(Recommendation::Recommended)
                 ),
                 (
@@ -2146,6 +2166,44 @@ mod tests {
         assert!(artifacts.iter().all(|artifact| !artifact.exists()));
         remove_installed_at(&path).unwrap();
         remove_installed_at(&directory.join("missing").join("fixture.gguf")).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Deleting a model moves its weights, its receipt, and a half-finished
+    /// download to the Trash, so a model deleted by mistake comes back out of
+    /// it; nothing is `rm`ed.
+    #[test]
+    fn removing_a_model_moves_its_artifacts_to_the_trash() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-trash-model-{}-{}",
+            std::process::id(),
+            NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("fixture.gguf");
+        let artifacts = [
+            path.clone(),
+            verification_receipt_path(&path),
+            path.with_extension("gguf.partial"),
+        ];
+        for artifact in &artifacts {
+            fs::write(artifact, b"model").unwrap();
+        }
+        let mut trashed = Vec::new();
+        remove_installed_at_with(&path, |file| {
+            trashed.push(file.to_path_buf());
+            fs::remove_file(file)?;
+            Ok(())
+        })
+        .unwrap();
+        for artifact in &artifacts {
+            assert!(
+                trashed.contains(artifact),
+                "{} was not trashed",
+                artifact.display()
+            );
+            assert!(!artifact.exists(), "{} still exists", artifact.display());
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 

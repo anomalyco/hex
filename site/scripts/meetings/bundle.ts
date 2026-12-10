@@ -40,10 +40,23 @@ function referencesIn(file: string, text: string): Ref[] {
   return refs
 }
 
-// Session ids and the bundle's own social and canonical tags, which the build
-// writes instead (scripts/meetings/build.ts).
+// Session ids, dev page targets, and the bundle's own social and canonical tags,
+// which the build writes instead (scripts/meetings/build.ts). Attribute order,
+// quoting, and case don't matter: a marker is dropped however it was written.
 export function stripHead(html: string): string {
-  return html.replace(/^[ \t]*<(?:meta (?:name="opencode-session"|property="og:|name="twitter:)|link rel="canonical")[^>]*>[ \t]*\r?\n?/gm, "")
+  return html.replace(/^[ \t]*<(?:meta|link)\b[^>]*>[ \t]*\r?\n?/gim, (tag) => {
+    if (!/^[ \t]*<meta\b/i.test(tag)) return attribute(tag, "rel")?.toLowerCase() === "canonical" ? "" : tag
+    const name = attribute(tag, "name")?.toLowerCase()
+    const property = attribute(tag, "property")?.toLowerCase()
+    const marker = name === "opencode-session" || name === "hex-target" || name?.startsWith("twitter:") || property?.startsWith("og:")
+    return marker ? "" : tag
+  })
+}
+
+// One attribute's value, quoted either way or bare, wherever it sits in the tag.
+function attribute(tag: string, name: string): string | undefined {
+  const found = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"))
+  return found?.[1] ?? found?.[2] ?? found?.[3]
 }
 
 const TITLE = "Hex Meetings"

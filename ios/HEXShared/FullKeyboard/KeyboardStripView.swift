@@ -64,6 +64,10 @@ final class KeyboardStripView: UIView {
     var onHoldSuggestion: ((KeyboardSuggestion) -> Void)?
     var onUndoDictation: (() -> Void)?
     var onPaste: (() -> Void)?
+    /// Paste chip was held (~0.35 s) while Clipboard history Lab is enabled.
+    var onHoldPaste: (() -> Void)?
+    /// Compact clipboard history icon chip tapped while Clipboard history Lab is enabled.
+    var onOpenClipboardHistory: (() -> Void)?
     var onNextKeyboard: (() -> Void)?
     /// Code from Messages' and Passwords' touches where they open iOS's keyboard list (`opensList`).
     var onKeyboardListTouch: ((UIButton, UIEvent) -> Void)?
@@ -81,6 +85,7 @@ final class KeyboardStripView: UIView {
     private var showsUndo = false
     private var statusText: String?
     private var clipboard: KeyboardClipboardOffer?
+    private var showsClipboardHistory = false
     private var showsFullAccessHint = false
     /// Built the first time the Hex key is tapped without Full Access.
     private var fullAccessHintView: FullAccessHintView?
@@ -114,6 +119,14 @@ final class KeyboardStripView: UIView {
     /// tap instead, once, which iOS asks about until Paste from Other Apps is Allow
     /// (`KeyboardClipboardTracker`).
     private let pasteControl = StripChip()
+    private lazy var pasteHoldGesture: UILongPressGestureRecognizer = {
+        let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(handlePasteHold(_:)))
+        recognizer.minimumPressDuration = 0.35
+        recognizer.cancelsTouchesInView = true
+        recognizer.isEnabled = false
+        return recognizer
+    }()
+    private let clipboardHistoryButton = UIButton(type: .custom)
     private let nextKeyboardChip = UIButton(type: .custom)
     /// Between slots 0 and 1, slots 1 and 2, and beside the Hex key.
     private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer()]
@@ -165,7 +178,22 @@ final class KeyboardStripView: UIView {
         pasteControl.configuration = paste
         pasteControl.isHidden = true
         pasteControl.addTarget(self, action: #selector(handlePaste), for: .touchUpInside)
+        pasteControl.addGestureRecognizer(pasteHoldGesture)
         addSubview(pasteControl)
+
+        var historyConfig = UIButton.Configuration.plain()
+        historyConfig.image = UIImage(
+            systemName: "list.clipboard",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        )
+        historyConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
+        historyConfig.cornerStyle = .capsule
+        clipboardHistoryButton.configuration = historyConfig
+        clipboardHistoryButton.accessibilityLabel = String(localized: "Clipboard history")
+        clipboardHistoryButton.accessibilityHint = String(localized: "Opens recent copies and dictations")
+        clipboardHistoryButton.isHidden = true
+        clipboardHistoryButton.addTarget(self, action: #selector(handleOpenClipboardHistory), for: .touchUpInside)
+        addSubview(clipboardHistoryButton)
         addSubview(undoChip)
 
         var next = UIButton.Configuration.plain()
@@ -218,16 +246,19 @@ final class KeyboardStripView: UIView {
         statusText: String?,
         clipboard: KeyboardClipboardOffer? = nil,
         fullAccessHint: Bool = false,
-        notice: KeyboardStripNotice? = nil
+        notice: KeyboardStripNotice? = nil,
+        showsClipboardHistory: Bool = false
     ) {
         let changed = suggestions != currentSuggestions || showsUndo != self.showsUndo
             || statusText != self.statusText || clipboard != self.clipboard
             || fullAccessHint != showsFullAccessHint || notice != self.notice
+            || showsClipboardHistory != self.showsClipboardHistory
         guard changed else { return }
         currentSuggestions = suggestions
         self.showsUndo = showsUndo
         self.statusText = statusText
         self.clipboard = clipboard
+        self.showsClipboardHistory = showsClipboardHistory
         showsFullAccessHint = fullAccessHint
         self.notice = notice
 
@@ -246,6 +277,12 @@ final class KeyboardStripView: UIView {
             pasteControl.configuration = paste
         }
         show(pasteControl, showsPasteChip)
+        let showsHistoryChip = showsClipboardHistoryChip
+        show(clipboardHistoryButton, showsHistoryChip)
+        pasteHoldGesture.isEnabled = showsClipboardHistory && showsPasteChip && clipboard?.leadsToAppleKeyboard != true
+        pasteControl.accessibilityHint = pasteHoldGesture.isEnabled
+            ? String(localized: "Hold for clipboard history")
+            : nil
         show(nextKeyboardChip, showsNextKeyboardChip)
         var next = nextKeyboardChip.configuration
         let logins = if case .passwords? = clipboard { true } else { false }
@@ -348,8 +385,22 @@ final class KeyboardStripView: UIView {
         showsClipboard && clipboard?.leadsToAppleKeyboard == true
     }
 
+    private var showsClipboardHistoryChip: Bool {
+        showsClipboardHistory && !showsUndo && statusText == nil && !showsFullAccessHint
+            && notice == nil && currentSuggestions.isEmpty && clipboard?.leadsToAppleKeyboard != true
+    }
+
     @objc private func handlePaste() {
         onPaste?()
+    }
+
+    @objc private func handlePasteHold(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        onHoldPaste?()
+    }
+
+    @objc private func handleOpenClipboardHistory() {
+        onOpenClipboardHistory?()
     }
 
     @objc private func handleNextKeyboard() {
@@ -392,6 +443,10 @@ final class KeyboardStripView: UIView {
         var paste = pasteControl.configuration
         paste?.baseForegroundColor = palette.stripText
         pasteControl.configuration = paste
+        var history = clipboardHistoryButton.configuration
+        history?.baseForegroundColor = palette.stripText
+        history?.background.backgroundColor = palette.chipFill
+        clipboardHistoryButton.configuration = history
         var next = nextKeyboardChip.configuration
         next?.baseForegroundColor = palette.textMuted
         next?.background.backgroundColor = palette.chipFill
@@ -433,10 +488,20 @@ final class KeyboardStripView: UIView {
         let nextShown = showsNextKeyboardChip
         let pair = pasteShown && nextShown
         let gap: CGFloat = 8
-        let total = pair ? pasteW + gap + nextSize.width : (pasteShown ? pasteW : nextSize.width)
-        // On the keyboard's middle, as the middle slot's word, kept inside the strip.
-        let startX = max(0, min(bounds.width - total, midX - total / 2))
         let chipY = max(0, midY - chipH / 2)
+        let historyShown = showsClipboardHistoryChip
+        let historyH = min(28, chipH)
+        let historyW: CGFloat = 34
+        let historyInset: CGFloat = 6
+        let historyX = hexOnLeading ? max(0, bounds.width - historyInset - historyW) : historyInset
+        let historyFrame = CGRect(x: historyX, y: max(0, midY - historyH / 2), width: historyW, height: historyH)
+        place(clipboardHistoryButton, historyFrame)
+
+        let total = pair ? pasteW + gap + nextSize.width : (pasteShown ? pasteW : nextSize.width)
+        let minChipX: CGFloat = historyShown && !hexOnLeading ? historyFrame.maxX + 6 : 0
+        let maxChipX: CGFloat = historyShown && hexOnLeading ? historyFrame.minX - 6 : bounds.width
+        // On the keyboard's middle, as the middle slot's word, kept inside the strip.
+        let startX = max(minChipX, min(max(minChipX, maxChipX - total), midX - total / 2))
         place(pasteControl, CGRect(x: startX, y: chipY, width: pasteW, height: chipH))
         place(nextKeyboardChip, CGRect(
             x: pair ? startX + pasteW + gap : startX,
@@ -444,7 +509,20 @@ final class KeyboardStripView: UIView {
             width: nextSize.width,
             height: chipH
         ))
-        pasteControl.touchArea = pasteShown && !nextShown ? barTouchFrame ?? bounds : nil
+        if pasteShown && !nextShown {
+            var area = barTouchFrame ?? bounds
+            if historyShown {
+                if hexOnLeading {
+                    area.size.width = max(0, min(area.maxX, historyFrame.minX - 4) - area.minX)
+                } else {
+                    let cut = max(area.minX, historyFrame.maxX + 4)
+                    area = CGRect(x: cut, y: area.minY, width: max(0, area.maxX - cut), height: area.height)
+                }
+            }
+            pasteControl.touchArea = area
+        } else {
+            pasteControl.touchArea = nil
+        }
         // The hint's two lines and chip centre on the words' line, as everything in the strip.
         let hintHalf = min(midY, bounds.height - midY)
         let hintY = midY - hintHalf

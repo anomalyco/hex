@@ -59,8 +59,11 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
             None,
         ));
         rows.push(super::shortcut_mode::row(ui, p).into());
-        // Toggle has a cancel shortcut; Hold has none.
-        if ui.settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle {
+        // Toggle has a cancel shortcut; the other modes have one only while
+        // Labs › Cancel in any mode is on.
+        if ui.settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle
+            || ui.settings.cancel_in_any_mode()
+        {
             let (_, cancel) = page::cancel_rows(ui, p);
             rows.extend(cancel);
         }
@@ -748,12 +751,22 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
             layer,
         ));
     }
-    // Labs › Switch model with keyboard language: its mappings, while on.
+    // Labs › Switch model with keyboard language: its mappings, while on,
+    // under a row naming the lab, as Calendars heads the meetings under it.
     if ui.platform.caps.keyboard_model_switching {
         rows.push(folding(
             "input-source-mappings",
             if settings.keyboard_model_switching.enabled {
-                s::input_source_rows(ui, p, layer)
+                let mut mappings = vec![icon_row(
+                    p,
+                    "input-sources",
+                    &KEYBOARD,
+                    tr("Switch model with keyboard language"),
+                    None,
+                    el(),
+                )];
+                mappings.extend(s::input_source_rows(ui, p, layer));
+                mappings
             } else {
                 Vec::new()
             },

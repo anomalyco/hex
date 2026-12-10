@@ -242,12 +242,10 @@ impl LinuxDesktopHost {
         }
     }
 
-    /// Shows a failed switch in Settings, and beside the HUD when Labs ›
-    /// Failure notices is on.
+    /// Shows a failed switch in Settings, and beside the HUD.
     fn report_switch_error(&mut self, error: &crate::transcription::other_model::SwitchError) {
         self.transcription_error = Some(error.message());
-        if self.settings.labs.failure_notices
-            && let Some((template, detail)) = error.notice()
+        if let Some((template, detail)) = error.notice()
             && let Some(listener) = &self.listener
         {
             listener.update(super::ListenerUpdate::Notice(super::tr_fill(

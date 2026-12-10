@@ -12,7 +12,9 @@ use super::Ui;
 use super::controls::Paint;
 use crate::desktop::i18n::{tr, tr_named};
 use crate::transcription::model_details::{ModelDetails, details};
-use crate::transcription::models::{ModelDefinition, TranscriptionModelId, language_name};
+use crate::transcription::models::{
+    AUTO_LANGUAGE, ModelDefinition, TranscriptionModelId, language_name,
+};
 
 /// Which card's details are open, and whether its benchmark table is.
 #[derive(Default)]
@@ -99,7 +101,22 @@ pub(super) fn section(ui: &Ui, p: Paint, model: &ModelDefinition) -> Option<El> 
         .gap(6.0)
         .pt(4.0)
         // Reading the details never chooses the card's model.
-        .on_press(|_: &mut Ui| {})
+        .on_press(|_: &mut Ui| {});
+    // These hear the language from the audio; the list rows leave it to here.
+    if matches!(
+        model.id,
+        TranscriptionModelId::Orukeet
+            | TranscriptionModelId::FluidSpeechPro
+            | TranscriptionModelId::ParakeetUltra
+    ) && ui.settings.transcription.language != AUTO_LANGUAGE
+    {
+        section = section.child(line(
+            p,
+            "note",
+            tr("It hears the language from the audio, not from your setting").to_owned(),
+        ));
+    }
+    section = section
         .child(line(
             p,
             "languages",

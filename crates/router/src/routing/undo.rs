@@ -347,8 +347,9 @@ fn take_back(record: &Record, api: &Api, until: Instant) -> Result<Undone> {
         return disown(&session, api);
     };
     let mut cancelled = false;
+    let was_idle = record.was_idle == Some(true);
     for round in 0..ROUNDS {
-        let Some(now) = standing(&session, message, api)? else {
+        let Some(now) = standing(&session, message, api, was_idle)? else {
             return Ok(Undone::Gone);
         };
         if now.waiting {
@@ -383,7 +384,7 @@ fn take_back(record: &Record, api: &Api, until: Instant) -> Result<Undone> {
             return Ok(Undone::Gone);
         }
         if now.may_revert() {
-            return revert(&session, message, api, until);
+            return revert(&session, message, api, until, was_idle);
         }
         return disown(&session, api);
     }
@@ -416,15 +417,21 @@ struct Standing {
     /// Other input waits (a follow-up typed during the turn, a compaction): a revert would
     /// leave it to land on the reverted session.
     others_waiting: bool,
+    /// The send saw an idle session, so no turn of its own was running when it landed.
+    was_idle: bool,
     timeline: Timeline,
 }
 
 impl Standing {
     /// It started the turn, and nothing was said or is waiting after it.
+    ///
+    /// A session that was idle when the send landed needn't have an `idle` marker before it:
+    /// a turn that ended on an assistant, error, or aborted message leaves none, and the
+    /// message still began the turn the send is being taken out of.
     fn may_revert(&self) -> bool {
         !self.waiting
             && self.timeline.found
-            && self.timeline.started
+            && (self.timeline.started || (self.was_idle && !self.timeline.joined))
             && !self.timeline.later
             && !self.others_waiting
     }
@@ -432,13 +439,14 @@ impl Standing {
 
 /// Reads the inbox, then (unless the send still waits) the messages. `None` when the session
 /// is gone.
-fn standing(session: &str, message: &str, api: &Api) -> Result<Option<Standing>> {
+fn standing(session: &str, message: &str, api: &Api, was_idle: bool) -> Result<Option<Standing>> {
     let Some(waiting) = inbox(session, api)? else {
         return Ok(None);
     };
     let mut now = Standing {
         waiting: waiting.iter().any(|id| id == message),
         others_waiting: waiting.iter().any(|id| id != message),
+        was_idle,
         timeline: Timeline::default(),
     };
     if !now.waiting {
@@ -456,6 +464,9 @@ struct Timeline {
     found: bool,
     /// It began a turn: nothing but an idle marker (or the start) before it.
     started: bool,
+    /// Someone was already speaking when it landed, so a turn of theirs was still running:
+    /// reverting to it would delete that turn's answer.
+    joined: bool,
     /// Something was said after it (a prompt, a synthetic message, a shell command).
     later: bool,
     /// A reply after it ran a tool that writes files.
@@ -518,6 +529,7 @@ fn timeline(session: &str, message: &str, api: &Api) -> Result<Option<Timeline>>
                 continue;
             }
             timeline.started = kind == "idle";
+            timeline.joined = SAID.contains(&kind);
             return Ok(Some(timeline));
         }
         let Some(next) = value.pointer("/cursor/next").and_then(Value::as_str) else {
@@ -546,7 +558,13 @@ fn timeline(session: &str, message: &str, api: &Api) -> Result<Option<Timeline>>
 /// desktop), and whatever is prompted next commits it. Once the turn is stopped, anything but
 /// a revert disowns it, which also wakes the session. Stops retrying a busy session before
 /// `until`, leaving time to disown.
-fn revert(session: &str, message: &str, api: &Api, until: Instant) -> Result<Undone> {
+fn revert(
+    session: &str,
+    message: &str,
+    api: &Api,
+    until: Instant,
+    was_idle: bool,
+) -> Result<Undone> {
     let interrupt = format!("/api/session/{session}/interrupt?resume=false");
     if found((api.post)(&interrupt, &json!({})))?.is_none() {
         return Ok(Undone::Gone);
@@ -554,7 +572,7 @@ fn revert(session: &str, message: &str, api: &Api, until: Instant) -> Result<Und
     let stage = format!("/api/session/{session}/revert/stage");
     for _ in 0..STAGE_TRIES {
         // Something may have come in before the interrupt landed.
-        let files = match standing(session, message, api) {
+        let files = match standing(session, message, api, was_idle) {
             Ok(None) => return Ok(Undone::Gone),
             Ok(Some(now)) if !now.waiting && !now.timeline.found => return Ok(Undone::Gone),
             Ok(Some(now)) if !now.may_revert() => {
@@ -566,7 +584,7 @@ fn revert(session: &str, message: &str, api: &Api, until: Instant) -> Result<Und
         };
         let body = json!({"messageID": message, "files": files});
         match (api.post)(&stage, &body) {
-            Ok(_) => return commit(session, message, api),
+            Ok(_) => return commit(session, message, api, was_idle),
             // Busy while the interrupted turn winds down.
             Err(err) if opencode::http_status(&err) == Some(409) => {
                 if Instant::now() + STAGE_WAIT + REQUEST >= until {
@@ -592,19 +610,19 @@ fn revert(session: &str, message: &str, api: &Api, until: Instant) -> Result<Und
 /// every message and inbox item after the send. Stage succeeding means the interrupted turn
 /// had stopped, so a busy (409) commit means new work started: like any failed commit, it's
 /// cleared and disowned, never retried.
-fn commit(session: &str, message: &str, api: &Api) -> Result<Undone> {
-    match standing(session, message, api) {
+fn commit(session: &str, message: &str, api: &Api, was_idle: bool) -> Result<Undone> {
+    match standing(session, message, api, was_idle) {
         Ok(None) => return Ok(Undone::Gone),
         Ok(Some(now)) if now.may_revert() => {}
         Ok(Some(_)) => {
             scrawl_log("undo: more came in while the revert was staged; clearing it");
-            return unstage(session, message, api);
+            return unstage(session, message, api, was_idle);
         }
         Err(err) => {
             scrawl_log(format!(
                 "undo: couldn't look again before committing ({err:#}); clearing"
             ));
-            return unstage(session, message, api);
+            return unstage(session, message, api, was_idle);
         }
     }
     let path = format!("/api/session/{session}/revert/commit");
@@ -615,14 +633,14 @@ fn commit(session: &str, message: &str, api: &Api) -> Result<Undone> {
             scrawl_log(format!(
                 "undo: couldn't commit the revert ({err:#}); clearing it"
             ));
-            unstage(session, message, api)
+            unstage(session, message, api, was_idle)
         }
     }
 }
 
 /// Clears a staged revert that mustn't be committed, then disowns. If it can't be cleared,
 /// nothing more is said: any prompt, a disown too, would commit it.
-fn unstage(session: &str, message: &str, api: &Api) -> Result<Undone> {
+fn unstage(session: &str, message: &str, api: &Api, was_idle: bool) -> Result<Undone> {
     match found((api.delete)(&format!("/api/session/{session}/revert"))) {
         Ok(Some(_)) => disown(session, api),
         Ok(None) => Ok(Undone::Gone),
@@ -631,7 +649,7 @@ fn unstage(session: &str, message: &str, api: &Api) -> Result<Undone> {
                 "undo: couldn't clear the staged revert ({err:#}); left staged"
             ));
             // A prompt that came in meanwhile committed it on its way in.
-            Ok(match standing(session, message, api) {
+            Ok(match standing(session, message, api, was_idle) {
                 Ok(None) => Undone::Gone,
                 Ok(Some(now)) if !now.waiting && !now.timeline.found => Undone::Reverted,
                 _ => Undone::Unfinished,
@@ -1241,10 +1259,58 @@ mod tests {
     }
 
     #[test]
+    fn a_prior_turn_without_an_idle_marker_still_reverts_when_the_send_saw_an_idle_session() {
+        // A turn that ended on an assistant message leaves no `idle` marker before the send,
+        // so only the send's own "the session was idle" lets the revert go ahead.
+        let dir = temp_dir("no-idle-marker");
+        let id = sent(&dir, true);
+        set(Fake {
+            messages: vec![reply(), mine(), ran("edit", "completed")],
+            ..Fake::default()
+        });
+        assert_eq!(undo_now(&dir, &id).unwrap().undone, Undone::Reverted);
+        assert_eq!(posted("/interrupt?resume=false").len(), 1);
+        assert!(
+            posted("/revert/stage")
+                .iter()
+                .any(|s| s.contains(r#""messageID":"msg_mine""#)),
+            "{:?}",
+            posted("/revert/stage")
+        );
+        assert!(posted("/prompt").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+
+        // Without that reassurance an earlier turn might still be running: disown instead.
+        let dir = temp_dir("no-idle-marker-unknown");
+        let id = sent(&dir, false);
+        set(Fake {
+            messages: vec![reply(), mine(), ran("edit", "completed")],
+            ..Fake::default()
+        });
+        assert_eq!(undo_now(&dir, &id).unwrap().undone, Undone::Disowned);
+        assert!(posted("/interrupt?resume=false").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+
+        // Even a send that saw an idle session disowns when someone was already speaking:
+        // reverting over their turn would delete its answer.
+        let dir = temp_dir("no-idle-marker-joined");
+        let id = sent(&dir, true);
+        set(Fake {
+            messages: vec![json!({"id": "msg_k", "type": "user"}), mine(), reply()],
+            ..Fake::default()
+        });
+        assert_eq!(undo_now(&dir, &id).unwrap().undone, Undone::Disowned);
+        assert!(posted("/interrupt?resume=false").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_send_into_running_work_or_with_later_messages_is_disowned() {
-        for (name, messages) in [
+        for (name, was_idle, messages) in [
             (
                 "joined",
+                // Joining running work is why the send didn't see an idle session.
+                false,
                 vec![
                     idle(),
                     json!({"id": "msg_k", "type": "user"}),
@@ -1255,6 +1321,7 @@ mod tests {
             ),
             (
                 "later",
+                true,
                 vec![
                     idle(),
                     mine(),
@@ -1264,7 +1331,7 @@ mod tests {
             ),
         ] {
             let dir = temp_dir(name);
-            let id = sent(&dir, true);
+            let id = sent(&dir, was_idle);
             set(Fake {
                 messages,
                 ..Fake::default()

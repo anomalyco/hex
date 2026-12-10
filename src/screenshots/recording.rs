@@ -93,13 +93,7 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
             .and_then(|id| displays.iter().find(|d| d.id == id))
             .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
     };
-    let poster_scale = if frame.width.max(frame.height)
-        > crate::rune_ui::screenshot_thumbnail::editor::clip::FRAME_PX
-    {
-        display_scale
-    } else {
-        1.0
-    };
+    let poster_scale = poster_scale([frame.width, frame.height], capture, display_scale);
     if let Some(overlays) = super::OVERLAYS.get() {
         overlays.thumbnail.show_recording(
             Taken {
@@ -118,6 +112,19 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// How many of the poster's pixels make a point, so the editor opens the
+/// recording at the size it was on screen: the pixels across the area it
+/// recorded, where the manifest gives one. A small Retina area is then as
+/// sharp as it was, rather than twice its size and soft. Without the area, a
+/// poster past the strip's frames is taken to be the display's own pixels.
+fn poster_scale([width, height]: [u32; 2], area: Option<[f32; 4]>, display_scale: f32) -> f32 {
+    match area {
+        Some([_, _, points, _]) if points >= 1.0 => (width as f32 / points).clamp(1.0, 3.0),
+        _ if width.max(height) > clip::FRAME_PX => display_scale,
+        _ => 1.0,
+    }
 }
 
 /// The display a recording was made on (its id and point size), and the area
@@ -167,8 +174,15 @@ struct Sound {
 /// The sound a recording kept: the microphone's `audio.wav` (sample 0 is
 /// the capture's start, `videoOffsetMs` before the movie's first frame)
 /// unless it is all silence, as with no microphone, and the computer's
-/// audio, placed by the times `capture.json` gives it and the movie.
+/// audio unless nothing played, placed by the times `capture.json` gives it
+/// and the movie.
 fn sound(bundle: &Path) -> Vec<Sound> {
+    sound_with(bundle, computer_audio_heard)
+}
+
+/// [`sound`], with `computer_heard` saying whether a computer audio file
+/// holds anything but silence.
+fn sound_with(bundle: &Path, computer_heard: impl Fn(&Path) -> bool) -> Vec<Sound> {
     let read = |name: &str| -> Option<serde_json::Value> {
         serde_json::from_slice(&std::fs::read(bundle.join(name)).ok()?).ok()
     };
@@ -212,8 +226,15 @@ fn sound(bundle: &Path) -> Vec<Sound> {
                 && let (Some(name), Some(start)) =
                     (entry["name"].as_str(), entry["start_ns"].as_i64())
             {
+                let file = bundle.join(name);
+                // Nothing played: a track of silence would only cost the save a
+                // pass over the whole movie to mix it in.
+                if !computer_heard(&file) {
+                    tracing::info!("left the computer's silent audio out of the recording");
+                    continue;
+                }
                 sound.push(Sound {
-                    file: bundle.join(name),
+                    file,
                     offset_ms: (start - video) / 1_000_000,
                 });
             }
@@ -225,10 +246,35 @@ fn sound(bundle: &Path) -> Vec<Sound> {
 /// Whether a 16-bit WAV holds anything but silence: a capture with no
 /// microphone, or one that delivered nothing, is all zeros.
 fn heard(wav: &Path) -> bool {
+    louder_than(wav, 1)
+}
+
+/// The computer's audio with nothing playing, once through AAC: no sample
+/// past -75 dBFS (measured takes sat at -91 dB), of 16 bits' 32768.
+const COMPUTER_SILENCE: u16 = 5;
+
+/// Whether the computer's audio file holds anything but silence, by its
+/// loudest sample. One that can't be read is kept: the mix decides.
+fn computer_audio_heard(file: &Path) -> bool {
+    let wav = file.with_extension("level.wav");
+    let exported = scrawl_capture::helper::export_audio(file, &wav);
+    let heard = match &exported {
+        Ok(()) => louder_than(&wav, COMPUTER_SILENCE),
+        Err(error) => {
+            tracing::warn!(%error, "could not measure the computer's audio; keeping it");
+            true
+        }
+    };
+    let _ = std::fs::remove_file(&wav);
+    heard
+}
+
+/// Whether any sample of a 16-bit WAV is further from zero than `floor`.
+fn louder_than(wav: &Path, floor: u16) -> bool {
     hound::WavReader::open(wav).is_ok_and(|mut reader| {
         reader
             .samples::<i16>()
-            .any(|sample| sample.is_ok_and(|sample| sample.unsigned_abs() > 1))
+            .any(|sample| sample.is_ok_and(|sample| sample.unsigned_abs() > floor))
     })
 }
 
@@ -302,6 +348,48 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_opens_at_the_size_it_was_on_screen() {
+        // A small Retina area: two pixels a point, not one.
+        let area = Some([40.0, 60.0, 400.0, 300.0]);
+        assert_eq!(poster_scale([800, 600], area, 2.0), 2.0);
+        // The same area at 1×, and a large one shrunk to a max resolution.
+        assert_eq!(poster_scale([400, 300], area, 2.0), 1.0);
+        assert_eq!(
+            poster_scale([1280, 720], Some([0.0, 0.0, 2560.0, 1440.0]), 2.0),
+            1.0
+        );
+        // A 5K display's poster is shrunk to 2560 pixels: one a point.
+        assert_eq!(
+            poster_scale([2560, 1440], Some([0.0, 0.0, 2560.0, 1440.0]), 2.0),
+            1.0
+        );
+        // No area in the manifest: the display's scale past the strip's frames.
+        assert_eq!(poster_scale([2452, 1326], None, 2.0), 2.0);
+        assert_eq!(poster_scale([800, 600], None, 2.0), 1.0);
+    }
+
+    #[test]
+    fn computer_audio_under_minus_75_dbfs_is_silence() {
+        let dir = std::env::temp_dir().join(format!("hex-recording-level-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = dir.join("level.wav");
+        // -75 dBFS is 5.8 of 32768: what AAC leaves of digital silence stays under it.
+        assert!((32_768.0 * 10f64.powf(-75.0 / 20.0) - 5.8).abs() < 0.1);
+        wav(&level, &[0, 1, -2, 5, -5, 0]);
+        assert!(!louder_than(&level, COMPUTER_SILENCE));
+        // The microphone's floor is lower: its WAV never went through a codec.
+        assert!(heard(&level));
+        wav(&level, &[0, 1, -6, 0]);
+        assert!(
+            louder_than(&level, COMPUTER_SILENCE),
+            "a quiet -74 dBFS tone"
+        );
+        assert!(!louder_than(&dir.join("missing.wav"), COMPUTER_SILENCE));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_recording_keeps_the_microphone_it_heard_and_the_computer_audio_on_its_clock() {
         let bundle =
             std::env::temp_dir().join(format!("hex-recording-sound-{}", std::process::id()));
@@ -325,8 +413,20 @@ mod tests {
             file: bundle.join("system.m4a"),
             offset_ms: -20,
         };
+        let sound = |bundle: &Path| sound_with(bundle, |_| true);
         assert_eq!(sound(&bundle), [computer]);
+        // Nothing played and no microphone: no sound, so the save is a copy
+        // rather than a pass over the whole movie to mix silence in.
+        assert_eq!(sound_with(&bundle, |_| false), []);
         wav(&bundle.join("audio.wav"), &[0, 40, -40, 0]);
+        // The microphone it heard still goes in, without the silent track.
+        assert_eq!(
+            sound_with(&bundle, |_| false),
+            [Sound {
+                file: bundle.join("audio.wav"),
+                offset_ms: -142,
+            }]
+        );
         let heard = sound(&bundle);
         assert_eq!(
             heard[0],

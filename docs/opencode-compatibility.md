@@ -47,7 +47,9 @@ running service (`src/desktop/opencode_service.rs`):
   requests and session reads go through that service. The prompt's recorded-at
   line names the capture folder as the Linux server sees it (`X:\a\b` →
   `/mnt/x/a/b`, following `/etc/wsl.conf`'s `[automount]` root and its
-  `enabled = false`), while the summary header keeps the Windows path. When
+  `enabled = false`), and the summary header names the same path. Annotate's
+  Copy and Paste keep the Windows header and add an "Open the folder at …"
+  line with that path. When
   WSL answers nothing, a native Windows service or a discovery that found none
   leaves the router's own `service.json` and loopback path unchanged, and with
   the lab off nothing changes.

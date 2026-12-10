@@ -3,6 +3,8 @@
     <string name="keyboard_hint_hold">Konuşmak için Hex\'i basılı tutun</string>
     <string name="keyboard_hint_password">Parola alanlarında dikte kapalı</string>
     <string name="keyboard_hint_microphone">Hex\'te mikrofona izin verin</string>
+    <!-- Labs › Keyboard › Hardware keyboard: Bluetooth veya USB klavye bağlıyken tuşsuz şerit. -->
+    <string name="keyboard_hint_hardware">Dikte için Hex\'e dokunun veya Ctrl+Space\'e basın</string>
     <string name="voice_only_hint">Yazmak istediğinizi söyleyin</string>
     <string name="voice_only_listening">Dinleniyor…</string>
     <string name="voice_only_unavailable">Dikte burada başlatılamıyor</string>
@@ -31,6 +33,7 @@
     <string name="keyboard_more_characters">Daha fazla karakter göster</string>
     <string name="keyboard_type_held">Yaz: %1$s</string>
     <string name="keyboard_space_language_action">Dikte dili, %1$s</string>
+    <string name="keyboard_space_dictate_action">Dikte et</string>
     <string name="keyboard_transcribing">Yazıya dökülüyor</string>
     <string name="keyboard_recording">Kaydediliyor</string>
     <string name="keyboard_keep">Koru: %1$s</string>
@@ -100,6 +103,7 @@
     <string name="keyboard_paste_english">İngilizce yapıştır</string>
     <string name="keyboard_paste_spoken">Söylendiği gibi yapıştır</string>
     <string name="keyboard_menu_clean">Söylediklerimi düzelt</string>
+    <string name="keyboard_menu_clean_unavailable">Bu dil için kullanılamaz</string>
     <string name="keyboard_menu_translate">Söylediklerimi çevir</string>
     <string name="keyboard_menu_popups">Tuş açılır pencereleri</string>
     <string name="keyboard_menu_haptics">Tuş titreşimi</string>

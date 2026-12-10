@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import ly.anoma.hex.R
+import ly.anoma.hex.speech.LetterCase
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
 
@@ -112,8 +113,24 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         private val accents = mapOf('e' to "eèéêëēėę", 'a' to "aàáâäæãåā", 'i' to "iìíîïīį",
             'o' to "oôöòóœøōõ", 'u' to "uûüùúū", 'y' to "yÿ", 'n' to "nñń", 'c' to "cçćč",
             's' to "sßśš", 'z' to "zžźż", 'l' to "lł", 'ñ' to "ñn")
+        /** Apple's Arabic callouts (iOS 26.5 simulator, iPhone Hex's Arabic): ا has أ إ آ, ي and ى have ئ, و has ؤ,
+         * ه has ة, ء has the four seats, and ل has لا. A letter not listed holds nothing. */
+        private val arabicHolds = mapOf(
+            'ا' to listOf("ا", "أ", "إ", "آ"),
+            'ي' to listOf("ي", "ئ"),
+            'ى' to listOf("ى", "ئ"),
+            'و' to listOf("و", "ؤ"),
+            'ه' to listOf("ه", "ة"),
+            'ء' to listOf("ء", "أ", "إ", "ؤ", "ئ"),
+            'ل' to listOf("ل", "لا"),
+        )
         fun options(c: Char, language: String): List<String> {
-            val lower = c.lowercaseChar()
+            // Türkçe's I is ı's capital and İ is i's, so a shifted key still finds its own holds.
+            val lower = LetterCase.lower(c, language)
+            // Labs › Keyboard › Arabic layout: the hamza seats and the forms Arabic writes a letter in, as Apple's
+            // Arabic keyboard holds them (iPhone Hex's Arabic, #2433). Arabic has no capitals, and لا is a form of
+            // its own rather than two letters.
+            if (language == "ar") return arabicHolds[lower].orEmpty()
             val raw = when (language) {
                 "es" -> when (lower) {
                     'a' -> "aáàäâãåąæāª"; 'e' -> "eéèëêęėē"; 'i' -> "iíïìîįī"; 'o' -> "oóòöôõøœōº"; 'u' -> "uúüùûū"; else -> accents[lower]
@@ -146,9 +163,33 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
                 }
                 // ЙЦУКЕН's two letters without keys of their own, held as on iPhone Hex.
                 "ru" -> when (lower) { 'е' -> "её"; 'ь' -> "ьъ"; else -> null }
+                // iPhone Hex's Hungarian holds (KeyboardLanguage.swift), the same on QWERTZ and QWERTY: its own
+                // accent right after the base (ó ö ő on o, ú ü ű on u), then the neighbouring Latin ones. Its
+                // consonants hold nothing.
+                "hu", KeyboardLetters.HUNGARIAN_QWERTY -> when (lower) {
+                    'a' -> "aáàâäæãåąā"; 'e' -> "eéèêëěėęē"; 'i' -> "iíîïìįī"; 'o' -> "oóöőôòõœøō"; 'u' -> "uúüűûùū"
+                    else -> null
+                }
+                // iPhone Hex's Svenska holds (KeyboardLanguage.swift), Apple's Swedish options: each letter's own
+                // accents, Ö holding Ø and Ä holding Æ, and the other consonants nothing. No danish ä on a, since
+                // Swedish has ä's own key.
+                "sv" -> when (lower) {
+                    'a' -> "aáàâãāạæ"; 'e' -> "eêëéèēẽėęǝẹ"; 'i' -> "iïíìîĩīị"; 'o' -> "oőọȯøōôóœòõ"
+                    'u' -> "uụūûúüùũů"; 'y' -> "yẏȳŷýÿỳỹẙɏ"; 't' -> "tŧțṱṯþ"; 's' -> "sßśšŝṣș"
+                    'd' -> "dđðḓď"; 'g' -> "gǥǧģ"; 'k' -> "kǩḵķ"; 'l' -> "lł"; 'ö' -> "öø"; 'ä' -> "äæ"
+                    'z' -> "zžʒǯ"; 'c' -> "cçčĉ"; 'n' -> "nñňṋṉŋ"
+                    else -> null
+                }
+                // Türkçe: the circumflex first, then the other i, then loanwords' accents. ğ, ü, ş, ö and ç have
+                // keys of their own, so they hold nothing and no vowel or consonant offers them again.
+                "tr" -> when (lower) {
+                    'a' -> "aâäàáãåæ"; 'e' -> "eêëèéə"; 'ı' -> "ıiîïìí"; 'i' -> "iîıïìí"; 'o' -> "oôœòóõø"
+                    'u' -> "uûùúū"; 'c' -> "cćč"; 's' -> "sßśš"; 'n' -> "nñń"; 'y' -> "yÿ"; 'z' -> "zžźż"; 'l' -> "lł"
+                    else -> null
+                }
                 else -> accents[lower]
             }
-            return raw.orEmpty().map { (if (c.isUpperCase()) (if (it == 'ß') 'ẞ' else it.uppercaseChar()) else it).toString() }
+            return raw.orEmpty().map { (if (c.isUpperCase()) (if (it == 'ß') 'ẞ' else LetterCase.upper(it, language)) else it).toString() }
         }
 
         /** What a held letter offers: on row 1 its digit first, under the finger (Gboard types the digit
@@ -213,11 +254,16 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
             ')' to ">]}", '*' to "†★‡", '"' to "”„“«»", '\'' to "’‚‘‹›", '!' to "¡", '?' to "¿‽", '.' to "…",
             '%' to "‰℅", '^' to "↑←↓→", '=' to "≠∞≈", '<' to "≤«‹⟨", '>' to "≥⟩»›", '•' to "♪♣♠♥♦")
         /** A symbol key's held options. With a Labs local currency in [currency]'s place, that key offers the
-         * $ it replaced first and the list has no duplicate of itself. */
+         * $ it replaced first and the list has no duplicate of itself. العربية's ١ to ٠ also offer the Latin
+         * digit they stand for, so a code or a number can still be typed in Hex's Arabic digits' layout. */
         fun symbolHolds(c: Char, currency: Char? = null): List<String> {
+            arabicDigits[c]?.let { return listOf(c.toString(), it.toString()) }
             val held = if (currency != null && c == currency) "\$" + symbols.getValue('$') else symbols[c].orEmpty()
             return held.filter { it != currency }.map { it.toString() }
         }
+
+        /** العربية's Eastern Arabic digits as the Latin ones they stand for, held second on the ?123 page. */
+        private val arabicDigits = "١٢٣٤٥٦٧٨٩٠".withIndex().associate { (i, c) -> c to "1234567890"[i] }
 
         /** The period key's held punctuation on the letters page, as Gboard's three rows (nearest the key
          * first), with the comma under the finger. */

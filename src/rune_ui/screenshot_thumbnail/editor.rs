@@ -5,8 +5,8 @@
 //! OpenCode session. Nothing changes the shot already saved. Escape or ✕
 //! closes it; until then it stays, and the panel moves by its edges.
 //!
-//! While it's open, a dictation talks over the shot (`screenshots::narration`):
-//! its words show under the shot and go with it to a session.
+//! The words said over a shot show under it and go with it to a session
+//! (`screenshots::narration`).
 //!
 //! A Screenshots recording opens here too, to trim ([`clip`]); its marks
 //! tools stay hidden.
@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use rune::tok::space;
 use rune::{Key, KeyEvent, OverlayHandle, Phase, Tx};
 
 use self::clip::Clip;
@@ -46,9 +47,9 @@ pub(crate) use narration::{can_claim, heard, listen, narration};
 pub(crate) use zoom::From;
 
 /// Around the shot and the toolbar, inside the panel.
-const PAD: f32 = 8.0;
+const PAD: f32 = space::S2;
 /// Between the toolbar and the shot.
-const GAP: f32 = 8.0;
+const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
 /// Kept clear around the panel on the display.
@@ -136,6 +137,10 @@ pub(crate) enum Listen {
 #[derive(Default)]
 pub(crate) struct Editor {
     shot: Option<Shot>,
+    /// A full-resolution shot decoded while the card's preview still flies;
+    /// it swaps in once the flight lands so its upload never stalls a
+    /// moving frame.
+    pending_shot: Option<Shot>,
     /// The shot's saved file, whose Captures entry keeps the words said
     /// over it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -220,8 +225,6 @@ struct Layout {
 /// The most lines of words under the shot; more end in "…" there, and all
 /// of them are sent.
 const WORDS_LINES: usize = 3;
-/// Between the words row's text and its edges, top and bottom.
-const WORDS_PY: f32 = 6.0;
 
 /// How tall the words row is for `words` in a row `width` points wide: a
 /// chip's height, or taller for up to [`WORDS_LINES`] lines. Lines are
@@ -229,12 +232,11 @@ const WORDS_PY: f32 = 6.0;
 /// the text itself clamps to the same count.
 fn words_height(words: &str, width: f32) -> f32 {
     let style = crate::rune_ui::capture_capsule::surface::medium();
-    let text_w = (width - 2.0 * (CHIP_H + GAP)).max(1.0);
-    let per_line = (text_w / (style.size * 0.55)).max(1.0);
+    let per_line = (width.max(1.0) / (style.size * 0.55)).max(1.0);
     let lines = (words.chars().count() as f32 / per_line)
         .ceil()
         .clamp(1.0, WORDS_LINES as f32);
-    CHIP_H.max(lines * style.line_height + 2.0 * WORDS_PY)
+    CHIP_H.max(lines * style.line_height + 2.0 * space::S1)
 }
 
 impl Editor {
@@ -295,6 +297,12 @@ impl Editor {
         }
     }
 
+    /// Whether the row under the shot has anything to show: words said,
+    /// a dictation in progress, or a recording, which says when it had none.
+    fn shows_words(&self) -> bool {
+        self.clip.is_some() || !self.words.is_empty() || self.listen != Listen::Idle
+    }
+
     fn layout(&self) -> Layout {
         let [sw, sh] = self.screen;
         let (size, scale) = self
@@ -308,12 +316,36 @@ impl Editor {
             0.0
         };
         let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
-        let words_h = words_height(&words, room_w);
-        let room_h = (sh - 2.0 * (MARGIN + PAD) - CHIP_H - 2.0 * GAP - strip_h - words_h).max(1.0);
-        let fit = (room_w / w).min(room_h / h).min(1.0 / scale.max(1.0));
+        let words_shown = self.shows_words();
+        let room_h = (sh
+            - 2.0 * (MARGIN + PAD)
+            - CHIP_H
+            - 2.0 * GAP
+            - strip_h
+            - if words_shown {
+                words_height(&words, room_w)
+            } else {
+                0.0
+            })
+        .max(1.0);
+        // A crop narrower than half the panel is a sliver at 1:1, so it
+        // grows to twice its points (60 × 30 px at 2× fills 60 × 30 points).
+        // Wider shots keep their native size and only ever shrink to the
+        // room, never past it.
+        let native = 1.0 / scale.max(1.0);
+        let cap = if w * native < MIN_W * 0.5 {
+            2.0 * native
+        } else {
+            native
+        };
+        let fit = (room_w / w).min(room_h / h).min(cap);
         let (iw, ih) = ((w * fit).round(), (h * fit).round());
         let pw = (iw + 2.0 * PAD).max(MIN_W);
-        let words_h = words_height(&words, pw - 2.0 * PAD);
+        let words_h = if words_shown {
+            words_height(&words, pw - 2.0 * PAD)
+        } else {
+            0.0
+        };
         let ph = PAD + CHIP_H + GAP + ih + GAP + strip_h + words_h + PAD;
         let [x, y] = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
         let [x, y] = clamp_panel([x, y], [pw, ph], self.screen);
@@ -344,6 +376,7 @@ impl Editor {
             self.on = false;
             self.send = None;
             self.waiting = None;
+            self.pending_shot = None;
             tx.animated();
             if self.zoom_out() {
                 tx.wake_after(Duration::ZERO);
@@ -1001,7 +1034,7 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
         // Escape first cancels a dictation over the shot, then deselects any
         // active image layer, before closing the panel.
         if s.cancel_listening() {
-            talk(Talk::Cancel);
+            cancel_talking();
         } else if s.selected_image.take().is_some() {
             s.image_drag = None;
         } else {
@@ -1015,6 +1048,7 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
 fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     let mut moved = s.step_zoom(now, tx);
+    moved |= s.settle_shot();
     if s.zooming_out() {
         return moved;
     }
@@ -1090,20 +1124,11 @@ fn display_origin(display_id: Option<u32>) -> [f32; 2] {
     found.map_or([0.0, 0.0], |d| [d.frame[0] as f32, d.frame[1] as f32])
 }
 
-/// What the microphone chip and Escape ask of the listener.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Talk {
-    /// Start a dictation, or finish the one going, as the shortcut does.
-    Toggle,
-    /// Cancel the dictation going; nothing is transcribed or sent.
-    Cancel,
-}
-
-fn talk(talk: Talk) {
+/// Escape while a dictation talks over the shot: cancel it, so nothing is
+/// transcribed or sent.
+fn cancel_talking() {
     #[cfg(target_os = "macos")]
-    crate::screenshots::narration::talk(talk);
-    #[cfg(not(target_os = "macos"))]
-    let _ = talk;
+    crate::screenshots::narration::cancel();
 }
 
 /// Adds the editor's overlay, hidden. Hidden, it holds no GPU surface.
@@ -1291,15 +1316,7 @@ pub(crate) fn open_recording_from_card(
                     return;
                 }
                 if let Some(existing) = &mut s.clip {
-                    let was_playing = existing.playing;
-                    let at_ms = existing.at_ms.min(loaded.duration_ms);
-                    let player = existing.player.take();
-                    let live = existing.live;
-                    *existing = loaded;
-                    existing.player = player;
-                    existing.live = live;
-                    existing.playing = was_playing;
-                    existing.at_ms = at_ms;
+                    existing.upgrade(loaded);
                     tx.wake_after(Duration::ZERO);
                 }
             });
@@ -1365,7 +1382,7 @@ pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
                 if !s.on || s.generation != generation {
                     return;
                 }
-                s.shot = Some(shot);
+                s.stage_shot(shot);
                 tx.wake_after(Duration::ZERO);
             });
         });

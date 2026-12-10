@@ -1,6 +1,7 @@
-//! [`Encoder::Hevc`](crate::Encoder::Hevc)'s movie: the stream's frames appended to an
-//! `AVAssetWriter` as hardware HEVC at a constant quality. `SCRecordingOutput` takes only a codec
-//! and picks its own rate, which starves text in a busy picture.
+//! [`Encoder::H264`](crate::Encoder::H264)'s and [`Encoder::Hevc`](crate::Encoder::Hevc)'s
+//! movie: the stream's frames appended to an `AVAssetWriter` as hardware video at a quality sized
+//! for text. `SCRecordingOutput` takes only a codec and picks its own rate, which starves text in
+//! a busy picture.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -13,7 +14,7 @@ use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
 use objc2_core_video::{CVAttachmentMode, kCVImageBufferCGColorSpaceKey};
 use screencapturekit::cm::{CMSampleBuffer, CMTime, SCFrameStatus};
 
-use crate::av_writer::AvWriter;
+use crate::av_writer::{AvWriter, ScreenCodec};
 use crate::session::RecordingEvent;
 use crate::system_audio::in_timescale;
 use crate::time::{HostTime, MediaTime};
@@ -49,16 +50,17 @@ pub(crate) struct VideoWriter {
 }
 
 impl VideoWriter {
-    /// A movie at `path` for `width`×`height` frames arriving at up to `fps`. Results arrive on
-    /// `events` as they would from a recording output.
+    /// A `codec` movie at `path` for `size` pixel frames arriving at up to `fps`. Results
+    /// arrive on `events` as they would from a recording output.
     pub(crate) fn create(
         path: &Path,
-        (width, height): (u32, u32),
+        codec: ScreenCodec,
+        size: (u32, u32),
         fps: u32,
         quality: f64,
         events: Sender<RecordingEvent>,
     ) -> Result<Arc<Self>, String> {
-        let writer = AvWriter::hevc(path, width, height, fps, quality)?;
+        let writer = AvWriter::screen(path, codec, size, fps, quality)?;
         Ok(Arc::new(Self {
             path: path.to_path_buf(),
             events,
@@ -280,12 +282,15 @@ mod tests {
     use objc2_core_foundation::{CFRetained, CFString};
     use objc2_core_media::{
         CMSampleTimingInfo, CMVideoFormatDescriptionCreateForImageBuffer,
-        kCMFormatDescriptionExtension_ColorPrimaries, kCMTimeInvalid,
+        kCMFormatDescriptionExtension_ColorPrimaries,
+        kCMFormatDescriptionExtension_TransferFunction, kCMFormatDescriptionExtension_YCbCrMatrix,
+        kCMTimeInvalid,
     };
     use objc2_foundation::{NSString, NSURL};
 
     use super::*;
-    use crate::av_writer::fixtures::bgra;
+    use crate::av_writer::fixtures::{bgra, top_level_boxes};
+    use crate::av_writer::{Encoding, peak_bit_rate};
     use crate::probe::probe;
 
     /// A screen frame as `ScreenCaptureKit` would hand it over, untagged.
@@ -298,11 +303,19 @@ mod tests {
                 [235, 235, 240, 255]
             }
         });
-        tag_srgb(&buffer);
+        sample(&buffer, index)
+    }
+
+    /// `buffer` as the stream's frame `index` at 60 fps.
+    fn sample(
+        buffer: &objc2_core_video::CVPixelBuffer,
+        index: usize,
+    ) -> CFRetained<objc2_core_media::CMSampleBuffer> {
+        tag_srgb(buffer);
         let mut format = std::ptr::null();
         // SAFETY: A live pixel buffer; CoreMedia writes a +1 description.
         let status = unsafe {
-            CMVideoFormatDescriptionCreateForImageBuffer(None, &buffer, NonNull::from(&mut format))
+            CMVideoFormatDescriptionCreateForImageBuffer(None, buffer, NonNull::from(&mut format))
         };
         assert_eq!(status, 0);
         // SAFETY: A successful create returned a non-null +1 description.
@@ -321,7 +334,7 @@ mod tests {
         let status = unsafe {
             objc2_core_media::CMSampleBuffer::create_ready_with_image_buffer(
                 None,
-                &buffer,
+                buffer,
                 &format,
                 NonNull::from(&timing),
                 NonNull::from(&mut sample),
@@ -332,26 +345,31 @@ mod tests {
         unsafe { CFRetained::from_raw(NonNull::new(sample).unwrap()) }
     }
 
-    #[test]
-    fn writes_a_tagged_hevc_movie_from_frames() {
-        let dir = crate::test_dir::tempdir().unwrap();
-        let path = dir.path().join("recording.mp4");
-        let writer = AvWriter::hevc(&path, 640, 360, 60, crate::HEVC_QUALITY).unwrap();
+    /// Writes `frames` to `writer` at 60 fps and returns the movie's bytes.
+    fn write(
+        writer: AvWriter,
+        path: &Path,
+        frames: &[CFRetained<objc2_core_media::CMSampleBuffer>],
+    ) -> u64 {
         // SAFETY: Exact times.
         writer
             .start(unsafe { objc2_core_media::CMTime::new(0, 60_000) })
             .unwrap();
-        for index in 0..30 {
-            let sample = frame(index);
-            while !writer.append_video(&sample).unwrap() {
+        for frame in frames {
+            while !writer.append_video(frame).unwrap() {
                 thread::sleep(Duration::from_millis(2));
             }
         }
         // SAFETY: Exact times.
-        let end = unsafe { objc2_core_media::CMTime::new(30_000, 60_000) };
+        let end = unsafe {
+            objc2_core_media::CMTime::new(i64::try_from(frames.len() * 1_000).unwrap(), 60_000)
+        };
         writer.finish(Some(end), FINISH_TIMEOUT).unwrap();
+        std::fs::metadata(path).unwrap().len()
+    }
 
-        assert_eq!(probe(&path).unwrap().video_end(), MediaTime::new(1, 2));
+    /// The movie's codec and its color tags: primaries, transfer function and matrix.
+    fn tags(path: &Path) -> (String, [String; 3]) {
         let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
         // SAFETY: A local file asset, read synchronously; the format description outlives the
         // track array it came from.
@@ -364,12 +382,136 @@ mod tests {
             let format: Retained<AnyObject> = formats.firstObject().unwrap();
             let format =
                 &*(Retained::as_ptr(&format).cast::<objc2_core_media::CMFormatDescription>());
-            assert_eq!(format.media_sub_type(), u32::from_be_bytes(*b"hvc1"));
-            let primaries = format
-                .extension(kCMFormatDescriptionExtension_ColorPrimaries)
-                .unwrap();
-            let primaries = &*(CFRetained::as_ptr(&primaries).as_ptr().cast::<CFString>());
-            assert_eq!(primaries.to_string(), "ITU_R_709_2");
+            let tag = |key: &CFString| {
+                let value = format.extension(key).unwrap();
+                (*(CFRetained::as_ptr(&value).as_ptr().cast::<CFString>())).to_string()
+            };
+            (
+                String::from_utf8_lossy(&format.media_sub_type().to_be_bytes()).into_owned(),
+                [
+                    tag(kCMFormatDescriptionExtension_ColorPrimaries),
+                    tag(kCMFormatDescriptionExtension_TransferFunction),
+                    tag(kCMFormatDescriptionExtension_YCbCrMatrix),
+                ],
+            )
         }
+    }
+
+    #[test]
+    fn writes_tagged_h264_and_hevc_movies_that_play_as_they_arrive() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let frames: Vec<_> = (0..30).map(frame).collect();
+        for (codec, sub_type) in [(ScreenCodec::H264, "avc1"), (ScreenCodec::Hevc, "hvc1")] {
+            let path = dir.path().join(format!("{sub_type}.mp4"));
+            let writer =
+                AvWriter::screen(&path, codec, (640, 360), 60, crate::HEVC_QUALITY).unwrap();
+            write(writer, &path, &frames);
+
+            assert_eq!(probe(&path).unwrap().video_end(), MediaTime::new(1, 2));
+            // The same Rec. 709 tags whichever the codec, so neither reads washed out.
+            assert_eq!(
+                tags(&path),
+                (
+                    sub_type.to_owned(),
+                    ["ITU_R_709_2", "ITU_R_709_2", "ITU_R_709_2"].map(str::to_owned)
+                )
+            );
+            // The header leads the samples: a browser or a chat app plays it before the end.
+            assert_eq!(top_level_boxes(&path), ["ftyp", "moov", "mdat"]);
+        }
+    }
+
+    #[test]
+    fn refuses_a_frame_no_h264_encoder_takes() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let refused = AvWriter::screen(
+            &dir.path().join("wide.mp4"),
+            ScreenCodec::H264,
+            (8_192, 4_320),
+            60,
+            crate::HEVC_QUALITY,
+        );
+        assert!(refused.is_err(), "an error, not an Objective-C exception");
+    }
+
+    /// Text-like marks scrolling a third of a page a frame: nearly every pixel changes.
+    fn busy_frames(
+        (width, height): (usize, usize),
+        count: usize,
+    ) -> Vec<CFRetained<objc2_core_media::CMSampleBuffer>> {
+        (0..count)
+            .map(|index| {
+                let buffer = bgra(width, height, |x, y| {
+                    let line = y + index * 24;
+                    let mark = (x.wrapping_mul(2_654_435_761) ^ line.wrapping_mul(40_503)) >> 7;
+                    if x % 8 < 6 && line % 18 < 10 && mark % 3 == 0 {
+                        [34, 30, 30, 255]
+                    } else {
+                        [245, 245, 245, 255]
+                    }
+                });
+                sample(&buffer, index)
+            })
+            .collect()
+    }
+
+    /// On the hardware encoders, [`peak_bit_rate`]'s ceiling holds a picture that would spend
+    /// far more at constant quality. A machine without them (a virtual one) skips the check:
+    /// the software encoders take the same settings and keep their own counsel.
+    #[test]
+    fn a_busy_picture_stays_under_the_rate_ceiling_on_the_hardware_encoders() {
+        const SIZE: (u32, u32) = (1_280, 720);
+        const SECONDS: u64 = 2;
+        let dir = crate::test_dir::tempdir().unwrap();
+        let ceiling = peak_bit_rate(SIZE.0, SIZE.1, crate::HEVC_QUALITY);
+        assert_eq!(ceiling, 7_996_800);
+        let mut frames = None;
+        for codec in [ScreenCodec::H264, ScreenCodec::Hevc] {
+            let mut rates = [0, 0];
+            for (rate, peak_bits) in rates.iter_mut().zip([None, Some(ceiling)]) {
+                let path = dir.path().join(format!("{codec:?}-{peak_bits:?}.mp4"));
+                let encoding = Encoding {
+                    peak_bits,
+                    hardware_only: true,
+                };
+                let Ok(writer) =
+                    AvWriter::screen_with(&path, codec, SIZE, 60, crate::HEVC_QUALITY, encoding)
+                else {
+                    eprintln!("skipped: no hardware {codec:?} encoder");
+                    return;
+                };
+                let frames = frames.get_or_insert_with(|| {
+                    busy_frames((SIZE.0 as usize, SIZE.1 as usize), 60 * SECONDS as usize)
+                });
+                *rate = write(writer, &path, frames) * 8 / SECONDS;
+            }
+            let [free, capped] = rates;
+            eprintln!("{codec:?} at {SIZE:?}: {free} bit/s free, {capped} under {ceiling}");
+            assert!(
+                free > u64::from(ceiling) * 5 / 4,
+                "{codec:?}: the picture is busy enough to need a ceiling ({free} bit/s)"
+            );
+            assert!(
+                capped <= u64::from(ceiling),
+                "{codec:?}: {capped} bit/s is over the {ceiling} bit/s ceiling"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rate_ceiling_grows_with_the_picture_and_the_quality() {
+        let high = crate::HEVC_QUALITY;
+        // 16 Mbit/s at 1440p and 24 Mbit/s at 4K, to the megabit.
+        assert_eq!(peak_bit_rate(2_560, 1_440, high) / 1_000_000, 15);
+        assert_eq!(peak_bit_rate(3_840, 2_160, high) / 1_000_000, 23);
+        assert_eq!(peak_bit_rate(5_120, 2_880, high) / 1_000_000, 31);
+        // A Retina area the size of a terminal window.
+        assert_eq!(peak_bit_rate(2_452, 1_326, high) / 1_000_000, 15);
+        // Medium and Low are half and a fifth of High's.
+        assert_eq!(peak_bit_rate(2_560, 1_440, 0.5) / 100_000, 81);
+        assert_eq!(peak_bit_rate(2_560, 1_440, 0.3) / 100_000, 31);
+        // Never so low a small picture breaks up, nor past what a chat app takes.
+        assert_eq!(peak_bit_rate(320, 200, 0.3), 1_500_000);
+        assert_eq!(peak_bit_rate(8_192, 4_320, 1.0), 40_000_000);
     }
 }

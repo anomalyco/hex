@@ -175,6 +175,7 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
         export_sha256: None,
@@ -182,16 +183,26 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
 
-    persist_meeting_failure(&directory, &eyre!("capture setup failed"));
+    use color_eyre::eyre::WrapErr as _;
+    let err = Err::<(), _>(eyre!("output truncated"))
+        .wrap_err("capture setup failed")
+        .unwrap_err();
+    persist_meeting_failure(&directory, &err);
 
     let manifest = read_manifest(&directory).unwrap();
     assert_eq!(manifest.status, MeetingStatus::Failed);
-    assert_eq!(manifest.error.as_deref(), Some("capture setup failed"));
+    assert_eq!(
+        manifest.error.as_deref(),
+        Some("capture setup failed: output truncated")
+    );
     assert!(manifest.ended_at_ms.is_some());
     assert!(manifest.duration_ms.is_some());
     fs::remove_dir_all(directory).unwrap();
@@ -227,6 +238,7 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
         export_sha256: None,
@@ -234,8 +246,11 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
     };
     let (sender, receiver) = mpsc::sync_channel(4);
 
@@ -660,6 +675,15 @@ fn a_meeting_with_speech_or_a_failure_is_never_discarded() {
     write_final_transcript(&directory, &[]);
     let mut manifest = read_manifest(&directory).unwrap();
     manifest.error = Some("a stale failure".into());
+    write_manifest(&directory, &manifest).unwrap();
+    assert_kept(&base, &manifest);
+    fs::remove_dir_all(base).unwrap();
+
+    // Complete with a skipped-chunk warning stays so recorded audio is never trashed.
+    let (base, directory) = finished_meeting("discard-warning", "Design sync");
+    write_final_transcript(&directory, &[]);
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest.warnings = vec!["skipped 1 system audio chunk during transcription".into()];
     write_manifest(&directory, &manifest).unwrap();
     assert_kept(&base, &manifest);
     fs::remove_dir_all(base).unwrap();
@@ -1112,6 +1136,7 @@ fn retention_manifest(
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
         export_sha256: None,
@@ -1119,8 +1144,11 @@ fn retention_manifest(
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
     }
 }
 

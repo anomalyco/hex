@@ -18,10 +18,16 @@ pub(crate) struct Detail {
     pub text: String,
     /// Dictated without processing.
     pub raw: bool,
+    /// A dictation's transcript before processing, when it differs from
+    /// `text`: what the picker's Raw view shows and pastes.
+    pub raw_text: Option<String>,
     pub application: Option<String>,
     pub model: Option<String>,
-    /// A capture's length; 0 for a dictation.
+    /// How long it ran: a capture's recording, a dictation's audio; 0 when
+    /// unknown.
     pub duration_ms: u64,
+    /// How long a dictation took to become text; 0 when unknown.
+    pub latency_ms: u64,
     /// A capture's picture: its first keyframe, else its contact sheet.
     pub picture: Option<PathBuf>,
 }
@@ -50,8 +56,11 @@ fn detail(history: &History, captures: Option<&Scope<'_>>, row: &Row, now: u64) 
         Id::Dictation(id) => history.paste_words(*id, now).map(|words| Detail {
             text: words.text,
             raw: words.raw,
+            raw_text: words.raw_text,
             application: words.application,
             model: words.model,
+            duration_ms: words.audio_ms,
+            latency_ms: words.total_ms,
             ..Detail::default()
         }),
         Id::Capture(id) => {
@@ -75,24 +84,41 @@ pub(crate) enum Output {
     Capture(PathBuf, Box<ScrawlBundle>),
 }
 
+/// What `id` pastes now: a dictation's text (its transcript before
+/// processing for `Version::Raw`), or a capture.
 pub(crate) fn resolve(
     history: &History,
     captures: Option<&Scope<'_>>,
     id: &Id,
+    version: Version,
     now: u64,
 ) -> Option<Output> {
     match id {
-        Id::Dictation(id) => history.resolve_paste(*id, now).map(Output::Text),
+        Id::Dictation(id) => match version {
+            Version::Cleaned => history.resolve_paste(*id, now),
+            Version::Raw => history.resolve_raw_paste(*id, now),
+        }
+        .map(Output::Text),
         Id::Capture(id) => captures?
             .resolve(id, now)
             .map(|(dir, bundle)| Output::Capture(dir, Box::new(bundle))),
     }
 }
 
+/// Which of a dictation's texts a paste inserts: what was pasted, or the
+/// transcript before processing (the picker's Raw view). A capture has one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Version {
+    #[default]
+    Cleaned,
+    Raw,
+}
+
 /// Only constructed from the gesture/menu's frontmost application, never
 /// from the caller of a control request. Runs on the ordered output worker.
 pub(crate) struct Request {
     pub id: Option<Id>,
+    pub version: Version,
     pub target: Target,
 }
 
@@ -114,13 +140,6 @@ impl Target {
     pub(crate) fn unchanged(&self) -> bool {
         self.in_front() && self.focus.unchanged()
     }
-}
-
-/// Labs › Paste Last picker (macOS): the picker, unified History, and the
-/// words a deliberate cancel keeps. Off, every one of those is exactly as it
-/// was before the lab.
-pub(crate) fn enabled() -> bool {
-    crate::labs::paste_last_picker()
 }
 
 /// The rows the picker opens on: more than its card shows at once, so the
@@ -181,8 +200,14 @@ impl Request {
             .id
             .or_else(|| latest(history, scope.as_ref(), now))
             .ok_or_else(|| eyre!("nothing to paste"))?;
-        let output = resolve(history, scope.as_ref(), &id, crate::history::now_ms())
-            .ok_or_else(|| eyre!("that item is no longer available"))?;
+        let output = resolve(
+            history,
+            scope.as_ref(),
+            &id,
+            self.version,
+            crate::history::now_ms(),
+        )
+        .ok_or_else(|| eyre!("that item is no longer available"))?;
         if !self.target.unchanged() {
             return Err(eyre!("paste target changed"));
         }
@@ -254,14 +279,14 @@ mod tests {
             Some(picker[0].id.clone())
         );
         assert!(
-            matches!(resolve(&history, Some(&scope), &picker[1].id, 20), Some(Output::Text(text)) if text == "first")
+            matches!(resolve(&history, Some(&scope), &picker[1].id, Version::Cleaned, 20), Some(Output::Text(text)) if text == "first")
         );
         assert_eq!(
             latest(&history, Some(&scope), 20),
             Some(picker[0].id.clone())
         );
         fs::remove_dir_all(&capture).unwrap();
-        assert!(resolve(&history, Some(&scope), &picker[0].id, 20).is_none());
+        assert!(resolve(&history, Some(&scope), &picker[0].id, Version::Cleaned, 20).is_none());
         assert_eq!(
             latest(&history, Some(&scope), 20),
             Some(picker[1].id.clone())
@@ -423,11 +448,11 @@ mod tests {
             ["fresh hex annotation", "dictated", "older scrawl receipt"]
         );
         assert!(matches!(
-            resolve(&history, Some(&scope), &rows[0].id, 30),
+            resolve(&history, Some(&scope), &rows[0].id, Version::Cleaned, 30),
             Some(Output::Capture(dir, b)) if dir == fresh && b.destination.as_ref().is_some_and(|d| d.session == "ses_dest")
         ));
         assert!(matches!(
-            resolve(&history, Some(&scope), &rows[2].id, 30),
+            resolve(&history, Some(&scope), &rows[2].id, Version::Cleaned, 30),
             Some(Output::Capture(dir, _)) if dir == old_marked
         ));
         let d = detail(&history, Some(&scope), &rows[0], 30);

@@ -29,7 +29,7 @@ mod output;
 mod phase;
 mod shortcuts;
 
-use finish::submit_capture;
+use finish::{Salvaged, salvage_capture, submit_capture};
 use output::{process_dictation_job, process_paste_last};
 use phase::{CapturePhase, Finishing};
 use shortcuts::{Shortcuts, next_action};
@@ -82,6 +82,9 @@ struct Job {
     /// The window in front when the capture started, where a paste returns
     /// when the desktop or a taskbar is in front instead.
     return_to: Option<crate::windows::paste::CaptureWindow>,
+    /// The microphone stopped mid-dictation and this is the audio it heard
+    /// first: copied instead of pasted, still kept in History.
+    salvaged: bool,
 }
 
 enum OutputJob {
@@ -125,8 +128,12 @@ pub struct WindowsDictationConfig {
     pub meeting_hotkey: Option<WindowsHotkey>,
     /// The Annotate key, while Annotate is on.
     pub annotate_hotkey: Option<WindowsHotkey>,
-    /// Toggle mode's cancel shortcut; none in Hold mode.
+    /// The cancel shortcut; none in Hold mode without Labs › Cancel in any
+    /// mode.
     pub cancel_hotkey: Option<WindowsHotkey>,
+    /// Labs › Cancel in any mode: the cancel shortcut records in every
+    /// trigger mode, not only in Toggle.
+    pub cancel_any_mode: bool,
     pub double_tap_lock: bool,
     pub double_tap_only: bool,
     pub shortcut_mode: crate::dictation::ShortcutMode,
@@ -192,6 +199,7 @@ impl WindowsDictationConfig {
                 .capture_on()
                 .then(|| WindowsHotkey::from(&settings.capture.hotkey)),
             cancel_hotkey: settings.active_cancel_hotkey().map(WindowsHotkey::from),
+            cancel_any_mode: settings.cancel_in_any_mode(),
             double_tap_lock: settings.double_tap_lock,
             double_tap_only: settings.double_tap_only,
             shortcut_mode: settings.shortcut_mode,
@@ -1088,6 +1096,8 @@ pub fn run(
                 // stream's own recovery and writes no failed dictation; a
                 // capture or a press the stream took does.
                 let mut lost = false;
+                // A shortcut recording that lost everything it heard.
+                let mut recording_lost = false;
                 if service.is_active() {
                     end_service_capture(
                         &mut capture,
@@ -1109,14 +1119,51 @@ pub fn run(
                     } else {
                         audio_suppressor.restore();
                         crate::feedback::retract_start();
-                        phase.take_recording();
-                        capture.cancel();
+                        let Some(active) = phase.take_recording() else {
+                            unreachable!("checked above");
+                        };
                         hotkey.command_capture(None);
-                        events.dictation(DictationPhase::Cancelled, "")?;
-                        if let Some(indicator) = &indicator {
-                            indicator.send(crate::rune_hud::HudEvent::Cancelled);
+                        // The audio heard before the loss is kept (#3629):
+                        // transcribed, kept in History, and copied instead of
+                        // pasted. Only a capture with nothing worth keeping
+                        // fails.
+                        let reads_page = capture_modes
+                            .read()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .reads_page();
+                        match salvage_capture(
+                            &mut capture,
+                            captured_through,
+                            &engine,
+                            &jobs,
+                            &mut events,
+                            &mut pending,
+                            active.flavour,
+                            active.by_shortcut,
+                            reads_page,
+                            active.return_to,
+                        )? {
+                            Salvaged::Job => {
+                                next_job_id += 1;
+                                job_ids.push_back(next_job_id);
+                                if let Some(indicator) = &indicator {
+                                    indicator.send(crate::rune_hud::HudEvent::Submitted {
+                                        job_id: next_job_id,
+                                    });
+                                }
+                            }
+                            Salvaged::Rejected => {
+                                if let Some(indicator) = &indicator {
+                                    indicator.send(crate::rune_hud::HudEvent::Failed {
+                                        message: Some("dictation queue is full".into()),
+                                    });
+                                }
+                            }
+                            Salvaged::Nothing => {
+                                capture.cancel();
+                                recording_lost = true;
+                            }
                         }
-                        lost = true;
                     }
                 }
                 if discard_pending {
@@ -1135,11 +1182,18 @@ pub fn run(
                     // during any recovery does.
                     input.retry_now();
                 }
-                if lost {
-                    events.dictation(
-                        DictationPhase::Failed("microphone stream interrupted; reopening".into()),
-                        "",
-                    )?;
+                let error = "microphone stream interrupted; reopening";
+                if recording_lost {
+                    // A recording's loss is heard and seen, never a quiet
+                    // cancel.
+                    fail(&events, error)?;
+                    if let Some(indicator) = &indicator {
+                        indicator.send(crate::rune_hud::HudEvent::Failed {
+                            message: Some(error.into()),
+                        });
+                    }
+                } else if lost {
+                    events.dictation(DictationPhase::Failed(error.into()), "")?;
                 }
                 emit_current_state(&mut events, phase.is_dictating(), pending, &device_label)?;
             }

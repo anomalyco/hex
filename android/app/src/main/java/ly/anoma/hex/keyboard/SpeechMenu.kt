@@ -10,6 +10,7 @@ import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.label
 import ly.anoma.hex.speech.DictationLanguage
+import ly.anoma.hex.speech.SpokenCleanup
 import ly.anoma.hex.speech.Style
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
@@ -72,7 +73,11 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
                         show(Page.NextDictation)
                     }
                 row(s(R.string.keyboard_menu_feedback), s(R.string.keyboard_menu_arrow)) { show(Page.Feedback) }
-                row(s(R.string.keyboard_menu_clean), onOff(prefs.clean)) { prefs.clean = !prefs.clean; home() }
+                // Cleanup repairs English, Spanish, German and Norwegian: another language says so rather
+                // than an On that would never run (SpokenCleanup.supports).
+                if ((prefs.language?.let { listOf(it) } ?: prefs.automaticCandidates).all { SpokenCleanup.supports(it.code) })
+                    row(s(R.string.keyboard_menu_clean), onOff(prefs.clean)) { prefs.clean = !prefs.clean; home() }
+                else row(s(R.string.keyboard_menu_clean), s(R.string.keyboard_menu_clean_unavailable)) {}
                 row(s(R.string.keyboard_menu_translate), onOff(prefs.translation)) {
                     prefs.translation = !prefs.translation; ime.nextEnglish = null; home()
                 }
@@ -93,9 +98,17 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
             Page.Style -> Style.entries.forEach { value -> row(s(value.label), if (prefs.style == value) chosen else "") {
                 prefs.style = value; home()
             } }
-            Page.Language -> (listOf(null) + DictationLanguage.entries).forEach { value ->
-                row(value?.label ?: automatic(choices = true), if (prefs.language == value) chosen else "") {
-                    prefs.language = value; ime.nextEnglish = null; close()
+            // Labs › Keyboard › Recent languages first: the last languages picked here lead, after Automatic. Off, the
+            // order is fixed and nothing is recorded.
+            Page.Language -> {
+                val recent = ime.feedback.recentLanguagesFirst
+                val languages = if (recent) DictationLanguage.recentFirst(prefs.recentLanguages) else DictationLanguage.entries
+                (listOf(null) + languages).forEach { value ->
+                    row(value?.label ?: automatic(choices = true), if (prefs.language == value) chosen else "") {
+                        prefs.language = value; ime.nextEnglish = null
+                        if (recent && value != null) prefs.recentLanguages = DictationLanguage.recorded(prefs.recentLanguages, value)
+                        close()
+                    }
                 }
             }
             Page.NextDictation -> listOf(true, false).forEach { english ->

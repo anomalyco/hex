@@ -25,8 +25,14 @@ pub(crate) struct Words {
     pub text: String,
     /// Dictated without processing.
     pub raw: bool,
+    /// The transcript before processing, when it differs from `text`.
+    pub raw_text: Option<String>,
     pub application: Option<String>,
     pub model: Option<String>,
+    /// The dictation's audio, and how long it took to become text; 0 when
+    /// History doesn't know.
+    pub audio_ms: u64,
+    pub total_ms: u64,
 }
 
 pub(super) struct Recovery {
@@ -110,6 +116,22 @@ impl HistoryStore {
         }
     }
 
+    /// The transcript before processing that the picker's Raw view
+    /// pastes: a retained entry's raw text while it can be pasted, else
+    /// what [`Self::resolve_paste`] gives (an unretained output keeps only
+    /// its final text).
+    pub(crate) fn resolve_raw_paste(&self, id: Id, now: u64) -> Option<&str> {
+        let text = self.resolve_paste(id, now)?;
+        let Id::Retained(id) = id else {
+            return Some(text);
+        };
+        self.entries()
+            .find(|e| e.id == id)
+            .map(|e| e.raw_text.as_str())
+            .filter(|raw| !raw.trim().is_empty())
+            .or(Some(text))
+    }
+
     /// The whole text and what History knows of it, for the picker's
     /// preview. An unretained output has its text alone.
     pub(crate) fn paste_words(&self, id: Id, now: u64) -> Option<Words> {
@@ -118,11 +140,18 @@ impl HistoryStore {
             Id::Retained(id) => self.entries().find(|e| e.id == id),
             Id::Session(_) => None,
         };
+        let raw_text = entry
+            .map(|e| e.raw_text.trim())
+            .filter(|raw| !raw.is_empty() && *raw != text.trim())
+            .map(str::to_owned);
         Some(Words {
             text,
             raw: entry.is_some_and(|e| matches!(e.kind, HistoryKind::Raw)),
+            raw_text,
             application: entry.and_then(|e| e.application.clone()),
             model: entry.and_then(|e| e.model.clone()),
+            audio_ms: entry.map_or(0, |e| e.audio_ms),
+            total_ms: entry.map_or(0, |e| e.total_ms),
         })
     }
 }
@@ -174,20 +203,19 @@ impl super::History {
     pub(crate) fn resolve_paste(&self, id: Id, now: u64) -> Option<String> {
         self.synced().resolve_paste(id, now).map(str::to_owned)
     }
+    pub(crate) fn resolve_raw_paste(&self, id: Id, now: u64) -> Option<String> {
+        self.synced().resolve_raw_paste(id, now).map(str::to_owned)
+    }
     pub(crate) fn paste_words(&self, id: Id, now: u64) -> Option<Words> {
         self.synced().paste_words(id, now)
     }
     /// The ordered output worker hands its only unretained text to the same
     /// owner Clear and retention use. No file read or write to recover it.
     pub(crate) fn recover_output(&self, last: LastDictation) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .recover_paste(last, super::now_ms());
+        self.lock_store().recover_paste(last, super::now_ms());
     }
 
     pub(crate) fn recovered_output(&self) -> Option<LastDictation> {
-        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.recovered_paste(super::now_ms())
+        self.lock_store().recovered_paste(super::now_ms())
     }
 }

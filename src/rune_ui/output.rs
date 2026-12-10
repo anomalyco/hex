@@ -186,7 +186,7 @@ fn builtin(id: &str) -> Option<(&'static str, &'static str)> {
 
 /// The Try field's sentence after every dictation's corrections and
 /// built-in steps. Scripts and rewriting run only when dictating.
-fn preview(mode: &DictationMode, input: &str) -> String {
+pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
     let mut output = ReplacementSet::new(&mode.replacements).replace(input);
     for id in &mode.transformations {
         if let Some(next) = crate::personal_commands::apply_builtin_transformation(id, &output) {
@@ -395,7 +395,23 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
 /// On-device English cleanup tagger: removes disfluencies and formats spoken
 /// numbers, emails, and links; anyone who wants verbatim output can switch it
 /// off here.
+///
+/// The tagger reads only English, and "auto" says nothing about the
+/// language, so a multilingual model left on Detect skips it. The row says
+/// so rather than reading on over words it leaves as heard, whichever
+/// language is on Detect (the dictation's, a mode's, or a keyboard
+/// layout's): paused when nothing is English, else skipped on Detect (#3767).
 fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
+    let on = ui.settings.clean_up_what_i_say;
+    let english = crate::app_settings::any_english_configured(&ui.settings);
+    let detect = on && crate::app_settings::any_detect_configured(&ui.settings);
+    let description = if detect && !english {
+        tr("Paused: dictation language is Detect")
+    } else if detect {
+        tr("Skipped when the dictation language is Detect")
+    } else {
+        tr("Removes ums and repeats, and writes numbers, emails, and links as text")
+    };
     labeled(
         p,
         "clean-up-output",
@@ -407,7 +423,7 @@ fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
                 "clean-up-what-i-say",
                 &ERASER,
                 tr("Clean up what I say"),
-                tr("Removes ums and repeats, and writes numbers, emails, and links as text"),
+                description,
                 ui.settings.clean_up_what_i_say,
                 |ui: &mut Ui| {
                     let on = !ui.settings.clean_up_what_i_say;
@@ -464,6 +480,7 @@ fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         None,
         ui.open == Some(Menu::Pick("dictation-style")),
         choices,
+        Vec::new(),
         |ui| toggle_menu(ui, Menu::Pick("dictation-style")),
         layer,
         200.0,

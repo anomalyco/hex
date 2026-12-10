@@ -2506,10 +2506,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hex"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "bitflags 2.13.2",
  "block2 0.6.2",
  "capture-core",
  "cc",
@@ -2530,6 +2531,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hound",
  "libc",
+ "native-tls",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-audio",
@@ -7443,7 +7445,7 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp"
 version = "0.6.0"
-source = "git+https://github.com/anomalyco/transcribe.cpp?rev=5c01a045f55ba0068b61f1a82a2628aa7bf8919f#5c01a045f55ba0068b61f1a82a2628aa7bf8919f"
+source = "git+https://github.com/anomalyco/transcribe.cpp?rev=48a100638f108a5c65ebce08658fb05a08cdf000#48a100638f108a5c65ebce08658fb05a08cdf000"
 dependencies = [
  "log",
  "thiserror 2.0.21",
@@ -7454,7 +7456,7 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp-sys"
 version = "0.6.0"
-source = "git+https://github.com/anomalyco/transcribe.cpp?rev=5c01a045f55ba0068b61f1a82a2628aa7bf8919f#5c01a045f55ba0068b61f1a82a2628aa7bf8919f"
+source = "git+https://github.com/anomalyco/transcribe.cpp?rev=48a100638f108a5c65ebce08658fb05a08cdf000#48a100638f108a5c65ebce08658fb05a08cdf000"
 dependencies = [
  "cmake",
  "serde_json",
@@ -7463,7 +7465,7 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp-types"
 version = "0.6.0"
-source = "git+https://github.com/anomalyco/transcribe.cpp?rev=5c01a045f55ba0068b61f1a82a2628aa7bf8919f#5c01a045f55ba0068b61f1a82a2628aa7bf8919f"
+source = "git+https://github.com/anomalyco/transcribe.cpp?rev=48a100638f108a5c65ebce08658fb05a08cdf000#48a100638f108a5c65ebce08658fb05a08cdf000"
 
 [[package]]
 name = "transcribe-rs"

@@ -95,7 +95,7 @@ impl SessionVoiceCache {
         self.score_decisions.clear();
     }
 
-    pub(super) fn reset_for(&mut self, directory: &Path) {
+    pub(in crate::meeting::speakers) fn reset_for(&mut self, directory: &Path) {
         if self.directory.as_deref() != Some(directory) {
             self.clear_all();
             self.bank_epoch = 0;
@@ -208,7 +208,7 @@ impl SessionVoiceCache {
         self.empty_spans.insert(key);
     }
 
-    pub(super) fn embed_span(
+    pub(in crate::meeting::speakers) fn embed_span(
         &mut self,
         embedder: &CampPlus,
         wav: &mut WavSpanReader,
@@ -243,7 +243,7 @@ impl SessionVoiceCache {
         Some(value)
     }
 
-    pub(super) fn embed_short_padded(
+    pub(in crate::meeting::speakers) fn embed_short_padded(
         &mut self,
         embedder: &CampPlus,
         wav: &mut WavSpanReader,

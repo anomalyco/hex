@@ -16,17 +16,18 @@ internal object SpokenText {
         val fixed = if (options.translate) raw else DictationFixes.apply(
             WordReplacements.without(options.fixes, options.replacements), WordReplacements.apply(options.replacements, raw))
         val spelled = VocabularySpelling.apply(options.vocabulary, fixed)
-        if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options)
+        if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options, language)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
         val cleaned = if (options.clean) SpokenCleanup.clean(spoken, language) else spoken
         val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
         // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
-        return FrenchSpacing.apply(finished(styled, options), language)
+        return FrenchSpacing.apply(finished(styled, options, language), language)
     }
 
-    private fun finished(styled: String, options: SpeechOptions): String {
+    /** Lowercase follows the language's own case: Turkish İ is i and I is ı. */
+    private fun finished(styled: String, options: SpeechOptions, language: String): String {
         val text = VocabularySpelling.apply(options.vocabulary, styled)
-        return if (options.lowercase) text.lowercase(Locale.ROOT) else text
+        return if (options.lowercase) text.lowercase(LetterCase.locale(language)) else text
     }
 
     /** TranscriptFormatter.format. [lists] (SpokenLists) then [punctuation] (SpokenPunctuation) run
@@ -49,9 +50,9 @@ internal object SpokenText {
         val listed = if (lists) SpokenLists.format(stripped, language) else stripped
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
         return when (style) {
-            Style.Polished -> polish(cleaned, english)
-            Style.Casual -> casual(cleaned, english)
-            else -> notes(cleaned, english)
+            Style.Polished -> polish(cleaned, english, language)
+            Style.Casual -> casual(cleaned, english, language)
+            else -> notes(cleaned, english, language)
         }
     }
 
@@ -63,6 +64,9 @@ internal object SpokenText {
         "nb", "nn", "no", "da", "sv" -> "e+h+m*|ø+h+m*|ö+h+m*|hm+"
         "es" -> "e+h+m*|e+m+|m{2,}|hm+"
         "de" -> "ä+h+m*|ö+h+m*|hm+"
+        // Turkish "ııı", "eee", "ımm", "hımm" and "hmm", but never "e", "ee" or the numeral II: case-sensitive, since
+        // ignoring case would read I as ı and i alike. A sentence's capital may lead.
+        "tr" -> "(?-i:[ıI]ı+|[eE]ee+|[ıI]mm+|[hH]ımm+|[hH]mm*)"
         else -> null
     }
 
@@ -80,11 +84,11 @@ internal object SpokenText {
 
     // Polished
 
-    private fun polish(text: String, english: Boolean): String {
+    private fun polish(text: String, english: Boolean, language: String?): String {
         if (text.isEmpty()) return ""
         var normalized = fixSpacing(collapse(text))
         if (english) normalized = expandingContractions(normalized)
-        normalized = capitalizeSentenceStarts(normalized)
+        normalized = capitalizeSentenceStarts(normalized, language)
         if (english) normalized = recasingI(normalized, "i", "I")
         return normalized.split('\n').joinToString("\n", transform = ::endingSentence)
     }
@@ -171,7 +175,7 @@ internal object SpokenText {
         return text.replace(Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))"), to)
     }
 
-    private fun capitalizeSentenceStarts(text: String): String {
+    private fun capitalizeSentenceStarts(text: String, language: String?): String {
         val chars = text.toCharArray()
         var next = true
         var ended = false
@@ -179,7 +183,7 @@ internal object SpokenText {
             val c = chars[i]
             when {
                 next && c.isLetter() -> {
-                    if (!isAddress(chars, i)) chars[i] = c.uppercaseChar()
+                    if (!isAddress(chars, i)) chars[i] = LetterCase.upper(c, language)
                     next = false
                 }
                 c == '\n' -> { next = true; ended = false }
@@ -206,10 +210,10 @@ internal object SpokenText {
     private val interjections = setOf("yeah", "yes", "yep", "yup", "no", "nope", "nah", "ok", "okay", "oh", "hey",
         "hi", "hello", "so", "well", "sure", "alright", "cool", "thanks")
 
-    private fun casual(text: String, english: Boolean): String {
+    private fun casual(text: String, english: Boolean, language: String?): String {
         var message = fixSpacing(collapse(text))
         if (english) message = droppingInterjectionCommas(message)
-        message = lowercasingSentenceStarts(message)
+        message = lowercasingSentenceStarts(message, language)
         if (english) message = recasingI(message, "I", "i")
         val sentences = message.indices.count { endsSentence(message, it) }
         if ('\n' !in message && sentences <= 3 && message.lastOrNull().let { it == '.' || it == '。' })
@@ -229,7 +233,7 @@ internal object SpokenText {
         return words.joinToString(" ")
     }
 
-    private fun lowercasingSentenceStarts(text: String): String {
+    private fun lowercasingSentenceStarts(text: String, language: String?): String {
         val chars = text.toCharArray()
         var atStart = true
         var i = 0
@@ -244,7 +248,7 @@ internal object SpokenText {
                 while (end < chars.size && (chars[end].isLetter() || chars[end] == '\'' || chars[end] == '’')) end++
                 val word = String(chars, i, end - i)
                 // Lowering never changes the length of the first letter or of "OK".
-                if (!keepsCapital(word) && !isAddress(chars, i)) chars[i] = chars[i].lowercaseChar()
+                if (!keepsCapital(word) && !isAddress(chars, i)) chars[i] = LetterCase.lower(chars[i], language)
                 if (word == "OK") chars[i + 1] = 'k'
                 atStart = false
                 i = end
@@ -274,7 +278,7 @@ internal object SpokenText {
 
     // Notes
 
-    private fun notes(text: String, english: Boolean): String {
+    private fun notes(text: String, english: Boolean, language: String?): String {
         if (text.isEmpty()) return ""
         val working = text.replace(Regex("(?i)\\bnew paragraph\\b[,.]?\\s*"), "\n\n")
             .replace(Regex("(?i)\\bnew line\\b[,.]?\\s*"), "\n")
@@ -290,17 +294,17 @@ internal object SpokenText {
         return lines.joinToString("\n") { line ->
             val trimmed = collapse(line)
             if (trimmed.startsWith("- ")) {
-                val note = conciseNote(trimmed.drop(2).trim(), english)
+                val note = conciseNote(trimmed.drop(2).trim(), english, language)
                 if (note.isEmpty()) "" else "- $note"
-            } else conciseNote(trimmed, english)
+            } else conciseNote(trimmed, english, language)
         }.trim()
     }
 
-    private fun conciseNote(line: String, english: Boolean): String {
+    private fun conciseNote(line: String, english: Boolean, language: String?): String {
         var note = fixSpacing(line)
         if (english) note = droppingConnectives(note)
         if ((note.endsWith('.') || note.endsWith('。')) && !note.endsWith("...")) note = note.dropLast(1)
-        return capitalizeFirstLetter(note.trim(' ', '\t'))
+        return capitalizeFirstLetter(note.trim(' ', '\t'), language)
     }
 
     private val connectives = listOf("and then", "and also", "and", "also", "then", "plus", "so", "okay", "ok", "yeah",
@@ -375,10 +379,10 @@ internal object SpokenText {
         return intro to items
     }
 
-    private fun capitalizeFirstLetter(text: String): String {
+    private fun capitalizeFirstLetter(text: String, language: String?): String {
         val i = text.indexOfFirst(Char::isLetter)
         if (i < 0 || isAddress(text.toCharArray(), i)) return text
-        return text.substring(0, i) + text[i].uppercase(Locale.ROOT) + text.substring(i + 1)
+        return text.substring(0, i) + text[i].uppercase(LetterCase.locale(language)) + text.substring(i + 1)
     }
 
     /** The dictation as it goes in after [before] (iOS insertionText's case rule): mid-sentence, its
@@ -387,10 +391,11 @@ internal object SpokenText {
     fun continuing(text: String, before: String?, language: String?,
                    isWord: (String) -> Boolean = { commonWord(it, language) }): String {
         if (startsSentence(before) || code(language) in setOf("de", "lb")) return text
-        return continuingSentence(text, isWord)
+        return continuingSentence(text, isWord, language)
     }
 
-    fun continuingSentence(text: String, isWord: (String) -> Boolean): String {
+    /** Lowercasing follows [language]'s case, so a Turkish "Işık" becomes "ışık" and "İçin" "için". */
+    fun continuingSentence(text: String, isWord: (String) -> Boolean, language: String? = null): String {
         val first = text.firstOrNull() ?: return text
         if (!first.isUpperCase()) return text
         val word = text.takeWhile { it.isLetter() || it == '\'' || it == '’' }
@@ -398,8 +403,9 @@ internal object SpokenText {
         val letters = word.filter(Char::isLetter)
         if (letters.length >= 2 && letters == letters.uppercase(Locale.ROOT)) return text
         if (letters.drop(1).any(Char::isUpperCase)) return text
-        if (!isWord(word.lowercase(Locale.ROOT))) return text
-        return first.lowercase(Locale.ROOT) + text.substring(1)
+        val locale = LetterCase.locale(language)
+        if (!isWord(word.lowercase(locale))) return text
+        return first.lowercase(locale) + text.substring(1)
     }
 
     /** Words that are never names, so a capital on them only came from Whisper starting a segment.
@@ -423,6 +429,9 @@ internal object SpokenText {
         "pt" to ("a à ao aos as com como da das de do dos e é ela elas ele eles em então essa esse esta este eu foi isso já mas me meu minha muito na nas não no nos o obrigado obrigada os ou para pela pelo por porque pra quando que se sem seu sua também tem tudo um uma você vocês").split(' ').toSet(),
         "pl" to ("a ale bo by być był była było co czy dla do dobrze dziękuję gdy gdzie i ich im jak jakie jaki jest jestem jeszcze już ja jej jego kiedy która które który ma mam mi mnie może my na nas nie nic no o od on ona oni po pod przez przy się są ta tak tam te teraz to tu ty tylko w we wszystko z za ze że żeby").split(' ').toSet(),
         "ru" to ("а без бы был была было в вам вас во вот все всё вы где да для до его ее её если есть еще ещё же за и из или им их к как когда кто ли мне мы на нас не нет ну о он она они от по под пожалуйста потому почему при с со спасибо так там тебе то тоже только ты у уже что чтобы это я").split(' ').toSet(),
+        "hu" to ("a abban akkor aki ami amikor az azt azért be csak de egy el ez ezt ha hogy hol hogyan igen is itt jó ki kell köszönöm meg mert még mi miért mint most már nagyon nem nincs ott sem szia te ti vagy van volt én és ő ők").split(' ').toSet(),
+        "tr" to ("acaba ama ancak artık aslında az bana bazen bazı belki ben beni benim bile bir biraz biz bize bizi bizim bu buna bunu bunun burada çok çünkü da daha de değil diye en evet gibi göre hayır hem hemen hep hepsi her hiç için ile ise işte kadar ki kim mi mı mu mü nasıl ne neden nerede o olan olarak oldu olur ona onu onun orada sana sen seni senin siz size sizi sizin sonra şey şimdi şu tamam teşekkürler ve veya ya yani yine yok zaten").split(' ').toSet(),
+        "sv" to ("att av alla alltid aldrig andra bara både blev blir bra då de dem den denna deras dessa det detta dig du där efter eller en er ett faktiskt fler från för hans har henne hennes hon honom hur här i igen inte jag ju kan kanske med men mig mindre mot mycket måste när ni nu någon något och också om oss på redan sedan sig sin sina sitt ska skulle som så till under upp ut vad var vara varför vem vi vid vilken vilket väl än ännu är över").split(' ').toSet(),
         "nl" to ("aan als bij dan dat de die dit door een en er het hij hem hun ik in is je jij kan maar me met mijn naar niet nog nu of om ook op te toch tot u uit van voor wat we wij wel zal ze zij zijn").split(' ').toSet(),
         "no" to ("alle at av bare da de del dem den denne der det dette du eller en er et etter for fordi fra går ha han " +
             "har hun hva hvis hvor i igjen ikke inn ja jeg kan kanskje med men mer meg min nei når og også om opp på så " +

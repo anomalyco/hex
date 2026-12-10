@@ -39,6 +39,9 @@ pub(super) struct CaptureState {
     /// Every press acts as the second tap of a double-tap: releasing it
     /// locks the capture, and the next press finishes it.
     pub(super) toggle: bool,
+    /// Labs › Cancel in any mode: the cancel key discards a recording in
+    /// every trigger mode, and a held one matches it by the key alone.
+    pub(super) cancel_any_mode: bool,
 }
 
 impl Default for CaptureState {
@@ -55,7 +58,12 @@ impl CaptureState {
                 last_release_ms: None,
             },
             toggle,
+            cancel_any_mode: false,
         }
+    }
+
+    pub(super) fn set_cancel_any_mode(&mut self, enabled: bool) {
+        self.cancel_any_mode = enabled;
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -179,10 +187,18 @@ impl CaptureState {
         }
     }
 
-    /// Whether Toggle's cancel shortcut is Hex's now: only while a toggled
-    /// capture records, so the key stays with every app otherwise.
+    /// Whether the cancel shortcut is Hex's now: in Toggle mode or with
+    /// Labs › Cancel in any mode, and only while a capture records, so the
+    /// key stays with every app otherwise.
     pub(super) fn wants_cancel(&self) -> bool {
-        self.toggle && matches!(self.phase, Capture::Held { .. } | Capture::Locked { .. })
+        (self.toggle || self.cancel_any_mode)
+            && matches!(self.phase, Capture::Held { .. } | Capture::Locked { .. })
+    }
+
+    /// Whether a held capture takes the cancel key by its key alone, with
+    /// the trigger's own modifiers still down (Labs › Cancel in any mode).
+    pub(super) fn cancel_by_key(&self) -> bool {
+        self.cancel_any_mode && matches!(self.phase, Capture::Held { .. })
     }
 
     pub(super) fn cancel(&mut self) -> Option<HotkeyAction> {

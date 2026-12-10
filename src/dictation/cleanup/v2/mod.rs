@@ -32,7 +32,7 @@ use decode::Action;
 use runtime::Scored;
 
 /// The step's name in History and the live log.
-const PROFILE: &str = "Clean up what I say";
+pub(super) const PROFILE: &str = "Clean up what I say";
 
 #[cfg(not(test))]
 static TAGGER: super::tagger::Tagger<live::Runtime> = super::tagger::Tagger::new(live::Runtime);
@@ -49,6 +49,18 @@ pub(super) fn warm() {
 pub(super) fn release() {
     #[cfg(not(test))]
     TAGGER.release();
+}
+
+/// Whether the cleanup tagger model is already warm and loaded in memory.
+pub(super) fn is_loaded() -> bool {
+    #[cfg(not(test))]
+    {
+        TAGGER.loaded()
+    }
+    #[cfg(test)]
+    {
+        false
+    }
 }
 
 /// Whether the default folder holds the current, validated schema-3 bundle.

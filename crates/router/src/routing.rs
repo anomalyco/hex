@@ -16,6 +16,7 @@ pub mod jev;
 pub mod look;
 pub mod named;
 pub mod policy;
+mod portless;
 pub mod served;
 pub mod smart;
 pub mod undo;
@@ -130,6 +131,14 @@ pub fn parse_url(url: &str) -> Option<WebUrl> {
     })
 }
 
+/// The rule key a `*.localhost` page teaches: its bare hostname — a dev proxy rotates the port,
+/// and a rule without one covers every port and scheme. Plain `localhost` and IP hosts teach
+/// none, since they're where any project may run.
+pub fn localhost_rule_key(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (host.len() > ".localhost".len() && host.ends_with(".localhost")).then_some(host)
+}
+
 /// `localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, and `0.0.0.0` (which browsers send to this
 /// machine).
 pub fn is_loopback_host(host: &str) -> bool {
@@ -154,14 +163,35 @@ pub enum SiteTarget {
     Folder(PathBuf),
 }
 
+/// A site rule key without its scheme: `https://Host:8444/docs` and `host:8444/docs` name
+/// one site, and the host is lowercased. Anything that isn't an `http(s)` key is kept as
+/// written.
+pub fn site_key(key: &str) -> String {
+    let key = key.trim();
+    let rest = match key.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest
+        }
+        _ => key,
+    };
+    match rest.find(['/', '?', '#']) {
+        Some(at) => format!("{}{}", rest[..at].to_ascii_lowercase(), &rest[at..]),
+        None => rest.to_ascii_lowercase(),
+    }
+}
+
 /// The `routing.sites` rule covering `url`, the most specific first: its prefix and target.
+/// A scheme-less key wins a tie against a scheme-pinned one naming the same site, so a stale
+/// `https://host` duplicate never shadows the rule that replaced it.
 pub fn site_rule(url: &str, sites: &[(String, PathBuf)]) -> Option<(String, SiteTarget)> {
     let parsed = parse_url(url)?;
     let path = url_path(url);
     sites
         .iter()
         .filter_map(|(prefix, to)| Some((covers(prefix, &parsed, path)?, prefix, to)))
-        .max_by_key(|(rank, ..)| *rank)
+        .max_by_key(|(rank, prefix, _)| (*rank, !prefix.trim().contains("://")))
         .map(|(_, prefix, to)| {
             let text = to.to_string_lossy();
             let target = if text.starts_with("ses_") && !text.contains('/') {
@@ -208,7 +238,7 @@ fn covers(prefix: &str, url: &WebUrl, path: &str) -> Option<usize> {
     let inside = within.is_empty()
         || path.trim_end_matches('/') == within
         || path.starts_with(&format!("{within}/"));
-    inside.then_some(within.len() * 4 + usize::from(schemed) * 2 + usize::from(ported))
+    inside.then_some(within.len() * 4 + usize::from(ported))
 }
 
 /// [`route`], with a `routing.sites` rule covering `url` obeyed first.
@@ -368,10 +398,12 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Option<std::pro
 }
 
 /// The URL a capture was of: the browser in front when it finished, else the captured window's
-/// browser.
+/// browser. `pid` is the captured app's process, for a host that can read its Accessibility
+/// tree first; AppleScript is the fallback.
 pub fn capture_url(
     front_bundle_id: Option<&str>,
     target_bundle_id: Option<&str>,
+    _pid: Option<i32>,
 ) -> Option<String> {
     [front_bundle_id, target_bundle_id]
         .into_iter()
@@ -406,7 +438,7 @@ pub fn parse_lsof_cwd(output: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn lsof(args: &[&str]) -> Option<String> {
+pub(super) fn lsof(args: &[&str]) -> Option<String> {
     let output = run_with_timeout(
         Command::new("/usr/sbin/lsof").args(args),
         Duration::from_secs(3),
@@ -416,11 +448,15 @@ fn lsof(args: &[&str]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// The working directory of the process listening on TCP `port` on this Mac.
-pub fn listener_directory(port: u16) -> Option<PathBuf> {
+/// The working directory of the app behind `url`: the upstream a `*.localhost` dev proxy
+/// (`portless`, Nexus) routes it to, else the process listening on its port on this Mac.
+pub fn listener_directory(url: &WebUrl) -> Option<PathBuf> {
+    if let Some(dir) = portless::directory(url) {
+        return Some(dir);
+    }
     let pids = parse_lsof_pids(&lsof(&[
         "-nP",
-        &format!("-iTCP:{port}"),
+        &format!("-iTCP:{}", url.port),
         "-sTCP:LISTEN",
         "-Fp",
     ])?);
@@ -486,7 +522,7 @@ pub fn session_for_directory(
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub sdk: fn(&str) -> Option<Registration>,
-    pub listener_dir: fn(u16) -> Option<PathBuf>,
+    pub listener_dir: fn(&WebUrl) -> Option<PathBuf>,
     /// One `GET` against OpenCode's API, given up after the time given.
     pub api: fn(&str, Duration) -> Result<Vec<u8>>,
 }
@@ -565,7 +601,7 @@ pub fn route(url: &str, hooks: &Hooks) -> std::result::Result<Destination, Strin
     if !parsed.is_loopback() {
         return Err(format!("{} isn't a local dev server", parsed.origin()));
     }
-    let dir = (hooks.listener_dir)(parsed.port)
+    let dir = (hooks.listener_dir)(&parsed)
         .ok_or_else(|| format!("no process found listening on port {}", parsed.port))?;
     by_directory(&mut api, &dir, "localhost")
 }
@@ -584,7 +620,7 @@ pub fn route_capture(
     if !routing_enabled() {
         return None;
     }
-    let url = capture_url(front_bundle_id, target_bundle_id)?;
+    let url = capture_url(front_bundle_id, target_bundle_id, None)?;
     match route_with_sites(
         &url,
         &crate::env::get().config.site_rules(),
@@ -829,6 +865,159 @@ pub fn explain_bundle(bundle: &Path, url: Option<&str>, ask_jev: bool) -> Result
     };
     let _ = writeln!(out, "Flag off  {today}");
     Ok(out)
+}
+
+/// What `hex annotate route --url` found: the proxy route, the listener's folder, any saved site
+/// rule, and how the page's evidence weighs. Nothing is recorded or sent.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UrlExplanation {
+    pub url: String,
+    pub proxy: Option<ProxyRoute>,
+    pub listener: Option<PathBuf>,
+    pub rule: Option<RuleLine>,
+    pub outcome: String,
+    pub explanation: String,
+}
+
+/// The `portless` or Nexus route serving a `*.localhost` page.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRoute {
+    pub source: PathBuf,
+    pub hostname: String,
+    pub port: u16,
+    pub pid: i32,
+}
+
+/// A saved `routing.sites` rule covering the page.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleLine {
+    pub key: String,
+    pub target: String,
+    /// The target is a session ID rather than a project folder.
+    pub session: bool,
+}
+
+impl UrlExplanation {
+    /// The dry run for a person, one layer per line.
+    pub fn text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "URL        {}", self.url);
+        match &self.proxy {
+            Some(proxy) => {
+                let _ = writeln!(
+                    out,
+                    "Proxy      {} ({} -> 127.0.0.1:{} pid {})",
+                    proxy.source.display(),
+                    proxy.hostname,
+                    proxy.port,
+                    proxy.pid
+                );
+            }
+            None => {
+                let _ = writeln!(out, "Proxy      none");
+            }
+        }
+        match &self.listener {
+            Some(dir) => {
+                let _ = writeln!(out, "Listener   {}", dir.display());
+            }
+            None => {
+                let _ = writeln!(out, "Listener   none");
+            }
+        }
+        if let Some(rule) = &self.rule {
+            let _ = writeln!(
+                out,
+                "Rule       {} -> {} ({})",
+                rule.key,
+                rule.target,
+                if rule.session { "session" } else { "project" }
+            );
+        }
+        let _ = writeln!(out, "Outcome    {}", self.outcome);
+        out.push_str(&self.explanation);
+        out
+    }
+}
+
+/// What routing sees for `url` without a capture: URL, proxy unwrap, listener folder, saved
+/// rule, and the weighed candidates. `hex annotate route --url` prints it.
+pub fn explain_url(url: &str) -> Result<UrlExplanation> {
+    let parsed = parse_url(url).ok_or_else(|| anyhow::anyhow!("{url} isn't an http(s) URL"))?;
+    let senses = look::Senses::default();
+    let proxy = portless::resolve(&parsed).map(|found| ProxyRoute {
+        source: found.file,
+        hostname: found.hostname,
+        port: found.port,
+        pid: found.pid,
+    });
+    let listener = (senses.hooks.listener_dir)(&parsed);
+    let rule =
+        site_rule(url, &crate::env::get().config.site_rules()).map(|(key, target)| match target {
+            SiteTarget::Session(id) => RuleLine {
+                key,
+                target: id,
+                session: true,
+            },
+            SiteTarget::Folder(dir) => RuleLine {
+                key,
+                target: dir.display().to_string(),
+                session: false,
+            },
+        });
+    let (evidence, _) = look::evidence_for_url(url, &senses);
+    let judgement = smart::decide(&evidence, smart::Policy::Weigh);
+    let outcome = outcome_of(&judgement);
+    Ok(UrlExplanation {
+        url: url.to_owned(),
+        proxy,
+        listener,
+        rule,
+        outcome,
+        explanation: smart::explain(&evidence, &judgement),
+    })
+}
+
+/// What the capsule would do with `judgement`: only a saved rule, a terminal rule, an app rule,
+/// or (with Auto-send with Jev on) Jev sends on its own; every weighed clue is a suggestion.
+fn outcome_of(judgement: &smart::Judgement) -> String {
+    use smart::{Basis, Decision, Scored, Source};
+    let auto_sends = |to: &Scored| {
+        to.lead().is_some_and(|reason| match reason.basis {
+            Basis::Clue(Source::Rule | Source::AppRule | Source::TerminalRule) => true,
+            Basis::Jev => crate::env::get().config.jev_auto_send(),
+            _ => false,
+        })
+    };
+    match &judgement.decision {
+        Decision::Send { to, .. } if auto_sends(to) => {
+            format!(
+                "Auto-send to {} ({})",
+                to.candidate.label(),
+                to.candidate.id
+            )
+        }
+        Decision::Send { to, .. } => match to.lead().map(|reason| reason.basis) {
+            Some(Basis::Clue(Source::LastPick)) => format!(
+                "Suggest chip #1 {} (auto-sends with Labs › Repeat the last send)",
+                to.candidate.label()
+            ),
+            _ => format!(
+                "Suggest chip #1 {} (weighed clues never auto-send)",
+                to.candidate.label()
+            ),
+        },
+        Decision::Offer { choices } => format!(
+            "Suggest {} chip{}",
+            choices.len(),
+            if choices.len() == 1 { "" } else { "s" }
+        ),
+        Decision::Keep { .. } => "Clipboard only".into(),
+    }
 }
 
 /// The evidence and decision behind a capture's routing, saved beside it so
@@ -1157,6 +1346,113 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_scheme_prefixed_site_rule_still_matches() {
+        // Settings written before rule keys lost their scheme must keep working.
+        let sites = vec![(
+            "https://example.test:8444".to_owned(),
+            PathBuf::from("ses_old"),
+        )];
+        assert_eq!(
+            site_rule("https://example.test:8444/table", &sites),
+            Some((
+                "https://example.test:8444".to_owned(),
+                SiteTarget::Session("ses_old".into())
+            ))
+        );
+        assert_eq!(
+            site_rule("http://example.test:8444/table", &sites),
+            None,
+            "a scheme still pins the rule"
+        );
+    }
+
+    #[test]
+    fn a_url_explanation_prints_one_layer_per_line() {
+        let explanation = UrlExplanation {
+            url: "http://myapp.localhost:1355/board".into(),
+            proxy: Some(ProxyRoute {
+                source: PathBuf::from("/home/kit/.portless/routes.json"),
+                hostname: "myapp.localhost".into(),
+                port: 4312,
+                pid: 48210,
+            }),
+            listener: Some(PathBuf::from("/p/myapp")),
+            rule: Some(RuleLine {
+                key: "myapp.localhost".into(),
+                target: "/p/myapp".into(),
+                session: false,
+            }),
+            outcome: "Suggest chip #1".into(),
+            explanation: "Decision  clipboard only: nothing\n".into(),
+        };
+        let text = explanation.text();
+        assert!(text.starts_with("URL        http://myapp.localhost:1355/board\n"));
+        assert!(text.contains(
+            "Proxy      /home/kit/.portless/routes.json (myapp.localhost -> 127.0.0.1:4312 pid 48210)"
+        ));
+        assert!(text.contains("Listener   /p/myapp"));
+        assert!(text.contains("Rule       myapp.localhost -> /p/myapp (project)"));
+        assert!(text.contains("Outcome    Suggest chip #1"));
+        assert!(text.contains("Decision  clipboard only: nothing"));
+    }
+
+    #[test]
+    fn a_weighed_send_is_only_ever_a_suggestion() {
+        let scored = |basis: smart::Basis| smart::Scored {
+            candidate: smart::Candidate {
+                id: "ses_board".into(),
+                title: "BOARD".into(),
+                directory: None,
+                repo: None,
+                updated_ms: 0,
+                viewed_ms: None,
+            },
+            score: 95,
+            reasons: vec![smart::Reason {
+                basis,
+                points: 95,
+                why: "test".into(),
+                directory: None,
+            }],
+        };
+        let send = |to: smart::Scored| smart::Judgement {
+            decision: smart::Decision::Send {
+                to,
+                instead: Vec::new(),
+            },
+            ranking: Vec::new(),
+        };
+        assert!(
+            outcome_of(&send(scored(smart::Basis::Clue(smart::Source::Port))))
+                .contains("Suggest chip #1")
+        );
+        assert!(
+            outcome_of(&send(scored(smart::Basis::Clue(smart::Source::Rule))))
+                .starts_with("Auto-send")
+        );
+    }
+
+    #[test]
+    fn a_localhost_rule_covers_every_port_and_scheme_for_folder_or_session_targets() {
+        let sites = vec![
+            ("myapp.localhost".to_owned(), PathBuf::from("/p/myapp")),
+            ("api.myapp.localhost".to_owned(), PathBuf::from("ses_api")),
+        ];
+        let rule = |url: &str| site_rule(url, &sites).map(|(_, to)| to);
+        let project = Some(SiteTarget::Folder("/p/myapp".into()));
+        // The dev proxy rotates ports; the bare hostname still covers the page.
+        assert_eq!(rule("http://myapp.localhost:1355/board"), project);
+        assert_eq!(rule("https://myapp.localhost/"), project);
+        assert_eq!(
+            rule("http://api.myapp.localhost:4123/queue"),
+            Some(SiteTarget::Session("ses_api".into()))
+        );
+        // Plain localhost and other projects' subdomains are untouched.
+        assert_eq!(rule("http://localhost:1355/board"), None);
+        assert_eq!(rule("http://other.localhost:1355/"), None);
+    }
+
+    #[test]
     fn sessions_are_chosen_by_directory() {
         let mut child = session("ses_child", "/p/app", 900);
         child.parent_id = Some("ses_app".into());
@@ -1227,8 +1523,8 @@ mod tests {
             ..Registration::default()
         })
     }
-    fn listener(port: u16) -> Option<PathBuf> {
-        (port == 4321).then(|| PathBuf::from("/p/app"))
+    fn listener(url: &WebUrl) -> Option<PathBuf> {
+        (url.port == 4321).then(|| PathBuf::from("/p/app"))
     }
     fn api(path: &str, _: Duration) -> Result<Vec<u8>> {
         crate::opencode::fake_api::serve(
@@ -1376,6 +1672,7 @@ mod tests {
         let live = look::Live {
             url: Some("http://localhost:5173/".into()),
             terminal: None,
+            dev_build: None,
             clues: vec![Clue::new(
                 Source::Page,
                 Pointer::Session {

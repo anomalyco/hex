@@ -2,6 +2,13 @@
 //! bar, in it, or out of the notch (`hud_placement`), from `NSScreen`'s
 //! metrics, and kept on every Space. The main thread's pump hands it the
 //! listener's events.
+//!
+//! A start's reveal needs no extra pre-paint here: the HUD's overlay prewarms
+//! and macOS keeps its panel, so Rune commits and draws the reveal frame into
+//! that retained panel at alpha zero before it orders the panel in
+//! (`show_fading` → `refresh_for_reveal_at`), and the first frame on screen
+//! is the current one. The pump only has to keep frames coming while
+//! [`DictationIndicatorUi::animating`] is true.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -203,8 +210,12 @@ pub(crate) struct DictationIndicatorUi {
     /// new window, with a new number, when it remakes the overlay.
     panel: Option<(u32, Retained<NSWindow>)>,
     /// This show's re-home attempts: a stranding gets a bounded few, and a
-    /// panel seen on the active Space or a hide starts the budget over.
+    /// panel seen on the active Space, a hide, or a new dictation starts the
+    /// budget over.
     rehome: rehome::Rehome,
+    /// A hide was sent for a finished HUD stranded on another Space, and
+    /// `shown` has not flipped yet: send it once.
+    hiding_stranded: bool,
 }
 
 impl DictationIndicatorUi {
@@ -213,10 +224,17 @@ impl DictationIndicatorUi {
             hud,
             panel: None,
             rehome: rehome::Rehome::default(),
+            hiding_stranded: false,
         }
     }
 
     pub(crate) fn handle(&mut self, event: HudEvent) {
+        if matches!(&event, HudEvent::Started) {
+            // Each dictation gets its own re-home attempts, even when a
+            // stranded HUD never got to hide since the last one (#3690).
+            self.rehome.started();
+            self.hiding_stranded = false;
+        }
         self.hud.send(event);
     }
 
@@ -237,6 +255,7 @@ impl DictationIndicatorUi {
         if !shown {
             // Each show gets a fresh budget.
             self.rehome.hide();
+            self.hiding_stranded = false;
             return;
         }
         if let Some(mtm) = MainThreadMarker::new() {
@@ -327,8 +346,10 @@ impl DictationIndicatorUi {
     /// so an attempt is judged, and logged, only on a later tick: one that
     /// still finds the panel elsewhere after [`rehome::wait`] counts it and
     /// tries again with a longer wait, for at most [`rehome::MAX_REPAIRS`]
-    /// attempts, reset when the panel is seen on the active Space or the HUD
-    /// hides, so a repair that did not take cannot loop.
+    /// attempts, reset when the panel is seen on the active Space, the HUD
+    /// hides, or a dictation starts, so a repair that did not take cannot
+    /// loop. A finished HUD left stranded is hidden there
+    /// ([`Self::hide_if_stranded_and_done`]).
     fn rehome_on_active_space(&mut self, mtm: MainThreadMarker) {
         let Some((number, panel)) = self.panel(mtm) else {
             return;
@@ -374,6 +395,33 @@ impl DictationIndicatorUi {
         if decision.repair == rehome::Repair::Rehome {
             rehome_panel(&panel);
         }
+        self.hide_if_stranded_and_done(number, located);
+    }
+
+    /// Hides a HUD whose dictation ended while its panel is stuck on another
+    /// Space after every re-home failed. The HUD hides itself only from a
+    /// drawn frame, and a panel on a Space the user is not on draws none, so
+    /// it stayed "shown" there across later dictations, each of which then
+    /// reused the stuck panel instead of showing afresh (#2875, #3690). A
+    /// recording's HUD is left alone so its attempts can still land.
+    fn hide_if_stranded_and_done(&mut self, number: u32, located: rehome::Located) {
+        if self.hiding_stranded
+            || located != rehome::Located::Elsewhere
+            || !self.rehome.spent()
+            || self.hud.recording.load(Ordering::Acquire)
+        {
+            return;
+        }
+        self.hiding_stranded = true;
+        tracing::info!(
+            window = number,
+            "the dictation HUD finished on another Space; hiding it there"
+        );
+        self.hud.overlay.update_if(|hud, _| {
+            let shown = hud.is_shown();
+            hud.hide();
+            shown
+        });
     }
 }
 

@@ -188,21 +188,29 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             "`hex dictation start --print` is macOS only; `hex dictation stop --print` \
              still prints here",
         ),
+        ControlCommand::Dictation { mic: Some(_), .. } => ControlReply::error(
+            "unsupported",
+            "`hex dictation --mic` is macOS only so far; set the microphone with \
+             `hex settings set microphone <name>` instead",
+        ),
         ControlCommand::Dictation {
             action,
             print: true,
             raw,
-        } => reply(super::check_flags(action, true, raw).and_then(|action| {
-            let (print, printed) = PrintReply::channel();
-            host.dictation(action, Some(print), false)?;
-            Ok(super::await_printed(&printed, super::PRINT_WAIT))
-        })),
-        ControlCommand::Dictation { action, raw, .. } => {
-            reply(super::check_flags(action, false, raw).and_then(|action| {
+            ..
+        } => reply(
+            super::check_flags(action, true, raw, false).and_then(|action| {
+                let (print, printed) = PrintReply::channel();
+                host.dictation(action, Some(print), false)?;
+                Ok(super::await_printed(&printed, super::PRINT_WAIT))
+            }),
+        ),
+        ControlCommand::Dictation { action, raw, .. } => reply(
+            super::check_flags(action, false, raw, false).and_then(|action| {
                 host.dictation(action, None, raw)
                     .map(|()| ControlReply::done(dictation_message(action)))
-            }))
-        }
+            }),
+        ),
         ControlCommand::PasteLast => reply(
             host.paste_last()
                 .map(|()| ControlReply::done("Pasting the last dictation")),
@@ -219,6 +227,15 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             Err(error) => ControlReply::error("failed", format!("couldn't copy it: {error}")),
         },
         ControlCommand::MeetingDelete { id } => super::meeting_deleted(crate::meeting::delete(&id)),
+        ControlCommand::MeetingRetranscribe { id, language } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Start { id, language })
+        }
+        ControlCommand::MeetingRetranscribeCancel { id } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Cancel(id))
+        }
+        ControlCommand::MeetingRestoreTranscript { id } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Restore(id))
+        }
         ControlCommand::SettingsGet { key } => reply(load().and_then(|settings| {
             Ok(ControlReply::Settings {
                 settings: match key {
@@ -896,6 +913,7 @@ mod tests {
             action: CaptureAction::Stop,
             print,
             raw: false,
+            mic: None,
         };
         assert_eq!(
             ask(&host, stop(true)),
@@ -908,8 +926,16 @@ mod tests {
             action: CaptureAction::Start,
             print: true,
             raw: false,
+            mic: None,
         };
         assert_eq!(code(&ask(&host, start_print)), "unsupported");
+        let start_mic = ControlCommand::Dictation {
+            action: CaptureAction::Start,
+            print: false,
+            raw: false,
+            mic: Some("Shure MV7".into()),
+        };
+        assert_eq!(code(&ask(&host, start_mic)), "unsupported");
         assert_eq!(
             *host.dictations.lock().unwrap(),
             [CaptureAction::Stop, CaptureAction::Stop]

@@ -25,7 +25,7 @@ pub const MAX_CAPTURE_SCALE: f64 = 2.0;
 pub(crate) use super::macos_recording::FinishingMovie;
 use super::macos_recording::{offset_ms, start_recording};
 #[cfg(test)]
-use super::macos_recording::{recording_long_edge, recording_plan};
+use super::macos_recording::{recording_long_edge, recording_plan, source_among};
 
 pub fn main_display_id() -> u32 {
     unsafe { CGMainDisplayID() }
@@ -301,6 +301,54 @@ pub fn discover_target(window_query: Option<&str>) -> TargetInfo {
     discover_target_at(window_query, current_mouse_location().map(|p| [p.x, p.y]))
 }
 
+/// One on-screen window's identity, from ScreenCaptureKit, for naming the display capture it
+/// belongs to. Frames are in global top-left points, like the window server's.
+#[derive(Clone, Debug, PartialEq)]
+struct AppWindow {
+    layer: i32,
+    bounds: [f64; 4],
+    app: String,
+    bundle_id: Option<String>,
+    title: Option<String>,
+}
+
+impl AppWindow {
+    fn contains(&self, point: [f64; 2]) -> bool {
+        let [x, y, width, height] = self.bounds;
+        point[0] >= x && point[0] <= x + width && point[1] >= y && point[1] <= y + height
+    }
+
+    fn overlaps(&self, rect: [f64; 4]) -> bool {
+        let [x, y, width, height] = self.bounds;
+        let [rx, ry, rw, rh] = rect;
+        x < rx + rw && x + width > rx && y < ry + rh && y + height > ry
+    }
+
+    /// A normal window, or a substantive floating panel (a picker, an accessory app's card), never
+    /// a menu bar extra, a pop-up menu or a system overlay.
+    fn names_an_app(&self) -> bool {
+        let [_, _, width, height] = self.bounds;
+        self.layer == 0
+            || ((1..crate::windows::PANEL_LAYER_MAX).contains(&self.layer)
+                && width >= 120.0
+                && height >= 80.0)
+    }
+}
+
+/// The app window a display capture is about: the topmost app window under `point` on `display`,
+/// else the topmost normal window on that display, front to back (`windows` is in that order).
+/// `None` when the display has no app window, so the caller can fall back to the frontmost app.
+fn display_window<'a>(
+    windows: &'a [AppWindow],
+    point: Option<[f64; 2]>,
+    display: [f64; 4],
+) -> Option<&'a AppWindow> {
+    let app_windows = || windows.iter().filter(|w| w.names_an_app());
+    point
+        .and_then(|point| app_windows().find(|w| w.contains(point)))
+        .or_else(|| app_windows().find(|w| w.layer == 0 && w.overlaps(display)))
+}
+
 /// Like `discover_target`, recording the display under `point` (see `pick_display`).
 pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -> TargetInfo {
     objc2::rc::autoreleasepool(|_| {
@@ -353,6 +401,38 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
                 let first = own.iter().position(|w| w.window_layer() == 0).unwrap_or(0);
                 own.into_iter().nth(first)
             });
+            // Every app window on screen, front to back, without the host's chrome, helpers and
+            // the system's own overlays: what a display capture can be about.
+            let our_pid = std::process::id() as i32;
+            let windows: Vec<AppWindow> =
+                crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| {
+                    w.window_id()
+                })
+                .into_iter()
+                .filter(|w| w.is_on_screen())
+                .filter_map(|w| {
+                    let owner = w.owning_application()?;
+                    let pid = owner.process_id();
+                    let app = owner.application_name();
+                    if app.is_empty()
+                        || pid == our_pid
+                        || is_helper_process(pid)
+                        || crate::windows::is_passive_system_owner(&app)
+                        || crate::windows::is_system_prompt_owner(&app)
+                    {
+                        return None;
+                    }
+                    let f = w.frame();
+                    let bundle_id = owner.bundle_identifier();
+                    Some(AppWindow {
+                        layer: w.window_layer(),
+                        bounds: [f.origin.x, f.origin.y, f.size.width, f.size.height],
+                        app,
+                        bundle_id: (!bundle_id.is_empty()).then_some(bundle_id),
+                        title: w.title(),
+                    })
+                })
+                .collect();
             let rects: Vec<[f64; 4]> = displays
                 .iter()
                 .map(|d| {
@@ -367,15 +447,30 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
             if let Some(display) = displays.get(pick_display(&rects, point, focused)) {
                 let f = display.frame();
                 let rect = [f.origin.x, f.origin.y, f.size.width, f.size.height];
-                let window_title = front_window.as_ref().and_then(|w| w.title());
+                // The window under the pointer on the recorded display names the app, even when
+                // another display's window (or none) is frontmost; only a display with no app
+                // window falls back to the global frontmost app.
+                let window = display_window(&windows, point, rect);
+                let (app, bundle_id, window_title) = match window {
+                    Some(window) => (
+                        Some(window.app.clone()),
+                        window.bundle_id.clone(),
+                        window.title.clone(),
+                    ),
+                    None => (
+                        frontmost.as_ref().map(|(_, name, _)| name.clone()),
+                        frontmost.as_ref().and_then(|(_, _, bid)| bid.clone()),
+                        front_window.as_ref().and_then(|w| w.title()),
+                    ),
+                };
                 let scale = screens
                     .iter()
                     .find(|s| s.id == display.display_id())
                     .map_or_else(|| display_of(&screens, rect).1, |s| s.scale);
                 return TargetInfo {
                     mode: CaptureMode::Display,
-                    app: frontmost.as_ref().map(|(_, name, _)| name.clone()),
-                    bundle_id: frontmost.and_then(|(_, _, bid)| bid),
+                    app,
+                    bundle_id,
                     window_title,
                     window_id: None,
                     display_id: display.display_id(),
@@ -413,24 +508,34 @@ fn display_of(screens: &[crate::screens::Screen], rect: [f64; 4]) -> (u32, f64) 
     )
 }
 
-/// Lists all on-screen normal (`window_layer == 0`) windows in front-to-back order for the
-/// Window picker.
+/// Lists all on-screen normal (`window_layer == 0`) windows, and substantive floating panels (a
+/// picker, an accessory app's card), in front-to-back order for the Window picker.
 pub fn list_selectable_windows() -> Vec<TargetInfo> {
     objc2::rc::autoreleasepool(|_| {
         let Ok(content) = SCShareableContent::get() else {
             return Vec::new();
         };
         let screens = crate::screens::displays();
+        let our_pid = std::process::id() as i32;
 
         crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| w.window_id())
             .into_iter()
             .filter(|w| {
                 let f = w.frame();
-                w.is_on_screen()
-                    && w.window_layer() == 0
-                    && f.size.width >= 80.0
+                let layer = w.window_layer();
+                let normal = layer == 0 && f.size.width >= 80.0 && f.size.height >= 80.0;
+                // Hex's own floating chrome (the full-display picker overlay, HUD, capsules)
+                // is never a target, matching what the display path excludes.
+                let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
+                    && f.size.width >= 120.0
                     && f.size.height >= 80.0
-                    && w.owning_application().is_some()
+                    && w.owning_application().as_ref().is_some_and(|a| {
+                        let app = a.application_name();
+                        a.process_id() != our_pid
+                            && !crate::windows::is_passive_system_owner(&app)
+                            && !crate::windows::is_system_prompt_owner(&app)
+                    });
+                w.is_on_screen() && (normal || panel) && w.owning_application().is_some()
             })
             .map(|w| {
                 let f = w.frame();
@@ -1019,8 +1124,8 @@ mod tests {
     }
 
     #[test]
-    fn a_full_quality_movie_records_hevc_at_the_size_asked() {
-        use super::super::{MovieQuality, MovieSize};
+    fn a_full_quality_movie_records_the_codec_and_size_asked() {
+        use super::super::{MovieCodec, MovieQuality, MovieSize};
         let source = capture_core::Source::Display(1);
         let points = (2560.0, 1440.0);
         let (compact, fps) =
@@ -1033,20 +1138,67 @@ mod tests {
         let (full, fps) = recording_plan(source, CaptureMode::Region, points, every_pixel);
         assert_eq!(
             (full.long_edge, full.encoder, full.quality, fps),
-            (None, capture_core::Encoder::Hevc, 0.7, 60)
+            (None, capture_core::Encoder::H264, 0.7, 60)
         );
         let small = MovieQuality::Full(MovieSize {
             one_x: true,
             long_edge: None,
             fps: 30,
             quality: 55,
+            codec: MovieCodec::Hevc,
             system_audio: false,
         });
         let (one_x, fps) = recording_plan(source, CaptureMode::Display, points, small);
         assert_eq!(
-            (one_x.long_edge, one_x.quality, fps),
-            (Some(2560), 0.55, 30)
+            (one_x.long_edge, one_x.encoder, one_x.quality, fps),
+            (Some(2560), capture_core::Encoder::Hevc, 0.55, 30)
         );
+    }
+
+    #[test]
+    fn a_window_that_closed_fails_the_recording_instead_of_filming_its_display() {
+        let target = |mode, window_id| TargetInfo {
+            mode,
+            app: Some("Terminal".into()),
+            bundle_id: None,
+            window_title: Some("notes".into()),
+            window_id,
+            display_id: 2,
+            frame: crate::screens::with_scale([0.0, 0.0, 800.0, 600.0], 2.0),
+        };
+        let rect = [10.0, 20.0, 300.0, 200.0];
+        let window = target(CaptureMode::Window, Some(41));
+        assert_eq!(
+            source_among(&window, rect, &[7, 41], &[1, 2]),
+            Ok(capture_core::Source::Window(41))
+        );
+        let closed = source_among(&window, rect, &[7], &[1, 2]).unwrap_err();
+        assert_eq!(
+            closed,
+            "The window closed before the recording started, so nothing was recorded"
+        );
+        // A display or an area has no window to lose; a display that left falls to the first.
+        assert_eq!(
+            source_among(&target(CaptureMode::Display, None), rect, &[], &[1, 2]),
+            Ok(capture_core::Source::Display(2))
+        );
+        assert_eq!(
+            source_among(&target(CaptureMode::Display, None), rect, &[], &[1]),
+            Ok(capture_core::Source::Display(1))
+        );
+        assert_eq!(
+            source_among(&target(CaptureMode::Region, None), rect, &[], &[1, 2]),
+            Ok(capture_core::Source::Region {
+                display: 2,
+                rect: capture_core::Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 300.0,
+                    height: 200.0,
+                },
+            })
+        );
+        assert!(source_among(&target(CaptureMode::Display, None), rect, &[], &[]).is_err());
     }
 
     #[test]
@@ -1079,6 +1231,71 @@ mod tests {
         assert_eq!(paste_app(9, 9, 7), Some(7), "the host in front");
         assert_eq!(paste_app(9, 9, 9), None);
         assert_eq!(paste_app(0, 9, 0), None);
+    }
+
+    fn window(layer: i32, bounds: [f64; 4], app: &str) -> AppWindow {
+        AppWindow {
+            layer,
+            bounds,
+            app: app.into(),
+            bundle_id: Some(format!("com.example.{}", app.to_lowercase())),
+            title: Some(format!("{app} window")),
+        }
+    }
+
+    #[test]
+    fn a_display_capture_names_the_window_under_the_pointer_on_its_display() {
+        let display = [0.0, 0.0, 1000.0, 500.0];
+        // Front to back: Deadbolt's accessory card over OpenCode, a pop-up menu above both on
+        // another spot, and Safari on a second display.
+        let windows = vec![
+            window(26, [520.0, 120.0, 450.0, 340.0], "Deadbolt"),
+            window(101, [100.0, 100.0, 200.0, 120.0], "Menu"),
+            window(0, [0.0, 0.0, 1000.0, 500.0], "OpenCode"),
+            window(0, [1200.0, 0.0, 1000.0, 500.0], "Safari"),
+        ];
+        let under_card = display_window(&windows, Some([600.0, 200.0]), display).unwrap();
+        assert_eq!(
+            under_card.app, "Deadbolt",
+            "an accessory app's card under the pointer, not the app behind it"
+        );
+        assert_eq!(
+            under_card.bundle_id.as_deref(),
+            Some("com.example.deadbolt")
+        );
+        // Outside the card: the normal window behind it.
+        assert_eq!(
+            display_window(&windows, Some([100.0, 400.0]), display)
+                .unwrap()
+                .app,
+            "OpenCode"
+        );
+        // The pointer on a pop-up menu doesn't make the menu the capture's app.
+        assert_eq!(
+            display_window(&windows, Some([150.0, 150.0]), display)
+                .unwrap()
+                .app,
+            "OpenCode"
+        );
+        // With no pointer, the topmost normal window on the display.
+        assert_eq!(
+            display_window(&windows, None, display).unwrap().app,
+            "OpenCode"
+        );
+        // The second display names its own window, not the frontmost app on the first.
+        assert_eq!(
+            display_window(
+                &windows,
+                Some([1500.0, 100.0]),
+                [1200.0, 0.0, 1000.0, 500.0]
+            )
+            .unwrap()
+            .app,
+            "Safari"
+        );
+        // A display with only chrome has no app window: the caller falls back to the frontmost.
+        let chrome = [window(25, [0.0, 0.0, 100.0, 40.0], "Control Center")];
+        assert_eq!(display_window(&chrome, Some([10.0, 10.0]), display), None);
     }
 
     #[test]

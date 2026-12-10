@@ -1,6 +1,7 @@
 //! The shortcuts a Linux backend reports, their stable portal ids, and the
 //! dictation flavour each starts captures with.
 
+use super::{HotkeyOptions, LinuxHotkey};
 use crate::dictation::DictationFlavour;
 
 /// A shortcut a backend reports pressed or released.
@@ -55,6 +56,26 @@ impl Shortcut {
             | Self::ModelSwitch
             | Self::Meeting => None,
         }
+    }
+
+    /// Every shortcut a listener registers for `binding` and `options`, in
+    /// request order, beside the one it lives under.
+    pub(super) fn requested<'a>(
+        binding: &'a LinuxHotkey,
+        options: &'a HotkeyOptions,
+    ) -> [Option<(Self, &'a LinuxHotkey)>; 9] {
+        let key = |shortcut, key: &'a Option<LinuxHotkey>| key.as_ref().map(|key| (shortcut, key));
+        [
+            Some((Self::Dictation, binding)),
+            key(Self::PasteLast, &options.paste_last),
+            key(Self::Capture, &options.capture),
+            key(Self::RawDictation, &options.raw_dictation),
+            key(Self::TypedText, &options.typed_text),
+            key(Self::TerminalPaste, &options.terminal_paste),
+            key(Self::SecondDictation, &options.second_dictation),
+            key(Self::ModelSwitch, &options.model_switch),
+            key(Self::Meeting, &options.meeting),
+        ]
     }
 
     /// The dictation shortcut that starts captures with `flavour`.

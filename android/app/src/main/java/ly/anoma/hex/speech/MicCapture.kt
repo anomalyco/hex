@@ -60,6 +60,15 @@ internal class SpeechEdges(private val rate: Int = 16_000) {
     }
 }
 
+/** Labs › Dictation › Speech recognizer for apps: a recording nobody stops with ✓ ends by itself [quietMs] after
+ * the speech ([SpeechEdges]) ends, or [waitMs] in when no speech came by then. */
+internal class SpeechEnd(private val quietMs: Int, private val waitMs: Int, private val rate: Int = 16_000) {
+    /** Whether a recording [count] samples long, its speech where [edges] puts it, has ended. */
+    fun reached(edges: SpeechEdges, count: Int) =
+        if (edges.first < 0) count >= rate.toLong() * waitMs / 1000
+        else count - edges.last >= rate.toLong() * quietMs / 1000
+}
+
 /** A microphone's own noise never reads exactly 0, so this long a run of nothing but zero samples, before any other,
  * means the phone muted the capture (Samsung's Modes and Routines when Hex isn't allowed, Android's microphone access
  * switch): the recorder starts and reports recording, but every buffer is silence. */
@@ -85,7 +94,7 @@ internal class Silenced(private val rate: Int = 16_000) {
 private val jobs = AtomicLong()
 
 /** Where a dictation was made, for Labs › Diagnostics' last dictation. */
-internal enum class DictationPlace { Keyboard, Home, QuickSettings, SpeechRequest }
+internal enum class DictationPlace { Keyboard, Home, QuickSettings, SpeechRequest, Recognizer }
 
 /** The speech model when ✓ was tapped: loaded before the dictation, loaded while the person spoke, still loading
  * (ready [DictationTimes.modelReadyMs] after ✓), loaded by the decode itself after ✓, or not known. */
@@ -129,8 +138,10 @@ internal class MicCapture(
     private val meter: (Float) -> Unit,
     /** The text, what was heard, the options it was written with and the field number [start] was given. */
     private val insert: (String, String, SpeechOptions, Int) -> Unit,
+    /** Speech began in a recording started with a [SpeechEnd] (Labs › Dictation › Speech recognizer for apps). */
+    private val speaking: () -> Unit = {},
 ) {
-    private class Ticket(val options: SpeechOptions, val field: Int) {
+    private class Ticket(val options: SpeechOptions, val field: Int, val end: SpeechEnd?, val audio: Context?) {
         val job = jobs.incrementAndGet()
         @Volatile var finish = false
         @Volatile var cancelled = false
@@ -177,10 +188,12 @@ internal class MicCapture(
     /** Whether a new dictation can start: nothing holds the microphone. */
     val canStart get() = active == null
 
-    /** [field]: the keyboard's number for the field it is spoken in, handed back with the text. */
-    fun start(options: SpeechOptions, field: Int = 0) {
+    /** [field]: the keyboard's number for the field it is spoken in, handed back with the text. [end]: the recording
+     * also stops by itself once the speech ends (null: only ✓ or the 1-minute stop end it). [audio]: the context the
+     * microphone is opened with, so Android counts it for the app that asked (null: Hex's own). */
+    fun start(options: SpeechOptions, field: Int = 0, end: SpeechEnd? = null, audio: Context? = null) {
         if (active != null) return
-        val ticket = Ticket(options, field)
+        val ticket = Ticket(options, field, end, audio)
         DictationSounds.prepare(context)?.let { ticket.sounds = true; ticket.guardMs = it; ticket.startPending = true }
         active = ticket
         publish(SpeechPhase.Opening)
@@ -365,6 +378,7 @@ internal class MicCapture(
         var hasFocus = false
         var routedBt = false
         val record = AudioRecord.Builder()
+            .apply { ticket.audio?.let { setContext(it) } }
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -377,6 +391,7 @@ internal class MicCapture(
         var recordingStarted = 0L
         val silence = Silenced(rate)
         var silenced = false
+        var spoke = false
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             if (!ticket.cancelled && !ticket.finish) {
@@ -434,6 +449,15 @@ internal class MicCapture(
                 if (rms > .004) voiced += n
                 edges.block(count, n, rms > .004)
                 count += n
+                val end = ticket.end
+                if (end != null) {
+                    if (!spoke && edges.first >= 0) {
+                        spoke = true
+                        main.post { if (active === ticket && !ticket.cancelled) speaking() }
+                    }
+                    // The speech ended: stopped as with ✓, which Diagnostics' last dictation counts it as.
+                    if (end.reached(edges, count)) { if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime(); break }
+                }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdate >= 75) {
                     lastUpdate = now

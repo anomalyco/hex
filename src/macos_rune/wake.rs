@@ -1,5 +1,6 @@
 //! The pump's timer and wakes: every frame (16 ms) while the HUD animates,
-//! otherwise every 250 ms, and whatever sends the pump work wakes it at once
+//! 250 ms while a meeting timer, open menu/window, or restart/waiter is active,
+//! and 2 s when idle. Whatever sends the pump work wakes it at once
 //! ([`wake_pump`]), so an idle Hex barely wakes its main thread (#1378).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,37 +16,57 @@ use super::{PUMP, Request, WINDOW, refresh_keyboard_layout};
 /// The main-loop timer while the HUD animates: it follows the pointer and
 /// channels drain every frame.
 const PUMP_INTERVAL: f64 = 0.016;
-/// The main-loop timer otherwise; senders of pump work wake it at once
-/// ([`wake_pump`]), so this only paces menu refreshes and housekeeping.
-const PUMP_IDLE_INTERVAL: f64 = 0.25;
+/// The main-loop timer while non-animating UI work is active (open Settings
+/// window, open status menu, live meeting timer, pending meeting waiter, or an
+/// in-flight updater restart).
+const PUMP_ACTIVE_INTERVAL: f64 = 0.25;
+/// The main-loop timer when completely idle; event senders and runtime
+/// publications wake the pump immediately ([`wake_pump`]).
+const PUMP_IDLE_INTERVAL: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PumpPace {
+    Fast,
+    Active,
+    Idle,
+}
 
 /// The pump runs every frame; senders needn't wake it.
 static PUMP_FAST: AtomicBool = AtomicBool::new(false);
 /// A wake is queued on the main thread and hasn't run yet.
 static PUMP_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// The pump's timer interval: every frame only while the HUD animates.
-pub(super) fn pump_interval(fast: bool) -> f64 {
-    if fast {
-        PUMP_INTERVAL
-    } else {
-        PUMP_IDLE_INTERVAL
+/// The pump's timer interval for a given pace.
+pub(super) fn pump_pace_interval(pace: PumpPace) -> f64 {
+    match pace {
+        PumpPace::Fast => PUMP_INTERVAL,
+        PumpPace::Active => PUMP_ACTIVE_INTERVAL,
+        PumpPace::Idle => PUMP_IDLE_INTERVAL,
     }
 }
 
-/// Starts the pump's timer, every frame when `fast`, else idle.
-pub(super) fn start_pump_timer(fast: bool) -> Retained<NSTimer> {
-    PUMP_FAST.store(fast, Ordering::Release);
-    schedule_pump(fast)
+/// The pump's timer interval: every frame only while the HUD animates.
+#[cfg(test)]
+pub(super) fn pump_interval(fast: bool) -> f64 {
+    pump_pace_interval(if fast { PumpPace::Fast } else { PumpPace::Idle })
 }
 
-/// A repeating main-loop timer that runs the pump every frame when `fast`,
-/// else at the idle interval.
-fn schedule_pump(fast: bool) -> Retained<NSTimer> {
+/// Starts the pump's timer at `pace`.
+pub(super) fn start_pump_timer(pace: PumpPace) -> Retained<NSTimer> {
+    PUMP_FAST.store(pace == PumpPace::Fast, Ordering::Release);
+    schedule_pump(pace)
+}
+
+/// A repeating main-loop timer that runs the pump at `pace`.
+fn schedule_pump(pace: PumpPace) -> Retained<NSTimer> {
     let block = RcBlock::new(|_: std::ptr::NonNull<NSTimer>| pump_now());
     // SAFETY: the timer runs its block on this (main) thread's run loop.
     let timer = unsafe {
-        NSTimer::scheduledTimerWithTimeInterval_repeats_block(pump_interval(fast), true, &block)
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+            pump_pace_interval(pace),
+            true,
+            &block,
+        )
     };
     // Keep firing while a menu is open (event-tracking run loop mode).
     // SAFETY: adding a scheduled timer to the main run loop's common modes.
@@ -75,8 +96,8 @@ pub(crate) fn wake_pump() {
     });
 }
 
-/// One pump turn on the main thread, then the timer follows the HUD:
-/// every frame while it animates, slowly otherwise.
+/// One pump turn on the main thread, then the timer follows activity:
+/// every frame while the HUD animates, active when open/recording, idle otherwise.
 pub(super) fn pump_now() {
     PUMP.with(|slot| {
         // A turn already running (re-entered from inside it) drains anyway.
@@ -101,13 +122,14 @@ pub(super) fn pump_now() {
             }
         }
         state.pump.tick(&mut state.indicator);
-        let fast = state.indicator.animating();
-        if fast != state.fast {
-            PUMP_FAST.store(fast, Ordering::Release);
+        let pace = state.pump.pace(&state.indicator);
+        if pace != state.pace {
+            let was_fast = state.pace == PumpPace::Fast;
+            PUMP_FAST.store(pace == PumpPace::Fast, Ordering::Release);
             state.timer.invalidate();
-            state.timer = schedule_pump(fast);
-            state.fast = fast;
-            if !fast {
+            state.timer = schedule_pump(pace);
+            state.pace = pace;
+            if was_fast {
                 // Work sent while the pump was still fast didn't wake it.
                 wake_pump();
             }

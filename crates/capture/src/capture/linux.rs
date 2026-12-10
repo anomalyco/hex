@@ -27,6 +27,8 @@ pub const MAX_CAPTURE_SCALE: f64 = 1.0;
 
 /// How long a started stream may take to agree on a format.
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after agreeing a format to wait for the stream to allocate buffers and stream.
+const BUFFERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// Long edges of the movie: a screen, and a window.
 const SCREEN_EDGE: u32 = 2560;
 const WINDOW_EDGE: u32 = 1920;
@@ -250,11 +252,26 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
     let mut stream = Stream::connect(remote, cast.node)?;
     let mut asked = Instant::now();
     let mut tiled_offered = false;
+    let mut shared_memory_offered = false;
+    let mut agreed: Option<Instant> = None;
     let mut format = loop {
-        if let Some(format) = stream.format() {
-            break format;
-        }
+        let now = stream.format();
         if let Some(why) = stream.ended() {
+            // Some portals agree to a DMA-BUF format but only allocate shared memory.
+            if !shared_memory_offered
+                && !tiled_offered
+                && stream.format().is_some_and(|format| format.dmabuf)
+                && refused_buffers(&why)
+            {
+                shared_memory_offered = true;
+                scrawl_log(format!(
+                    "The screen stream could not allocate DMA-BUFs ({why}); offering shared memory only"
+                ));
+                stream.offer_shared_memory()?;
+                asked = Instant::now();
+                agreed = None;
+                continue;
+            }
             if !tiled_offered && refused_formats(&why) {
                 tiled_offered = true;
                 match egl::tiled_modifiers() {
@@ -272,6 +289,14 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
                 }
             }
             bail!("{why}");
+        }
+        // Buffers are allocated after the format is agreed: wait for streaming so a failed
+        // allocation can still be retried, but never long on a producer that stays paused.
+        if let Some(format) = now {
+            let at = *agreed.get_or_insert_with(Instant::now);
+            if stream.streaming() || at.elapsed() > BUFFERS_TIMEOUT {
+                break format;
+            }
         }
         if sampler.stopping.load(Ordering::Acquire) {
             return Ok(None);
@@ -482,6 +507,11 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
 
 fn refused_formats(why: &str) -> bool {
     why.contains("no more input formats") || why.contains("no more output formats")
+}
+
+/// Whether PipeWire failed to allocate the agreed buffers (no buffer type both sides take).
+fn refused_buffers(why: &str) -> bool {
+    why.contains("alloc buffers")
 }
 
 fn follow_format(
@@ -810,6 +840,15 @@ mod tests {
     fn only_a_format_refusal_offers_tiled_buffers() {
         assert!(super::refused_formats("no more input formats"));
         assert!(!super::refused_formats("the screen stream ended"));
+    }
+
+    #[test]
+    fn only_a_buffer_allocation_failure_retries_shared_memory() {
+        assert!(super::refused_buffers(
+            "error alloc buffers: Invalid argument"
+        ));
+        assert!(!super::refused_buffers("no more input formats"));
+        assert!(!super::refused_buffers("the screen stream ended"));
     }
 
     #[test]

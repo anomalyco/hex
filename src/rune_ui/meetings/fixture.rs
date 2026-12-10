@@ -10,6 +10,7 @@ impl MeetingsPane {
         let turn = |mine, seconds: u64, text: &str| Turn {
             mine,
             name: None,
+            voice: None,
             start_ms: seconds * 1_000,
             text: text.into(),
             pause_before_ms: None,
@@ -72,11 +73,15 @@ impl MeetingsPane {
                 clock: clock.into(),
                 duration_ms: minutes * 60_000 + 20_000,
                 app: None,
+                tags: Vec::new(),
                 summary: None,
                 notes_running: false,
+                again: None,
+                has_previous: false,
                 reveal: crate::meeting::RevealTarget::Folder(preview_folder(id)),
                 folder: preview_folder(id),
                 error: None,
+                has_saved_audio: false,
                 export_error: None,
                 notes_error: None,
                 live_error: None,
@@ -116,6 +121,7 @@ impl MeetingsPane {
                 .into(),
         );
         notes.transcript = Transcript::loaded(conversation.clone());
+        notes.tags = vec!["Anomaly Arcade".into(), "Kickoff".into()];
         let mut design = meeting(
             "preview-design",
             "Design review",
@@ -126,6 +132,7 @@ impl MeetingsPane {
         );
         design.app = Some("FaceTime".into());
         design.transcript = Transcript::loaded(conversation[2..6].to_vec());
+        design.tags = vec!["Anomaly Arcade".into(), "Design".into()];
         let failed_clock = clock(9, 58);
         let mut failed = meeting(
             "preview-failed",

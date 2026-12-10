@@ -39,6 +39,13 @@ such as `Data`, `View`, `Model` and `Name` do not qualify as names.
 It is memory-mapped through `HexWordList`; a share of at least 90% supplies name
 evidence (including names with a lowercase dictionary sense). Its separate
 extension deliberately avoids changing `SystemTextChecker.ownWords` behavior.
+`AutocorrectEngine.hasTwoLetterNameEvidence` also checks `en.names` (alongside
+the typing model and the user's own terms) so `UITextChecker`'s title-case
+acceptance alone does not mark a two-letter token known or capitalise it.
+When both taps of an unknown two-letter token are precise geometric hits
+(`TypingDecoder.arePrecise`, within `0.25` key pitch of unshifted keycap
+centres), `suggestionSearch` retains the real-word seven-nat margin without
+applying title-case capitalisation.
 Refresh it from the existing Android corpus output, never from evaluation answers.
 
 Unknown title-case possessives require a known proper-name stem. Whole words in

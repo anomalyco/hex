@@ -26,12 +26,14 @@ use super::{Menu, Ui};
 use crate::desktop::file_dialog::{Dialog, Filter, Pending, Target};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 
+mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
 pub(in crate::rune_ui) mod radar_terms;
 mod selection;
 mod setup;
+mod tags;
 
 use detail::*;
 
@@ -65,6 +67,9 @@ pub(super) struct Turn {
     pub(super) mine: bool,
     /// The remote speaker's name, when the meeting could name them.
     pub(super) name: Option<crate::meeting::SpeakerName>,
+    /// The remote speaker's anonymous voice cluster (`Speaker 1`, …), when
+    /// separated by voice without a display name.
+    pub(super) voice: Option<crate::meeting::VoiceCluster>,
     pub(super) start_ms: u64,
     pub(super) text: String,
     /// A silence of 30 s or more before this turn.
@@ -139,8 +144,15 @@ pub(super) struct Meeting {
     pub(super) clock: String,
     pub(super) duration_ms: u64,
     pub(super) app: Option<String>,
+    /// The user's tags (Labs › Meeting tags).
+    pub(super) tags: Vec<String>,
     pub(super) summary: Option<String>,
     pub(super) notes_running: bool,
+    /// Labs › Transcribe meetings again: the run under way, or how the
+    /// last one failed.
+    pub(super) again: Option<crate::meeting::retranscribe::Progress>,
+    /// It keeps the transcript the last run replaced, to restore.
+    pub(super) has_previous: bool,
     /// The exported Markdown while it still exists, which `Reveal Markdown`
     /// selects and Trash takes too; otherwise the recording folder, which
     /// only labels Trash.
@@ -148,6 +160,8 @@ pub(super) struct Meeting {
     /// The meeting's recording folder, which `Reveal files` always opens.
     pub(super) folder: std::path::PathBuf,
     pub(super) error: Option<String>,
+    /// True while at least one recorded audio track is still saved on disk.
+    pub(super) has_saved_audio: bool,
     pub(super) export_error: Option<String>,
     pub(super) notes_error: Option<String>,
     pub(super) live_error: Option<String>,
@@ -171,7 +185,7 @@ impl Meeting {
         }
     }
 
-    fn matches_query(&self, query: &str) -> bool {
+    fn matches_query(&self, query: &str, tags_on: bool) -> bool {
         if query.is_empty() {
             return true;
         }
@@ -180,12 +194,18 @@ impl Meeting {
         {
             return true;
         }
-        let header = format!(
+        let mut header = format!(
             "{} {} {}",
             self.title,
             self.app.as_deref().unwrap_or_default(),
             self.summary.as_deref().unwrap_or_default()
         );
+        if tags_on {
+            for tag in &self.tags {
+                header.push(' ');
+                header.push_str(tag);
+            }
+        }
         header.to_lowercase().contains(query)
     }
 }
@@ -230,6 +250,20 @@ fn notes_running_label(ui: &Ui) -> &'static str {
         .running_label()
 }
 
+/// Which stage of a meeting failed, so the pane never tells the user their
+/// call wasn't recorded when its audio was saved and only transcription failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeetingFailureKind {
+    Recording,
+    Transcription,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RuntimeError {
+    pub(super) kind: MeetingFailureKind,
+    pub(super) message: String,
+}
+
 #[derive(Default)]
 pub(super) struct MeetingsPane {
     pub(super) view: View,
@@ -237,7 +271,7 @@ pub(super) struct MeetingsPane {
     pub(super) meetings: Vec<Meeting>,
     error: Option<String>,
     /// The last recording that could not start or finish.
-    pub(super) runtime_error: Option<String>,
+    pub(super) runtime_error: Option<RuntimeError>,
     /// The last audio file that could not be imported (Labs › Import audio).
     pub(super) import_error: Option<String>,
     /// The audio file dialog while it is open.
@@ -246,10 +280,20 @@ pub(super) struct MeetingsPane {
     pub(super) selected: Option<String>,
     pub(super) renaming: Option<String>,
     pub(super) rename: TextEdit,
+    /// The meeting whose tags are being edited (Labs › Meeting tags).
+    pub(super) tagging: Option<String>,
+    /// The tag being typed.
+    pub(super) tag_draft: TextEdit,
+    /// The Recordings list shows only meetings with this tag.
+    pub(super) tag_filter: Option<String>,
+    /// Tags the pane saved that listings have not reported yet, by meeting.
+    saved_tags: tags::Saved,
     pub(super) delete_armed: Option<String>,
     /// The selected transcript lines (Labs › Delete transcript lines).
     pub(super) selection: selection::Selection,
     action_error: Option<String>,
+    /// Transcribe again's chosen language, for the meeting whose row shows.
+    pub(super) again: Option<again::Pending>,
     /// The last transcript edit that failed.
     pub(super) edit_error: Option<String>,
     /// What was last copied, for the button's "Copied".
@@ -297,18 +341,22 @@ impl MeetingsPane {
             .find(|meeting| meeting.status.is_active())
     }
 
-    fn visible(&self) -> Vec<&Meeting> {
+    /// The meetings the list shows: those matching search and, while
+    /// `tags_on` (Labs › Meeting tags), the tag filter.
+    pub(super) fn visible(&self, tags_on: bool) -> Vec<&Meeting> {
         let query = self.search.text.trim().to_lowercase();
+        let filter = self.tag_filter.as_deref().filter(|_| tags_on);
         self.meetings
             .iter()
-            .filter(|meeting| meeting.matches_query(&query))
+            .filter(|meeting| meeting.matches_query(&query, tags_on))
+            .filter(|meeting| tags::matches_filter(meeting, filter))
             .collect()
     }
 
     /// Adopts a fresh listing: follows a recording that just started,
     /// settles the Start/Stop buttons, and drops a selection that is gone.
     pub(super) fn adopt(&mut self, listed: Result<Vec<Meeting>, String>) {
-        let meetings = match listed {
+        let mut meetings = match listed {
             Ok(meetings) => meetings,
             Err(error) => {
                 self.error = Some(error);
@@ -332,13 +380,23 @@ impl MeetingsPane {
             self.selected = None;
             self.selection.stop();
         }
+        tags::keep_saved(&mut self.saved_tags, &mut meetings);
         self.meetings = meetings;
         self.error = None;
+        // A filter on a tag no recording has any more would hide them all.
+        if let Some(filter) = &self.tag_filter
+            && !tags::known(self)
+                .iter()
+                .any(|tag| crate::meeting::tags::same_tag(tag, filter))
+        {
+            self.tag_filter = None;
+        }
     }
 
     pub(super) fn select(&mut self, id: String) {
         if self.selected.as_deref() != Some(id.as_str()) {
             self.renaming = None;
+            self.tagging = None;
             self.delete_armed = None;
             self.action_error = None;
             self.selection.stop();
@@ -438,8 +496,9 @@ pub(super) fn cancel_edit(ui: &mut Ui) -> bool {
         return true;
     }
     let renaming = ui.meetings.renaming.take().is_some();
+    let tagging = ui.meetings.tagging.take().is_some();
     let deleting = ui.meetings.delete_armed.take().is_some();
-    renaming || deleting
+    renaming || tagging || deleting
 }
 
 /// The setup screen while Meetings is off; otherwise the header's view
@@ -496,20 +555,31 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
                 ui.open = None;
                 ui.meetings.view = view;
                 ui.meetings.renaming = None;
+                ui.meetings.tagging = None;
                 ui.meetings.delete_armed = None;
             }
         },
     ))
 }
 
-fn search(ui: &Ui, p: Paint) -> El {
-    TextInput::new(&ui.meetings.search)
+fn search(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    let field = TextInput::new(&ui.meetings.search)
         .placeholder(tr("Search meetings"))
         .width(None)
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.meetings.search)
         .build(p.k)
-        .key("meetings-search")
+        .key("meetings-search");
+    // Labs › Meeting tags: the tag filter sits beside search.
+    match tags::filter(ui, p, layer) {
+        Some(filter) => row()
+            .key("meetings-search-row")
+            .gap(4.0)
+            .center_y()
+            .child(field.grow(1.0).shrink().min_w(0.0))
+            .child(filter),
+        None => field,
+    }
 }
 
 /// Start recording, or the active recording's elapsed time and Stop.
@@ -780,11 +850,17 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
         ));
     }
     if let Some(error) = &pane.runtime_error {
+        let headline = match error.kind {
+            MeetingFailureKind::Recording => tr("Meeting could not be recorded."),
+            MeetingFailureKind::Transcription => {
+                tr("Meeting could not be transcribed. Your audio is saved.")
+            }
+        };
         notices.push(dismissible_error_panel(
             p,
             "meeting-runtime-error",
-            tr("Meeting could not be recorded."),
-            error,
+            headline,
+            &error.message,
             |ui: &mut Ui| ui.meetings.runtime_error = None,
         ));
     }
@@ -817,7 +893,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
     } else {
         let mut list = col().key("meetings-list").label(tr("Meetings"));
         let mut day: Option<&str> = None;
-        let visible = pane.visible();
+        let visible = pane.visible(tags::on(ui));
         let count = visible.len();
         for (index, meeting) in visible.into_iter().enumerate() {
             if day != Some(meeting.day.as_str()) {
@@ -855,7 +931,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
         }
         let detail = match pane.selected.as_deref().and_then(|id| pane.meeting(id)) {
             Some(meeting) => detail(ui, p, meeting, layer),
-            None if pane.visible().is_empty() => ld::empty_state(
+            None if pane.visible(tags::on(ui)).is_empty() => ld::empty_state(
                 p,
                 "meetings-empty",
                 ld::SEARCH_ICON,
@@ -870,7 +946,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
                 None,
             ),
         };
-        let column = ld::list_column(p, search(ui, p), "meetings-scroll", list);
+        let column = ld::list_column(p, search(ui, p, layer), "meetings-scroll", list);
         ld::body(p, "meetings-body", column, detail)
     };
     // An empty pane's own Start recording is the one main action.
@@ -1104,6 +1180,7 @@ mod tests {
         let turn = |mine| Turn {
             mine,
             name: None,
+            voice: None,
             start_ms: 1_000,
             text: "Hi.".into(),
             pause_before_ms: None,
