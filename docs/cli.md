@@ -24,6 +24,8 @@ code, and can be captured like any other (`docs/windows.md`).
 
 The read-only `hex history` and `hex meetings list|show|chapters|search` commands, and
 `hex mcp`, read files rather than the running Hex; see `docs/transcript-cli.md`.
+`hex meetings tags add|remove` (Labs › Meeting tags) also work on the files
+directly, without the running Hex.
 
 ## Commands
 
@@ -47,6 +49,7 @@ hex
 │   ├── stop                       Stop & Transcribe; unchanged once it is stopping
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
+│   ├── tags list|add|remove        Labs › Meeting tags: edits the meeting on disk (docs/transcript-cli.md)
 │   └── list | show | search       read-only (docs/transcript-cli.md)
 ├── settings
 │   ├── list                       every setting: key, value, kind, choices, writable, about

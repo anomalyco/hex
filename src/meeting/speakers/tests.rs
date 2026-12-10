@@ -543,6 +543,7 @@ fn agents_and_the_cli_read_the_name_in_transcripts_search_and_the_list() {
         fuzzy: false,
         include_in_progress: true,
         vocabulary: Vec::new(),
+        tag: None,
     };
     let found = library.search(&query, NOW).unwrap();
     assert!(found.contains("· Marcus Webb ·"), "{found}");
@@ -554,6 +555,7 @@ fn agents_and_the_cli_read_the_name_in_transcripts_search_and_the_list() {
         query: None,
         limit: 20,
         include_in_progress: true,
+        tag: None,
     };
     let listed = library.list(&query, NOW).unwrap();
     assert!(
