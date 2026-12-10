@@ -153,6 +153,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val translate = remember(revision) { speech.translation }
     val translatable = remember(revision, LocalConfiguration.current) { speech.translatable }
     val clean = remember(revision) { speech.clean }
+    // Cleanup repairs English, Spanish, German and Norwegian. Automatic can choose among several:
+    // one without rules is enough that a switch reading On would promise a cleanup nothing runs.
+    val cleanAvailable = remember(revision, LocalConfiguration.current) {
+        (if (selectedLanguage != null) listOf(selectedLanguage) else automaticChoices).all { SpokenCleanup.supports(it.code) }
+    }
     val lowercase = remember(revision) { speech.lowercase }
     val endWithPeriod = remember(revision) { speech.endWithPeriod }
     val formatLists = remember(revision) { speech.formatLists }
@@ -380,7 +385,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 listening -> R.string.settings_translate_heard
                                 else -> R.string.settings_translate_detail
                             }), translate, noteLines = 3) { speech.translation = it }
-                            Rule(); Toggle(stringResource(R.string.settings_clean), stringResource(R.string.settings_clean_detail), clean) { speech.clean = it }
+                            Rule(); Toggle(stringResource(R.string.settings_clean),
+                                stringResource(if (cleanAvailable) R.string.settings_clean_detail else R.string.settings_clean_unavailable),
+                                clean && cleanAvailable, enabled = cleanAvailable) { speech.clean = it }
                             Rule(); Toggle(stringResource(R.string.dictation_vocabulary), stringResource(R.string.dictation_vocabulary_detail),
                                 customVocabulary) { speech.customVocabulary = it }
                             if (customVocabulary) {

@@ -37,6 +37,13 @@ class SpeechAndTypingAuditFixesTest {
         }, 40.0, 56.0, KeyRect(64.0, 212.0, 304.0, 257.0))
     }
 
+    @Test fun cleanUpNamesTheLanguagesItRepairs() {
+        for (code in listOf("en", "en-US", "es", "es-419", "de", "de-AT", "no", "nb", "nn", "NO"))
+            assertTrue(code, SpokenCleanup.supports(code))
+        for (code in listOf("fr", "it", "pt", "pt-BR", "nl", "pl", "ru", "", "eng"))
+            assertFalse(code, SpokenCleanup.supports(code))
+    }
+
     @Test fun spokenCleanupHandlesLeadingEllipsisBeforeFillerWithoutCrashing() {
         assertEquals("Hello", SpokenCleanup.clean("... um, hello", "en"))
         assertEquals("World.", SpokenCleanup.clean("… uh, world.", "en"))

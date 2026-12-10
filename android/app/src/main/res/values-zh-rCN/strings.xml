@@ -92,6 +92,7 @@
     <string name="settings_translate_needs_spanish">仅支持西班牙语译为英语。将听写语言设为 Español 即可使用</string>
     <string name="settings_clean">整理我说的话</string>
     <string name="settings_clean_detail">去掉“嗯”、重复和改口的词</string>
+    <string name="settings_clean_unavailable">适用于英语、西班牙语、德语和挪威语</string>
     <string name="dictation_vocabulary">自定词汇</string>
     <string name="dictation_vocabulary_detail">按你的方式拼写名字和术语</string>
     <string name="dictation_vocabulary_hint">每行一个名字或术语</string>

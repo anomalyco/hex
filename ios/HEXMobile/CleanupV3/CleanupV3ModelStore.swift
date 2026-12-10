@@ -324,9 +324,24 @@ nonisolated enum CleanupV3ModelStore {
         }
     }
 
+    /// Whether a cleanup model download may start now: the person's opt-in from Settings ›
+    /// Dictation › Download on cellular, or an unmetered connection. `--simulate-cellular`
+    /// (simulator scenes) reads as cellular.
+    static func mayDownload(allowsCellular: Bool, simulatedCellular: Bool, unmetered: Bool) -> Bool {
+        allowsCellular || (!simulatedCellular && unmetered)
+    }
+
     static func defaultMayDownload() async -> Bool {
-        if ProcessInfo.processInfo.arguments.contains("--simulate-cellular") {
-            return false
+        // Settings › Dictation › Download on cellular: an explicit opt-in downloads on any
+        // connection, so a cellular-only iPhone still gets the model.
+        let allowsCellular = CleanupTaggerSettings().allowCellularDownload
+        let simulatedCellular = ProcessInfo.processInfo.arguments.contains("--simulate-cellular")
+        if allowsCellular || simulatedCellular {
+            return mayDownload(
+                allowsCellular: allowsCellular,
+                simulatedCellular: simulatedCellular,
+                unmetered: false
+            )
         }
         let monitor = NWPathMonitor()
         defer { monitor.cancel() }
@@ -344,7 +359,11 @@ nonisolated enum CleanupV3ModelStore {
             }
             monitor.start(queue: DispatchQueue.global(qos: .utility))
         }
-        return unmetered
+        return mayDownload(
+            allowsCellular: false,
+            simulatedCellular: false,
+            unmetered: unmetered
+        )
     }
 
     static func verifyArchive(at archive: URL, artifact: Artifact) throws {

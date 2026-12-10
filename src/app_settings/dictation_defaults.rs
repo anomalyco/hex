@@ -24,7 +24,10 @@ pub(super) const fn default_learn_from_corrections() -> bool {
     true
 }
 
-fn any_english_configured(settings: &AppSettings) -> bool {
+/// Whether any language the cleanup tagger reads is English: the dictation's,
+/// or one of the modes' own speech choices. The Output pane asks this of its
+/// settings, so a language changed there reads honestly before any save.
+pub(crate) fn any_english_configured(settings: &AppSettings) -> bool {
     let english = crate::dictation::cleanup::applies_to;
     english(&settings.transcription.language)
         || settings

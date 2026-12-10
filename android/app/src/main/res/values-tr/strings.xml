@@ -93,6 +93,7 @@
     <string name="settings_translate_needs_spanish">Yalnızca İspanyolcadan İngilizceye. Kullanmak için dikte dilini Español yapın</string>
     <string name="settings_clean">Söylediklerimi düzelt</string>
     <string name="settings_clean_detail">Eee\'leri, tekrarları ve düzeltilen kelimeleri atar</string>
+    <string name="settings_clean_unavailable">İngilizce, İspanyolca, Almanca ve Norveççe için kullanılabilir</string>
     <string name="dictation_vocabulary">Özel kelime listesi</string>
     <string name="dictation_vocabulary_detail">Adları ve terimleri kendi yazımınızla yazın</string>
     <string name="dictation_vocabulary_hint">Her satıra bir ad veya terim</string>

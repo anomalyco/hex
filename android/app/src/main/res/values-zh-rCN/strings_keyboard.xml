@@ -99,6 +99,7 @@
     <string name="keyboard_paste_english">以英语粘贴</string>
     <string name="keyboard_paste_spoken">按原话粘贴</string>
     <string name="keyboard_menu_clean">整理我说的话</string>
+    <string name="keyboard_menu_clean_unavailable">此语言不可用</string>
     <string name="keyboard_menu_translate">翻译我说的话</string>
     <string name="keyboard_menu_popups">字符预览</string>
     <string name="keyboard_menu_haptics">按键触感</string>
