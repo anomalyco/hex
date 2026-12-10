@@ -76,6 +76,9 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-emoji-favourites` for Settings › Labs ›
     /// Emoji favourites.
     static let emojiFavouritesLaunchArgument = "--experiment-emoji-favourites"
+    /// Simulator scenes pass `--experiment-hold-space-dictates` for Settings › Labs ›
+    /// Hold space to dictate.
+    static let holdSpaceDictatesLaunchArgument = "--experiment-hold-space-dictates"
     /// Simulator scenes pass `--experiment-row-one-numbers` for Settings › Labs ›
     /// Numbers on row 1.
     static let rowOneNumbersLaunchArgument = "--experiment-row-one-numbers"
@@ -120,6 +123,7 @@ struct FullKeyboardSettings {
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
         static let emojiFavourites = "experiments.emojiFavourites"
+        static let holdSpaceDictates = "experiments.holdSpaceDictates"
         static let rowOneNumbers = "experiments.rowOneNumbers"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
@@ -457,6 +461,16 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiFavourites) }
     }
 
+    /// Settings › Labs › Hold space to dictate (off by default): a still hold on the space bar
+    /// starts a dictation where Apple's moves the cursor, and letting go types no space. A slide
+    /// before the hold still switches language, and a tap still types one. On an iPhone the
+    /// space bar has no language list to fall back to, so this is the other thing a hold can do.
+    /// Stored as `experiments.holdSpaceDictates`.
+    var holdSpaceDictates: Bool {
+        get { defaults?.bool(forKey: Key.holdSpaceDictates) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.holdSpaceDictates) }
+    }
+
     /// Settings › Labs › Numbers on row 1 (off by default): on an iPhone, 1 to 0 sit on the
     /// top-row letters and a pull straight down types them, as a docked iPad's key flicks do
     /// (`KeyboardFlicks.onPhone`); a long-press accent menu this touch opened closes for the
@@ -557,6 +571,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.emojiFavouritesLaunchArgument) {
             emojiFavourites = true
+        }
+        if arguments.contains(Self.holdSpaceDictatesLaunchArgument) {
+            holdSpaceDictates = true
         }
         if arguments.contains(Self.rowOneNumbersLaunchArgument) {
             rowOneNumbers = true

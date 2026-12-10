@@ -233,6 +233,13 @@ final class FullKeyboardEngine {
     /// switches language (`onLanguageSwipe`) and the cursor slides once the space bar is held
     /// (`trackpadHoldDelay`), as on SwiftKey. With one, a slide before the hold is still a tap.
     var switchesLanguage = false
+    /// Settings › Labs › Hold space to dictate: a still hold on the space bar starts a dictation
+    /// where it moves the cursor (`holdSpace`), and a slide before the hold still switches
+    /// language. Off, the hold is Apple's trackpad.
+    var holdSpaceDictates = false
+    /// Called when a hold on the space bar should dictate (`holdSpaceDictates`), as the Hex key's
+    /// own hold does.
+    var onHoldSpaceDictate: (() -> Void)?
     private(set) var layout = KeyboardLayout(width: 375)
     private(set) var layoutRevision = 0
     private var batchDepth = 0
@@ -917,6 +924,9 @@ final class FullKeyboardEngine {
                     TypingLogField("step", .int(step)),
                 ])
                 onLanguageSwipe?(step)
+            } else if touch.heldToDictate {
+                // The hold dictated instead of typing: the dictation puts its own words in.
+                typingLog?.ui("space_hold_end", [TypingLogField("id", .int(id))])
             } else if !touch.committed {
                 typeSpace(at: CGPoint(x: layout.unsplitX(touch.startPoint.x), y: touch.startPoint.y))
             }

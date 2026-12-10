@@ -4125,6 +4125,21 @@ final class FullKeyboardSettingsTests: XCTestCase {
         XCTAssertFalse(settings.joinsKeyboardWhenUnfolded)
     }
 
+
+    /// Settings › Labs › Hold space to dictate is off by default, keeps its App Group key
+    /// (`experiments.holdSpaceDictates`), and `--experiment-hold-space-dictates` turns it on.
+    func testHoldSpaceDictatesIsOffByDefault() throws {
+        let suite = "FullKeyboardSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.holdSpaceDictates)
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).holdSpaceDictates, "without the App Group")
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.holdSpaceDictatesLaunchArgument])
+        XCTAssertTrue(settings.holdSpaceDictates)
+        XCTAssertEqual(defaults.object(forKey: "experiments.holdSpaceDictates") as? Bool, true)
+    }
+
     /// Settings › Labs › Dvorak punctuation keys is off by default, keeps its App Group
     /// key, and `--experiment-dvorak-punctuation` turns it on.
     func testDvorakPunctuationIsOffByDefault() throws {

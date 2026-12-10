@@ -1,6 +1,26 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Hold space to dictate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住空格键听写"
+          }
+        }
+      }
+    },
+    "Instead of moving the cursor. A slide still switches language, and a tap still types a space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "而不是移动光标。滑动仍会切换语言，轻点仍会输入空格"
+          }
+        }
+      }
+    },
     "Emoji favourites" : {
       "localizations" : {
         "zh-Hans" : {
