@@ -49,6 +49,7 @@ mod wasapi_capture;
 
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 pub(crate) use backup::take_stand_in as take_backup_stand_in;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use devices::input_device_names;
