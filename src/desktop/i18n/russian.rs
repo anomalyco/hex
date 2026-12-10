@@ -292,6 +292,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Add a space before a dictation pasted right after a word", "Добавляет пробел перед диктовкой, вставленной сразу после слова"),
     ("Dictates like the shortcut above", "Диктует как сочетание выше"),
     ("Discards the recording", "Отменяет запись"),
+    ("Cancel recording", "Отменить запись"),
     ("Bind hex dictation cancel to a key in your desktop's keyboard shortcuts", "Назначьте hex dictation cancel клавишу в сочетаниях клавиш вашего окружения рабочего стола"),
     ("Restore default shortcut", "Восстановить стандартное сочетание"),
     ("Press {} to turn it off", "Нажмите {}, чтобы отключить"),

@@ -287,6 +287,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Add a space before a dictation pasted right after a word", "Szóközt tesz a szó után közvetlenül beillesztett diktálás elé"),
     ("Dictates like the shortcut above", "Úgy diktál, mint a fenti billentyűparancs"),
     ("Discards the recording", "Elveti a felvételt"),
+    ("Cancel recording", "Felvétel megszakítása"),
     ("Bind hex dictation cancel to a key in your desktop's keyboard shortcuts", "Rendelje a hex dictation cancel parancsot egy billentyűhöz az asztali környezet billentyűparancsai között"),
     ("Restore default shortcut", "Alapértelmezett billentyűparancs visszaállítása"),
     ("Press {} to turn it off", "A kikapcsoláshoz nyomja meg: {}"),
