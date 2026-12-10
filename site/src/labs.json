@@ -1241,6 +1241,19 @@
       ],
       "summary": "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes",
       "title": "History actions"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "speaker-diarization",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device",
+      "title": "Speaker diarization"
     }
   ]
 }

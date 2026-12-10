@@ -79,6 +79,14 @@ pub fn meeting_retranscribe() -> bool {
     feature_on(Feature::MeetingRetranscribe)
 }
 
+/// Labs › Speaker diarization: cluster remote voices on `system.wav` into
+/// ephemeral per-meeting `Speaker 1`, `Speaker 2`, … turns when no
+/// higher-priority call-app adapter already named them (every OS; read at
+/// meeting start, on live rolling naming passes, and at finalization).
+pub fn speaker_diarization() -> bool {
+    feature_on(Feature::SpeakerDiarization)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer

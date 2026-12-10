@@ -110,7 +110,7 @@ pub use recording::recording;
 #[cfg(test)]
 pub use retention::audio_expired;
 pub use retention::{expire, expire_audio, list, retention_for};
-pub use speakers::{Label, Labels, SpeakerName, Speakers, Tracks};
+pub use speakers::{Label, Labels, SpeakerName, Speakers, Tracks, VoiceCluster};
 #[cfg(test)]
 pub use speakers::{NameSource, SpeakerId};
 pub use transcript::{TranscriptReader, final_progress};
@@ -322,10 +322,16 @@ pub struct MeetingManifest {
     /// labelled Speaker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
-    /// The remote speakers this meeting could name; a transcript line's
-    /// `speaker` is an id in this table. Empty unless something named one.
+    /// The remote speakers this meeting could name or separate by voice; a
+    /// transcript line's `speaker` is an id in this table. Empty unless
+    /// something named or clustered one.
     #[serde(default, skip_serializing_if = "Speakers::is_empty")]
     pub speakers: Speakers,
+    /// Version of the local audio-only voice diarizer that clustered this
+    /// meeting's remote speakers (Labs › Speaker diarization); omitted when
+    /// audio diarization did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diarizer_version: Option<u8>,
     /// Non-fatal warnings recorded during final transcription, such as
     /// skipped chunks that could not be decoded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -542,6 +548,7 @@ pub fn record(
         transcript_language: None,
         imported: false,
         speakers: Speakers::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     set_title_source(&mut manifest, title_source);
@@ -616,6 +623,7 @@ pub fn record(
         }
 
         let started = Instant::now();
+        speakers::kick_diarization_model_if_enabled();
         // Labs › Speaker names: reads who the call app shows speaking, for
         // as long as the recording runs.
         #[cfg(any(target_os = "macos", target_os = "windows"))]

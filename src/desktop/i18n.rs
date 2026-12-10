@@ -61,6 +61,7 @@ mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
+mod speaker_diarization;
 mod speaker_names;
 mod start_in_menu_bar;
 mod strings;
@@ -489,6 +490,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
+        .chain(speaker_diarization::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -815,6 +817,7 @@ mod tests {
         include_str!("../rune_ui/meeting_capsules/panel.rs"),
         include_str!("../rune_ui/meeting_capsules/radar.rs"),
         include_str!("../rune_ui/meetings.rs"),
+        include_str!("../rune_ui/meetings/detail.rs"),
         include_str!("../rune_ui/meetings/radar_terms.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),

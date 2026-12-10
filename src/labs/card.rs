@@ -121,6 +121,7 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
+            Self::SpeakerDiarization => "Speaker diarization",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
@@ -463,6 +464,9 @@ impl Feature {
             }
             Self::MeetingRetranscribe => {
                 "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"
+            }
+            Self::SpeakerDiarization => {
+                "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
             }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"

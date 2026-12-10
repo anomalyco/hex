@@ -363,9 +363,11 @@ fn turns(entries: &[crate::meeting::TranscriptEntry], labels: crate::meeting::La
                 covered.push(crate::meeting::TranscriptEntryKey::of(entry));
                 cursor += 1;
             }
+            let label = labels.of(&turn);
             Turn {
                 mine: turn.source == crate::meeting::MeetingSource::Microphone,
-                name: labels.of(&turn).name().cloned(),
+                name: label.name().cloned(),
+                voice: label.voice().cloned(),
                 start_ms: turn.start_ms,
                 text: turn.text,
                 pause_before_ms,
@@ -455,9 +457,12 @@ mod tests {
         let turns = turns(&entries, crate::meeting::Labels::by_track(&speakers));
         let shown = turns
             .iter()
-            .map(|turn| (turn.speaker(false), turn.entries.len()))
+            .map(|turn| (turn.speaker(false).into_owned(), turn.entries.len()))
             .collect::<Vec<_>>();
-        assert_eq!(shown, [("Priya Nair", 2), ("Them", 1)]);
+        assert_eq!(
+            shown,
+            [("Priya Nair".to_owned(), 2), ("Them".to_owned(), 1)]
+        );
         assert_eq!(turns[0].name, Some(name));
         assert_eq!(turns[1].name, None);
     }

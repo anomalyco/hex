@@ -357,6 +357,9 @@ impl Feature {
             Self::ShortcutPicksMode => {
                 "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
             }
+            Self::SpeakerDiarization => {
+                "Tell remote speakers apart by voice in any recorded call or imported audio as Speaker 1, Speaker 2, and so on, using local voice clustering on this device. Voices are matched strictly in memory within one meeting and discarded when done; no voiceprints are saved or reused. Named call-app speakers still take priority when available. Off, unattributed remote turns stay Them"
+            }
         }
     }
 }

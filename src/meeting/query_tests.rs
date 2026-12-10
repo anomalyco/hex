@@ -927,6 +927,7 @@ fn imported_meetings_render_speaker_consistently_across_export_query_chapters_an
         transcript_language: None,
         imported: true,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     let entries = vec![

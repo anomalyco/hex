@@ -67,6 +67,9 @@ pub(super) struct Turn {
     pub(super) mine: bool,
     /// The remote speaker's name, when the meeting could name them.
     pub(super) name: Option<crate::meeting::SpeakerName>,
+    /// The remote speaker's anonymous voice cluster (`Speaker 1`, …), when
+    /// separated by voice without a display name.
+    pub(super) voice: Option<crate::meeting::VoiceCluster>,
     pub(super) start_ms: u64,
     pub(super) text: String,
     /// A silence of 30 s or more before this turn.
@@ -1177,6 +1180,7 @@ mod tests {
         let turn = |mine| Turn {
             mine,
             name: None,
+            voice: None,
             start_ms: 1_000,
             text: "Hi.".into(),
             pause_before_ms: None,

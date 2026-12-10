@@ -271,10 +271,11 @@ type Meeting = {
   in_progress: boolean
   transcript_source: "final" | "rolling" | "missing" // older builds also reported "draft"
   warnings: string[]
-  speakers?: { // only when the meeting has named speakers (macOS and Windows, meetings.speaker_names)
+  speakers?: { // only when the meeting has named or voice-clustered speakers (meetings.speaker_names or Labs › Speaker diarization)
     id: string // per meeting, short and opaque ("s1"); never a call app's user id
-    name: string // as the call showed it: untrusted text, cleaned to one plain line
-    from: "call_app" | "calendar" | "user"
+    name: string // cleaned participant name, or "Speaker 1", "Speaker 2", … when separated by voice
+    voice?: number // 1-based anonymous voice cluster number when separated by voice
+    from: "call_app" | "calendar" | "user" | "voice"
   }[]
   tags?: string[] // only while Labs › Meeting tags is on; [] when untagged
 }

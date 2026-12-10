@@ -132,6 +132,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
             transcript_language: None,
             imported: true,
             speakers: Default::default(),
+            diarizer_version: None,
             warnings: Vec::new(),
         };
         let system_path = directory.join("system.wav");
@@ -167,6 +168,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
         );
         return Ok(manifest);
     }
+    super::speakers::kick_diarization_model_if_enabled();
     finish_transcription(&directory, manifest, &selection)
 }
 

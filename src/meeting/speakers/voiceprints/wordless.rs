@@ -169,7 +169,7 @@ fn embed_handoff_half(
 /// mono `samples` covering `[entry_start_ms, entry_end_ms]`, snapping `target_ms`
 /// to an `80 ms` energy valley (`>= 9.5 dB` below median voiced power) within
 /// `+-350 ms` when a clean inter-speaker pause is present.
-pub(super) fn voiced_handoff_bounds(
+pub(in crate::meeting::speakers) fn voiced_handoff_bounds(
     samples: &[f32],
     entry_start_ms: u64,
     entry_end_ms: u64,
