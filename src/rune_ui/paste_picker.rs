@@ -66,8 +66,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         DisplayTarget, KeyPolicy, OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement,
         OverlaySpec,
     };
-    // Installed whatever the lab says, hidden until a picker opens, so turning
-    // Labs › Paste Last picker on applies without a restart.
+    // Installed at launch, hidden until a picker opens.
     let spec = OverlaySpec::new("Hex Paste Last", (view::CARD_W, 560.0), panel)
         .options(OverlayOptions {
             placement: Some(OverlayPlacement::FullScreen),
@@ -253,6 +252,11 @@ impl Preview {
     /// The Cancelled scope: words a cancel kept, never pasted.
     pub(super) fn cancelled() -> Self {
         Self::on(0, "", Scope::Cancelled, false)
+    }
+
+    /// Words typed that no row holds.
+    pub(super) fn empty() -> Self {
+        Self::on(0, "quarterly", Scope::All, false)
     }
 
     fn on(cursor: usize, query: &str, scope: Scope, raw: bool) -> Self {

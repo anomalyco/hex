@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use rune::{Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ScrollBar, SegmentedControl};
 
 use crate::desktop::i18n::{event_age_at, tr, tr_fill};
@@ -20,6 +20,8 @@ use crate::rune_ui::screenshot_thumbnail::editor::clip::duration_label;
 use super::super::wheel;
 use super::list::{Day, kind};
 use super::{Act, CARD_W, LIST_W, Shown, Size};
+
+static WARNING: &rune::Icon = &rune_theme_opencode::icons::WARNING_BOLD;
 
 /// A dictation's whole text, scrolling in the inspector.
 const WORDS: &str = "paste-words-scroll";
@@ -101,15 +103,15 @@ pub(super) fn inspector<S: 'static>(
                 .min_h(0.0)
         }
     };
-    pane.child(header(shown, p, entry))
-        .child(stats(p, entry, words))
+    pane.child(header(shown, p, entry, words))
         .children(warning)
         .child(body)
         .child(actions(shown, p, entry, act))
 }
 
-/// Where the row went (or what it is), when, and its kind.
-fn header(shown: &Shown, p: Paint, entry: &Entry) -> El {
+/// Where the row went (or what it is), when, what History knows of it, and
+/// its kind.
+fn header(shown: &Shown, p: Paint, entry: &Entry, words: &str) -> El {
     let at = entry.row.ready_at;
     let when = format!(
         "{} · {}",
@@ -154,14 +156,15 @@ fn header(shown: &Shown, p: Paint, entry: &Entry) -> El {
                         .font(p.tabular(p.meta()))
                         .color(p.faint())
                         .truncate(),
-                ),
+                )
+                .children(stats(p, entry, words)),
         )
-        .child(tone_tag(p, "paste-kind", kind(entry), tone))
+        .child(tone_tag(p, "paste-kind", kind(entry), tone).self_start())
 }
 
-/// What History knows of the row: its words, how long it ran, and how long
-/// it took to become text.
-fn stats(p: Paint, entry: &Entry, words: &str) -> El {
+/// What History knows of the row, as one quiet line under when: its words,
+/// how long it ran, and how long it took to become text.
+fn stats(p: Paint, entry: &Entry, words: &str) -> Option<El> {
     let detail = &entry.detail;
     let count = words.split_whitespace().count();
     let count = (count > 0).then(|| {
@@ -177,13 +180,18 @@ fn stats(p: Paint, entry: &Entry, words: &str) -> El {
     });
     let latency = (detail.latency_ms > 0)
         .then(|| format!("{} {}", tr("Latency"), latency_label(detail.latency_ms)));
-    let mut pills = row().key("paste-stats").gap(6.0).center_y();
-    for (key, label) in [("words", count), ("length", length), ("latency", latency)] {
-        if let Some(label) = label {
-            pills = pills.child(tone_tag(p, key, &label, Tone::Neutral));
-        }
-    }
-    pills
+    let line = [count, length, latency]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (!line.is_empty()).then(|| {
+        text(line)
+            .key("paste-stats")
+            .font(p.tabular(p.meta()))
+            .color(p.faint())
+            .truncate()
+    })
 }
 
 /// Milliseconds under a second, else seconds to a tenth.
@@ -195,7 +203,9 @@ fn latency_label(ms: u64) -> String {
     }
 }
 
-/// A cancelled dictation's warning: it was never pasted.
+/// A cancelled dictation's warning: it was never pasted. A soft wash and
+/// the warning glyph carry the tone; the words stay body ink, so they read
+/// in either appearance.
 fn cancelled(p: Paint) -> El {
     let warning = &p.k.c.warning;
     row()
@@ -205,14 +215,23 @@ fn cancelled(p: Paint) -> El {
         .w_full()
         .px(12.0)
         .py(8.0)
+        .gap(8.0)
+        .center_y()
         .radius(p.k.radius.md)
         .fill(warning.bg)
-        .border(p.hair, warning.border)
+        .child(
+            icon(WARNING, METRICS.icon)
+                .color(warning.icon)
+                .a11y_hidden(),
+        )
         .child(
             text(tr("Cancelled, so never pasted. Hex kept the words."))
                 .font(p.description())
-                .color(warning.fg)
+                .color(p.text())
                 .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .a11y_hidden(),
         )
 }

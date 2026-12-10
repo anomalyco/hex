@@ -415,7 +415,8 @@ pub(super) fn paste_last(
 ) -> Result<ControlReply> {
     let reply = match worker.paste_last() {
         #[cfg(hex_capture)]
-        Ok(()) if crate::paste::recent::enabled() => ControlReply::done("Pasting the latest item"),
+        Ok(()) => ControlReply::done("Pasting the latest item"),
+        #[cfg(not(hex_capture))]
         Ok(()) => ControlReply::done("Pasting the last dictation"),
         Err(error) => {
             feedback::play(Tone::Error);

@@ -168,9 +168,6 @@ impl Feature {
             Self::DropTranscribe => {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
-            Self::PasteLastPicker => {
-                "Tap Paste Last for the newest dictation or annotation, hold it to pick another, and see dictations, annotations, screenshots, and recordings together in History (macOS)"
-            }
             Self::KeepCancelledWords => {
                 "Keep what you said in History, labeled Cancelled, when you cancel a dictation instead of discarding it (macOS)"
             }

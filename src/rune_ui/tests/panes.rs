@@ -4307,13 +4307,13 @@ fn a_stable_build_offers_only_uninstall_for_an_installed_driver() {
 fn a_stable_build_has_no_dev_only_labs() {
     let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
-    rt.state.settings.labs.paste_last_picker = true;
+    rt.state.settings.labs.voice_remote = true;
     rt.state.settings.experimental.hex_microphone = true;
     refresh(&mut rt);
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
-    assert!(rt.find("lab-paste-last-picker").is_none());
+    assert!(rt.find("lab-voice-remote").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
 }
 

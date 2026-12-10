@@ -275,16 +275,14 @@ fn line<S: 'static>(
                 .min_w(0.0),
         )
         .a11y_hidden();
-    let mut line = row()
-        .key("paste-line")
-        .role("listitem")
-        .label(title.clone())
-        .description(description)
-        .h(ROW_H)
-        .px(CAPSULE.row_px)
-        .py(ROW_PY)
+    // The digit stays level with the first line; a one-line row's words
+    // and meta sit centred in the row rather than over an empty line.
+    let words = row()
+        .key("lead-words")
         .gap(8.0)
-        .radius(p.k.radius.lg)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .child(key_cap(p, digit, selected))
         .child(
             col()
@@ -294,18 +292,29 @@ fn line<S: 'static>(
                 .shrink()
                 .min_w(0.0)
                 .child(
-                    col().key("title").h(WORDS_H).w_full().child(
-                        text(title)
-                            .w_full()
-                            .font(p.row_title())
-                            .color(if cancelled { p.muted() } else { p.text() })
-                            .wrap()
-                            .max_lines(2)
-                            .a11y_hidden(),
-                    ),
+                    text(title.clone())
+                        .key("title")
+                        .w_full()
+                        .font(p.row_title())
+                        .color(if cancelled { p.muted() } else { p.text() })
+                        .wrap()
+                        .max_lines(2)
+                        .a11y_hidden(),
                 )
                 .child(meta),
-        )
+        );
+    let mut line = row()
+        .key("paste-line")
+        .role("listitem")
+        .label(title)
+        .description(description)
+        .h(ROW_H)
+        .px(CAPSULE.row_px)
+        .py(ROW_PY)
+        .gap(8.0)
+        .center_y()
+        .radius(p.k.radius.lg)
+        .child(words)
         .children(matches!(entry.row.id, Id::Capture(_)).then(|| lead(p, entry, pixels)));
     if selected {
         line = line.fill(c.layer_02);

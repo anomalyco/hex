@@ -233,8 +233,8 @@ pub fn listen(
         transformations.clone(),
         history,
     );
-    // Labs › Paste Last picker follows its switch on every pass, so turning
-    // it on or off applies without a restart.
+    // The Paste Last picker; Labs › Keep cancelled words follows its switch
+    // on every pass, so turning it on or off applies without a restart.
     #[cfg(hex_capture)]
     let mut paste_lab = paste_picker::Lab::new(paste_history, dictation_worker.engine());
     let input = DictationAudio::open(
@@ -322,13 +322,7 @@ pub fn listen(
             }
         }
         #[cfg(hex_capture)]
-        {
-            let paste_picker = crate::labs::paste_last_picker();
-            paste_lab.sync(
-                paste_picker,
-                paste_picker || crate::labs::keep_cancelled_words(),
-            );
-        }
+        paste_lab.sync(crate::labs::keep_cancelled_words());
         let caps_lock_on = crate::labs::caps_lock_dictation();
         caps_lock.set_enabled(caps_lock_on);
         // Turning the lab off mid-capture cancels it, as unbinding the
@@ -884,8 +878,9 @@ pub fn listen(
                 continue;
             }
             #[cfg(hex_capture)]
-            if let Some(picker) = paste_lab.picker()
-                && let Err(error) = picker.edge(input_event, capture_at, &dictation_worker)
+            if let Err(error) = paste_lab
+                .picker()
+                .edge(input_event, capture_at, &dictation_worker)
             {
                 events.dictation(DictationPhase::Failed(error.into()), "")?;
             }
@@ -954,13 +949,16 @@ pub fn listen(
                 }
                 #[cfg(hex_capture)]
                 if action == HotkeyAction::PasteLast
-                    && let Some(picker) = paste_lab.picker()
                     && let Some(binding) = crate::app_settings::runtime_hotkeys().paste_last
                 {
                     context.cancel();
                     feedback::retract_start();
                     input.cancel()?;
-                    if let Err(error) = picker.press(binding, capture_at, &dictation_worker) {
+                    if let Err(error) =
+                        paste_lab
+                            .picker()
+                            .press(binding, capture_at, &dictation_worker)
+                    {
                         events.dictation(DictationPhase::Failed(error.into()), "")?;
                     }
                     emit_engine_state(&mut events, false, &dictation_worker, &input.device_name())?;
@@ -1015,16 +1013,14 @@ pub fn listen(
             indicator.send(DictationIndicatorEvent::Holding(now_holding));
         }
         #[cfg(hex_capture)]
-        if let Some(picker) = paste_lab.picker()
-            && let Err(error) = picker.tick(
-                paste_picker_paused(
-                    hotkey_capture_suspended,
-                    programmatic.is_some(),
-                    hotkeys.any_recording(),
-                ),
-                &dictation_worker,
-            )
-        {
+        if let Err(error) = paste_lab.picker().tick(
+            paste_picker_paused(
+                hotkey_capture_suspended,
+                programmatic.is_some(),
+                hotkeys.any_recording(),
+            ),
+            &dictation_worker,
+        ) {
             events.dictation(DictationPhase::Failed(error.into()), "")?;
         }
         let mut received_worker_event = false;

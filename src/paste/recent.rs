@@ -142,13 +142,6 @@ impl Target {
     }
 }
 
-/// Labs › Paste Last picker (macOS): the picker and unified History. Off,
-/// both are exactly as they were before the lab; cancelled words have their
-/// own lab ([`crate::labs::keep_cancelled_words`]).
-pub(crate) fn enabled() -> bool {
-    crate::labs::paste_last_picker()
-}
-
 /// The rows the picker opens on: more than its card shows at once, so the
 /// first scroll has somewhere to go while the deep list is read.
 pub(crate) const FIRST: usize = 16;

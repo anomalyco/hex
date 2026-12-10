@@ -16,7 +16,7 @@ use crate::paste::browse::{Scope, View};
 use crate::paste::recent::Id;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 use crate::rune_ui::glass;
-use crate::rune_ui::list_detail::SEARCH_ICON;
+use crate::rune_ui::list_detail::{SEARCH_ICON, empty_state};
 
 mod inspector;
 mod list;
@@ -129,12 +129,10 @@ pub(super) fn card<S: 'static>(
         } else {
             tr("No matches")
         };
-        row().key("paste-body").h(BODY_H).center().child(
-            text(message)
-                .key("paste-empty")
-                .font(p.description())
-                .color(p.muted()),
-        )
+        row()
+            .key("paste-body")
+            .h(BODY_H)
+            .child(empty_state(p, "paste-empty", SEARCH_ICON, message, None).h_full())
     } else {
         row()
             .key("paste-body")

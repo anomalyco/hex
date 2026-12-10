@@ -78,7 +78,6 @@ impl Feature {
             Self::ModesEditor => "Modes editor",
             Self::SkipShortRewrites => "Paste short dictations fast",
             Self::DropTranscribe => "Transcribe dropped audio",
-            Self::PasteLastPicker => "Paste Last picker",
             Self::KeepCancelledWords => "Keep cancelled words",
             Self::VocabularyFiles => "Vocabulary files",
             Self::VocabularyMenu => "Vocabulary menu",
@@ -325,9 +324,6 @@ impl Feature {
             }
             Self::DropTranscribe => {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
-            }
-            Self::PasteLastPicker => {
-                "Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another."
             }
             Self::KeepCancelledWords => {
                 "A cancelled dictation keeps what you said in History, labeled Cancelled"

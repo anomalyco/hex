@@ -863,12 +863,6 @@ pub(super) const KEYS: &[Key] = &[
          as a text file next to it",
     ),
     key(
-        "labs.paste_last_picker",
-        Kind::Bool,
-        "Labs: holding Paste Last opens a picker of recent dictations and annotations, and History \
-         lists dictations, annotations, screenshots, and recordings together (macOS)",
-    ),
-    key(
         "labs.keep_cancelled_words",
         Kind::Bool,
         "Labs: a cancelled dictation keeps what was said in History, labeled Cancelled, instead of \

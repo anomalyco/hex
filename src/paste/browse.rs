@@ -248,7 +248,11 @@ impl State {
                 self.finish(Choice::Cancel);
                 self.view.copied = true;
             }
-            Nav::Raw => self.view.raw = !self.view.raw,
+            // Only a row with a raw transcript has a Raw view: Tab on any
+            // other leaves the next one on Cleaned.
+            Nav::Raw if selected && self.view.rows[cursor].detail.raw_text.is_some() => {
+                self.view.raw = !self.view.raw
+            }
             Nav::PreviousScope => self.step_scope(-1),
             Nav::NextScope => self.step_scope(1),
             _ => {}
@@ -556,6 +560,24 @@ mod tests {
         s.open_capture(epoch, capture(2).row.id);
         assert!(matches!(s.outcome.take(), Some(Choice::Open(id)) if id == capture(2).row.id));
         assert!(!s.view.open);
+    }
+    /// Tab shows Raw only on a row that kept a raw transcript.
+    #[test]
+    fn tab_toggles_raw_only_where_there_is_a_raw_transcript() {
+        let mut s = State::default();
+        let epoch = s.begin();
+        s.reveal(epoch);
+        let mut cleaned = row(2);
+        cleaned.detail.raw_text = Some("um note two".into());
+        s.show(epoch, vec![cleaned, row(1)]);
+        s.view.cursor = 1;
+        s.navigate(Nav::Raw);
+        assert!(!s.view.raw, "nothing raw to show");
+        s.view.cursor = 0;
+        s.navigate(Nav::Raw);
+        assert!(s.view.raw);
+        s.navigate(Nav::Raw);
+        assert!(!s.view.raw);
     }
     /// Newest first, as the reader lists them: ids `n - 1` down to 0.
     fn list(n: u64) -> Vec<Entry> {

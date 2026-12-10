@@ -157,8 +157,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Skip long pauses", "Пропускать длинные паузы"),
     ("In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops.", "В режиме переключения удерживайте сочетание клавиш, чтобы диктовать, пока не отпустите. Короткое нажатие по-прежнему запускает и останавливает."),
     ("Copy recent dictations", "Копирование последних диктовок"),
-    ("Paste Last picker", "Выбор в «Вставить последний»"),
-    ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "Коснитесь «Вставить последний», чтобы вставить последнее диктуемое или аннотацию. Удерживайте, чтобы выбрать другое."),
     ("Keep cancelled words", "Сохранять отменённые слова"),
     ("A cancelled dictation keeps what you said in History, labeled Cancelled", "Отменённая диктовка сохраняет сказанное в истории с пометкой «Отменено»"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Копируйте одну из пяти последних диктовок в строке меню, в разделе «Вставить последнюю диктовку»"),
