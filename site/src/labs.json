@@ -209,6 +209,19 @@
       "title": "Tech terms"
     },
     {
+      "added": "2026-12-10",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "italian-cleanup",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model",
+      "title": "Clean up Italian"
+    },
+    {
       "added": "2026-11-13",
       "group": "output",
       "groupTitle": "Output",

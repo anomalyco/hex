@@ -1472,12 +1472,9 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     use crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS;
     let labels: Vec<String> = KEEP_MICROPHONE_OPEN_SECONDS
         .iter()
-        .map(|seconds| {
-            if *seconds < 60 {
-                tr_fill("{} s", &seconds.to_string())
-            } else {
-                tr_fill("{} min", &(seconds / 60).to_string())
-            }
+        .map(|seconds| match *seconds {
+            0..=59 => tr_fill("{} s", &seconds.to_string()),
+            _ => tr_fill("{} min", &(seconds / 60).to_string()),
         })
         .collect();
     let selected = KEEP_MICROPHONE_OPEN_SECONDS
