@@ -72,10 +72,13 @@ const QUESTIONS: { question: string; answer: ReactNode }[] = [
   },
 ]
 
+// A plus of two bars. When its question opens, the upright bar draws in to its middle and the plus is a minus
+// (styles.css, .faq__upright), as on the OpenCode site: two hairlines with square ends.
 function PlusIcon() {
   return (
-    <svg aria-hidden="true" className="faq__mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
-      <path d="M12 5.5v13M5.5 12h13" />
+    <svg aria-hidden="true" className="faq__mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} shapeRendering="crispEdges">
+      <path d="M4.5 12h15" />
+      <path className="faq__upright" d="M12 4.5v15" />
     </svg>
   )
 }

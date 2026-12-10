@@ -974,9 +974,14 @@ button.download:hover {
   height: 1rem;
   justify-self: center;
   color: var(--surface-muted);
-  transition:
-    color 160ms ease,
-    transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: color 160ms ease;
+}
+
+/* The plus becomes a minus: its upright bar draws in to its middle, and grows back when the question shuts
+   (the OpenCode site's: 200 ms, its ease-out). Nothing turns. */
+.faq__upright {
+  transform-origin: 12px 12px;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .faq summary:hover .faq__mark,
@@ -984,8 +989,8 @@ button.download:hover {
   color: #f2f2ef;
 }
 
-.faq details[open] .faq__mark {
-  transform: rotate(45deg);
+.faq details[open] .faq__upright {
+  transform: scaleY(0);
 }
 
 .faq p {
@@ -1115,6 +1120,7 @@ button.download:hover {
   }
 
   .faq__mark,
+  .faq__upright,
   .faq details::details-content {
     transition: none;
   }
