@@ -261,7 +261,10 @@ a {
 }
 
 /* The hint is the key's bottom line: the label's type, size and left edge,
-   in the quieter colour the caption under the key had. */
+   in the quieter colour the caption under the key had. Under the pointer it
+   is one quiet step lighter and no more: a third of the way from its grey to
+   the legend's ink (the key's colour, above), and halfway while the key is
+   down. It stays a grey, clearly dimmer than the legend. */
 .keycap__hint {
   align-self: flex-start;
   margin-top: auto;
@@ -281,8 +284,13 @@ a {
   }
 
   .keycap:hover .keycap__hint {
-    color: rgba(244, 244, 246, 0.82);
+    color: rgba(245, 245, 247, 0.63);
   }
+}
+
+.keycap:active .keycap__hint,
+.keycap[data-pressed] .keycap__hint {
+  color: rgba(245, 246, 248, 0.7);
 }
 
 .keycap:active,
