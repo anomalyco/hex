@@ -879,6 +879,7 @@ mod tests {
 
     fn context(application: &str, url: Option<&str>, title: &str) -> ContextSnapshot {
         ContextSnapshot {
+            mode: None,
             transcription_model: None,
             application: Some(application.into()),
             browser_url: url.map(|url| Url::parse(url).unwrap()),

@@ -20,6 +20,9 @@ pub(super) struct ContextWatch {
     screen: ScreenVocabulary,
     /// Labs › Rewrite reads nearby text's one read, for this capture.
     caret: CaretTextRead,
+    /// Labs › Each shortcut picks a mode: the mode the shortcut that started
+    /// this capture names, set only on the snapshot it finishes with.
+    mode: Option<String>,
 }
 
 impl ContextWatch {
@@ -35,6 +38,7 @@ impl ContextWatch {
             capture: CaptureRefresh::default(),
             screen: ScreenVocabulary::default(),
             caret: CaretTextRead::default(),
+            mode: None,
         }
     }
 
@@ -64,10 +68,12 @@ impl ContextWatch {
 
     /// A shortcut's press started a capture. It may still be a provisional
     /// press a chord discards, so nothing reads the page or the screen yet.
-    pub(super) fn begin(&mut self) {
+    /// `mode` is Labs › Each shortcut picks a mode's pick for this press.
+    pub(super) fn begin(&mut self, mode: Option<String>) {
         self.screen.cancel();
         self.caret.cancel();
         self.capture.begin();
+        self.mode = mode;
     }
 
     /// The capture became real: a control start (no hold to judge), a hold
@@ -88,6 +94,7 @@ impl ContextWatch {
         self.screen.cancel();
         self.caret.cancel();
         self.capture.cancel();
+        self.mode = None;
     }
 
     /// The context to hand a finished capture: drains any published update and
@@ -95,6 +102,7 @@ impl ContextWatch {
     /// slow browser AppleScript lookup never stalls pasting.
     pub(super) fn finish(&mut self, events: &mut EventLog) -> Result<ContextSnapshot> {
         let mut snapshot = self.finish_snapshot(events)?;
+        snapshot.mode = self.mode.take();
         let terms = self.screen.take();
         if !terms.is_empty() {
             snapshot.screen_terms = terms;
@@ -172,7 +180,7 @@ mod tests {
         );
 
         // Begin a dictation and trigger its refresh, which blocks in osascript.
-        watch.begin();
+        watch.begin(None);
         watch.intend();
         started_slow_rx
             .recv_timeout(Duration::from_secs(2))
@@ -240,7 +248,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
 
-        watch.begin();
+        watch.begin(None);
         watch.intend();
         refresh_done_rx
             .recv_timeout(Duration::from_secs(2))

@@ -358,6 +358,9 @@ pub struct Profiles {
     contextual: Vec<ContextualProfile>,
     /// Global's corrections, run after speech preparation and before the mode's.
     global: ReplacementSet,
+    /// Every saved mode's profile, Global included, by name: what a shortcut
+    /// that picks its mode reads (Labs › Each shortcut picks a mode).
+    saved: Vec<Profile>,
 }
 
 impl Profiles {
@@ -368,6 +371,10 @@ impl Profiles {
         global.name = "Global".into();
         let replacements = std::mem::take(&mut global.replacements);
         let mut profiles = Self::new(global).global_replacements(replacements);
+        profiles.saved = std::iter::once(&settings.default_mode)
+            .chain(&settings.modes)
+            .map(Profile::from_mode)
+            .collect();
         for mode in &settings.modes {
             let profile = Profile::from_mode(mode);
             for application in &mode.applications {
@@ -390,6 +397,7 @@ impl Profiles {
             default,
             contextual: Vec::new(),
             global: ReplacementSet::default(),
+            saved: Vec::new(),
         }
     }
 
@@ -422,6 +430,12 @@ impl Profiles {
     }
 
     fn select<'a>(&'a self, context: &ContextSnapshot) -> &'a Profile {
+        // Labs › Each shortcut picks a mode: a capture a shortcut started with
+        // a mode uses it whatever app is in front, and a saved name that is no
+        // longer a mode falls back to matching.
+        if let Some(picked) = context.mode.as_deref().and_then(|name| self.picked(name)) {
+            return picked;
+        }
         let selected = self
             .contextual
             .iter()
@@ -434,6 +448,15 @@ impl Profiles {
                 })
             });
         selected.map_or(&self.default, |selected| &selected.profile)
+    }
+
+    /// The saved mode named `name`, whether or not it matches an app: every
+    /// mode has a profile, so a shortcut can pick one the app picker never
+    /// selects. Names compare without case.
+    fn picked(&self, name: &str) -> Option<&Profile> {
+        self.saved
+            .iter()
+            .find(|profile| profile.name.eq_ignore_ascii_case(name))
     }
 
     /// The selected mode's own vocabulary.
@@ -1522,6 +1545,7 @@ mod tests {
             screen_terms: Vec::new(),
             caret_text: None,
             bundle_name: None,
+            mode: None,
         }
     }
 
@@ -2445,6 +2469,49 @@ mod tests {
         assert!(!profiles.select(&context("Notes", None)).neutral_voice);
         assert!(profiles.select(&context("Slack", None)).neutral_voice);
         assert!(!profiles.select(&context("Zed", None)).neutral_voice);
+    }
+
+    /// Labs › Each shortcut picks a mode: a capture that names a mode uses
+    /// it whatever app is in front, even one no app rule ever selects, and a
+    /// name that is not a mode falls back to matching.
+    #[test]
+    fn a_capture_naming_a_mode_uses_that_mode() {
+        use crate::app_settings::{DictationMode, DictationProcessingSettings};
+        let profiles = Profiles::from_settings(&DictationProcessingSettings {
+            modes: vec![
+                DictationMode {
+                    name: "Email".into(),
+                    applications: vec!["Mail".into()],
+                    neutral_voice: true,
+                    ..Default::default()
+                },
+                DictationMode {
+                    name: "Terminal".into(),
+                    prompt_rewrite: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let picked = |app: &str, mode: &str| ContextSnapshot {
+            mode: Some(mode.into()),
+            ..context(app, None)
+        };
+        // The app in front names no mode; the shortcut's pick does.
+        assert!(profiles.select(&picked("Zed", "Email")).neutral_voice);
+        assert!(profiles.select(&picked("Zed", "Terminal")).prompt_rewrite);
+        // The pick outranks the app's own mode.
+        assert!(profiles.select(&picked("Mail", "Terminal")).prompt_rewrite);
+        // A saved name that is no longer a mode matches as before.
+        assert!(!profiles.select(&picked("Zed", "Deleted")).neutral_voice);
+        assert!(profiles.select(&picked("Mail", "Deleted")).neutral_voice);
+        // No pick at all is unchanged.
+        assert!(!profiles.select(&context("Zed", None)).neutral_voice);
+        assert!(profiles.select(&context("Mail", None)).neutral_voice);
+        // A mode no app rule selects still answers, and with its own
+        // vocabulary.
+        let terminal = profiles.select(&picked("Zed", "TERMINAL"));
+        assert!(terminal.prompt_rewrite);
     }
 
     #[test]

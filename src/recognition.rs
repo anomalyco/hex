@@ -335,6 +335,7 @@ pub fn listen(
                 HotkeyAction::Cancel,
                 false,
                 None,
+                None,
                 input.captured_through(),
                 &input,
                 &dictation_worker,
@@ -752,6 +753,7 @@ pub fn listen(
                 HotkeyAction::Cancel,
                 false,
                 None,
+                None,
                 input.captured_through(),
                 &input,
                 &dictation_worker,
@@ -776,6 +778,7 @@ pub fn listen(
             handle_hotkey_action(
                 HotkeyAction::Cancel,
                 false,
+                None,
                 None,
                 input.captured_through(),
                 &input,
@@ -809,6 +812,7 @@ pub fn listen(
                 action,
                 raw,
                 print,
+                None,
                 at,
                 &input,
                 &dictation_worker,
@@ -845,6 +849,7 @@ pub fn listen(
                 action,
                 raw,
                 print,
+                None,
                 CaptureInstant::now(),
                 &input,
                 &dictation_worker,
@@ -973,6 +978,15 @@ pub fn listen(
                     action,
                     raw,
                     print,
+                    match shortcut {
+                        // Labs › Each shortcut picks a mode (macOS: the extra
+                        // shortcuts' own Lab).
+                        #[cfg(target_os = "macos")]
+                        Shortcut::Extra(index) if action == HotkeyAction::Start => {
+                            crate::app_settings::extra_dictation_picked_mode(index)
+                        }
+                        _ => None,
+                    },
                     capture_at,
                     &input,
                     &dictation_worker,

@@ -1195,6 +1195,17 @@
       ],
       "summary": "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore",
       "title": "Transcribe meetings again"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "shortcut-picks-mode",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front",
+      "title": "Each shortcut picks a mode"
     }
   ]
 }

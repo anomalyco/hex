@@ -631,6 +631,14 @@ pub fn caps_lock_dictation() -> bool {
     feature_on(Feature::CapsLockDictation)
 }
 
+/// Each extra dictation shortcut dictates with the mode it names, in place
+/// of the mode matching the app in front (macOS; read as each capture starts
+/// and when the row's picker shows).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn shortcut_picks_mode() -> bool {
+    feature_on(Feature::ShortcutPicksMode)
+}
+
 /// A half-second middle-button press starts or finishes a hands-free
 /// dictation, and Escape cancels any hands-free dictation (macOS; read by the
 /// event tap at each middle-button edge and by the listener on every pass).
