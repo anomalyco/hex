@@ -811,14 +811,14 @@ function explodeKeycap(rect, key = "option") {
   const hp = headPos()
   const kx = rect && rect.width > 0 ? rect.left - r.left + rect.width / 2 : hp.x
   const ky = rect && rect.height > 0 ? rect.top - r.top + rect.height / 2 : hp.y + headR() * 1.55
-  const kw = rect && rect.width > 0 ? rect.width : 140
+  const kw = rect && rect.width > 0 ? rect.width : 110
   const kh = rect && rect.height > 0 ? rect.height : 110
 
   // 1. Textured keycap atlas slot fractured into Voronoi chunks (cap face with the
   // selected OS's legend, bevels, amber LED)
   const kc = cards.makeKeycap(key)
   if (kc) {
-    const cols = 6
+    const cols = 5
     const rows = 4
     const ew = kc.sw
     const eh = kc.sh

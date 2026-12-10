@@ -141,11 +141,11 @@ a {
 }
 
 /* Every length of the key is a multiple of --k (1rem at full size), so the
-   headline can scale the key with its type. The key holds two lines, its
-   legend and the hint, so it is wider and a little taller than a plain key. */
+   headline can scale the key with its type. The key is a square and holds two
+   lines: its legend (a word and, for some, a symbol) and the hint. */
 .keycap {
   position: relative;
-  width: calc(var(--k, 1rem) * 8.75);
+  width: calc(var(--k, 1rem) * 6.875);
   height: calc(var(--k, 1rem) * 6.875);
   flex: none;
   padding: 0;
@@ -216,7 +216,7 @@ a {
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-end;
-  padding: calc(var(--k, 1rem) * 0.625) calc(var(--k, 1rem) * 0.75) calc(var(--k, 1rem) * 0.5625);
+  padding: calc(var(--k, 1rem) * 0.625) calc(var(--k, 1rem) * 0.55) calc(var(--k, 1rem) * 0.5625);
   border-radius: calc(var(--k, 1rem) * 0.75);
   background:
     radial-gradient(120% 95% at 28% 18%, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.03) 42%, rgba(0, 0, 0, 0.28) 100%),
@@ -231,8 +231,8 @@ a {
 }
 
 .keycap__glyph {
-  width: calc(var(--k, 1rem) * 1.375);
-  height: calc(var(--k, 1rem) * 1.125);
+  width: calc(var(--k, 1rem) * 1.2);
+  height: calc(var(--k, 1rem) * 0.98);
   fill: none;
   stroke: currentColor;
   stroke-width: 2.1;
@@ -241,9 +241,9 @@ a {
   filter: drop-shadow(0 0 6px rgba(255, 200, 120, 0.25));
 }
 
-/* The key's top line: its label at the left and, on the Mac, its symbol at
-   the right, their middles on one line. A key without a symbol keeps the
-   line's height, so its label stands where the Mac's does. */
+/* The key's top line: its label at the left and, for the Mac and for Linux, a
+   symbol at the right, their middles on one line. A key without a symbol
+   keeps the line's height, so its label stands where the Mac's does. */
 .keycap__top {
   display: flex;
   align-items: center;
@@ -253,7 +253,7 @@ a {
 }
 
 .keycap__label {
-  font-size: calc(var(--k, 1rem) * 0.9);
+  font-size: calc(var(--k, 1rem) * 0.82);
   font-weight: 540;
   line-height: 1;
   letter-spacing: -0.01em;
@@ -266,27 +266,13 @@ a {
   align-self: flex-start;
   margin-top: auto;
   color: rgba(244, 244, 246, 0.48);
-  font-size: calc(var(--k, 1rem) * 0.9);
+  font-size: calc(var(--k, 1rem) * 0.82);
   font-weight: 540;
   line-height: 1;
   letter-spacing: -0.01em;
   white-space: nowrap;
   text-shadow: none;
   transition: color 200ms ease;
-}
-
-.keycap__hint-touch {
-  display: none;
-}
-
-@media (pointer: coarse) {
-  .keycap__hint-fine {
-    display: none;
-  }
-
-  .keycap__hint-touch {
-    display: inline;
-  }
 }
 
 @media (hover: hover) {
