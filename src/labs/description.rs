@@ -339,6 +339,9 @@ impl Feature {
             Self::HorizonTyping => {
                 "In Omnissa Horizon's Mac client, type each dictation into the remote session one paced key at a time instead of pasting it, so it lands even where the deployment turns off clipboard redirection. Typing is slower than a paste, and a character your Mac's keyboard layout can't type may arrive differently in the session. Off, Horizon gets a clipboard paste as before (macOS)"
             }
+            Self::HistoryActions => {
+                "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes, without changing what History stored"
+            }
             Self::VocabularySpellings => {
                 "After a whole-clip run of a model that takes no vocabulary (Cohere Transcribe 2 and 2 Nano, GigaAM, SenseVoice, Granite CTC, or Apple Speech on a Mac), replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. These models take no prompt or term list, so a name without a Misheard as spelling still comes out as the model hears it, live text is left as heard, and Vocabulary boost Off turns the replacement off. Off, these models ignore the vocabulary as before"
             }

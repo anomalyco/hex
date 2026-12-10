@@ -1206,6 +1206,19 @@
       ],
       "summary": "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front",
       "title": "Each shortcut picks a mode"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "history",
+      "groupTitle": "History",
+      "id": "history-actions",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes",
+      "title": "History actions"
     }
   ]
 }

@@ -218,6 +218,10 @@ pub struct LabsSettings {
     /// History draws the Dictation stats dialog's headline numbers as one
     /// compact strip above its list; it needs `history_stats` too.
     pub history_stats_strip: bool,
+    /// History's detail card compares a dictation's cleaned text with its
+    /// original transcript, and copies a mode's transformed version of it
+    /// without touching the stored entry (Labs › History actions).
+    pub history_actions: bool,
     pub recent_dictations: bool,
     pub skip_pauses: bool,
     /// Output's Try card offers Vocabulary and Fix this beside its result (issue 989).
@@ -660,6 +664,7 @@ impl Default for LabsSettings {
             standalone_special_keys: false,
             history_stats: false,
             history_stats_strip: false,
+            history_actions: false,
             recent_dictations: false,
             skip_pauses: false,
             output_fixes: false,
