@@ -1084,6 +1084,19 @@
       "title": "Meeting events for other apps"
     },
     {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-tags",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown",
+      "title": "Meeting tags"
+    },
+    {
       "added": "2026-12-08",
       "group": "output",
       "groupTitle": "Output",

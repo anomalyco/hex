@@ -64,6 +64,13 @@ pub fn meeting_lifecycle_events() -> bool {
     feature_on(Feature::MeetingLifecycleEvents)
 }
 
+/// Labs › Meeting tags: the Meetings pane edits and filters by a recording's
+/// tags, and exports write them as YAML frontmatter (every OS; read as the
+/// pane draws and each export is written).
+pub fn meeting_tags() -> bool {
+    feature_on(Feature::MeetingTags)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer

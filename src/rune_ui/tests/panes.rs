@@ -1951,6 +1951,84 @@ fn meetings_rename_from_the_title_field() {
     assert!(rt.state.meetings.renaming.is_none());
 }
 
+/// Labs › Meeting tags: typing part of a tag another recording has and
+/// pressing its suggestion tags this one, and removing it untags it.
+#[test]
+fn meetings_tags_reuse_a_suggestion_and_remove_it() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.settings.labs.meeting_tags = true;
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-edit-tags");
+    assert_eq!(rt.state.meetings.tagging.as_deref(), Some("preview-notes"));
+    rt.state.meetings.tag_draft = TextEdit::new("des");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-suggestion-0");
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        asked(&rt),
+        [PlatformRequest::Meeting(MeetingRequest::SetTags {
+            id: "preview-notes".into(),
+            tags: tags(&["Anomaly Arcade", "Kickoff", "Design"]),
+        })]
+    );
+    assert_eq!(rt.state.meetings.meetings[1].tags.len(), 3);
+    assert!(rt.state.meetings.tag_draft.text.is_empty());
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-remove-tag-1");
+    assert_eq!(
+        rt.state.meetings.meetings[1].tags,
+        tags(&["Anomaly Arcade", "Design"])
+    );
+    tap(&mut rt, "meeting-tags-done");
+    assert!(rt.state.meetings.tagging.is_none());
+}
+
+/// Two quick adds and two quick removes, with no listing in between or a
+/// stale one scanned before the first save: each request builds on the one
+/// before, so no tag is lost or brought back.
+#[test]
+fn meetings_tags_back_to_back_edits_build_on_each_other() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.settings.labs.meeting_tags = true;
+    let stale = rt.state.meetings.meetings.clone();
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-edit-tags");
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    let sent = |rt: &Runtime<Ui>| match asked(rt).last() {
+        Some(PlatformRequest::Meeting(MeetingRequest::SetTags { tags, .. })) => tags.clone(),
+        other => panic!("expected SetTags, got {other:?}"),
+    };
+    rt.state.meetings.tag_draft = TextEdit::new("Acme");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-new");
+    // The feed's next listing was scanned before the save.
+    rt.state.meetings.adopt(Ok(stale.clone()));
+    rt.state.meetings.tag_draft = TextEdit::new("Q3 plan");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-new");
+    assert_eq!(
+        sent(&rt),
+        tags(&["Anomaly Arcade", "Kickoff", "Acme", "Q3 plan"])
+    );
+    tap(&mut rt, "meeting-remove-tag-0");
+    rt.state.meetings.adopt(Ok(stale));
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-remove-tag-0");
+    assert_eq!(sent(&rt), tags(&["Acme", "Q3 plan"]));
+    assert_eq!(asked(&rt).len(), 4);
+}
+
+/// Off, the pane draws no tags and ignores a saved filter.
+#[test]
+fn meetings_tags_stay_hidden_while_the_lab_is_off() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.meetings.tag_filter = Some("Kickoff".into());
+    refresh(&mut rt);
+    assert!(rt.find("meeting-edit-tags").is_none());
+    assert!(rt.find("meeting-tag-filter").is_none());
+    assert_eq!(rt.state.meetings.visible(false).len(), 4);
+}
+
 #[test]
 fn deleting_a_meeting_takes_the_menu_then_a_confirmation() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
@@ -2559,6 +2637,7 @@ fn platform_goldens() {
     check_golden("meetings-actions", true, PANE_SIZE);
     check_golden("meetings-delete", false, PANE_SIZE);
     check_golden("meetings-rename", true, PANE_SIZE);
+    check_golden("meetings-tags", false, PANE_SIZE);
     check_golden("meetings-empty", false, PANE_SIZE);
     check_golden("meetings-calls", true, PANE_SIZE);
     check_golden("meetings-calls", false, PANE_SIZE);

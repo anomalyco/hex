@@ -638,6 +638,7 @@ mod tests {
             calendar: None,
             title_source: None,
             chapters: Vec::new(),
+            tags: Vec::new(),
             chapters_refined: false,
             retention_applies: true,
             export_sha256: None,

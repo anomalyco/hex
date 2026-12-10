@@ -678,6 +678,11 @@ pub(super) enum MeetingRequest {
         id: String,
         title: String,
     },
+    /// Replace a finished meeting's tags (Labs › Meeting tags).
+    SetTags {
+        id: String,
+        tags: Vec<String>,
+    },
     Trash(String),
     Summarize(String),
     Reveal(crate::meeting::RevealTarget),

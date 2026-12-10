@@ -254,6 +254,7 @@ fn meeting_live_replay() {
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
         export_sha256: None,

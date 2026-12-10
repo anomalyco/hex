@@ -312,6 +312,10 @@ pub struct LabsSettings {
     /// `GET /meetings/events?events=lifecycle` (every OS; Labs › Meeting
     /// events for other apps).
     pub meeting_lifecycle_events: bool,
+    /// Tags on recordings: add or remove your own labels on any finished
+    /// meeting, filter the Recordings list by one, and keep them in the
+    /// exported Markdown's YAML frontmatter (every OS; Labs › Meeting tags).
+    pub meeting_tags: bool,
     /// A meeting's computer audio records one app or one output device
     /// instead of every output (every OS; Labs › Choose meeting audio).
     pub meeting_audio_source: bool,
@@ -694,6 +698,7 @@ impl Default for LabsSettings {
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
             meeting_lifecycle_events: false,
+            meeting_tags: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,

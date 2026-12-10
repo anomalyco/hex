@@ -59,6 +59,9 @@ impl LocalMeetings {
             MeetingRequest::Rename { id, title } => crate::meeting::rename(&id, &title)
                 .map(|_| ())
                 .map_err(failed),
+            MeetingRequest::SetTags { id, tags } => crate::meeting::tags::set_tags(&id, &tags)
+                .map(|_| ())
+                .map_err(failed),
             MeetingRequest::Trash(id) => crate::meeting::trash(&id).map_err(failed),
             MeetingRequest::Reveal(target) => {
                 // A file is selected in its folder; a recording folder opens
@@ -295,6 +298,7 @@ fn pane_meeting_with(
         clock: crate::meeting::clock(meeting.start_ms()),
         duration_ms: meeting.duration_ms(now_ms),
         app: manifest.app.clone(),
+        tags: manifest.tags.clone(),
         summary: manifest
             .notes
             .as_ref()

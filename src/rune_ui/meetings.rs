@@ -32,6 +32,7 @@ mod fixture;
 pub(in crate::rune_ui) mod radar_terms;
 mod selection;
 mod setup;
+mod tags;
 
 use detail::*;
 
@@ -139,6 +140,8 @@ pub(super) struct Meeting {
     pub(super) clock: String,
     pub(super) duration_ms: u64,
     pub(super) app: Option<String>,
+    /// The user's tags (Labs › Meeting tags).
+    pub(super) tags: Vec<String>,
     pub(super) summary: Option<String>,
     pub(super) notes_running: bool,
     /// The exported Markdown while it still exists, which `Reveal Markdown`
@@ -173,7 +176,7 @@ impl Meeting {
         }
     }
 
-    fn matches_query(&self, query: &str) -> bool {
+    fn matches_query(&self, query: &str, tags_on: bool) -> bool {
         if query.is_empty() {
             return true;
         }
@@ -182,12 +185,18 @@ impl Meeting {
         {
             return true;
         }
-        let header = format!(
+        let mut header = format!(
             "{} {} {}",
             self.title,
             self.app.as_deref().unwrap_or_default(),
             self.summary.as_deref().unwrap_or_default()
         );
+        if tags_on {
+            for tag in &self.tags {
+                header.push(' ');
+                header.push_str(tag);
+            }
+        }
         header.to_lowercase().contains(query)
     }
 }
@@ -262,6 +271,14 @@ pub(super) struct MeetingsPane {
     pub(super) selected: Option<String>,
     pub(super) renaming: Option<String>,
     pub(super) rename: TextEdit,
+    /// The meeting whose tags are being edited (Labs › Meeting tags).
+    pub(super) tagging: Option<String>,
+    /// The tag being typed.
+    pub(super) tag_draft: TextEdit,
+    /// The Recordings list shows only meetings with this tag.
+    pub(super) tag_filter: Option<String>,
+    /// Tags the pane saved that listings have not reported yet, by meeting.
+    saved_tags: tags::Saved,
     pub(super) delete_armed: Option<String>,
     /// The selected transcript lines (Labs › Delete transcript lines).
     pub(super) selection: selection::Selection,
@@ -313,18 +330,22 @@ impl MeetingsPane {
             .find(|meeting| meeting.status.is_active())
     }
 
-    fn visible(&self) -> Vec<&Meeting> {
+    /// The meetings the list shows: those matching search and, while
+    /// `tags_on` (Labs › Meeting tags), the tag filter.
+    pub(super) fn visible(&self, tags_on: bool) -> Vec<&Meeting> {
         let query = self.search.text.trim().to_lowercase();
+        let filter = self.tag_filter.as_deref().filter(|_| tags_on);
         self.meetings
             .iter()
-            .filter(|meeting| meeting.matches_query(&query))
+            .filter(|meeting| meeting.matches_query(&query, tags_on))
+            .filter(|meeting| tags::matches_filter(meeting, filter))
             .collect()
     }
 
     /// Adopts a fresh listing: follows a recording that just started,
     /// settles the Start/Stop buttons, and drops a selection that is gone.
     pub(super) fn adopt(&mut self, listed: Result<Vec<Meeting>, String>) {
-        let meetings = match listed {
+        let mut meetings = match listed {
             Ok(meetings) => meetings,
             Err(error) => {
                 self.error = Some(error);
@@ -348,13 +369,23 @@ impl MeetingsPane {
             self.selected = None;
             self.selection.stop();
         }
+        tags::keep_saved(&mut self.saved_tags, &mut meetings);
         self.meetings = meetings;
         self.error = None;
+        // A filter on a tag no recording has any more would hide them all.
+        if let Some(filter) = &self.tag_filter
+            && !tags::known(self)
+                .iter()
+                .any(|tag| crate::meeting::tags::same_tag(tag, filter))
+        {
+            self.tag_filter = None;
+        }
     }
 
     pub(super) fn select(&mut self, id: String) {
         if self.selected.as_deref() != Some(id.as_str()) {
             self.renaming = None;
+            self.tagging = None;
             self.delete_armed = None;
             self.action_error = None;
             self.selection.stop();
@@ -454,8 +485,9 @@ pub(super) fn cancel_edit(ui: &mut Ui) -> bool {
         return true;
     }
     let renaming = ui.meetings.renaming.take().is_some();
+    let tagging = ui.meetings.tagging.take().is_some();
     let deleting = ui.meetings.delete_armed.take().is_some();
-    renaming || deleting
+    renaming || tagging || deleting
 }
 
 /// The setup screen while Meetings is off; otherwise the header's view
@@ -512,20 +544,31 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
                 ui.open = None;
                 ui.meetings.view = view;
                 ui.meetings.renaming = None;
+                ui.meetings.tagging = None;
                 ui.meetings.delete_armed = None;
             }
         },
     ))
 }
 
-fn search(ui: &Ui, p: Paint) -> El {
-    TextInput::new(&ui.meetings.search)
+fn search(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    let field = TextInput::new(&ui.meetings.search)
         .placeholder(tr("Search meetings"))
         .width(None)
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.meetings.search)
         .build(p.k)
-        .key("meetings-search")
+        .key("meetings-search");
+    // Labs › Meeting tags: the tag filter sits beside search.
+    match tags::filter(ui, p, layer) {
+        Some(filter) => row()
+            .key("meetings-search-row")
+            .gap(4.0)
+            .center_y()
+            .child(field.grow(1.0).shrink().min_w(0.0))
+            .child(filter),
+        None => field,
+    }
 }
 
 /// Start recording, or the active recording's elapsed time and Stop.
@@ -839,7 +882,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
     } else {
         let mut list = col().key("meetings-list").label(tr("Meetings"));
         let mut day: Option<&str> = None;
-        let visible = pane.visible();
+        let visible = pane.visible(tags::on(ui));
         let count = visible.len();
         for (index, meeting) in visible.into_iter().enumerate() {
             if day != Some(meeting.day.as_str()) {
@@ -877,7 +920,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
         }
         let detail = match pane.selected.as_deref().and_then(|id| pane.meeting(id)) {
             Some(meeting) => detail(ui, p, meeting, layer),
-            None if pane.visible().is_empty() => ld::empty_state(
+            None if pane.visible(tags::on(ui)).is_empty() => ld::empty_state(
                 p,
                 "meetings-empty",
                 ld::SEARCH_ICON,
@@ -892,7 +935,7 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
                 None,
             ),
         };
-        let column = ld::list_column(p, search(ui, p), "meetings-scroll", list);
+        let column = ld::list_column(p, search(ui, p, layer), "meetings-scroll", list);
         ld::body(p, "meetings-body", column, detail)
     };
     // An empty pane's own Start recording is the one main action.
