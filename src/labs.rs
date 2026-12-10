@@ -656,6 +656,24 @@ mod tests {
     }
 
     #[test]
+    fn clean_up_italian_is_an_output_lab_for_everyone_off_by_default() {
+        let feature = Feature::ItalianCleanup;
+        assert_eq!(feature.name(), "italian-cleanup");
+        assert_eq!(feature.settings_key(), "labs.italian_cleanup");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261210);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.title(), "Clean up Italian");
+        assert_eq!(Feature::from_name("italian-cleanup"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.italian_cleanup"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn keep_cancelled_words_is_a_macos_history_lab_for_everyone_off_by_default() {
         let feature = Feature::KeepCancelledWords;
         assert_eq!(feature.name(), "keep-cancelled-words");

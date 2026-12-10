@@ -49,6 +49,9 @@ impl Feature {
             Self::TechWords => {
                 "Write common tech terms the standard way in English dictations, without an AI model: spoken letters such as \"a p i\" become API, \"prs\" becomes PRs, and \"github\" becomes GitHub. Your vocabulary's spellings win"
             }
+            Self::ItalianCleanup => {
+                "Remove hesitations such as ehm and mmm from Italian dictations and fix accent and apostrophe slips such as perchè, pò, and qual'è, without an AI model"
+            }
             Self::CleanUpWithAppleIntelligence => {
                 "Fix clearly misheard words and things you correct out loud in each dictation, using Apple Intelligence on this Mac"
             }

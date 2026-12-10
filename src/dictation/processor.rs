@@ -63,6 +63,9 @@ struct DictationLabs {
     spoken_formatting: bool,
     spoken_symbols: bool,
     filler_words: bool,
+    /// Labs › Clean up Italian: hesitations leave Italian dictations and
+    /// accent and apostrophe slips are respelled.
+    italian_cleanup: bool,
     /// Clean up what I say: the on-device tagger removes disfluencies and
     /// formats spoken numbers, emails, and links in English dictations.
     clean_up_what_i_say: bool,
@@ -84,6 +87,7 @@ impl DictationLabs {
             spoken_formatting: crate::labs::spoken_formatting(),
             spoken_symbols: crate::labs::spoken_symbols(),
             filler_words: crate::labs::filler_words(),
+            italian_cleanup: crate::labs::italian_cleanup(),
             clean_up_what_i_say: crate::app_settings::clean_up_what_i_say(),
             dictation_style: crate::labs::dictation_style(),
             skip_short_rewrites: crate::labs::skip_short_rewrites(),
@@ -1274,8 +1278,16 @@ fn prepare_transcript(
     };
     // Only English dictations drop fillers: "er" and "um" are ordinary words
     // in other languages, and "auto" says nothing about the language.
-    crate::dictation::filler_words::strip_if(transcript, language, labs.filler_words)
-        .unwrap_or_else(|| transcript.to_owned())
+    let unfilled =
+        crate::dictation::filler_words::strip_if(transcript, language, labs.filler_words)
+            .unwrap_or_else(|| transcript.to_owned());
+    crate::dictation::italian_cleanup::apply_if(
+        &unfilled,
+        language,
+        labs.italian_cleanup,
+        labs.dictation_style == Some(DictationStyle::Verbatim),
+    )
+    .unwrap_or(unfilled)
 }
 
 fn prompt(
@@ -2077,6 +2089,7 @@ mod tests {
             spoken_formatting: true,
             spoken_symbols: true,
             filler_words: true,
+            italian_cleanup: false,
             clean_up_what_i_say: false,
             dictation_style: None,
             skip_short_rewrites: false,
@@ -2101,6 +2114,44 @@ mod tests {
         assert_eq!(
             prepare_transcript(speech, "en", Source::Dictation, DictationLabs::default()),
             speech
+        );
+    }
+
+    #[test]
+    fn clean_up_italian_tidies_italian_dictations_only() {
+        let on = DictationLabs {
+            italian_cleanup: true,
+            ..DictationLabs::default()
+        };
+        let said = "Ehm, perchè non vieni? Mmm, un pò tardi.";
+        let tidied = "Perché non vieni? Un po' tardi.";
+        assert_eq!(
+            prepare_transcript(said, "it", Source::Dictation, on),
+            tidied
+        );
+        assert_eq!(
+            prepare_transcript(said, "it-IT", Source::Dictation, on),
+            tidied
+        );
+        for language in ["en", "es", "auto"] {
+            assert_eq!(
+                prepare_transcript(said, language, Source::Dictation, on),
+                said,
+                "{language}"
+            );
+        }
+        assert_eq!(prepare_transcript(said, "it", Source::TypedText, on), said);
+        assert_eq!(
+            prepare_transcript(said, "it", Source::Dictation, DictationLabs::default()),
+            said
+        );
+        let verbatim = DictationLabs {
+            dictation_style: Some(DictationStyle::Verbatim),
+            ..on
+        };
+        assert_eq!(
+            prepare_transcript(said, "it", Source::Dictation, verbatim),
+            said
         );
     }
 

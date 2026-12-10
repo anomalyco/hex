@@ -26,6 +26,7 @@ impl Feature {
             Self::SpokenFormatting => "Spoken formatting",
             Self::FillerWords => "Remove filler words",
             Self::TechWords => "Tech terms",
+            Self::ItalianCleanup => "Clean up Italian",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
             Self::PromptRewrite => "Rewrite as a prompt",
@@ -169,6 +170,9 @@ impl Feature {
             }
             Self::TechWords => {
                 "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub"
+            }
+            Self::ItalianCleanup => {
+                "Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model"
             }
             Self::CleanUpWithAppleIntelligence => {
                 "Fix clearly misheard words and things you correct out loud in each dictation, using Apple Intelligence on this Mac"

@@ -871,6 +871,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));
     rows.push(row(Feature::TechWords, None));
+    rows.push(row(Feature::ItalianCleanup, None));
 
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
@@ -1113,6 +1114,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::SpokenFormatting => "lab-spoken-formatting",
         Feature::FillerWords => "lab-filler-words",
         Feature::TechWords => "lab-tech-words",
+        Feature::ItalianCleanup => "lab-italian-cleanup",
         Feature::CleanUpWithAppleIntelligence => "lab-clean-up",
         Feature::NeutralVoice => "lab-neutral-voice",
         Feature::PromptRewrite => "lab-prompt-rewrite",
@@ -1470,12 +1472,9 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     use crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS;
     let labels: Vec<String> = KEEP_MICROPHONE_OPEN_SECONDS
         .iter()
-        .map(|seconds| {
-            if *seconds < 60 {
-                tr_fill("{} s", &seconds.to_string())
-            } else {
-                tr_fill("{} min", &(seconds / 60).to_string())
-            }
+        .map(|seconds| match *seconds {
+            0..=59 => tr_fill("{} s", &seconds.to_string()),
+            _ => tr_fill("{} min", &(seconds / 60).to_string()),
         })
         .collect();
     let selected = KEEP_MICROPHONE_OPEN_SECONDS
