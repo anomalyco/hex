@@ -1316,8 +1316,12 @@ pub struct RuntimeHotkeys {
     /// trigger.
     pub extra_dictation_modes: [ExtraDictationMode; MAX_EXTRA_DICTATION_SHORTCUTS],
     /// Toggle mode's cancel shortcut. Not among [`RuntimeHotkeys::all`]:
-    /// Hex takes it only while a toggled recording runs.
+    /// Hex takes it only while a toggled recording runs, and with
+    /// [`Self::cancel_any_mode`] while any recording runs.
     pub cancel: Option<RuntimeHotkey>,
+    /// Whether that cancel shortcut applies in every trigger mode (Labs ›
+    /// Cancel in any mode), not only in Toggle.
+    pub cancel_any_mode: bool,
 }
 
 impl RuntimeHotkeys {
@@ -1344,6 +1348,15 @@ impl RuntimeHotkeys {
     }
 }
 
+impl AppSettings {
+    /// Whether a recording takes its cancel shortcut in every trigger mode
+    /// (Labs › Cancel in any mode): a held Hold capture, and a capture a
+    /// double-tap locked, discard it as a toggled one does.
+    pub fn cancel_in_any_mode(&self) -> bool {
+        crate::labs::Feature::CancelAnyMode.saved_on(self)
+    }
+}
+
 impl Default for RuntimeHotkeys {
     fn default() -> Self {
         Self {
@@ -1360,6 +1373,7 @@ impl Default for RuntimeHotkeys {
             extra_dictation_modes: [ExtraDictationMode::HoldOrDoubleTap;
                 MAX_EXTRA_DICTATION_SHORTCUTS],
             cancel: None,
+            cancel_any_mode: false,
         }
     }
 }
@@ -1466,5 +1480,99 @@ mod tests {
         let keys = PhysicalModifierKeys::from_usages([0x04, CAPS_LOCK_USAGE]);
         assert!(keys.is_held(CAPS_LOCK_USAGE));
         assert!(!keys.is_held(0x04));
+    }
+
+    /// The saved cancel shortcut takes effect in Toggle only, as it always
+    /// has, until Labs › Cancel in any mode turns it on for every trigger
+    /// mode (issue 3399).
+    #[test]
+    fn a_custom_cancel_shortcut_takes_effect_in_every_mode_only_with_its_lab() {
+        let custom = HotkeyBinding {
+            modifiers: HotkeyModifiers::default(),
+            key: Some(HotkeyKey {
+                code: 105,
+                label: "F13".into(),
+            }),
+        };
+        for mode in crate::dictation::ShortcutMode::ALL {
+            let without = AppSettings {
+                shortcut_mode: mode,
+                cancel_hotkey: custom.clone(),
+                ..Default::default()
+            };
+            let with = AppSettings {
+                shortcut_mode: mode,
+                cancel_hotkey: custom.clone(),
+                labs: crate::app_settings::LabsSettings {
+                    cancel_any_mode: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let toggle = mode == crate::dictation::ShortcutMode::Toggle;
+            assert_eq!(
+                without.active_cancel_hotkey(),
+                toggle.then_some(&custom),
+                "{mode:?} without the lab"
+            );
+            assert_eq!(
+                with.active_cancel_hotkey(),
+                Some(&custom),
+                "{mode:?} with the lab"
+            );
+            assert_eq!(
+                without.runtime_hotkeys().cancel,
+                toggle.then(|| custom.runtime()),
+                "{mode:?} without the lab"
+            );
+            assert!(
+                !without.runtime_hotkeys().cancel_any_mode,
+                "{mode:?}: the lab is off"
+            );
+            assert_eq!(with.runtime_hotkeys().cancel, Some(custom.runtime()));
+            assert!(with.runtime_hotkeys().cancel_any_mode, "{mode:?}");
+        }
+    }
+
+    /// A custom cancel key and its lab survive save and load, and a load
+    /// with the lab off keeps the saved key for when it is turned back on.
+    #[test]
+    fn a_custom_cancel_key_and_its_lab_survive_save_and_load() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-cancel-any-mode-{}-{}",
+            std::process::id(),
+            SETTINGS_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.json");
+        let custom = HotkeyBinding {
+            modifiers: HotkeyModifiers::default(),
+            key: Some(HotkeyKey {
+                code: 105,
+                label: "F13".into(),
+            }),
+        };
+
+        let mut settings = AppSettings {
+            shortcut_mode: crate::dictation::ShortcutMode::Hold,
+            cancel_hotkey: custom.clone(),
+            ..Default::default()
+        };
+        settings.labs.cancel_any_mode = true;
+        settings.write_to(&path).unwrap();
+        let loaded = AppSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.cancel_hotkey, custom);
+        assert!(loaded.labs.cancel_any_mode);
+        assert_eq!(loaded.active_cancel_hotkey(), Some(&custom));
+
+        // Off, the key stays saved; only its effect waits for the lab.
+        settings.labs.cancel_any_mode = false;
+        settings.write_to(&path).unwrap();
+        let loaded = AppSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.cancel_hotkey, custom);
+        assert!(!loaded.labs.cancel_any_mode);
+        assert_eq!(loaded.active_cancel_hotkey(), None);
+
+        let _ = fs::remove_dir_all(directory);
     }
 }

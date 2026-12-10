@@ -181,7 +181,8 @@ pub(super) const KEYS: &[Key] = &[
         "cancel_hotkey",
         Kind::Shortcut(HotkeySlot::Cancel),
         "Toggle mode's cancel shortcut, Escape by default: discards the recording, \
-         nothing pasted or saved. Hex takes the key only while a toggled recording runs",
+         nothing pasted or saved. Hex takes the key only while a toggled recording runs, \
+         and in every trigger mode with labs.cancel_any_mode on",
     ),
     optional(
         "raw_dictation_hotkey",
@@ -674,6 +675,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.middle_mouse_dictation",
         Kind::Bool,
         "Labs: holding the middle mouse button for half a second starts a hands-free dictation and the next long press finishes it; clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)",
+    ),
+    key(
+        "labs.cancel_any_mode",
+        Kind::Bool,
+        "Labs: the cancel shortcut (cancel_hotkey) discards a recording in every trigger mode, including a held Hold capture and a double-tap lock, not only in Toggle",
     ),
     key(
         "labs.caps_lock_light",

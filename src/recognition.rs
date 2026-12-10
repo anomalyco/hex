@@ -1089,6 +1089,7 @@ pub fn listen(
             hotkeys.takes_escape(CaptureInstant::now()),
             crate::dictation::yolo_mode::return_pending(),
             hotkeys.recording_cancel(),
+            hotkeys.held_cancel(),
         ));
         if received_worker_event {
             emit_engine_state(
@@ -2067,15 +2068,15 @@ mod tests {
     fn a_capture_a_held_dictation_or_a_yolo_return_claims_escape() {
         // The capture picker would otherwise claim Escape that the listener
         // then ignores during a programmatic dictation.
-        assert!(!TapPolicy::for_listener(true, true, false, true, None).takes_escape());
-        assert!(!TapPolicy::for_listener(true, false, true, false, None).takes_escape());
-        assert!(TapPolicy::for_listener(false, true, false, false, None).takes_escape());
-        assert!(TapPolicy::for_listener(false, false, true, false, None).takes_escape());
+        assert!(!TapPolicy::for_listener(true, true, false, true, None, None).takes_escape());
+        assert!(!TapPolicy::for_listener(true, false, true, false, None, None).takes_escape());
+        assert!(TapPolicy::for_listener(false, true, false, false, None, None).takes_escape());
+        assert!(TapPolicy::for_listener(false, false, true, false, None, None).takes_escape());
         // A YOLO Return waiting to fire keeps the Escape that would cancel it
         // away from the app in front.
-        assert!(TapPolicy::for_listener(false, false, false, true, None).takes_escape());
+        assert!(TapPolicy::for_listener(false, false, false, true, None, None).takes_escape());
         // A hands-free dictation never takes Escape from the app (#786).
-        assert!(!TapPolicy::for_listener(false, false, false, false, None).takes_escape());
+        assert!(!TapPolicy::for_listener(false, false, false, false, None, None).takes_escape());
     }
 
     #[test]

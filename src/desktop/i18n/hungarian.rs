@@ -172,6 +172,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Ez a szöveg a mód OpenCode-modelljéhez kerül, amely felhőszolgáltató is lehet. A jelszómezőket soha nem olvassa."),
     ("This model reads the first {read} of {total} terms", "Ez a modell a(z) {total} kifejezésből az első {read} kifejezést olvassa"),
     ("Mouse shortcuts", "Egérparancsok"),
+    ("Cancel in any mode", "Mégse minden módban"),
+    ("The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap", "A Mégse gyorsbillentyű minden indítási módban eldobja a diktálást, a dupla koppintásos rögzítést is beleértve, nem csak Koppintás módban"),
     ("Use a mouse button, such as a side button, as a shortcut", "Használjon egérgombot, például egy oldalsó gombot billentyűparancsként"),
     ("While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them", "Diktálás közben, a Média szüneteltetése beállítással: YouTube és más lapok, csak akkor folytatva, ha a Hex állította le őket"),
     ("Mouse shortcuts are in Labs now, so your mouse-button shortcut went back to the default. Turn on Labs › Mouse shortcuts to use one again.", "Az egérparancsok most a Laborban vannak, ezért az egérgombos billentyűparancs visszaállt az alapértelmezettre. Kapcsolja be a Labor › Egérparancsok lehetőséget, hogy újra használhasson egyet."),

@@ -516,6 +516,7 @@ impl WindowsHotkeyMonitor {
         meeting: Option<WindowsHotkey>,
         annotate: Option<WindowsHotkey>,
         cancel: Option<WindowsHotkey>,
+        cancel_any_mode: bool,
         double_tap_enabled: bool,
         double_tap_only: bool,
         shortcut_mode: ShortcutMode,
@@ -579,7 +580,11 @@ impl WindowsHotkeyMonitor {
             double_tap_enabled,
             double_tap_only,
             share_trigger,
-            capture: CaptureState::new(shortcut_mode == ShortcutMode::Toggle),
+            capture: {
+                let mut capture = CaptureState::new(shortcut_mode == ShortcutMode::Toggle);
+                capture.set_cancel_any_mode(cancel_any_mode);
+                capture
+            },
             dirty: false,
             mask_release: false,
         };
@@ -1017,17 +1022,20 @@ fn process_button(
                 }
                 return Handled::own(Disposition::Suppress);
             }
-            // Toggle's cancel key discards the recording. Hex takes it only
-            // while a toggled capture records, and keeps its repeats and
-            // release, so the app in front never acts on it.
+            // Toggle's cancel key discards the recording, and Labs › Cancel
+            // in any mode takes it in every trigger mode. Hex takes it only
+            // while a capture records, and keeps its repeats and release, so
+            // the app in front never acts on it. A held capture matches it by
+            // its key alone, as the trigger's modifiers are still down.
             let cancel_event = state.cancel_vk == Some(vk)
                 && (state.cancel_down
                     || (is_down
                         && state.capture.wants_cancel()
-                        && state
-                            .cancel
-                            .as_ref()
-                            .is_some_and(|binding| state.holds(binding))));
+                        && (state.capture.cancel_by_key()
+                            || state
+                                .cancel
+                                .as_ref()
+                                .is_some_and(|binding| state.holds(binding)))));
             if cancel_event {
                 if is_down && !state.cancel_down {
                     state.cancel_down = true;

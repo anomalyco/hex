@@ -117,6 +117,10 @@ pub struct LabsSettings {
     pub cursor_context: bool,
     /// Mouse buttons may be recorded as shortcuts (macOS, issue 209).
     pub mouse_shortcuts: bool,
+    /// `cancel_hotkey` discards a recording in every trigger mode, not only
+    /// in Toggle: a held Hold capture and a double-tap lock take it too
+    /// (every OS; Labs › Cancel in any mode).
+    pub cancel_any_mode: bool,
     /// The engine unloads the speech model after `unload_idle_minutes` (5, 15 default, 30, 60) unused (issue 442).
     pub unload_idle: bool,
     pub unload_idle_minutes: u32,
@@ -605,6 +609,7 @@ impl Default for LabsSettings {
             live_typing: false,
             cursor_context: false,
             mouse_shortcuts: false,
+            cancel_any_mode: false,
             unload_idle: false,
             unload_idle_minutes: 15,
             keep_microphone_open: false,

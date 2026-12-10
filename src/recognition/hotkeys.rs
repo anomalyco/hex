@@ -221,6 +221,15 @@ impl Hotkeys {
             .find_map(DictationHotkey::recording_cancel)
     }
 
+    /// The cancel shortcut a held capture takes by its key alone (Labs ›
+    /// Cancel in any mode), for the tap to keep from the app in front while
+    /// the trigger's modifiers are down.
+    pub(super) fn held_cancel(&self) -> Option<crate::app_settings::RuntimeHotkey> {
+        Shortcut::all()
+            .filter_map(|shortcut| self.machine(shortcut))
+            .find_map(DictationHotkey::held_cancel)
+    }
+
     /// Whether a held capture takes Escape at `now`, for the tap to keep it
     /// from the app in front.
     pub(super) fn takes_escape(&self, now: CaptureInstant) -> bool {
@@ -292,8 +301,17 @@ impl Hotkeys {
     /// reports true: the caller cancels that recording. The same goes for an
     /// extra shortcut whose row disappears.
     pub(super) fn configure(&mut self, now: CaptureInstant) -> bool {
+        self.configure_with(crate::app_settings::runtime_hotkeys(), now)
+    }
+
+    /// [`Self::configure`] for explicit shortcuts, so a test need not
+    /// publish them to the whole process.
+    pub(super) fn configure_with(
+        &mut self,
+        hotkeys: crate::app_settings::RuntimeHotkeys,
+        now: CaptureInstant,
+    ) -> bool {
         self.set_caps_lock_enabled(crate::labs::caps_lock_dictation());
-        let hotkeys = crate::app_settings::runtime_hotkeys();
         let raw_cancelled = rebind(&mut self.raw, hotkeys.raw_dictation, now);
         let second_cancelled = rebind(&mut self.second, hotkeys.second_dictation, now);
         let extra_cancelled = self.rebind_extra(hotkeys.extra_dictation, now);
@@ -310,6 +328,9 @@ impl Hotkeys {
             machine.set_double_tap_only(crate::app_settings::double_tap_only());
             machine.set_toggle(crate::app_settings::shortcut_toggle());
             machine.set_cancel(hotkeys.cancel);
+            // Labs › Cancel in any mode: a held Hold capture and a
+            // double-tap lock take the cancel shortcut a toggled one does.
+            machine.set_cancel_in_any_mode(hotkeys.cancel_any_mode);
         }
         // Caps Lock is hands-free by definition: its own machine always
         // treats a press as Toggle, and Escape cancels it in every mode.
@@ -663,6 +684,76 @@ mod tests {
         assert!(extra.lock());
         machines.extra[0] = Some(extra);
         assert_eq!(machines.recording_cancel(), Some(escape));
+    }
+
+    /// Labs › Cancel in any mode: the saved cancel shortcut reaches the
+    /// dictation machine in Hold through `configure`; off, a Hold recording
+    /// still takes none (issue 3399).
+    #[test]
+    fn cancel_any_mode_wires_the_saved_cancel_key_into_a_hold_recording() {
+        use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers, RuntimeHotkeys};
+        let base = CaptureInstant::ZERO;
+        let trigger = RuntimeHotkey {
+            modifiers: HotkeyModifiers {
+                shift: Some(crate::app_settings::ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key_code: Some(49),
+        };
+        let press = InputEvent::Key {
+            code: 49,
+            down: true,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let release = InputEvent::Key {
+            code: 49,
+            down: false,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let cancel = HotkeyBinding {
+            modifiers: HotkeyModifiers::default(),
+            key: Some(HotkeyKey {
+                code: 105,
+                label: "F13".into(),
+            }),
+        };
+        let cancel_press = InputEvent::Key {
+            code: 105,
+            down: true,
+            flags: crate::app_settings::FUNCTION_KEY_MASK | crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let ms = |millis| base + Duration::from_millis(millis);
+        for armed in [false, true] {
+            let mut machines = hotkeys();
+            machines.configure_with(
+                RuntimeHotkeys {
+                    dictation: trigger,
+                    cancel: Some(cancel.runtime()),
+                    cancel_any_mode: armed,
+                    ..RuntimeHotkeys::default()
+                },
+                base,
+            );
+            assert_eq!(
+                machines.process(press, ms(10)),
+                vec![(Shortcut::Dictation, HotkeyAction::Start)],
+                "a held Hold recording starts"
+            );
+            let actions = machines.process(cancel_press, ms(500));
+            if armed {
+                assert_eq!(
+                    actions,
+                    vec![(Shortcut::Dictation, HotkeyAction::CancelShortcut)],
+                    "the saved cancel key cancels a held Hold recording"
+                );
+                assert!(!machines.any_recording());
+            } else {
+                assert!(actions.is_empty(), "off, the lab changes nothing");
+                assert!(machines.any_recording());
+                machines.suspend_all();
+            }
+            machines.process(release, ms(600));
+        }
     }
 
     #[test]

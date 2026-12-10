@@ -172,6 +172,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Bu metin, modun OpenCode modeline gider; bu bir bulut sağlayıcısı olabilir. Parola alanları asla okunmaz."),
     ("This model reads the first {read} of {total} terms", "Bu model {total} terimin ilk {read} tanesini okur"),
     ("Mouse shortcuts", "Fare kısayolları"),
+    ("Cancel in any mode", "Her modda iptal"),
+    ("The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap", "İptal kısayolu, yalnızca Dokunma modunda değil, çift dokunuşla kilitleme dahil her tetikleme modunda dikteyi atar"),
     ("Use a mouse button, such as a side button, as a shortcut", "Yan düğme gibi bir fare düğmesini kısayol olarak kullanın"),
     ("While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them", "Dikte ederken medyayı duraklat: YouTube ve diğer sekmeler, yalnızca Hex duraklattıysa devam ettirilir"),
     ("Mouse shortcuts are in Labs now, so your mouse-button shortcut went back to the default. Turn on Labs › Mouse shortcuts to use one again.", "Fare kısayolları artık Labs'te; bu nedenle fare düğmesi kısayolunuz varsayılana döndü. Yeniden kullanmak için Labs › Fare kısayolları seçeneğini açın."),

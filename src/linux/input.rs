@@ -320,6 +320,9 @@ pub(crate) struct HotkeyOptions {
     /// Only a double-tap starts recording, which then stays locked.
     pub(crate) double_tap_only: bool,
     pub(crate) toggle: bool,
+    /// Labs › Cancel in any mode: the cancel shortcut records in every
+    /// trigger mode, not only in Toggle.
+    pub(crate) cancel_any_mode: bool,
     /// Labs › Tap or hold, in Toggle mode: a press held at least
     /// [`TAP_OR_HOLD_THRESHOLD`] finishes its capture when it lifts.
     pub(crate) tap_or_hold: bool,
@@ -342,7 +345,8 @@ pub(crate) struct HotkeyOptions {
     /// hold to draw.
     pub(crate) capture: Option<LinuxHotkey>,
     /// Toggle mode's cancel shortcut, which Hex takes only while a
-    /// recording runs; `None` in Hold mode, which has no cancel.
+    /// recording runs; `None` in Hold mode without Labs › Cancel in any
+    /// mode, which has no cancel.
     pub(crate) cancel: Option<LinuxHotkey>,
 }
 
@@ -618,7 +622,7 @@ struct ShortcutState {
     toggle: bool,
     /// Labs › Tap or hold in Toggle mode: a long press finishes on release.
     tap_or_hold: bool,
-    /// Toggle mode has a cancel shortcut.
+    /// Toggle mode has a cancel shortcut, or Labs › Cancel in any mode.
     cancels: bool,
     capture: Capture,
     last_release: Option<Instant>,
@@ -638,7 +642,7 @@ impl ShortcutState {
             double_tap_only: options.double_tap_only,
             toggle: options.toggle,
             tap_or_hold: options.toggle && options.tap_or_hold,
-            cancels: options.toggle && options.cancel.is_some(),
+            cancels: (options.toggle || options.cancel_any_mode) && options.cancel.is_some(),
             capture: Capture::Idle,
             last_release: None,
             key_hold: KeyHold::Up,
@@ -655,9 +659,9 @@ impl ShortcutState {
         !matches!(self.key_hold, KeyHold::Up)
     }
 
-    /// Whether the cancel shortcut is Hex's now: only in Toggle mode, and
-    /// only while something records, so the key stays with every app
-    /// otherwise.
+    /// Whether the cancel shortcut is Hex's now: in Toggle mode or with
+    /// Labs › Cancel in any mode, and only while something records, so the
+    /// key stays with every app otherwise.
     fn wants_cancel(&self) -> bool {
         self.cancels && matches!(self.capture, Capture::Held { .. } | Capture::Locked)
     }

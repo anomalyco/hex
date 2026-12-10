@@ -229,6 +229,9 @@ pub struct DictationHotkey {
     /// Cancel works in every trigger mode, not only under Toggle: an extra
     /// dictation shortcut has its own mode and always takes its cancel key.
     cancel_in_any_mode: bool,
+    /// A held capture takes the cancel shortcut by its key alone, with the
+    /// trigger's modifiers still down (Labs › Cancel in any mode).
+    cancel_by_key_while_held: bool,
     /// Labs › Middle mouse dictation: Escape cancels this machine's
     /// hands-free capture in every trigger mode, and the tap keeps it from
     /// the app in front.
@@ -294,6 +297,7 @@ impl DictationHotkey {
             double_tap_only: false,
             toggle: false,
             cancel_in_any_mode: false,
+            cancel_by_key_while_held: false,
             escape_cancels_lock: false,
             tap_or_hold: TAP_OR_HOLD,
             double_tap_modifiers: DOUBLE_TAP_MODIFIERS,
@@ -323,6 +327,17 @@ impl DictationHotkey {
         (self.is_recording() && (self.toggle || self.cancel_in_any_mode))
             .then_some(self.cancel)
             .flatten()
+    }
+
+    /// Whether a key press is the cancel shortcut: exactly, or by its key
+    /// alone while a held capture has the trigger's modifiers down (Labs ›
+    /// Cancel in any mode).
+    fn cancel_pressed(&self, cancel: RuntimeHotkey, code: u16, flags: u64) -> bool {
+        cancel.matches_key_press(code, flags)
+            || (self.cancel_by_key_while_held
+                && !self.toggle
+                && matches!(self.state, State::Recording { .. })
+                && cancel.key_code == Some(code))
     }
 
     /// Hold mode's cancel: Escape while the shortcut is still held, once the
@@ -446,9 +461,21 @@ impl DictationHotkey {
     }
 
     /// Whether this machine takes its cancel shortcut in every trigger mode,
-    /// as an extra dictation shortcut does.
+    /// and, while a capture is held, by its key alone with the trigger's
+    /// modifiers down (Labs › Cancel in any mode).
     pub fn set_cancel_in_any_mode(&mut self, enabled: bool) {
         self.cancel_in_any_mode = enabled;
+        self.cancel_by_key_while_held = enabled;
+    }
+
+    /// The cancel shortcut a held capture takes by its key alone, for the tap
+    /// to keep from the app in front.
+    pub fn held_cancel(&self) -> Option<RuntimeHotkey> {
+        (self.cancel_by_key_while_held
+            && !self.toggle
+            && matches!(self.state, State::Recording { .. }))
+        .then_some(self.cancel)
+        .flatten()
     }
 
     /// Whether Escape cancels a hands-free capture in every trigger mode
@@ -961,7 +988,7 @@ impl DictationHotkey {
             } = event
             && self
                 .cancel
-                .is_some_and(|cancel| cancel.matches_key_press(code, flags))
+                .is_some_and(|cancel| self.cancel_pressed(cancel, code, flags))
         {
             if !self.cancel_confirmed() {
                 return None;

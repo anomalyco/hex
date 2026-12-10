@@ -1072,6 +1072,19 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = portal_fixture();
         ui.settings.shortcut_mode = crate::dictation::ShortcutMode::Toggle;
     }),
+    // Labs › Cancel in any mode: Hold shows the cancel row too, on the key
+    // the person saved (issue 3399).
+    ("hold-cancel", |ui| {
+        *ui = mac_fixture();
+        ui.settings.cancel_hotkey = HotkeyBinding {
+            modifiers: HotkeyModifiers::default(),
+            key: Some(HotkeyKey {
+                code: 105,
+                label: "F13".into(),
+            }),
+        };
+        ui.settings.labs.cancel_any_mode = true;
+    }),
     ("mac-settings-sides", |ui| {
         *ui = mac_fixture();
         ui.advanced = vec![Pane::General];
