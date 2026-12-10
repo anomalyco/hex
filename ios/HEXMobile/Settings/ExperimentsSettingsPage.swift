@@ -289,6 +289,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Rows on Apple's grid"),
+                detail: String(localized: "On iPhone 16, 17 and 17 Pro, puts rows 1 to 3 where Apple's keyboard has them. The bottom row's keys are 4 pt shorter."),
+                isOn: keyboardBinding(\.keyRowsOnApplesGrid)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Key colors"),
                 isOn: keyboardBinding(\.keyboardThemesEnabled)
             )

@@ -58,6 +58,19 @@ extension FullKeyboardView {
         setNeedsLayout()
     }
 
+    /// Settings › Labs › Rows on Apple's grid: an 844 to 874 pt iPhone draws its four rows on
+    /// Apple's lines. The keys keep the keyboard's height (row 4's keycap is 4 pt shorter), so the
+    /// host is asked for nothing.
+    func syncRowsOnApplesGrid() {
+        let on = FullKeyboardSettings().keyRowsOnApplesGrid
+        guard AppleKeyRows.isEnabled != on else { return }
+        plane.cancelAllTouches()
+        dismissStyleMenu()
+        AppleKeyRows.isEnabled = on
+        engine.rebuildLayout(cause: "apple_key_rows")
+        setNeedsLayout()
+    }
+
     /// Settings › Labs › Comma and period keys: a comma and a period join the space bar
     /// on an iPhone's letters page in a text field. No row changes height, so the host is asked
     /// for nothing.
@@ -149,6 +162,7 @@ extension FullKeyboardView {
             syncJoinsUnfoldedKeyboard()
             syncDvorakPunctuation()
             syncCommaPeriodKeys()
+            syncRowsOnApplesGrid()
             refreshEmojiKey()
             let wantsAutocorrect = kbSettings.autocorrect
             if engine.autocorrect.isEnabled != wantsAutocorrect {

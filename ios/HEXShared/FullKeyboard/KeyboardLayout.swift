@@ -96,6 +96,15 @@ nonisolated enum KeyboardPhoneSize: Equatable, Sendable {
     }
 }
 
+/// Settings › Labs › Rows on Apple's grid (`experiments.keyRowsOnAppleGrid`, off by default),
+/// set by the keyboard view from the App Group (`FullKeyboardView.syncRowsOnApplesGrid`). On, an
+/// 844 to 874 pt iPhone draws its four rows on Apple's lines (`KeyboardMetrics.portraitOnApplesGrid`)
+/// rather than giving Apple's 4 pt below the view out of all four rows (`portrait`). Elsewhere,
+/// and on iOS 26, Apple's rows are already Hex's and it changes nothing.
+nonisolated enum AppleKeyRows {
+    nonisolated(unsafe) static var isEnabled = false
+}
+
 /// Which of Apple's iPad keyboards a screen gets (`KeyboardMetrics.pad`), by its shorter side in
 /// points: Apple's keycaps, gaps and rows differ with it (iPadOS 27.2).
 nonisolated enum KeyboardPadSize: Equatable, Hashable, Sendable {
@@ -256,6 +265,22 @@ nonisolated struct KeyboardMetrics: Equatable, Sendable {
         keysTop: 0, keysBottom: 3, cornerRadius: keyCornerRadius
     )
 
+    /// Settings › Labs › Rows on Apple's grid (off by default, `experiments.keyRowsOnAppleGrid`):
+    /// an 844 to 874 pt iPhone draws `portraitOnApplesGrid` rather than `portrait`.
+    static var rowsOnApplesGrid: Bool { AppleKeyRows.isEnabled }
+
+    /// The same 844 to 874 pt iPhone with its four rows on Apple's lines (`portrait`, above):
+    /// Apple's 43 pt keycaps on its 54 pt pitch, so rows 1 to 3 land where Apple's do (a finger
+    /// trained on Apple's stays in its row), and row 4's keycap 4 pt shorter — 39 pt — so the
+    /// rows still end on the third-party view's bottom edge: 4 × 43 pt + 3 × 11 pt − 4 pt =
+    /// 201 pt of keys, the same 253 pt tall keyboard. Row 4's labels sit where Apple's taller row
+    /// has them (`bottomRowTrim`), so its keys look and press like the others where they meet.
+    static let portraitOnApplesGrid = KeyboardMetrics(
+        side: 6.5, gap: 6, rowGap: 11, keyHeight: 43,
+        stripTop: 0, stripHeight: stripBarHeight, stripBottom: stripGap,
+        keysTop: 0, keysBottom: 0, cornerRadius: keyCornerRadius, bottomRowTrim: 4
+    )
+
     /// Whether Apple's iPhone keyboard draws iOS 26's rows (`KeyboardLanguage.systemMajorVersion`):
     /// on iOS 26 (iOS 26.2 to 26.5 simulators, black box) its panel is 7 pt taller under the keys
     /// on an 844 to 874 pt iPhone and 2 pt shorter on a 900 pt or taller one, and turned its keys
@@ -274,7 +299,8 @@ nonisolated struct KeyboardMetrics: Equatable, Sendable {
     static func phonePortrait(_ size: KeyboardPhoneSize) -> KeyboardMetrics {
         switch size {
         case .regular:
-            return appleRowsAreIOS26 ? .portraitIOS26 : .portrait
+            if appleRowsAreIOS26 { return .portraitIOS26 }
+            return rowsOnApplesGrid ? .portraitOnApplesGrid : .portrait
         case .homeButton:
             return KeyboardMetrics(
                 side: 6.5, gap: 6, rowGap: 12, keyHeight: 42,

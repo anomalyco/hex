@@ -401,6 +401,65 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(se.key(.shift)!.frame.maxX, 48.5, accuracy: 0.26)
     }
 
+    /// Settings › Labs › Rows on Apple's grid: on the 17 Pro, rows 1 to 3 go back on Apple's
+    /// 54 pt pitch with its 43 pt keycaps and row 4's keycap gives up the 4 pt Apple's row 4 hangs
+    /// below a third-party keyboard's view, so the keyboard stays the 253 pt iOS gives it and the
+    /// labels and targets sit as they do with the rows off two rows above.
+    func testRowsOnApplesGridPutRowsOneToThreeOnApplesLines() {
+        defer { AppleKeyRows.isEnabled = false }
+        let off = KeyboardLayout(width: 402, showsEmoji: true)
+        AppleKeyRows.isEnabled = true
+        let on = KeyboardLayout(width: 402, showsEmoji: true)
+        XCTAssertEqual(on.totalHeight, off.totalHeight)
+        XCTAssertEqual(on.totalHeight, 253)
+        XCTAssertEqual(on.metrics.stripArea, off.metrics.stripArea)
+        XCTAssertEqual(on.metrics.keyHeight, 43)
+        XCTAssertEqual(on.metrics.bottomRowHeight, 39)
+        XCTAssertEqual(on.key(.character("q"))!.frame.minY, off.key(.character("q"))!.frame.minY, accuracy: 0.001, "row 1 stays on Apple's line")
+        for row in 0..<4 {
+            let tops = on.keys.filter { $0.row == row }.map(\.frame.minY)
+            XCTAssertEqual(tops.min() ?? -1, on.metrics.stripArea + CGFloat(row) * 54, accuracy: 0.001, "row \(row)")
+        }
+        for key in on.keys where key.row >= 0 && key.row < 3 {
+            XCTAssertEqual(key.frame.height, 43, key.label)
+        }
+        XCTAssertEqual(on.key(.space)!.frame.height, 39)
+        XCTAssertEqual(on.key(.space)!.frame.maxY, on.totalHeight, accuracy: 0.001, "row 4 still ends on the view's bottom edge")
+        XCTAssertEqual(on.key(.space)!.hitFrame.maxY, on.totalHeight, accuracy: 0.001)
+        // Apple's 43 pt keys reach back over the gap above them, so every target tiles as before.
+        var rowTop = on.touchAreaFrame.minY
+        for row in 0..<4 {
+            let targets = on.keys.filter { $0.row == row }.map(\.hitFrame)
+            XCTAssertEqual(targets.first?.minX ?? -1, 0, accuracy: 0.0001)
+            XCTAssertEqual(targets.last?.maxX ?? -1, on.width, accuracy: 0.0001)
+            for target in targets { XCTAssertEqual(target.minY, rowTop, accuracy: 0.0001, "row \(row)") }
+            for (a, b) in zip(targets, targets.dropFirst()) { XCTAssertEqual(a.maxX, b.minX, accuracy: 0.0001, "row \(row)") }
+            rowTop = targets[0].maxY
+        }
+        XCTAssertEqual(rowTop, on.touchAreaFrame.maxY, accuracy: 0.0001)
+        for point in [CGPoint(x: 20, y: on.metrics.stripArea + 1), CGPoint(x: 200, y: on.totalHeight - 1)] {
+            XCTAssertNotNil(on.hitTest(point), "\(point)")
+        }
+    }
+
+    /// iOS 26's panel is 7 pt taller under the keys, so Hex already draws Apple's 43 pt rows
+    /// there: Settings › Labs › Rows on Apple's grid changes nothing on it, nor on the SE or the
+    /// Pro Max, where Hex's rows are Apple's already.
+    func testRowsOnApplesGridChangesNothingWhereApplesRowsAreAlreadyHexs() {
+        defer { AppleKeyRows.isEnabled = false }
+        KeyboardLanguage.systemMajorVersion = 26
+        defer { KeyboardLanguage.systemMajorVersion = 27 }
+        AppleKeyRows.isEnabled = true
+        XCTAssertEqual(KeyboardLayout(width: 402).metrics, KeyboardMetrics.portraitIOS26.withAppleBar(turned: false))
+        let large = KeyboardLayout(width: 440, phoneSize: .large).metrics
+        XCTAssertEqual(large.keyHeight, 45)
+        XCTAssertEqual(large.bottomRowTrim, 0)
+        let se = KeyboardLayout(width: 375, phoneSize: .homeButton).metrics
+        XCTAssertEqual(se.keyHeight, 42)
+        XCTAssertEqual(se.rowGap, 12)
+        XCTAssertEqual(se.bottomRowTrim, 0)
+    }
+
     /// Apple's emoji key (iPhone 17 Pro, mapped by tapping): its keycap runs 56 to 99.3 pt, but
     /// only 62 to 94 pt types it, from 7.5 pt below its top; 54 to 62 and 94 to 102 type
     /// nothing, so a tap meant for 123 or space that lands near it doesn't switch keyboards.

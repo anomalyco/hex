@@ -77,6 +77,9 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-smart-context` for Settings › Labs ›
     /// Smart context autocorrect.
     static let smartContextLaunchArgument = "--experiment-smart-context"
+    /// Simulator scenes pass `--experiment-apple-key-rows` for Settings › Labs ›
+    /// Rows on Apple's grid.
+    static let keyRowsOnApplesGridLaunchArgument = "--experiment-apple-key-rows"
 
     private enum Key {
         static let fullKeyboard = "experiments.fullKeyboard"
@@ -111,6 +114,7 @@ struct FullKeyboardSettings {
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let quickAccents = "experiments.quickAccents"
+        static let keyRowsOnApplesGrid = "experiments.keyRowsOnAppleGrid"
         static let emojiShortcodes = "experiments.emojiShortcodes"
         static let smartContextAutocorrect = "experiments.smartContextAutocorrect"
     }
@@ -427,6 +431,17 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.commaPeriodKeys) }
     }
 
+    /// Settings › Labs › Rows on Apple's grid (off by default): on an 844 to 874 pt iPhone the
+    /// four rows sit on Apple's lines, 43 pt keycaps on its 54 pt pitch, with row 4's keycap 4 pt
+    /// shorter so the rows still end on the third-party view's bottom edge
+    /// (`KeyboardMetrics.portraitOnApplesGrid`). Off, Apple's 4 pt below the view comes out of all
+    /// four rows (`KeyboardMetrics.portrait`). Every other iPhone and the Duo keep their rows, and
+    /// iOS 26 already draws Apple's. Stored as `experiments.keyRowsOnAppleGrid`.
+    var keyRowsOnApplesGrid: Bool {
+        get { defaults?.bool(forKey: Key.keyRowsOnApplesGrid) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.keyRowsOnApplesGrid) }
+    }
+
     /// Settings › Labs › Quick accents: a held letter's callout opens on its language's
     /// preferred accent (Spanish "o" → "ó"), or the first variant after the key's own where the
     /// language has none, so letting go types it. Sliding still picks another, and the 123 and
@@ -513,6 +528,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.quickAccentsLaunchArgument) {
             quickAccents = true
+        }
+        if arguments.contains(Self.keyRowsOnApplesGridLaunchArgument) {
+            keyRowsOnApplesGrid = true
         }
         if arguments.contains(Self.smartContextLaunchArgument) {
             smartContextAutocorrect = true

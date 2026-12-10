@@ -1336,6 +1336,26 @@
         }
       }
     },
+    "Rows on Apple's grid" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按苹果键盘的行排列"
+          }
+        }
+      }
+    },
+    "On iPhone 16, 17 and 17 Pro, puts rows 1 to 3 where Apple's keyboard has them. The bottom row's keys are 4 pt shorter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 iPhone 16、17 和 17 Pro 上，把第 1 至第 3 行放到苹果键盘的位置。最下面一行的按键矮 4 pt"
+          }
+        }
+      }
+    },
     "Quick accents" : {
       "localizations" : {
         "zh-Hans" : {
