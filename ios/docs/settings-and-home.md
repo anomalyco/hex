@@ -45,8 +45,10 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   Into field when Type as I speak's is on, In bar when only Show what I say's is, Off when
   neither; picking one writes both, so the two together, which 1.0.4 allowed, keep working
   until another is picked); then Custom vocabulary (below the
-  switch while it's on: its list, then the **Word replacements** and **Words file** rows,
-  and **Undo last import** while an import can still be undone; see
+  switch while it's on: the **Vocabulary** row, how many terms the list holds, opening the
+  list on its own page, the same one Keyboard's Custom vocabulary row opens; then the
+  **Word replacements** and **Words file** rows, and **Undo last import** while an import
+  can still be undone; see
   [dictation.md](dictation.md#word-replacements-and-hex-words-files-settings--dictation--custom-vocabulary));
   under **Speech model**, **Model**: **Parakeet** (the
   default) or **Parakeet Ultra** (`SpeechModelChoice`, from Experiments until 2026-11-24, on
@@ -68,7 +70,8 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   Adaptive touch (on until turned off; below it while it is on, its status, Move key tap
   areas — on until turned off — and Reset touch learning), Swipe typing (with Swipe typing in
   more languages below it while it's on, on until turned off), Suggest swear words and Custom
-  vocabulary (Hex's custom vocabulary list, how many words it holds); under **Look and feel**,
+  vocabulary (Hex's custom vocabulary list, how many words it holds, opening its page: the
+  field to add a word or phrase on top, the newest term right under it); under **Look and feel**,
   Key pop-ups (Full only), Animate suggestions (Full only; off, the strip's words fade rather
   than spring into place), Haptics (the dictation bar uses it too; while it's on: Strength —
   Light, the default until you choose, Medium or Strong; choosing one plays a key tick at it —

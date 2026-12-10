@@ -548,8 +548,13 @@ post-tagger compound, email, 24-hour clock, and developer-token normalization wi
 
 Off by default.
 A local list of up to 100 names and phrases, applied to every engine, in the
-app and in-keyboard dictation. The full keyboard uses the same list whether or not the
-switch is on (Settings › Keyboard › Custom vocabulary edits it too; TestFlight build 56:
+app and in-keyboard dictation. While the switch is on, a **Vocabulary** row under it gives
+how many terms the list holds and opens the list on its own page (`CustomVocabularyPage`),
+with the field to add one on top and the newest term right under it (display order only:
+the list is stored, exported and matched oldest first). The list used to sit under the
+switch itself, where a long one pushed the rest of Dictation far down (a TestFlight report). The full
+keyboard uses the same list whether or not the
+switch is on (Settings › Keyboard › Custom vocabulary opens the same page; TestFlight build 56:
 "custom dictionary for uncommon programmer slang"): its words, and each word of a
 phrase, are never autocorrected away, a different case is put right on space ("github"
 → "GitHub"), the strip completes them before the dictionary's words ("kub" →
@@ -590,7 +595,7 @@ Parakeet's batch path gets no hint.
 
 ## Word replacements and Hex words files (Settings › Dictation › Custom vocabulary)
 
-While Custom vocabulary is on, its card adds two rows under the list (`HexWordsRows`), and
+While Custom vocabulary is on, its card adds two rows under the Vocabulary row (`HexWordsRows`), and
 **Undo last import** shows there whenever an import can still be undone. Off, nothing applies.
 The words are Android's (`words_*` strings), with "phone" as "iPhone".
 
