@@ -3563,6 +3563,7 @@ mod rolling_priority_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_capture_that_only_records_does_not_hold_capture_words() {
+        #[cfg(target_os = "macos")]
         let _recording = crate::audio::recording_environment::CaptureMarker::new();
         assert!(dictation_busy(), "the capture is recording");
         let started = Instant::now();
