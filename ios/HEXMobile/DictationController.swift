@@ -813,7 +813,10 @@ final class DictationController {
                 guard self.jobGeneration == captureGeneration, !Task.isCancelled else {
                     return
                 }
-                let formatted = stages.formatted
+                // Labs › Signature, read now so a toggle or text changed while it transcribed
+                // applies to this dictation: the transcript, the clipboard and the keyboard's
+                // result all carry the signed text, and the keyboard leaves it as it is.
+                let formatted = SignatureSettings().signed(stages.formatted)
                 self.recordingDuration = 0
                 self.transcript = formatted
                 if keyboardJobID == nil && !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

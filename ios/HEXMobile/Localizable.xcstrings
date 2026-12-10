@@ -1959,6 +1959,46 @@
         }
       }
     },
+    "Signature" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名"
+          }
+        }
+      }
+    },
+    "Add a line to the end of each dictation, such as “Sent from Hex”" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在每次听写末尾添加一行，例如“Sent from Hex”"
+          }
+        }
+      }
+    },
+    "Use one line" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用一行"
+          }
+        }
+      }
+    },
+    "Use 200 characters or fewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用不超过 200 个字符"
+          }
+        }
+      }
+    },
     "Learn how I type" : {
       "localizations" : {
         "zh-Hans" : {

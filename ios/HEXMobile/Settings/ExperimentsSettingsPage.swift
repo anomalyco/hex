@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › Labs: unfinished features grouped by domain (Dictation, Languages,
+/// Settings › Labs: unfinished features grouped by domain (Dictation, Output, Languages,
 /// Keyboard layout, Typing), off until turned on, except Adaptive touch, Shift key targets,
 /// Smart context autocorrect, Swipe typing in more languages, Trackpad haptics, and Steadier
 /// key haptics, which are on until turned off. They live in the App Group so the keyboard reads
@@ -12,6 +12,7 @@ struct ExperimentsSettingsPage: View {
     @State private var cleanupAvailability = AppleIntelligenceCleanupAvailability.current
     @State private var adaptiveTouchStatus = AdaptiveTouchStatus.sessionOnly
     @State private var confirmingTouchReset = false
+    @State private var signatureDraft = SignatureSettings().signedText
 
     private func toggleBinding(_ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> Binding<Bool> {
         Binding(
@@ -73,6 +74,7 @@ struct ExperimentsSettingsPage: View {
     var body: some View {
         SettingsPageScaffold(title: "Labs") {
             dictationSection
+            outputSection
             languagesSection
             ClipboardHistorySettingsSection(revision: $revision)
             layoutSection
@@ -208,6 +210,71 @@ struct ExperimentsSettingsPage: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .frame(minHeight: 50)
+    }
+
+    @ViewBuilder
+    private var outputSection: some View {
+        SettingsSectionHeader(title: "Output")
+
+        SettingsCard {
+            SettingsToggleRow(
+                title: String(localized: "Signature"),
+                detail: String(localized: "Add a line to the end of each dictation, such as “Sent from Hex”"),
+                isOn: toggleBinding(
+                    { SignatureSettings().isEnabled },
+                    { SignatureSettings().isEnabled = $0 }
+                )
+            )
+
+            if signatureOn {
+                SettingsDivider()
+                signatureTextRow
+            }
+        }
+    }
+
+    /// The saved line, or the draft while it could be saved: an invalid draft never replaces
+    /// it, as on desktop and Android. Empty saves, and appends nothing.
+    private var signatureTextRow: some View {
+        let problem = Signature.textProblem(signatureDraft)
+        return VStack(alignment: .leading, spacing: 4) {
+            TextField(Signature.defaultText, text: $signatureDraft)
+                .font(.body)
+                .foregroundStyle(HexTheme.textBase)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onChange(of: signatureDraft) { _, value in
+                    guard Signature.textProblem(value) == nil else { return }
+                    SignatureSettings().signedText = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                .accessibilityIdentifier("signature-text")
+                .accessibilityLabel(String(localized: "Signature"))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 38)
+                .background(
+                    HexTheme.layer01,
+                    in: RoundedRectangle(
+                        cornerRadius: HexTheme.controlRadius,
+                        style: .continuous
+                    )
+                )
+            if let problem {
+                Text(problem == .line
+                    ? String(localized: "Use one line")
+                    : String(localized: "Use 200 characters or fewer"))
+                    .font(.footnote)
+                    .foregroundStyle(HexTheme.textMuted)
+                    .accessibilityIdentifier("signature-text-problem")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: 50)
+    }
+
+    private var signatureOn: Bool {
+        _ = revision
+        return SignatureSettings().isEnabled
     }
 
     @ViewBuilder
