@@ -265,7 +265,12 @@ define_features! {
     MeetingLifecycleEvents => labs(meeting_lifecycle_events), "meeting-lifecycle-events", Meetings, Everyone, EVERY, 20261204;
     MeetingTags => labs(meeting_tags), "meeting-tags", Meetings, Everyone, EVERY, 20261210;
     HorizonTyping => labs(horizon_typing), "horizon-typing", Output, Everyone, MACOS, 20261208;
+<<<<<<< HEAD
     VocabularySpellings => labs(vocabulary_spellings), "vocabulary-spellings", Dictation, Everyone, EVERY, 20261209;
+=======
+    CohereSpellings => labs(cohere_spellings), "cohere-spellings", Dictation, Everyone, EVERY, 20261209;
+    SoundAlikeVocabulary => labs(sound_alike_vocabulary), "sound-alike-vocabulary", Dictation, Everyone, EVERY, 20261210;
+>>>>>>> 9a1852f6 (feat(labs): Sound-alike vocabulary spells names and split compounds as listed after every model)
 }
 
 impl Feature {

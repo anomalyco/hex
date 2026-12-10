@@ -417,6 +417,12 @@ pub(super) const KEYS: &[Key] = &[
          \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
     ),
     key(
+        "labs.sound_alike_vocabulary",
+        Kind::Bool,
+        "Labs: after a whole-clip run, names and split compounds a transcript spelled another way \
+         that sounds the same take their Vocabulary spelling",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \

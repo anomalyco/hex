@@ -409,6 +409,7 @@ fn main() -> Result<()> {
             model,
             warmups,
             runs,
+            bias,
         } => {
             let backend = match backend {
                 TranscriptionBenchmarkBackend::Onnx => transcription::benchmark::Backend::Onnx,
@@ -421,7 +422,7 @@ fn main() -> Result<()> {
                     }
                 }
             };
-            transcription::benchmark::run(&manifest, warmups, runs, backend)
+            transcription::benchmark::run(&manifest, warmups, runs, backend, bias)
         }
     }
 }

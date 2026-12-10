@@ -1097,19 +1097,6 @@
       "title": "Meeting events for other apps"
     },
     {
-      "added": "2026-12-10",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-tags",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown",
-      "title": "Meeting tags"
-    },
-    {
       "added": "2026-12-08",
       "group": "output",
       "groupTitle": "Output",
@@ -1124,14 +1111,27 @@
       "added": "2026-12-09",
       "group": "dictation",
       "groupTitle": "Dictation",
-      "id": "vocabulary-spellings",
+      "id": "cohere-spellings",
       "oses": [
         "macos",
         "windows",
         "linux"
       ],
-      "summary": "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings",
-      "title": "Misheard as for every model"
+      "summary": "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings",
+      "title": "Vocabulary for Cohere 2"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "sound-alike-vocabulary",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same",
+      "title": "Sound-alike vocabulary"
     }
   ]
 }

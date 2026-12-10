@@ -892,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_alike_vocabulary_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::SoundAlikeVocabulary;
+        assert_eq!(feature.name(), "sound-alike-vocabulary");
+        assert_eq!(feature.settings_key(), "labs.sound_alike_vocabulary");
+        assert_eq!(feature.title(), "Sound-alike vocabulary");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(
+            Feature::for_settings_key("labs.sound_alike_vocabulary"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
         let feature = Feature::MeetingLifecycleEvents;
         assert_eq!(feature.name(), "meeting-lifecycle-events");

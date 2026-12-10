@@ -360,6 +360,13 @@ pub fn vocabulary_spellings() -> bool {
     feature_on(Feature::VocabularySpellings)
 }
 
+/// Labs › Sound-alike vocabulary: after a whole-clip run, a name or split
+/// compound spelled another way that sounds the same takes its Vocabulary
+/// spelling (every OS; read as each run finishes).
+pub fn sound_alike_vocabulary() -> bool {
+    feature_on(Feature::SoundAlikeVocabulary)
+}
+
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
 /// Open vocabulary… (macOS; read each time the status item refreshes, as the
 /// menu opens, and by the menu's actions).
