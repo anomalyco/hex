@@ -348,6 +348,7 @@ final class FullKeyboardView: UIView {
             syncJoinsUnfoldedKeyboard()
             syncDvorakPunctuation()
             syncCommaPeriodKeys()
+            syncNoCommaKey()
             refreshEmojiKey()
             refreshLanguageSignals()
             syncLanguage()

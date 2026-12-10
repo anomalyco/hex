@@ -3816,6 +3816,70 @@ final class KeyboardLayoutTests: XCTestCase {
     private func describe(_ layout: KeyboardLayout) -> String {
         "\(layout.width)pt \(layout.orientation) \(layout.layer) \(layout.field) globe=\(layout.showsGlobe) \(layout.language) \(layout.posture)"
     }
+    /// Settings › Labs › No comma key (off by default): Hex's own comma goes and the period
+    /// stays — on the comma and period keys beside the space bar, where the space bar takes the
+    /// comma's width, and on the 123 and #+= pages' punctuation row, which keeps its period.
+    /// With the Lab off every layout is today's, key for key.
+    func testNoCommaKeyTakesTheHexCommaAndKeepsThePeriod() {
+        for layer in [KeyboardLayer.numbers, .symbols] {
+            let on = KeyboardLayout(width: 402, layer: layer, noCommaKey: true)
+            let off = KeyboardLayout(width: 402, layer: layer)
+            XCTAssertFalse(on.keys.contains { $0.label == "," }, "\(layer) keeps no comma")
+            XCTAssertTrue(on.keys.contains { $0.label == "." }, "\(layer) keeps its period")
+            XCTAssertEqual(on.keys.count, off.keys.count - 1, "\(layer): one key fewer")
+            // The row tiles the key area with the four keys it has left.
+            let bottom = on.keys.filter { $0.row == 2 && $0.character != nil }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertEqual(bottom.map(\.label), [".", "?", "!", "'"], "\(layer) punctuation row")
+            let was = off.keys.filter { $0.row == 2 && $0.character != nil }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertEqual(was.count, 5, "\(layer) had five")
+            // The row keeps its span between the page key and delete, so the four left are wider.
+            XCTAssertEqual(bottom.first?.hitFrame.minX ?? -1, was.first?.hitFrame.minX ?? -2, "\(layer): the row starts where it did")
+            XCTAssertEqual(bottom.last?.hitFrame.maxX ?? -1, was.last?.hitFrame.maxX ?? -2, "\(layer): and ends where it did")
+            XCTAssertGreaterThan(bottom[0].frame.width, was[0].frame.width + 1, "\(layer): the keys take the comma's width")
+            for (a, b) in zip(bottom, bottom.dropFirst()) {
+                XCTAssertEqual(a.hitFrame.maxX, b.hitFrame.minX, accuracy: 0.0001, "\(layer)")
+            }
+        }
+        // Beside the space bar: only the period is drawn, and space has the comma's width.
+        let both = KeyboardLayout(width: 402, commaPeriodKeys: true)
+        let periodOnly = KeyboardLayout(width: 402, commaPeriodKeys: true, noCommaKey: true)
+        XCTAssertNotNil(both.key(.character(",")), "Comma and period keys alone draw both")
+        XCTAssertNil(periodOnly.key(.character(",")), "no comma beside space")
+        XCTAssertNotNil(periodOnly.key(.character(".")), "the period stays")
+        XCTAssertGreaterThan(
+            periodOnly.key(.space)!.frame.width, both.key(.space)!.frame.width + 1,
+            "the space bar takes the comma's width"
+        )
+        // The split Duo: the period on the right half stays, the comma on the left goes.
+        let split = KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75, commaPeriodKeys: true, noCommaKey: true)
+        XCTAssertTrue(split.isSplit)
+        XCTAssertNil(split.key(.character(",")))
+        XCTAssertNotNil(split.key(.character(".")))
+        // Off, the layouts are exactly today's.
+        for width in portraitWidths {
+            for layer in layers {
+                XCTAssertEqual(
+                    KeyboardLayout(width: width, layer: layer, noCommaKey: false).keys,
+                    KeyboardLayout(width: width, layer: layer).keys,
+                    "\(width) \(layer) is unchanged with the Lab off"
+                )
+            }
+        }
+        // On, every keycap stays inside the keyboard and clear of its neighbours.
+        for width in portraitWidths {
+            for layer in layers {
+                let layout = KeyboardLayout(width: width, layer: layer, showsGlobe: true, showsEmoji: true, noCommaKey: true)
+                let bounds = CGRect(x: 0, y: 0, width: layout.width, height: layout.totalHeight)
+                for (i, a) in layout.keys.enumerated() {
+                    XCTAssertTrue(bounds.contains(a.frame), describe(layout) + " \(a.label)")
+                    for b in layout.keys[(i + 1)...] {
+                        XCTAssertFalse(a.frame.intersects(b.frame), describe(layout) + " \(a.label) × \(b.label)")
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 @MainActor
@@ -4073,6 +4137,20 @@ final class FullKeyboardSettingsTests: XCTestCase {
         settings.applyLaunchArguments(["HEX", FullKeyboardSettings.dvorakPunctuationLaunchArgument])
         XCTAssertTrue(settings.dvorakPunctuation)
         XCTAssertEqual(defaults.object(forKey: "experiments.dvorakPunctuation") as? Bool, true)
+    }
+
+    /// Settings › Labs › No comma key is off by default, keeps its App Group key
+    /// (`experiments.noCommaKey`), and `--experiment-no-comma-key` turns it on.
+    func testNoCommaKeyIsOffByDefault() throws {
+        let suite = "FullKeyboardSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.noCommaKey)
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).noCommaKey, "without the App Group")
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.noCommaKeyLaunchArgument])
+        XCTAssertTrue(settings.noCommaKey)
+        XCTAssertEqual(defaults.object(forKey: "experiments.noCommaKey") as? Bool, true)
     }
 
     /// Settings › Labs › Comma and period keys is off by default, keeps its App Group

@@ -71,6 +71,8 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-comma-period-keys` for Settings › Labs ›
     /// Comma and period keys.
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
+    /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
+    static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
     /// Simulator scenes pass `--experiment-row-one-numbers` for Settings › Labs ›
     /// Numbers on row 1.
     static let rowOneNumbersLaunchArgument = "--experiment-row-one-numbers"
@@ -113,6 +115,7 @@ struct FullKeyboardSettings {
         static let joinKeyboardWhenUnfolded = "experiments.joinKeyboardWhenUnfolded"
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
+        static let noCommaKey = "experiments.noCommaKey"
         static let rowOneNumbers = "experiments.rowOneNumbers"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
@@ -431,6 +434,16 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.commaPeriodKeys) }
     }
 
+    /// Settings › Labs › No comma key (off by default): the comma goes and the period stays,
+    /// wherever Hex draws a comma of its own — the comma and period beside the space bar
+    /// (`commaPeriodKeys`) and the 123 and #+= pages' punctuation row — with its width given
+    /// back to the space bar or the row beside it. A docked iPad's Apple rows keep their own
+    /// keys as Apple draws them. Stored as `experiments.noCommaKey`.
+    var noCommaKey: Bool {
+        get { defaults?.bool(forKey: Key.noCommaKey) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
+    }
+
     /// Settings › Labs › Numbers on row 1 (off by default): on an iPhone, 1 to 0 sit on the
     /// top-row letters and a pull straight down types them, as a docked iPad's key flicks do
     /// (`KeyboardFlicks.onPhone`); a long-press accent menu this touch opened closes for the
@@ -525,6 +538,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.commaPeriodKeysLaunchArgument) {
             commaPeriodKeys = true
+        }
+        if arguments.contains(Self.noCommaKeyLaunchArgument) {
+            noCommaKey = true
         }
         if arguments.contains(Self.rowOneNumbersLaunchArgument) {
             rowOneNumbers = true
