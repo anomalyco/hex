@@ -51,6 +51,10 @@ final class KeyboardParakeet {
     private var notedLaunch = false
     private var memoryWarnedAt: Date?
     private var isTranscribing = false
+    /// A live-words read (`preview`) still running, which the dictation's own read waits for.
+    private var previewInFlight: Task<String?, Never>?
+    /// The dictation's own read is waiting for `previewInFlight`: no new live-words read starts.
+    private var dictationWaiting = false
     private var releasesAfterTranscription = false
     private var lastNote = ""
 
@@ -247,6 +251,14 @@ final class KeyboardParakeet {
     /// without the room it needs, nothing heard, or an error.
     func transcribe(_ url: URL, audioSeconds: Double) async -> Transcript? {
         guard let choice = Self.choice() else { return nil }
+        // A live-words read still running ends first, so the dictation never goes to Apple's
+        // speech recognition for it; no new one starts meanwhile (talk, Send, talk keeps the
+        // capture and its live words going).
+        if let preview = previewInFlight {
+            dictationWaiting = true
+            _ = await preview.value
+            dictationWaiting = false
+        }
         let before = Self.memory()
         func fallback(_ reason: String) -> Transcript? {
             KeyboardProbeLog.shared.write("parakeet: dictation engine=apple (\(reason)) audio=\(String(format: "%.1f", audioSeconds)) s \(before)")
@@ -304,6 +316,52 @@ final class KeyboardParakeet {
         } catch {
             _ = sampler.stop()
             return fallback("\(choice.label) failed: \(error)")
+        }
+    }
+
+    /// Whether the dictation starting now would be read by Parakeet, so live words can come
+    /// from it too (Settings › Labs › Live words from the speech model): the model the keyboard
+    /// would use is loaded, and the 14-language model isn't taking over.
+    var readsLiveWords: Bool {
+        guard ParakeetLiveWordsSettings().isEnabled, !KeyboardCohereNano.wantsTakeover(),
+              let choice = Self.choice(), let loaded else { return false }
+        return loaded.multilingual == choice.multilingual
+    }
+
+    /// Live words: the recording so far (16 kHz) read with the loaded model, or nil when it
+    /// can't run now (the model not loaded, another read running, past `longestAudio`, short of
+    /// memory, or an error). `reuse` is the recording's, so windows already read aren't decoded
+    /// again. The dictation's own read (`transcribe`) waits for one still running.
+    func preview(_ samples: [Float], reuse: BatchWindowReuseContext) async -> String? {
+        guard let choice = Self.choice(), let loaded, loaded.multilingual == choice.multilingual,
+              !isTranscribing, !dictationWaiting else { return nil }
+        let seconds = Double(samples.count) / ParakeetLiveWords.sampleRate
+        let memory = Self.memory()
+        guard KeyboardParakeetBudget.allowsTranscription(
+            footprint: memory.footprint, available: memory.available, audioSeconds: seconds
+        ) else { return nil }
+        isTranscribing = true
+        let manager = loaded.manager
+        let read = Task { [weak self] () -> String? in
+            // Cleared before the read's value is seen, so `transcribe` waiting on it finds no read running.
+            defer { self?.endPreview() }
+            let layers = await manager.decoderLayerCount
+            var state = TdtDecoderState.make(decoderLayers: layers)
+            guard let result = try? await manager.transcribe(samples, decoderState: &state, reuse: reuse) else {
+                return nil
+            }
+            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        previewInFlight = read
+        return await read.value
+    }
+
+    private func endPreview() {
+        previewInFlight = nil
+        isTranscribing = false
+        if releasesAfterTranscription {
+            releasesAfterTranscription = false
+            release(reason: "memory warning")
         }
     }
 

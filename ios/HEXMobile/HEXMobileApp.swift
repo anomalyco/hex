@@ -20,6 +20,7 @@ struct HEXMobileApp: App {
         GreeklishSettings().applyLaunchArguments()
         TwoLanguageDictationSettings().applyLaunchArguments()
         ShowWhatGoesInSettings().applyLaunchArguments()
+        ParakeetLiveWordsSettings().applyLaunchArguments()
         VoiceIsolationSettings().applyLaunchArguments()
         WhileDictatingAudioSettings().applyLaunchArguments()
         MultilingualParakeetSettings().applyLaunchArguments()

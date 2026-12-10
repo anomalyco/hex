@@ -4861,6 +4861,26 @@
         }
       }
     },
+    "Live words from the speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用语音模型显示实时文字"
+          }
+        }
+      }
+    },
+    "The words over the keys come from the speech model that writes your text, so they read like what goes in. Uses more battery while you dictate." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键上方的文字来自写出你文字的语音模型，读起来与插入的文字一致。听写时更耗电。"
+          }
+        }
+      }
+    },
     "Two-language dictation" : {
       "localizations" : {
         "zh-Hans" : {

@@ -72,7 +72,7 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   by default) with its Typing logs viewer while it's on; last, under **Feedback**, what
   Send feedback sends and when (only in a build with a report key).
 - **Labs**, in five groups: **Dictation**: While dictating, Two-language dictation, Show what goes in,
-  Voice isolation and Clean up with Apple Intelligence;
+  Live words from the speech model, Voice isolation and Clean up with Apple Intelligence;
   **Output**: Signature (below the switch while it's on, its one line, at most 200 characters,
   empty appending nothing; on, every normal dictation in the app and in the keyboard ends with
   it on a line of its own, and one it already ends with is not added twice);
