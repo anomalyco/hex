@@ -233,6 +233,11 @@
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji search</string>
     <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
+    <!-- Labs › Keyboard › Emoji favourites: a row of pinned emoji above the picker's grid. -->
+    <string name="emoji_favourites">Emoji favourites</string>
+    <string name="emoji_favourites_detail">A row above the emoji picker: the emoji you pin first, then the ones you use most. Hold an emoji in the row to pin it or unpin it</string>
+    <string name="emoji_favourites_hold_pin">%1$s, hold to pin</string>
+    <string name="emoji_favourites_hold_unpin">%1$s, favourite, hold to unpin</string>
     <string name="imported_words">SwiftKey words</string>
     <string name="imported_words_detail">Suggests the words SwiftKey learned from you, from its export. Stays on this phone.</string>
     <string name="imported_words_import">Import words…</string>

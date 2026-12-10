@@ -120,6 +120,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var talkingKey: KeyCap? = null
     // The emoji panel: AndroidX's picker where the strip and the letter rows are, then ABC, space and delete.
     private var picker: EmojiPickerView? = null
+    // Labs › Keyboard › Emoji favourites: the pinned and most used emoji, in one row above the picker's grid.
+    private var favourites: EmojiFavouritesRow? = null
     private val emojiBottom = KeyRowLayout(context, 10f, side, gap, insetTop, insetBottom + bottomExtra)
     var emojiOpen = false
         private set
@@ -800,7 +802,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         val bar = if (ime.feedback.emojiSearch) px(EmojiSearchBar.HEIGHT) else 0
         val bars = searchBar ?: if (bar > 0) EmojiSearchBar(context, quiet, caps.key) { beginSearch() }.also { searchBar = it; addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, bar)) } else null
         bars?.visibility = if (bar > 0) VISIBLE else GONE
-        val gridHeight = height - bar
+        // Labs › Keyboard › Emoji favourites: one row of emoji above the grid, the panel's height unchanged; nothing to
+        // offer yet, and the grid keeps the whole panel.
+        val favs = favouritesRow(px(EmojiFavourites.HEIGHT))
+        val gridHeight = height - bar - if (favs?.shown == true) px(EmojiFavourites.HEIGHT) else 0
         val p = picker?.also { it.setRecentEmojiProvider(recents); it.post { it.toTop() } } ?: EmojiPickerView(ContextThemeWrapper(context, R.style.HexEmoji)).also { p ->
             p.setRecentEmojiProvider(recents)
             p.setOnEmojiPickedListener { item ->
@@ -808,7 +813,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
                 ime.engine.type(item.emoji)
             }
-            picker = p; addView(p, if (searchBar != null) 1 else 0, LayoutParams(LayoutParams.MATCH_PARENT, gridHeight))
+            picker = p; addView(p, headerCount(), LayoutParams(LayoutParams.MATCH_PARENT, gridHeight))
         }
         if (pickerSized != gridHeight) {
             // Square cells about Gboard's size: nine across in portrait, more when turned. The picker sizes its rows
@@ -829,10 +834,45 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (searching) endSearch()
         cancelGestures()
         picker?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
+        favourites?.visibility = GONE
         rows.visibility = VISIBLE; bottom.visibility = VISIBLE
         emojiOpen = false
     }
     private val recents by lazy { RecentEmoji(context) { ime.engine.learnsTyping } }
+
+    /** Where the grid goes: after the search bar and the favourites row, the ones that are there. They are always the
+     * panel's first views, so counting them gives the index. */
+    private fun headerCount() = listOfNotNull(searchBar, favourites).count { it.parent === this }
+
+    /** Labs › Keyboard › Emoji favourites' row at [height] (0: the lab is off, or there is nothing to offer yet): the
+     * emoji you pinned, then the ones you use most, in the panel's first view after its search bar. A tap types one, a
+     * hold pins or unpins it. */
+    private fun favouritesRow(height: Int): EmojiFavouritesRow? {
+        if (ime.feedback.emojiFavourites) {
+            val row = favourites ?: EmojiFavouritesRow(context, quiet).also { row ->
+                row.onPick = { emoji ->
+                    tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
+                    ime.engine.type(emoji)
+                    recents.recordSelection(emoji)
+                    row.show(EmojiFavourites.chips(ime.feedback.pinnedEmoji, recents.recent()))
+                }
+                row.onToggle = { emoji ->
+                    tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
+                    ime.feedback.pinnedEmoji = EmojiFavourites.toggle(ime.feedback.pinnedEmoji, emoji)
+                    row.show(EmojiFavourites.chips(ime.feedback.pinnedEmoji, recents.recent()))
+                }
+                favourites = row
+                addView(row, if (searchBar != null) 1 else 0, LayoutParams(LayoutParams.MATCH_PARENT, height))
+            }
+            row.show(EmojiFavourites.chips(ime.feedback.pinnedEmoji, recents.recent()))
+            row.layoutParams.height = height
+            row.requestLayout()
+            return row
+        }
+        // The lab off: no pins are read and the row is gone, so the panel is the picker's alone.
+        favourites?.visibility = GONE
+        return null
+    }
 
     /** Labs › Keyboard › Emoji search opens from the panel's bar: the keys come back under its field and type into it,
      * the results take the panel's extra height above it, so the keyboard keeps its height. */
@@ -847,7 +887,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         view.size(maxOf(searchGrow, px(KeyboardMetrics.EMOJI_CELL)), searchStrip)
         ime.engine.searchEmoji(EmojiQuery(changed = { refreshSearch() }, done = ::endSearch))
         ime.emojiSearchOpen(true)
-        picker?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
+        picker?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE; favourites?.visibility = GONE
         view.visibility = VISIBLE; rows.visibility = VISIBLE; bottom.visibility = if (current?.pad == null) VISIBLE else GONE
         refreshSearch()
         ime.emojiSearchIndex.load { post { refreshSearch() } }
@@ -863,6 +903,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // The panel's Recently used row again, with what the search picked.
         picker?.setRecentEmojiProvider(recents)
         picker?.visibility = VISIBLE; emojiBottom.visibility = VISIBLE; searchBar?.visibility = VISIBLE
+        favourites?.visibility = if (favourites?.shown == true) VISIBLE else GONE
     }
 
     /** The results for the query as typed: your recent emoji first while it is empty, else the index's best matches,
