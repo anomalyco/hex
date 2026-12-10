@@ -267,6 +267,13 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         set(value) { prefs.edit().putString(KEY_COLOR, value.key).apply() }
     /** The colours the keys are drawn in: [keyColor] while the lab is on, else Automatic. */
     val drawnKeyColor get() = if (keyColors) keyColor else KeyColor.Automatic
+    /** Labs › Keyboard › Hardware keyboard: with a Bluetooth or USB keyboard attached, Hex keeps a strip with the mic
+     * and the suggestions instead of letting Android hide the whole input view, and reads the physical keys' typing
+     * through its own autocorrect ([ly.anoma.hex.keyboard.HardwareKeyboard]). Off by default; off, no physical key is
+     * read and the input view is Android's to hide. */
+    var hardwareKeyboard: Boolean
+        get() = prefs.getBoolean(HARDWARE_KEYBOARD, false)
+        set(value) { prefs.edit().putBoolean(HARDWARE_KEYBOARD, value).apply() }
     /** Labs › Keyboard › Test keyboard on Home: the practice field moves from Keyboard to Home (#2801). Off by default. */
     var testKeyboardOnHome: Boolean
         get() = prefs.getBoolean(TEST_KEYBOARD_ON_HOME, false)
@@ -336,6 +343,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val KEY_VIBRATION_PERCENT = "keyVibrationPercent"
         const val KEY_COLORS = "keyColors"
         const val KEY_COLOR = "keyColor"
+        const val HARDWARE_KEYBOARD = "hardwareKeyboard"
         const val TEST_KEYBOARD_ON_HOME = "testKeyboardOnHome"
     }
 }
