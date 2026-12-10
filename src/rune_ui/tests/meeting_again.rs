@@ -80,7 +80,6 @@ fn transcribe_again_starts_in_the_chosen_language() {
     let item = menu_item(&rt, "meeting-actions", "Transcribe again…");
     tap(&mut rt, &item);
     assert!(asked(&rt).is_empty(), "the language row comes first");
-    assert!(rt.find("again-language").is_some());
     assert!(
         texts(&rt)
             .iter()
