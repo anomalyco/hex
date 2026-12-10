@@ -133,6 +133,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+  Typing insights lists the words you fix most so any pair can be edited or
+  removed on its own without erasing everything.
 - **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
   words space leaves alone and reads your slips as ("moonquikl" becomes "moonquill"),
   10,000 at most. A word gets there two ways. Kept over an autocorrection (tapping what
