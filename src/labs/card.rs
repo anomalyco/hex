@@ -38,6 +38,7 @@ impl Feature {
             Self::PickerSortFilter => "Sort and filter models",
             Self::SidedChords => "Left and right keys",
             Self::TapOrHold => "Tap or hold",
+            Self::IgnoreDoublePresses => "Ignore double presses",
             Self::DoubleTapModifiers => "Double-tap Option, Command, or Globe",
             Self::BenchmarkDetails => "Model test details",
             Self::ParakeetUltra => "Parakeet Ultra",
@@ -211,6 +212,9 @@ impl Feature {
             }
             Self::TapOrHold => {
                 "In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops."
+            }
+            Self::IgnoreDoublePresses => {
+                "In Toggle mode, a second press of the dictation shortcut within a quarter second does nothing, for mice and keys that sometimes click twice"
             }
             Self::DoubleTapModifiers => {
                 "In Double-tap mode, tap a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key, twice to dictate"

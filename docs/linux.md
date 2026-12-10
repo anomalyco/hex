@@ -632,6 +632,13 @@ and stopping while idle do nothing, so key repeat is
 harmless. Start and stop bypass Hold, Toggle, and double-tap: start records,
 stop finishes. A shortcut press also finishes a recording a command started.
 
+With **Labs › Ignore double presses** on (`labs.ignore_double_presses`, off
+by default), a Toggle-mode dictation shortcut press within 250 ms of that
+shortcut's last press that started or stopped a recording does nothing, even when a release
+came between. It is for a mouse button or key that sometimes clicks twice,
+which would otherwise stop a recording and start a new one at once (#3810).
+Hold, Double-tap, and `hex` commands are unchanged.
+
 In **Tap** mode, a **Cancel** shortcut (Escape by default) throws away the
 recording: nothing is pasted or saved, and dictations already transcribing
 still finish. On X11, Hex grabs that key only while a recording runs, so it

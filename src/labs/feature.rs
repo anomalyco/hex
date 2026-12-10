@@ -275,6 +275,7 @@ define_features! {
     MeetingRetranscribe => labs(meeting_retranscribe), "meeting-retranscribe", Meetings, Everyone, EVERY, 20261210;
     ShortcutPicksMode => labs(shortcut_picks_mode), "shortcut-picks-mode", Shortcuts, Everyone, MACOS, 20261210;
     HistoryActions => labs(history_actions), "history-actions", History, Everyone, EVERY, 20261210;
+    IgnoreDoublePresses => labs(ignore_double_presses), "ignore-double-presses", Shortcuts, Everyone, LINUX, 20261210;
 }
 
 impl Feature {

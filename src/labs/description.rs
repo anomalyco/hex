@@ -89,6 +89,9 @@ impl Feature {
             Self::TapOrHold => {
                 "In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops."
             }
+            Self::IgnoreDoublePresses => {
+                "In Toggle mode, a dictation shortcut press within a quarter second of the one that started or stopped dictation does nothing, even after a release, so a mouse button that clicks twice can't stop and restart a recording. Hold and Double-tap are unchanged (Linux)"
+            }
             Self::DoubleTapModifiers => {
                 "Double-tap mode also accepts a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key: tap it twice to dictate"
             }

@@ -620,6 +620,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: in Toggle mode, a press held past the hold threshold dictates until it lifts; a short tap still starts and stops (macOS)",
     ),
     key(
+        "labs.ignore_double_presses",
+        Kind::Bool,
+        "Labs: in Toggle mode, a dictation shortcut press within a quarter second of the last one that started or stopped dictation does nothing (Linux)",
+    ),
+    key(
         "labs.double_tap_modifiers",
         Kind::Bool,
         "Labs: Double-tap shortcut mode accepts a shortcut without a key, one or more \
