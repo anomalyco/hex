@@ -1193,6 +1193,204 @@ final class SpokenCleanupRulesTests: XCTestCase {
         XCTAssertEqual(vocabularyTagged, "let's get Five Guys and 20 bucks", "the vocabulary's words stay, the rest goes into digits")
     }
 
+    func testEngineWrittenPoundAmountsBecomeWordsByRegionAndWeightContext() async throws {
+        let us = Locale(identifier: "en_US")
+        let ca = Locale(identifier: "en_CA")
+        let au = Locale(identifier: "en_AU")
+        let ie = Locale(identifier: "en_IE")
+        let gb = Locale(identifier: "en_GB")
+
+        // The tester's report (Casual style): "this year I lost 30 pounds" heard as "£30".
+        let casualUS = DictationPipeline(
+            style: .casual,
+            language: "en-US",
+            numbersAsDigits: true,
+            cleanupTagger: false,
+            locale: us
+        )
+        let casualResult = await casualUS.run("This year I lost £30")
+        XCTAssertEqual(casualResult.formatted, "this year i lost 30 pounds")
+
+        let casualGB = DictationPipeline(
+            style: .casual,
+            language: "en-GB",
+            numbersAsDigits: true,
+            cleanupTagger: false,
+            locale: gb
+        )
+        let casualGBResult = await casualGB.run("This year I lost £30")
+        XCTAssertEqual(casualGBResult.formatted, "this year i lost 30 pounds")
+
+        // Non-GBP regions rewrite engine-written pound amounts in digits + words.
+        for locale in [us, ca, au, ie] {
+            for (heard, written) in [
+                ("This year I lost £30", "This year I lost 30 pounds"),
+                ("It cost £30.", "It cost 30 pounds."),
+                ("I lost £1.", "I lost 1 pound."),
+                ("It weighs £2.50.", "It weighs 2.50 pounds."),
+                ("The crate is £1,200.", "The crate is 1,200 pounds."),
+                ("It weighs £30 million.", "It weighs 30 million pounds."),
+                ("It weighs £1 million.", "It weighs 1 million pounds."),
+                ("I weigh £200.", "I weigh 200 pounds."),
+                ("I lost £30 and 5 ounces.", "I lost 30 pounds and 5 ounces."),
+                ("I lost £30 and five ounces.", "I lost 30 pounds and 5 ounces."),
+                ("Down (£30) already.", "Down (30 pounds) already."),
+                ("Change of -£30.", "Change of -30 pounds."),
+                ("I lost £30 pounds.", "I lost 30 pounds."),
+            ] {
+                XCTAssertEqual(
+                    SpokenNumbers.digits(in: heard, language: "en-US", locale: locale),
+                    written,
+                    "\(locale.identifier): \(heard)"
+                )
+            }
+        }
+
+        // GBP regions keep currency amounts as £, rewriting only after weight words.
+        for (heard, written) in [
+            ("This year I lost £30.", "This year I lost 30 pounds."),
+            ("I want to lose £10.", "I want to lose 10 pounds."),
+            ("She loses £1 a week.", "She loses 1 pound a week."),
+            ("I'm losing £2.50 a month.", "I'm losing 2.50 pounds a month."),
+            ("He gained £15.", "He gained 15 pounds."),
+            ("Try to gain £5.", "Try to gain 5 pounds."),
+            ("It gains £1,200 of ballast.", "It gains 1,200 pounds of ballast."),
+            ("Gaining £8 was tough.", "Gaining 8 pounds was tough."),
+            ("I weigh £200.", "I weigh 200 pounds."),
+            ("It weighs £30 million.", "It weighs 30 million pounds."),
+            ("The box weighed £1.", "The box weighed 1 pound."),
+            ("Weighing £180 feels great.", "Weighing 180 pounds feels great."),
+            ("I put on £10.", "I put on 10 pounds."),
+            ("He puts on £5 every winter.", "He puts on 5 pounds every winter."),
+            ("Putting on £12 helped.", "Putting on 12 pounds helped."),
+            // Case-insensitive and up to two modifiers / two-word approximators between.
+            ("Lost £30 this year.", "Lost 30 pounds this year."),
+            ("I lost about £30.", "I lost about 30 pounds."),
+            ("I lost around £30.", "I lost around 30 pounds."),
+            ("I lost over £30.", "I lost over 30 pounds."),
+            ("I lost nearly £30.", "I lost nearly 30 pounds."),
+            ("I lost almost £30.", "I lost almost 30 pounds."),
+            ("I lost just over £30.", "I lost just over 30 pounds."),
+            ("I gained back about £10.", "I gained back about 10 pounds."),
+            ("I put on more than £10.", "I put on more than 10 pounds."),
+            ("It weighs close to £200.", "It weighs close to 200 pounds."),
+            ("Weighing at least £150.", "Weighing at least 150 pounds."),
+            ("I lost £20 to £30.", "I lost 20 pounds to 30 pounds."),
+        ] {
+            XCTAssertEqual(
+                SpokenNumbers.digits(in: heard, language: "en-GB", locale: gb),
+                written,
+                "en_GB: \(heard)"
+            )
+        }
+
+        // GBP keeps non-weight currency amounts and breaks on punctuation or non-modifier words.
+        for unchanged in [
+            "It cost £30.",
+            "It cost about £30.",
+            "I paid £1,200.",
+            "£30 is a lot.",
+            "I lost my £30.",
+            "I lost the £30.",
+            "I lost. £30 was the bet.",
+            "I lost, £30 was the bet.",
+            "I lost\n£30 was the bet.",
+        ] {
+            XCTAssertEqual(
+                SpokenNumbers.digits(in: unchanged, language: "en-GB", locale: gb),
+                unchanged,
+                "en_GB unchanged: \(unchanged)"
+            )
+        }
+
+        // Text that must never change in either region.
+        for locale in [us, gb] {
+            for unchanged in [
+                "It cost $30.",
+                "It cost €30.",
+                "This year I lost 30 pounds.",
+                "Use the £ symbol.",
+                "Press £ 30.",
+                "Budget is £30k.",
+            ] {
+                XCTAssertEqual(
+                    SpokenNumbers.digits(in: unchanged, language: "en-US", locale: locale),
+                    unchanged,
+                    "\(locale.identifier) unchanged: \(unchanged)"
+                )
+            }
+        }
+
+        // Non-English stays unchanged.
+        XCTAssertEqual(
+            SpokenNumbers.digits(in: "Ça coûte £30.", language: "fr-FR", locale: us),
+            "Ça coûte £30."
+        )
+        XCTAssertEqual(
+            SpokenNumbers.digits(in: "Cuesta £30.", language: "es-ES", locale: us),
+            "Cuesta £30."
+        )
+
+        // Custom vocabulary and word replacements protect matching pound amounts.
+        XCTAssertEqual(
+            SpokenNumbers.digits(in: "This year I lost £30.", language: "en-US", protectedTerms: ["£30"], locale: us),
+            "This year I lost £30."
+        )
+        XCTAssertEqual(
+            SpokenNumbers.digits(in: "Join the £100 club and lose £20.", language: "en-US", protectedTerms: ["£100 Club"], locale: us),
+            "Join the £100 club and lose 20 pounds."
+        )
+        let vocabPipeline = await DictationPipeline(
+            style: .polished,
+            language: "en-US",
+            vocabulary: ["£5"],
+            numbersAsDigits: true,
+            cleanupTagger: false,
+            locale: us
+        ).run("It cost £5 and £30")
+        XCTAssertEqual(vocabPipeline.tagged, "It cost £5 and 30 pounds")
+
+        let replacementPipeline = await DictationPipeline(
+            style: .polished,
+            language: "en-US",
+            replacements: [DictationCorrection(heard: "thirty quid", meant: "£30")],
+            numbersAsDigits: true,
+            cleanupTagger: false,
+            locale: us
+        ).run("It cost thirty quid")
+        XCTAssertEqual(replacementPipeline.tagged, "It cost £30")
+
+        // Numbers as digits off and Verbatim both leave engine-written pound amounts alone.
+        let numbersOff = await DictationPipeline(
+            style: .casual,
+            language: "en-US",
+            numbersAsDigits: false,
+            cleanupTagger: false,
+            locale: us
+        ).run("This year I lost £30")
+        XCTAssertEqual(numbersOff.formatted, "this year i lost £30")
+
+        let verbatim = await DictationPipeline(
+            style: .verbatim,
+            language: "en-US",
+            numbersAsDigits: true,
+            cleanupTagger: false,
+            locale: us
+        ).run("This year I lost £30")
+        XCTAssertEqual(verbatim.formatted, "This year I lost £30")
+
+        // If cleanup tagging rewrites "30 pounds" into "£30" (or drops a filler before "£30"),
+        // the pipeline still writes it back as words.
+        let afterCleanup = await DictationPipeline(
+            style: .casual,
+            language: "en-US",
+            numbersAsDigits: true,
+            cleanupTagger: true,
+            locale: us
+        ).run("This year I lost 30 pounds", cleanupOverride: { _ in "This year I lost £30" })
+        XCTAssertEqual(afterCleanup.formatted, "this year i lost 30 pounds")
+    }
+
     /// Every style but Verbatim keeps the address whole: no capital after its dots, none on
     /// it at a sentence start, and no full stop after an address said alone.
     func testStylesKeepAnAddressWhole() {
