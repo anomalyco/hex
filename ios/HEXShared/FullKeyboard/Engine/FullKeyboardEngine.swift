@@ -88,8 +88,8 @@ final class FullKeyboardEngine {
     /// The first letters' frequencies, the costliest to add up (every word), kept apart.
     var wordStartMass: [Double]??
 
-    private(set) var activeAccentMenu: AccentMenu?
-    private var activeAccentTouchID: Int?
+    var activeAccentMenu: AccentMenu?
+    var activeAccentTouchID: Int?
     /// The callout cell under the finger when it opened. Apple's callout keeps the key's own
     /// character selected until the finger moves into another cell (iOS 27.2: held and let go
     /// at the screen's edge, where the callout shifts so another cell is under the finger, it
@@ -983,27 +983,6 @@ final class FullKeyboardEngine {
     }
 
     /// A selection finger is over: its touch goes with it, the space bar's trackpad touch too.
-    func removeSelectionTouch(_ id: Int) {
-        touches.removeValue(forKey: id)
-        touchOrder.removeAll { $0 == id }
-    }
-
-    func cancelAllTouches() {
-        let hadTouches = !touches.isEmpty || activeAccentMenu != nil || isSwiping || trackpadSelectionState.session != nil
-        trackpadSelectionState.session = nil
-        touches.removeAll()
-        touchOrder.removeAll()
-        isSwiping = false
-        swipePreview = nil
-        activeAccentMenu = nil
-        activeAccentTouchID = nil
-        if shift.isHeld {
-            shift.shiftUp()
-            logState("cancel")
-        }
-        if hadTouches { onChange?() }
-    }
-
     // MARK: - Delete
 
     /// The delete key repeats after 360 ms, accelerates at 850 ms, and removes whole words after 1.4 s.
