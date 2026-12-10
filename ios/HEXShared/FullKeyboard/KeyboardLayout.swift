@@ -646,6 +646,10 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
     /// even where the space bar has no room and they are skipped, so a bar too narrow is key for
     /// key the same either way.
     let commaPeriodKeys: Bool
+    /// Settings › Labs › No comma key: the comma is left off everywhere Hex draws one of its own
+    /// (the keys beside space above, and the 123 and #+= pages' punctuation row), and the period
+    /// stays. A docked iPad's Apple rows keep the keys Apple draws.
+    let noCommaKey: Bool
     /// Where the Hex key sits: Settings › Keyboard › Hex key picks the strip's trailing
     /// (Right) or leading (Left) end.
     let hexPlacement: HexKeyPlacement
@@ -676,6 +680,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         joinsUnfoldedKeyboard: Bool = false,
         dvorakPunctuation: Bool = false,
         commaPeriodKeys: Bool = false,
+        noCommaKey: Bool = false,
         availableHeight: CGFloat? = nil
     ) {
         self.width = width
@@ -701,6 +706,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         // and not where Dvorak punctuation already puts comma and period on row 1.
         self.commaPeriodKeys = commaPeriodKeys && pad == nil && layer == .letters && field == .text
             && !self.dvorakPunctuation
+        self.noCommaKey = noCommaKey
         let innerWidth = width - 2 * self.horizontalInset
         var metrics = KeyboardMetrics.for(
             orientation, innerWidth: innerWidth, posture: posture, windowInset: windowInset, phoneSize: phoneSize, pad: pad,
@@ -743,7 +749,8 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 letters: letters,
                 hexPlacement: hexPlacement,
                 dvorakPunctuation: self.dvorakPunctuation,
-                commaPeriodKeys: self.commaPeriodKeys
+                commaPeriodKeys: self.commaPeriodKeys,
+                noCommaKey: self.noCommaKey
             )
             self.keys = built.keys
             self.split = built.split
@@ -762,7 +769,8 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 posture: posture,
                 joinedUnfoldedWide: joinsUnfoldedKeyboard && posture == .unfoldedWide && orientation == .portrait,
                 dvorakPunctuation: self.dvorakPunctuation,
-                commaPeriodKeys: self.commaPeriodKeys
+                commaPeriodKeys: self.commaPeriodKeys,
+                noCommaKey: self.noCommaKey
             )
             // Settings › Labs › Numbers on row 1: an iPhone's top-row letters flick 1 to 0 (a
             // docked iPad's flicks come from its own rows, `KeyboardPadRows`).
@@ -984,17 +992,22 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         max(10, rows.prefix(2).map(\.count).max() ?? 10)
     }
 
+    /// `noComma: true` is Settings › Labs › No comma key: the punctuation row keeps its head, the
+    /// period, and loses its comma, the four keys left spreading over the row's width.
     static func characterRows(
         for layer: KeyboardLayer,
         language: KeyboardLanguage = .english,
-        letters: KeyboardLetterLayout? = nil
+        letters: KeyboardLetterLayout? = nil,
+        noComma: Bool = false
     ) -> [[String]] {
         // Greek's pages, as the system Greek keyboard shows them: ; is its question mark, so it
         // takes ?'s key on both, the ano teleia · takes ;'s key on 123, and ? takes |'s on #+=.
         let greek = language == .greek
         // Ukrainian's apostrophe key on both pages is ʼ (U+02BC), as on the system Ukrainian
         // keyboard (iOS 26.2 to 27.2 simulators), holding ʼ's options (`letterHolds`).
-        let punctuation = [".", ",", greek ? ";" : "?", "!", language == .ukrainian ? "\u{02BC}" : "'"]
+        let punctuation = (noComma
+            ? [".", greek ? ";" : "?", "!", language == .ukrainian ? "\u{02BC}" : "'"]
+            : [".", ",", greek ? ";" : "?", "!", language == .ukrainian ? "\u{02BC}" : "'"])
         switch layer {
         case .letters:
             return language.letterRows(language.offered(letters))
@@ -1032,10 +1045,11 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         posture: KeyboardPosture,
         joinedUnfoldedWide: Bool,
         dvorakPunctuation: Bool,
-        commaPeriodKeys: Bool
+        commaPeriodKeys: Bool,
+        noCommaKey: Bool = false
     ) -> [KeyboardKey] {
         let innerWidth = width - 2 * inset
-        let rows = characterRows(for: layer, language: language, letters: letters)
+        let rows = characterRows(for: layer, language: language, letters: letters, noComma: noCommaKey)
         let dvorak = layer == .letters && letters == .dvorak
         // Settings › Labs › Dvorak punctuation: on the joined keyboard, row 1 keeps `,` and `.`
         // across plain text, web search, URL and email fields so `.` never jumps between row 1
@@ -1290,7 +1304,9 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         // Settings › Labs › Comma and period keys: a comma just left of the space bar and
         // a period just right of it, taking their width from it, where the bar still holds a
         // letter-wide key and a space besides both.
-        if commaPeriodKeys { Self.addCommaPeriodKeys(to: &drawn, keyWidth: referenceW, gap: m.gap) }
+        if commaPeriodKeys {
+            Self.addCommaPeriodKeys(to: &drawn, keyWidth: referenceW, gap: m.gap, comma: !noCommaKey)
+        }
 
         // Touch targets: split every gap down the middle; outer keys reach the edges, and row 1
         // the gap under the strip (or the strip's bottom band).

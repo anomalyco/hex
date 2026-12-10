@@ -84,6 +84,17 @@ extension FullKeyboardView {
         setNeedsLayout()
     }
 
+    /// Settings › Labs › No comma key: the comma goes and the period stays, on the keys beside
+    /// space and on the 123 and #+= pages.
+    func syncNoCommaKey() {
+        let on = FullKeyboardSettings().noCommaKey
+        guard engine.noCommaKey != on else { return }
+        plane.cancelAllTouches()
+        dismissStyleMenu()
+        engine.noCommaKey = on
+        setNeedsLayout()
+    }
+
     /// Settings › Labs › Smart context autocorrect: while its switch is on, on an iPhone that
     /// runs it, the keys read the neural typing model (which answers only once the keyboard
     /// has loaded it: `KeyboardNeuralLM`). Off, they type as they always did and the model
@@ -163,6 +174,7 @@ extension FullKeyboardView {
             syncJoinsUnfoldedKeyboard()
             syncDvorakPunctuation()
             syncCommaPeriodKeys()
+            syncNoCommaKey()
             syncRowOneNumbers()
             refreshEmojiKey()
             let wantsAutocorrect = kbSettings.autocorrect

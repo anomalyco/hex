@@ -187,6 +187,10 @@ final class FullKeyboardEngine {
     var commaPeriodKeys = false {
         didSet { if commaPeriodKeys != oldValue { rebuildLayout(cause: "comma_period_keys") } }
     }
+    /// Settings › Labs › No comma key: the comma goes and the period stays (KeyboardLayout).
+    var noCommaKey = false {
+        didSet { if noCommaKey != oldValue { rebuildLayout(cause: "no_comma_key") } }
+    }
     /// Settings › Labs › Quick accents (off by default): a held letter's callout opens
     /// on its language's preferred accent (`AccentCatalog.primaryVariant`, Spanish "o" → "ó"),
     /// so letting go types it; sliding into another cell still picks that one.
@@ -1484,6 +1488,7 @@ final class FullKeyboardEngine {
             joinsUnfoldedKeyboard: joinsUnfoldedKeyboard,
             dvorakPunctuation: dvorakPunctuation,
             commaPeriodKeys: commaPeriodKeys,
+            noCommaKey: noCommaKey,
             availableHeight: availableHeight
         )
         autocorrect.setKeys(layout.language, letters: layout.letters)

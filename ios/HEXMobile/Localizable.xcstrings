@@ -7917,6 +7917,26 @@
         }
       }
     },
+    "No comma key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无逗号键"
+          }
+        }
+      }
+    },
+    "Leaves the comma off the keys beside space and the 123 page, and keeps the period" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去掉空格两侧与 123 页上的逗号键，保留句号"
+          }
+        }
+      }
+    },
     "Lockdown Mode blocks dictation in the keyboard" : {
       "localizations" : {
         "zh-Hans" : {

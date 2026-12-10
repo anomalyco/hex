@@ -351,6 +351,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "No comma key"),
+                detail: String(localized: "Leaves the comma off the keys beside space and the 123 page, and keeps the period"),
+                isOn: keyboardBinding(\.noCommaKey)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Numbers on row 1"),
                 detail: String(localized: "Hold a top-row letter and pull straight down to type its number"),
                 isOn: keyboardBinding(\.rowOneNumbers)

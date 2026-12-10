@@ -462,6 +462,7 @@ enum SettingsSnapshotFixture {
         keyboard.koreanKeyboard = on
         keyboard.dvorakPunctuation = on
         keyboard.commaPeriodKeys = on
+        keyboard.noCommaKey = on
         keyboard.quickAccents = on
         keyboard.emojiShortcodes = on
         keyboard.emojiLettersUnderEmojiKey = on
