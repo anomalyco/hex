@@ -170,6 +170,40 @@ fn clean_up_says_it_is_paused_while_the_language_is_detect() {
             .any(|text| text == "Paused: dictation language is Detect")
     );
 
+    // English, with a keyboard layout on Detect: that layout's dictations
+    // are skipped, and the row says when (#3767).
+    let skipped = "Skipped when the dictation language is Detect";
+    rt.state.settings.transcription.language = "en".into();
+    let layout = crate::app_settings::KeyboardModelChoice {
+        model: crate::transcription::models::TranscriptionModelId::Qwen3Asr17B,
+        language: "auto".into(),
+    };
+    let switching = &mut rt.state.settings.keyboard_model_switching;
+    switching
+        .mappings
+        .insert("com.apple.keylayout.ABC".into(), layout);
+    switching.enabled = true;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == skipped), "{copy:?}");
+    rt.state.settings.keyboard_model_switching.enabled = false;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == description), "{copy:?}");
+
+    // Russian, with a layout on Detect and nothing English: paused, though
+    // the dictation's own language is not Detect.
+    rt.state.settings.transcription.language = "ru".into();
+    rt.state.settings.keyboard_model_switching.enabled = true;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        copy.iter()
+            .any(|text| text == "Paused: dictation language is Detect"),
+        "{copy:?}"
+    );
+    rt.state.settings.keyboard_model_switching.enabled = false;
+
     // Off, it makes no claim either way.
     rt.state.settings.transcription.language = "auto".into();
     rt.state.settings.clean_up_what_i_say = false;

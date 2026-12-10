@@ -2225,8 +2225,30 @@ mod tests {
         assert_eq!((off.text.as_str(), &off.observation), (as_heard, &None));
         for language in ["de", "zh", "es", "auto"] {
             let other = run(said, language, Source::Dictation, on);
-            assert_eq!((other.text.as_str(), &other.observation), (as_heard, &None));
+            assert_eq!(other.text, as_heard);
+            // Detect says nothing about the language, so History says why
+            // the words stayed as heard (#3767); a picked language is the
+            // row's own "English only".
+            let fallback = other.observation.as_ref().map(|seen| {
+                assert_eq!(seen.profile, "Clean up what I say");
+                assert!(crate::dictation::cleanup::skipped_on_detect_language(seen));
+                seen.fallback.as_deref().unwrap()
+            });
+            let detect = "the dictation language is Detect, and cleanup reads English only";
+            assert_eq!(
+                fallback,
+                (language == "auto").then_some(detect),
+                "{language}"
+            );
         }
+        let detect_off = run(said, "auto", Source::Dictation, DictationLabs::default());
+        assert_eq!(detect_off.observation, None);
+        let detect_verbatim = DictationLabs {
+            dictation_style: Some(DictationStyle::Verbatim),
+            ..on
+        };
+        let detect_verbatim = run(said, "auto", Source::Dictation, detect_verbatim);
+        assert_eq!(detect_verbatim.observation, None);
         let typed = run(said, "en", Source::TypedText, on);
         assert_eq!((typed.text.as_str(), &typed.observation), (as_heard, &None));
         let verbatim = DictationLabs {

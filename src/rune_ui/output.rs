@@ -398,18 +398,17 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
 ///
 /// The tagger reads only English, and "auto" says nothing about the
 /// language, so a multilingual model left on Detect skips it. The row says
-/// so rather than reading on over words it leaves as heard.
+/// so rather than reading on over words it leaves as heard, whichever
+/// language is on Detect (the dictation's, a mode's, or a keyboard
+/// layout's): paused when nothing is English, else skipped on Detect (#3767).
 fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
-    let paused_on_detect = ui.settings.clean_up_what_i_say
-        && !crate::app_settings::any_english_configured(&ui.settings)
-        && ui
-            .settings
-            .transcription
-            .language
-            .trim()
-            .eq_ignore_ascii_case(crate::transcription::models::AUTO_LANGUAGE);
-    let description = if paused_on_detect {
+    let on = ui.settings.clean_up_what_i_say;
+    let english = crate::app_settings::any_english_configured(&ui.settings);
+    let detect = on && crate::app_settings::any_detect_configured(&ui.settings);
+    let description = if detect && !english {
         tr("Paused: dictation language is Detect")
+    } else if detect {
+        tr("Skipped when the dictation language is Detect")
     } else {
         tr("Removes ums and repeats, and writes numbers, emails, and links as text")
     };
