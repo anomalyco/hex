@@ -226,6 +226,29 @@ nonisolated enum CohereNanoFrontend {
         return (mel, validFrames)
     }
 
+    /// One chunk's transcript without a pair of quotes wrapping all of it. Cohere Transcribe 2
+    /// Nano sometimes puts a whole dictation in quotation marks nobody said (issue #3716), and
+    /// this is the raw model text: a quotation the person did dictate is still the words "open
+    /// quote … close quote", which turn into marks further on (`SpokenPunctuation`), so a pair
+    /// wrapping the whole chunk came from the model. A half of a pair, a pair with nothing
+    /// inside, or quotes only part of the way in are the person's and stay.
+    static func unwrapped(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (open, close) in wrappedQuotePairs where trimmed.hasPrefix(open) && trimmed.hasSuffix(close) {
+            let inner = trimmed.dropFirst(open.count).dropLast(close.count)
+            guard inner.contains(where: { !$0.isWhitespace }) else { return trimmed }
+            return inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    /// The quote pairs a speech model may wrap its answer in: straight, and the curly pair
+    /// `SpokenPunctuation` writes, which a model trained on quoted transcripts also uses.
+    private static let wrappedQuotePairs: [(String, String)] = [
+        ("\"", "\""),
+        ("\u{201C}", "\u{201D}"),
+    ]
+
     /// Joins non-empty chunk transcripts with a space, omitting spaces between CJK characters.
     static func joinTranscripts(_ parts: [String]) -> String {
         let nonEmpty = parts
