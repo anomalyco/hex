@@ -244,11 +244,10 @@ struct DictationSettingsPage: View {
                     )
                 )
 
+                // The list itself is on its own page, as from Keyboard.
                 if customVocabularyOn {
-                    CustomVocabularyEditor()
-                        .padding(.horizontal, 16)
-                        .padding(.top, 2)
-                        .padding(.bottom, 14)
+                    SettingsDivider()
+                    DictationVocabularyRow()
                 }
 
                 HexWordsRows(isOn: customVocabularyOn)

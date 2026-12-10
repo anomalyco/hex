@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The custom vocabulary list shown under its switch in Settings › Dictation, and on
-/// Settings › Keyboard › Vocabulary: one list, which dictation spells (with its switch on) and
-/// the full keyboard never autocorrects away, completes and swipes.
+/// The custom vocabulary list, on its own page (`CustomVocabularyPage`) from Settings › Dictation ›
+/// Custom vocabulary and Settings › Keyboard › Custom vocabulary: one list, which dictation spells
+/// (with its switch on) and the full keyboard never autocorrects away, completes and swipes. The
+/// field comes first and the newest term right under it; the list is stored oldest first.
 struct CustomVocabularyEditor: View {
     private let settings = CustomVocabularySettings()
     var footer = String(localized: "Fixes spelling, not words Hex mishears")
@@ -17,39 +18,6 @@ struct CustomVocabularyEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(terms, id: \.self) { term in
-                HStack(spacing: 10) {
-                    Text(term)
-                        .font(.callout)
-                        .foregroundStyle(HexTheme.textBase)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 8)
-
-                    Button {
-                        remove(term)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(HexTheme.textMuted)
-                            .frame(width: 26, height: 26)
-                            .background(HexTheme.layer02, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(term)")
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 6)
-                .frame(minHeight: 36)
-                .background(
-                    HexTheme.layer01,
-                    in: RoundedRectangle(
-                        cornerRadius: HexTheme.controlRadius,
-                        style: .continuous
-                    )
-                )
-            }
-
             TextField("Add a word or phrase", text: $draft)
                 .font(.callout)
                 .foregroundStyle(HexTheme.textBase)
@@ -83,6 +51,40 @@ struct CustomVocabularyEditor: View {
                     .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Newest first, right under the field: display order only.
+            ForEach(terms.reversed(), id: \.self) { term in
+                HStack(spacing: 10) {
+                    Text(term)
+                        .font(.callout)
+                        .foregroundStyle(HexTheme.textBase)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        remove(term)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HexTheme.textMuted)
+                            .frame(width: 26, height: 26)
+                            .background(HexTheme.layer02, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(term)")
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .frame(minHeight: 36)
+                .background(
+                    HexTheme.layer01,
+                    in: RoundedRectangle(
+                        cornerRadius: HexTheme.controlRadius,
+                        style: .continuous
+                    )
+                )
             }
 
             Text(footer)
@@ -134,8 +136,45 @@ struct CustomVocabularyEditor: View {
     }
 }
 
-/// Settings › Keyboard › Vocabulary: how many words the list holds, opening its page.
+/// Settings › Keyboard › Custom vocabulary: how many words the list holds, opening its page.
 struct KeyboardVocabularyRow: View {
+    var body: some View {
+        CustomVocabularyRow(
+            title: String(localized: "Custom vocabulary"),
+            detail: { count in
+                count == 0
+                    ? String(localized: "Words autocorrect keeps and suggests")
+                    : String(localized: "\(count) words autocorrect keeps and suggests")
+            },
+            footer: String(localized: "Hold a word you typed in the keyboard's suggestions to add it. Dictation spells these too while Custom vocabulary is on.")
+        )
+    }
+}
+
+/// Settings › Dictation › Custom vocabulary, while it's on: how many terms the list holds,
+/// opening the same page as Keyboard's row. The list stays off this page so a long one
+/// doesn't push Speech model and Microphone down (TestFlight: "a bit difficult to scroll").
+struct DictationVocabularyRow: View {
+    var body: some View {
+        CustomVocabularyRow(
+            title: String(localized: "Vocabulary"),
+            detail: { count in
+                count == 0
+                    ? String(localized: "Add a word or phrase")
+                    : HexWordsReviewSheet.terms(count)
+            },
+            footer: String(localized: "Fixes spelling, not words Hex mishears")
+        )
+    }
+}
+
+/// A row giving how many terms the list holds, opening `CustomVocabularyPage`.
+private struct CustomVocabularyRow: View {
+    let title: String
+    let detail: (Int) -> String
+    /// The page's note under the list: each row keeps the one its page always had.
+    let footer: String
+
     @State private var count = CustomVocabularySettings().terms.count
     @State private var showsPage = false
 
@@ -144,12 +183,7 @@ struct KeyboardVocabularyRow: View {
             showsPage = true
         } label: {
             HStack(spacing: 12) {
-                SettingsRowLabel(
-                    title: String(localized: "Custom vocabulary"),
-                    detail: count == 0
-                        ? String(localized: "Words autocorrect keeps and suggests")
-                        : String(localized: "\(count) words autocorrect keeps and suggests")
-                )
+                SettingsRowLabel(title: title, detail: detail(count))
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.medium))
@@ -162,18 +196,31 @@ struct KeyboardVocabularyRow: View {
         }
         .buttonStyle(.plain)
         .navigationDestination(isPresented: $showsPage) {
-            SettingsPageScaffold(title: "Custom vocabulary") {
-                SettingsCard {
-                    CustomVocabularyEditor(
-                        footer: String(localized: "Hold a word you typed in the keyboard's suggestions to add it. Dictation spells these too while Custom vocabulary is on.")
-                    )
-                    .padding(16)
-                }
-            }
+            CustomVocabularyPage(footer: footer)
         }
-        .onAppear { count = CustomVocabularySettings().terms.count }
+        .onAppear(perform: reload)
         .onChange(of: showsPage) { _, shown in
-            if !shown { count = CustomVocabularySettings().terms.count }
+            if !shown { reload() }
+        }
+        // An import or its Undo changes the list without opening the page.
+        .onReceive(NotificationCenter.default.publisher(for: .hexWordsListsDidChange)) { _ in reload() }
+    }
+
+    private func reload() {
+        count = CustomVocabularySettings().terms.count
+    }
+}
+
+/// The list's own page, the same from Dictation and Keyboard.
+struct CustomVocabularyPage: View {
+    var footer: String
+
+    var body: some View {
+        SettingsPageScaffold(title: "Custom vocabulary") {
+            SettingsCard {
+                CustomVocabularyEditor(footer: footer)
+                    .padding(16)
+            }
         }
     }
 }
