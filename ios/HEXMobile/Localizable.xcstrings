@@ -7896,6 +7896,16 @@
           }
         }
       }
+    },
+    "Lockdown Mode blocks dictation in the keyboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定模式会阻止键盘听写"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

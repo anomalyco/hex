@@ -217,6 +217,9 @@ final class KeyboardLocalDictation {
     /// Fired when the visible dictation stage changes (e.g. starting -> recording on first audio),
     /// so the keyboard refreshes on the same frame without waiting for the next poll tick.
     var onPhaseChange: (() -> Void)?
+    /// The page found WebKit's microphone or audio gone (Lockdown Mode,`KeyboardCaptureAvailability`):
+    /// the keyboard says why a dictation can't start, with Open Hex, and hands it to Hex after.
+    var onCaptureUnavailable: (() -> Void)?
     /// The words so far while recording (`KeyboardLiveDictation`), for the keyboard to show.
     var liveText: LiveDictationText?
     /// One capture web view shared across presentations in this extension process: making a new
@@ -821,6 +824,16 @@ final class KeyboardLocalDictation {
             fail(UserFacingError.Context.microphone.fallback, detail: "WebKit capture process ended")
         case .loaded:
             break
+        case .capability(let capability):
+            // The page just loaded, so this is the one probe per keyboard (and the first tap's
+            // answer, as the page loads before it). Lockdown Mode's missing microphone is kept
+            // for the next tap and the next keyboard; nothing else changes.
+            let known = KeyboardCaptureAvailability()
+            let wasUnavailable = known.isUnavailable
+            known.record(capability)
+            guard capability.isUnavailable, !wasUnavailable else { return }
+            KeyboardProbeLog.shared.write("web capture unavailable: mic=\(capability.hasGetUserMedia) audio=\(capability.hasAudioContext)")
+            onCaptureUnavailable?()
         }
     }
 

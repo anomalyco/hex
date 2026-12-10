@@ -20,8 +20,14 @@ row, or that and Hex not set up), the Hex key, Dictate and the bar's Hex mark
 say why in one line instead ("Not enough memory to dictate here", "Download
 English in Hex to dictate", "Finish setting up Hex to dictate") with **Open
 Hex** and ✕, for 8 s, and nothing opens unless Open Hex is tapped
-(`KeyboardDictationBlock`). With a warm session the bar's Hex mark dictates as
-Dictate does; VoiceOver names it for what it does.
+(`KeyboardDictationBlock`). One of those lines is iOS Lockdown Mode: it turns off WebKit's
+`getUserMedia` and Web Audio, which the keyboard's capture needs, so in-keyboard dictation can
+never record there ("Lockdown Mode blocks dictation in the keyboard", Open Hex). No keyboard API
+reports it: the capture page asks its own API as it loads and the answer is kept in the App
+Group (`KeyboardCaptureAvailability`, stamped with the iOS version, since an update may lift or
+add the restriction), so the keyboard hands the dictation to Hex — where dictation uses
+AVAudioEngine and still works — and says why first. With a warm session the bar's Hex mark
+dictates as Dictate does; VoiceOver names it for what it does.
 In-keyboard dictation listens from touch-down, so a tap's or hold's first
 words are kept; moving
 more than 10 pt first opens the style menu, dropping that capture; releasing over a row picks it, and releasing elsewhere leaves
