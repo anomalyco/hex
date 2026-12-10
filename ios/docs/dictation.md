@@ -480,7 +480,12 @@ downloaded, getting ready in the keyboard, ready, or why the keyboard couldn't u
 too little memory left when it last opened ("It tries again the next time it opens"), no
 Neural Engine, or a load that failed or didn't land on the Neural Engine (with **Try again**,
 which has the keyboard drop its compiled copies and load it again at its next open, even in
-the process that set it aside, via `purgesCompiled`). A keyboard limit under 131 MB says this
+the process that set it aside, via `purgesCompiled`). A load or transcription iOS ended the
+keyboard during (past its memory limit, so the system keyboard showed) is noted in the App
+Group (`KeyboardParakeetKillGuard`, a `ParakeetLoadGuard` per model): after two in a row the
+keyboard keeps that model out for a day on this build and says the load failed, so the next
+keyboard doesn't load it again and end the same way each time it opens; Try again forgets
+them. A keyboard limit under 131 MB says this
 iPhone's keyboard doesn't have the memory for it. Until 2026-11-25 all of these read "The
 keyboard can't use it right now", which stayed up after the cause had passed: only the
 keyboard's next load, the switch or removing the model clears what it said, and unlike

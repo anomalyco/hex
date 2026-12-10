@@ -47,6 +47,8 @@ final class KeyboardParakeet {
     private var loadTask: Task<Void, Never>?
     /// Models that didn't load or didn't run on the Neural Engine in this process.
     private var setAside: Set<Bool> = []
+    /// Whether this process counted what the last one left running (`KeyboardParakeetKillGuard`).
+    private var notedLaunch = false
     private var memoryWarnedAt: Date?
     private var isTranscribing = false
     private var releasesAfterTranscription = false
@@ -82,6 +84,10 @@ final class KeyboardParakeet {
         if measured.available > 0 {
             KeyboardParakeetSettings().recordKeyboardLimit(measured.footprint + measured.available)
         }
+        if !notedLaunch {
+            notedLaunch = true
+            KeyboardParakeetKillGuard.noteLaunch()
+        }
         // Never load Parakeet alongside the Labs 14-language model inside the keyboard extension.
         if KeyboardCohereNano.wantsTakeover() {
             releaseForOtherModel()
@@ -99,7 +105,17 @@ final class KeyboardParakeet {
             return
         }
         // Try again in Hex, or a model Hex removed: what didn't load in this process may load now.
-        if settings.purgesCompiled { setAside.removeAll() }
+        if settings.purgesCompiled {
+            setAside.removeAll()
+            KeyboardParakeetKillGuard.forget()
+        }
+        // A load or transcription of this model ended the keyboard twice in a row: loading it
+        // again would most likely end it again, and iOS would show the system keyboard each time.
+        if KeyboardParakeetKillGuard.isSetAside(multilingual: choice.multilingual) {
+            note("parakeet: \(choice.label) set aside, it ended the keyboard twice in a row \(Self.memory())")
+            settings.setKeyboardState(.unavailable, multilingual: choice.multilingual, reason: .loadFailed)
+            return
+        }
         // A load in flight said `.preparing`; one set aside said why when it was.
         guard loadTask == nil, !setAside.contains(choice.multilingual) else { return }
         // iOS warned this keyboard about memory (this view controller, or within
@@ -135,7 +151,11 @@ final class KeyboardParakeet {
         KeyboardProbeLog.shared.write("parakeet: loading \(choice.label) \(memory)")
         let started = Date()
         let checksPlanFirst = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27
+        let loads = KeyboardParakeetKillGuard.loads(multilingual: choice.multilingual)
+        loads.begin()
         loadTask = Task { [weak self] in
+            var loadedOK = false
+            defer { loads.end(loaded: loadedOK) }
             let precheckedPlan = checksPlanFirst ? await Self.plansNeuralEngine(choice) : nil
             if Task.isCancelled { return }
             if let precheckedPlan, !precheckedPlan {
@@ -175,6 +195,7 @@ final class KeyboardParakeet {
                         let seconds = Date().timeIntervalSince(started)
                         let cold = seconds >= Self.compilingLoad
                         self.loaded = Loaded(multilingual: choice.multilingual, manager: reloaded, seconds: seconds, cold: cold, at: Date())
+                        loadedOK = true
                         settings.setKeyboardState(.ready, multilingual: choice.multilingual)
                         settings.setLoadedOnce(true, multilingual: choice.multilingual)
                         return
@@ -194,6 +215,7 @@ final class KeyboardParakeet {
                 }
                 let cold = seconds >= Self.compilingLoad
                 self.loaded = Loaded(multilingual: choice.multilingual, manager: manager, seconds: seconds, cold: cold, at: Date())
+                loadedOK = true
                 settings.setKeyboardState(.ready, multilingual: choice.multilingual)
                 settings.setLoadedOnce(true, multilingual: choice.multilingual)
                 KeyboardProbeLog.shared.write(
@@ -244,7 +266,11 @@ final class KeyboardParakeet {
             return fallback("short of memory for \(String(format: "%.0f", audioSeconds)) s of audio")
         }
         isTranscribing = true
+        let runs = KeyboardParakeetKillGuard.loads(multilingual: choice.multilingual)
+        runs.begin()
+        var ranOK = false
         defer {
+            runs.end(loaded: ranOK)
             isTranscribing = false
             if releasesAfterTranscription {
                 releasesAfterTranscription = false
@@ -259,6 +285,7 @@ final class KeyboardParakeet {
             let layers = await manager.decoderLayerCount
             var state = TdtDecoderState.make(decoderLayers: layers)
             let result = try await manager.transcribe(url, decoderState: &state)
+            ranOK = true
             let seconds = Date().timeIntervalSince(started)
             let peak = sampler.stop()
             let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
