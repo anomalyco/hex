@@ -137,13 +137,13 @@ export default function App() {
             </div>
             <p className="hero__device" data-avoid>
               {os === "mobile"
-                ? "Local voice dictation for iOS and Android. Dictate right inside the keyboard, in any app, on your phone."
-                : `Local voice dictation for ${OS_NAMES[os]}. Hold ${OS_SHORTCUTS[os]}, say what you mean, and Hex pastes it where you are.`}
+                ? "Free local voice dictation for iOS and Android. Dictate right inside the keyboard, in any app, on your phone."
+                : `Free local voice dictation for ${OS_NAMES[os]}. Hold ${OS_SHORTCUTS[os]}, say what you mean, and Hex pastes it where you are.`}
             </p>
             {/* Scripts off: the line above is only the page's first guess, so name
                 every platform; index.html's <noscript> stylesheet swaps them. */}
             <p className="hero__any" data-avoid>
-              Local voice dictation for Mac, Windows, Linux, iOS, and Android. Hold your
+              Free local voice dictation for Mac, Windows, Linux, iOS, and Android. Hold your
               shortcut or dictate from your phone&apos;s keyboard, and Hex types what you said.
             </p>
           </div>
