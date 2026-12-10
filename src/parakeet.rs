@@ -595,6 +595,7 @@ impl DictationWorker {
         if crate::paste::recent::enabled() {
             return self.paste_recent(crate::paste::recent::Request {
                 id: None,
+                version: Default::default(),
                 target: crate::paste::recent::Target::capture()
                     .ok_or("could not confirm the paste target")?,
             });

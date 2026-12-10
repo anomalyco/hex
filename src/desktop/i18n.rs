@@ -46,6 +46,7 @@ mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod paste_inspector;
 mod portuguese;
 mod rise_and_fall;
 mod routing;
@@ -443,6 +444,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
+        .chain(paste_inspector::TRANSLATIONS)
         .chain(last_session::TRANSLATIONS)
         .chain(speaker_names::TRANSLATIONS)
         .chain(style::TRANSLATIONS)

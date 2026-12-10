@@ -190,12 +190,34 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.paste_last_picker = true;
         ui.paste_preview = paste_picker::Preview::capture();
     }),
-    // A dictation selected: its whole text in the preview.
+    // A cleaned-up dictation selected: its whole text in the inspector,
+    // with what it took and its Cleaned and Raw versions.
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-paste-picker-dictation", |ui| {
         *ui = mac_fixture();
         ui.settings.labs.paste_last_picker = true;
         ui.paste_preview = paste_picker::Preview::dictation();
+    }),
+    // The same dictation on Raw: its transcript before processing.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-paste-picker-raw", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.paste_last_picker = true;
+        ui.paste_preview = paste_picker::Preview::raw();
+    }),
+    // Words typed over the list: only the rows that hold them, counted.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-paste-picker-search", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.paste_last_picker = true;
+        ui.paste_preview = paste_picker::Preview::search();
+    }),
+    // The Cancelled scope: words a cancel kept, and why they never pasted.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-paste-picker-cancelled", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.paste_last_picker = true;
+        ui.paste_preview = paste_picker::Preview::cancelled();
     }),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-history-empty", |ui| {

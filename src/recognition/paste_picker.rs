@@ -7,7 +7,7 @@ use crate::parakeet::DictationWorker;
 use crate::paste::{
     browse::{self, Choice, Nav},
     gesture::{Effect, Gesture},
-    recent::{self, Request, Target},
+    recent::{self, Request, Target, Version},
 };
 use crate::suppression::InputEvent;
 use crate::transcription::engine::TranscriptionEngine;
@@ -117,7 +117,11 @@ impl Picker {
             && !crate::suppression::secure_input::enabled()
             && binding.key_code.is_some();
         if !can_hold {
-            return worker.paste_recent(Request { id: None, target });
+            return worker.paste_recent(Request {
+                id: None,
+                version: Version::Cleaned,
+                target,
+            });
         }
         let epoch = browse::begin();
         // Read the rows while the key is held, so the picker opens the
@@ -176,8 +180,9 @@ impl Picker {
             self.hold.cancel();
             return match choice {
                 Choice::Cancel => Ok(()),
-                Choice::Item(id) => worker.paste_recent(Request {
+                Choice::Item(id, version) => worker.paste_recent(Request {
                     id: Some(id),
+                    version,
                     target: inv.target,
                 }),
                 Choice::Open(id) => {
@@ -205,6 +210,7 @@ impl Picker {
                 }
                 worker.paste_recent(Request {
                     id: None,
+                    version: Version::Cleaned,
                     target: inv.target,
                 })
             }
