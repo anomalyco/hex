@@ -186,6 +186,7 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
@@ -248,6 +249,7 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     let (sender, receiver) = mpsc::sync_channel(4);
@@ -1145,6 +1147,7 @@ fn retention_manifest(
         transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     }
 }

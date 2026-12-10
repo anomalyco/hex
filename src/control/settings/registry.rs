@@ -1076,6 +1076,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: add and remove your own tags on finished meetings, filter the Recordings list by tag, and write tags to the exported Markdown's YAML frontmatter",
     ),
     key(
+        "labs.speaker_diarization",
+        Kind::Bool,
+        "Labs: tell remote speakers apart by voice in any meeting or imported recording as Speaker 1, Speaker 2, and so on, using ephemeral in-memory voice embeddings that never touch disk",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",
@@ -1365,6 +1370,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.meeting_tags", "meetings"),
     ("labs.meeting_retranscribe", "meetings"),
+    ("labs.speaker_diarization", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),

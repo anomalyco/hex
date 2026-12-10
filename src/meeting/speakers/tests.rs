@@ -564,3 +564,83 @@ fn agents_and_the_cli_read_the_name_in_transcripts_search_and_the_list() {
     );
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn speaker_name_rejects_anonymous_voice_cluster_spoofing() {
+    for spoof in [
+        "Speaker 1",
+        "speaker 2",
+        "SPEAKER 12",
+        "  speaker   99 ",
+        "Speaker\t0",
+    ] {
+        assert_eq!(SpeakerName::parse(spoof), None, "must reject {spoof:?}");
+    }
+    for allowed in ["Speaker Two", "Speaker A", "Keynote Speaker", "Speaker 1A"] {
+        assert!(
+            SpeakerName::parse(allowed).is_some(),
+            "must keep {allowed:?}"
+        );
+    }
+}
+
+#[test]
+fn voice_cluster_speakers_round_trip_in_json_and_render_across_calls_and_imports() {
+    let mut call = manifest();
+    let s1 = call
+        .speakers
+        .add_voice(VoiceCluster::numbered(1).expect("nonzero"));
+    let s2 = call
+        .speakers
+        .add_voice(VoiceCluster::numbered(2).expect("nonzero"));
+    call.diarizer_version = Some(super::diarize::DIARIZER_VERSION);
+
+    let saved_json = written(&call);
+    let parsed_val: serde_json::Value = serde_json::from_str(&saved_json).unwrap();
+    assert_eq!(parsed_val["diarizer_version"], serde_json::json!(1));
+    assert_eq!(
+        parsed_val["speakers"],
+        serde_json::json!([
+            {"id": "s1", "name": "Speaker 1", "voice": 1, "from": "voice"},
+            {"id": "s2", "name": "Speaker 2", "voice": 2, "from": "voice"},
+        ])
+    );
+
+    let reloaded: MeetingManifest = serde_json::from_str(&saved_json).unwrap();
+    assert_eq!(reloaded.speakers, call.speakers);
+    assert_eq!(reloaded.diarizer_version, Some(1));
+
+    let entries = [
+        said(MeetingSource::Microphone, None, 1, "Morning everyone."),
+        said(MeetingSource::System, Some(&s1), 3, "Ready on my end."),
+        said(MeetingSource::System, None, 6, "Mm-hm."),
+        said(MeetingSource::System, Some(&s2), 8, "Same here."),
+    ];
+    let call_labels: Vec<&str> = entries
+        .iter()
+        .map(|e| reloaded.labels().of(e).as_str())
+        .collect();
+    assert_eq!(call_labels, ["You", "Speaker 1", "Them", "Speaker 2"]);
+
+    let mut imported = reloaded.clone();
+    imported.imported = true;
+    let import_labels: Vec<&str> = entries
+        .iter()
+        .map(|e| imported.labels().of(e).as_str())
+        .collect();
+    assert_eq!(
+        import_labels,
+        ["Speaker", "Speaker 1", "Speaker", "Speaker 2"]
+    );
+
+    // Tampered voice rows with arbitrary non-matching names are dropped safely.
+    let tampered: Speakers = serde_json::from_value(serde_json::json!([
+        {"id": "s1", "name": "You", "voice": 1, "from": "voice"},
+        {"id": "s2", "name": "Alice", "voice": 2, "from": "voice"},
+        {"id": "s3", "name": "Speaker 3", "voice": 3, "from": "voice"},
+    ]))
+    .unwrap();
+    assert_eq!(tampered.0.len(), 1);
+    assert_eq!(tampered.0[0].id, id(3));
+    assert_eq!(tampered.display(&id(3)), Some("Speaker 3"));
+}

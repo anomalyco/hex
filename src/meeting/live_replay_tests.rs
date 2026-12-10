@@ -265,6 +265,7 @@ fn meeting_live_replay() {
         transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();

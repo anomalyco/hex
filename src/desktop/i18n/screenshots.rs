@@ -71,6 +71,7 @@ pub(super) fn entries(
             super::shortcut_picks_mode::FRENCH,
             super::history_actions::FRENCH,
             super::start_in_menu_bar::FRENCH,
+            super::speaker_diarization::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -120,6 +121,7 @@ pub(super) fn entries(
             super::shortcut_picks_mode::PORTUGUESE,
             super::history_actions::PORTUGUESE,
             super::start_in_menu_bar::PORTUGUESE,
+            super::speaker_diarization::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -169,6 +171,7 @@ pub(super) fn entries(
             super::shortcut_picks_mode::RUSSIAN,
             super::history_actions::RUSSIAN,
             super::start_in_menu_bar::RUSSIAN,
+            super::speaker_diarization::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -218,6 +221,7 @@ pub(super) fn entries(
             super::shortcut_picks_mode::HUNGARIAN,
             super::history_actions::HUNGARIAN,
             super::start_in_menu_bar::HUNGARIAN,
+            super::speaker_diarization::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -267,6 +271,7 @@ pub(super) fn entries(
             super::shortcut_picks_mode::TURKISH,
             super::history_actions::TURKISH,
             super::start_in_menu_bar::TURKISH,
+            super::speaker_diarization::TURKISH,
         ],
     };
 

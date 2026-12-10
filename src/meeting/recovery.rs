@@ -649,6 +649,7 @@ mod tests {
             transcript_language: None,
             imported: false,
             speakers: Default::default(),
+            diarizer_version: None,
             warnings: Vec::new(),
         }
     }

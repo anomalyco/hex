@@ -10,6 +10,7 @@ impl MeetingsPane {
         let turn = |mine, seconds: u64, text: &str| Turn {
             mine,
             name: None,
+            voice: None,
             start_ms: seconds * 1_000,
             text: text.into(),
             pause_before_ms: None,

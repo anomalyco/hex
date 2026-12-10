@@ -505,7 +505,7 @@ impl RadarDetector {
 
 fn resolve_speaker(entry: &TranscriptEntry, speakers: &Speakers) -> Option<String> {
     let id = entry.speaker.as_ref()?;
-    speakers.name(id).map(|name| name.as_str().to_owned())
+    speakers.display(id).map(str::to_owned)
 }
 
 struct CompletedJev {

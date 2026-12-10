@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::super::fbank::SAMPLE_RATE;
 
-pub(super) struct WavSpanReader {
+pub(in crate::meeting::speakers) struct WavSpanReader {
     file: File,
     offset_ms: u64,
     data_offset: u64,
@@ -23,7 +23,7 @@ enum SampleKind {
 }
 
 impl WavSpanReader {
-    pub(super) fn open(path: &Path) -> Option<Self> {
+    pub(in crate::meeting::speakers) fn open(path: &Path) -> Option<Self> {
         let mut file = File::open(path).ok()?;
         let file_len = file.metadata().ok()?.len();
         if file_len < 44 {
@@ -95,7 +95,7 @@ impl WavSpanReader {
         None
     }
 
-    pub(super) fn covers_ms(&self, end_ms: u64) -> bool {
+    pub(in crate::meeting::speakers) fn covers_ms(&self, end_ms: u64) -> bool {
         end_ms.checked_sub(self.offset_ms).is_some_and(|end| {
             (end as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
         })
@@ -106,7 +106,11 @@ impl WavSpanReader {
 
     /// Reads `[start_ms, end_ms)` mono samples (capped to a centered 12 s window
     /// on multi-minute turns) and whether `end_ms` was fully covered on disk.
-    pub(super) fn read_range_ms(&mut self, start_ms: u64, end_ms: u64) -> Option<(Vec<f32>, bool)> {
+    pub(in crate::meeting::speakers) fn read_range_ms(
+        &mut self,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> Option<(Vec<f32>, bool)> {
         let Some(end_ms) = end_ms.checked_sub(self.offset_ms) else {
             return Some((Vec::new(), false));
         };
