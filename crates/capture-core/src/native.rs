@@ -67,10 +67,10 @@ impl Recorder {
         if matches!(audio.mic, Mic::Device { .. })
             && sources
                 .first()
-                .is_some_and(|plan| plan.encoder == Encoder::Hevc)
+                .is_some_and(|plan| plan.encoder != Encoder::System)
         {
             return Err(Error::ConfigureRecording(
-                "an HEVC movie holds video only".into(),
+                "a movie Hex encodes holds video only".into(),
             ));
         }
         check_dir(&dir, names.all().chain([names.manifest_name()]))?;
@@ -362,7 +362,9 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
         .with_channel_count(2)
         .with_shows_mouse_clicks(false)
         .map_err(configure)?
-        .with_ignores_shadows_single_window(false)
+        // A window fills its movie pixel for pixel, the way a still of it is taken, rather than
+        // shrinking with its drop shadow into the window's frame.
+        .with_ignores_shadows_single_window(matches!(context.source, Source::Window(_)))
         .map_err(configure)?
         // Off unless the plan names a device: the core never opens a microphone on its own.
         .with_captures_microphone(context.microphone.is_some())
@@ -374,8 +376,8 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
     }
 
     let (sender, receiver) = mpsc::channel();
-    let output = match context.encoder {
-        Encoder::System => {
+    let output = match context.encoder.codec() {
+        None => {
             let recording_config = SCRecordingOutputConfiguration::new()
                 .map_err(|error| Error::ConfigureRecording(error.to_string()))?
                 .with_output_url(&context.path)
@@ -390,13 +392,14 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
                 .ok_or(Error::CreateRecordingOutput)?,
             )
         }
-        Encoder::Hevc => {
+        Some(codec) => {
             config = config
                 .with_color_space_name(STREAM_COLOR_SPACE)
                 .map_err(|error| Error::ConfigureStream(error.to_string()))?;
-            Output::Hevc(
+            Output::Writer(
                 VideoWriter::create(
                     &context.path,
+                    codec,
                     (target.width, target.height),
                     context.fps,
                     context.quality,
@@ -435,7 +438,7 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
                 .map_err(|error| Error::ConfigureRecording(error.to_string()))?;
         }
         let attached = HostTime::now();
-        if let Output::Hevc(writer) = &native.output {
+        if let Output::Writer(writer) = &native.output {
             writer.attach(attached);
         }
         context
@@ -525,7 +528,8 @@ struct NativeStream {
 /// What writes a source's movie.
 enum Output {
     System(SCRecordingOutput),
-    Hevc(Arc<VideoWriter>),
+    /// Hex's own writer, for [`Encoder::H264`] and [`Encoder::Hevc`].
+    Writer(Arc<VideoWriter>),
 }
 
 impl NativeStream {
@@ -534,7 +538,7 @@ impl NativeStream {
     fn add_handlers(&mut self, context: &SourceContext<'_>) -> Result<(), Error> {
         let first_frame = Arc::clone(&context.first_frame);
         let writer = match &self.output {
-            Output::Hevc(writer) => Some(Arc::clone(writer)),
+            Output::Writer(writer) => Some(Arc::clone(writer)),
             Output::System(_) => None,
         };
         let screen = self
@@ -578,7 +582,7 @@ impl NativeStream {
                 let _ = self.stream.remove_recording_output(output);
             }
             Output::System(_) => {}
-            Output::Hevc(writer) => writer.cancel(),
+            Output::Writer(writer) => writer.cancel(),
         }
         let _ = self.remove_handlers();
         let _ = self.stream.stop_capture();
@@ -592,12 +596,12 @@ impl SourceStream for NativeStream {
                 .stream
                 .remove_recording_output(output)
                 .map_err(|error| error.to_string()),
-            Output::Hevc(writer) => writer.detach(HostTime::now()),
+            Output::Writer(writer) => writer.detach(HostTime::now()),
         }
     }
 
     fn join_output(&mut self, deadline: Instant) {
-        if let Output::Hevc(writer) = &self.output {
+        if let Output::Writer(writer) = &self.output {
             writer.join_finish(deadline);
         }
     }
@@ -624,7 +628,7 @@ impl SourceStream for NativeStream {
     fn recorded_duration(&self) -> Option<MediaTime> {
         let output = match &self.output {
             Output::System(output) => output,
-            Output::Hevc(writer) => return writer.recorded_duration(),
+            Output::Writer(writer) => return writer.recorded_duration(),
         };
         let duration = output.recorded_duration();
         if !duration.is_valid() {

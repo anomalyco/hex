@@ -184,8 +184,8 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     if let Some(player) = s
         .clip
         .as_ref()
-        .filter(|c| c.live && !s.zooming())
-        .and_then(|c| c.player.as_ref())
+        .filter(|_| !s.zooming())
+        .and_then(Clip::movie)
     {
         image = image.child(
             el().key("movie")

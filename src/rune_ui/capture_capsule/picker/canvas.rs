@@ -18,7 +18,7 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
     let mode = s.aim.as_ref().map(|aim| aim.mode);
     let cursor = match &s.unified {
         Some(bar) => {
-            if s.bar_visible() && (bar.over || s.unified_menu_open()) {
+            if s.bar_visible() && (bar.over || s.unified_menu_open() || s.options_open()) {
                 Cursor::Default
             } else {
                 Cursor::Hidden

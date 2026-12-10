@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::av_writer::AvWriter;
-use crate::av_writer::fixtures::{bgra, cm_time, solid_bgra, tone};
+use crate::av_writer::fixtures::{bgra, cm_time, solid_bgra, tone, top_level_boxes};
 
 const WIDTH: usize = 64;
 const HEIGHT: usize = 48;
@@ -39,6 +39,12 @@ fn holds_avfoundation_still_screen_video_until_audio_ends() {
     assert!(!decodes_frame_at(&file.path, Duration::from_millis(4_500)));
     let audio_before = audio_packets(&file.path);
     let brand_before = major_brand(&file.path);
+    let boxes_before = top_level_boxes(&file.path);
+    assert_eq!(
+        boxes_before,
+        ["ftyp", "moov", "mdat"],
+        "the writer puts its header first"
+    );
 
     let hold = hold_final_video_frame(&file.path, time(5, 1)).expect("hold final frame");
 
@@ -51,6 +57,11 @@ fn holds_avfoundation_still_screen_video_until_audio_ends() {
     );
     assert_held(&file.path, 5.0);
     assert_eq!(
+        top_level_boxes(&file.path),
+        boxes_before,
+        "the header still leads, so the file plays as it arrives"
+    );
+    assert_eq!(
         probe(&file.path).expect("probe held").audio(),
         before.audio()
     );
@@ -60,7 +71,7 @@ fn holds_avfoundation_still_screen_video_until_audio_ends() {
 }
 
 #[test]
-fn holds_leading_movie_header_without_moving_samples() {
+fn holds_a_leading_movie_header_where_it_is() {
     let file = TempMp4::new();
     ffmpeg(&[
         "-f",
@@ -84,12 +95,18 @@ fn holds_leading_movie_header_without_moving_samples() {
         file.path.to_str().expect("UTF-8 path"),
     ]);
     let audio_before = audio_packets(&file.path);
+    let boxes_before = top_level_boxes(&file.path);
+    assert!(
+        boxes_before.iter().position(|kind| kind == "moov")
+            < boxes_before.iter().position(|kind| kind == "mdat")
+    );
 
     let hold = hold_final_video_frame(&file.path, time(5, 1)).expect("hold final frame");
 
     assert_eq!(hold.end(), time(5, 1));
     assert_held(&file.path, 5.0);
     assert_eq!(audio_packets(&file.path), audio_before);
+    assert_eq!(top_level_boxes(&file.path), boxes_before);
 }
 
 #[test]
@@ -151,7 +168,65 @@ fn holds_reordered_cavlc_video_with_a_skipped_picture() {
 fn holds_reordered_video_with_a_leading_movie_header() {
     let file = TempMp4::new();
     write_reordered_x264(&file.path, &["-movflags", "+faststart"]);
+    let mut boxes = top_level_boxes(&file.path);
     assert_holds_reordered(&file.path);
+    // The skipped picture follows the samples; the header stays in front of them all.
+    boxes.push("mdat".into());
+    assert_eq!(top_level_boxes(&file.path), boxes);
+}
+
+/// A movie header whose one track's samples sit in chunks at `offsets`.
+fn header_with_chunks(offsets: &[u32]) -> Vec<Mp4Box> {
+    let mut stco = vec![0; 4];
+    stco.extend_from_slice(&u32::try_from(offsets.len()).expect("chunks").to_be_bytes());
+    for offset in offsets {
+        stco.extend_from_slice(&offset.to_be_bytes());
+    }
+    let within = |kind: &[u8; 4], body| Mp4Box {
+        kind: *kind,
+        large: false,
+        body,
+    };
+    let stbl = within(
+        b"stbl",
+        Body::Container(vec![within(b"stco", Body::Leaf(stco))]),
+    );
+    let minf = within(b"minf", Body::Container(vec![stbl]));
+    let mdia = within(b"mdia", Body::Container(vec![minf]));
+    let trak = within(b"trak", Body::Container(vec![mdia]));
+    vec![within(b"moov", Body::Container(vec![trak]))]
+}
+
+fn chunks(moov: &[Mp4Box]) -> Vec<u32> {
+    let stco = leaf(&moov[0], &[b"trak", b"mdia", b"minf", b"stbl", b"stco"]).expect("stco");
+    stco[8..]
+        .chunks(4)
+        .map(|chunk| u32::from_be_bytes(chunk.try_into().expect("offset")))
+        .collect()
+}
+
+#[test]
+fn a_grown_leading_header_moves_the_samples_behind_it() {
+    let layout = |moov_len: usize| Layout {
+        file_len: 10_000,
+        moov_offset: 100,
+        moov_is_last: false,
+        moov: vec![0; moov_len],
+    };
+    // A chunk before the header stays; the ones behind it move by what the header grew.
+    let mut moov = header_with_chunks(&[40, 400, 9_000]);
+    assert!(shift_samples(&mut moov, &layout(300), 316).expect("shift"));
+    assert_eq!(chunks(&moov), [40, 416, 9_016]);
+
+    let mut same = header_with_chunks(&[400]);
+    assert!(shift_samples(&mut same, &layout(300), 300).expect("shift"));
+    assert_eq!(chunks(&same), [400]);
+
+    // An offset with no room left in 32 bits leaves every offset as it was: the header then
+    // goes to the end of the file instead.
+    let mut full = header_with_chunks(&[400, u32::MAX - 8]);
+    assert!(!shift_samples(&mut full, &layout(300), 316).expect("shift"));
+    assert_eq!(chunks(&full), [400, u32::MAX - 8]);
 }
 
 #[test]

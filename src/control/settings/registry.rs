@@ -264,13 +264,20 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "screenshots.frame_rate",
         Kind::NumberChoice(&["30", "60"]),
-        "Labs: a screen recording's frames a second; 30 by default (macOS)",
+        "Labs: a screen recording's frames a second; 60 by default (macOS)",
     ),
     key(
         "screenshots.quality",
         Kind::Choice(&["high", "medium", "low"]),
         "Labs: how much detail a screen recording keeps; high (the default) keeps small \
          text crisp (macOS)",
+    ),
+    key(
+        "screenshots.record_codec",
+        Kind::Choice(&["h264", "hevc"]),
+        "Labs: what a screen recording is encoded as: h264 (the default) plays in every \
+         browser and chat app, at up to 4K; hevc is smaller and keeps a 5K display's pixels \
+         (macOS)",
     ),
     key(
         "screenshots.export_size",

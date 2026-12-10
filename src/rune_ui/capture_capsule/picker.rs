@@ -23,6 +23,10 @@ mod perf_tests;
 mod presentation;
 pub(crate) mod unified;
 mod unified_bar;
+#[cfg(target_os = "macos")]
+mod unified_options;
+#[cfg(all(test, target_os = "macos"))]
+mod unified_options_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
 

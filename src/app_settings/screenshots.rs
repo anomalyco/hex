@@ -20,9 +20,11 @@ pub struct ScreenshotSettings {
     pub scale_to_1x: bool,
     /// The largest a recording is.
     pub max_resolution: MaxResolution,
-    /// A recording's frames a second: 30 or 60.
+    /// A recording's frames a second: 60 or 30.
     pub frame_rate: u32,
     pub quality: RecordingQuality,
+    /// What a recording is encoded as.
+    pub record_codec: RecordingCodec,
     /// The size the editor last exported a recording at.
     pub export_size: ExportSize,
     /// The folder the editor's Save panel last saved to; `None` starts it
@@ -45,8 +47,9 @@ impl Default for ScreenshotSettings {
             folder: None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
-            frame_rate: 30,
+            frame_rate: 60,
             quality: RecordingQuality::High,
+            record_codec: RecordingCodec::H264,
             export_size: ExportSize::Original,
             export_folder: None,
             record_kind: RecordKind::Area,
@@ -187,8 +190,45 @@ impl MaxResolution {
     }
 }
 
-/// How much detail a Screenshots recording keeps, as HEVC's constant
-/// quality. Measured on a 46 s recording with nearly every pixel moving
+/// What a Screenshots recording is encoded as. Both are hardware encoded
+/// with the same Rec. 709 tags, keyframes and rate ceiling.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingCodec {
+    /// Plays in place wherever it is dropped: browsers, chat apps and
+    /// every player. At most 4096 pixels a side, so a 5K or 6K display
+    /// records at 4K.
+    #[default]
+    H264,
+    /// Smaller for the same picture, and every pixel of a 5K or 6K
+    /// display; some browsers and chat apps show it only as a download.
+    Hevc,
+}
+
+impl RecordingCodec {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::H264, Self::Hevc];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC",
+        }
+    }
+
+    /// What the choice is for, beside its name.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::H264 => "Most compatible",
+            Self::Hevc => "Smaller, up to 5K",
+        }
+    }
+}
+
+/// How much detail a Screenshots recording keeps: the encoder's quality,
+/// and with it the most bits a second a busy picture may take. Measured
+/// at constant quality on a 46 s recording with nearly every pixel moving
 /// (1920×1016, 30 fps), a worst case: High kept small changing digits
 /// crisp (93 MB, 16 Mbit/s), Medium ghosted them while they changed, as a
 /// 6 Mbit/s H.264 export does (35 MB, 6.1 Mbit/s), and Low smeared them
@@ -215,7 +255,7 @@ impl RecordingQuality {
         }
     }
 
-    /// HEVC's constant quality, in hundredths. High (0.70) matches
+    /// The encoder's quality, in hundredths. High (0.70) matches
     /// `capture-core`'s measured Retina text knee (`HEVC_QUALITY`).
     pub const fn hundredths(self) -> u8 {
         match self {
@@ -316,6 +356,10 @@ impl ScreenshotSettings {
             long_edge: self.max_resolution.long_edge(),
             fps: self.fps(),
             quality: self.quality.hundredths(),
+            codec: match self.record_codec {
+                RecordingCodec::H264 => scrawl_capture::capture::MovieCodec::H264,
+                RecordingCodec::Hevc => scrawl_capture::capture::MovieCodec::Hevc,
+            },
             system_audio: self.record_system_audio,
         }
     }
@@ -539,6 +583,46 @@ mod tests {
         settings.screenshots.record_hotkey = Some(six.clone());
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
     }
+
+    #[test]
+    fn a_recording_defaults_to_60_fps_h264_and_saved_choices_load_as_they_were() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!((defaults.frame_rate, defaults.fps()), (60, 60));
+        assert_eq!(defaults.record_codec, RecordingCodec::H264);
+        assert!(!defaults.scale_to_1x);
+
+        // A file saved before the codec could be chosen, at the old 30 fps default: its frame
+        // rate is the user's, and the codec is the new default.
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"frame_rate":30,"scale_to_1x":true,"quality":"medium"}"#)
+                .unwrap();
+        assert_eq!((saved.frame_rate, saved.scale_to_1x), (30, true));
+        assert_eq!(saved.quality, RecordingQuality::Medium);
+        assert_eq!(saved.record_codec, RecordingCodec::H264);
+        // One with neither takes both defaults.
+        let empty: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (empty.frame_rate, empty.record_codec),
+            (60, RecordingCodec::H264)
+        );
+
+        let hevc = ScreenshotSettings {
+            record_codec: RecordingCodec::Hevc,
+            ..defaults
+        };
+        let json = serde_json::to_value(&hevc).unwrap();
+        assert_eq!(json["record_codec"], "hevc");
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            hevc
+        );
+        assert_eq!(
+            RecordingCodec::ALL.map(|codec| serde_json::to_value(codec).unwrap()),
+            ["h264", "hevc"],
+            "the values `hex settings` takes are the saved names"
+        );
+    }
+
     #[test]
     fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
         let mut settings = ScreenshotSettings::default();

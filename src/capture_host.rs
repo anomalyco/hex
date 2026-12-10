@@ -2914,24 +2914,28 @@ mod tests {
 
     #[test]
     fn a_screenshots_recording_follows_its_settings_and_a_capture_stays_compact() {
+        use crate::app_settings::RecordingCodec;
         use crate::app_settings::{MaxResolution, RecordingQuality, ScreenshotSettings};
-        use scrawl_capture::capture::MovieSize;
+        use scrawl_capture::capture::{MovieCodec, MovieSize};
         let defaults = ScreenshotSettings::default();
+        // Retina pixels at 60 fps in H.264, which plays wherever it is dropped.
         assert_eq!(
             movie_for(true, &defaults),
             MovieQuality::Full(MovieSize {
                 one_x: false,
                 long_edge: None,
-                fps: 30,
+                fps: 60,
                 quality: 70,
+                codec: MovieCodec::H264,
                 system_audio: false,
             })
         );
         let full = ScreenshotSettings {
             scale_to_1x: true,
             max_resolution: MaxResolution::P1080,
-            frame_rate: 60,
+            frame_rate: 30,
             quality: RecordingQuality::Low,
+            record_codec: RecordingCodec::Hevc,
             ..defaults.clone()
         };
         assert_eq!(
@@ -2939,8 +2943,9 @@ mod tests {
             MovieQuality::Full(MovieSize {
                 one_x: true,
                 long_edge: Some(1920),
-                fps: 60,
+                fps: 30,
                 quality: 30,
+                codec: MovieCodec::Hevc,
                 system_audio: false,
             })
         );

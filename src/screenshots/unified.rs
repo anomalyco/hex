@@ -8,9 +8,14 @@ use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
 use crate::rune_ui::capture_capsule::picker::unified::{
-    AnnotateAim, Bar, BarAction, resolve_window_under_pointer,
+    AnnotateAim, Bar, BarAction, RecordOptions, resolve_window_under_pointer,
 };
 use crate::rune_ui::capture_capsule::toolbar;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the bar's Options are open, as the bar last said: the session tap
+/// reads it off the main thread, so Escape closes them before the picker.
+static OPTIONS_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Whether Annotate / screen recording actions are currently available in the
 /// unified picker (Annotate enabled and no capture already recording).
@@ -46,6 +51,7 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                 return None;
             };
             super::shift::set_dragging(false);
+            OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
                 super::shift::arm(super::normalized_flags());
@@ -57,6 +63,8 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                             Purpose::Shot
                         },
                         annotate,
+                        options: RecordOptions::of(&settings),
+                        options_open: false,
                         microphone: settings.record_microphone,
                         microphones: None,
                         load_microphones: super::toolbar::microphones,
@@ -183,6 +191,12 @@ pub(crate) fn act(action: BarAction) {
                 settings.record_system_audio = on;
             });
         }
+        BarAction::Option(option) => {
+            toolbar::remember("recording option", move |settings| {
+                option.remember(settings);
+            });
+        }
+        BarAction::OptionsOpen(open) => OPTIONS_OPEN.store(open, Ordering::Release),
         BarAction::Dragging(dragging) => {
             super::shift::set_dragging(dragging);
         }
@@ -197,6 +211,24 @@ pub(crate) fn act(action: BarAction) {
         BarAction::Close => super::cancel(),
         BarAction::Annotate => annotate(false),
     }
+}
+
+/// Escape with the picker open: closes the bar's Options while they're open,
+/// and the picker otherwise, so one press never does both.
+pub(super) fn escape() {
+    if take_options_open() {
+        if let Some(overlays) = super::OVERLAYS.get() {
+            overlays.picker.close_options();
+        }
+    } else {
+        super::cancel();
+    }
+}
+
+/// Whether the Options were open, which they no longer are: a second Escape
+/// before the bar has redrawn closes the picker.
+fn take_options_open() -> bool {
+    OPTIONS_OPEN.swap(false, Ordering::AcqRel)
 }
 
 /// What ⌘⇧4, ⌘⇧5, or ⌘⇧6 does while the unified picker is open or opening.
@@ -351,6 +383,16 @@ pub(super) fn annotate(from_shift: bool) {
 mod tests {
     use super::super::picker::Front;
     use super::*;
+
+    #[test]
+    fn escape_closes_open_options_once_and_the_picker_after() {
+        act(BarAction::OptionsOpen(true));
+        assert!(take_options_open(), "the first Escape closes the Options");
+        assert!(!take_options_open(), "the next one is the picker's");
+        act(BarAction::OptionsOpen(true));
+        act(BarAction::OptionsOpen(false));
+        assert!(!take_options_open(), "closed from the bar");
+    }
 
     #[test]
     fn repeated_record_chord_persists_record_kind_while_shot_and_purpose_switches_do_not() {
