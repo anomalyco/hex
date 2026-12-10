@@ -11,7 +11,6 @@ import { GpuRenderer } from "./gpu.js"
 import { Words } from "./words.js"
 import { AudioEngine } from "./audio.js"
 import { ScreenBreak } from "./screen-break.js"
-import { setGlow } from "../glow.ts"
 
 const CAPTURE = import.meta.env.VITE_SHOUT_CAPTURE === "1"
 // The poster box is this many head radii wide (head, hair, and halo).
@@ -2476,7 +2475,6 @@ on(root, "pointerdown", (e) => {
 let last = performance.now()
 let raf = 0
 let idleTimer = 0
-const keycap = root.querySelector(".keycap")
 let visible = true
 let idleAcc = 0
 const IDLE_STEP = 1 / 31
@@ -2492,8 +2490,6 @@ const frame = (now) => {
     if (idleAcc >= IDLE_STEP) {
       step(idleAcc)
       idleAcc = 0
-      // The key's glow pulse moves in the head's frame (../glow.ts).
-      if (keycap) setGlow(keycap, now)
     }
   }
   if (!visible || document.hidden || (reduced && !started)) return

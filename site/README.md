@@ -60,11 +60,10 @@ renders it, with a Canvas 2D fallback (`?canvas2d` forces it).
   header remembers its choice in `localStorage`.
 - It pauses when the tab is hidden or the hero is off screen, runs the idle head at
   30 fps on a timer (no frame callback between its frames), caps the pixel ratio
-  (1.5 on phones), and thins the messages on small screens. The option key's glow
-  pulses at 30 fps from `src/glow.ts`, set by the key until the engine runs and then
-  by the engine in the head's frame: as a CSS animation it restyled the page on every
-  vsync. Reduced motion keeps the still until the key is pressed, then runs only
-  the calm stage with no shake or flashes.
+  (1.5 on phones), and thins the messages on small screens. The option key has no
+  glow at rest (it lights when it is pressed, in CSS alone). Reduced motion keeps
+  the still until the key is pressed, then runs only the calm stage with no shake
+  or flashes.
 - Dax, Jay and Frank (teammates) appear with their real X avatars; everyone else is
   invented with a generated portrait (`src/shout/assets/people.webp`). Brand glyphs
   are Simple Icons (CC0) and Lucide (ISC); OpenCode's mark is from opencode.ai.
