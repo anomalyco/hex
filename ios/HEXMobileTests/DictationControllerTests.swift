@@ -1559,6 +1559,56 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(languages.effectiveDictationLanguage, "es-MX")
     }
 
+    /// Automatic made German speech come out as German-looking gibberish until the language
+    /// was switched to English and back in Settings (https://x.com/hybridherbst/status/2130957110624067842):
+    /// Hex picks its engine once, and an App Group change it didn't hear about (the keyboard's
+    /// language switch outside a warm session; a launch before the first unlock, which reads
+    /// Multilingual as off) kept the engine picked before. Back in front, Hex picks again.
+    func testComingToTheFrontPicksTheEngineTheAppGroupNowAsksFor() async throws {
+        let transcriber = ControlledTranscriber()
+        let languages = LanguageSettings(defaults: defaults)
+        languages.supportedDictationLanguages = ["en-US", "de-DE"]
+        var switches = EngineSettings(multilingual: false, cohereNano: false)
+        var preparations = 0
+        let controller = DictationController(
+            audio: FakeAudioManager(),
+            keyboardBridge: KeyboardBridge(defaults: defaults),
+            transcriber: transcriber,
+            transcriberFactory: {
+                preparations += 1
+                return transcriber
+            },
+            autoPrepareOnInit: false,
+            languageSettings: languages,
+            engineSettings: { switches }
+        )
+        controller.prepareModel()
+        try await settle()
+        XCTAssertEqual(preparations, 1)
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 1, "nothing changed, nothing prepared")
+
+        // Multilingual reads on once the App Group can be read.
+        switches.multilingual = true
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 2, "the engine Multilingual picks")
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(preparations, 2, "once")
+
+        // The keyboard's language switch wrote German while Hex wasn't warm.
+        languages.dictationLanguage = "de-DE"
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        try await settle()
+        XCTAssertEqual(controller.dictationLanguage, "de-DE")
+        XCTAssertEqual(preparations, 3, "German's model")
+    }
+
     /// Parakeet V2 knows only English: Spanish goes to Apple Speech whatever happens, even when
     /// Apple Speech doesn't answer, rather than Parakeet hearing it as English words.
     func testSpanishNeverGoesToEnglishOnlyParakeet() throws {

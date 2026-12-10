@@ -756,6 +756,11 @@ dictation is in the language the space bar shows, in the iPhone's region where A
 `KeyboardLanguage.dictationLanguage`; none for Srpski), in the keyboard and in Hex,
 which prepares the new language between dictations (TestFlight build 56: with the
 keyboard on Español, dictation stayed English and Spanish came out "incomprehensible").
+Hex reads the App Group's language and engine switches (`EngineSettings`: Multilingual, the
+14-language model) again each time it comes to the front (`followEngineSettings`), not only
+in a warm session or a keyboard handoff: a launch before the iPhone's first unlock reads
+them all as off, and German then stayed on an English reading until the language was
+switched away and back in Settings.
 Spanish is the iPhone's Spanish, not always Spain's: a region Apple has keeps it
 (es-CL on a Chilean phone), es-419, es-CO and any other Latin American or United
 States region is es-US, then es-MX, plain `es` and no Spanish preferred language
