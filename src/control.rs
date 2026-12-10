@@ -136,9 +136,9 @@ pub enum ControlCommand {
         /// The exact id `hex meetings list --json` prints.
         id: String,
     },
-    /// Labs › Transcribe meetings again: transcribe finished meeting `id`
-    /// again from its saved audio, in `language` or dictation's. Answers once
-    /// it is under way.
+    /// Labs › Transcribe meetings again: transcribe finished or failed
+    /// meeting `id` again from its saved audio, in `language` or
+    /// dictation's. Answers once it is under way.
     MeetingRetranscribe {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

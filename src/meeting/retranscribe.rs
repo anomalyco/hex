@@ -14,6 +14,10 @@
 //! does (notes, provisional title, chapters), keeps them with the old
 //! transcript in `previous/`, and rewrites the exported Markdown only while
 //! it is still the copy Hex wrote. Restoring swaps the two back.
+//!
+//! A meeting whose final pass failed has no transcript to replace: a run
+//! publishes its first one, exports the Markdown, and marks it finished,
+//! keeping the live chapters and title (#3817).
 
 use std::collections::HashMap;
 use std::fs;
@@ -50,7 +54,8 @@ pub enum Refusal {
     Running,
     /// Hex is writing notes, editing, or finishing this meeting.
     Busy,
-    /// Only a finished transcript can be transcribed again.
+    /// Only a finished or failed meeting can be transcribed again, and
+    /// only a finished one restored.
     NotFinished,
     /// Its WAV tracks are gone (Keep audio, or never recorded).
     NoAudio,
@@ -88,7 +93,9 @@ impl Refusal {
             Self::Recording => "Stop the recording before transcribing a meeting again",
             Self::Running => "Another meeting is being transcribed again",
             Self::Busy => "Hex is still working on this meeting",
-            Self::NotFinished => "Only a finished meeting can be transcribed again",
+            Self::NotFinished => {
+                "Only a finished or failed meeting can be transcribed again, and only a finished one restored"
+            }
             Self::NoAudio => {
                 "This meeting's audio is gone. Keep audio in Meetings › Settings decides how long it stays"
             }
@@ -208,7 +215,7 @@ pub fn has_previous(directory: &Path) -> bool {
     directory.join(PREVIOUS).join(STATE).is_file()
 }
 
-/// Starts transcribing finished meeting `id` again on a worker, in
+/// Starts transcribing finished or failed meeting `id` again on a worker, in
 /// `language` (a code from [`choices_for`]) or dictation's own.
 /// Returns once it is under way; [`progress`] follows it.
 pub fn start(id: &str, language: Option<String>) -> Result<(), Refusal> {
@@ -235,7 +242,7 @@ pub fn start(id: &str, language: Option<String>) -> Result<(), Refusal> {
     if job.is_some() {
         return Err(Refusal::Running);
     }
-    let (held, manifest) = claim(&root, id)?;
+    let (held, manifest) = claim(&root, id, Claim::Run)?;
     if manifest.audio_removed_at_ms.is_some() || !has_recorded_audio(&manifest) {
         return Err(Refusal::NoAudio);
     }
@@ -261,14 +268,14 @@ pub fn start(id: &str, language: Option<String>) -> Result<(), Refusal> {
         .name("meeting-transcribe-again".into())
         .spawn(move || {
             let (cancel, counters, id) = worker;
-            let had_notes = manifest.notes.is_some();
+            let summarize = manifest.notes.is_some() || manifest.status == MeetingStatus::Failed;
             let result = run(&directory, &selection, language, counters, &cancel);
             drop(held);
             *lock(&JOB) = None;
             match result {
                 Ok(_) => {
                     tracing::info!(meeting = id, "transcribed a meeting again");
-                    if had_notes && super::notes_wanted() {
+                    if summarize && super::notes_wanted() {
                         super::spawn_summary(id, |_| {});
                     }
                 }
@@ -298,7 +305,7 @@ pub fn restore(id: &str) -> Result<MeetingManifest, Refusal> {
     if lock(&JOB).as_ref().is_some_and(|job| job.id == id) {
         return Err(Refusal::Busy);
     }
-    let (_claim, mut manifest) = claim(&root, id)?;
+    let (_claim, mut manifest) = claim(&root, id, Claim::Restore)?;
     let directory = root.join(id);
     if !has_previous(&directory) {
         return Err(Refusal::NoPrevious);
@@ -320,9 +327,19 @@ fn restore_in(directory: &Path, manifest: &mut MeetingManifest) -> Result<()> {
     swap(directory, manifest, &entries, state)
 }
 
-/// The notes claim and the manifest of finished meeting `id`, idle in every
-/// process.
-fn claim(root: &Path, id: &str) -> Result<(InProgress, MeetingManifest), Refusal> {
+/// What a claim is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Claim {
+    /// Transcribing again: a finished meeting, or one whose final pass
+    /// failed.
+    Run,
+    /// Restoring the previous transcript: only a finished meeting.
+    Restore,
+}
+
+/// The notes claim and the manifest of finished (or, for a run, failed)
+/// meeting `id`, idle in every process.
+fn claim(root: &Path, id: &str, purpose: Claim) -> Result<(InProgress, MeetingManifest), Refusal> {
     if !plausible_id(id) {
         return Err(Refusal::Unknown);
     }
@@ -337,10 +354,13 @@ fn claim(root: &Path, id: &str) -> Result<(InProgress, MeetingManifest), Refusal
         Some(true) if manifest.status.is_active() => return Err(Refusal::NotFinished),
         _ => return Err(Refusal::Busy),
     }
-    if manifest.status != MeetingStatus::Complete
-        || !final_transcript_exists(&directory)
-        || directory.join(FINAL_PENDING_FILE).exists()
-    {
+    if directory.join(FINAL_PENDING_FILE).exists() {
+        return Err(Refusal::NotFinished);
+    }
+    let finished =
+        manifest.status == MeetingStatus::Complete && final_transcript_exists(&directory);
+    let failed = purpose == Claim::Run && manifest.status == MeetingStatus::Failed;
+    if !finished && !failed {
         return Err(Refusal::NotFinished);
     }
     Ok((claim, manifest))
@@ -369,6 +389,14 @@ fn run(
     let mut named = manifest.clone();
     let entries =
         super::speakers::name_transcript_timed(directory, &mut named, fresh.entries, &fresh.words);
+    if manifest.status == MeetingStatus::Failed {
+        manifest.transcript_language = language;
+        manifest.speakers = named.speakers;
+        manifest.warnings = fresh.warnings;
+        manifest.echo_suppressed_utterances = fresh.echo_suppressed;
+        recover(directory, &mut manifest, &entries)?;
+        return Ok(manifest);
+    }
     let state = TranscriptState {
         language,
         speakers: named.speakers,
@@ -469,6 +497,43 @@ fn swap(
     }
     notes_file::refresh(manifest);
     write_manifest(directory, manifest)
+}
+
+/// Publishes the first transcript of a meeting whose final pass failed, as
+/// a successful final pass would, marks it finished, and tells
+/// `GET /meetings/events` so. Its live chapters and title stay: they came
+/// from the call, not from a transcript. A retry with no speech is kept: the
+/// person asked for it, so it never goes to the Trash.
+fn recover(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    entries: &[TranscriptEntry],
+) -> Result<()> {
+    recover_to(
+        &crate::app_settings::meeting_output_folder(),
+        directory,
+        manifest,
+        entries,
+        super::finished_events::publish,
+    )
+}
+
+/// [`recover`], exporting into `folder` and announcing through `finished`.
+fn recover_to(
+    folder: &Path,
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    entries: &[TranscriptEntry],
+    finished: impl FnOnce(&str),
+) -> Result<()> {
+    super::publish_transcript_files(directory, manifest, entries)?;
+    super::export_final_markdown_to(folder, manifest, entries);
+    manifest.status = MeetingStatus::Complete;
+    manifest.error = None;
+    notes_file::refresh(manifest);
+    write_manifest(directory, manifest)?;
+    finished(&manifest.id);
+    Ok(())
 }
 
 /// Copies the published transcript and `state` into `previous/`, replacing
