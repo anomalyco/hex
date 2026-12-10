@@ -161,8 +161,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Skip long pauses", "Pular pausas longas"),
     ("In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops.", "No modo alternar, segure o atalho para ditar até soltar. Um toque curto continua iniciando e parando."),
     ("Copy recent dictations", "Copiar ditados recentes"),
-    ("Paste Last picker", "Seletor Colar último"),
-    ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "Toque em Colar último para colar o ditado ou a anotação mais recente. Mantenha pressionado para escolher outro."),
     ("Keep cancelled words", "Manter palavras canceladas"),
     ("A cancelled dictation keeps what you said in History, labeled Cancelled", "Um ditado cancelado mantém o que você disse no histórico, marcado como Cancelado"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Copie um dos seus últimos cinco ditados pela barra de menus, abaixo de Colar último ditado"),

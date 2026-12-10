@@ -25,7 +25,9 @@ button turns the feature on. A pane that is one full-width list or grid (Labs,
 Annotate's annotations) searches from its header; a list + detail pane keeps
 its search over its list. Scroll bars rest hidden, whatever the system
 preference, and show while a body scrolls or the pointer is over it, so a
-pointer without a wheel still finds a thumb to drag. Hex keeps its own information, sections, and
+pointer without a wheel still finds a thumb to drag. The Paste Last picker's
+list is the one exception: its scroll bar rests in view when the list
+overflows, so its length reads while ⌥⇧V is held. Hex keeps its own information, sections, and
 copy; the look comes from the kit.
 
 The dictation HUD ([`rune_hud.rs`](../src/rune_hud.rs)) is outside the

@@ -164,8 +164,7 @@ same.
 with `busy` while anything records or a shortcut gesture is in progress. The
 menu bar's Paste Last Dictation does nothing in that case.
 
-On a Mac with Labs › Paste Last picker
-on, the same command immediately pastes the newest eligible dictation or
+On a Mac, the same command immediately pastes the newest eligible dictation or
 Annotate capture. It does not open a picker or send the capture anywhere. Its
 reply acknowledges queue admission, not receipt by the focused app.
 

@@ -170,6 +170,10 @@ enum OutputJob {
         target: TranscriptionTarget,
         result: Box<Result<CompletedTranscript, String>>,
     },
+    /// Paste Last's text alone. Every macOS build pastes the newest item
+    /// through [`Self::Recent`] now, so only a build without `hex_capture`
+    /// and the output-order tests still make one.
+    #[cfg_attr(all(hex_capture, not(test)), allow(dead_code))]
     Paste {
         ticket: OutputTicket,
         kind: PasteKind,
@@ -590,18 +594,21 @@ impl DictationWorker {
             .map_err(|_| "dictation worker is unavailable")
     }
 
+    /// Pastes the newest dictation or Annotate capture, as a tap of Paste
+    /// Last does.
     pub fn paste_last(&self) -> Result<(), &'static str> {
         #[cfg(hex_capture)]
-        if crate::paste::recent::enabled() {
-            return self.paste_recent(crate::paste::recent::Request {
-                id: None,
-                target: crate::paste::recent::Target::capture()
-                    .ok_or("could not confirm the paste target")?,
-            });
-        }
+        return self.paste_recent(crate::paste::recent::Request {
+            id: None,
+            version: Default::default(),
+            target: crate::paste::recent::Target::capture()
+                .ok_or("could not confirm the paste target")?,
+        });
+        #[cfg(not(hex_capture))]
         self.submit_paste(PasteKind::LastTranscript)
     }
 
+    #[cfg(not(hex_capture))]
     fn submit_paste(&self, kind: PasteKind) -> Result<(), &'static str> {
         self.enqueue_paste(kind, |ticket| OutputJob::Paste { ticket, kind })
     }

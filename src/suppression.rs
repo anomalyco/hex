@@ -958,6 +958,17 @@ fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take 
 /// Hands the open list its keys (`capture_host::list_key`) on the tap's
 /// thread; their releases stay with it even after it closes.
 #[cfg(hex_capture)]
+/// What a key press types in the active layout.
+fn typed_text(event: EventRef) -> String {
+    let mut typed = [0u16; 8];
+    let mut length = 0usize;
+    // SAFETY: CoreGraphics supplied a valid event, and the buffer holds
+    // `typed.len()` UTF-16 units; it writes at most that many and reports
+    // how many in `length`.
+    unsafe { CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr()) };
+    String::from_utf16_lossy(&typed[..length.min(typed.len())])
+}
+
 fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
     use crate::capture_host::{CapsuleKey, ListTap, capsule_key, list_key, list_open, suggesting};
     static TAKEN: Mutex<u128> = Mutex::new(0);
@@ -1007,15 +1018,7 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
         {
             // SAFETY: CoreGraphics supplied a valid event.
             let flags = unsafe { CGEventGetFlags(event) };
-            let mut typed = [0u16; 8];
-            let mut length = 0usize;
-            // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
-            // writes at most that many and reports how many in `length`.
-            unsafe {
-                CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr())
-            };
-            let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
-            if let ListTap::Key(key) = list_key(code, flags, &typed)
+            if let ListTap::Key(key) = list_key(code, flags, &typed_text(event))
                 && key.repeats_in_search()
             {
                 drop(taken);
@@ -1042,12 +1045,15 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
                 .iter()
                 .flatten()
                 .any(|key| key.matches_key_press(code, flags));
+        let typed = typed_text(event);
         let key = Key {
             code,
             repeat,
             trigger,
             trigger_key: paste_last.is_some_and(|key| key.key_code == Some(code)),
             other_shortcut,
+            copy: Key::copies(code, flags, &typed),
+            typed: Key::types(flags, &typed),
         };
         match browse::key_use(key, browse::open()) {
             KeyUse::Nav(nav) if browse::nav(nav) => {
@@ -1082,12 +1088,7 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
     {
         return ListSwallow::No;
     }
-    let mut typed = [0u16; 8];
-    let mut length = 0usize;
-    // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
-    // writes at most that many and reports how many in `length`.
-    unsafe { CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr()) };
-    let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
+    let typed = typed_text(event);
     match list_key(code, flags, &typed) {
         // The suggestions take only what their keys say (the toast's Return
         // and Tab, and text once the pointer moved onto them); the rest goes

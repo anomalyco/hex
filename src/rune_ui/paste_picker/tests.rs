@@ -12,8 +12,7 @@ use std::sync::Arc;
 const NOW: u64 = 1_795_262_400_000;
 
 struct Doc {
-    rows: Arc<[Entry]>,
-    cursor: usize,
+    view: View,
     picked: Vec<Id>,
 }
 
@@ -34,8 +33,7 @@ fn view(doc: &Doc, cx: &mut Cx<Doc>) -> El {
     let p = Paint::new(cx.system_dark(), cx.env().scale);
     col().w_full().h_full().center().child(view::card(
         &Shown {
-            rows: &doc.rows,
-            cursor: doc.cursor,
+            view: &doc.view,
             now: NOW,
             trigger: &[],
         },
@@ -51,9 +49,14 @@ fn view(doc: &Doc, cx: &mut Cx<Doc>) -> El {
 }
 
 fn runtime(n: u64) -> Runtime<Doc> {
+    let rows = rows(n);
     let doc = Doc {
-        rows: rows(n),
-        cursor: 0,
+        view: View {
+            open: true,
+            total: rows.len(),
+            rows,
+            ..View::default()
+        },
         picked: Vec::new(),
     };
     let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
@@ -125,7 +128,8 @@ fn a_deep_list_builds_only_what_it_shows_and_scrolls_under_the_wheel() {
         "moved {}",
         before - after
     );
-    assert!((10..20).any(|i| shown(&rt, i)));
+    // 400 pt down is five two-line rows down.
+    assert!((5..10).any(|i| shown(&rt, i)));
 }
 
 /// Holding ⌥⇧ turns a mouse wheel sideways (macOS does, before Rune sees
@@ -147,7 +151,8 @@ fn the_rail_scrolls_under_a_wheel_shift_turned_sideways() {
     wheel(&mut rt, -400.0, 0.0, shift());
     assert!((before - rect(&rt, 10).unwrap()[1] - 400.0).abs() < 1.0);
     assert!(!shown(&rt, 0));
-    assert!((10..20).any(|i| shown(&rt, i)));
+    // 400 pt down is five two-line rows down.
+    assert!((5..10).any(|i| shown(&rt, i)));
     // Notches between two frames add up, and the way back works too.
     let (x, y) = rt.find(view::RAIL).unwrap();
     for _ in 0..3 {
@@ -159,7 +164,7 @@ fn the_rail_scrolls_under_a_wheel_shift_turned_sideways() {
         );
     }
     settle(&mut rt);
-    assert!((60..80).any(|i| shown(&rt, i)));
+    assert!((40..50).any(|i| shown(&rt, i)));
     wheel(&mut rt, 100_000.0, 0.0, shift());
     assert!(shown(&rt, 0));
     wheel(&mut rt, -100_000.0, 0.0, shift());
@@ -176,7 +181,7 @@ fn a_click_on_a_scrolled_row_selects_its_own_item() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(&mut rt);
-    assert_eq!(rt.state.picked, [rt.state.rows[i].row.id.clone()]);
+    assert_eq!(rt.state.picked, [rt.state.view.rows[i].row.id.clone()]);
 }
 
 /// ↑ and ↓ bring the selection into view however deep it goes, and a
@@ -186,21 +191,21 @@ fn the_keys_reveal_the_selection_and_a_picker_opens_from_the_top() {
     let mut rt = runtime(300);
     for cursor in [9, 120, 299, 0] {
         rt.update(|s, tx| {
-            let was = s.cursor;
-            s.cursor = cursor;
-            view::follow(tx, view::reveal(false, was, cursor, s.rows.len()));
+            let was = s.view.cursor;
+            s.view.cursor = cursor;
+            view::follow(tx, view::reveal(false, was, cursor, s.view.rows.len()));
         });
         settle(&mut rt);
         assert!(shown(&rt, cursor), "row {cursor} revealed");
     }
     rt.update(|s, tx| {
-        s.cursor = 200;
-        view::follow(tx, view::reveal(false, 0, 200, s.rows.len()));
+        s.view.cursor = 200;
+        view::follow(tx, view::reveal(false, 0, 200, s.view.rows.len()));
     });
     settle(&mut rt);
     rt.update(|s, tx| {
-        s.cursor = 1;
-        view::follow(tx, view::reveal(true, 200, 1, s.rows.len()));
+        s.view.cursor = 1;
+        view::follow(tx, view::reveal(true, 200, 1, s.view.rows.len()));
     });
     settle(&mut rt);
     assert!(shown(&rt, 0) && shown(&rt, 1));

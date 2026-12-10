@@ -197,6 +197,12 @@ fn unknown(name: &str) -> ControlError {
             "Select all no longer needs a lab: it is in the Calendars menu in Meetings settings on macOS.",
         );
     }
+    if name == "labs.paste_last_picker" {
+        return ControlError::new(
+            "unknown-setting",
+            "The Paste Last picker is always on now on macOS: tap Paste Last for the newest item, or hold it to pick another.",
+        );
+    }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
         return ControlError::new(
             "unknown-setting",

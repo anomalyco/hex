@@ -769,15 +769,6 @@ pub fn yolo_mode_apps() -> Option<Vec<String>> {
         .clone()
 }
 
-/// Labs › Paste Last picker: holding Paste Last opens a picker of recent
-/// dictations and annotations, and History lists them together (macOS; read
-/// on every listener pass for the picker, and where History's unified list
-/// starts, so it applies without a restart).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn paste_last_picker() -> bool {
-    feature_on(Feature::PasteLastPicker)
-}
-
 /// Labs › Keep cancelled words: a cancelled dictation's words still go to
 /// History, labeled Cancelled, instead of being discarded (macOS; read as
 /// each deliberate cancel decides, and when the confirm notice says what a

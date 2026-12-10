@@ -152,8 +152,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Skip long pauses", "Hosszú szünetek kihagyása"),
     ("In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops.", "Koppintás módban tartsa nyomva a billentyűparancsot a diktáláshoz, amíg el nem engedi. Egy rövid megnyomás továbbra is indít és leállít."),
     ("Copy recent dictations", "Legutóbbi diktálások másolása"),
-    ("Paste Last picker", "Az utolsó beillesztésének választója"),
-    ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "Koppintson az Utolsó beillesztése elemre a legújabb diktálás vagy jegyzet beillesztéséhez. Tartsa nyomva egy másik kiválasztásához."),
     ("Keep cancelled words", "Megszakított szavak megtartása"),
     ("A cancelled dictation keeps what you said in History, labeled Cancelled", "A megszakított diktálás megtartja az elhangzottakat az előzményekben, Megszakítva jelöléssel"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Másolja az utolsó öt diktálása egyikét a menüsorból, az Utolsó diktálás beillesztése alatt"),

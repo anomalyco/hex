@@ -479,6 +479,7 @@ mod tests {
             "confirm-long-cancels",
             "meeting-indicator-display",
             "calendar-select-all",
+            "paste-last-picker",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -579,17 +580,15 @@ mod tests {
 
     #[test]
     fn the_developer_tools_are_dev_only() {
-        for feature in [Feature::VoiceFilter, Feature::PasteLastPicker] {
+        for feature in [Feature::VoiceFilter, Feature::VoiceRemote] {
             assert_eq!(feature.audience(), Audience::Dev, "{}", feature.name());
             assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         }
         let labs = LabsSettings {
-            paste_last_picker: true,
+            voice_remote: true,
             ..LabsSettings::default()
         };
-        assert!(
-            !encode_where(&labs, |f| f.audience().reaches(false)).is_on(Feature::PasteLastPicker)
-        );
+        assert!(!encode_where(&labs, |f| f.audience().reaches(false)).is_on(Feature::VoiceRemote));
     }
 
     /// Stands in for a Dev feature in a stable build.
