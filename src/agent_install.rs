@@ -955,7 +955,12 @@ mod tests {
 
     #[test]
     fn the_general_hex_skill_is_the_site_s_guide_and_installs_beside_hex_annotate() {
-        assert!(HEX_SKILL.starts_with("---\nname: hex\n"), "a SKILL.md");
+        assert!(
+            HEX_SKILL
+                .replace("\r\n", "\n")
+                .starts_with("---\nname: hex\n"),
+            "a SKILL.md"
+        );
         assert_ne!(HEX_SKILL, SKILL);
         let temp = TempDir::new("hex-skill");
         let home = temp.path().join("home");
