@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 use strings::TRANSLATIONS;
 
+mod agent_card;
 mod agents;
 mod airpods_direct;
 mod airpods_stereo;
@@ -459,6 +460,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(signature::TRANSLATIONS)
         .chain(clipboard_phrase::TRANSLATIONS)
         .chain(agents::TRANSLATIONS)
+        .chain(agent_card::TRANSLATIONS)
         .chain(failures::TRANSLATIONS)
         .chain(onboarding::TRANSLATIONS)
         .chain(menu::TRANSLATIONS)
@@ -779,6 +781,7 @@ mod tests {
         include_str!("opencode_catalog.rs"),
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
+        include_str!("../rune_ui/agent_card.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/meetings/again.rs"),
         include_str!("../rune_ui/explainer.rs"),

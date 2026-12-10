@@ -10,6 +10,7 @@
 //! design language (`rune-theme-opencode`); see `docs/design-system.md`.
 
 mod activity;
+mod agent_card;
 mod calls;
 #[cfg(hex_capture)]
 pub(crate) mod capture_capsule;
@@ -553,6 +554,9 @@ pub(crate) struct Ui {
     paste_preview: paste_picker::Preview,
     capture: Capture,
     vocabulary: vocabulary::VocabularyEditor,
+    /// General's Control with an agent card: each agent's hex skill and the
+    /// hex link.
+    agent_card: agent_card::AgentCard,
     /// The model the service was last seen preparing, and since when.
     preparing: Option<(TranscriptionModelId, Instant)>,
     /// When a text field last changed without being saved.
@@ -664,6 +668,7 @@ impl Ui {
         ui.tour = onboarding::Tour::start(&ui.settings, &ui.platform);
         onboarding_kit::live::open(&mut ui);
         ui.platform.set_login_item(host::launch_at_login());
+        agent_card::refresh(&mut ui);
         ui
     }
 
@@ -703,6 +708,7 @@ impl Ui {
             paste_preview: paste_picker::Preview::default(),
             capture: Capture::Idle,
             vocabulary,
+            agent_card: agent_card::AgentCard::default(),
             preparing: None,
             draft_since: None,
             duck_volume_drag: None,
@@ -1119,7 +1125,7 @@ impl Ui {
             Modal::SoundSets => sound_sets::on_close(self),
             Modal::Vocabulary => vocabulary::on_close(self),
             Modal::Calls => calls::on_close(self),
-            Modal::HistoryStats => {}
+            Modal::HistoryStats | Modal::AgentSetup => {}
             #[cfg(hex_capture)]
             Modal::RoutingRules => scrawl::routing_rules::on_close(self),
         }
@@ -1437,6 +1443,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= general::poll_level(ui, clock, tx);
     changed |= explainer::poll(ui, clock, on_screen, tx);
     changed |= sound_sets::poll(ui, clock, tx);
+    changed |= agent_card::poll(ui, clock, tx);
     changed |= calls::poll(ui, clock, on_screen);
     #[cfg(hex_capture)]
     {
@@ -1573,6 +1580,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Some(Modal::HistoryStats) => {
             layer.extend(history::stats_modal(ui, p, cx).into_iter().flatten());
         }
+        Some(Modal::AgentSetup) => layer.extend(agent_card::modal(ui, p)),
         #[cfg(hex_capture)]
         Some(Modal::RoutingRules) => layer.extend(scrawl::routing_rules::modal(ui, p)),
         None => {}
@@ -1599,6 +1607,10 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     explainer::window_focused(ui, focused, tx);
     if focused {
         ui.send(Request::Desktop(DesktopAction::WindowFocused));
+        // An agent installed since, or a link made in a terminal, shows.
+        if ui.pane == Pane::General {
+            agent_card::refresh(ui);
+        }
     }
     // Screen Recording is often switched on in System Settings, so the
     // Annotate pane reads it again as soon as Hex comes back.

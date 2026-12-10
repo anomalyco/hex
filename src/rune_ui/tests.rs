@@ -4562,6 +4562,8 @@ fn goldens() {
             // the toast of the file running with its progress.
             "drop-hover",
             "drop-running",
+            // General's Agent setup sheet, an agent in each state.
+            "mac-settings-agent-setup",
         ] {
             check_golden(scene, dark, PANE_SIZE);
         }
