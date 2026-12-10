@@ -102,6 +102,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var spaceHoldCursor: Boolean
         get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
         set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
+    /** Labs › Keyboard › Arabic layout: العربية's keys join Keyboard › Keyboard layout (Arabic types as tapped, with
+     * no typing model, as Русский does). Off by default; the chosen layout is kept while it is off. */
+    var arabicLayout: Boolean
+        get() = prefs.getBoolean(ARABIC_LAYOUT, false)
+        set(value) { prefs.edit().putBoolean(ARABIC_LAYOUT, value).apply() }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -315,6 +320,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"
         const val HUNGARIAN_QWERTY = "hungarianQwerty"
+        const val ARABIC_LAYOUT = "arabicLayout"
         const val LEARN_WORDS = "learnWords"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"

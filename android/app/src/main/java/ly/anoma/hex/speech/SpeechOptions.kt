@@ -10,11 +10,15 @@ internal enum class Style { Polished, Casual, Notes, Verbatim }
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own, and a layout can have keys
  * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН and Magyar's QWERTZ type their
- * letters as tapped. */
-internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true) {
+ * letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
+ * as iPhone Hex's Arabic does. */
+internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true, val labs: Boolean = false) {
     English("en", "English"), Spanish("es", "Español"), German("de", "Deutsch"), Norwegian("no", "Norsk"),
     French("fr", "Français"), Italian("it", "Italiano"), Portuguese("pt", "Português"),
-    Russian("ru", "Русский", hasModel = false), Hungarian("hu", "Magyar", hasModel = false);
+    Russian("ru", "Русский", hasModel = false), Hungarian("hu", "Magyar", hasModel = false),
+    // Apple's Arabic keyboard's rows and holds, as iPhone Hex draws them (iOS KeyboardLanguage.swift, #2433):
+    // Arabic writes without capitals, so shift types the same letters, and its digits are Eastern Arabic.
+    Arabic("ar", "العربية", hasModel = false, labs = true);
 
     // Whisper calls Bokmål "no"; the keyboard and its model use BCP 47 "nb".
     val layoutCode get() = if (this == Norwegian) "nb" else code
@@ -23,6 +27,10 @@ internal enum class Spoken(val code: String, val label: String, val hasModel: Bo
             "no", "nb", "nn" -> Norwegian
             else -> entries.firstOrNull { it.code == code }
         }
+        /** The layouts Keyboard › Keyboard layout offers: the Arabic one only while Labs › Keyboard › Arabic
+         * layout is on, so the lab off hides it exactly as a shipped build does. */
+        fun available(arabicLayout: Boolean = false): List<Spoken> =
+            entries.filter { !it.labs || (it == Arabic && arabicLayout) }
     }
 }
 
