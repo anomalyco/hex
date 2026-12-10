@@ -58,6 +58,9 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         }
     }
     var onSearch: (() -> Void)?
+    /// Settings › Labs › Emoji favourites: the pinned emoji sit in a Favourites section above
+    /// Frequently used, and a long press on a cell offers to pin or unpin it.
+    var favouritesEnabled = FullKeyboardSettings().emojiFavourites
     /// The search button, whose search the letter keys type into: the dictation bar, which has
     /// none, hides it and the suggestions take its room.
     var showsSearch = true {
@@ -148,6 +151,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = FullKeyboardEngine.accentHoldDelay
         grid.addGestureRecognizer(hold)
+        grid.addInteraction(UIContextMenuInteraction(delegate: self))
         addSubview(grid)
 
         categoryBar.onSelect = { [weak self] index in self?.jump(toSection: index) }
@@ -187,29 +191,48 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     /// Fills the panel for the text before the cursor and your use: the row's suggestions, and
     /// a full block of Frequently used, as the system keyboard's (your emoji, then common
     /// ones, then the first smileys).
+    /// The text before the cursor the panel was last filled for, so a pin can fill it again.
+    private var lastBefore: String?
+
     func fill(before: String?) {
+        lastBefore = before
         var scores: [Int: Float] = [:]
         var frequent: [Int] = []
         let capacity = frequentCapacity
+        // Settings › Labs › Emoji favourites: the pinned ones lead, in the order they were
+        // pinned, and keep their place out of Frequently used.
+        var pinned: [Int] = []
+        if favouritesEnabled {
+            pinned = usage.pins.compactMap { library.entryByEmoji[$0] }
+        }
         for (emoji, score) in usage.ranked(limit: capacity) {
             guard let entry = library.entryByEmoji[emoji], scores[entry] == nil else { continue }
             scores[entry] = score
-            frequent.append(entry)
+            if !pinned.contains(entry) { frequent.append(entry) }
         }
         let common = EmojiSuggester.defaults.compactMap { library.entryByEmoji[$0] }
             + library.entries.indices.lazy.filter { self.library.entries[$0].category == .smileysPeople }.prefix(capacity)
-        for entry in common where frequent.count < capacity && !frequent.contains(entry) {
+        for entry in common where frequent.count < capacity && !frequent.contains(entry) && !pinned.contains(entry) {
             frequent.append(entry)
         }
         let context = EmojiContext(before: before, stopwords: library.stopwords)
-        show(suggestions: EmojiSuggester.suggestions(context: context, library: library, usage: scores, limit: 10), frequent: frequent)
+        show(
+            suggestions: EmojiSuggester.suggestions(context: context, library: library, usage: scores, limit: 10),
+            frequent: frequent,
+            pinned: pinned
+        )
     }
 
-    /// Fills the panel: `suggestions` for the row, `frequent` for the grid's first section.
-    func show(suggestions: [Int], frequent: [Int]) {
+    /// Fills the panel: `suggestions` for the row, `pinned` for the Favourites section above,
+    /// and `frequent` for the grid's first section (Frequently used with none pinned).
+    func show(suggestions: [Int], frequent: [Int], pinned: [Int] = []) {
         self.suggestions = suggestions
         suggestionRow.setItems(suggestions.map { (display(for: $0), library.name(of: $0)) })
-        var sections = [Section(title: String(localized: "Frequently used"), symbol: "clock", entries: frequent)]
+        var sections: [Section] = []
+        if !pinned.isEmpty {
+            sections.append(Section(title: String(localized: "Favourites"), symbol: "star", entries: pinned))
+        }
+        sections.append(Section(title: String(localized: "Frequently used"), symbol: "clock", entries: frequent))
         var byCategory = Array(repeating: [Int](), count: EmojiCategory.allCases.count)
         for (index, entry) in library.entries.enumerated() {
             byCategory[entry.category.rawValue].append(index)
@@ -702,6 +725,51 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         deleteUp()
         tonePicker.show(nil)
         callout.show(nil, label: "")
+    }
+}
+
+
+
+// MARK: - Favourites (Settings › Labs › Emoji favourites)
+
+/// A long press (a context menu) on a grid cell pins the emoji to the Favourites section above
+/// Frequently used, or takes it out again. Apple's own emoji keyboard offers no such action, so
+/// it is a Lab, and off the panel is exactly as before.
+extension EmojiPanelView: UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard favouritesEnabled,
+              let indexPath = grid.indexPathForItem(at: interaction.location(in: grid)),
+              let entry = sections[safe: indexPath.section]?.entries[safe: indexPath.item]
+        else { return nil }
+        let item = library.entries[entry]
+        let pinned = usage.isPinned(item.emoji)
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let title = pinned
+                ? String(localized: "Remove from Favourites")
+                : String(localized: "Add to Favourites")
+            let action = UIAction(title: title, image: UIImage(systemName: pinned ? "star.slash" : "star")) { _ in
+                MainActor.assumeIsolated { self?.setPinned(!pinned, entry: entry) }
+            }
+            return UIMenu(title: "", children: [action])
+        }
+    }
+
+    /// Pins or unpins the cell's emoji and fills the panel again, so the section comes or goes
+    /// at once: the behaviour the tests drive too.
+    func setPinned(_ pinned: Bool, entry: Int) {
+        let item = library.entries[entry]
+        guard usage.isPinned(item.emoji) != pinned else { return }
+        usage.togglePin(item.emoji)
+        refill()
+    }
+
+    /// Fills the panel again for the text before the cursor, pinning included.
+    func refill() {
+        fill(before: lastBefore)
+        setNeedsLayout()
     }
 }
 

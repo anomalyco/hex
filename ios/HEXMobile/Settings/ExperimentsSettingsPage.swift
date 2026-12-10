@@ -359,6 +359,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Emoji favourites"),
+                detail: String(localized: "Hold an emoji in the panel to pin it above your frequently used ones"),
+                isOn: keyboardBinding(\.emojiFavourites)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Numbers on row 1"),
                 detail: String(localized: "Hold a top-row letter and pull straight down to type its number"),
                 isOn: keyboardBinding(\.rowOneNumbers)
