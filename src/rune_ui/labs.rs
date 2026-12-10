@@ -728,12 +728,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingTags, None));
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
-<<<<<<< HEAD
     rows.push(row(Feature::VocabularySpellings, None));
-=======
-    rows.push(row(Feature::CohereSpellings, None));
     rows.push(row(Feature::SoundAlikeVocabulary, None));
->>>>>>> 9a1852f6 (feat(labs): Sound-alike vocabulary spells names and split compounds as listed after every model)
     // macOS's menu-bar menu offers it, right under Speech Model.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::VocabularyMenu, None));
@@ -1208,12 +1204,8 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
         Feature::MeetingTags => "lab-meeting-tags",
         Feature::HorizonTyping => "lab-horizon-typing",
-<<<<<<< HEAD
         Feature::VocabularySpellings => "lab-vocabulary-spellings",
-=======
-        Feature::CohereSpellings => "lab-cohere-spellings",
         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",
->>>>>>> 9a1852f6 (feat(labs): Sound-alike vocabulary spells names and split compounds as listed after every model)
     }
 }
 
