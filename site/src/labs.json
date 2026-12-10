@@ -1158,6 +1158,19 @@
       ],
       "summary": "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same",
       "title": "Sound-alike vocabulary"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "cancel-any-mode",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap",
+      "title": "Cancel in any mode"
     }
   ]
 }

@@ -16,6 +16,7 @@ impl Feature {
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
             Self::MouseShortcuts => "Mouse shortcuts",
+            Self::CancelAnyMode => "Cancel in any mode",
             Self::PauseBrowser => "Also pause the browser",
             Self::ShareShortcut => "Share dictation shortcut with other apps",
             Self::UnloadIdle => "Free memory when idle",
@@ -143,6 +144,9 @@ impl Feature {
                 "One shortcut swaps dictation to another model and language, and pressing it again swaps back"
             }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
+            Self::CancelAnyMode => {
+                "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap"
+            }
             Self::PauseBrowser => {
                 "While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them"
             }

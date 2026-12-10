@@ -177,6 +177,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Этот текст отправляется модели OpenCode режима, которая может быть облачным провайдером. Поля паролей никогда не читаются."),
     ("This model reads the first {read} of {total} terms", "Эта модель читает первые {read} из {total} терминов"),
     ("Mouse shortcuts", "Сочетания с мышью"),
+    ("Cancel in any mode", "Отмена в любом режиме"),
+    ("The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap", "Сочетание «Отмена» отбрасывает диктовку в любом режиме запуска, включая фиксацию двойным нажатием, а не только в режиме нажатия"),
     ("Use a mouse button, such as a side button, as a shortcut", "Использовать кнопку мыши, например боковую, как сочетание"),
     ("While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them", "Во время диктовки с «Приостанавливать медиа»: YouTube и другие вкладки, возобновляются, только если их приостановил Hex"),
     ("Mouse shortcuts are in Labs now, so your mouse-button shortcut went back to the default. Turn on Labs › Mouse shortcuts to use one again.", "Сочетания с мышью теперь в Лаборатории, поэтому ваше сочетание с кнопкой мыши сброшено к стандартному. Включите Лаборатория › Сочетания с мышью, чтобы снова его использовать."),

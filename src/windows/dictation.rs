@@ -128,8 +128,12 @@ pub struct WindowsDictationConfig {
     pub meeting_hotkey: Option<WindowsHotkey>,
     /// The Annotate key, while Annotate is on.
     pub annotate_hotkey: Option<WindowsHotkey>,
-    /// Toggle mode's cancel shortcut; none in Hold mode.
+    /// The cancel shortcut; none in Hold mode without Labs › Cancel in any
+    /// mode.
     pub cancel_hotkey: Option<WindowsHotkey>,
+    /// Labs › Cancel in any mode: the cancel shortcut records in every
+    /// trigger mode, not only in Toggle.
+    pub cancel_any_mode: bool,
     pub double_tap_lock: bool,
     pub double_tap_only: bool,
     pub shortcut_mode: crate::dictation::ShortcutMode,
@@ -195,6 +199,7 @@ impl WindowsDictationConfig {
                 .capture_on()
                 .then(|| WindowsHotkey::from(&settings.capture.hotkey)),
             cancel_hotkey: settings.active_cancel_hotkey().map(WindowsHotkey::from),
+            cancel_any_mode: settings.cancel_in_any_mode(),
             double_tap_lock: settings.double_tap_lock,
             double_tap_only: settings.double_tap_only,
             shortcut_mode: settings.shortcut_mode,

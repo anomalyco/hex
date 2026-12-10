@@ -180,6 +180,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Esse texto vai para o modelo OpenCode do modo, que pode ser um provedor na nuvem. Campos de senha nunca são lidos."),
     ("This model reads the first {read} of {total} terms", "Este modelo lê os primeiros {read} de {total} termos"),
     ("Mouse shortcuts", "Atalhos de mouse"),
+    ("Cancel in any mode", "Cancelar em qualquer modo"),
+    ("The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap", "O atalho Cancelar descarta um ditado em todos os modos de ativação, incluindo um bloqueio por toque duplo, não só no modo Toque"),
     ("Use a mouse button, such as a side button, as a shortcut", "Usa um botão do mouse, como um botão lateral, como atalho"),
     ("While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them", "Ao ditar com Pausar mídia: YouTube e outras abas, retomadas só se o Hex as tiver pausado"),
     ("Mouse shortcuts are in Labs now, so your mouse-button shortcut went back to the default. Turn on Labs › Mouse shortcuts to use one again.", "Os atalhos de mouse agora estão no Labs, então seu atalho com botão do mouse voltou ao padrão. Ative Labs › Atalhos de mouse para usar um de novo."),
