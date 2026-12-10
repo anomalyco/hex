@@ -802,12 +802,12 @@ button.download:hover {
   fill: currentColor;
 }
 
+/* (An outlined mark gives its own line's weight: Download.tsx.) */
 .mark--stroke {
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.7;
 }
 
 .download__arrow {

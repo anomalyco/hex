@@ -3,9 +3,13 @@ import { ANDROID_PATH, IOS_PATH } from "./base"
 import type { Platform } from "./platform"
 import { RELEASE } from "./release"
 
+// The four tabs' marks read as one size: the Windows flag's (its ink is 10.5 by 11 px in a 15.2 px box, 81 square px
+// of ink). Each of the others is drawn in a view box that brings its ink to that: by its area where it is solid (the
+// Apple), and by its height and a heavier line where it is an outline (the terminal, the phone: an outline that weighed
+// as much as the flag would be a slab). Each ink's middle is on its box's middle; the Apple's a hair higher, for its leaf.
 export function AppleMark() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="mark">
+    <svg aria-hidden="true" viewBox="3.12 3.49 18.9 18.9" className="mark">
       <path d="M16.68 12.9c.02 2.3 2.02 3.06 2.04 3.07-.02.06-.32 1.1-1.05 2.17-.63.92-1.29 1.84-2.32 1.86-1.01.02-1.34-.6-2.5-.6-1.15 0-1.51.58-2.47.62-.99.04-1.74-.99-2.38-1.91-1.3-1.88-2.3-5.32-.96-7.65a3.7 3.7 0 0 1 3.15-1.91c.98-.02 1.91.66 2.5.66.6 0 1.72-.82 2.9-.7.49.02 1.88.2 2.77 1.5-.07.04-1.65.96-1.68 2.89ZM14.81 7.27c.53-.64.89-1.53.79-2.41-.76.03-1.68.51-2.23 1.15-.49.57-.92 1.47-.8 2.34.85.07 1.71-.43 2.24-1.08Z" />
     </svg>
   )
@@ -21,7 +25,7 @@ export function WindowsMark() {
 
 export function LinuxMark() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="mark mark--stroke">
+    <svg aria-hidden="true" viewBox="1.5 1.5 21 21" strokeWidth="2.2" className="mark mark--stroke">
       <path d="M5 5.5h14v13H5zM8 9l2.5 2.5L8 14M12.5 14H16" />
     </svg>
   )
@@ -29,9 +33,9 @@ export function LinuxMark() {
 
 export function MobileMark() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="mark mark--stroke">
+    <svg aria-hidden="true" viewBox="0.75 0.75 22.5 22.5" strokeWidth="2.5" className="mark mark--stroke">
       <rect x="7" y="3.5" width="10" height="17" rx="2.2" />
-      <path d="M10.5 17.25h3" />
+      <path d="M10.5 16.4h3" />
     </svg>
   )
 }
