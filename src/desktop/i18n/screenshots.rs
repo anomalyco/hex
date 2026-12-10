@@ -26,6 +26,7 @@ pub(super) fn entries(
         Language::French => &[
             FRENCH,
             super::agents::FRENCH,
+            super::agent_card::FRENCH,
             super::signature::FRENCH,
             super::clipboard_phrase::FRENCH,
             super::style::FRENCH,
@@ -74,6 +75,7 @@ pub(super) fn entries(
         Language::Portuguese => &[
             PORTUGUESE,
             super::agents::PORTUGUESE,
+            super::agent_card::PORTUGUESE,
             super::signature::PORTUGUESE,
             super::clipboard_phrase::PORTUGUESE,
             super::style::PORTUGUESE,
@@ -122,6 +124,7 @@ pub(super) fn entries(
         Language::Russian => &[
             RUSSIAN,
             super::agents::RUSSIAN,
+            super::agent_card::RUSSIAN,
             super::signature::RUSSIAN,
             super::clipboard_phrase::RUSSIAN,
             super::style::RUSSIAN,
@@ -170,6 +173,7 @@ pub(super) fn entries(
         Language::Hungarian => &[
             HUNGARIAN,
             super::agents::HUNGARIAN,
+            super::agent_card::HUNGARIAN,
             super::signature::HUNGARIAN,
             super::clipboard_phrase::HUNGARIAN,
             super::style::HUNGARIAN,
@@ -218,6 +222,7 @@ pub(super) fn entries(
         Language::Turkish => &[
             TURKISH,
             super::agents::TURKISH,
+            super::agent_card::TURKISH,
             super::signature::TURKISH,
             super::clipboard_phrase::TURKISH,
             super::style::TURKISH,

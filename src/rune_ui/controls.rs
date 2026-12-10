@@ -397,7 +397,7 @@ fn section_line(
         .child(card(p, "card", rows))
 }
 
-const SECTION_LABEL_LINE: f32 = 16.0;
+pub(super) const SECTION_LABEL_LINE: f32 = 16.0;
 
 /// A raised card of rows with hairline separators between them.
 pub(super) fn card(p: Paint, key: &str, rows: Vec<impl Into<CardRow>>) -> El {

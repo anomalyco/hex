@@ -13,7 +13,9 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !ui.records_shortcuts() {
         content = content.child(s::desktop_commands(ui, p));
     }
-    content = content.children(basics(ui, p, layer));
+    content = content
+        .children(basics(ui, p, layer))
+        .child(crate::rune_ui::agent_card::section(ui, p));
     for (key, title, rows) in [
         ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
         ("output", tr("Output"), output(ui, p, layer)),

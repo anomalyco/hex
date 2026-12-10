@@ -325,6 +325,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     crate::keyboard::initialize_layout()?;
     crate::updater::finish_on_launch();
     let _ = UPDATER.set(crate::updater::Updater::start());
+    // A Hex.app nobody has linked puts `hex` on PATH for agents, on a thread
+    // of its own; any other launch leaves PATH alone.
+    crate::agent_install::cli::auto_install_for_app_bundle();
     // Never a silent launch failure: invalid settings start with defaults
     // and the window says why (#744).
     let launch = AppSettings::load_for_launch();

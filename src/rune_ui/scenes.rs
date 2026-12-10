@@ -578,6 +578,31 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         vocabulary::fixture(ui, false);
     }),
+    // General's Control with an agent card once hex is linked and every
+    // agent found has the skill: the label line shows the status.
+    ("mac-settings-agents-ready", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    // The lead prompt just copied.
+    ("mac-settings-agents-copied", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture_copied(
+            agent_card::Fixture::Ready,
+            agent_card::Copied::Prompt(agent_card::Prompt::Teach),
+        );
+    }),
+    // The Agent setup sheet with an agent in each state.
+    ("mac-settings-agent-setup", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Mixed);
+        agent_card::open(ui);
+    }),
+    // The sheet before anything is installed.
+    ("mac-settings-agent-setup-new", |ui| {
+        *ui = mac_fixture();
+        agent_card::open(ui);
+    }),
     // Cohere ignores the list: the row and the sheet say so.
     ("vocabulary-unused", |ui| {
         *ui = portal_fixture();
@@ -1238,6 +1263,7 @@ pub(super) fn mac_fixture() -> Ui {
         ..Default::default()
     });
     ui.meetings = meetings::MeetingsPane::fixture();
+    ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::New);
     ui
 }
 

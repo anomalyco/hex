@@ -9,6 +9,8 @@ pub(crate) enum Modal {
     Vocabulary,
     Calls,
     HistoryStats,
+    /// General's Agent setup, from the Control with an agent card.
+    AgentSetup,
     #[cfg(hex_capture)]
     RoutingRules,
 }
