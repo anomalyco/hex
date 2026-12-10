@@ -860,6 +860,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::StandaloneSpecialKeys, Some(&KEYBOARD)));
         // Linux's shortcut machine reads it with the listener's options.
         rows.push(row(Feature::TapOrHold, Some(&KEYBOARD)));
+        // A mouse button that clicks twice in Toggle mode (issue 3810).
+        rows.push(row(Feature::IgnoreDoublePresses, Some(&KEYBOARD)));
         rows.push(row(Feature::GnomeClipboardRestore, None));
         rows.push(row(Feature::TypedText, Some(&KEYBOARD)));
         rows.push(row(Feature::GnomeMeetingCapsules, None));

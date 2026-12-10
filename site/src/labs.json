@@ -1241,6 +1241,17 @@
       ],
       "summary": "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes",
       "title": "History actions"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "ignore-double-presses",
+      "oses": [
+        "linux"
+      ],
+      "summary": "In Toggle mode, a second press of the dictation shortcut within a quarter second does nothing, for mice and keys that sometimes click twice",
+      "title": "Ignore double presses"
     }
   ]
 }

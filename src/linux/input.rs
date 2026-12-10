@@ -27,6 +27,9 @@ pub(crate) mod activity;
 #[path = "input/shortcut.rs"]
 mod shortcut;
 use self::shortcut::Shortcut;
+#[path = "input/held_keys.rs"]
+mod held_keys;
+pub(crate) use held_keys::ShortcutKeys;
 #[path = "input/keys.rs"]
 mod keys;
 #[path = "input/route.rs"]
@@ -228,6 +231,9 @@ use crate::dictation::MINIMUM_HOLD_DURATION as TAP_OR_HOLD_THRESHOLD;
 /// Desktops that repeat a held shortcut's press (KWin) repeat it sooner
 /// than this, so a press after a longer gap is a new press.
 const KEY_REPEAT_GAP: Duration = Duration::from_secs(1);
+/// Labs › Ignore double presses: how soon after a Toggle press that acted
+/// another press is a mouse button or key clicking twice (#3810).
+const DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(250);
 /// How often an X11 monitor checks timed shortcut state while a key is down
 /// or a release is settling.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -326,6 +332,9 @@ pub(crate) struct HotkeyOptions {
     /// Labs › Tap or hold, in Toggle mode: a press held at least
     /// [`TAP_OR_HOLD_THRESHOLD`] finishes its capture when it lifts.
     pub(crate) tap_or_hold: bool,
+    /// Labs › Ignore double presses, in Toggle mode: a press within
+    /// [`DOUBLE_PRESS_WINDOW`] of the last one that acted does nothing.
+    pub(crate) ignore_double_presses: bool,
     pub(crate) paste_last: Option<LinuxHotkey>,
     /// Dictate without processing, while it is bound.
     pub(crate) raw_dictation: Option<LinuxHotkey>,
@@ -405,100 +414,6 @@ impl HotkeyStatus {
             .shortcuts
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = shortcuts;
-    }
-}
-
-/// How long after a Wayland shortcut's last event its modifiers may still be
-/// down. Hex cannot see them there, so this is the bounded estimate.
-const MODIFIER_GRACE: Duration = Duration::from_millis(250);
-/// The longest a press without its release holds a paste back, for desktops
-/// that drop the release.
-const HELD_LIMIT: Duration = Duration::from_secs(2);
-
-/// When the keys of a Hex shortcut may still be down. Some Wayland
-/// compositors (Hyprland) add every held physical modifier to virtual
-/// keyboard input, turning a paste's Ctrl+V into Ctrl+Alt+V. Hex reads no
-/// input devices, so the paste waits on the shortcut's own events: until a
-/// modifier shortcut's release (portal Deactivated) plus [`MODIFIER_GRACE`],
-/// and [`MODIFIER_GRACE`] after a `hex` command, whose keybinding is unknown.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ShortcutKeys(Arc<Mutex<HeldKeys>>);
-
-#[derive(Debug, Default)]
-struct HeldKeys {
-    /// Modifier shortcuts pressed without their release, by [`Shortcut::index`].
-    held: u16,
-    last: Option<Instant>,
-}
-
-impl HeldKeys {
-    /// When a paste may send its shortcut, or `None` for now.
-    fn quiet_at(&self) -> Option<Instant> {
-        let last = self.last?;
-        Some(
-            last + if self.held != 0 {
-                HELD_LIMIT
-            } else {
-                MODIFIER_GRACE
-            },
-        )
-    }
-}
-
-impl ShortcutKeys {
-    fn update(&self, change: impl FnOnce(&mut HeldKeys)) {
-        let mut keys = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        change(&mut keys);
-        keys.last = Some(Instant::now());
-    }
-
-    fn pressed(&self, shortcut: Shortcut) {
-        self.update(|keys| keys.held |= 1 << shortcut.index());
-    }
-
-    fn released(&self, shortcut: Shortcut) {
-        self.update(|keys| keys.held &= !(1 << shortcut.index()));
-    }
-
-    fn command(&self) {
-        self.update(|_| {});
-    }
-
-    fn released_all(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .held = 0;
-    }
-
-    /// Whether a Hex shortcut is down now (pressed without its release), so
-    /// a newer capture owns the modifiers a paste sees held.
-    pub(crate) fn any_held(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .held
-            != 0
-    }
-
-    /// Waits until the shortcut that asked for a paste has plausibly let
-    /// go of its modifiers, or a release ends the wait early.
-    pub(crate) fn settle(&self, stop: &AtomicBool) -> Result<()> {
-        loop {
-            if stop.load(Ordering::Acquire) {
-                return Err(eyre!("paste cancelled while stopping the listener"));
-            }
-            let quiet_at = self
-                .0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .quiet_at();
-            let Some(wait) = quiet_at.and_then(|at| at.checked_duration_since(Instant::now()))
-            else {
-                return Ok(());
-            };
-            thread::sleep(wait.min(Duration::from_millis(20)));
-        }
     }
 }
 
@@ -622,6 +537,10 @@ struct ShortcutState {
     toggle: bool,
     /// Labs › Tap or hold in Toggle mode: a long press finishes on release.
     tap_or_hold: bool,
+    /// Labs › Ignore double presses in Toggle mode, and the last press that
+    /// started or stopped a capture.
+    ignore_double_presses: bool,
+    last_press: Option<Instant>,
     /// Toggle mode has a cancel shortcut, or Labs › Cancel in any mode.
     cancels: bool,
     capture: Capture,
@@ -642,6 +561,8 @@ impl ShortcutState {
             double_tap_only: options.double_tap_only,
             toggle: options.toggle,
             tap_or_hold: options.toggle && options.tap_or_hold,
+            ignore_double_presses: options.toggle && options.ignore_double_presses,
+            last_press: None,
             cancels: (options.toggle || options.cancel_any_mode) && options.cancel.is_some(),
             capture: Capture::Idle,
             last_release: None,
@@ -703,6 +624,7 @@ impl ShortcutState {
         self.flavour = flavour;
         self.capture = Capture::Idle;
         self.last_release = None;
+        self.last_press = None;
         self.key_hold = KeyHold::Up;
         true
     }
@@ -812,6 +734,16 @@ impl ShortcutState {
                 if repeat {
                     return None;
                 }
+                // A release came between, but this press is the same click
+                // bouncing, so it neither stops nor restarts the capture.
+                if self.ignore_double_presses
+                    && self.last_press.is_some_and(|last| {
+                        now.saturating_duration_since(last) < DOUBLE_PRESS_WINDOW
+                    })
+                {
+                    return None;
+                }
+                self.last_press = Some(now);
                 match self.capture {
                     Capture::Locked => {
                         self.capture = Capture::Idle;
@@ -1494,6 +1426,7 @@ pub(crate) fn send_event(sender: &SyncSender<HotkeyEvent>, event: HotkeyEvent) -
 
 #[cfg(test)]
 mod tests {
+    use super::held_keys::{HELD_LIMIT, HeldKeys, MODIFIER_GRACE};
     use super::x11::*;
     use super::*;
     use HotkeyEvent::{Cancel, Finish, PasteLast};
@@ -2459,6 +2392,58 @@ mod tests {
         test.release(Shortcut::Dictation);
         assert_eq!(test.events, [START, Finish, START, Finish]);
         assert_eq!(test.state.capture, Capture::Idle);
+    }
+
+    /// #3810: with Labs › Ignore double presses, a mouse button that clicks
+    /// twice (press, release, press again within a quarter second) neither
+    /// stops and restarts nor starts and stops a Toggle capture. Off, the
+    /// second click acts as before.
+    #[test]
+    fn ignore_double_presses_drops_a_bounced_toggle_click() {
+        let click = |test: &mut Test| {
+            test.press(Shortcut::Dictation);
+            test.now += Duration::from_millis(30);
+            test.release(Shortcut::Dictation);
+            test.now += Duration::from_millis(80);
+        };
+        let mut test = Test::with(HotkeyOptions {
+            toggle: true,
+            ignore_double_presses: true,
+            ..HotkeyOptions::default()
+        });
+        click(&mut test);
+        click(&mut test);
+        assert_eq!(test.events, [START]);
+        assert_eq!(test.state.capture, Capture::Locked);
+        test.now += Duration::from_secs(3);
+        click(&mut test);
+        click(&mut test);
+        assert_eq!(test.events, [START, Finish]);
+        assert_eq!(test.state.capture, Capture::Idle);
+        test.now += Duration::from_millis(300);
+        click(&mut test);
+        assert_eq!(test.events, [START, Finish, START]);
+
+        // Another dictation shortcut is a different key, not a bounce.
+        test.now += Duration::from_secs(3);
+        click(&mut test);
+        test.events.clear();
+        test.press(Shortcut::RawDictation);
+        assert_eq!(
+            test.events,
+            [HotkeyEvent::Start {
+                flavour: DictationFlavour::Raw,
+                command: false,
+            }]
+        );
+
+        let mut off = Test::with(HotkeyOptions {
+            toggle: true,
+            ..HotkeyOptions::default()
+        });
+        click(&mut off);
+        click(&mut off);
+        assert_eq!(off.events, [START, Finish]);
     }
 
     /// Off, or in Hold mode, a held Toggle press still locks as before.

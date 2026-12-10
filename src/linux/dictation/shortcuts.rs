@@ -17,6 +17,10 @@ pub(super) fn shortcuts(settings: &AppSettings) -> (LinuxHotkey, HotkeyOptions) 
         // Labs › Tap or hold, off by default; it acts only in Toggle mode.
         tap_or_hold: settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle
             && crate::labs::Feature::TapOrHold.on(settings),
+        // Labs › Ignore double presses, off by default; it acts only in
+        // Toggle mode.
+        ignore_double_presses: settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle
+            && crate::labs::Feature::IgnoreDoublePresses.on(settings),
         paste_last: settings.paste_last_hotkey.as_ref().map(LinuxHotkey::from),
         raw_dictation: settings
             .raw_dictation_hotkey

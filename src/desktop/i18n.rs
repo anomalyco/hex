@@ -33,6 +33,7 @@ mod history_actions;
 mod horizon_typing;
 mod hud_height;
 mod hungarian;
+mod ignore_double_presses;
 mod labs;
 mod last_session;
 mod meet_app;
@@ -487,6 +488,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
+        .chain(ignore_double_presses::TRANSLATIONS)
 }
 
 #[cfg(test)]
