@@ -884,6 +884,17 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertNil(fix(polish, "zolw"), "three diacritics are three edits on another layout")
     }
 
+    /// Polish reads its own word list beside the model, so an everyday word the corpus never
+    /// wrote ("postuje") is a word typed as it is: space leaves it alone rather than reading it
+    /// as a new word or correcting it (issue #3717).
+    func testPolishLeavesEverydayWordsTheCorpusMisses() {
+        engine.language = .polish
+        for word in ["postować", "postuje", "postuję", "postujesz", "postują"] {
+            XCTAssertTrue(engine.autocorrect.knowsAsTyped(word), word)
+        }
+        XCTAssertTrue(engine.autocorrect.hasWords, "the list alone is words enough without a system dictionary")
+    }
+
     /// Greek types with iOS's el dictionary, and a tonos or diaeresis left out is the cheapest
     /// fix there is, however many ("καλημερα" -> "καλημέρα", "αυπνια" -> "αϋπνία"), as a
     /// missing Polish diacritic is, and so is σ where the word ends in ς; other languages keep
