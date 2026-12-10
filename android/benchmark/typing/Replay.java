@@ -354,7 +354,7 @@ public final class Replay {
                         tracked=true;
                         if(explicit) { state.explicit(String.valueOf(key)); if(adaptive!=null) adaptive.untapped(); }
                         else {
-                            state.letter(String.valueOf(key),x,y,grid);
+                            state.letter(String.valueOf(key),x,y,grid,0.0);
                             if(adaptive!=null) adaptive.typed(key,x,y,grid,true);
                         }
                         out.append(key); if(!gate) shown=strip(state);
