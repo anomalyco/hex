@@ -24,7 +24,7 @@ fn numbers_are_written_as_digits() {
         ("eighty pounds", "\u{a3}80"),
         ("twenty percent", "20%"),
         ("three point five percent", "3.5%"),
-        ("seven thirty", "7:30"),
+        ("seven thirty local", "7:30"),
         ("seven thirty pm", "7:30 pm"),
         ("seven oh five am", "7:05 am"),
         ("nine o'clock", "9:00"),
@@ -159,29 +159,46 @@ fn the_punctuation_around_a_span_stays_with_it() {
 
 #[test]
 fn explicit_minutes_allow_twenty_four_hour_times() {
-    for (words, expected) in [
-        (vec!["twenty", "thirty", "hours"], "20:30"),
-        (vec!["twenty", "three", "thirty"], "23:30"),
-        (vec!["23", "59"], "23:59"),
-        (vec!["zero", "30"], "0:30"),
-        (vec!["18", "05"], "18:05"),
-        (vec!["18", "00"], "18:00"),
+    assert_eq!(
+        number(&["twenty", "thirty", "hours"]).as_deref(),
+        Some("20:30")
+    );
+    for (lead, words, expected) in [
+        ("at", vec!["seven", "thirty"], "7:30"),
+        ("by", vec!["ten", "thirteen"], "10:13"),
+        ("around", vec!["twenty", "three", "thirty"], "23:30"),
+        ("until", vec!["23", "59"], "23:59"),
+        ("from", vec!["zero", "30"], "0:30"),
+        ("at", vec!["18", "05"], "18:05"),
+        ("by", vec!["18", "00"], "18:00"),
     ] {
-        assert_eq!(number(&words).as_deref(), Some(expected));
+        assert_eq!(
+            format_with_context(Kind::Number, &words, Some(lead), None).as_deref(),
+            Some(expected),
+            "{lead} {words:?}"
+        );
+        // Without a clock anchor or time preposition, bare pairs stay prose.
+        assert_eq!(number(&words), None, "unanchored {words:?}");
     }
     assert_eq!(number(&["twenty", "one"]).as_deref(), Some("21"));
     assert_eq!(number(&["twenty", "thirty", "pm"]), None);
 }
 
 #[test]
-fn spoken_years_are_not_clocks_without_anchors() {
+fn spoken_years_and_context_guarded_numbers_stay_prose() {
     for words in [
         vec!["twenty", "twenty", "six"],
         vec!["nineteen", "forty", "five"],
         vec!["twenty", "twenty"],
+        vec!["ten", "thirteen"],
     ] {
         assert!(!number(&words).is_some_and(|text| text.contains(':')));
     }
+    // Prepositions like "by" or "before" must not turn 19xx/20xx years into 24h clocks.
+    assert_eq!(
+        format_with_context(Kind::Number, &["twenty", "thirty"], Some("by"), None),
+        None
+    );
     assert_eq!(
         number(&["seven", "thirty", "a.m."]).as_deref(),
         Some("7:30 am")
@@ -189,6 +206,26 @@ fn spoken_years_are_not_clocks_without_anchors() {
     assert_eq!(
         number(&["seven", "thirty", "p.m."]).as_deref(),
         Some("7:30 pm")
+    );
+    // Partial cardinals before scale words and standalone ordinals before "one" stay prose.
+    for scale in ["hundred", "thousand", "million", "billion"] {
+        assert_eq!(
+            format_with_context(Kind::Number, &["one"], Some("are"), Some(scale)),
+            None,
+            "{scale}"
+        );
+    }
+    assert_eq!(
+        format_with_context(Kind::Number, &["second"], Some("the"), Some("one")),
+        None
+    );
+    assert_eq!(
+        format_with_context(Kind::Number, &["second"], Some("a"), Some("please")),
+        None
+    );
+    assert_eq!(
+        format_with_context(Kind::Number, &["one", "hundred", "percent"], None, None).as_deref(),
+        Some("100%")
     );
 }
 
@@ -199,6 +236,8 @@ fn code_tables_stay_sorted_and_reject_plain_english_prose_spans() {
         code::SLASH_PROSE_MODIFIERS,
         code::PROSE_CAMEL_BLOCKLIST,
         code::EXPLICIT_CAMEL_HEAD_BLOCKLIST,
+        code::DOT_PROSE_NOUNS,
+        code::LEADING_DOT_ALLOWLIST,
         code::REACT_HOOK_STEMS,
     ] {
         for pair in table.windows(2) {
@@ -231,6 +270,15 @@ fn code_tables_stay_sorted_and_reject_plain_english_prose_spans() {
         "use camel case",
         "use tuple variant",
         "on hover",
+        "dot product",
+        "dot products",
+        "vector dot product",
+        "matrix dot products",
+        "dot notation",
+        "dot matrix",
+        "dot word",
+        "dot summary",
+        "the dot release",
     ] {
         assert_eq!(code(&words(prose)), None, "{prose}");
     }
@@ -239,6 +287,9 @@ fn code_tables_stay_sorted_and_reject_plain_english_prose_spans() {
         ("foo slash bar", "foo/bar"),
         ("src slash main dot rs", "src/main.rs"),
         ("api underscore key", "api_key"),
+        ("dot env", ".env"),
+        ("dot gitignore", ".gitignore"),
+        ("dot rs", ".rs"),
         ("camel case foo bar", "fooBar"),
         ("camel case tuple variant", "tupleVariant"),
         ("camelCase blank fill", "blankFill"),

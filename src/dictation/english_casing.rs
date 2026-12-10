@@ -725,6 +725,29 @@ fn ends_prose_sentence(prev: &str, at_line_start: bool) -> bool {
     ABBREVIATIONS.binary_search(&lower.as_str()).is_err()
 }
 
+pub(crate) fn preserves_lowercase_sentence_start(word: &str, next: Option<&str>) -> bool {
+    let rest = word.trim_start_matches(LEAD_OPENERS_BEFORE_ABBREV);
+    let rest_no_close = rest.trim_end_matches(PROSE_SENTENCE_CLOSERS);
+    let core = match rest_no_close.strip_suffix('.') {
+        Some(stem) if !stem.contains('.') => stem,
+        _ => rest_no_close,
+    };
+    if matches!(core, "etc" | "vs") || CLI_ONLY_COMMANDS.binary_search(&core).is_ok() {
+        return true;
+    }
+    if matches!(core, "git" | "cargo")
+        && let Some(arg) = next
+    {
+        let arg_core = arg
+            .trim_end_matches(PROSE_SENTENCE_CLOSERS)
+            .trim_end_matches('.');
+        if arg_core.starts_with('-') || CLI_SUBCOMMANDS.binary_search(&arg_core).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn capitalize_sentence_follower(words: &[String], idx: usize) -> Option<String> {
     let next = &words[idx];
     let lead_len = next.len() - next.trim_start_matches(['"', '\u{201c}']).len();
@@ -737,15 +760,8 @@ fn capitalize_sentence_follower(words: &[String], idx: usize) -> Option<String> 
     };
     let trail = &rest[core.len()..];
 
-    if !is_pure_lowercase_prose_word(core) || matches!(core, "etc" | "vs") {
-        return None;
-    }
-    if CLI_ONLY_COMMANDS.binary_search(&core).is_ok() {
-        return None;
-    }
-    if matches!(core, "git" | "cargo")
-        && let Some(arg) = words.get(idx + 1)
-        && (arg.starts_with('-') || CLI_SUBCOMMANDS.binary_search(&arg.as_str()).is_ok())
+    if !is_pure_lowercase_prose_word(core)
+        || preserves_lowercase_sentence_start(next, words.get(idx + 1).map(String::as_str))
     {
         return None;
     }
@@ -851,11 +867,18 @@ mod tests {
             "Done. --flag works.",
             "Done. npm install passed.",
             "Done. git status is clean.",
+            "Done. git status.",
+            "Done. cargo check.",
+            "Done. git --version",
             "1. first list item",
             "Run `done. and` now.",
         ] {
             assert_eq!(apply(untouched, "en", &[]), untouched, "{untouched}");
         }
+        assert_eq!(
+            apply("Done. git history is clean.", "en", &[]),
+            "Done. Git history is clean."
+        );
     }
 
     #[test]

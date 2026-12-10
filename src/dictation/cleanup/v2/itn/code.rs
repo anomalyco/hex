@@ -120,6 +120,98 @@ pub(super) const EXPLICIT_CAMEL_HEAD_BLOCKLIST: &[&str] = &[
     "will", "with", "without", "would",
 ];
 
+/// Math and prose nouns after `"dot"` (`"dot product"`, `"query dot product"`,
+/// `"dot notation"`, `"dot matrix"`) that are never field accesses or extensions.
+/// Sorted for binary search.
+pub(super) const DOT_PROSE_NOUNS: &[&str] = &[
+    "matrices",
+    "matrix",
+    "notation",
+    "notations",
+    "pitch",
+    "plot",
+    "plots",
+    "product",
+    "products",
+];
+
+/// Recognized dotfiles and file extensions allowed as a bare leading `".word"`
+/// (`"dot env"` -> `".env"`, `"dot gitignore"` -> `".gitignore"`, `"dot rs"` ->
+/// `".rs"`), while ordinary prose (`"dot products"`, `"dot word"`) returns `None`.
+/// Sorted for binary search.
+pub(super) const LEADING_DOT_ALLOWLIST: &[&str] = &[
+    "bashrc",
+    "cargo",
+    "clangd",
+    "config",
+    "cpp",
+    "css",
+    "csv",
+    "dockerignore",
+    "editorconfig",
+    "env",
+    "eslintrc",
+    "gguf",
+    "git",
+    "gitattributes",
+    "github",
+    "gitignore",
+    "gitmodules",
+    "go",
+    "gz",
+    "hpp",
+    "htaccess",
+    "html",
+    "ini",
+    "java",
+    "js",
+    "json",
+    "jsx",
+    "kt",
+    "local",
+    "lock",
+    "log",
+    "lua",
+    "mailmap",
+    "md",
+    "mjs",
+    "mp3",
+    "mp4",
+    "nix",
+    "npmrc",
+    "nvmrc",
+    "onnx",
+    "pdf",
+    "php",
+    "png",
+    "prettierrc",
+    "py",
+    "rb",
+    "rs",
+    "rustfmt",
+    "scss",
+    "sh",
+    "sql",
+    "ssh",
+    "svg",
+    "swift",
+    "tar",
+    "toml",
+    "ts",
+    "tsx",
+    "txt",
+    "vimrc",
+    "wasm",
+    "wav",
+    "webp",
+    "xml",
+    "yaml",
+    "yml",
+    "zig",
+    "zip",
+    "zshrc",
+];
+
 /// Canonical React and UI hook stems for `"use ..."` spans. Sorted.
 pub(super) const REACT_HOOK_STEMS: &[&str] = &[
     "atom",
@@ -224,9 +316,22 @@ fn symbol_code(norms: &[String]) -> Option<String> {
             }
         }
     }
+    if pieces
+        .windows(2)
+        .any(|pair| matches!(pair, [Piece::Sym("."), Piece::Word(right)] if DOT_PROSE_NOUNS.binary_search(right).is_ok()))
+    {
+        return None;
+    }
     let embedded_code = pieces
         .iter()
         .any(|p| matches!(p, Piece::Word(w) if CODE_MARK.is_match(w)));
+    if !embedded_code
+        && let [Piece::Sym("."), Piece::Word(right), ..] = pieces.as_slice()
+        && right.len() > 1
+        && LEADING_DOT_ALLOWLIST.binary_search(right).is_err()
+    {
+        return None;
+    }
     if sym_count == 1 && !embedded_code {
         if matches!(pieces.last(), Some(Piece::Sym(_))) {
             return None;
@@ -243,6 +348,9 @@ fn symbol_code(norms: &[String]) -> Option<String> {
                 return None;
             }
             if *sym == "/" && SLASH_PROSE_MODIFIERS.binary_search(left).is_ok() {
+                return None;
+            }
+            if *sym == "." && matches!(*left, "a" | "an" | "the" | "these" | "those") {
                 return None;
             }
         }

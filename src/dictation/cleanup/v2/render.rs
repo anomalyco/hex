@@ -1,6 +1,6 @@
 //! Lossless schema-2 rendering for offline comparison, with closed-grammar ITN.
 use super::decode::{Case, Decode, Span, Tag};
-use super::itn::format_with_punctuation;
+use super::itn::format_with_context;
 
 const TRAILING: &[char] = &[',', '.', '?', '!', ';', ':'];
 
@@ -56,7 +56,14 @@ pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
                 end += 1;
             }
             if tags[i..end].iter().all(|tag| !tag.action.is_delete()) {
-                format_with_punctuation(kind, &words[i..end])
+                let prev = (0..i)
+                    .rev()
+                    .find(|&p| !tags[p].action.is_delete())
+                    .map(|p| words[p]);
+                let next = (end..tags.len())
+                    .find(|&n| !tags[n].action.is_delete())
+                    .map(|n| words[n]);
+                format_with_context(kind, &words[i..end], prev, next)
             } else {
                 None
             }
