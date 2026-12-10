@@ -261,6 +261,10 @@ internal class SpeechPreferences(private val context: Context) {
         get() = prefs.getString("signatureText", Signature.DEFAULT_TEXT)
             ?.takeIf { Signature.textProblem(it) == null }?.trim() ?: Signature.DEFAULT_TEXT
         set(value) { prefs.edit().putString("signatureText", value).apply() }
+    // Labs › Signature: off, the signature takes a line of its own; on, it ends the message's line.
+    var signatureSameLine: Boolean
+        get() = prefs.getBoolean("signatureSameLine", false)
+        set(value) { prefs.edit().putBoolean("signatureSameLine", value).apply() }
     // Labs › Dictation sounds, off by default (DictationSounds); the set is kept while the lab is off.
     var dictationSounds: Boolean
         get() = prefs.getBoolean("dictationSounds", false)

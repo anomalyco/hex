@@ -193,6 +193,10 @@ static STOP_PHRASE_TEXT: LazyLock<RwLock<String>> =
 static SIGNATURE_TEXT: LazyLock<RwLock<String>> =
     LazyLock::new(|| RwLock::new(crate::dictation::signature::DEFAULT_TEXT.to_owned()));
 
+/// Whether the signature ends the dictation's line ("see you soon x") instead
+/// of taking a line of its own.
+static SIGNATURE_SAME_LINE: AtomicBool = AtomicBool::new(false);
+
 /// The words Labs › Clipboard phrase replaces with the clipboard. An invalid
 /// saved phrase reads as the default.
 static CLIPBOARD_PHRASE_TEXT: LazyLock<RwLock<String>> =
@@ -351,6 +355,7 @@ fn store_all(settings: &LabsSettings) {
     store_voice_prompt_phrase(&settings.voice_prompt_phrase);
     store_stop_phrase_text(&settings.stop_phrase_text);
     store_signature_text(&settings.signature_text);
+    SIGNATURE_SAME_LINE.store(settings.signature_same_line, Ordering::Release);
     store_clipboard_phrase_text(&settings.clipboard_phrase_text);
     store_dictation_style_choice(settings.dictation_style_choice);
     store_meeting_audio_source_choice(settings.meeting_audio_source_choice.clone());

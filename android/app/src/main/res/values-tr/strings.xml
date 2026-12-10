@@ -177,6 +177,7 @@
     <string name="signature_detail">Her diktenin sonuna “Sent from Hex” gibi bir satır ekler</string>
     <string name="signature_one_line">Tek satır kullanın</string>
     <string name="signature_too_long">En fazla 200 karakter kullanın</string>
+    <string name="signature_same_line">Aynı satıra ekle</string>
     <string name="letter_symbols">Harf tuşlarında simgeler</string>
     <string name="letter_symbols_detail">Simge yazmak için bir harfi basılı tutun; örneğin ? için m</string>
     <string name="number_row">Rakam satırı</string>

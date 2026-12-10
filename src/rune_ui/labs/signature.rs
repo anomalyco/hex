@@ -5,7 +5,7 @@ use rune::{El, col, row, text};
 use rune_kit::TextInput;
 
 use super::super::Ui;
-use super::super::controls::{DESCRIPTION, Paint};
+use super::super::controls::{self, DESCRIPTION, Paint};
 use crate::desktop::i18n::tr;
 
 /// How wide the signature field is inside its card.
@@ -42,5 +42,17 @@ pub(super) fn body(ui: &Ui, p: Paint) -> El {
                 .wrap(),
         );
     }
+    body = body.child(controls::toggle_row(
+        p,
+        "signature-same-line",
+        tr("Put it on the same line"),
+        None,
+        ui.settings.labs.signature_same_line,
+        |ui: &mut Ui| {
+            ui.update(|settings| {
+                settings.labs.signature_same_line = !settings.labs.signature_same_line
+            });
+        },
+    ));
     body
 }

@@ -969,14 +969,20 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.signature",
         Kind::Bool,
-        "Labs: every normal dictation is signed with labs.signature_text on its own line at \
-         the end, before it is pasted, kept in History, and remembered for Paste Last",
+        "Labs: every normal dictation is signed with labs.signature_text at the end, before it is \
+         pasted, kept in History, and remembered for Paste Last",
     ),
     key(
         "labs.signature_text",
         Kind::Text,
         "Labs: the line added to each normal dictation, one line of at most 200 characters; \
          \"Sent from Hex\" by default, and empty adds nothing",
+    ),
+    key(
+        "labs.signature_same_line",
+        Kind::Bool,
+        "Labs: the signature ends the dictation's line (\"see you soon x\") instead of taking a \
+         line of its own",
     ),
     key(
         "labs.clipboard_phrase",

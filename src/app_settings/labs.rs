@@ -469,6 +469,9 @@ pub struct LabsSettings {
     /// the field returns to its default.
     #[serde(deserialize_with = "deserialize_signature")]
     pub signature_text: String,
+    /// Ends the dictation's line with the signature ("see you soon x") instead
+    /// of putting it on a line of its own.
+    pub signature_same_line: bool,
     /// A spoken phrase inside a normal dictation becomes the clipboard's
     /// text in double quotes before it is pasted (every OS).
     pub clipboard_phrase: bool,
@@ -709,6 +712,7 @@ impl Default for LabsSettings {
             stop_phrase_text: crate::dictation::stop_phrase::DEFAULT_PHRASE.to_owned(),
             signature: false,
             signature_text: crate::dictation::signature::DEFAULT_TEXT.to_owned(),
+            signature_same_line: false,
             clipboard_phrase: false,
             clipboard_phrase_text: crate::dictation::clipboard_phrase::DEFAULT_PHRASE.to_owned(),
             hold_through_keys: false,

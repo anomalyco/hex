@@ -168,6 +168,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val imports = remember(revision) { words.imports }
     var vocabularyDraft by remember(imports) { mutableStateOf(speech.vocabularyTerms.joinToString("\n")) }
     val signature = remember(revision) { speech.signature }
+    val signatureSameLine = remember(revision) { speech.signatureSameLine }
     val fastEnglish = remember(revision) { speech.fastEnglish }
     val pickModel = remember(revision) { speech.pickModel }
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
@@ -616,6 +617,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             Signature.Problem.Length -> R.string.signature_too_long
                                         }), size = 13, muted = true)
                                     }
+                                    Rule()
+                                    Toggle(stringResource(R.string.signature_same_line), null,
+                                        signatureSameLine) { speech.signatureSameLine = it }
                                 }
                             }
                             Label(stringResource(R.string.labs_keyboard), muted = true, size = 14,

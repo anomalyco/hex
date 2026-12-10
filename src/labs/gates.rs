@@ -692,6 +692,14 @@ pub fn signature_text() -> String {
         .clone()
 }
 
+/// Whether the signature ends the dictation's line ("see you soon x") instead
+/// of taking a line of its own while [`signature`] is on (read as each output
+/// commits).
+pub fn signature_same_line() -> bool {
+    ensure_loaded();
+    SIGNATURE_SAME_LINE.load(Ordering::Acquire)
+}
+
 /// Labs › Clipboard phrase: a spoken phrase inside a normal dictation becomes
 /// the clipboard's text in double quotes before it is pasted, kept in
 /// History, and remembered for Paste Last (every OS; read as each output
