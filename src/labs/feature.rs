@@ -270,6 +270,8 @@ define_features! {
     VocabularySpellings => labs(vocabulary_spellings), "vocabulary-spellings", Dictation, Everyone, EVERY, 20261209;
     SoundAlikeVocabulary => labs(sound_alike_vocabulary), "sound-alike-vocabulary", Dictation, Everyone, EVERY, 20261210;
     CancelAnyMode => labs(cancel_any_mode), "cancel-any-mode", Shortcuts, Everyone, EVERY, 20261210;
+    CohereSpellings => labs(cohere_spellings), "cohere-spellings", Dictation, Everyone, EVERY, 20261209;
+    MeetingRetranscribe => labs(meeting_retranscribe), "meeting-retranscribe", Meetings, Everyone, EVERY, 20261210;
 }
 
 impl Feature {

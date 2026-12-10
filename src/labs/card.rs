@@ -118,6 +118,7 @@ impl Feature {
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
+            Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
@@ -449,6 +450,8 @@ impl Feature {
             }
             Self::MeetingTags => {
                 "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown"
+            Self::MeetingRetranscribe => {
+                "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"
             }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"

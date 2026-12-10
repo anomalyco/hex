@@ -177,6 +177,15 @@ impl Pump {
             ControlCommand::MeetingDelete { id } => {
                 Some(control::meeting_deleted(crate::meeting::delete(&id)))
             }
+            ControlCommand::MeetingRetranscribe { id, language } => Some(control::meeting_again(
+                crate::meeting::retranscribe::Request::Start { id, language },
+            )),
+            ControlCommand::MeetingRetranscribeCancel { id } => Some(control::meeting_again(
+                crate::meeting::retranscribe::Request::Cancel(id),
+            )),
+            ControlCommand::MeetingRestoreTranscript { id } => Some(control::meeting_again(
+                crate::meeting::retranscribe::Request::Restore(id),
+            )),
             ControlCommand::MeetingCopyLast => Some(
                 crate::meeting::latest_transcript_markdown()
                     .and_then(|markdown| {

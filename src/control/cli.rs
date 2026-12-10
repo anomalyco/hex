@@ -800,6 +800,21 @@ fn meetings(command: crate::control::transcript_cli::MeetingsCommand) -> u8 {
         MeetingsCommand::Delete { id, output } => {
             send(ControlCommand::MeetingDelete { id }, output)
         }
+        MeetingsCommand::Retranscribe {
+            id,
+            cancel: true,
+            output,
+            ..
+        } => send(ControlCommand::MeetingRetranscribeCancel { id }, output),
+        MeetingsCommand::Retranscribe {
+            id,
+            language,
+            output,
+            ..
+        } => send(ControlCommand::MeetingRetranscribe { id, language }, output),
+        MeetingsCommand::RestoreTranscript { id, output } => {
+            send(ControlCommand::MeetingRestoreTranscript { id }, output)
+        }
         command => report(crate::control::transcript_cli::meetings(&command)),
     }
 }

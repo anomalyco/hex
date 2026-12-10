@@ -136,6 +136,22 @@ pub enum ControlCommand {
         /// The exact id `hex meetings list --json` prints.
         id: String,
     },
+    /// Labs › Transcribe meetings again: transcribe finished meeting `id`
+    /// again from its saved audio, in `language` or dictation's. Answers once
+    /// it is under way.
+    MeetingRetranscribe {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+    /// Stop meeting `id`'s run of Transcribe again; nothing changes.
+    MeetingRetranscribeCancel {
+        id: String,
+    },
+    /// Swap meeting `id`'s transcript with the one Transcribe again replaced.
+    MeetingRestoreTranscript {
+        id: String,
+    },
     SettingsGet {
         #[serde(default)]
         key: Option<String>,
@@ -327,6 +343,31 @@ pub fn meeting_deleted(
             ControlReply::done(format!("Deleted “{}”; moved to the Trash", meeting.title))
         }
         Err(error) => ControlReply::error(error.code(), error.message()),
+    }
+}
+
+/// `hex meetings retranscribe` and `restore-transcript`: the meeting
+/// module's answer as a reply, with its refusal code.
+pub fn meeting_again(request: crate::meeting::retranscribe::Request) -> ControlReply {
+    use crate::meeting::retranscribe::Request;
+    let message = match &request {
+        Request::Start {
+            language: Some(language),
+            ..
+        } => format!(
+            "Transcribing the meeting again in {}; Meetings shows its progress",
+            crate::transcription::models::language_name(language)
+        ),
+        Request::Start { .. } => {
+            "Transcribing the meeting again; Meetings shows its progress".to_string()
+        }
+        Request::Cancel(_) => "Stopped transcribing the meeting again".to_string(),
+        Request::Restore(_) => "Restored the previous transcript".to_string(),
+        Request::Dismiss(_) => String::new(),
+    };
+    match crate::meeting::retranscribe::perform_typed(request) {
+        Ok(()) => ControlReply::done(message),
+        Err(refusal) => ControlReply::error(refusal.code(), refusal.message()),
     }
 }
 
@@ -1611,6 +1652,16 @@ mod tests {
             },
             ControlCommand::MeetingCopyLast,
             ControlCommand::MeetingDelete {
+                id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingRetranscribe {
+                id: "1790000500000-1002".into(),
+                language: Some("nl".into()),
+            },
+            ControlCommand::MeetingRetranscribeCancel {
+                id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingRestoreTranscript {
                 id: "1790000500000-1002".into(),
             },
             ControlCommand::SettingsGet { key: None },

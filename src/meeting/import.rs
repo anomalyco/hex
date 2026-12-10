@@ -129,6 +129,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
             notes_export_sha256: None,
             notes_export_removed: false,
             audio_removed_at_ms: None,
+            transcript_language: None,
             imported: true,
             speakers: Default::default(),
             warnings: Vec::new(),

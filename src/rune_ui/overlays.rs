@@ -31,6 +31,8 @@ pub(crate) enum Menu {
     MeetingActions,
     /// The Recordings list's tag filter (Labs › Meeting tags).
     MeetingTagFilter,
+    /// The language a meeting is transcribed again in.
+    MeetingAgainLanguage,
     /// The calendars meeting reminders read.
     Calendars,
     /// The transformations a mode can add (the Modes pane).

@@ -924,6 +924,7 @@ fn imported_meetings_render_speaker_consistently_across_export_query_chapters_an
         chapters_refined: true,
         retention_applies: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: true,
         speakers: Default::default(),
         warnings: Vec::new(),

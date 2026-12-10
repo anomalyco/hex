@@ -69,6 +69,12 @@ pub fn meeting_lifecycle_events() -> bool {
 /// pane draws and each export is written).
 pub fn meeting_tags() -> bool {
     feature_on(Feature::MeetingTags)
+/// Labs › Transcribe meetings again: a finished meeting's saved audio runs
+/// through the final pass again in a chosen language, keeping the old
+/// transcript (every OS; read as each run or restore starts and where the
+/// meeting's menu offers it).
+pub fn meeting_retranscribe() -> bool {
+    feature_on(Feature::MeetingRetranscribe)
 }
 
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps

@@ -630,6 +630,9 @@ pub(super) struct ChunkModel {
     selection: TranscriptionSelection,
     owned: Option<Transcriber>,
     unavailable: bool,
+    /// Transcribe meetings again: the language this run uses instead of
+    /// dictation's, on the same model.
+    language: Option<String>,
 }
 
 enum Chunked {
@@ -646,6 +649,15 @@ impl ChunkModel {
             selection,
             owned: None,
             unavailable: false,
+            language: None,
+        }
+    }
+
+    /// A model that runs in `language` rather than dictation's.
+    pub(super) fn in_language(selection: TranscriptionSelection, language: String) -> Self {
+        Self {
+            language: Some(language),
+            ..Self::new(selection)
         }
     }
 
@@ -674,17 +686,21 @@ impl ChunkModel {
         }
         let engine = crate::transcription::engine::TranscriptionEngine::shared();
         if let Some(engine) = &engine
-            && let Some(result) = Self::transcribe_shared(engine, samples, speech_bounds)
+            && let Some(result) =
+                Self::transcribe_shared(engine, samples, speech_bounds, self.language.clone())
         {
             self.owned = None;
             return result;
         }
         // In the app, follow dictation's current choice, such as Apple Speech.
-        let selection = if engine.is_some() {
+        let mut selection = if engine.is_some() {
             crate::app_settings::transcription_selection().1
         } else {
             self.selection.clone()
         };
+        if let Some(language) = &self.language {
+            selection.language.clone_from(language);
+        }
         drop(engine);
         if self
             .owned
@@ -724,6 +740,7 @@ impl ChunkModel {
         engine: &crate::transcription::engine::TranscriptionEngine,
         samples: &[f32],
         speech_bounds: Option<(u64, u64)>,
+        language: Option<String>,
     ) -> Option<Result<Chunked>> {
         let samples = samples.to_vec();
         enum Shared {
@@ -739,7 +756,10 @@ impl ChunkModel {
             match engine_model(model) {
                 Some(transcriber) => Shared::Ran(
                     crate::transcription::background_priority::at_background_priority(|| {
-                        transcriber.transcribe_segments(samples)
+                        match &language {
+                            Some(language) => transcriber.transcribe_segments_in(samples, language),
+                            None => transcriber.transcribe_segments(samples),
+                        }
                     }),
                 ),
                 None => Shared::NoModel,
@@ -1113,9 +1133,11 @@ mod finalize;
 use finalize::FinalChunk;
 #[cfg(test)]
 pub(super) use finalize::transcribe;
+pub(super) use finalize::transcribe_again;
 pub(super) use finalize::transcribe_timed;
 #[cfg(test)]
 use finalize::{transcribe_file, transcribe_tracks_with};
+pub(super) use progress::Counters;
 
 mod reader;
 pub use reader::TranscriptReader;

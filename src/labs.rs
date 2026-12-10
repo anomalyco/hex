@@ -679,6 +679,19 @@ mod tests {
     }
 
     #[test]
+fn meeting_retranscribe_is_a_meetings_lab_for_everyone_off_by_default() {
+        let feature = Feature::MeetingRetranscribe;
+        assert_eq!(feature.name(), "meeting-retranscribe");
+        assert_eq!(feature.settings_key(), "labs.meeting_retranscribe");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.title(), "Transcribe meetings again");
+        assert_eq!(
+            Feature::for_settings_key("labs.meeting_retranscribe"),
+
+    #[test]
     fn keep_cancelled_words_is_a_macos_history_lab_for_everyone_off_by_default() {
         let feature = Feature::KeepCancelledWords;
         assert_eq!(feature.name(), "keep-cancelled-words");

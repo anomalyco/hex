@@ -164,6 +164,9 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
     for (key, title, error) in errors.into_iter().flatten() {
         body = body.child(error_panel(p, key, title, error, Tone::Danger));
     }
+    if let Some(again) = super::again::panel(ui, p, meeting, layer) {
+        body = body.child(again);
+    }
     if !active && meeting.microphone_warning == Some(crate::meeting::TrackWarning::DigitalSilence) {
         body = body.child(error_panel(
             p,
@@ -403,7 +406,14 @@ pub(super) fn overflow(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>
         }
         items += 1;
     }
-    if !active && !meeting.notes_running {
+    menu = super::again::menu_items(ui, meeting, menu, &mut items);
+    if !active
+        && !meeting.notes_running
+        && !matches!(
+            meeting.again,
+            Some(crate::meeting::retranscribe::Progress::Running { .. })
+        )
+    {
         if items > 0 {
             menu = menu.separator();
         }

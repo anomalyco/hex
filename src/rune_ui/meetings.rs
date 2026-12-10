@@ -26,6 +26,7 @@ use super::{Menu, Ui};
 use crate::desktop::file_dialog::{Dialog, Filter, Pending, Target};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 
+mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
@@ -144,6 +145,11 @@ pub(super) struct Meeting {
     pub(super) tags: Vec<String>,
     pub(super) summary: Option<String>,
     pub(super) notes_running: bool,
+    /// Labs › Transcribe meetings again: the run under way, or how the
+    /// last one failed.
+    pub(super) again: Option<crate::meeting::retranscribe::Progress>,
+    /// It keeps the transcript the last run replaced, to restore.
+    pub(super) has_previous: bool,
     /// The exported Markdown while it still exists, which `Reveal Markdown`
     /// selects and Trash takes too; otherwise the recording folder, which
     /// only labels Trash.
@@ -283,6 +289,8 @@ pub(super) struct MeetingsPane {
     /// The selected transcript lines (Labs › Delete transcript lines).
     pub(super) selection: selection::Selection,
     action_error: Option<String>,
+    /// Transcribe again's chosen language, for the meeting whose row shows.
+    pub(super) again: Option<again::Pending>,
     /// The last transcript edit that failed.
     pub(super) edit_error: Option<String>,
     /// What was last copied, for the button's "Copied".
