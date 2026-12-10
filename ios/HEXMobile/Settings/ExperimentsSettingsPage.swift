@@ -399,6 +399,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Punctuation on the period key"),
+                detail: String(localized: "Holding the period offers ? and ! as well as …"),
+                isOn: keyboardBinding(\.periodPunctuation)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "ABC under the emoji key"),
                 detail: String(localized: "In the emoji panel, ABC takes the emoji key's place"),
                 isOn: keyboardBinding(\.emojiLettersUnderEmojiKey)

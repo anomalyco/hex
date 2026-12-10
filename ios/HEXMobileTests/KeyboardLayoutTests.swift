@@ -4196,6 +4196,53 @@ final class FullKeyboardSettingsTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: "experiments.quickAccents") as? Bool, true)
     }
 
+    /// Settings › Labs › Punctuation on the period key: a held period offers `?` and `!` after
+    /// `…` (SwiftKey's list, and what Android's period already holds), where Apple's holds none;
+    /// the Spanish `?` and `!` keys keep their ¿ and ¡, another key's holds nothing changes, and
+    /// the period loses Apple's own arrangement so the four options open as one list.
+    func testPeriodPunctuationAddsQuestionAndExclamationToTheHeldPeriod() {
+        XCTAssertEqual(AccentCatalog.options(for: ".", uppercase: false), [".", "…"], "off, as Apple's")
+        XCTAssertNotNil(AccentCatalog.arrangement(for: ".", uppercase: false), "Apple's . … callout")
+        XCTAssertEqual(
+            AccentCatalog.options(for: ".", uppercase: false, periodPunctuation: true),
+            [".", "…", "!", "?"]
+        )
+        XCTAssertNil(
+            AccentCatalog.arrangement(for: ".", uppercase: false, periodPunctuation: true),
+            "four options open from the key toward the middle"
+        )
+        XCTAssertEqual(
+            AccentCatalog.options(for: ".", uppercase: false, language: .swedish, periodPunctuation: true),
+            [".", "…", "!", "?"]
+        )
+        for other in ["?", "!", ",", "…"] {
+            XCTAssertEqual(
+                AccentCatalog.options(for: other, uppercase: false, language: .spanish, periodPunctuation: true),
+                AccentCatalog.options(for: other, uppercase: false, language: .spanish),
+                "\(other) keeps its own holds"
+            )
+        }
+        XCTAssertEqual(
+            AccentCatalog.options(for: "e", uppercase: false, periodPunctuation: true),
+            AccentCatalog.options(for: "e", uppercase: false),
+            "letters are unchanged"
+        )
+    }
+
+    /// Settings › Labs › Punctuation on the period key is off by default, keeps its App Group key
+    /// (`experiments.periodPunctuation`), and `--experiment-period-punctuation` turns it on.
+    func testPeriodPunctuationIsOffByDefault() throws {
+        let suite = "FullKeyboardSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.periodPunctuation)
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).periodPunctuation, "without the App Group")
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.periodPunctuationLaunchArgument])
+        XCTAssertTrue(settings.periodPunctuation)
+        XCTAssertEqual(defaults.object(forKey: "experiments.periodPunctuation") as? Bool, true)
+    }
+
     /// Hex's number pad sits on Apple's columns (iOS 26.5 and 27.2 simulators: 4.67, 126.33, 6,
     /// 126.67, 6, 126.33, 6 pt across a 402 pt iPhone; 4.5, 117.5 × 3 with 6 pt gaps on the SE;
     /// turned, 137.33 pt keys centred) in the letter keys' band, so the keyboard keeps its

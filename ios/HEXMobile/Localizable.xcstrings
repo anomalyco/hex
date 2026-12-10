@@ -2965,6 +2965,26 @@
         }
       }
     },
+    "Punctuation on the period key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "句号键上的标点"
+          }
+        }
+      }
+    },
+    "Holding the period offers ? and ! as well as …" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住句号键时，除了 … 还提供 ? 和 !"
+          }
+        }
+      }
+    },
     "Preparing" : {
       "localizations" : {
         "zh-Hans" : {

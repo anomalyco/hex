@@ -73,6 +73,9 @@ struct FullKeyboardSettings {
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
     /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
     static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
+    /// Simulator scenes pass `--experiment-period-punctuation` for Settings › Labs ›
+    /// Punctuation on the period key.
+    static let periodPunctuationLaunchArgument = "--experiment-period-punctuation"
     /// Simulator scenes pass `--experiment-emoji-favourites` for Settings › Labs ›
     /// Emoji favourites.
     static let emojiFavouritesLaunchArgument = "--experiment-emoji-favourites"
@@ -122,6 +125,7 @@ struct FullKeyboardSettings {
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
+        static let periodPunctuation = "experiments.periodPunctuation"
         static let emojiFavourites = "experiments.emojiFavourites"
         static let holdSpaceDictates = "experiments.holdSpaceDictates"
         static let rowOneNumbers = "experiments.rowOneNumbers"
@@ -452,6 +456,15 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
     }
 
+    /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
+    /// letters page offers `?` and `!` beside its own and `…`, as SwiftKey's does, where
+    /// Android's period already holds both. Off, it offers `.` and `…` as before. Stored as
+    /// `experiments.periodPunctuation`.
+    var periodPunctuation: Bool {
+        get { defaults?.bool(forKey: Key.periodPunctuation) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.periodPunctuation) }
+    }
+
     /// Settings › Labs › Emoji favourites (off by default): a long press on an emoji in the panel
     /// offers to pin it, pinned emoji sit in a Favourites section above Frequently used in the
     /// order they were pinned, and the same long press takes one out again. Off, the panel is
@@ -568,6 +581,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.noCommaKeyLaunchArgument) {
             noCommaKey = true
+        }
+        if arguments.contains(Self.periodPunctuationLaunchArgument) {
+            periodPunctuation = true
         }
         if arguments.contains(Self.emojiFavouritesLaunchArgument) {
             emojiFavourites = true
