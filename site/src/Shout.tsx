@@ -266,7 +266,6 @@ export function OptionKey({
       }}
       onClick={() => onStart(ref.current)}
     >
-      <span className="keycap__glow" aria-hidden="true" />
       <span className="keycap__well" aria-hidden="true" />
       <span className="keycap__cap" aria-hidden="true">
         <span className="keycap__dish">
@@ -280,9 +279,11 @@ export function OptionKey({
               </svg>
             )}
           </span>
-          <span className="keycap__hint">Play</span>
+          <span className="keycap__hint" data-glow="Play">Play</span>
         </span>
       </span>
+      {/* The halo is last, so its light falls on the page in front of the cap's shadow, not behind it. */}
+      <span className="keycap__glow" aria-hidden="true" />
     </button>
   )
 }

@@ -169,21 +169,110 @@ a {
   outline-offset: 6px;
 }
 
-.keycap__glow {
-  position: absolute;
-  inset: calc(var(--k, 1rem) * 0.625) calc(var(--k, 1rem) * 0.75) calc(var(--k, 1rem) * -0.25);
-  border-radius: calc(var(--k, 1rem) * 1.125);
-  background: radial-gradient(ellipse at 50% 85%, rgba(255, 164, 56, 0.52), rgba(255, 110, 32, 0.16) 58%, transparent 78%);
-  filter: blur(8px);
-  /* The pulse: --glow-pulse (0 dim, 1 bright) is set at 30 fps by OptionKey. */
-  opacity: calc(0.62 + 0.34 * var(--glow-pulse, 0));
-  transform: scale(calc(0.98 + 0.06 * var(--glow-pulse, 0)));
+/* How bright the spill is round the outline, as a fraction of the bottom edge's:
+   the top edge gets --halo-top, the middle of the sides --halo-mid, and both are
+   added to a 0.25 boost along the side edges (below). The result is 1 along the
+   bottom edge and its corners, 0.75 at the middle of the sides, about 0.30 at the
+   top corners and 0.10 along the top edge, and it changes smoothly round all four
+   corners. */
+.keycap {
+  --halo-top: 0.1;
+  --halo-mid: 0.69;
 }
 
+/* The backlit key (option A). The key is seen face-on and the page is a wall
+   directly behind it: light leaks out from behind the cap and falls on that
+   wall, round the cap's outline — a rounded-square halo, equal-distance contours
+   of the cap's own outline, with no floor and so no pool under the key.
+
+   .keycap__glow is that halo. Its box is the cap's box grown by 1.5 k a side,
+   room for the spill (the cap is 6.125 k square: 0.1875 k under the button's
+   top, 0.375 k in from its sides), and two mask layers weight it round the
+   outline and add:
+   a vertical one runs from --halo-top at the top edge to 1 at the bottom edge,
+   and a horizontal one adds a 0.25 boost along the two side edges. The result is 1
+   along the bottom edge and its corners, 0.75 at the middle of the sides, 0.30 at
+   the top corners and 0.10 along the top edge, so the whole outline glows,
+   clearly brightest at the bottom, and the fade runs smoothly round all four
+   corners. It is the last
+   child of the button, so the light lies over the cap's own shadow on the wall.
+   Screen blending adds the light instead of tinting the wall: the core stays
+   pale and the falloff stays saturated, so nothing reads as brown. */
+.keycap__glow {
+  position: absolute;
+  inset: calc(var(--k, 1rem) * -1.3125) calc(var(--k, 1rem) * -1.125) calc(var(--k, 1rem) * -0.9375);
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 0%,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 24.5%,
+      rgba(0, 0, 0, var(--halo-mid, 0.6)) 50%,
+      rgba(0, 0, 0, 0.9) 69.6%,
+      #000 83.4%,
+      #000 100%
+    ),
+    linear-gradient(
+      to right,
+      rgba(0, 0, 0, 0.25) 0%,
+      rgba(0, 0, 0, 0.25) 15.6%,
+      rgba(0, 0, 0, 0) 26.4%,
+      rgba(0, 0, 0, 0) 73.6%,
+      rgba(0, 0, 0, 0.25) 84.4%,
+      rgba(0, 0, 0, 0.25) 100%
+    );
+  mask-image:
+    linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 0%,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 24.5%,
+      rgba(0, 0, 0, var(--halo-mid, 0.6)) 50%,
+      rgba(0, 0, 0, 0.9) 69.6%,
+      #000 83.4%,
+      #000 100%
+    ),
+    linear-gradient(
+      to right,
+      rgba(0, 0, 0, 0.25) 0%,
+      rgba(0, 0, 0, 0.25) 15.6%,
+      rgba(0, 0, 0, 0) 26.4%,
+      rgba(0, 0, 0, 0) 73.6%,
+      rgba(0, 0, 0, 0.25) 84.4%,
+      rgba(0, 0, 0, 0.25) 100%
+    );
+  mix-blend-mode: screen;
+  opacity: 0;
+  /* The halo is anchored to the cap's edge, so it travels with the cap. */
+  transform: translateY(var(--cap-y, 0px));
+  transition:
+    transform 320ms cubic-bezier(0.22, 1.32, 0.34, 1),
+    opacity 250ms cubic-bezier(0.32, 0, 0.22, 1);
+  pointer-events: none;
+}
+
+/* The halo itself: the cap's outline, expanded by a spread and blurred, four
+   times over — a 1.4 px pale line on the edge, then amber, then a soft tail out
+   to about 15 px. Every layer is the same rounded square, so the falloff is even
+   round the corners. */
+.keycap__glow::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--k, 1rem) * 1.5);
+  border-radius: var(--k, 1rem);
+  box-shadow:
+    0 0 0 calc(var(--k, 1rem) * 0.09) rgba(255, 204, 142, 0.95),
+    0 0 calc(var(--k, 1rem) * 0.22) calc(var(--k, 1rem) * 0.08) rgba(255, 196, 140, 0.85),
+    0 0 calc(var(--k, 1rem) * 0.55) calc(var(--k, 1rem) * 0.14) rgba(255, 170, 68, 0.55),
+    0 0 calc(var(--k, 1rem) * 1.05) calc(var(--k, 1rem) * 0.2) rgba(255, 118, 28, 0.26);
+}
+
+/* The key's body behind the cap, on the cap's own footprint: only its 1 px rim
+   shows, as the recess the cap sits in. It carries the key's shadow. Its top is
+   0.5 k down (0.3125 k under the cap's), so the rim cannot show above the cap as
+   the cap travels. */
 .keycap__well {
   position: absolute;
-  inset: calc(var(--k, 1rem) * 0.25) calc(var(--k, 1rem) * 0.25) 0;
-  border-radius: calc(var(--k, 1rem) * 1.125);
+  inset: calc(var(--k, 1rem) * 0.5) calc(var(--k, 1rem) * 0.375) calc(var(--k, 1rem) * 0.5625);
+  border-radius: calc(var(--k, 1rem) * 1.05);
   background: #040406;
   box-shadow:
     0 22px 48px rgba(0, 0, 0, 0.82),
@@ -192,10 +281,10 @@ a {
     0 0 0 1px rgba(255, 255, 255, 0.07);
 }
 
-/* The cap is a square and its inner face is concentric with it: the face's inset is the same on all four sides
-   (0.4375 k, what it was at the sides), and the face's corner radius is the cap's less that inset, so the gap between
-   them is even round the corners too. The cap's foot keeps a little of its light down to its lower edge, so the edge
-   is seen where it is. Pressed, the cap and its face move as one. */
+/* The cap is the key: a square, 6.125 k a side, and its inner face is concentric with it: the face's inset is the
+   same on all four sides (0.4375 k), and the face's corner radius is the cap's less that inset, so the gap between
+   them is even round the corners too. The cap's foot keeps a little of its light down to its lower edge, so the
+   edge is seen where it is. Its shadow is the one it casts on the wall behind: an offset a little down, softened. */
 .keycap__cap {
   position: absolute;
   inset: calc(var(--k, 1rem) * 0.1875) calc(var(--k, 1rem) * 0.375) calc(var(--k, 1rem) * 0.5625);
@@ -207,15 +296,85 @@ a {
     inset -1px 0 0 rgba(255, 255, 255, 0.08),
     inset 0 -2px 3px rgba(0, 0, 0, 0.45),
     0 8px 18px rgba(0, 0, 0, 0.65);
-  transform: translateY(var(--key-y, 0px));
+  transform: translateY(var(--cap-y, 0px));
+  /* Up: a soft spring, a third of a pixel past rest (under one). */
   transition:
-    transform 110ms cubic-bezier(0.22, 1.35, 0.36, 1),
-    box-shadow 120ms ease;
+    transform 320ms cubic-bezier(0.22, 1.32, 0.34, 1),
+    box-shadow 320ms ease;
+}
+
+/* When the cap is pressed it moves toward the wall, so its shadow on the wall
+   tightens and draws in; the light then spills out round it. */
+.keycap:active .keycap__cap,
+.keycap[data-pressed] .keycap__cap {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.1),
+    inset -1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.45),
+    0 4px 10px rgba(0, 0, 0, 0.72);
+}
+
+/* The hot line in the gap: a pale border on the cap's own edge, a hair proud of
+   it, weighted round the outline exactly as the halo is (the same two mask
+   layers and the same custom properties), so it is brightest along the bottom,
+   strong up the sides and faint along the top, and continuous with the halo
+   outside it. It is the cap's own pseudo-element, so it travels with the cap. */
+.keycap__cap::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--k, 1rem) * -0.05);
+  border: calc(var(--k, 1rem) * 0.1) solid rgba(255, 200, 118, 0.92);
+  border-radius: calc(var(--k, 1rem) * 1.05);
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 0%,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 24%,
+      rgba(0, 0, 0, var(--halo-mid, 0.6)) 50%,
+      rgba(0, 0, 0, 0.9) 72%,
+      #000 90%,
+      #000 100%
+    ),
+    linear-gradient(
+      to right,
+      rgba(0, 0, 0, 0.25) 0%,
+      rgba(0, 0, 0, 0.25) 2%,
+      rgba(0, 0, 0, 0) 9%,
+      rgba(0, 0, 0, 0) 91%,
+      rgba(0, 0, 0, 0.25) 98%,
+      rgba(0, 0, 0, 0.25) 100%
+    );
+  mask-image:
+    linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 0%,
+      rgba(0, 0, 0, var(--halo-top, 0.28)) 24%,
+      rgba(0, 0, 0, var(--halo-mid, 0.6)) 50%,
+      rgba(0, 0, 0, 0.9) 72%,
+      #000 90%,
+      #000 100%
+    ),
+    linear-gradient(
+      to right,
+      rgba(0, 0, 0, 0.25) 0%,
+      rgba(0, 0, 0, 0.25) 2%,
+      rgba(0, 0, 0, 0) 9%,
+      rgba(0, 0, 0, 0) 91%,
+      rgba(0, 0, 0, 0.25) 98%,
+      rgba(0, 0, 0, 0.25) 100%
+    );
+  mix-blend-mode: screen;
+  opacity: 0;
+  transition: opacity 250ms cubic-bezier(0.32, 0, 0.22, 1);
+  pointer-events: none;
 }
 
 .keycap__dish {
   position: absolute;
   inset: calc(var(--k, 1rem) * 0.4375);
+  /* Its own group, so the lit hint's glow blends with the face and nothing else. */
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -232,6 +391,27 @@ a {
     inset -2px 0 3px rgba(0, 0, 0, 0.35),
     0 1px 0 rgba(255, 255, 255, 0.06);
   text-shadow: 0 0 10px rgba(255, 210, 145, 0.28);
+}
+
+/* The reflection of the light below on the cap's face: a faint warm wash on
+   the lower part of the dish, drawn under the legends (a ::before sits under
+   the dish's children), so the words do not light. */
+.keycap__dish::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    86% 46% at 50% 106%,
+    rgba(255, 214, 160, 0.34) 0%,
+    rgba(255, 170, 76, 0.17) 38%,
+    rgba(255, 120, 32, 0.06) 62%,
+    rgba(255, 106, 26, 0) 84%
+  );
+  mix-blend-mode: screen;
+  opacity: 0;
+  transition: opacity 250ms cubic-bezier(0.32, 0, 0.22, 1);
+  pointer-events: none;
 }
 
 .keycap__glyph {
@@ -265,11 +445,10 @@ a {
 }
 
 /* The hint is the key's bottom line: the label's type, size and left edge,
-   in the quieter colour the caption under the key had. Under the pointer it
-   is one quiet step lighter and no more: a third of the way from its grey to
-   the legend's ink (the key's colour, above), and halfway while the key is
-   down. It stays a grey, clearly dimmer than the legend. */
+   in the quieter colour the caption under the key had. Under the pointer, with
+   the keyboard's focus and while the key is down, it lights (below). */
 .keycap__hint {
+  position: relative;
   align-self: flex-start;
   margin-top: auto;
   color: rgba(244, 244, 246, 0.48);
@@ -282,61 +461,104 @@ a {
   transition: color 200ms ease;
 }
 
-@media (hover: hover) {
-  .keycap:hover {
-    --key-y: 1.5px;
-  }
-
-  .keycap:hover .keycap__hint {
-    color: rgba(245, 245, 247, 0.63);
-  }
+/* The hint is the one legend that lights, the way a backlit key's legend does: the letters
+   themselves are white, and a copy of them, painted behind (z-index -1, inside the dish's
+   isolated group), carries the light (its shadows are below), so the word glows and the face
+   round it warms a little. Blended as light, so it
+   adds to the face and never greys it. The letters have no shadow of their own and stay as crisp
+   as "option"'s. It fades in over 150 ms and out over 200 ms; the copy carries data-glow so it
+   needs no second string in the markup. */
+.keycap__hint::before {
+  content: attr(data-glow);
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  color: #ffd27a;
+  /* The glow is the word itself, blurred seven times over (2 px to 17 px) and blended as light: a
+     tight pale-gold halo right round the strokes, amber through the middle, and a wide deeper
+     amber tail that stops at about 11 px, so the face round the word warms only slightly. Every
+     layer is a real blur, so there is no ring and no edge anywhere; the sharp white letters sit on
+     top and hide the middle. */
+  text-shadow:
+    0 0 calc(var(--k, 1rem) * 0.13) rgba(255, 214, 132, 0.75),
+    0 0 calc(var(--k, 1rem) * 0.2) rgba(255, 206, 116, 0.62),
+    0 0 calc(var(--k, 1rem) * 0.32) rgba(255, 192, 84, 0.6),
+    0 0 calc(var(--k, 1rem) * 0.45) rgba(255, 181, 74, 0.55),
+    0 0 calc(var(--k, 1rem) * 0.62) rgba(255, 172, 60, 0.46),
+    0 0 calc(var(--k, 1rem) * 0.85) rgba(255, 163, 52, 0.38),
+    0 0 calc(var(--k, 1rem) * 1.1) rgba(255, 156, 46, 0.26);
+  mix-blend-mode: screen;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  pointer-events: none;
 }
 
+.keycap:hover .keycap__hint,
+.keycap:focus-visible .keycap__hint,
 .keycap:active .keycap__hint,
 .keycap[data-pressed] .keycap__hint {
-  color: rgba(245, 246, 248, 0.7);
+  color: #fff;
+  transition: color 150ms ease-out;
 }
 
+.keycap:hover .keycap__hint::before,
+.keycap:focus-visible .keycap__hint::before,
+.keycap:active .keycap__hint::before,
+.keycap[data-pressed] .keycap__hint::before {
+  opacity: 1;
+  transition: opacity 150ms ease-out;
+}
+
+@media (hover: hover) {
+  .keycap:hover {
+    --cap-y: calc(var(--k, 1rem) * 0.094);
+  }
+}
+
+/* The press: the cap (face, rim, highlight and legends are one element) goes
+   down 2.6 px on a firm ease-out, and the light arrives as it reaches the
+   bottom: 55 ms late, 45 ms to full. On release the cap springs back and the
+   light fades in 250 ms. Nothing about the key's top edge is left behind,
+   because no layer above the cap exists and the cap is a single box. */
 .keycap:active,
 .keycap[data-pressed] {
-  --key-y: 7px;
+  --cap-y: calc(var(--k, 1rem) * 0.17);
+}
+
+.keycap:active .keycap__cap,
+.keycap[data-pressed] .keycap__cap {
+  transition:
+    transform 90ms cubic-bezier(0.18, 0.72, 0.24, 1),
+    box-shadow 90ms ease;
 }
 
 .keycap:active .keycap__glow,
 .keycap[data-pressed] .keycap__glow {
   opacity: 1;
-  filter: blur(11px);
-  transform: scale(1.22);
-  transition: opacity 220ms ease;
+  transition:
+    transform 90ms cubic-bezier(0.18, 0.72, 0.24, 1),
+    opacity 45ms cubic-bezier(0.4, 0, 0.2, 1) 55ms;
 }
 
-.keycap:active .keycap__cap,
-.keycap[data-pressed] .keycap__cap {
-  /* (The squash is slight, so the face's inset stays the same all round to within half a pixel.) */
-  transform: translateY(var(--key-y, 0px)) scaleX(1.03) scaleY(0.96);
-  transition:
-    transform 45ms cubic-bezier(0.12, 0.9, 0.25, 1),
-    box-shadow 55ms ease;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -1px 3px rgba(0, 0, 0, 0.95),
-    0 2px 5px rgba(0, 0, 0, 0.82),
-    0 0 18px rgba(255, 152, 44, 0.35);
+.keycap:active .keycap__cap::after,
+.keycap:active .keycap__dish::before,
+.keycap[data-pressed] .keycap__cap::after,
+.keycap[data-pressed] .keycap__dish::before {
+  opacity: 1;
+  transition: opacity 45ms cubic-bezier(0.4, 0, 0.2, 1) 55ms;
 }
 
 .keycap:active .keycap__dish,
 .keycap[data-pressed] .keycap__dish {
   box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.24),
-    inset 0 -1.5px 3px rgba(255, 148, 42, 0.28),
-    inset 2px 0 3px rgba(0, 0, 0, 0.4),
-    inset -2px 0 3px rgba(0, 0, 0, 0.4),
-    0 1px 0 rgba(255, 255, 255, 0.08);
-  text-shadow: 0 0 14px rgba(255, 200, 110, 0.58);
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.26),
+    inset 0 -1.5px 2px rgba(0, 0, 0, 0.65),
+    inset 2px 0 3px rgba(0, 0, 0, 0.35),
+    inset -2px 0 3px rgba(0, 0, 0, 0.35),
+    0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .keycap[data-gone] {
-  --key-y: 6px;
   visibility: hidden;
   opacity: 0;
   transform: translateY(4px) scale(0.95);
@@ -1110,9 +1332,24 @@ button.download:hover {
     scroll-behavior: auto !important;
   }
 
+  /* The key: no travel, and the light comes and goes at once. */
+  .keycap__cap {
+    transition: none !important;
+  }
+
+  .keycap__glow,
+  .keycap__cap::after,
+  .keycap__dish::before {
+    transition: opacity 80ms linear !important;
+  }
+
   .keycap__glow {
-    opacity: 0.78;
-    transform: none;
+    transform: none !important;
+  }
+
+  .keycap__hint,
+  .keycap__hint::before {
+    transition: none !important;
   }
 
   .install__os[data-animate]::before {
