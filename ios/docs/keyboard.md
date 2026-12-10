@@ -1163,7 +1163,8 @@ changes: everything else treats the field as text (`KeyboardFieldKind.takesWords
 autocorrect, swipe typing, suggestions, smart punctuation, the emoji key and emoji
 shortcodes, Learn how I type and Adaptive touch work as the field's own traits allow, as
 they did before, and the Paste and Code chips read the field's content type as everywhere
-else. Holding the `.` offers `.` and `…` (the symbol pages' list); Apple's offers
+else. Holding the `.` offers `.` and `…` (the symbol pages' list), and with Settings ›
+Labs › Punctuation on the period key `!` and `?` too; Apple's offers
 `.us .edu .com .net .org` there and in email fields, which Hex doesn't yet. Unit tests
 (`KeyboardLayoutTests`, `FullKeyboardEngineTests`, `ShiftStateMachineTests`) and simulator
 screenshots beside Apple's in Safari; no physical iPhone run checks it.
@@ -1222,6 +1223,22 @@ search field (each keeps its own `.`, so there is never a second one), an iPad, 
 punctuation puts both on row 1 are unchanged. Off, every layout is key for key the one it
 was. Unit tests only (`KeyboardLayoutTests`, `FullKeyboardEngineTests`): no CI compiles the
 iOS targets, and no physical iPhone run checks it.
+
+## Punctuation on the period key (full keyboard, iPhone, Settings › Labs)
+
+Off by default (`experiments.periodPunctuation`, App Group). With it on, holding the letters
+page's period offers `!` and `?` after the key's own `.` and `…`: the list SwiftKey shows
+there, and what Android's period already holds (`LetterFeedback.periodHolds`, which also
+lists `(`, `)`, `#`, `,`, `-`, `:`, `@`, `'`, `/`, `;`, `·`, `_`, `&`, `%`,
+`"` and `+`). The callout still opens on `.` under the finger, so a still hold and release
+types a period; sliding left or right picks `…` or one of the two. Apple's arrangement for
+`. …` no longer fits the four, so they open as one row from the key toward the keyboard's
+middle. The key is whichever period the letters page draws: the one beside the space bar with
+Comma and period keys on, the web search field's own, or English Dvorak's on row 1 while
+Dvorak punctuation is on. The 123 and #+= pages keep their own lists (`?` and `!` have keys
+of their own there), and so does every letter. Off, every key holds exactly what it held.
+Unit tests only (`KeyboardLayoutTests`, `FullKeyboardEngineTests`): no CI compiles the iOS
+targets, and no physical iPhone run checks it.
 
 ## Numbers on row 1 (full keyboard, iPhone, Settings › Labs)
 

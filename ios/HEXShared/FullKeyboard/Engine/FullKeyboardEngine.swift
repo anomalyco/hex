@@ -195,6 +195,11 @@ final class FullKeyboardEngine {
     /// on its language's preferred accent (`AccentCatalog.primaryVariant`, Spanish "o" → "ó"),
     /// so letting go types it; sliding into another cell still picks that one.
     var quickAccentsEnabled = false
+
+    /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
+    /// letters page offers `?` and `!` beside `…` (`AccentCatalog.options`), as SwiftKey's
+    /// does and as Android's period already holds them.
+    var periodPunctuation = false
     /// Whether the keys have the number row's band: its switch is on and this is an iPhone (the
     /// iPad keeps Apple's rows; `KeyboardMetrics.for`).
     var hasNumberRow: Bool { showsNumberRow && pad == nil }
@@ -683,8 +688,12 @@ final class FullKeyboardEngine {
         let dx = touch.point.x - touch.startPoint.x
         let dy = touch.point.y - touch.startPoint.y
         guard (dx * dx + dy * dy).squareRoot() <= Self.accentSlop else { return false }
-        guard let options = AccentCatalog.options(for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters),
-              options.count > 1 else { return false }
+        // The 123 and #+= pages keep their own lists: the lab is the letters page's period.
+        let punctuationOnPeriod = periodPunctuation && layerState.layer == .letters
+        guard let options = AccentCatalog.options(
+            for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
+            periodPunctuation: punctuationOnPeriod
+        ), options.count > 1 else { return false }
         if let cell = layout.metrics.accentCellWidth {
             // Docked on an iPad: Apple's iPad menu, two rows, in place of the iPhone's arrangement.
             let arrangement = AccentMenu.padArrangement(options, opensLeft: touch.key.frame.midX > layout.width * 0.52)
@@ -692,7 +701,10 @@ final class FullKeyboardEngine {
                 for: touch.key.frame, arrangement: arrangement, in: layout.width, horizontalInset: layout.horizontalInset,
                 cellWidth: cell, cellHeight: AccentMenu.padCellHeight
             )
-        } else if let arrangement = AccentCatalog.arrangement(for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters) {
+        } else if let arrangement = AccentCatalog.arrangement(
+            for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
+            periodPunctuation: punctuationOnPeriod
+        ) {
             activeAccentMenu = AccentMenu.build(
                 for: touch.key.frame,
                 arrangement: arrangement,
