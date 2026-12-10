@@ -459,6 +459,8 @@ struct FullKeyboardSettings {
     var emojiFavourites: Bool {
         get { defaults?.bool(forKey: Key.emojiFavourites) ?? false }
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiFavourites) }
+    }
+
     /// Settings › Labs › Hold space to dictate (off by default): a still hold on the space bar
     /// starts a dictation where Apple's moves the cursor, and letting go types no space. A slide
     /// before the hold still switches language, and a tap still types one. On an iPhone the
@@ -569,6 +571,7 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.emojiFavouritesLaunchArgument) {
             emojiFavourites = true
+        }
         if arguments.contains(Self.holdSpaceDictatesLaunchArgument) {
             holdSpaceDictates = true
         }
