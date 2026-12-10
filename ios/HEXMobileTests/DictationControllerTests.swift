@@ -1994,6 +1994,38 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "parakeet.loadInterrupted"))
     }
 
+    /// #2574: one interrupted Ultra load before an update and one after it set the downloaded
+    /// model aside, until the experiment was turned off and on (a 632 MB download again).
+    func testAnUpdateStartsTheInterruptedLoadCountAgain() {
+        func guardOn(_ build: String) -> ParakeetLoadGuard {
+            ParakeetLoadGuard(model: ParakeetUltraTranscriber.loadGuardModel, defaults: defaults, build: build)
+        }
+        let before = guardOn("148")
+        before.noteLaunch()
+        before.begin()
+        // The update ends build 148 mid-load; build 149 launches.
+        let after = guardOn("149")
+        after.noteLaunch()
+        XCTAssertFalse(after.lastLoadWasInterrupted, "a load the update ended is no strike")
+        after.begin()
+        after.noteLaunch()
+        XCTAssertFalse(after.lastLoadWasInterrupted, "one strike on this build tries again")
+        after.begin()
+        after.noteLaunch()
+        XCTAssertTrue(after.lastLoadWasInterrupted, "two in a row on one build still set it aside")
+
+        // Strikes counted before an update never carry over, even from a build that kept no record.
+        let legacy = guardOn("150")
+        defaults.removeObject(forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadCountBuild")
+        defaults.set(1, forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadInterruptions")
+        defaults.set(Date().timeIntervalSince1970, forKey: "\(ParakeetUltraTranscriber.loadGuardModel).loadStartedAt")
+        legacy.noteLaunch()
+        XCTAssertFalse(legacy.lastLoadWasInterrupted)
+        legacy.begin()
+        legacy.noteLaunch()
+        XCTAssertFalse(legacy.lastLoadWasInterrupted, "the old build's strike was forgotten")
+    }
+
     // MARK: - Settings › Dictation › Model: Multilingual
 
     /// 6 GB and 4 GB iPhones report about this much.
