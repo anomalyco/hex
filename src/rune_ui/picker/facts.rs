@@ -129,8 +129,8 @@ pub(super) fn wait_label(def: &ModelDefinition) -> String {
     match (wait(def), wait_seconds(def)) {
         (None, _) | (_, None) => "—".into(),
         (Some(0.0), _) => tr("No wait").into(),
-        (Some(seconds), _) if seconds < 1.0 => tr("Under 1 s").into(),
-        (_, Some(seconds)) => tr_fill("{} s", &seconds.to_string()),
+        (Some(seconds), _) if seconds < 1.0 => tr("Under 1s").into(),
+        (_, Some(seconds)) => tr_fill("{}s", &seconds.to_string()),
     }
 }
 
@@ -238,16 +238,6 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
     }
 }
 
-/// A list row's recommendation, and whether it is the one to read first.
-pub(super) fn list_role(entry: &Entry) -> Option<(&'static str, bool)> {
-    Some(match entry.recommendation? {
-        Recommendation::Recommended => (tr("Recommended"), true),
-        Recommendation::MostAccurate => (tr("Fewest wrong words"), false),
-        Recommendation::Fastest => (tr("Fastest"), false),
-        Recommendation::Vocabulary => (tr("Reads your vocabulary"), false),
-    })
-}
-
 /// What a model is best at among `others`, for its eyebrow, with the key
 /// of the compare row that measures the same thing, if one does.
 pub(super) fn role(
@@ -257,7 +247,7 @@ pub(super) fn role(
 ) -> Option<(&'static str, Option<&'static str>)> {
     match entry.recommendation {
         Some(Recommendation::Recommended) => Some((tr("Recommended"), None)),
-        Some(Recommendation::MostAccurate) => Some((tr("Fewest wrong words"), Some("wrong"))),
+        Some(Recommendation::MostAccurate) => Some((tr("Most accurate"), Some("wrong"))),
         Some(Recommendation::Fastest) => Some((tr("Fastest"), Some("wait"))),
         Some(Recommendation::Vocabulary) => Some((tr("Reads your vocabulary"), Some("vocabulary"))),
         None if others.len() > 1
