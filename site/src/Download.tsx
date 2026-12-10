@@ -3,13 +3,10 @@ import { ANDROID_PATH, IOS_PATH } from "./base"
 import type { Platform } from "./platform"
 import { RELEASE } from "./release"
 
-const APPLE_PATH =
-  "M16.68 12.9c.02 2.3 2.02 3.06 2.04 3.07-.02.06-.32 1.1-1.05 2.17-.63.92-1.29 1.84-2.32 1.86-1.01.02-1.34-.6-2.5-.6-1.15 0-1.51.58-2.47.62-.99.04-1.74-.99-2.38-1.91-1.3-1.88-2.3-5.32-.96-7.65a3.7 3.7 0 0 1 3.15-1.91c.98-.02 1.91.66 2.5.66.6 0 1.72-.82 2.9-.7.49.02 1.88.2 2.77 1.5-.07.04-1.65.96-1.68 2.89ZM14.81 7.27c.53-.64.89-1.53.79-2.41-.76.03-1.68.51-2.23 1.15-.49.57-.92 1.47-.8 2.34.85.07 1.71-.43 2.24-1.08Z"
-
 export function AppleMark() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" className="mark">
-      <path d={APPLE_PATH} />
+      <path d="M16.68 12.9c.02 2.3 2.02 3.06 2.04 3.07-.02.06-.32 1.1-1.05 2.17-.63.92-1.29 1.84-2.32 1.86-1.01.02-1.34-.6-2.5-.6-1.15 0-1.51.58-2.47.62-.99.04-1.74-.99-2.38-1.91-1.3-1.88-2.3-5.32-.96-7.65a3.7 3.7 0 0 1 3.15-1.91c.98-.02 1.91.66 2.5.66.6 0 1.72-.82 2.9-.7.49.02 1.88.2 2.77 1.5-.07.04-1.65.96-1.68 2.89ZM14.81 7.27c.53-.64.89-1.53.79-2.41-.76.03-1.68.51-2.23 1.15-.49.57-.92 1.47-.8 2.34.85.07 1.71-.43 2.24-1.08Z" />
     </svg>
   )
 }
@@ -208,13 +205,10 @@ function DownloadIcon() {
   )
 }
 
-// The App Store's row: the Apple mark of the macOS tab, filled, in the button's ink. The mark's ink is 12.3 by 15.2 of
-// its 24 and its middle is at 12.57, 12.44: the view box puts that middle on the button's, and then the mark 0.63 (half
-// a pixel) higher, because the leaf makes its box taller than the apple looks.
-function AppleIcon() {
+function ExternalIcon() {
   return (
-    <svg aria-hidden="true" className="stack__icon stack__icon--apple" viewBox="0.57 1.07 24 24">
-      <path d={APPLE_PATH} />
+    <svg aria-hidden="true" className="stack__icon" {...ICON}>
+      <path d="M7 17 17 7M9 7h8v8" />
     </svg>
   )
 }
@@ -266,7 +260,7 @@ function StackRow({ row }: { row: Row }) {
           aria-label={row.actionLabel ?? `Open ${row.label}`}
           title={row.external ? "Open App Store" : "Open"}
         >
-          {row.external ? <AppleIcon /> : <ArrowRightIcon />}
+          {row.external ? <ExternalIcon /> : <ArrowRightIcon />}
         </a>
       ) : (
         <a

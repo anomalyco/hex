@@ -1576,13 +1576,6 @@ button.download:hover {
   width: 1rem;
   height: 1rem;
 }
-
-/* A filled mark, taller than wide: 12 px tall and 9.75 wide, the weight of the drawn icons beside it (11.2 px). */
-.stack__icon--apple {
-  width: 1.1875rem;
-  height: 1.1875rem;
-  fill: currentColor;
-}
 /* ─── The alternative hero (branch home-key-in-headline) ───────────────────────
    The key sits in the headline, between its two halves, and the head stands
    alone above the line at about the Meetings head's size. */
