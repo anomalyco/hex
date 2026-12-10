@@ -878,6 +878,7 @@ impl AppSettings {
         MEETINGS_ENABLED.store(self.meetings.available(), Ordering::Release);
         crate::meeting::watcher::wake();
         crate::labs::apply(&self.labs);
+        crate::phones::apply(&self.labs);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
         {

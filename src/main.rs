@@ -79,6 +79,7 @@ mod parakeet;
 mod paste;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 mod personal_commands;
+mod phones;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 mod policy;
 #[cfg(target_os = "macos")]

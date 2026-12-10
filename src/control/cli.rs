@@ -189,6 +189,12 @@ pub enum ControlCli {
         #[command(subcommand)]
         command: CommandsCommand,
     },
+    /// Pair phones that dictate through this computer, list them, and
+    /// remove them (Labs › Phones can dictate through this computer).
+    Phones {
+        #[command(subcommand)]
+        command: crate::phones::PhonesCommand,
+    },
     /// List the Labs features, or turn one on or off.
     Labs {
         #[command(subcommand)]
@@ -556,6 +562,7 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
                 crate::personal_commands::check_workspace().map(|report| println!("{report}"))
             }
         }),
+        ControlCli::Phones { command } => report(crate::phones::run(&command)),
         ControlCli::Labs { command } => report(crate::labs::run(command.as_ref())),
         ControlCli::Experiments { .. } => report(crate::labs::run_retired_experiments()),
         ControlCli::Annotate { command } => capture(command),

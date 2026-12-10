@@ -394,6 +394,19 @@ pub struct LabsSettings {
     /// The local API's `timestamps=segment|word` returns the speech model's
     /// own segment and word times.
     pub api_timestamps: bool,
+    /// Paired phones send dictation audio to this computer over a tailnet or
+    /// the local network and get the text back (Labs › Phones can dictate
+    /// through this computer; `crate::phones`).
+    pub phones: bool,
+    /// Where the phone listener listens while `phones` is on.
+    pub phones_network: crate::phones::PhoneNetwork,
+    /// The phone listener's port.
+    pub phones_port: u16,
+    /// The address phones are told to use instead of this computer's own,
+    /// such as a `tailscale serve` name; empty uses this computer's. Another
+    /// value fails to load, so the field returns to its default.
+    #[serde(deserialize_with = "deserialize_phones_url")]
+    pub phones_url: String,
     /// "While dictating" applies only while the default output is speakers;
     /// headphones are left alone.
     pub speakers_only: bool,
@@ -579,6 +592,19 @@ where
     }
 }
 
+/// A saved `phones_url` must pass [`crate::phones::url_problem`].
+fn deserialize_phones_url<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let url = String::deserialize(deserializer)?;
+    let url = url.trim();
+    match crate::phones::url_problem(url) {
+        Some(problem) => Err(serde::de::Error::custom(problem)),
+        None => Ok(url.to_owned()),
+    }
+}
+
 impl Default for LabsSettings {
     fn default() -> Self {
         Self {
@@ -664,6 +690,10 @@ impl Default for LabsSettings {
             unified_capture: false,
             api_processing: false,
             api_timestamps: false,
+            phones: false,
+            phones_network: crate::phones::PhoneNetwork::Tailnet,
+            phones_port: crate::phones::DEFAULT_PORT,
+            phones_url: String::new(),
             speakers_only: false,
             app_model_switching: false,
             model_switch_shortcut: false,

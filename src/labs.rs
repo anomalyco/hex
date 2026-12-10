@@ -840,6 +840,19 @@ mod tests {
     }
 
     #[test]
+    fn the_phones_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::Phones;
+        assert_eq!(feature.name(), "phones");
+        assert_eq!(feature.settings_key(), "labs.phones");
+        assert_eq!(feature.title(), "Phones can dictate through this computer");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(Feature::for_settings_key("labs.phones_port"), Some(feature));
+    }
+
+    #[test]
     fn the_cohere_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
         let feature = Feature::CohereSpellings;
         assert_eq!(feature.name(), "cohere-spellings");

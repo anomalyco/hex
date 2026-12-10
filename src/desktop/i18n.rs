@@ -46,6 +46,7 @@ mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod phones;
 mod portuguese;
 mod rise_and_fall;
 mod routing;
@@ -469,6 +470,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(window_refresh::TRANSLATIONS)
         .chain(horizon_typing::TRANSLATIONS)
         .chain(cohere_spellings::TRANSLATIONS)
+        .chain(phones::TRANSLATIONS)
 }
 
 #[cfg(test)]

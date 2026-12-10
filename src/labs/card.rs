@@ -115,6 +115,7 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::CohereSpellings => "Vocabulary for Cohere 2",
+            Self::Phones => "Phones can dictate through this computer",
         }
     }
 
@@ -434,6 +435,9 @@ impl Feature {
             }
             Self::CohereSpellings => {
                 "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
+            }
+            Self::Phones => {
+                "Let your paired phones send their dictation to this computer's Hex over your tailnet or local network and get the text back"
             }
         }
     }

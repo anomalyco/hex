@@ -55,6 +55,13 @@ pub fn meeting_shortcut() -> bool {
     feature_on(Feature::MeetingShortcut)
 }
 
+/// Labs › Phones can dictate through this computer: the local API's phone
+/// listener runs (read every few seconds by its supervisor, and on every
+/// phone request).
+pub fn phones() -> bool {
+    feature_on(Feature::Phones)
+}
+
 /// Labs › Meeting events for other apps: `hex status` and `/control` name
 /// the meeting being recorded or transcribed, and `GET /meetings/events?events=lifecycle`
 /// also streams its start, stop, transcribing, discard, and failure (every

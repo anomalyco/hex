@@ -26,6 +26,10 @@ pub(super) struct Admitted {
     pub admission: crate::transcription::service::AudioAdmission,
     pub guard: Option<processing::Guard>,
     pub timings: TimestampLevel,
+    /// A phone's clip runs only on dictation's loaded model.
+    pub placement: crate::transcription::service::Placement,
+    /// The largest upload this request may send.
+    pub max_bytes: usize,
 }
 
 pub(super) fn transcribe_audio(
@@ -40,6 +44,8 @@ pub(super) fn transcribe_audio(
         admission,
         guard,
         timings,
+        placement,
+        max_bytes,
     } = admitted;
     let transcription = &context.transcription;
     let shutdown = &context.shutdown;
@@ -48,7 +54,7 @@ pub(super) fn transcribe_audio(
         content_length,
         &mut body,
         shutdown,
-        MAX_AUDIO_BYTES,
+        max_bytes.min(MAX_AUDIO_BYTES),
         UPLOAD_DEADLINE,
     ) {
         return Some(match error {
@@ -76,7 +82,8 @@ pub(super) fn transcribe_audio(
     };
     let duration_ms = clip.duration_ms;
     let language = selection.language.clone();
-    let job = match transcription.transcribe(selection, clip, admission, timings) {
+    let job = match transcription.transcribe_placed(selection, clip, admission, timings, placement)
+    {
         Ok(job) => job,
         Err(error) => return Some(transcription_error(error)),
     };
@@ -131,6 +138,12 @@ pub(super) fn transcription_error(
         }
         crate::transcription::service::TranscriptionServiceError::Timestamps => {
             HttpResponse::code(422, "unsupported-timestamps")
+        }
+        crate::transcription::service::TranscriptionServiceError::EngineBusy => {
+            HttpResponse::code(503, "computer-busy")
+        }
+        crate::transcription::service::TranscriptionServiceError::TooLong => {
+            HttpResponse::code(413, "clip-too-long")
         }
     }
 }

@@ -47,6 +47,10 @@ hex
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
 │   └── list | show | search       read-only (docs/transcript-cli.md)
+├── phones                         Labs › Phones can dictate through this computer (docs/phones.md)
+│   ├── pair                       QR code and one-time code for a phone (5 minutes, once)
+│   ├── list [--json]              paired phones and their last use
+│   └── revoke <id> | --all        remove a phone; its next request is refused
 ├── settings
 │   ├── list                       every setting: key, value, kind, choices, writable, about
 │   ├── get <key|prefix>           one setting, or every key under a prefix (`meetings`)

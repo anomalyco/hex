@@ -21,6 +21,7 @@ Start with the document for your task.
 - [`cli.md`](cli.md): `hex` control CLI and `POST /control` protocol contract.
 - [`transcript-cli.md`](transcript-cli.md): read-only `hex history` and `hex meetings` JSON contracts.
 - [`streams.md`](streams.md): live `/streams` pushed-audio transcription contract.
+- [`phones.md`](phones.md): Labs › Phones can dictate through this computer: the phone listener, pairing, and threat model.
 - [`hex-annotation.md`](hex-annotation.md): `.hexannotation` v1 package format, legacy `.scrawl` discovery, and router boundaries.
 - [`opencode-compatibility.md`](opencode-compatibility.md): OpenCode loopback service discovery (including Windows WSL) and HTTP generation contract.
 - [`specs/local-transcription-service.md`](specs/local-transcription-service.md): embedded local transcription service protocol and host lifecycle guarantees.

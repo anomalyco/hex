@@ -95,6 +95,8 @@ oxc_ast_visit = "0.156.0"
 oxc_parser = "0.156.0"
 opuscule = "0.2.2"
 oxc_span = "0.156.0"
+# `hex phones pair` prints its pairing QR code in the terminal.
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 regex = "1.13.1"
 rquickjs = { version = "0.14.0", default-features = false, features = ["std", "loader"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3"] }

@@ -111,6 +111,22 @@ pub enum TranscriptionServiceError {
     Inference(String),
     /// The model cannot produce the asked-for timings natively.
     Timestamps,
+    /// A [`Placement::SharedOnly`] clip found the dictation engine busy,
+    /// gone, or holding another model, and was not run on a second copy.
+    EngineBusy,
+    /// A [`Placement::SharedOnly`] clip is longer than the shared engine
+    /// takes ([`SHARED_MAX_SAMPLES`]).
+    TooLong,
+}
+
+/// Where a host clip may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// On dictation's loaded model when it can, else the service's own copy.
+    Any,
+    /// Only on dictation's loaded model, after any dictation: a phone's clip
+    /// never makes Hex hold a second copy of the model.
+    SharedOnly,
 }
 
 enum Command {
@@ -123,6 +139,7 @@ enum Command {
         selection: TranscriptionSelection,
         clip: AudioClip,
         timings: TimestampLevel,
+        placement: Placement,
         admission: AudioAdmission,
         canceled: Arc<AtomicBool>,
         response: SyncSender<std::result::Result<Transcript, TranscriptionServiceError>>,
@@ -195,12 +212,24 @@ impl TranscriptionServiceHandle {
         admission: AudioAdmission,
         timings: TimestampLevel,
     ) -> std::result::Result<TranscriptionJob, TranscriptionServiceError> {
+        self.transcribe_placed(selection, clip, admission, timings, Placement::Any)
+    }
+
+    pub fn transcribe_placed(
+        &self,
+        selection: TranscriptionSelection,
+        clip: AudioClip,
+        admission: AudioAdmission,
+        timings: TimestampLevel,
+        placement: Placement,
+    ) -> std::result::Result<TranscriptionJob, TranscriptionServiceError> {
         let (response, result) = mpsc::sync_channel(1);
         let canceled = Arc::new(AtomicBool::new(false));
         self.submit(Command::Transcribe {
             selection,
             clip,
             timings,
+            placement,
             admission,
             canceled: canceled.clone(),
             response,
@@ -350,11 +379,17 @@ fn run(commands: Receiver<Command>) {
                 selection,
                 clip,
                 timings,
+                placement,
                 admission,
                 canceled,
                 response,
             } => {
-                let result = transcribe(&mut active, &selection, clip, &canceled, timings);
+                let result = match placement {
+                    Placement::Any => transcribe(&mut active, &selection, clip, &canceled, timings),
+                    Placement::SharedOnly => {
+                        transcribe_shared(&selection, clip, &canceled, timings)
+                    }
+                };
                 // A client woken by this result admits its next clip at once
                 // (a long file is one clip after another), so the slot must be
                 // free before the send, not when the worker loops again.
@@ -533,6 +568,32 @@ fn transcribe(
     let transcript = transcript?;
     check_canceled(canceled)?;
     Ok(transcript)
+}
+
+/// [`Placement::SharedOnly`]: the clip runs on dictation's loaded model or
+/// not at all.
+fn transcribe_shared(
+    selection: &TranscriptionSelection,
+    clip: AudioClip,
+    canceled: &Arc<AtomicBool>,
+    timings: TimestampLevel,
+) -> std::result::Result<Transcript, TranscriptionServiceError> {
+    check_canceled(canceled)?;
+    if clip.samples.len() > SHARED_MAX_SAMPLES {
+        return Err(TranscriptionServiceError::TooLong);
+    }
+    if crate::transcription::engine::TranscriptionEngine::shared().is_none() {
+        return Err(TranscriptionServiceError::EngineBusy);
+    }
+    if heard_nothing(selection, &clip.samples, timings) {
+        return Ok(Transcript::default());
+    }
+    let samples = Arc::new(clip.samples);
+    let ran = with_shared_model(selection, canceled, SHARED_WAIT, move |model| {
+        run_clip(model, samples.as_ref().clone(), timings)
+    })?;
+    check_canceled(canceled)?;
+    ran.unwrap_or(Err(TranscriptionServiceError::EngineBusy))
 }
 
 /// Whether a GGUF clip holds only silence, as a long GGUF clip's silent
@@ -725,6 +786,35 @@ mod tests {
     /// cancelled before the worker can read it, so it answers `Cancelled`
     /// without loading a model.
     #[test]
+    fn a_shared_only_clip_never_runs_on_a_copy_of_its_own() {
+        let canceled = Arc::new(AtomicBool::new(false));
+        let clip = |seconds: usize| AudioClip {
+            samples: vec![0.1; seconds * 16_000],
+            duration_ms: seconds as u64 * 1_000,
+        };
+        // No dictation engine holds a model here, so the clip is refused
+        // instead of loading one.
+        assert!(matches!(
+            transcribe_shared(
+                &TranscriptionSelection::default(),
+                clip(2),
+                &canceled,
+                TimestampLevel::None
+            ),
+            Err(TranscriptionServiceError::EngineBusy)
+        ));
+        assert!(matches!(
+            transcribe_shared(
+                &TranscriptionSelection::default(),
+                clip(31),
+                &canceled,
+                TimestampLevel::None
+            ),
+            Err(TranscriptionServiceError::TooLong)
+        ));
+    }
+
+    #[test]
     fn a_jobs_result_arrives_only_after_its_slot_is_free() {
         let (commands, receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let handle = TranscriptionServiceHandle {
@@ -745,6 +835,7 @@ mod tests {
                     duration_ms: 1,
                 },
                 timings: TimestampLevel::None,
+                placement: Placement::Any,
                 admission,
                 canceled: canceled.clone(),
                 response,

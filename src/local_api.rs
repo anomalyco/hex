@@ -21,6 +21,7 @@ mod http;
 mod meeting_events;
 mod meeting_levels;
 mod model_prepare;
+pub(crate) mod phones;
 pub(crate) mod processing;
 mod streams;
 pub(crate) mod timestamps;
@@ -213,6 +214,9 @@ pub struct LocalApiOptions {
     /// A `hex service` process, which has no dictation engine: `/streams`
     /// answers `503 engine-unavailable` and capabilities say so.
     pub(crate) without_streams: bool,
+    /// The running app's phone listener (Labs › Phones can dictate through
+    /// this computer).
+    pub(crate) phones: Option<phones::Options>,
 }
 
 impl LocalApi {
@@ -246,6 +250,7 @@ impl LocalApi {
                         control: Some(control),
                         dictation_control,
                         processing: processing.unwrap_or_default(),
+                        phones: phones::Options::app(),
                         ..Default::default()
                     },
                 )
@@ -337,6 +342,7 @@ impl LocalApi {
             Some(source) => source,
             None => Arc::new(crate::transcription::stream::shared_engine),
         };
+        let phones = options.phones;
         let http_context = HttpContext {
             token: token.into(),
             health,
@@ -367,6 +373,7 @@ impl LocalApi {
                 serve(
                     listener,
                     http_context,
+                    phones,
                     ready,
                     #[cfg(windows)]
                     worker_shutdown_event,
@@ -548,6 +555,7 @@ fn observe_stopped(events: &EventLog, observed: &AtomicBool) {
 fn serve(
     listener: TcpListener,
     context: HttpContext,
+    phones: Option<phones::Options>,
     ready: mpsc::SyncSender<bool>,
     #[cfg(windows)] shutdown_event: Option<Arc<WindowsShutdownEvent>>,
 ) {
@@ -561,7 +569,11 @@ fn serve(
             let context = context.clone();
             thread::Builder::new()
                 .name(format!("local-api-http-{index}"))
-                .spawn(move || http_worker(pending, context))
+                .spawn(move || {
+                    http_worker(pending, context, |request, context, _| {
+                        handle_request(request, context)
+                    });
+                })
                 .map_err(|error| {
                     tracing::error!(%error, "could not start local API HTTP worker");
                 })
@@ -579,6 +591,7 @@ fn serve(
     if ready.send(true).is_err() {
         return;
     }
+    let phones = phones.and_then(|options| phones::Supervisor::start(context.clone(), options));
 
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
@@ -612,6 +625,9 @@ fn serve(
         if worker.join().is_err() {
             tracing::error!("local API HTTP worker panicked during shutdown");
         }
+    }
+    if let Some(phones) = phones {
+        phones.join();
     }
     // The workers are gone, so no stream starts after this take.
     let streams = std::mem::take(
@@ -799,7 +815,13 @@ fn prepare_connection(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))
 }
 
-fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContext>) {
+/// Answers connections from `pending` until it closes, routing each
+/// request with `route` (the owner's API, or the phone listener's).
+fn http_worker(
+    pending: Arc<Mutex<Receiver<TcpStream>>>,
+    context: Arc<HttpContext>,
+    route: impl Fn(HttpRequest, &HttpContext, &TcpStream) -> RequestAction,
+) {
     loop {
         let stream = pending
             .lock()
@@ -813,7 +835,7 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
             continue;
         }
         let action = match read_request(&mut stream, &context.shutdown) {
-            Ok(request) => handle_request(request, &context),
+            Ok(request) => route(request, &context, &stream),
             Err(RequestReadError::TooLarge) => RequestAction::Respond(HttpResponse::empty(431)),
             Err(RequestReadError::Invalid) => RequestAction::Respond(HttpResponse::empty(400)),
             Err(RequestReadError::Deadline) => RequestAction::Respond(HttpResponse::empty(408)),
@@ -849,29 +871,28 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                 }
             }
             RequestAction::Transcribe {
-                selection,
+                admitted,
                 content_length,
                 body_prefix,
-                admission,
-                processing,
-                timestamps,
             } => {
-                let response = transcribe_audio(
-                    &mut stream,
-                    transcriptions::Admitted {
-                        selection,
-                        admission,
-                        guard: processing,
-                        timings: timestamps,
-                    },
-                    content_length,
-                    body_prefix,
-                    &context,
-                );
+                let response =
+                    transcribe_audio(&mut stream, admitted, content_length, body_prefix, &context);
                 if let Some(response) = response
                     && let Err(error) = write_response(&mut stream, response)
                 {
                     tracing::debug!(%error, "transcription client disconnected");
+                }
+            }
+            RequestAction::PhonePair {
+                server,
+                peer,
+                content_length,
+                body_prefix,
+            } => {
+                let response =
+                    server.pair(&mut stream, peer, content_length, body_prefix, &context);
+                if let Err(error) = write_response(&mut stream, response) {
+                    tracing::debug!(%error, "phone disconnected while pairing");
                 }
             }
             RequestAction::Developer(action) => {
@@ -1154,12 +1175,16 @@ fn transcription_action(
         return RequestAction::Respond(HttpResponse::code(429, "queue-full"));
     };
     RequestAction::Transcribe {
-        selection,
+        admitted: transcriptions::Admitted {
+            selection,
+            admission,
+            guard,
+            timings: requested,
+            placement: crate::transcription::service::Placement::Any,
+            max_bytes: MAX_AUDIO_BYTES,
+        },
         content_length,
         body_prefix: request.body_prefix,
-        admission,
-        processing: guard,
-        timestamps: requested,
     }
 }
 
@@ -1362,14 +1387,16 @@ enum RequestAction {
         selection: crate::transcription::models::TranscriptionSelection,
     },
     Transcribe {
-        selection: crate::transcription::models::TranscriptionSelection,
+        admitted: transcriptions::Admitted,
         content_length: usize,
         body_prefix: Vec<u8>,
-        admission: crate::transcription::service::AudioAdmission,
-        /// `process=global` was asked for; the guard holds its one slot.
-        processing: Option<processing::Guard>,
-        /// `timestamps=segment|word` was asked for, and the lab allows it.
-        timestamps: crate::transcription::transcript::TimestampLevel,
+    },
+    /// A phone's `POST /pair` (`phones::pair`).
+    PhonePair {
+        server: Arc<phones::Server>,
+        peer: std::net::IpAddr,
+        content_length: usize,
+        body_prefix: Vec<u8>,
     },
     Developer(developer::Action),
     Control {

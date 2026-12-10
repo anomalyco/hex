@@ -881,6 +881,33 @@ pub(super) const KEYS: &[Key] = &[
          in a transcript, as the speech model heard them (timestamps=segment|word)",
     ),
     key(
+        "labs.phones",
+        Kind::Bool,
+        "Labs: phones paired with `hex phones pair` send their dictation to this computer over \
+         a tailnet or the local network and get the text back; nothing listens while off",
+    ),
+    key(
+        "labs.phones_network",
+        Kind::Choice(crate::phones::PhoneNetwork::NAMES),
+        "Labs: where the phone listener listens: this computer's tailnet address (tailnet, the \
+         default), its private local network address (local_network, unencrypted), or \
+         loopback for a proxy you run such as tailscale serve (this_computer)",
+    ),
+    key(
+        "labs.phones_port",
+        Kind::Integer {
+            min: 1024,
+            max: 65535,
+        },
+        "Labs: the phone listener's port; 47831 by default",
+    ),
+    key(
+        "labs.phones_url",
+        Kind::Text,
+        "Labs: the address paired phones use instead of this computer's own, such as a \
+         tailscale serve https name; empty uses this computer's address",
+    ),
+    key(
         "labs.speakers_only",
         Kind::Bool,
         "Labs: While dictating applies only while the default output is speakers; headphones are \

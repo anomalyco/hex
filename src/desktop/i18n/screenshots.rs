@@ -61,6 +61,7 @@ pub(super) fn entries(
             super::window_refresh::FRENCH,
             super::horizon_typing::FRENCH,
             super::cohere_spellings::FRENCH,
+            super::phones::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -100,6 +101,7 @@ pub(super) fn entries(
             super::window_refresh::PORTUGUESE,
             super::horizon_typing::PORTUGUESE,
             super::cohere_spellings::PORTUGUESE,
+            super::phones::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -139,6 +141,7 @@ pub(super) fn entries(
             super::window_refresh::RUSSIAN,
             super::horizon_typing::RUSSIAN,
             super::cohere_spellings::RUSSIAN,
+            super::phones::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -178,6 +181,7 @@ pub(super) fn entries(
             super::window_refresh::HUNGARIAN,
             super::horizon_typing::HUNGARIAN,
             super::cohere_spellings::HUNGARIAN,
+            super::phones::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -217,6 +221,7 @@ pub(super) fn entries(
             super::window_refresh::TURKISH,
             super::horizon_typing::TURKISH,
             super::cohere_spellings::TURKISH,
+            super::phones::TURKISH,
         ],
     };
 

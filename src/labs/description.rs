@@ -324,6 +324,9 @@ impl Feature {
             Self::CohereSpellings => {
                 "After a whole-clip Cohere Transcribe 2 or 2 Nano run, replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. Cohere takes no prompt or term list, so a name without a Misheard as spelling still comes out as Cohere hears it, and Vocabulary boost Off turns the replacement off. Off, Cohere ignores the vocabulary as before"
             }
+            Self::Phones => {
+                "Hex listens for paired phones on a separate port (labs.phones_port, 47831 by default), only on this computer's tailnet address (labs.phones_network tailnet, the default), its private local network address (local_network), or loopback behind a proxy you run such as tailscale serve (this_computer, with labs.phones_url), never on a public address. Pair a phone with hex phones pair, which shows a QR code and a one-time code that expires in five minutes; each phone gets its own token, which can only transcribe, and hex phones revoke removes it. A phone's audio runs on the model dictation holds, after your own dictations and never on a second copy, and is never saved; its text isn't kept in History. On a local network the audio and text travel unencrypted. Off, nothing listens"
+            }
         }
     }
 }

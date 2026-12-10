@@ -214,6 +214,9 @@ fn describe(error: TranscriptionServiceError) -> String {
         TranscriptionServiceError::Unavailable => "Transcription stopped.".into(),
         TranscriptionServiceError::Cancelled => "Transcription was cancelled.".into(),
         TranscriptionServiceError::Timestamps => "The model cannot give these timings.".into(),
+        TranscriptionServiceError::EngineBusy | TranscriptionServiceError::TooLong => {
+            "Hex's dictation engine couldn't take this audio.".into()
+        }
         TranscriptionServiceError::Model(error) | TranscriptionServiceError::Inference(error) => {
             error
         }

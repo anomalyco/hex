@@ -319,6 +319,9 @@ fn service_error(error: TranscriptionServiceError) -> FileTranscriptError {
         TranscriptionServiceError::Timestamps => {
             transcription_failed("The model cannot give these timings")
         }
+        TranscriptionServiceError::EngineBusy | TranscriptionServiceError::TooLong => {
+            transcription_failed("Hex's dictation engine couldn't take this audio")
+        }
     }
 }
 
