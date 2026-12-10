@@ -332,6 +332,7 @@ impl Feature {
             }
             Self::MeetingTags => {
                 "Add, change, or remove your own tags on any finished recording from its detail, older meetings included. Typing suggests tags you used before, and a tag that doesn't exist yet is added right there. The Recordings list gains a tag filter beside search, and search matches tags too. Tags are also written to the exported Markdown as YAML frontmatter (tags:), while Hex still owns the file or merges only that key into one you edited. Off, the pane and new exports are as before, and tags already saved stay in each recording"
+            }
             Self::MeetingRetranscribe => {
                 "Meetings › ⋯ › Transcribe again runs a finished meeting's saved audio through your speech model once more, in a language you pick, for a meeting recorded with the wrong language. The model already loaded for dictation does the work between dictations, so dictation keeps priority. The transcript it replaces, with its summary and chapters, is kept as Previous until the meeting expires, and Restore previous transcript swaps them back. The new transcript rebuilds speaker names, clears the summary and chapters it no longer matches (a summary is written again when meetings are summarized automatically), and updates the exported Markdown unless you edited it. Only while the meeting's audio is still kept. Also hex meetings retranscribe. Off, meetings are transcribed once as before"
             }

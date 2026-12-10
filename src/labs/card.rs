@@ -450,6 +450,7 @@ impl Feature {
             }
             Self::MeetingTags => {
                 "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown"
+            }
             Self::MeetingRetranscribe => {
                 "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"
             }
