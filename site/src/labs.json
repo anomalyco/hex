@@ -1185,6 +1185,19 @@
     },
     {
       "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-retranscribe",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore",
+      "title": "Transcribe meetings again"
+    },
+    {
+      "added": "2026-12-10",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
       "id": "shortcut-picks-mode",
