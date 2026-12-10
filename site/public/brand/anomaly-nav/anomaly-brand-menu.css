@@ -28,6 +28,10 @@
 .anomaly-brand-menu[data-ink='white'] .abm-thumb { background: var(--abm-tile-white); }
 .anomaly-brand-menu .abm-img { all: unset; grid-area: 1 / 1; display: block; max-width: none; object-fit: contain; visibility: hidden; pointer-events: none; }
 .anomaly-brand-menu[data-ink='black'] .abm-img[data-ink='black'], .anomaly-brand-menu[data-ink='white'] .abm-img[data-ink='white'] { visibility: visible; }
+/* A card that is one ink's own (a row with "ink" in the manifest): its picture on that ink's tile, whatever the ink card says. */
+.anomaly-brand-menu .abm-row[data-ink='black'] .abm-thumb { background: var(--abm-tile-black); }
+.anomaly-brand-menu .abm-row[data-ink='white'] .abm-thumb { background: var(--abm-tile-white); }
+.anomaly-brand-menu .abm-row[data-ink] .abm-img { visibility: visible; }
 .anomaly-brand-menu .abm-label { align-self: center; box-sizing: border-box; padding: 0 12px 0 10px; }
 
 /* The last card: the ink of the files that the cards copy, two words. The pictures above change ground and ink with it. */

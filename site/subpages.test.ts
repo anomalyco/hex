@@ -120,9 +120,11 @@ test("the logo's menu: every page loads its script after the kit's, and the lock
   // The home page makes both script elements after hydration: the kit's, then the menu's with its manifest set before it is added.
   expect(read("./src/main.tsx")).toMatch(/document\.head\.append\(navigation\)\n[^\n]*\nconst brandMenu = document\.createElement\("script"\)\nbrandMenu\.src = `\$\{import\.meta\.env\.BASE_URL\}brand\/anomaly-nav\/anomaly-brand-menu\.js`\nbrandMenu\.dataset\.manifest = "brand-menu-hex\.json"\ndocument\.head\.append\(brandMenu\)/)
   for (const html of [ANOMALY_NAV, MEETINGS]) expect(html.split('<a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" aria-haspopup="menu"').length - 1).toBe(1)
-  // The three files of the menu and the brand files its manifest names are in the site.
-  const manifest = JSON.parse(read("./public/brand/anomaly-nav/brand-menu-hex.json")) as { rows: { black: string; white: string }[] }
-  expect(manifest.rows.length).toBe(3)
-  for (const row of manifest.rows) for (const file of [row.black, row.white]) expect(read(`./public/brand/${file}`)).toStartWith("<svg")
+  // The three files of the menu and the brand files its manifest names are in the site. Hex lists each ink as its own card: the logo and the
+  // lockup in black, then in white; no wordmark and no Black / White card.
+  const manifest = JSON.parse(read("./public/brand/anomaly-nav/brand-menu-hex.json")) as { ink: boolean; rows: { kind: string; ink: string; file: string }[] }
+  expect(manifest.ink).toBe(false)
+  expect(manifest.rows.map((row) => `${row.ink} ${row.kind}`)).toEqual(["black logo", "black lockup", "white logo", "white lockup"])
+  for (const row of manifest.rows) expect(read(`./public/brand/${row.file}`)).toStartWith("<svg")
   for (const file of ["anomaly-brand-menu.js", "anomaly-brand-menu.css"]) expect(read(`./public/brand/anomaly-nav/${file}`).length).toBeGreaterThan(0)
 })
