@@ -33,6 +33,7 @@
     <string name="keyboard_more_characters">Daha fazla karakter göster</string>
     <string name="keyboard_type_held">Yaz: %1$s</string>
     <string name="keyboard_space_language_action">Dikte dili, %1$s</string>
+    <string name="keyboard_space_dictate_action">Dikte et</string>
     <string name="keyboard_transcribing">Yazıya dökülüyor</string>
     <string name="keyboard_recording">Kaydediliyor</string>
     <string name="keyboard_keep">Koru: %1$s</string>

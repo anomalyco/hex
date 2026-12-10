@@ -47,6 +47,7 @@ import ly.anoma.hex.keyboard.ClipboardHistory
 import ly.anoma.hex.keyboard.hexClip
 import ly.anoma.hex.keyboard.VoiceOnly
 import ly.anoma.hex.keyboard.HoldDelay
+import ly.anoma.hex.keyboard.HoldSpace
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
@@ -67,9 +68,9 @@ private enum class Page(val title: Int) {
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
-    HoldDelays(R.string.hold_delay), Sounds(R.string.dictation_sound);
+    HoldDelays(R.string.hold_delay), Holds(R.string.hold_space), Sounds(R.string.dictation_sound);
     val parent get() = when (this) {
-        Diagnostics, KeyColors, HoldDelays, Sounds -> Labs
+        Diagnostics, KeyColors, HoldDelays, Holds, Sounds -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
@@ -103,6 +104,20 @@ internal val HoldDelay.label get() = when (this) {
     HoldDelay.Short -> R.string.hold_delay_short
     HoldDelay.Default -> R.string.hold_delay_default
     HoldDelay.Long -> R.string.hold_delay_long
+}
+
+/** A Labs › Keyboard › Hold space choice's name. */
+internal val HoldSpace.label get() = when (this) {
+    HoldSpace.Languages -> R.string.hold_space_languages
+    HoldSpace.Cursor -> R.string.hold_space_cursor_choice
+    HoldSpace.Dictation -> R.string.hold_space_dictation
+}
+
+/** A Labs › Keyboard › Hold space choice's line under its name. */
+private val HoldSpace.detail get() = when (this) {
+    HoldSpace.Languages -> R.string.hold_space_languages_detail
+    HoldSpace.Cursor -> R.string.hold_space_cursor_detail_choice
+    HoldSpace.Dictation -> R.string.hold_space_dictation_detail
 }
 
 /** Faster English dictation's download problem, on its Labs row and the Dictation page's line. */
@@ -190,7 +205,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val offerCopied = remember(revision) { typing.offerCopied }
     val smartQuotes = remember(revision) { typing.smartQuotes }
     val swipeDeleteLetters = remember(revision) { typing.swipeDeleteLetters }
-    val spaceHoldCursor = remember(revision) { typing.spaceHoldCursor }
+    val holdSpace = remember(revision) { typing.holdSpace }
     val marksTakeFixSpace = remember(revision) { typing.marksTakeFixSpace }
     val marksKeepSpace = remember(revision) { typing.marksKeepSpace }
     val holdClick = remember(revision) { typing.holdClick }
@@ -665,9 +680,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Entry(stringResource(R.string.hold_delay), stringResource(R.string.hold_delay_detail),
                                     value = stringResource(holdDelay.label), action = { open(Page.HoldDelays) })
                                 Rule()
-                                // Labs › Keyboard › Hold space to move the cursor: off, holding the space bar opens the language menu.
-                                Toggle(stringResource(R.string.space_hold_cursor), stringResource(R.string.space_hold_cursor_detail),
-                                    spaceHoldCursor) { typing.spaceHoldCursor = it }
+                                // Labs › Keyboard › Hold space: Change language is what a hold has always done, so it is the lab off.
+                                Entry(stringResource(R.string.hold_space), stringResource(R.string.hold_space_detail),
+                                    value = stringResource(holdSpace.label), action = { open(Page.Holds) })
                                 Rule()
                                 ImportedWordsRows(typing, revision)
                                 Rule()
@@ -832,6 +847,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             if (i != 0) Rule()
                             Entry(stringResource(it.label), stringResource(R.string.hold_delay_millis, it.millis),
                                 value = if (it == holdDelay) "✓" else "", action = { typing.holdDelay = it; open(Page.Labs) })
+                        }
+                    }
+                    Page.Holds -> Card {
+                        HoldSpace.entries.forEachIndexed { i, it ->
+                            if (i != 0) Rule()
+                            Entry(stringResource(it.label), stringResource(it.detail),
+                                value = if (it == holdSpace) "✓" else "", action = { typing.holdSpace = it; open(Page.Labs) })
                         }
                     }
                     Page.Sounds -> SoundSetPage(soundSet) { speech.soundSet = it }

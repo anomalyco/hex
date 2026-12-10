@@ -47,6 +47,8 @@
     <string name="keyboard_more_characters">Show more characters</string>
     <string name="keyboard_type_held">Type %1$s</string>
     <string name="keyboard_space_language_action">Dictation language, %1$s</string>
+    <!-- Labs › Keyboard › Hold space to dictate: TalkBack's long click on the space bar dictates on and off. -->
+    <string name="keyboard_space_dictate_action">Dictate</string>
     <string name="keyboard_transcribing">Transcribing</string>
     <string name="keyboard_recording">Recording</string>
     <string name="keyboard_literal" translatable="false">“%1$s”</string>

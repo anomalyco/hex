@@ -191,8 +191,14 @@
     <string name="smart_quotes_detail">用 ’ ‘ “ ” 代替 \' 和 \"</string>
     <string name="swipe_delete_letters">逐个字母删除滑行输入的单词</string>
     <string name="swipe_delete_letters_detail">滑行输入后按删除键只删除一个字母，而不是整个单词</string>
-    <string name="space_hold_cursor">按住空格键移动光标</string>
-    <string name="space_hold_cursor_detail">按住空格键后滑动即可移动光标。在 Hex 菜单中切换语言</string>
+    <string name="hold_space">按住空格键</string>
+    <string name="hold_space_detail">选择按住空格键时的操作；按住后滑动移动光标的方式不变</string>
+    <string name="hold_space_languages">切换语言</string>
+    <string name="hold_space_languages_detail">按住时打开听写语言列表，与之前相同</string>
+    <string name="hold_space_cursor_choice">移动光标</string>
+    <string name="hold_space_cursor_detail_choice">按住时按键变成触控板。在 Hex 菜单中切换语言</string>
+    <string name="hold_space_dictation">听写</string>
+    <string name="hold_space_dictation_detail">按住时 Hex 开始聆听，松开即写入</string>
     <string name="hold_delay">长按延迟</string>
     <string name="hold_delay_detail">按住按键多久后显示重音字母和符号，或触发空格键的长按操作</string>
     <string name="hold_delay_very_short">很短</string>

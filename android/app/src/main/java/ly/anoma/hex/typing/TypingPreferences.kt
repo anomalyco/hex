@@ -11,6 +11,7 @@ import ly.anoma.hex.keyboard.KeyClick
 import ly.anoma.hex.keyboard.KeyVibration
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
+import ly.anoma.hex.keyboard.HoldSpace
 import ly.anoma.hex.speech.Spoken
 
 internal class TypingPreferences(private val prefs: SharedPreferences) {
@@ -97,9 +98,9 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var deleteWordsSpeedup: Int
         get() = HeldDeleteWords.clampSpeedup(prefs.getInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.SPEEDUP))
         set(value) { prefs.edit().putInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.clampSpeedup(value)).apply() }
-    /** Labs › Keyboard › Hold space to move the cursor: the space bar held still becomes a trackpad instead of opening the
-     * dictation-language menu, which stays in the Hex menu. Off by default. */
-    var spaceHoldCursor: Boolean
+    /** Labs › Keyboard › Hold space to move the cursor (#2963), read as [holdSpace]'s choice while none was made, so
+     * someone who turned it on keeps the trackpad. The choice below has its row now. */
+    private val legacyHoldSpaceCursor: Boolean
         get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
         set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
     /** Labs › Keyboard › Arabic layout: العربية's keys join Keyboard › Keyboard layout (Arabic types as tapped, with
@@ -206,6 +207,12 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var hexKeyLeft: Boolean
         get() = prefs.getBoolean(HEX_KEY_LEFT, false)
         set(value) { prefs.edit().putBoolean(HEX_KEY_LEFT, value).apply() }
+    /** Labs › Keyboard › Hold space: what a still hold of the space bar does ([HoldSpace]). Its slide to move the
+     * cursor, and a press that types its space, are unchanged. Change language until another is chosen, which is the
+     * lab off; the older Hold space to move the cursor switch (on: Move the cursor) stands while none was. */
+    var holdSpace: HoldSpace
+        get() = HoldSpace.of(prefs.getString(HOLD_SPACE, null), legacyHoldSpaceCursor)
+        set(value) { prefs.edit().putString(HOLD_SPACE, value.key).apply() }
     /** Labs › Keyboard › Volume in the Hex menu: a Volume row that opens Android's own volume panel (#2868).
      * Off by default. */
     var volumeInMenu: Boolean
@@ -341,6 +348,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val HEIGHT = "keyboardHeight"
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"
+        const val HOLD_SPACE = "holdSpace"
         const val VOLUME_IN_MENU = "volumeInMenu"
         const val RECENT_LANGUAGES_FIRST = "recentLanguagesFirst"
         const val KEY_CLICK_VOLUME = "keyClickVolume"

@@ -192,8 +192,14 @@
     <string name="smart_quotes_detail">\' ve \" yerine ’ ‘ “ ” yazar</string>
     <string name="swipe_delete_letters">Kaydırarak yazılan kelimeleri harf harf sil</string>
     <string name="swipe_delete_letters_detail">Kaydırmadan sonra Sil tuşu kelimeyi değil tek bir harfi siler</string>
-    <string name="space_hold_cursor">İmleci taşımak için boşluk tuşunu basılı tutun</string>
-    <string name="space_hold_cursor_detail">İmleci taşımak için boşluk tuşunu basılı tutun, sonra kaydırın. Dili Hex menüsünden değiştirin</string>
+    <string name="hold_space">Boşluk tuşunu basılı tutma</string>
+    <string name="hold_space_detail">Boşluk tuşunu basılı tutunca ne olacağını seçin; imleci kaydırarak taşımak yine aynı</string>
+    <string name="hold_space_languages">Dili değiştir</string>
+    <string name="hold_space_languages_detail">Basılı tutunca dikte dili listesi açılır, eskisi gibi</string>
+    <string name="hold_space_cursor_choice">İmleci taşı</string>
+    <string name="hold_space_cursor_detail_choice">Tuş basılıyken dokunmatik yüzey gibi çalışır. Dili Hex menüsünden değiştirin</string>
+    <string name="hold_space_dictation">Dikte et</string>
+    <string name="hold_space_dictation_detail">Tuş basılıyken Hex dinler, bıraktığınızda yazar</string>
     <string name="hold_delay">Basılı tutma gecikmesi</string>
     <string name="hold_delay_detail">Bir tuşun vurgu ve simgelerinin ya da boşluk tuşunun basılı tutmasının devreye girme süresi</string>
     <string name="hold_delay_very_short">Çok kısa</string>
