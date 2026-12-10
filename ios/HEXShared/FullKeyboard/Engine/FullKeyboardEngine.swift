@@ -90,6 +90,20 @@ final class FullKeyboardEngine {
 
     private(set) var activeAccentMenu: AccentMenu?
     private var activeAccentTouchID: Int?
+
+    /// Whether `id`'s own long-press callout is the one open (Settings › Labs › Numbers on row 1
+    /// pulls a key down past the callout it opened).
+    func accentMenuIsOpen(forTouch id: Int) -> Bool {
+        activeAccentMenu != nil && activeAccentTouchID == id
+    }
+
+    /// Closes `id`'s own callout for a pull down (`KeyboardFlicks`); another finger's stays open.
+    func closeAccentMenu(forTouch id: Int) {
+        guard accentMenuIsOpen(forTouch: id) else { return }
+        activeAccentMenu = nil
+        activeAccentTouchID = nil
+        onChange?()
+    }
     /// The callout cell under the finger when it opened. Apple's callout keeps the key's own
     /// character selected until the finger moves into another cell (iOS 27.2: held and let go
     /// at the screen's edge, where the callout shifts so another cell is under the finger, it
@@ -750,6 +764,10 @@ final class FullKeyboardEngine {
         guard var touch = touches[id] else { return }
         touch.point = point
 
+        // 0b. Settings › Labs › Numbers on row 1: a top-row letter pulled straight down flicks
+        // its number, an accent menu this touch opened included (`moveFlick` closes it).
+        if moveFlick(&touch, id: id, to: point) { return }
+
         // 1. Active long-press accent picker: horizontal drag selects the alternate character.
         if activeAccentTouchID == id, var menu = activeAccentMenu {
             let nextIndex = accentIndex(in: menu, at: point)
@@ -786,7 +804,6 @@ final class FullKeyboardEngine {
             return
         }
 
-        if moveFlick(&touch, id: id, to: point) { return }
         // 3b. A thumb that lands low on row 2 and slides onto the space bar means the space.
         if let space = rowTwoSlideToSpace(touch, at: point) {
             touches[id] = space

@@ -71,6 +71,9 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-comma-period-keys` for Settings › Labs ›
     /// Comma and period keys.
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
+    /// Simulator scenes pass `--experiment-row-one-numbers` for Settings › Labs ›
+    /// Numbers on row 1.
+    static let rowOneNumbersLaunchArgument = "--experiment-row-one-numbers"
     /// Simulator scenes pass `--experiment-quick-accents` for Settings › Labs ›
     /// Quick accents.
     static let quickAccentsLaunchArgument = "--experiment-quick-accents"
@@ -110,6 +113,7 @@ struct FullKeyboardSettings {
         static let joinKeyboardWhenUnfolded = "experiments.joinKeyboardWhenUnfolded"
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
+        static let rowOneNumbers = "experiments.rowOneNumbers"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
         static let smartContextAutocorrect = "experiments.smartContextAutocorrect"
@@ -427,6 +431,16 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.commaPeriodKeys) }
     }
 
+    /// Settings › Labs › Numbers on row 1 (off by default): on an iPhone, 1 to 0 sit on the
+    /// top-row letters and a pull straight down types them, as a docked iPad's key flicks do
+    /// (`KeyboardFlicks.onPhone`); a long-press accent menu this touch opened closes for the
+    /// digit. Rows 2 and 3 and the 123 page keep their letters and symbols, and every other
+    /// keyboard and posture is unchanged. Stored as `experiments.rowOneNumbers`.
+    var rowOneNumbers: Bool {
+        get { defaults?.bool(forKey: Key.rowOneNumbers) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.rowOneNumbers) }
+    }
+
     /// Settings › Labs › Quick accents: a held letter's callout opens on its language's
     /// preferred accent (Spanish "o" → "ó"), or the first variant after the key's own where the
     /// language has none, so letting go types it. Sliding still picks another, and the 123 and
@@ -510,6 +524,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.commaPeriodKeysLaunchArgument) {
             commaPeriodKeys = true
+        }
+        if arguments.contains(Self.rowOneNumbersLaunchArgument) {
+            rowOneNumbers = true
         }
         if arguments.contains(Self.quickAccentsLaunchArgument) {
             quickAccents = true

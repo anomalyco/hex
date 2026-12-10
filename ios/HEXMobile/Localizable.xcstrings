@@ -1366,6 +1366,26 @@
         }
       }
     },
+    "Numbers on row 1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第一行上的数字"
+          }
+        }
+      }
+    },
+    "Hold a top-row letter and pull straight down to type its number" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住第一行的字母并向下拉到输入它的数字"
+          }
+        }
+      }
+    },
     "Quick accents" : {
       "localizations" : {
         "zh-Hans" : {
