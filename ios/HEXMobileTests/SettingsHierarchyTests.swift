@@ -259,7 +259,7 @@ final class SettingsHierarchyTests: XCTestCase {
             WhatsNewMoment(shownThisLaunch: true),
             WhatsNewMoment(setupSheet: true),
             WhatsNewMoment(settingsPage: true),
-            WhatsNewMoment(presenting: true), // a words file's review, Safari, Send feedback
+            WhatsNewMoment(presenting: true), // a words file's review, Safari, Acknowledgements
             WhatsNewMoment(dictationBusy: true), // recording, transcribing, asking for the microphone
             WhatsNewMoment(active: false), // iOS's microphone prompt, the screen locking
         ]
@@ -270,7 +270,9 @@ final class SettingsHierarchyTests: XCTestCase {
 
     @MainActor
     func testEveryWhatsNewItemHasItsPicture() {
-        for item in WhatsNew.releases.flatMap(\.items) {
+        let items = WhatsNew.releases.flatMap(\.items)
+        XCTAssertFalse(items.contains { $0.picture == "feedback" })
+        for item in items {
             XCTAssertNotNil(UIImage(named: item.imageName), item.picture)
         }
     }
@@ -325,9 +327,26 @@ final class SettingsHierarchyTests: XCTestCase {
         XCTAssertEqual(HexLinks.site.absoluteString, "https://anoma.ly/hex")
         XCTAssertEqual(HexLinks.privacyPolicy.absoluteString, "https://anoma.ly/hex/privacy")
         XCTAssertEqual(HexLinks.support.absoluteString, "https://anoma.ly/hex/iphone")
+        XCTAssertEqual(HexLinks.reportIssue.absoluteString, "https://github.com/anomalyco/hex/issues/new/choose")
+        XCTAssertEqual(HexLinks.feedbackEmail, "hex@anoma.ly")
         XCTAssertEqual(
             HexLinks.appStoreReview.absoluteString,
             "itms-apps://itunes.apple.com/app/id6836837368?action=write-review"
+        )
+
+        let mailto = HexLinks.feedbackEmailURL(
+            appVersion: "1.0.7",
+            appBuild: "42",
+            iosVersion: "26.2",
+            modelIdentifier: "iPhone17,1"
+        )
+        let components = URLComponents(url: mailto, resolvingAgainstBaseURL: false)
+        XCTAssertEqual(components?.scheme, "mailto")
+        XCTAssertEqual(components?.path, HexLinks.feedbackEmail)
+        XCTAssertEqual(components?.queryItems?.first { $0.name == "subject" }?.value, "Hex for iPhone")
+        XCTAssertEqual(
+            components?.queryItems?.first { $0.name == "body" }?.value,
+            "\n\nHex 1.0.7 (42)\niOS 26.2\niPhone17,1"
         )
     }
 }

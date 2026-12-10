@@ -12,8 +12,8 @@ Hex header (with "Ready" or "Finish setup ›" on the right, swapping with the r
 Dictate, and four rows that each open a short page, then **iOS Settings ↗**
 (Hex's page in iOS Settings), **Run setup again** and **What's new** (see
 [What's new](#whats-new)), and last **Privacy
-policy**, **Support**, **Send feedback** (only in a build with a report key; see
-[Send feedback](#send-feedback)), **Rate Hex on the App Store** and **Hex for Mac, Windows &
+policy**, **Support**, **Report on GitHub** and **Email us** (see
+[Feedback and contact](#feedback-and-contact)), **Rate Hex on the App Store** and **Hex for Mac, Windows &
 Linux** (the desktop app, at `https://anoma.ly/hex`), then **Acknowledgements**.
 After 10 completed dictations (counted silently in the App Group under
 `successful_dictation_count`), the container app invokes Apple's native StoreKit review
@@ -69,8 +69,7 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   history while either is on, which asks first; and a field to try the keyboard in.
 - **Privacy:** "Everything stays on this iPhone", Learn how I type (what it
   learned below the switch), and under **Advanced**, Record typing logs (off
-  by default) with its Typing logs viewer while it's on; last, under **Feedback**, what
-  Send feedback sends and when (only in a build with a report key).
+  by default) with its Typing logs viewer while it's on.
 - **Labs**, in four groups: **Dictation**: Two-language dictation, Voice isolation and Clean up with Apple Intelligence;
   **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in Latin letters),
   Korean keyboard (두벌식), Swipe typing in more languages (on until turned off) and German spatial autocorrect
@@ -89,7 +88,7 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   until turned off for new/unset users while preserving any explicit stored off choice:
   Adaptive touch, Shift key targets, Smart context autocorrect, Swipe typing in more
   languages, Trackpad haptics, and Steadier key haptics.
-  Last, **Send feedback**, for testers to say how an experiment went (only with a report key).
+  Last, **Report on GitHub**, for testers to say how an experiment went.
 
 Simulator scenes: `--snap-state settings-home` (ready), `settings-whats-new` (Home with What's new open), `setup` (keyboard
 added, Full Access not confirmed yet), `setup-sheet`, `setup-sheet-microphone`
@@ -143,7 +142,7 @@ Simplified Chinese in `Localizable.xcstrings`) and its pictures in
 `Assets.xcassets/WhatsNew/<name>.imageset`. Pictures are crops of real simulator
 screenshots, never drawn: dark (Hex is always dark), one JPEG at 3× (quality 82, 1206 px
 wide on an iPhone 18 Pro), with a `zh-Hans` variant where the picture shows Hex's own words.
-1.0.5's eight files are 336 KB. The 1.0.5 crops, from iPhone 18 Pro screenshots (1206 × 2622):
+1.0.5's six files are 261 KB. The 1.0.5 crops, from iPhone 18 Pro screenshots (1206 × 2622):
 
 | Picture | Scene | Crop (w×h+x+y) |
 | --- | --- | --- |
@@ -152,54 +151,17 @@ wide on an iPhone 18 Pro), with a `zh-Hans` variant where the picture shows Hex'
 | `replacements` | Settings › Dictation › Custom vocabulary › Word replacements, three entries added by hand | 1206x530+0+1030 |
 | `kept` (and `zh-Hans`) | `full-keyboard-strip-stopped-dark` (debug builds) | 1206x470+0+1766 |
 | `key-colors` | `full-keyboard-typing-dark --experiment-keyboard-themes --keyboard-theme burgundy` | 1206x800+0+1766 |
-| `feedback` (and `zh-Hans`) | Home › Send feedback with Idea picked (a message typed in English) | 1206x780+0+250 |
 
-## Send feedback (`HEXMobile/Feedback/`)
+## Feedback and contact (`HexLinks`)
 
-A form that sends one report to Bellhop, Anomaly's feedback inbox
-(`POST https://api.blhp.app/v1/feedback`, https://blhp.app/docs/feedback), from Home's
-**Send feedback** row (`metadata.screen` "Home") and the row at the end of Settings ›
-Labs ("Settings › Labs"). Only the app has it: the keyboard target has no
-feedback code or key and still makes no network request.
+Hex for iPhone has no in-app feedback upload. Both contact actions leave the app so the
+person chooses what to send and sends it directly:
 
-```ts
-Send feedback (row)
-├─ draws Hex's key window (never the screen) → the form's first picture, JPEG
-└─ the form: Problem · Idea · Question · Other, subject, message, pictures (✕ removes;
-   Add opens the system photo picker, no permission, up to 5 in all), an optional email
-   (without one the feedback is anonymous), and what is sent in plain words
-   └─ Send → Idempotency-Key made now → multipart (payload JSON + screenshot parts), progress bar
-      ├─ 201 → Thanks; email "pending" → "you'll get an email if they reply, confirm once"
-      ├─ no connection / 5xx → retried (4 tries, 1 s, 2 s, 4 s), same body and key → offline words
-      ├─ 409 request_pending, 429 → after Retry-After (≤ 60 s), same key
-      ├─ 413, 415, 429 → kind words; 401, 403 feedback_disabled → "unavailable", logged as a fault
-      └─ other 4xx → not retried
-```
-
-- **Payload** (`FeedbackRequest.payload`): message, subject and category when set, app
-  (name, version, build), device (platform, os, model identifier, locale), metadata (screen,
-  dictation_language, speech_model: internal ids for the team, never shown). With an email:
-  the email and install_id (a random UUID in Hex's `UserDefaults`, `feedback.installID`,
-  made at the first such send). Without one: `anonymous: true`, no email, and no install_id
-  (none is made). A typed email that isn't an address stops Send until it's fixed or cleared. Never `user` (no accounts)
-  or `logs`, and nothing Hex keeps (typing logs, dictations, vocabulary, learned words,
-  recordings).
-- **Pictures** (`FeedbackImage`): re-encoded as JPEG at 80% with the longest side at most
-  2048 px (HEIC included). Limits are checked before sending: message 20,000 characters,
-  subject 200, 5 pictures, 10 MiB each, 20 MiB in all.
-- **Report key**: `BELLHOP_REPORT_KEY` in `HEXMobile/Feedback.xcconfig`, committed: a
-  Bellhop report key is publishable and safe to ship (Android keeps its own in
-  `android/gradle.properties`). It reaches the app as Info.plist's `BellhopReportKey`; no Swift
-  file holds it. A gitignored `HEXMobile/Feedback.local.xcconfig`, included after it, overrides
-  it: written locally, or by `ci_scripts/ci_post_clone.sh` from an Xcode Cloud
-  `BELLHOP_REPORT_KEY` secret if one is set. An empty key means no Send feedback row. To rotate
-  it, make a new key and revoke the old one in Bellhop › Settings › Report keys, change the
-  xcconfig (or set the override), and ship a build: builds with the old key then say feedback
-  is unavailable. Each send that works logs `feedback sent as #<number>` (subsystem
-  `anomaly.hex.mobile`, category `feedback`).
-- **Simulator proof** (debug builds only): `--feedback-log-request` writes each request
-  (headers without the key, the payload, each picture's bytes and pixel size) and each answer
-  to Documents/feedback-requests; `--feedback-key <key>` and `--feedback-endpoint <url>`
-  replace the key or address; `--feedback-drop-first-response` loses the first answer as a
-  dropped connection would; `--feedback-broken-image` cuts the last picture in half.
-- No unit test covers it: none of `HEXMobileTests`' files is about the app's networking.
+- **Report on GitHub** (Home and the end of Settings › Labs): opens
+  `https://github.com/anomalyco/hex/issues/new/choose` outside the app with
+  `UIApplication.shared.open` (not `SFSafariViewController`), so the default browser or
+  GitHub app keeps the person's existing sign-in.
+- **Email us** (Home): opens a `mailto:` draft to `HexLinks.feedbackEmail` with subject
+  `Hex for iPhone` and a short editable body containing Hex's version and build, the iOS
+  version, and the iPhone model identifier. If no mail app can handle `mailto:`, an alert
+  shows the address with a **Copy** button.
