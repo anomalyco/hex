@@ -666,7 +666,9 @@ without the window open: a Rune overlay that is a layer-shell surface on
 Wayland and an override-redirect window on X11. On a Wayland compositor without
 layer-shell (GNOME), only the pill opens on XWayland, as that X11 window with an
 empty input shape on the primary monitor; the rest of Hex, including the window
-and portal shortcuts, stays on Wayland. It needs the window's event
+and portal shortcuts, stays on Wayland. With layer-shell the compositor places
+the pill on the focused monitor at each recording's start; on X11 it opens on
+the monitor under the pointer and follows it. It needs the window's event
 loop, so it is unavailable when the window cannot start (no display or GPU)
 and in `hex dictate`. **Recording indicator** places it at the top or bottom of the
 screen, or turns it off.
