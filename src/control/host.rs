@@ -438,26 +438,31 @@ fn use_model(
     language: Option<&str>,
     install: bool,
 ) -> Result<ControlReply, ControlError> {
-    let selection = super::model_selection(&load()?, model, language)?;
+    let settings = load()?;
+    let (selection, languages) = super::model_request(&settings, model, language)?;
     let definition = crate::transcription::models::definition(selection.model);
     let status = crate::transcription::readiness::readiness(&definition, &selection.language);
+    if !status.installed && !install {
+        return Err(not_installed(&definition, &selection));
+    }
+    // `--language en,es`: the languages Auto picks among, saved first.
+    let listed = match languages {
+        Some(list) if list != settings.labs.auto_languages => {
+            set_setting(host, "labs.auto_languages", &list.join(","))?;
+            true
+        }
+        _ => false,
+    };
     let state = host.state()?;
     if same_model(&state.settings.transcription, &selection) && status.ready {
-        return Ok(ControlReply::unchanged(format!(
+        let message = format!(
             "{} ({}) is already in use",
             definition.name, selection.language
-        )));
-    }
-    if !status.installed && !install {
-        return Err(ControlError::new(
-            "not-installed",
-            format!(
-                "{} isn't installed; `hex model install {}` downloads it ({})",
-                definition.name,
-                selection.model.as_str(),
-                definition.size_label()
-            ),
-        ));
+        );
+        return Ok(match listed {
+            true => ControlReply::done(format!("Saved your languages; {message}")),
+            false => ControlReply::unchanged(message),
+        });
     }
     host.choose_model(selection.clone())?;
     if !status.installed {
@@ -469,6 +474,21 @@ fn use_model(
         )));
     }
     wait_for_model(host, &selection)
+}
+
+fn not_installed(
+    definition: &crate::transcription::models::ModelDefinition,
+    selection: &TranscriptionSelection,
+) -> ControlError {
+    ControlError::new(
+        "not-installed",
+        format!(
+            "{} isn't installed; `hex model install {}` downloads it ({})",
+            definition.name,
+            selection.model.as_str(),
+            definition.size_label()
+        ),
+    )
 }
 
 fn same_model(current: &TranscriptionSelection, wanted: &TranscriptionSelection) -> bool {

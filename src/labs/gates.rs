@@ -678,6 +678,17 @@ pub fn history_actions() -> bool {
     feature_on(Feature::HistoryActions)
 }
 
+/// The languages Labs › Only my languages limits a dictation's Auto to,
+/// as saved (empty: none chosen), or None while off (every OS; read as each
+/// dictation's whole-clip run starts).
+pub fn auto_languages() -> Option<Vec<String>> {
+    ensure_loaded();
+    AUTO_LANGUAGES
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// A half-second middle-button press starts or finishes a hands-free
 /// dictation, and Escape cancels any hands-free dictation (macOS; read by the
 /// event tap at each middle-button edge and by the listener on every pass).

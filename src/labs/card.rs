@@ -128,6 +128,7 @@ impl Feature {
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
+            Self::OnlyMyLanguages => "Only my languages",
         }
     }
 
@@ -486,6 +487,9 @@ impl Feature {
             }
             Self::ShortcutPicksMode => {
                 "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
+            }
+            Self::OnlyMyLanguages => {
+                "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
         }
     }

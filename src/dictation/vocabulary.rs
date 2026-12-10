@@ -154,6 +154,12 @@ pub(crate) fn for_dictation<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// Whether this thread is transcribing a dictation ([`for_dictation`]), so
+/// Labs › Only my languages limits its runs and leaves other audio alone.
+pub(crate) fn dictating() -> bool {
+    DICTATING.with(Cell::get)
+}
+
 /// Runs one dictation's inference with the terms Labs › Words on screen
 /// read from its window. The terms belong to that run alone: a nested run
 /// restores the outside value, and a job with none clears it, so a meeting or

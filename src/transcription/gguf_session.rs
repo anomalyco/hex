@@ -226,6 +226,9 @@ pub(crate) struct OfflineGgufSession {
     /// Whether the model's family can stream at all, whatever device it
     /// loaded on, read once from its capabilities.
     supports_streaming: bool,
+    /// What a dictation's whole-clip run on Auto can be limited to (Labs ›
+    /// Only my languages); `None` for a model or language that can't be.
+    languages: Option<crate::transcription::auto_languages::ModelLanguages>,
 }
 
 impl OfflineGgufSession {
@@ -257,7 +260,16 @@ impl OfflineGgufSession {
             stream_menus_read: false,
             stream_path: None,
             supports_streaming,
+            languages: None,
         })
+    }
+
+    /// Lets a dictation's whole-clip runs on Auto be limited to the chosen
+    /// languages `definition` knows (Labs › Only my languages).
+    pub(crate) fn limit_auto_languages(&mut self, definition: &ModelDefinition, language: &str) {
+        self.languages = crate::transcription::auto_languages::ModelLanguages::for_selection(
+            definition, language,
+        );
     }
 
     /// `options` with the vocabulary added, read now so a settings change
@@ -565,6 +577,21 @@ impl OfflineGgufSession {
             true => self.with_vocabulary(options, false),
             false => Cow::Borrowed(options),
         };
+        // Labs › Only my languages, read now so a change applies from the
+        // next run; a warm-up and a run given a language are left alone.
+        let limit = self
+            .languages
+            .as_ref()
+            .filter(|_| kind.takes_vocabulary() && options.language.is_none())
+            .and_then(|languages| languages.limit());
+        let options = match &limit {
+            Some(limit) => {
+                let mut limited = options.into_owned();
+                crate::transcription::auto_languages::apply(&mut limited, limit);
+                Cow::Owned(limited)
+            }
+            None => options,
+        };
         // Parakeet's engine bias already writes a term in place of an exact
         // "sounds like" spelling; a prompt model needs the spelling corrected
         // after the run instead, and a model with no vocabulary slot doesn't
@@ -586,6 +613,12 @@ impl OfflineGgufSession {
                     && !options.vocabulary.is_empty()
                 {
                     drop_vocabulary_echo(&mut transcript, &options.vocabulary);
+                }
+                if let (Some(languages), Some(limit)) = (&self.languages, &limit) {
+                    languages.heard(
+                        limit,
+                        &crate::transcription::auto_languages::pick(&transcript),
+                    );
                 }
                 drop_subtitle_credit(&mut transcript);
                 tidy_cjk_spacing(&mut transcript);

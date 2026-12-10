@@ -58,7 +58,7 @@ hex
 │   └── apply <file|->              a JSON object of key: value, all or none
 ├── model
 │   ├── list                       every model, its languages and size, installed or not
-│   ├── use <id> [--language L]    installed models only; never downloads or repairs
+│   ├── use <id> [--language L]    installed models only; never downloads or repairs (L may be en,es: Auto among those, Labs)
 │   ├── switch <id> [--language L] switch to an installed model, or download it first
 │   ├── install [id] [--language L] download, then switch to it (default: the selected model)
 │   ├── cancel                     stop a download or load in progress
@@ -285,6 +285,15 @@ without them.
 downloads or repairs one (`model install` does). It keeps that model's own
 remembered language, as the menu bar does; `--language`
 overrides only the language, and must be one the model supports.
+With Labs › Only my languages on, `--language` also takes a comma list such
+as `en,es`: the model is set to Auto and `labs.auto_languages` to that list, so
+a dictation is transcribed only in those languages. Every listed language must
+be one the model supports, and the model's Auto must be one the lab can limit
+(Whisper, Qwen3-ASR, and Cohere Transcribe 2 pick among the languages;
+Parakeet v3, its kin, and Granite keep out writing systems none of them use);
+otherwise it answers `invalid-value`, and with the lab off `disabled`. The
+list is shared by every model, and `hex settings set labs.auto_languages
+en,es` (or a JSON list; `[]` clears it) sets it alone.
 
 `model switch` asks the running Hex to swap the dictation model and
 language with the other choice Labs › Model switch shortcut saved

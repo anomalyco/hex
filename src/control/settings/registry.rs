@@ -436,6 +436,18 @@ pub(super) const KEYS: &[Key] = &[
          that sounds the same take their Vocabulary spelling",
     ),
     key(
+        "labs.only_my_languages",
+        Kind::Bool,
+        "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+         labs.auto_languages lists that the model knows",
+    ),
+    key(
+        "labs.auto_languages",
+        Kind::Json,
+        "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
+         of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \

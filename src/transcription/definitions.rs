@@ -69,6 +69,21 @@ impl Deref for ModelRef {
     }
 }
 
+/// How Labs › Only my languages limits Auto on a model, decided from its
+/// definition so Settings needn't load it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoLanguages {
+    /// Auto can't be limited: the model has no Auto, or the engine can't
+    /// steer its guess yet.
+    None,
+    /// The model guesses the language, then transcribes in it: the guess
+    /// picks only among the chosen languages, and the model reports it.
+    Pick,
+    /// The model takes no language: the engine keeps out writing systems
+    /// none of the chosen languages use, and reports no language.
+    Script,
+}
+
 /// How a model's transcription takes the vocabulary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VocabularyUse {
@@ -237,6 +252,34 @@ impl ModelDefinition {
             .copied()
             .chain(self.supports_language_detection.then_some(AUTO_LANGUAGE))
             .collect()
+    }
+
+    /// How Labs › Only my languages limits this model's Auto: Whisper,
+    /// Qwen3-ASR, and Cohere Transcribe 2 pick among the chosen languages;
+    /// the heads with no language input (Parakeet v3 and its kin, Granite)
+    /// keep out other writing systems. Imports follow their architecture.
+    pub fn auto_languages(&self) -> AutoLanguages {
+        if !self.supports_language_detection {
+            return AutoLanguages::None;
+        }
+        match self.architecture() {
+            Some("whisper" | "qwen3_asr" | "cohere_v2") => AutoLanguages::Pick,
+            Some(_) if !self.accepts_language_hint => AutoLanguages::Script,
+            _ => AutoLanguages::None,
+        }
+    }
+
+    /// The languages Labs › Only my languages offers for this model: every
+    /// language it supports, without Auto.
+    pub fn auto_language_choices(&self) -> Vec<&'static str> {
+        match self.auto_languages() {
+            AutoLanguages::None => Vec::new(),
+            _ => self
+                .language_choices()
+                .into_iter()
+                .filter(|code| *code != AUTO_LANGUAGE)
+                .collect(),
+        }
     }
 
     pub fn size_label(&self) -> String {
