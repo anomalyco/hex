@@ -32,7 +32,7 @@ use decode::Action;
 use runtime::Scored;
 
 /// The step's name in History and the live log.
-const PROFILE: &str = "Clean up what I say";
+pub(super) const PROFILE: &str = "Clean up what I say";
 
 #[cfg(not(test))]
 static TAGGER: super::tagger::Tagger<live::Runtime> = super::tagger::Tagger::new(live::Runtime);
