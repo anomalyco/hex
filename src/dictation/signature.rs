@@ -16,6 +16,7 @@ pub const MAX_CHARS: usize = 200;
 /// trimming, the signature is empty after trimming, or the text already ends
 /// with it on a line of its own. The saved signature is trimmed, so its own
 /// edges never add blank lines.
+#[cfg(test)]
 pub fn append(text: &str, signature: &str, enabled: bool) -> Option<String> {
     append_with(text, signature, enabled, false)
 }
