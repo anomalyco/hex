@@ -1604,7 +1604,7 @@ mod tests {
                 "Start Dictation".into(),
                 "Pause Hex".into(),
                 "Annotate".into(),
-                "Paste Last Dictation".into(),
+                "Paste Last".into(),
                 "Copy Last Dictation Audio".into(),
                 "Copy Recent Dictation".into(),
                 "Copy Last Meeting Transcript".into(),

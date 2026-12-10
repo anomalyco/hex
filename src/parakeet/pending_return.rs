@@ -101,6 +101,16 @@ impl PendingSend {
         }
     }
 
+    /// Names the app the paste landed in, for a test that runs where the
+    /// front app can't be read: Return goes to `pid` as it would have gone
+    /// to the app the text landed in.
+    #[cfg(test)]
+    pub(super) fn landing_in(&mut self, pid: i32) {
+        if let Some(pending) = &mut self.0 {
+            pending.target_pid = Some(pid);
+        }
+    }
+
     /// When the worker must wake to resolve the pending Return.
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.0.as_ref().map(|pending| pending.send_at)
