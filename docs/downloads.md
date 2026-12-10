@@ -108,8 +108,11 @@ managed network:
   a Windows bypass list sends a host direct, the log says so and names the
   setting. Otherwise a host Hex reaches without a proxy isn't logged (on macOS
   that includes the network's exceptions list and PAC-only networks).
-  Downloads go in 8 MB ranged pieces with a 5 minute bound each, so a
-  stalled connection fails instead of hanging, and resume where they stopped.
+  Downloads go in ranged pieces over one kept-alive connection per host,
+  with a 5 minute bound each, so a stalled connection fails instead of
+  hanging, and resume where they stopped. Pieces start at 8 MB and double,
+  up to 64 MB, while each arrives within a minute; a failure starts over at
+  8 MB on a new connection.
 
 Observed on Linux: the speech detector, the update
 manifest, and a `fetch` worked directly, through mitmproxy with its root in
