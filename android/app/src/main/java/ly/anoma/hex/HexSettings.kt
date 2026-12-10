@@ -751,7 +751,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     passwordManager) { typing.passwordManagerSuggestions = it }
                                 Rule()
                                 Toggle(stringResource(R.string.voice_only_mode), stringResource(R.string.voice_only_detail),
-                                    voiceOnly) { typing.voiceOnly = it; VoiceOnly.setEnabledFromSettings(context, it) }
+                                    voiceOnly, noteLines = Int.MAX_VALUE) {
+                                    typing.voiceOnly = it; VoiceOnly.setEnabledFromSettings(context, it)
+                                }
                                 Rule()
                                 Toggle(stringResource(R.string.speech_requests), stringResource(R.string.speech_requests_detail),
                                     speechRequests, noteLines = Int.MAX_VALUE) {
