@@ -106,10 +106,16 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     var fastTaps: FastTaps? = null
     /** How fast the word's taps came on average (0…1), while Looser fast taps is on; 0 without taps. */
     val speed get() = if (speeds.isEmpty()) 0.0 else speeds.average()
+    /** Labs › Keyboard › Hardware keyboard: the letters came from a physical keyboard, so there are no taps to read and
+     * space corrects the spelling alone ([HardwareFixes]). */
+    private var physical = false
+    /** What [HardwareFixes] last read for [token], once per word: the strip and space ask again and again. */
+    private var physicalFix: Pair<String, String?>? = null
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
         token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
+        physical = false; physicalFix = null
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -281,13 +287,20 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     }
     /** An apostrophe typed inside a contraction ("don't", "o'clock") keeps the word and its earlier letter taps. */
     fun apostrophe(mark: String) {
-        token += mark; decision = null
+        token += mark; decision = null; physicalFix = null
+    }
+    /** Labs › Keyboard › Hardware keyboard: [text] as the physical keyboard made it (a capital, an accent). No tap says
+     * which key was meant, so space and the closing marks read the spelling ([HardwareFixes]). */
+    fun hardwareLetter(text: String) {
+        physical = true; physicalFix = null
+        token += text; decision = null
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); decision = null; literalOnly = true; physicalFix = null
     }
     fun pop() {
         if (token.isEmpty()) return
+        physicalFix = null
         val last = token.last()
         val letterCount = token.count { it != '\'' && it != '\u2019' }
         if (last != '\'' && last != '\u2019' && taps.size == letterCount) {
@@ -421,6 +434,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             } else cased(it) }
         }
         if (allCaps) return null
+        // A word typed on a physical keyboard has no taps to read: its spelling, the word before and the lists decide,
+        // never the keys (Labs › Keyboard › Hardware keyboard).
+        if (physical && taps.isEmpty()) return spellingFix() ?: capitalised(token)
         if (!spatial) return capitalised(token)
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary", "paros" -> "Paris"),
         // a German noun takes its capital ("haus" -> "Haus"), English "i'm"/"i'll" take "I", and a word with
@@ -435,6 +451,16 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             }.joinToString(" ")
         }
         return capitalised(fix) ?: fix
+    }
+
+    /** Labs › Keyboard › Hardware keyboard: the word as space should spell it ([HardwareFixes]), cased as the strip shows
+     * it — a name or a brand with its own spelling, a capital typed kept — or null to leave it exactly as typed. */
+    private fun spellingFix(): String? {
+        physicalFix?.let { if (it.first == token) return it.second }
+        val now = HardwareFixes.fix(model, decoder.personal, lookup(token.lowercase(Locale.ROOT)), previousText,
+            suggestSwearWords) { blocked(it) }?.let { capitalised(it) ?: cased(it) }
+        physicalFix = token to now
+        return now
     }
 
     /** A swiped reading ([SwipeReader]'s: the model's lowercase spelling, a contraction such as "I'm", or your own

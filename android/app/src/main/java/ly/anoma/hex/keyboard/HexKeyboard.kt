@@ -785,12 +785,31 @@ class HexKeyboard : InputMethodService() {
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && view?.searchingEmoji == true) { event.startTracking(); return true }
-        // Labs › Keyboard › Hardware keyboard: Ctrl+Space starts and stops a dictation from a physical keyboard, so a
-        // phone with one can dictate without the on-screen keys. The lab off, no key of the keyboard is looked at.
-        if (keysOfHardwareKeyboard() && HardwareKeyboard.dictates(keyCode, event.metaState)) {
-            if (event.repeatCount == 0) toggleSpeech()
-            taken.add(keyCode)
-            return true
+        // Labs › Keyboard › Hardware keyboard: Ctrl+Space dictates and, in a field Hex can correct, letters, spaces and
+        // marks are typed through its own model; every other key stays the app's. The lab off, no key is looked at.
+        if (keysOfHardwareKeyboard()) {
+            when (HardwareKeyboard.action(keyCode, event.metaState, event.unicodeChar)) {
+                HardwareKeyboard.Action.Dictate -> {
+                    if (event.repeatCount == 0) toggleSpeech()
+                    taken.add(keyCode); return true
+                }
+                HardwareKeyboard.Action.Delete -> if (typesHardwareKeys()) {
+                    engine.hardwareBackspace()
+                    taken.add(keyCode); return true
+                }
+                HardwareKeyboard.Action.Finish -> engine.hardwareFinish()
+                HardwareKeyboard.Action.Type -> if (typesHardwareKeys()) {
+                    val char = event.unicodeChar.toChar()
+                    val typed = when {
+                        char.isLetter() -> engine.hardwareLetter(char.toString())
+                        // A quote inside a word joins it, as the keys' own quote does.
+                        char == '\'' || char == '"' -> { engine.quote(char); true }
+                        else -> { engine.type(char.toString()); true }
+                    }
+                    if (typed) { taken.add(keyCode); return true }
+                }
+                HardwareKeyboard.Action.Pass -> Unit
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -805,6 +824,9 @@ class HexKeyboard : InputMethodService() {
     /** A physical keyboard is attached and Labs › Keyboard › Hardware keyboard is on: its keys are Hex's to read. */
     private fun keysOfHardwareKeyboard(): Boolean = feedback.hardwareKeyboard &&
         HardwareKeyboard.attached(resources.configuration.keyboard)
+    /** Whether Hex types a physical key into the editor itself: a field the model reads words and corrections for, and
+     * never under the voice bar, which has no text to type into. */
+    private fun typesHardwareKeys() = bar == null && engine.hardwareTyping
     override fun onFinishInputView(finishingInput: Boolean) { leaveEditor(finishingInput); super.onFinishInputView(finishingInput) }
     override fun onFinishInput() {
         field.finished(); fieldPackage = null; fieldId = 0
