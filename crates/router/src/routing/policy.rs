@@ -483,7 +483,7 @@ pub fn learn_counted(
     refused: &[String],
     ruled: bool,
 ) -> Result<(Option<Counted>, Option<OfferRule>)> {
-    if ruled || refused.iter().any(|r| r.trim() == key) {
+    if ruled || refused.iter().any(|r| same_rule_key(kind, r, key)) {
         return Ok((None, None));
     }
     if kind == RuleKind::App && is_general_app(key) {
@@ -582,6 +582,15 @@ pub fn learned_file() -> Option<PathBuf> {
     crate::env::get().dirs.learned.clone()
 }
 
+/// Whether two rule keys name the same rule. Site keys ignore a scheme and a host's case, so
+/// a legacy `https://host:port` and `host:port` are one site.
+pub fn same_rule_key(kind: RuleKind, a: &str, b: &str) -> bool {
+    match kind {
+        RuleKind::Site => super::site_key(a) == super::site_key(b),
+        RuleKind::App | RuleKind::Terminal => a.trim() == b.trim(),
+    }
+}
+
 /// Whether config already has a rule for `key` (for a terminal, one covering its folder).
 pub fn has_rule(kind: RuleKind, key: &str) -> bool {
     let config = &crate::env::get().config;
@@ -594,7 +603,7 @@ pub fn has_rule(kind: RuleKind, key: &str) -> bool {
     };
     rules
         .iter()
-        .any(|(k, _)| k.trim().eq_ignore_ascii_case(key.trim()))
+        .any(|(k, _)| same_rule_key(kind, k, key) || k.trim().eq_ignore_ascii_case(key.trim()))
 }
 
 /// Counts a pick of `session` for `url`, the `terminal`'s folder or `bundle_id` in the learned
@@ -684,14 +693,24 @@ pub fn add_rule(
     target: &str,
 ) -> Result<()> {
     let (key, target) = rule_target(kind, key, target)?;
+    let key = match kind {
+        RuleKind::Site => super::site_key(&key),
+        RuleKind::App | RuleKind::Terminal => key,
+    };
     let rules = routing
         .entry(kind.config_key())
         .or_insert_with(|| json!({}));
     if !rules.is_object() {
         *rules = json!({});
     }
+    if kind == RuleKind::Site {
+        rules
+            .as_object_mut()
+            .expect("an object")
+            .retain(|existing, _| !same_rule_key(kind, existing, &key));
+    }
     rules[key.as_str()] = json!(target);
-    unrefuse(routing, &key);
+    unrefuse(routing, kind, &key);
     Ok(())
 }
 
@@ -714,9 +733,9 @@ pub fn refuse_rule(routing: &mut serde_json::Map<String, Value>, key: &str) -> R
     Ok(())
 }
 
-fn unrefuse(routing: &mut serde_json::Map<String, Value>, key: &str) {
+fn unrefuse(routing: &mut serde_json::Map<String, Value>, kind: RuleKind, key: &str) {
     if let Some(Value::Array(list)) = routing.get_mut("refusedRules") {
-        list.retain(|v| v.as_str() != Some(key));
+        list.retain(|v| v.as_str().is_none_or(|k| !same_rule_key(kind, k, key)));
     }
 }
 
@@ -1245,10 +1264,28 @@ mod tests {
         refuse_rule(&mut routing, "com.example.other").unwrap();
         refuse_rule(&mut routing, "com.example.other").unwrap();
         assert_eq!(routing["aliases"]["scroll"], "SCRAWL");
-        assert_eq!(routing["sites"]["https://x.example"], "~/code/x");
+        assert_eq!(routing["sites"]["x.example"], "~/code/x");
+        assert!(
+            routing["sites"].get("https://x.example").is_none(),
+            "the rule is saved without its scheme"
+        );
         assert_eq!(routing["apps"]["com.example.tool"], "ses_abc");
         assert_eq!(routing["apps"]["com.brave.Browser"], "~/code/x");
         assert_eq!(routing["refusedRules"], json!(["com.example.other"]));
+    }
+
+    #[test]
+    fn a_site_rule_saved_into_config_replaces_a_scheme_prefixed_duplicate() {
+        let mut routing = json!({"sites": {"https://example.test:8444": "ses_old"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        add_rule(&mut routing, RuleKind::Site, "example.test:8444", "ses_new").unwrap();
+        assert_eq!(
+            routing["sites"],
+            json!({"example.test:8444": "ses_new"}),
+            "one rule remains"
+        );
     }
 
     #[test]

@@ -553,12 +553,15 @@ fn target_display(ui: &Ui, target: &str) -> (&'static rune::Icon, String) {
 fn update_rule_target(ui: &mut Ui, kind: RuleKind, key: String, target: String) {
     ui.update(|settings| {
         settings.capture.routing.update(|config| {
+            // A scheme-prefixed duplicate of the same site goes, so only this rule remains.
+            let mut next = config.without_rule(kind, &key);
             let map = match kind {
-                RuleKind::Site => &mut config.sites,
-                RuleKind::Terminal => &mut config.terminals,
-                RuleKind::App => &mut config.apps,
+                RuleKind::Site => &mut next.sites,
+                RuleKind::Terminal => &mut next.terminals,
+                RuleKind::App => &mut next.apps,
             };
             map.insert(key, target);
+            *config = next;
         });
     });
 }
@@ -568,12 +571,7 @@ fn remove_rule(ui: &mut Ui, kind: RuleKind, key: String) {
     close_picker(ui);
     ui.update(|settings| {
         settings.capture.routing.update(|config| {
-            let map = match kind {
-                RuleKind::Site => &mut config.sites,
-                RuleKind::Terminal => &mut config.terminals,
-                RuleKind::App => &mut config.apps,
-            };
-            map.remove(&key);
+            *config = config.without_rule(kind, &key);
         });
     });
 }

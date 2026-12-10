@@ -163,14 +163,35 @@ pub enum SiteTarget {
     Folder(PathBuf),
 }
 
+/// A site rule key without its scheme: `https://Host:8444/docs` and `host:8444/docs` name
+/// one site, and the host is lowercased. Anything that isn't an `http(s)` key is kept as
+/// written.
+pub fn site_key(key: &str) -> String {
+    let key = key.trim();
+    let rest = match key.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest
+        }
+        _ => key,
+    };
+    match rest.find(['/', '?', '#']) {
+        Some(at) => format!("{}{}", rest[..at].to_ascii_lowercase(), &rest[at..]),
+        None => rest.to_ascii_lowercase(),
+    }
+}
+
 /// The `routing.sites` rule covering `url`, the most specific first: its prefix and target.
+/// A scheme-less key wins a tie against a scheme-pinned one naming the same site, so a stale
+/// `https://host` duplicate never shadows the rule that replaced it.
 pub fn site_rule(url: &str, sites: &[(String, PathBuf)]) -> Option<(String, SiteTarget)> {
     let parsed = parse_url(url)?;
     let path = url_path(url);
     sites
         .iter()
         .filter_map(|(prefix, to)| Some((covers(prefix, &parsed, path)?, prefix, to)))
-        .max_by_key(|(rank, ..)| *rank)
+        .max_by_key(|(rank, prefix, _)| (*rank, !prefix.trim().contains("://")))
         .map(|(_, prefix, to)| {
             let text = to.to_string_lossy();
             let target = if text.starts_with("ses_") && !text.contains('/') {
@@ -217,7 +238,7 @@ fn covers(prefix: &str, url: &WebUrl, path: &str) -> Option<usize> {
     let inside = within.is_empty()
         || path.trim_end_matches('/') == within
         || path.starts_with(&format!("{within}/"));
-    inside.then_some(within.len() * 4 + usize::from(schemed) * 2 + usize::from(ported))
+    inside.then_some(within.len() * 4 + usize::from(ported))
 }
 
 /// [`route`], with a `routing.sites` rule covering `url` obeyed first.
@@ -1322,6 +1343,27 @@ mod tests {
             Some(SiteTarget::Folder("/p/local".into()))
         );
         assert_eq!(rule("http://localhost:4001/x"), None);
+    }
+
+    #[test]
+    fn a_lone_scheme_prefixed_site_rule_still_matches() {
+        // Settings written before rule keys lost their scheme must keep working.
+        let sites = vec![(
+            "https://example.test:8444".to_owned(),
+            PathBuf::from("ses_old"),
+        )];
+        assert_eq!(
+            site_rule("https://example.test:8444/table", &sites),
+            Some((
+                "https://example.test:8444".to_owned(),
+                SiteTarget::Session("ses_old".into())
+            ))
+        );
+        assert_eq!(
+            site_rule("http://example.test:8444/table", &sites),
+            None,
+            "a scheme still pins the rule"
+        );
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub(super) struct SavedRule {
     pub(super) kind: RuleKind,
     pub(super) key: String,
     pub(super) before: Option<String>,
+    /// Scheme-prefixed duplicates the save replaced (`https://host:port` for `host:port`),
+    /// put back when the send is taken back.
+    pub(super) replaced: Vec<(String, String)>,
     pub(super) was_refused: bool,
 }
 

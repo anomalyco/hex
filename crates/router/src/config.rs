@@ -195,14 +195,47 @@ impl RouterConfig {
     /// refusal of `key` is lifted. The host saves it.
     pub fn with_rule(&self, kind: RuleKind, key: &str, target: &str) -> Result<Self> {
         let (key, target) = policy::rule_target(kind, key, target)?;
+        // A site is saved without its scheme, and any scheme-prefixed duplicate of it goes, so
+        // `https://host:port` and `host:port` never both sit in `routing.sites`.
+        let key = match kind {
+            RuleKind::Site => crate::routing::site_key(&key),
+            RuleKind::App | RuleKind::Terminal => key,
+        };
         let mut next = self.clone();
         match kind {
-            RuleKind::Site => next.sites.insert(key.clone(), target),
-            RuleKind::App => next.apps.insert(key.clone(), target),
-            RuleKind::Terminal => next.terminals.insert(key.clone(), target),
-        };
-        next.refused_rules.retain(|k| *k != key);
+            RuleKind::Site => {
+                next.sites
+                    .retain(|existing, _| !policy::same_rule_key(kind, existing, &key));
+                next.sites.insert(key.clone(), target);
+            }
+            RuleKind::App => {
+                next.apps.insert(key.clone(), target);
+            }
+            RuleKind::Terminal => {
+                next.terminals.insert(key.clone(), target);
+            }
+        }
+        next.refused_rules
+            .retain(|k| !policy::same_rule_key(kind, k, &key));
         Ok(next)
+    }
+
+    /// `rule remove`: this config without `key` in `sites`, `apps` or `terminals`. A site's
+    /// scheme-prefixed (or scheme-less) aliases go with it.
+    pub fn without_rule(&self, kind: RuleKind, key: &str) -> Self {
+        let mut next = self.clone();
+        match kind {
+            RuleKind::Site => next
+                .sites
+                .retain(|existing, _| !policy::same_rule_key(kind, existing, key)),
+            RuleKind::App => {
+                next.apps.remove(key.trim());
+            }
+            RuleKind::Terminal => {
+                next.terminals.remove(key.trim());
+            }
+        }
+        next
     }
 
     /// `rule refuse`: this config with `key` never offered a rule again. The host saves it.
@@ -594,7 +627,10 @@ mod tests {
         let next = config
             .with_rule(RuleKind::Site, "https://a.example", "~/a")
             .unwrap();
-        assert_eq!(next.sites["https://a.example"], "~/a");
+        assert_eq!(
+            next.sites["a.example"], "~/a",
+            "a site is saved without its scheme"
+        );
         assert!(next.refused_rules.is_empty(), "adding lifts the refusal");
         assert!(config.sites.is_empty(), "the original is untouched");
         // A general-purpose app is the user's to rule explicitly.
@@ -653,6 +689,53 @@ mod tests {
                 }
             ),
             Some("ses_hex".to_owned())
+        );
+    }
+
+    #[test]
+    fn saving_a_site_rule_replaces_a_scheme_prefixed_duplicate() {
+        let config = parse_scrawl_config(
+            r#"{"routing": {"sites": {"https://example.test:8444": "ses_old"}}}"#,
+        );
+        let next = config
+            .with_rule(RuleKind::Site, "example.test:8444", "ses_new")
+            .unwrap();
+        assert_eq!(next.sites.len(), 1, "{:#?}", next.sites);
+        assert_eq!(next.sites["example.test:8444"], "ses_new");
+        assert_eq!(
+            crate::routing::site_rule("https://example.test:8444/table", &next.site_rules()),
+            Some((
+                "example.test:8444".to_owned(),
+                crate::routing::SiteTarget::Session("ses_new".into())
+            ))
+        );
+    }
+
+    #[test]
+    fn removing_a_site_rule_also_removes_a_scheme_prefixed_alias() {
+        let config = parse_scrawl_config(
+            r#"{"routing": {"sites": {"https://example.test:8444": "ses_old",
+                "other.test": "ses_other"}}}"#,
+        );
+        let next = config.without_rule(RuleKind::Site, "example.test:8444");
+        assert_eq!(next.sites.len(), 1, "{:#?}", next.sites);
+        assert_eq!(next.sites["other.test"], "ses_other");
+        assert!(!next.sites.contains_key("https://example.test:8444"));
+    }
+
+    #[test]
+    fn a_scheme_pinned_duplicate_never_shadows_the_rule_that_replaced_it() {
+        // Settings saved before dedup may hold both keys; the scheme-less rule is the newer one.
+        let config = parse_scrawl_config(
+            r#"{"routing": {"sites": {"https://example.test:8444": "ses_old",
+                "example.test:8444": "ses_new"}}}"#,
+        );
+        assert_eq!(
+            crate::routing::site_rule("https://example.test:8444/", &config.site_rules()),
+            Some((
+                "example.test:8444".to_owned(),
+                crate::routing::SiteTarget::Session("ses_new".into())
+            ))
         );
     }
 
