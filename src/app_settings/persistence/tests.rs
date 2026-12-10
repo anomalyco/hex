@@ -715,6 +715,42 @@ fn an_empty_signature_stays_empty_and_appends_nothing() {
 }
 
 #[test]
+fn a_settings_file_without_the_same_line_option_keeps_the_signature_on_its_own_line() {
+    let (settings, repaired) =
+        decode_value(&mut json!({"labs": {"signature": true, "signature_text": "x"}}));
+    assert!(!repaired);
+    assert!(settings.labs.signature);
+    assert!(!settings.labs.signature_same_line);
+    assert_eq!(
+        crate::dictation::signature::append_with(
+            "see you soon",
+            &settings.labs.signature_text,
+            true,
+            settings.labs.signature_same_line,
+        ),
+        Some("see you soon\nx".to_owned())
+    );
+}
+
+#[test]
+fn a_saved_same_line_option_loads() {
+    let (settings, repaired) = decode_value(
+        &mut json!({"labs": {"signature": true, "signature_text": "x", "signature_same_line": true}}),
+    );
+    assert!(!repaired);
+    assert!(settings.labs.signature_same_line);
+    assert_eq!(
+        crate::dictation::signature::append_with(
+            "see you soon",
+            &settings.labs.signature_text,
+            true,
+            settings.labs.signature_same_line,
+        ),
+        Some("see you soon x".to_owned())
+    );
+}
+
+#[test]
 fn unbound_optional_shortcuts_stay_unbound_after_saving() {
     let settings = AppSettings {
         paste_last_hotkey: None,

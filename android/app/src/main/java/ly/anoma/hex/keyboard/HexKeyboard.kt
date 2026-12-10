@@ -710,7 +710,8 @@ class HexKeyboard : InputMethodService() {
         // Read now, so a toggle or text changed while it transcribed applies to this dictation. Hex's own
         // fields, such as Settings' practice box, never get the signature.
         val own = currentInputEditorInfo?.packageName == packageName
-        val signed = if (own) null else Signature.append(text, preferences.signatureText, preferences.signature)
+        val signed = if (own) null else Signature.append(text, preferences.signatureText, preferences.signature,
+            preferences.signatureSameLine)
         engine.insertDictation(signed ?: text, if (options.translate) "en" else options.spoken.code, signed != null,
             heard, options.learnFixes && preferences.learnFixes && !options.translate)
     }

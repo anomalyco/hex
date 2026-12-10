@@ -176,6 +176,7 @@
     <string name="signature_detail">在每次听写末尾添加一行，例如“Sent from Hex”</string>
     <string name="signature_one_line">请使用一行</string>
     <string name="signature_too_long">请使用不超过 200 个字符</string>
+    <string name="signature_same_line">放在同一行</string>
     <string name="letter_symbols">字母键上的符号</string>
     <string name="letter_symbols_detail">长按字母输入符号，例如长按 m 输入 ?</string>
     <string name="number_row">数字行</string>

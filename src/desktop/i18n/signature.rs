@@ -20,6 +20,17 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ),
     ("Use one line", ["Użyj jednego wiersza", "请使用一行", "1 行にしてください", "Verwende eine Zeile", "Usa una sola línea", "Використовуйте один рядок"]),
     (
+        "Put it on the same line",
+        [
+            "Umieść w tym samym wierszu",
+            "放在同一行",
+            "同じ行に続けて入力",
+            "In dieselbe Zeile setzen",
+            "Poner en la misma línea",
+            "Додавати в тому самому рядку",
+        ],
+    ),
+    (
         "Use 200 characters or fewer",
         [
             "Użyj maksymalnie 200 znaków",
@@ -41,6 +52,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ),
     ("Use one line", "Utilisez une seule ligne"),
     ("Use 200 characters or fewer", "Utilisez 200 caractères ou moins"),
+    ("Put it on the same line", "Mettre sur la même ligne"),
 ];
 
 #[rustfmt::skip]
@@ -52,6 +64,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ),
     ("Use one line", "Use uma linha só"),
     ("Use 200 characters or fewer", "Use no máximo 200 caracteres"),
+    ("Put it on the same line", "Colocar na mesma linha"),
 ];
 
 #[rustfmt::skip]
@@ -63,6 +76,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ),
     ("Use one line", "Используйте одну строку"),
     ("Use 200 characters or fewer", "Используйте не более 200 символов"),
+    ("Put it on the same line", "Добавлять в ту же строку"),
 ];
 
 /// Hungarian, for the strings above.
@@ -75,6 +89,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ),
     ("Use one line", "Használjon egy sort"),
     ("Use 200 characters or fewer", "Használjon legfeljebb 200 karaktert"),
+    ("Put it on the same line", "Ugyanabba a sorba kerüljön"),
 ];
 
 #[rustfmt::skip]
@@ -83,4 +98,5 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Add a line to the end of each dictation, such as \"Sent from Hex\"", "Her diktenin sonuna “Sent from Hex” gibi bir satır ekleyin"),
     ("Use one line", "Tek satır kullanın"),
     ("Use 200 characters or fewer", "En fazla 200 karakter kullanın"),
+    ("Put it on the same line", "Aynı satıra ekle"),
 ];
