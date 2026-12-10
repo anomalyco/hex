@@ -270,13 +270,13 @@ export function OptionKey({
       <span className="keycap__well" aria-hidden="true" />
       <span className="keycap__cap" aria-hidden="true">
         <span className="keycap__dish">
-          {/* A square key: one word at the top left and, where the shortcut has one, a symbol at the top right (the
-              Mac's option sign; the space bar for Linux's alt + space), and one word at the foot. */}
+          {/* A square key: its legend at the top left (the shortcut in words: option, alt, alt + space) and, on the
+              Mac, the option sign at the top right; one word at the foot. */}
           <span className="keycap__top">
-            <span className="keycap__label">{os === "linux" || os === "windows" ? "alt" : "option"}</span>
-            {os !== "windows" && (
+            <span className="keycap__label">{os === "linux" ? "alt + space" : os === "windows" ? "alt" : "option"}</span>
+            {(os === "mac" || os === "mobile") && (
               <svg viewBox="0 0 24 18" className="keycap__glyph">
-                <path d={os === "linux" ? "M3 6.5v6h18v-6" : "M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3"} />
+                <path d="M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3" />
               </svg>
             )}
           </span>

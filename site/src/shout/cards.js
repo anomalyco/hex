@@ -843,7 +843,7 @@ Object.assign(DRAW, {
     ctx.stroke()
   },
   // Tactile shortcut keycap rendered into the atlas so it shatters into real Voronoi chunks.
-  // `key` is the shortcut of the hero keycap: "option", "alt", or "alt + space" (drawn as "alt" and a space bar).
+  // `key` is the legend the hero keycap shows: "option", "alt", or "alt + space".
   keycap(ctx, c, w, h) {
     // 1. Switch well & glowing amber LED underglow
     ctx.save()
@@ -900,9 +900,9 @@ Object.assign(DRAW, {
 
     const key = c?.key ?? "option"
 
-    // 4. The symbol at top-right of the dish: the Mac's ⌥, or the space bar of Linux's alt + space. The Windows key
-    // has none. (The page's key: 19.2 x 15.7 px in a 16 px unit, 8.8 px in from the dish's edge.)
-    if (key !== "alt") {
+    // 4. The Mac's ⌥ glyph at top-right of the dish; the Windows and Linux keys have none. (The page's key: 19.2 x
+    // 15.7 px in a 16 px unit, 8.8 px in from the dish's edge.)
+    if (key === "option") {
       ctx.save()
       ctx.translate(dX + dW - 8.8 - 19.2, dY + 11.15)
       ctx.scale(19.2 / 24, 15.7 / 18)
@@ -912,19 +912,19 @@ Object.assign(DRAW, {
       ctx.lineJoin = "round"
       ctx.shadowColor = "rgba(255, 196, 110, 0.65)"
       ctx.shadowBlur = 8
-      ctx.stroke(path2d(key === "option" ? "M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3" : "M3 6.5v6h18v-6"))
+      ctx.stroke(path2d("M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3"))
       ctx.restore()
     }
 
-    // 5. The legend at top-left of dish, its middle on the glyph's (19 px under the dish's top): one word (the
-    // chord "alt + space" is "alt" and the space bar's symbol).
+    // 5. The legend at top-left of dish, its middle on the glyph's (19 px under the dish's top); a chord
+    // ("alt + space") is one line in one size.
     ctx.save()
     ctx.fillStyle = "rgba(248, 249, 252, 0.96)"
     ctx.textBaseline = "alphabetic"
     ctx.shadowColor = "rgba(255, 196, 110, 0.55)"
     ctx.shadowBlur = 8
     ctx.font = `560 13.1px ${SANS}`
-    ctx.fillText(key === "option" ? "option" : "alt", dX + 8.8, dY + 23.8)
+    ctx.fillText(key, dX + 8.8, dY + 23.8)
     // 6. The hint the key carries at rest, at bottom-left, as the page's key shows it when it breaks.
     ctx.shadowBlur = 0
     ctx.fillStyle = "rgba(244, 244, 246, 0.48)"

@@ -245,9 +245,9 @@ a {
   filter: drop-shadow(0 0 6px rgba(255, 200, 120, 0.25));
 }
 
-/* The key's top line: its label at the left and, for the Mac and for Linux, a
-   symbol at the right, their middles on one line. A key without a symbol
-   keeps the line's height, so its label stands where the Mac's does. */
+/* The key's top line: its label at the left and, on the Mac, its symbol at
+   the right, their middles on one line. A key without a symbol keeps the
+   line's height, so its label stands where the Mac's does. */
 .keycap__top {
   display: flex;
   align-items: center;
