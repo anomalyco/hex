@@ -723,7 +723,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             self.keys = built.keys
             self.split = built.split
         } else {
-            self.keys = Self.buildKeys(
+            var built = Self.buildKeys(
                 width: width,
                 metrics: metrics,
                 layer: layer,
@@ -738,11 +738,26 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 dvorakPunctuation: self.dvorakPunctuation,
                 commaPeriodKeys: self.commaPeriodKeys
             )
+            // Settings › Labs › Numbers on row 1: an iPhone's top-row letters flick 1 to 0 (a
+            // docked iPad's flicks come from its own rows, `KeyboardPadRows`).
+            if posture == .phone, metrics.pad == nil, orientation == .portrait, KeyboardFlicks.onPhone {
+                KeyboardFlicks.addPhoneDigits(to: &built, layer: layer)
+            }
+            self.keys = built
             self.split = nil
         }
     }
 
     var isSplit: Bool { split != nil }
+
+    /// Whether this layout's keys carry key flicks and a pull down types them: a docked iPad
+    /// with Settings › Keyboard › Key flicks on, or an upright iPhone with Settings › Labs ›
+    /// Numbers on row 1 on (`KeyboardFlicks.onPhone`). Turned, the phone's 32 pt keys leave no
+    /// room for a label and its digit. Every other layout never starts a flick.
+    var flicksHere: Bool {
+        if metrics.pad?.isDocked == true { return KeyboardFlicks.isEnabled }
+        return KeyboardFlicks.onPhone && metrics.pad == nil && posture == .phone && orientation == .portrait
+    }
 
     /// Whether this layout draws the experiment's row: joined Dvorak letters in any text,
     /// search, URL or email field, or split Dvorak letters in a plain text field (the split

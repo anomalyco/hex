@@ -2430,6 +2430,42 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertNil(KeyboardLayout(width: 744, layer: .letters, pad: .docked(.mini)).key(.character(","))?.flick)
     }
 
+    /// Settings › Labs › Numbers on row 1: an iPhone's top-row letters carry 1 to 0 and nothing
+    /// else does — not rows 2 and 3, not the 123 or #+= pages, and not a language whose row 1
+    /// isn't ten letters (Русский's eleven) — and off, no key flicks at all.
+    func testIPhoneRowOneNumbersAreTheTopRowsDigitsOnly() {
+        defer { KeyboardFlicks.onPhone = false }
+        XCTAssertNil(KeyboardLayout(width: 402).key(.character("q"))?.flick, "off by default")
+        XCTAssertFalse(KeyboardLayout(width: 402).flicksHere)
+        KeyboardFlicks.onPhone = true
+        let layout = KeyboardLayout(width: 402)
+        XCTAssertTrue(layout.flicksHere)
+        func rowOne(_ language: KeyboardLanguage = .english, layer: KeyboardLayer = .letters) -> String {
+            KeyboardLayout(width: 402, layer: layer, language: language).keys
+                .filter { $0.row == 0 }
+                .sorted { $0.frame.minX < $1.frame.minX }
+                .compactMap(\.flick)
+                .joined()
+        }
+        XCTAssertEqual(rowOne(), "1234567890")
+        XCTAssertEqual(rowOne(.french), "1234567890", "AZERTY's ten letters")
+        XCTAssertEqual(rowOne(.german), "", "German's ü makes row 1 eleven keys")
+        XCTAssertEqual(rowOne(.russian), "", "eleven letters on row 1")
+        XCTAssertEqual(rowOne(.english, layer: .numbers), "")
+        XCTAssertEqual(rowOne(.english, layer: .symbols), "")
+        XCTAssertEqual(layout.key(.character("w"))?.flick, "2")
+        XCTAssertNil(layout.key(.character("a"))?.flick, "row 2 keeps its letters")
+        XCTAssertNil(layout.key(.character("d"))?.flick)
+        XCTAssertNil(layout.key(.character("v"))?.flick, "row 3 too")
+        XCTAssertNil(layout.key(.delete)?.flick)
+        XCTAssertNil(layout.key(.space)?.flick)
+        XCTAssertFalse(KeyboardLayout(width: 874, orientation: .landscape).flicksHere, "turned, no room for a label and its digit")
+        // A docked iPad still follows Settings › Keyboard › Key flicks, not this switch.
+        KeyboardFlicks.onPhone = false
+        XCTAssertTrue(KeyboardLayout(width: 744, pad: .docked(.mini)).flicksHere)
+        XCTAssertFalse(KeyboardLayout(width: 744, pad: .floating).flicksHere)
+    }
+
     func testAccentMenusOnTheNewKeysStayInside() {
         let keys: [KeyboardLanguage: [String]] = [
             .norwegian: ["å", "ø", "æ", "a", "o"],

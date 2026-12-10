@@ -752,15 +752,23 @@ final class FullKeyboardEngine {
 
         // 1. Active long-press accent picker: horizontal drag selects the alternate character.
         if activeAccentTouchID == id, var menu = activeAccentMenu {
-            let nextIndex = accentIndex(in: menu, at: point)
-            touches[id] = touch
-            if nextIndex != menu.selectedIndex {
-                menu.selectedIndex = nextIndex
-                activeAccentMenu = menu
-                onSelectionStep?()
-                onChange?()
+            // Settings › Labs › Numbers on row 1: a pull straight down leaves the callout for the
+            // digit, which `moveFlick` below then takes.
+            if layout.flicksHere, layout.metrics.pad == nil, touch.key.flick != nil,
+               point.y - touch.startPoint.y > 4, point.y - touch.startPoint.y > abs(point.x - touch.startPoint.x) {
+                activeAccentMenu = nil
+                activeAccentTouchID = nil
+            } else {
+                let nextIndex = accentIndex(in: menu, at: point)
+                touches[id] = touch
+                if nextIndex != menu.selectedIndex {
+                    menu.selectedIndex = nextIndex
+                    activeAccentMenu = menu
+                    onSelectionStep?()
+                    onChange?()
+                }
+                return
             }
-            return
         }
 
         // 2. Spacebar cursor trackpad (`moveSpaceBar`): with two or more languages a slide of

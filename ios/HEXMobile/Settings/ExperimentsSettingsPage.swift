@@ -265,6 +265,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Numbers on row 1"),
+                detail: String(localized: "Hold a top-row letter and pull straight down to type its number"),
+                isOn: keyboardBinding(\.rowOneNumbers)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Dvorak punctuation keys"),
                 detail: String(localized: "Adds comma, period and semicolon keys to the English Dvorak keyboard"),
                 isOn: keyboardBinding(\.dvorakPunctuation)

@@ -180,6 +180,54 @@ extension FullKeyboardEngineTests {
         XCTAssertNil(engine.layout.key(.character("e"))?.flick, "an iPhone has none")
     }
 
+    /// Settings › Labs › Numbers on row 1: an iPhone's top-row letters flick 1 to 0, and pull
+    /// down types them as a docked iPad's key flicks do. Rows 2 and 3 keep their letters, a short
+    /// pull types the letter, a pull that follows a long-press accent menu closes it and types the
+    /// digit, and with the switch off nothing flicks.
+    func testPhoneRowOneNumbers() throws {
+        defer {
+            KeyboardFlicks.onPhone = false
+            engine.rebuildLayout()
+        }
+        XCTAssertNil(engine.layout.key(.character("e"))?.flick, "off by default")
+        KeyboardFlicks.onPhone = true
+        engine.rebuildLayout()
+        let e = try XCTUnwrap(engine.layout.key(.character("e")))
+        XCTAssertEqual(engine.layout.key(.character("q"))?.flick, "1")
+        XCTAssertEqual(e.flick, "3")
+        XCTAssertEqual(engine.layout.key(.character("p"))?.flick, "0")
+        XCTAssertNil(engine.layout.key(.character("d"))?.flick, "rows 2 and 3 keep their letters")
+        XCTAssertNil(engine.layout.key(.character("n"))?.flick)
+        XCTAssertNil(engine.layout.key(.space)?.flick)
+        XCTAssertNil(engine.layout.key(.delete)?.flick)
+        let start = CGPoint(x: e.frame.midX, y: e.frame.midY)
+        func pull(_ dy: CGFloat, id: Int = 1) {
+            engine.touchBegan(id: id, at: start)
+            for step in stride(from: CGFloat(3), through: dy, by: 3) {
+                engine.touchMoved(id: id, to: CGPoint(x: start.x, y: start.y + step))
+            }
+            engine.touchEnded(id: id, at: CGPoint(x: start.x, y: start.y + dy))
+        }
+        pull(30)
+        XCTAssertEqual(target.text, "3")
+        pull(10)
+        XCTAssertEqual(target.text, "3e", "a short pull types the letter")
+        // A hold that opened the accents, then a pull straight down: the number, and the menu closes.
+        engine.touchBegan(id: 2, at: start)
+        XCTAssertTrue(engine.openAccentMenuIfEligible(forTouch: 2))
+        XCTAssertNotNil(engine.activeAccentMenu)
+        for step in stride(from: CGFloat(6), through: 30, by: 6) {
+            engine.touchMoved(id: 2, to: CGPoint(x: start.x, y: start.y + step))
+        }
+        XCTAssertNil(engine.activeAccentMenu, "the pull closes the accents")
+        engine.touchEnded(id: 2, at: CGPoint(x: start.x, y: start.y + 30))
+        XCTAssertEqual(target.text, "3e3")
+        KeyboardFlicks.onPhone = false
+        engine.rebuildLayout()
+        pull(30)
+        XCTAssertEqual(target.text, "3e3e", "off, the letter")
+    }
+
     /// Without the switch, or on an iPad, the keys have no number row.
     func testNumberRowNeedsItsSwitchAndAnIPhone() {
         XCTAssertFalse(engine.layout.hasNumberRow, "off by default")
