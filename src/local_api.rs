@@ -21,6 +21,7 @@ mod http;
 mod meeting_events;
 mod meeting_levels;
 mod model_prepare;
+mod openai;
 pub(crate) mod phones;
 pub(crate) mod processing;
 mod streams;
@@ -883,6 +884,24 @@ fn http_worker(
                     tracing::debug!(%error, "transcription client disconnected");
                 }
             }
+            RequestAction::OpenAi {
+                admitted,
+                content_length,
+                body_prefix,
+            } => {
+                let response = openai::transcribe(
+                    &mut stream,
+                    admitted,
+                    content_length,
+                    body_prefix,
+                    &context,
+                );
+                if let Some(response) = response
+                    && let Err(error) = write_response(&mut stream, response)
+                {
+                    tracing::debug!(%error, "transcription client disconnected");
+                }
+            }
             RequestAction::PhonePair {
                 server,
                 peer,
@@ -1388,6 +1407,12 @@ enum RequestAction {
     },
     Transcribe {
         admitted: transcriptions::Admitted,
+        content_length: usize,
+        body_prefix: Vec<u8>,
+    },
+    /// `POST /v1/audio/transcriptions` on the phone listener (`openai`).
+    OpenAi {
+        admitted: openai::Admitted,
         content_length: usize,
         body_prefix: Vec<u8>,
     },

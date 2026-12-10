@@ -6,7 +6,8 @@
 //!   never `0.0.0.0`; a connection from outside that network is dropped
 //!   unanswered.
 //! - It answers only `POST /pair`, `/health`, `/capabilities`,
-//!   `POST /transcriptions` and `/streams`. The owner's routes (`/control`,
+//!   `POST /transcriptions`, `/streams` and OpenAI's
+//!   `POST /v1/audio/transcriptions` (`super::openai`). The owner's routes (`/control`,
 //!   `/dictations`, model preparation, meetings, profiling) don't exist here,
 //!   and the owner's token is not accepted: each phone uses its own.
 //! - `Host` must name the listener's own address or `labs.phones_url`.
@@ -173,6 +174,7 @@ impl Server {
             ("GET", "/health") => respond(HttpResponse::json(200, &(context.health)())),
             ("GET", "/capabilities") => respond(capabilities()),
             ("POST", "/transcriptions") => transcription_action(request, context),
+            ("POST", "/v1/audio/transcriptions") => super::openai::action(request, context),
             ("POST", "/streams") => streams::create_action(request),
             _ => match streams::stream_path(&path) {
                 Some((stream, action)) => {

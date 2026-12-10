@@ -91,6 +91,67 @@ impl std::fmt::Debug for Pieces {
     }
 }
 
+/// An uploaded recording in any format `hex transcribe` reads, decoded in
+/// memory to 16 kHz mono: its samples and its length. A WAV goes through
+/// the API's own WAV reader; anything else through the media decoder,
+/// which stops once the audio passes `max_ms`.
+pub(crate) fn decode_upload(
+    bytes: Vec<u8>,
+    extension: Option<&str>,
+    max_ms: u64,
+) -> Result<crate::transcription::service::AudioClip, UploadError> {
+    use crate::transcription::service::{AudioClip, AudioError};
+    if bytes.starts_with(b"RIFF") {
+        let clip =
+            AudioClip::decode_wav(std::io::Cursor::new(bytes)).map_err(|error| match error {
+                AudioError::ResourceExhausted => UploadError::TooLong,
+                AudioError::Unsupported => UploadError::Unsupported,
+                AudioError::Invalid => UploadError::Invalid,
+            })?;
+        return if clip.duration_ms > max_ms {
+            Err(UploadError::TooLong)
+        } else {
+            Ok(clip)
+        };
+    }
+    let mut media = media::Media::open_bytes(bytes, extension).map_err(|error| match error {
+        PieceError::NotMedia | PieceError::NoAudioTrack | PieceError::UnsupportedCodec(_) => {
+            UploadError::Unsupported
+        }
+        _ => UploadError::Invalid,
+    })?;
+    let mut mono = Vec::new();
+    loop {
+        let block = media.read().map_err(|_| UploadError::Invalid)?;
+        if block.is_empty() {
+            break;
+        }
+        mono.extend_from_slice(&block);
+        let rate = u64::from(media.rate().unwrap_or(16_000).max(1));
+        if mono.len() as u64 * 1_000 / rate > max_ms {
+            return Err(UploadError::TooLong);
+        }
+    }
+    let Some(rate) = media.rate().filter(|_| !mono.is_empty()) else {
+        return Err(UploadError::Invalid);
+    };
+    let duration_ms = mono.len() as u64 * 1_000 / u64::from(rate);
+    let samples = crate::dictation::try_resample_for_parakeet(&mono, rate)
+        .map_err(|_| UploadError::Unsupported)?;
+    Ok(AudioClip {
+        samples,
+        duration_ms,
+    })
+}
+
+/// Why [`decode_upload`] refused a recording.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UploadError {
+    TooLong,
+    Unsupported,
+    Invalid,
+}
+
 impl Pieces {
     /// Opens `path`, picks its audio, and decodes its first block, so a file
     /// Hex cannot read is refused before any model is loaded, downloaded, or

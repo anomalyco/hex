@@ -99,6 +99,32 @@ answer `400 invalid-request`. A clip runs only on the model dictation holds:
 | 401 | (no body) | missing, wrong, or revoked token |
 | 403 | `invalid-host` | `Host` doesn't name this listener |
 
+## OpenAI-compatible transcription
+
+`POST /v1/audio/transcriptions` takes OpenAI's audio transcription request on
+the same listener, so a client written for it (an OpenAI SDK with a custom base
+URL, a self-hosted Whisper front end) can use this computer's Hex. Its API
+key is a paired phone's token: pair once with `hex phones pair`, and use the
+`token` that `POST /pair` returns.
+
+```sh
+curl http://100.101.1.2:47831/v1/audio/transcriptions \
+  -H "Authorization: Bearer hexp_…" \
+  -F file=@clip.m4a -F model=whisper-1
+```
+
+- `multipart/form-data` with `file`: WAV, MP3, M4A/AAC, FLAC, Ogg (Vorbis
+  or Opus), or WebM/MKV audio, decoded in memory and never saved; at most
+  30 s and 6 MiB.
+- `model`, `language`, `prompt` and `temperature` are accepted and ignored:
+  the model and language dictation holds decide.
+- `response_format`: `json` (default, `{"text"}`), `text`, or `verbose_json`
+  (`{task, language, duration, text, segments: []}`); others answer `400
+  unsupported_response_format`.
+- Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`, with
+  the codes above in snake case (`computer_busy`, `audio_too_long`,
+  `queue_full`, `model_not_loaded`).
+
 ## Sharing the engine
 
 There is one model. A phone's clip waits for dictation and then runs on
@@ -131,5 +157,4 @@ stream exists at a time across the owner's apps and phones.
   pair` for now) and `hex status` reporting the listener.
 - `hex service` (a headless box) serving phones.
 - Global-mode processing and vocabulary for phones (#729).
-- Hex on another computer as a client of this one, and an OpenAI-compatible
-  `/v1/audio/transcriptions` (#603).
+- Hex on another computer as a client of this one (#957, #603).

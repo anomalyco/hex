@@ -364,6 +364,38 @@ fn a_phones_clip_is_bounded_raw_and_never_loads_a_model() {
 }
 
 #[test]
+fn the_openai_route_takes_a_phone_token_and_a_form() {
+    let fixture = start();
+    let token = pair(&fixture);
+    let port = fixture.port;
+    let form = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\r\n--b--\r\n";
+    let path = "/v1/audio/transcriptions";
+    assert_eq!(
+        status(&post(
+            port,
+            None,
+            path,
+            "multipart/form-data; boundary=b",
+            form
+        )),
+        401
+    );
+    let wrong_type = post(port, Some(&token), path, "audio/wav", "RIFF");
+    assert_eq!(status(&wrong_type), 415);
+    assert_eq!(body(&wrong_type)["error"]["code"], "unsupported_media_type");
+    // No dictation engine runs in tests: refused, never loaded on a copy.
+    let response = post(
+        port,
+        Some(&token),
+        path,
+        "multipart/form-data; boundary=b",
+        form,
+    );
+    assert_eq!(status(&response), 503, "{response}");
+    assert_eq!(body(&response)["error"]["type"], "server_error");
+}
+
+#[test]
 fn each_phone_is_rate_limited() {
     let server = Server::new(Store::at(PathBuf::from("unused")));
     let admitted = (0..100).filter(|_| server.admit("a1b2c3d4")).count();

@@ -59,11 +59,29 @@ impl Media {
             file.rewind().map_err(PieceError::Io)?;
             file
         };
+        Self::open_source(
+            Box::new(file),
+            ogg,
+            path.extension().and_then(|extension| extension.to_str()),
+        )
+    }
+
+    /// Audio held in memory, such as an upload: never written anywhere.
+    pub(super) fn open_bytes(bytes: Vec<u8>, extension: Option<&str>) -> Result<Self, PieceError> {
+        let ogg = bytes.starts_with(b"OggS");
+        Self::open_source(Box::new(std::io::Cursor::new(bytes)), ogg, extension)
+    }
+
+    fn open_source(
+        source: Box<dyn symphonia::core::io::MediaSource>,
+        ogg: bool,
+        extension: Option<&str>,
+    ) -> Result<Self, PieceError> {
         let mut hint = Hint::new();
-        if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+        if let Some(extension) = extension {
             hint.with_extension(extension);
         }
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let stream = MediaSourceStream::new(source, Default::default());
         let options = FormatOptions {
             enable_gapless: true,
             ..Default::default()
