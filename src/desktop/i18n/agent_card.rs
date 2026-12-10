@@ -26,6 +26,9 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Hex skill", ["Umiejętność Hex", "Hex 技能", "Hex スキル", "Hex-Skill", "Habilidad Hex", "Навичка Hex"]),
     ("MCP for Claude Desktop & Cursor", ["MCP dla Claude Desktop i Cursor", "适用于 Claude Desktop 和 Cursor 的 MCP", "Claude Desktop と Cursor 向けの MCP", "MCP für Claude Desktop & Cursor", "MCP para Claude Desktop y Cursor", "MCP для Claude Desktop і Cursor"]),
     ("Read-only meetings for apps without a shell", ["Spotkania tylko do odczytu dla aplikacji bez powłoki", "供没有命令行的应用只读访问会议", "シェルのないアプリ向けの読み取り専用の会議", "Besprechungen schreibgeschützt für Apps ohne Shell", "Reuniones de solo lectura para apps sin terminal", "Зустрічі лише для читання для програм без оболонки"]),
+    ("Let your coding agents control Hex", ["Pozwól agentom kodującym sterować Hex", "让你的编程助手控制 Hex", "コーディングエージェントから Hex を操作できるようにします", "Lass deine Coding-Agenten Hex steuern", "Deja que tus agentes de programación controlen Hex", "Дозвольте агентам для програмування керувати Hex"]),
+    ("Install all", ["Zainstaluj wszystko", "全部安装", "すべてインストール", "Alle installieren", "Instalar todo", "Встановити все"]),
+    ("Update all", ["Zaktualizuj wszystko", "全部更新", "すべて更新", "Alle aktualisieren", "Actualizar todo", "Оновити все"]),
 ];
 
 /// Brazilian Portuguese, for the strings above.
@@ -49,6 +52,9 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Hex skill", "Habilidade Hex"),
     ("MCP for Claude Desktop & Cursor", "MCP para Claude Desktop e Cursor"),
     ("Read-only meetings for apps without a shell", "Reuniões somente leitura para apps sem terminal"),
+    ("Let your coding agents control Hex", "Deixe seus agentes de programação controlarem o Hex"),
+    ("Install all", "Instalar tudo"),
+    ("Update all", "Atualizar tudo"),
 ];
 
 /// French, for the strings above.
@@ -72,6 +78,9 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Hex skill", "Compétence Hex"),
     ("MCP for Claude Desktop & Cursor", "MCP pour Claude Desktop et Cursor"),
     ("Read-only meetings for apps without a shell", "Réunions en lecture seule pour les apps sans terminal"),
+    ("Let your coding agents control Hex", "Laissez vos agents de code contrôler Hex"),
+    ("Install all", "Tout installer"),
+    ("Update all", "Tout mettre à jour"),
 ];
 
 /// Russian, for the strings above.
@@ -95,6 +104,9 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Hex skill", "Навык Hex"),
     ("MCP for Claude Desktop & Cursor", "MCP для Claude Desktop и Cursor"),
     ("Read-only meetings for apps without a shell", "Встречи только для чтения для приложений без оболочки"),
+    ("Let your coding agents control Hex", "Позвольте агентам для программирования управлять Hex"),
+    ("Install all", "Установить все"),
+    ("Update all", "Обновить все"),
 ];
 
 /// Hungarian, for the strings above.
@@ -118,6 +130,9 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Hex skill", "Hex-készség"),
     ("MCP for Claude Desktop & Cursor", "MCP a Claude Desktophoz és a Cursorhoz"),
     ("Read-only meetings for apps without a shell", "Csak olvasható megbeszélések a parancssor nélküli alkalmazásoknak"),
+    ("Let your coding agents control Hex", "Engedje, hogy kódoló ügynökei vezéreljék a Hexet"),
+    ("Install all", "Összes telepítése"),
+    ("Update all", "Összes frissítése"),
 ];
 
 /// Turkish, for the strings above.
@@ -141,4 +156,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Hex skill", "Hex becerisi"),
     ("MCP for Claude Desktop & Cursor", "Claude Desktop ve Cursor için MCP"),
     ("Read-only meetings for apps without a shell", "Kabuğu olmayan uygulamalar için salt okunur toplantılar"),
+    ("Let your coding agents control Hex", "Kodlama ajanlarınızın Hex'i kontrol etmesine izin verin"),
+    ("Install all", "Tümünü yükle"),
+    ("Update all", "Tümünü güncelle"),
 ];

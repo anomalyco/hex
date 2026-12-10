@@ -352,17 +352,14 @@ fn the_status_opens_agent_setup_and_escape_closes_it() {
 
     tap(&mut rt, "agent-status");
     assert!(rt.state.is_modal(Modal::AgentSetup));
-    for row in [
-        "agent-cli",
-        "agent-skill-claude-code",
-        "agent-skill-codex",
-        "agent-skill-opencode",
-        "agent-skill-pi",
-        "agent-mcp",
-    ] {
+    for row in SHEET_ROWS {
         assert!(rt.find(row).is_some(), "{row}");
     }
-    assert!(shows(&rt, "Installed at /opt/homebrew/bin/hex"));
+    assert!(shows(&rt, "/opt/homebrew/bin/hex"));
+    assert_eq!(
+        node(&rt, "agent-cli")["description"],
+        "Installed at /opt/homebrew/bin/hex"
+    );
     assert!(shows(&rt, "Not found"), "Pi isn't on this computer");
     assert!(
         rt.find("agent-skill-pi-install").is_none(),
@@ -391,7 +388,14 @@ fn the_sheet_installs_one_agent_at_a_time_and_copies_the_mcp_command() {
     std::fs::write(&shared, "an older skill").unwrap();
     let mut rt = window("mac-settings", &home, None);
     tap(&mut rt, "agent-manage");
-    assert!(shows(&rt, "Update available") && shows(&rt, "Not installed"));
+    assert_eq!(
+        node(&rt, "agent-skill-codex")["description"],
+        "Update available"
+    );
+    assert_eq!(
+        node(&rt, "agent-skill-opencode")["description"],
+        "Not installed"
+    );
 
     tap(&mut rt, "agent-skill-opencode-install");
     assert_eq!(
@@ -470,4 +474,303 @@ fn a_prompt_reads_as_a_button_that_copies() {
         assert_eq!(row["name"], prompt.title());
         assert_eq!(row["description"], "Copies a prompt for your agent");
     }
+}
+
+/// The sheet over General with `card` as its state, in a window of `size`.
+fn sheet(card: AgentCard, size: (f32, f32)) -> Runtime<Ui> {
+    let mut state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
+    let (_, apply) = SCENES
+        .iter()
+        .find(|(name, _)| *name == "mac-settings")
+        .unwrap();
+    apply(&mut state);
+    state.agent_card = card;
+    open(&mut state);
+    let text =
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let env = Env {
+        system_dark: true,
+        scale: 2.0,
+    };
+    let mut rt = crate::rune_ui::offscreen::runtime(state, crate::rune_ui::view, size, env, text);
+    rt.poll = Some(crate::rune_ui::poll);
+    rt.on_key = Some(crate::rune_ui::on_key);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+/// The sheet's rows, top to bottom.
+const SHEET_ROWS: [&str; 6] = [
+    "agent-cli",
+    "agent-skill-opencode",
+    "agent-skill-claude-code",
+    "agent-skill-codex",
+    "agent-skill-pi",
+    "agent-mcp",
+];
+
+#[test]
+fn opencode_leads_every_list_of_agents() {
+    assert_eq!(
+        Agent::ALL,
+        [Agent::OpenCode, Agent::ClaudeCode, Agent::Codex, Agent::Pi]
+    );
+    for fixture in [
+        Fixture::New,
+        Fixture::Ready,
+        Fixture::Mixed,
+        Fixture::Foreign,
+    ] {
+        let agents: Vec<Agent> = AgentCard::fixture(fixture)
+            .statuses
+            .iter()
+            .map(|status| status.agent)
+            .collect();
+        assert_eq!(agents, Agent::ALL, "{fixture:?}");
+    }
+    let rt = sheet(AgentCard::fixture(Fixture::Mixed), SIZE);
+    let tops: Vec<f32> = SHEET_ROWS.iter().map(|row| rect(&rt, row)[1]).collect();
+    assert!(
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "the rows stand in their order, OpenCode first among the agents: {tops:?}"
+    );
+}
+
+/// Every row leads with its mark in a tile, and the tiles stand in one
+/// column with every title starting on one line after them.
+#[test]
+fn every_row_of_the_sheet_leads_with_its_mark_on_one_column() {
+    let rt = sheet(AgentCard::fixture(Fixture::Mixed), SIZE);
+    let [tile_x, _, tile_w, tile_h] = rect(&rt, "agent-cli/tile");
+    let [title_x, ..] = rect(&rt, "agent-cli/copy/label");
+    assert_eq!((tile_w, tile_h), (28.0, 28.0));
+    for row in SHEET_ROWS {
+        let [x, y, w, h] = rect(&rt, &format!("{row}/tile"));
+        assert_eq!((x, w, h), (tile_x, tile_w, tile_h), "{row}'s tile");
+        let [row_x, row_y, _, row_h] = rect(&rt, row);
+        assert!(x > row_x, "{row}'s tile is inside its row");
+        assert!(
+            (y + h / 2.0 - (row_y + row_h / 2.0)).abs() <= 0.5,
+            "{row}'s tile is centred in its row"
+        );
+        assert!(
+            rt.find(&format!("{row}/tile/mark")).is_some(),
+            "{row} has a mark"
+        );
+        assert_eq!(rect(&rt, &format!("{row}/copy/label"))[0], title_x, "{row}");
+    }
+}
+
+#[test]
+fn the_sheet_s_header_offers_everything_left_or_says_ready() {
+    use cli::State::{Installed, NotInstalled};
+    assert_eq!(
+        AgentCard::fixture(Fixture::New).install_all_label(),
+        Some("Install all")
+    );
+    assert_eq!(
+        AgentCard::fixture(Fixture::Mixed).install_all_label(),
+        Some("Install all"),
+        "an install beside an update is still an install"
+    );
+    let mut outdated = AgentCard::fixture(Fixture::Ready);
+    outdated.statuses[0].skill = SkillState::Outdated;
+    assert_eq!(
+        outdated.install_all_label(),
+        None,
+        "one thing left has its own row's button"
+    );
+    outdated.statuses[1].skill = SkillState::Outdated;
+    assert_eq!(outdated.install_all_label(), Some("Update all"));
+    let mut link = AgentCard::fixture(Fixture::Ready);
+    link.cli.as_mut().unwrap().state = NotInstalled;
+    assert_eq!(link.install_all_label(), None);
+    link.statuses[2].skill = SkillState::Outdated;
+    assert_eq!(
+        link.install_all_label(),
+        Some("Install all"),
+        "the link is an install"
+    );
+    // A skill managed elsewhere and an agent that isn't here are never
+    // Hex's to write.
+    let mut linked = AgentCard::fixture(Fixture::Ready);
+    for status in &mut linked.statuses {
+        status.skill = SkillState::Outdated;
+        status.linked = true;
+    }
+    assert_eq!(linked.cli_state(), Some(Installed));
+    assert_eq!(linked.install_all_label(), None);
+
+    let new = sheet(AgentCard::fixture(Fixture::New), SIZE);
+    assert_eq!(node(&new, "agent-install-all")["name"], "Install all");
+    assert!(new.find("agent-ready").is_none());
+    let ready = sheet(AgentCard::fixture(Fixture::Ready), SIZE);
+    assert!(ready.find("agent-install-all").is_none());
+    let pill = node(&ready, "agent-ready");
+    assert_eq!(pill["role"], "status");
+    assert_eq!(pill["name"], "Ready · 3 agents");
+    // Another program's hex is nothing to call ready, and nothing to press.
+    let foreign = sheet(AgentCard::fixture(Fixture::Foreign), SIZE);
+    assert!(foreign.find("agent-install-all").is_none());
+    assert!(foreign.find("agent-ready").is_none());
+    assert!(shows(&new, "Let your coding agents control Hex"));
+}
+
+#[cfg(unix)]
+#[test]
+fn install_all_links_hex_and_writes_every_skill_from_the_sheet() {
+    let root = TempDir::new("install-all");
+    let (env, homebrew) = mac(&root);
+    let home = env.home.clone();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    let exe = env.exe.clone();
+    let mut rt = window("mac-settings", &home, Some(env));
+    tap(&mut rt, "agent-manage");
+    tap(&mut rt, "agent-install-all");
+    assert_eq!(std::fs::read_link(homebrew.join("hex")).unwrap(), exe);
+    for skill in [
+        ".agents/skills/hex/SKILL.md",
+        ".config/opencode/skills/hex/SKILL.md",
+    ] {
+        assert_eq!(
+            std::fs::read(home.join(skill)).unwrap(),
+            agent_install::HEX_SKILL.as_bytes(),
+            "{skill}"
+        );
+    }
+    assert!(!home.join(".claude").exists() && !home.join(".pi").exists());
+    assert!(rt.find("agent-install-all").is_none());
+    assert_eq!(node(&rt, "agent-ready")["name"], "Ready · 2 agents");
+    assert_eq!(node(&rt, "agent-skill-codex")["description"], "Installed");
+}
+
+/// Each row says its state to assistive technology, whatever it draws.
+#[test]
+fn each_row_of_the_sheet_is_named_and_says_its_state() {
+    let rt = sheet(AgentCard::fixture(Fixture::Mixed), SIZE);
+    for (row, name, state) in [
+        (
+            "agent-cli",
+            "Command-line tool",
+            "Installed at /opt/homebrew/bin/hex",
+        ),
+        ("agent-skill-opencode", "OpenCode", "Installed"),
+        ("agent-skill-claude-code", "Claude Code", "Update available"),
+        ("agent-skill-codex", "Codex", "Not installed"),
+        ("agent-skill-pi", "Pi", "Not found"),
+        (
+            "agent-mcp",
+            "MCP for Claude Desktop & Cursor",
+            "Read-only meetings for apps without a shell",
+        ),
+    ] {
+        let node = node(&rt, row);
+        assert_eq!(node["name"], name, "{row}");
+        assert_eq!(node["description"], state, "{row}");
+    }
+    assert_eq!(
+        node(&rt, "agent-skill-claude-code-install")["name"],
+        "Update"
+    );
+    assert_eq!(node(&rt, "agent-skill-codex-install")["name"], "Install");
+    assert!(rt.find("agent-skill-opencode-install").is_none());
+    assert!(rt.find("agent-skill-pi-install").is_none());
+
+    let foreign = sheet(AgentCard::fixture(Fixture::Foreign), SIZE);
+    assert_eq!(
+        node(&foreign, "agent-cli")["description"],
+        "Owned by another program: ~/.local/bin/hex"
+    );
+    assert!(shows(&foreign, "Owned by another program") && shows(&foreign, "~/.local/bin/hex"));
+    // Hex's own link in a folder PATH doesn't name: the row warns in place
+    // of calling it installed.
+    let mut off_path = AgentCard::fixture(Fixture::Foreign);
+    off_path.cli.as_mut().unwrap().state = cli::State::Installed;
+    let off_path = sheet(off_path, SIZE);
+    assert_eq!(
+        node(&off_path, "agent-cli")["description"],
+        "~/.local/bin isn't on your PATH"
+    );
+    assert!(off_path.find("agent-cli/ready").is_none());
+}
+
+/// Whatever a row has to say, it says on its one line: the sheet is as tall
+/// with another program's hex in a long folder as with nothing to report,
+/// and it fits the smallest window with its title and Done in view.
+#[test]
+fn the_sheet_keeps_its_height_and_fits_the_smallest_window() {
+    use crate::rune_ui::controls::MODAL;
+    let small = crate::rune_ui::MIN_WINDOW_SIZE;
+    let plain = rect(
+        &sheet(AgentCard::fixture(Fixture::Ready), small),
+        "agent-setup",
+    );
+    let mut long = AgentCard::fixture(Fixture::Foreign);
+    long.cli.as_mut().unwrap().path = std::path::PathBuf::from(format!(
+        "/Users/you/{}/bin/hex",
+        "a-folder-with-a-long-name/".repeat(8)
+    ));
+    for (name, card) in [
+        (
+            "another program's hex",
+            AgentCard::fixture(Fixture::Foreign),
+        ),
+        ("a long path", long),
+        ("nothing installed", AgentCard::fixture(Fixture::New)),
+    ] {
+        let rt = sheet(card, small);
+        let dialog = rect(&rt, "agent-setup");
+        assert_eq!(dialog[3], plain[3], "{name}: the sheet keeps its height");
+        assert!(
+            dialog[1] >= MODAL.margin - 0.5
+                && dialog[1] + dialog[3] <= small.1 - MODAL.margin + 0.5,
+            "{name}: the sheet stays inside the window's margins: {dialog:?}"
+        );
+        let [_, row_y, row_w, row_h] = rect(&rt, "agent-cli");
+        assert_eq!(row_h, 60.0, "{name}: the row keeps its height");
+        if let Some(([x, y, w, h], _)) = rt.presented("agent-cli/copy/detail/path") {
+            let [row_x, ..] = rect(&rt, "agent-cli");
+            assert!(
+                x + w <= row_x + row_w && y >= row_y && y + h <= row_y + row_h,
+                "{name}: the path stays in its row"
+            );
+        }
+        // Nothing scrolls: every row is whole in the body.
+        let [_, body_y, _, body_h] = rect(&rt, "agent-setup-body");
+        let [_, last_y, _, last_h] = rect(&rt, "agent-mcp");
+        assert!(
+            last_y + last_h <= body_y + body_h + 0.5,
+            "{name}: the last row is in view"
+        );
+    }
+    // An error is the one thing that adds a line. Then the body scrolls and
+    // the title and Done stay where they were.
+    let mut failed = AgentCard::fixture(Fixture::New);
+    failed.cli_error = Some(
+        "/usr/local/bin/hex: Permission denied (os error 13), and a good deal more to say about it than fits on one line"
+            .to_owned(),
+    );
+    failed.error = Some("/Users/you/.claude/skills/hex/SKILL.md: Read-only file system".to_owned());
+    let rt = sheet(failed, small);
+    let dialog = rect(&rt, "agent-setup");
+    assert!(
+        dialog[1] >= MODAL.margin - 0.5 && dialog[1] + dialog[3] <= small.1 - MODAL.margin + 0.5,
+        "an error never pushes the sheet past the window: {dialog:?}"
+    );
+    for key in ["agent-setup/header", "close-agent-setup"] {
+        let [_, y, _, h] = rect(&rt, key);
+        assert!(
+            y >= dialog[1] && y + h <= dialog[1] + dialog[3],
+            "{key} stays in the sheet: {y} + {h} in {dialog:?}"
+        );
+    }
+    let [_, body_y, _, body_h] = rect(&rt, "agent-setup-body");
+    let [_, content_y, _, content_h] = rect(&rt, "agent-setup-body/body-content");
+    assert!(
+        content_h > body_h,
+        "the body scrolls: {content_h} in {body_h}"
+    );
+    assert!(content_y <= body_y + 4.5);
 }
