@@ -547,7 +547,7 @@ pub(crate) fn correct_sound_alikes(transcript: &mut transcribe_cpp::Transcript, 
 /// [`correct_sound_alikes`] for an Apple Speech transcript.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn correct_sound_alikes_in(
-    transcript: &mut crate::transcription::Transcript,
+    transcript: &mut crate::transcription::transcript::Transcript,
     language: &str,
 ) {
     let Some(terms) = sound_alike_terms() else {
