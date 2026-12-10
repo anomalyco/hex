@@ -102,7 +102,6 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
      * someone who turned it on keeps the trackpad. The choice below has its row now. */
     private val legacyHoldSpaceCursor: Boolean
         get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
-        set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
     /** Labs › Keyboard › Arabic layout: العربية's keys join Keyboard › Keyboard layout (Arabic types as tapped, with
      * no typing model, as Русский does). Off by default; the chosen layout is kept while it is off. */
     var arabicLayout: Boolean
