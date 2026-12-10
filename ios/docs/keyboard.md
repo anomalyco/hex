@@ -1441,7 +1441,11 @@ space, however far it goes, as on Apple's (black box, iOS 27.2: taps of 60 to 15
 sliding 8 to 24 pt, and slides of 40 pt in 150 ms, all typed one); a slide of 10 pt used
 to start the trackpad at once and type nothing (TestFlight build 56: "missing the space
 key"). With two or more languages such a slide is a language swipe (Keyboard languages,
-above). In a rollover space keeps its place: a key going down while the space bar is
+above). Settings › Labs › Hold space to dictate (off by default, `experiments.holdSpaceDictates`,
+App Group) makes that same still hold start a dictation instead of the trackpad — the hold the
+Hex key's own does — and letting go types no space, as the trackpad's does; a slide before the
+hold is still a language swipe and a tap is still a space. On an iPhone the space bar has no
+language list to fall back to, so those are the two things a hold can do. In a rollover space keeps its place: a key going down while the space bar is
 still held types the space first, as a held letter's does. The
 full keyboard's trackpad moves as Apple's does (black box, iOS 27.2): the finger drags a
 point through the text at the text's own scale, in two dimensions, and the cursor goes to

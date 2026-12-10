@@ -367,6 +367,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Hold space to dictate"),
+                detail: String(localized: "Instead of moving the cursor. A slide still switches language, and a tap still types a space"),
+                isOn: keyboardBinding(\.holdSpaceDictates)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Numbers on row 1"),
                 detail: String(localized: "Hold a top-row letter and pull straight down to type its number"),
                 isOn: keyboardBinding(\.rowOneNumbers)
