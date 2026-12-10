@@ -707,6 +707,12 @@ final class KeyboardViewController: UIInputViewController {
             guard let self, self.isShown, !self.isSyncingFromBridge else { return }
             self.syncFromBridge(animated: true)
         }
+        localDictation.onCaptureUnavailable = { [weak self] in
+            guard let self else { return }
+            // Lockdown Mode: the tap says why, with Open Hex, and the next one goes to Hex.
+            self.syncLocalDictationAvailability(access: self.dictationAccess(now: Date().timeIntervalSince1970))
+            self.viewModel.showDictationBlock(.webCapture)
+        }
         liveTyping.attach(viewModel.liveText)
         liveTyping.mayType = { [weak self] in self?.fullKeyboard?.engine.hasPendingSelectionDictation != true }
         viewModel.liveText.fieldTakesTyping = { [weak self] in self?.liveTyping.takesTyping ?? true }
@@ -1334,6 +1340,7 @@ final class KeyboardViewController: UIInputViewController {
             let change: String = switch reason {
             case nil: "dictating in the keyboard"
             case .speechModel, .languageUnavailable: "speech model missing here, Dictate says so"
+            case .webCapture: "no WebKit microphone here (Lockdown Mode), Dictate says so with Open Hex"
             case .memory, .openedHex: "short of memory, Dictate says so with Open Hex"
             }
             KeyboardProbeLog.shared.write("\(change) \(KeyboardProbeLog.memory())")

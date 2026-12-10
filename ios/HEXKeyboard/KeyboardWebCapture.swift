@@ -81,6 +81,9 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         case samples(Data, peak: Float)
         /// The page's audio context or microphone track changed (`KeyboardCapturePageState`).
         case state(KeyboardCapturePageState)
+        /// What the page found WebKit able to do, as it loads: Lockdown Mode leaves the keyboard
+        /// with no microphone at all (`KeyboardCaptureAvailability`).
+        case capability(KeyboardWebCaptureCapability)
         case stopped
         case loaded
         case failed(String)
@@ -252,6 +255,11 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
                 ended: (body["ended"] as? Bool) ?? false,
                 at: ((body["at"] as? Double) ?? 0) / 1000
             )))
+        case "capability":
+            onEvent?(.capability(KeyboardWebCaptureCapability(
+                hasGetUserMedia: (body["mic"] as? Bool) ?? false,
+                hasAudioContext: (body["audio"] as? Bool) ?? false
+            )))
         case "stopped":
             didStop()
             onEvent?(.stopped)
@@ -272,6 +280,9 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     // muted, the next try and its back-off, and the state the keyboard last heard (`report`).
     let constraints = null, mutedAt = 0, reopening = false, nextReopen = 0, backoff = 1000, reported = "";
     const post = (m) => webkit.messageHandlers.hex.postMessage(m);
+    // Lockdown Mode leaves WebKit without getUserMedia and the Web Audio API, which no keyboard
+    // API reports: the keyboard asks here, once per page, and says why a dictation can't start.
+    post({ type: "capability", mic: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia), audio: typeof AudioContext !== "undefined" });
     const release = (s, c) => {
       if (s) s.getTracks().forEach((t) => t.stop());
       if (c) c.close().catch(() => {});
