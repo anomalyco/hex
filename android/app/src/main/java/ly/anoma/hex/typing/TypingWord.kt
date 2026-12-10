@@ -424,6 +424,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (model.language == "en" && lower in shorthand) return null
+        // A Portuguese verb after a word that says a verb follows stays the verb ("ela pratica", not "prática").
+        if (ContextWords.keepsVerb(model.language, lower, previousText)) return null
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
         if (!allCaps && '\'' !in token && '\u2019' !in token) ContextWords.choice(model, token, previousText, null, sentenceStart)
