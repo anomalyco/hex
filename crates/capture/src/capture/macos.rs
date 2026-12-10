@@ -25,7 +25,7 @@ pub const MAX_CAPTURE_SCALE: f64 = 2.0;
 pub(crate) use super::macos_recording::FinishingMovie;
 use super::macos_recording::{offset_ms, start_recording};
 #[cfg(test)]
-use super::macos_recording::{recording_long_edge, recording_plan};
+use super::macos_recording::{recording_long_edge, recording_plan, source_among};
 
 pub fn main_display_id() -> u32 {
     unsafe { CGMainDisplayID() }
@@ -1120,8 +1120,8 @@ mod tests {
     }
 
     #[test]
-    fn a_full_quality_movie_records_hevc_at_the_size_asked() {
-        use super::super::{MovieQuality, MovieSize};
+    fn a_full_quality_movie_records_the_codec_and_size_asked() {
+        use super::super::{MovieCodec, MovieQuality, MovieSize};
         let source = capture_core::Source::Display(1);
         let points = (2560.0, 1440.0);
         let (compact, fps) =
@@ -1134,20 +1134,67 @@ mod tests {
         let (full, fps) = recording_plan(source, CaptureMode::Region, points, every_pixel);
         assert_eq!(
             (full.long_edge, full.encoder, full.quality, fps),
-            (None, capture_core::Encoder::Hevc, 0.7, 60)
+            (None, capture_core::Encoder::H264, 0.7, 60)
         );
         let small = MovieQuality::Full(MovieSize {
             one_x: true,
             long_edge: None,
             fps: 30,
             quality: 55,
+            codec: MovieCodec::Hevc,
             system_audio: false,
         });
         let (one_x, fps) = recording_plan(source, CaptureMode::Display, points, small);
         assert_eq!(
-            (one_x.long_edge, one_x.quality, fps),
-            (Some(2560), 0.55, 30)
+            (one_x.long_edge, one_x.encoder, one_x.quality, fps),
+            (Some(2560), capture_core::Encoder::Hevc, 0.55, 30)
         );
+    }
+
+    #[test]
+    fn a_window_that_closed_fails_the_recording_instead_of_filming_its_display() {
+        let target = |mode, window_id| TargetInfo {
+            mode,
+            app: Some("Terminal".into()),
+            bundle_id: None,
+            window_title: Some("notes".into()),
+            window_id,
+            display_id: 2,
+            frame: crate::screens::with_scale([0.0, 0.0, 800.0, 600.0], 2.0),
+        };
+        let rect = [10.0, 20.0, 300.0, 200.0];
+        let window = target(CaptureMode::Window, Some(41));
+        assert_eq!(
+            source_among(&window, rect, &[7, 41], &[1, 2]),
+            Ok(capture_core::Source::Window(41))
+        );
+        let closed = source_among(&window, rect, &[7], &[1, 2]).unwrap_err();
+        assert_eq!(
+            closed,
+            "The window closed before the recording started, so nothing was recorded"
+        );
+        // A display or an area has no window to lose; a display that left falls to the first.
+        assert_eq!(
+            source_among(&target(CaptureMode::Display, None), rect, &[], &[1, 2]),
+            Ok(capture_core::Source::Display(2))
+        );
+        assert_eq!(
+            source_among(&target(CaptureMode::Display, None), rect, &[], &[1]),
+            Ok(capture_core::Source::Display(1))
+        );
+        assert_eq!(
+            source_among(&target(CaptureMode::Region, None), rect, &[], &[1, 2]),
+            Ok(capture_core::Source::Region {
+                display: 2,
+                rect: capture_core::Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 300.0,
+                    height: 200.0,
+                },
+            })
+        );
+        assert!(source_among(&target(CaptureMode::Display, None), rect, &[], &[]).is_err());
     }
 
     #[test]

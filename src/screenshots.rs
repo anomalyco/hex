@@ -744,7 +744,7 @@ pub(crate) fn key(key: Key) -> Take {
         Effect::Flip => unified::flip(),
         Effect::FullScreen => unified::capture_full_screen(),
         Effect::Annotate => unified::annotate_shortcut(),
-        Effect::Cancel => cancel(),
+        Effect::Cancel => unified::escape(),
         Effect::Toggle => toggle(),
         Effect::CloseToolbar => toolbar::close(),
         Effect::RecordNow => toolbar::record(),

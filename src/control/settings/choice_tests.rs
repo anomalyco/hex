@@ -10,7 +10,7 @@ use crate::app_settings::{
     AppSettings, AppearanceTheme, CALENDAR_LEAD_MINUTES, CapsLockLight, ChineseScript,
     DictationStyle, ExportSize, HotkeyKey, HotkeySlot, IndicatorPosition,
     KEEP_MICROPHONE_OPEN_SECONDS, MaxResolution, MeetingIndicatorCorner, MeetingPolicy,
-    MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingQuality,
+    MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingCodec, RecordingQuality,
     SCREENSHOT_FRAME_RATES, TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
 };
 
@@ -112,6 +112,7 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "shortcut_mode" => serde_names(&crate::dictation::ShortcutMode::ALL),
             "screenshots.max_resolution" => serde_names(&MaxResolution::ALL),
             "screenshots.quality" => serde_names(&RecordingQuality::ALL),
+            "screenshots.record_codec" => serde_names(&RecordingCodec::ALL),
             "screenshots.export_size" => serde_names(&ExportSize::ALL),
             "screenshots.record_kind" => serde_names(&crate::app_settings::RecordKind::ALL),
             "vocabulary_boost" => serde_names(&crate::dictation::vocabulary::VocabularyBoost::ALL),

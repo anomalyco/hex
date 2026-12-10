@@ -1236,6 +1236,7 @@ mod tests {
             "screenshots.max_resolution",
             "screenshots.frame_rate",
             "screenshots.quality",
+            "screenshots.record_codec",
             "screenshots.export_size",
             "screenshots.export_folder",
             "screenshots.record_kind",

@@ -8,9 +8,11 @@
 //! presented earlier last in decode order, one skipped picture repeating the final frame is
 //! appended instead ([`skip_frame`]). The video ends where its media's presentation ends, mapped
 //! through the edit list: `SCRecordingOutput` can write an edit list that runs past the media,
-//! and readers show nothing there. Nothing is re-encoded and no existing sample moves. The
-//! edit is applied to an APFS clone in the same directory, verified, and atomically renamed over
-//! the original, so a failure always leaves the original recording intact.
+//! and readers show nothing there. Nothing is re-encoded. A movie header in front of its samples
+//! stays there, so a file written to play as it arrives still does: when the header grows, the
+//! samples move back by as much and their offsets with them. The edit is applied to a copy in the
+//! same directory (an APFS clone unless samples move), verified, and atomically renamed over the
+//! original, so a failure always leaves the original recording intact.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -112,7 +114,6 @@ pub fn hold_final_video_frame(
         return Ok(FinalFrameHold::Covered { video_end });
     }
     let held_end = movie_time(plan.target_end, plan.movie_timescale)?;
-    let untouched = other_tracks(&moov, plan.video_track)?;
     let appended = if plan.reordered {
         skip_frame::append_skip_frame(
             &mut moov,
@@ -124,11 +125,21 @@ pub fn hold_final_video_frame(
         Vec::new()
     };
     apply_hold(&mut moov, &plan)?;
-    let header = serialize_boxes(&moov)?;
+    let mut header = serialize_boxes(&moov)?;
+    let place = if layout.moov_is_last {
+        Place::Last
+    } else if shift_samples(&mut moov, &layout, header.len())? {
+        header = serialize_boxes(&moov)?;
+        Place::First
+    } else {
+        Place::LastLeavingFree
+    };
+    // Read after any move, which is the one change the other tracks may show.
+    let untouched = other_tracks(&moov, plan.video_track)?;
 
     let before = probe(path).map_err(FinalFrameHoldError::Probe)?;
     let staging = staging_path(path)?;
-    let result = write_staged(path, &staging, &layout, &appended, &header).and_then(|()| {
+    let result = write_staged(path, &staging, &layout, &appended, &header, place).and_then(|()| {
         verify(
             &before,
             &probe(&staging).map_err(FinalFrameHoldError::Probe)?,
@@ -224,32 +235,129 @@ fn read_layout(path: &Path) -> Result<Layout, FinalFrameHoldError> {
     })
 }
 
-/// Writes `appended` boxes and the edited movie header into an APFS clone of the original. A
-/// trailing header is replaced in place; a leading one becomes a `free` box so no sample offsets
-/// move.
+/// Where the edited movie header goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Over the trailing header it replaces.
+    Last,
+    /// Over the leading header it replaces, [`shift_samples`] having moved what follows.
+    First,
+    /// At the end, the leading header left behind as a `free` box: its samples' 32-bit offsets
+    /// had no room to move.
+    LastLeavingFree,
+}
+
+/// Points the sample offsets of a header that leads its samples at where they sit once the
+/// header is `header_len` bytes. `false`, with nothing changed, when a 32-bit offset would
+/// no longer fit.
+fn shift_samples(
+    moov: &mut [Mp4Box],
+    layout: &Layout,
+    header_len: usize,
+) -> Result<bool, FinalFrameHoldError> {
+    let old_len = layout.moov.len();
+    if header_len == old_len {
+        return Ok(true);
+    }
+    let overflow = |_| FinalFrameHoldError::Overflow;
+    let samples_from = layout.moov_offset + u64::try_from(old_len).map_err(overflow)?;
+    let moved = |offset: u64| {
+        if offset < samples_from {
+            return Some(offset);
+        }
+        (offset + u64::try_from(header_len).ok()?).checked_sub(u64::try_from(old_len).ok()?)
+    };
+    let Some(Mp4Box {
+        body: Body::Container(boxes),
+        ..
+    }) = moov.first_mut()
+    else {
+        return Err(FinalFrameHoldError::Malformed("movie header"));
+    };
+    let stbl = [b"mdia", b"minf", b"stbl"];
+    // Every 32-bit offset is checked before any is written.
+    for trak in boxes.iter().filter(|item| item.kind == *b"trak") {
+        let Some(stco) = leaf(trak, &[stbl[0], stbl[1], stbl[2], b"stco"]) else {
+            continue;
+        };
+        for chunk in 0..usize::try_from(be_u32(stco, 4)?).map_err(overflow)? {
+            let offset = u64::from(be_u32(stco, 8 + chunk * 4)?);
+            if moved(offset).is_none_or(|offset| u32::try_from(offset).is_err()) {
+                return Ok(false);
+            }
+        }
+    }
+    for trak in boxes.iter_mut().filter(|item| item.kind == *b"trak") {
+        if let Some(stco) = leaf_mut(trak, &[stbl[0], stbl[1], stbl[2], b"stco"]) {
+            for chunk in 0..usize::try_from(be_u32(stco, 4)?).map_err(overflow)? {
+                let at = 8 + chunk * 4;
+                let offset = moved(u64::from(be_u32(stco, at)?))
+                    .and_then(|offset| u32::try_from(offset).ok())
+                    .ok_or(FinalFrameHoldError::Overflow)?;
+                put(stco, at, &offset.to_be_bytes())?;
+            }
+        } else if let Some(co64) = leaf_mut(trak, &[stbl[0], stbl[1], stbl[2], b"co64"]) {
+            for chunk in 0..usize::try_from(be_u32(co64, 4)?).map_err(overflow)? {
+                let at = 8 + chunk * 8;
+                let offset = moved(be_u64(co64, at)?).ok_or(FinalFrameHoldError::Overflow)?;
+                put(co64, at, &offset.to_be_bytes())?;
+            }
+        } else {
+            return Err(FinalFrameHoldError::Malformed("missing stco"));
+        }
+    }
+    Ok(true)
+}
+
+/// Writes `appended` boxes and the edited movie header into a copy of the original: an APFS
+/// clone, unless a leading header changed size and everything behind it moves.
 fn write_staged(
     path: &Path,
     staging: &Path,
     layout: &Layout,
     appended: &[u8],
     header: &[u8],
+    place: Place,
 ) -> Result<(), FinalFrameHoldError> {
-    fs::copy(path, staging)?;
-    let mut file = OpenOptions::new().write(true).open(staging)?;
-    if layout.moov_is_last {
-        file.seek(SeekFrom::Start(layout.moov_offset))?;
-        file.write_all(appended)?;
+    let old_len = u64::try_from(layout.moov.len()).map_err(|_| FinalFrameHoldError::Overflow)?;
+    let file = if place == Place::First && header.len() != layout.moov.len() {
+        let mut original = File::open(path)?;
+        let mut file = File::create(staging)?;
+        fs::set_permissions(staging, original.metadata()?.permissions())?;
+        io::copy(&mut (&original).take(layout.moov_offset), &mut file)?;
         file.write_all(header)?;
-        let written = u64::try_from(appended.len() + header.len())
-            .map_err(|_| FinalFrameHoldError::Overflow)?;
-        file.set_len(layout.moov_offset + written)?;
+        original.seek(SeekFrom::Start(layout.moov_offset + old_len))?;
+        io::copy(&mut original, &mut file)?;
+        file.write_all(appended)?;
+        file
     } else {
-        file.seek(SeekFrom::Start(layout.moov_offset + 4))?;
-        file.write_all(b"free")?;
-        file.seek(SeekFrom::Start(layout.file_len))?;
-        file.write_all(appended)?;
-        file.write_all(header)?;
-    }
+        fs::copy(path, staging)?;
+        let mut file = OpenOptions::new().write(true).open(staging)?;
+        match place {
+            Place::Last => {
+                file.seek(SeekFrom::Start(layout.moov_offset))?;
+                file.write_all(appended)?;
+                file.write_all(header)?;
+                let written = u64::try_from(appended.len() + header.len())
+                    .map_err(|_| FinalFrameHoldError::Overflow)?;
+                file.set_len(layout.moov_offset + written)?;
+            }
+            Place::First => {
+                file.seek(SeekFrom::Start(layout.moov_offset))?;
+                file.write_all(header)?;
+                file.seek(SeekFrom::Start(layout.file_len))?;
+                file.write_all(appended)?;
+            }
+            Place::LastLeavingFree => {
+                file.seek(SeekFrom::Start(layout.moov_offset + 4))?;
+                file.write_all(b"free")?;
+                file.seek(SeekFrom::Start(layout.file_len))?;
+                file.write_all(appended)?;
+                file.write_all(header)?;
+            }
+        }
+        file
+    };
     file.sync_all()?;
     Ok(())
 }

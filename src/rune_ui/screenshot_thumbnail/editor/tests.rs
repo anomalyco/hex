@@ -115,6 +115,46 @@ fn playing_moves_the_playhead_through_the_span_and_stops_at_its_end() {
 }
 
 #[test]
+fn a_recording_opens_on_its_poster_and_keeps_its_size_once_its_frames_are_read() {
+    // Opened from its card: one sharp frame of a 400 × 300 point area.
+    let mut recording = Clip::new(
+        "/tmp/recording.mp4".into(),
+        12_000,
+        vec![(0, shot([800, 600], 2.0))],
+        Vec::new(),
+    );
+    recording.poster = Some(shot([800, 600], 2.0));
+    recording.live = true;
+    assert!(!recording.moved, "the poster shows until it plays");
+    recording.scrub(6_000);
+    assert!(recording.moved, "the movie shows from the first scrub");
+
+    // The movie's own frames come at one pixel a point, and it is too small
+    // for a poster of its own: it stays 400 points wide, not 800 and soft.
+    let mut loaded = clip();
+    loaded.frames = (0..4).map(|i| (i * 4_000, shot([800, 600], 1.0))).collect();
+    loaded.duration_ms = 12_400;
+    recording.upgrade(loaded);
+    let picture = recording.picture().expect("a picture");
+    assert_eq!((picture.size, picture.scale), ([800, 600], 2.0));
+    assert!(recording.live && recording.moved);
+    assert_eq!(recording.at_ms, 6_000);
+    assert_eq!(recording.shown, recording.frame_at(6_000));
+    assert_eq!(recording.frames.len(), 4);
+
+    // A larger movie's poster is as many pixels as the card's was points.
+    let mut large = clip();
+    large.poster = Some(shot([1280, 720], 2.0));
+    recording.poster = Some(shot([1280, 720], 1.0));
+    recording.upgrade(large);
+    assert_eq!(recording.picture().expect("a picture").scale, 1.0);
+
+    let mut untouched = clip();
+    untouched.toggle_play();
+    assert!(untouched.moved, "and from the first play");
+}
+
+#[test]
 fn a_recording_sends_a_sheet_of_the_frames_it_keeps() {
     let mut recording = clip();
     recording.drag(clip::Handle::End, 3_000);

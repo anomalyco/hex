@@ -789,6 +789,36 @@ fn flying_cards_do_not_intercept_clicks_or_hover_until_resting_and_waiting_flash
 }
 
 #[test]
+fn a_landed_recording_still_opens_on_its_sharp_first_frame() {
+    // Tall enough for two cards.
+    let mut cards = Cards {
+        screen: (1440.0, 900.0),
+        ..Cards::default()
+    };
+    let taken = Some([20.0, 20.0, 320.0, 220.0]);
+    let crisp = || Some(shot([1600, 1200]).image);
+    let still = cards.push(shot([800, 600]), taken, crisp());
+    let movie = cards.push(recording(shot([800, 600])), taken, crisp());
+    let opens_on = |cards: &Cards, id| cards.get(id).unwrap().opens_on().pixels().size();
+    assert_eq!(opens_on(&cards, still), (1600, 1200));
+    assert_eq!(opens_on(&cards, movie), (1600, 1200));
+
+    cards.land();
+    // A shot's editor reads its PNG at once; a recording's takes a second
+    // to read the movie, and must not show the thumbnail until then.
+    assert_eq!(opens_on(&cards, still), (800, 600));
+    assert_eq!(opens_on(&cards, movie), (1600, 1200));
+    assert!(
+        cards.get(movie).unwrap().sharp.is_none(),
+        "the card draws small"
+    );
+
+    // Closed, it keeps only its thumbnail.
+    cards.retire(movie);
+    assert!(cards.closed.last().unwrap().poster.is_none());
+}
+
+#[test]
 fn landing_frame_without_sharp_marks_changed_so_card_becomes_closable() {
     // Regression: when a card without a `sharp` image (small shot, restored card,
     // or an older card pushed up a slot when another screenshot arrives) finishes

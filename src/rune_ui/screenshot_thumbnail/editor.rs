@@ -1316,15 +1316,7 @@ pub(crate) fn open_recording_from_card(
                     return;
                 }
                 if let Some(existing) = &mut s.clip {
-                    let was_playing = existing.playing;
-                    let at_ms = existing.at_ms.min(loaded.duration_ms);
-                    let player = existing.player.take();
-                    let live = existing.live;
-                    *existing = loaded;
-                    existing.player = player;
-                    existing.live = live;
-                    existing.playing = was_playing;
-                    existing.at_ms = at_ms;
+                    existing.upgrade(loaded);
                     tx.wake_after(Duration::ZERO);
                 }
             });
