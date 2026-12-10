@@ -500,6 +500,7 @@ enum SettingsSnapshotFixture {
         GreeklishSettings().isEnabled = on
         TwoLanguageDictationSettings().isEnabled = on
         ShowWhatGoesInSettings().isEnabled = on
+        ParakeetLiveWordsSettings().isEnabled = on
         VoiceIsolationSettings().isEnabled = on
         AdaptiveTouchSettings().isEnabled = on
         keyboard.adaptiveTouchHitTest = on

@@ -301,7 +301,25 @@ in (`KeyboardLocalDictation.showAndHoldFinalWords`), so the last words seen are 
 that land. It runs only where the preview showed words, with the keyboard still in front
 (a dictation the keyboard left is held for its next visit), and never on a dictation cut
 short. It applies to in-keyboard dictation, not to a warm session's, whose text goes in
-from the app. **Into field**:
+from the app. Settings › Labs › **Live words from the speech model** (off by default,
+`experiments.parakeetLiveWords`, `ParakeetLiveWordsSettings`) makes the words Parakeet's too,
+when the speech model in keyboard is loaded for the dictation (`KeyboardParakeet.readsLiveWords`;
+never with the 14-language model taking over): `ParakeetLiveTranscriber` replaces Apple's
+recogniser, keeps the capture resampled to 16 kHz, and once there's a second of audio, and
+again each time another second came in, the loaded model reads the whole recording so far
+(`KeyboardParakeet.preview`, one read at a time). Each read replaces the words, all but its
+last two settled and those two the muted tail. Apple's streaming results guess each word from
+the audio heard so far and can start a dictation with nonsense ("Kanju" for "can you"); a read
+of the whole clip doesn't, and its words are the model's that write the text, so the preview
+reads like what goes in, before the style and clean-up. One `BatchWindowReuseContext` per
+recording (FluidAudio 0.18.5): past one 15 s window, windows whose audio a read already
+decoded aren't decoded again. Each read needs the room a transcription of that much audio
+does (`KeyboardParakeetBudget.allowsTranscription`) and is skipped without it; four reads in
+a row that can't run give up, keeping the words shown. Past `longestAudio` (90 s) no more
+reads, since the text is Apple's from there. The dictation's own read waits for a read still
+running and no new one starts meanwhile, so it never goes to Apple's speech recognition for
+"another transcription running". Unmeasured on an iPhone: the reads' battery, heat and how far
+behind the words are. **Into field**:
 the words are typed into the field as they come
 (`LiveFieldTyping`), only the changed tail retyped. It keeps exactly what it typed and
 edits only while the text before the cursor still ends with it; when the dictation's
