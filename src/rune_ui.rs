@@ -264,7 +264,11 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
         .init(init)
         .on_close(on_close)
         .on_visibility(on_visibility)
-        .compositor(WindowCompositor::shared());
+        .compositor(WindowCompositor::shared())
+        .chrome(rune::Chrome {
+            traffic_lights: Some(sidebar::TRAFFIC_LIGHTS),
+            ..rune::Chrome::DEFAULT
+        });
     // Linux records shortcuts from the window's keys, so a modifier pressed
     // alone reaches the recorder, which says Linux needs a key with it.
     #[cfg(target_os = "linux")]

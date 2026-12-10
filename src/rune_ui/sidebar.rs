@@ -174,6 +174,10 @@ const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
     20.0
 };
 
+/// Where the close button's top-left sits, in points from the window's
+/// top-left (macOS). AppKit's own (9, 9) crowds the window's corner.
+pub(super) const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 14.0);
+
 /// Sidebar rows follow OpenCode Desktop's settings navigation: 28 pt rows
 /// with a 4 pt gap, so each row's highlight stays its own.
 pub(super) const NAV_ROW_HEIGHT: f32 = METRICS.row_h_compact;
