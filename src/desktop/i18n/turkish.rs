@@ -1019,7 +1019,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("{} s", "{} sn"),
     ("{}s", "{} sn"),
     ("1 in {}", "{} içinde 1"),
-    ("{}s wait", "{} sn bekleme"),
     ("Managed by macOS", "macOS tarafından yönetilir"),
     ("Downloaded", "İndirildi"),
     ("Download {}", "İndir: {}"),

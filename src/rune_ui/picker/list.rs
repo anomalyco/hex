@@ -175,29 +175,18 @@ fn fold(p: Paint, count: usize, language: &str, open: bool, first: bool) -> El {
         )
 }
 
-/// What a row's facts line says: the wait where it stands out (none, or
-/// whole seconds), the languages, and the size. Under a second is the
-/// usual wait, so it goes unsaid; how often each model is wrong stays in
-/// the comparison.
+/// What a row's facts line says: the languages and the size. Waits depend
+/// on the computer, so they stay in the comparison.
 fn facts_line(entry: &Entry) -> String {
     let def = &entry.def;
     if def.id.is_custom() {
         return crate::rune_ui::model_import::metadata(def);
     }
-    let mut parts = Vec::new();
-    match facts::wait(def) {
-        Some(0.0) => parts.push(tr("No wait").to_owned()),
-        Some(wait) if wait >= 1.0 => {
-            parts.push(tr_fill("{}s wait", &format!("{:.0}", wait.round())));
-        }
-        _ => {}
-    }
-    parts.push(match facts::language_count(def) {
+    let languages = match facts::language_count(def) {
         1 => facts::languages_label(def),
         count => tr_fill("{} languages", &count.to_string()),
-    });
-    parts.push(facts::size_text(def));
-    parts.join(" · ")
+    };
+    format!("{languages} · {}", facts::size_text(def))
 }
 
 fn model_row(ui: &Ui, p: Paint, entry: &Entry) -> El {
@@ -210,14 +199,6 @@ fn model_row(ui: &Ui, p: Paint, entry: &Entry) -> El {
             .color(p.text())
             .a11y_hidden(),
     );
-    if let Some((role, first)) = facts::list_role(entry) {
-        title = title.child(
-            text(role)
-                .key("role")
-                .font(p.k.ty.small_medium)
-                .color(if first { p.accent() } else { p.faint() }),
-        );
-    }
     // A catalog model behind its own Labs toggle says so.
     if def.id == TranscriptionModelId::ParakeetUltra {
         title = title.child(Badge::new(tr("Labs")).build(p.k));

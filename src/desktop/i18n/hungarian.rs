@@ -1019,7 +1019,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("{} s", "{} s"),
     ("{}s", "{} s"),
     ("1 in {}", "{} közül 1"),
-    ("{}s wait", "Várakozás: {} s"),
     ("Managed by macOS", "macOS kezeli"),
     ("Downloaded", "Letöltve"),
     ("Download {}", "{} letöltése"),

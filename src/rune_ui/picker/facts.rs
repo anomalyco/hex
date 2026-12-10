@@ -238,16 +238,6 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
     }
 }
 
-/// A list row's recommendation, and whether it is the one to read first.
-pub(super) fn list_role(entry: &Entry) -> Option<(&'static str, bool)> {
-    Some(match entry.recommendation? {
-        Recommendation::Recommended => (tr("Recommended"), true),
-        Recommendation::MostAccurate => (tr("Most accurate"), false),
-        Recommendation::Fastest => (tr("Fastest"), false),
-        Recommendation::Vocabulary => (tr("Reads your vocabulary"), false),
-    })
-}
-
 /// What a model is best at among `others`, for its eyebrow, with the key
 /// of the compare row that measures the same thing, if one does.
 pub(super) fn role(

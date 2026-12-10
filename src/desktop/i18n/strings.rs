@@ -879,7 +879,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("{} s", ["{} s", "{} 秒", "{} 秒", "{} s", "{} s", "{} с"]),
     ("{}s", ["{} s", "{} 秒", "{} 秒", "{} s", "{} s", "{} с"]),
     ("1 in {}", ["1 na {}", "{} 个中 1 个", "{} 個に 1 個", "1 von {}", "1 de cada {}", "1 з {}"]),
-    ("{}s wait", ["{} s czekania", "等待 {} 秒", "待ち時間 {} 秒", "{} s Wartezeit", "{} s de espera", "Очікування {} с"]),
     ("Managed by macOS", ["Zarządzany przez macOS", "由 macOS 管理", "macOS が管理", "Von macOS verwaltet", "Gestionado por macOS", "Керує macOS"]),
     ("Downloaded", ["Pobrano", "已下载", "ダウンロード済み", "Heruntergeladen", "Descargado", "Завантажено"]),
     ("Download {}", ["Pobierz {}", "下载 {}", "{} をダウンロード", "{} herunterladen", "Descargar {}", "Завантажити {}"]),
