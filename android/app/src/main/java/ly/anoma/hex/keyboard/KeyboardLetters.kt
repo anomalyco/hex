@@ -22,6 +22,9 @@ internal object KeyboardLetters {
         // The standard Hungarian QWERTZ as iPhone Hex draws it: ten keys on rows 1 and 2 and no keys for the
         // accented vowels, all nine held on a, e, i, o and u (LetterFeedback).
         "hu" to listOf("qwertzuiop", "asdfghjkl", "yxcvbnm"),
+        // Svenska as iPhone Hex draws Apple's "QWERTY-Swedish-Finnish": 11, 11 and 7 letters (Bokmål's shape), å
+        // ending row 1 and ö ä row 2, so shift and delete are one letter wide on row 3.
+        "sv" to listOf("qwertyuiopå", "asdfghjklöä", "zxcvbnm"),
         // Labs › Keyboard › Hungarian QWERTY layout: iPhone Hex's "QWERTY – Magyar", Z and Y swapped back.
         HUNGARIAN_QWERTY to listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"),
         // Labs › Keyboard › Arabic layout: Apple's Arabic keyboard on iPhone, as iPhone Hex draws it (#2433),

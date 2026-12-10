@@ -578,9 +578,9 @@ class InsertionTest {
         // At most three, the pick last.
         assertEquals(listOf(DictationLanguage.English, DictationLanguage.Spanish, DictationLanguage.German),
             DictationLanguage.candidates(DictationLanguage.English, listOf("es", "de", "fr"), DictationLanguage.Italian))
-        // Bokmål and Nynorsk are one; Danish, Swedish and languages Hex doesn't dictate never count.
+        // Bokmål and Nynorsk are one; Danish and languages Hex doesn't dictate never count.
         assertEquals(listOf(DictationLanguage.English, DictationLanguage.Norwegian),
-            DictationLanguage.candidates(DictationLanguage.English, listOf("nb", "nn", "da", "sv", "ja"), null))
+            DictationLanguage.candidates(DictationLanguage.English, listOf("nb", "nn", "da", "ja"), null))
         // One language: nothing to choose among, so dictation runs as it does with the lab off.
         assertEquals(listOf(DictationLanguage.English), DictationLanguage.candidates(DictationLanguage.English, listOf("en", "zh"), null))
         assertEquals(listOf(DictationLanguage.English),
@@ -655,7 +655,7 @@ class InsertionTest {
         assertEquals(PhoneLanguage(DictationLanguage.English, "中文"), phone("zh-CN"))
         // The phone's own list, whatever Hex's App language: English only, with Hex in 中文, is English, said as such.
         assertEquals(PhoneLanguage(DictationLanguage.English), phone("en-US"))
-        assertEquals(PhoneLanguage(DictationLanguage.English, "Svenska"), phone("sv-SE", "en-US"))
+        assertEquals(PhoneLanguage(DictationLanguage.English, "Dansk"), phone("da-DK", "en-US"))
         assertEquals(PhoneLanguage(DictationLanguage.Portuguese, others = listOf(DictationLanguage.English)), phone("pt-BR", "en-US"))
         assertEquals(PhoneLanguage(DictationLanguage.Spanish, others = listOf(DictationLanguage.English, DictationLanguage.Portuguese)),
             phone("es-ES", "en-US", "pt-BR"))
