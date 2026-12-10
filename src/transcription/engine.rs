@@ -571,6 +571,13 @@ impl TranscriptionEngine {
         (engine, receiver)
     }
 
+    /// Marks dictation as holding the model, as a live stream or a finish
+    /// does, for a capture's words to wait on (the macOS capture path).
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn set_dictating_for_test(&self, dictating: bool) {
+        self.dictating.store(dictating, Ordering::Release);
+    }
+
     #[cfg(test)]
     fn with_deadlines(mut self, deadlines: Deadlines) -> Self {
         self.deadlines = deadlines;
