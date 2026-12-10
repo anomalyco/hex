@@ -204,9 +204,13 @@ also permits SET_COMMA/PERIOD/QUESTION; existing punctuation is preserved.
 Parakeet deletion seams permit all nine classes.
 
 CAP_FIRST and LOWER_FIRST affect Unicode scalar zero only. ALL_CAPS explicitly
-affects the whole core. When leading atoms are deleted from a line whose first
-atom started uppercase, an unlocked first survivor promotes to CAP_FIRST unless
-ALL_CAPS wins; lines that began lowercase preserve their case decision.
+affects the whole core. CAP_FIRST is suppressed whenever the preceding survivor
+did not end a sentence (`BOS`, `\n`, `.`, `?`, `!`, `:`), and non-seam
+`SET_PERIOD`/`SET_QUESTION` is suppressed on dangling articles (`the`, `a`,
+`an`) or prepositions before auxiliaries without WH-stranding license. When
+leading atoms containing an uppercase initial are deleted at a sentence start,
+an unlocked non-CLI first survivor promotes to CAP_FIRST unless ALL_CAPS wins;
+lines that began lowercase preserve their case decision.
 Protected code/path surfaces suppress punctuation and case edits. Plain integers remain deletion-protected and case-locked, but may
 change trailing clause punctuation. Decimal/version tokens and other structured
 surfaces remain punctuation-locked. An ITN run uses its final source atom's left projection and its
@@ -214,22 +218,26 @@ first source atom's case logits.
 
 Both renderers format context-anchored four-digit 24-hour times and split
 clock ranges (`from 18 to 20, 30` → `from 18:00 to 20:30`). Year, port,
-amount, and count contexts remain literal. Tagged number spans accept hours
-0–23 with explicit minutes; meridiem times retain their 1–12 hour grammar.
+amount, and count contexts remain literal. Tagged clock spans require an
+explicit time marker (`am`/`pm`, `o'clock`, `hours`/`local`/`utc`/`gmt`) or an
+unpunctuated preceding time preposition (`at`, `by`, `around`, `until`,
+`from`, ...). Partial number spans before scale words (`hundred`, `thousand`,
+`million`, `billion`) and standalone ordinals before `one`/`ones` stay prose.
 
 ## Pure retains permanent safety; legacy repair is removed
 
-Pure runs atomic deletion vetoes for protected terms, digits, URLs, paths,
-code-like surfaces, CJK, and negations, plus two context vetoes that keep a
-word the model calls a filler when it is the clause's own words: the
-right-context quotative `like`, and `I mean` straight after `when`,
-`whenever`, `what`, `whatever`, or `if` with no punctuation between
-(`when I mean best flight`). The `I mean` veto restores only those two words.
-These are vetoes only; they never add, move, or repair text, so they are not
-the cue lists or punctuation rescue removed below. Exact repeated prefixes can be exempt, including a model-tagged filler
-bridge; protected material in the bridge is still vetoed. Only structurally
-paired reparandum/cue states receive the correction exemption. Independent
-v2 DELETE_CORRECTION predictions do not.
+Pure runs deletion vetoes for protected terms, digits, URLs, paths,
+code-like surfaces, CJK, and negations (exempting closed-set hyphenated vocal
+backchannels `uh-huh`, `mm-hmm`, `uh-uh`), mid-sentence deletions crossing a
+sentence terminal (`.`, `?`, `!`) without an exact lexical repeat, clause-final
+`[X, "actually."]` corrections, and context vetoes for quotative or grammatical
+verb `like`, `I mean` right after an unpunctuated subordinator (`when`,
+`whenever`, `what`, `whatever`, `if`), idiomatic `la la`, and comma-separated
+`[object, subject]` pronoun clause boundaries. Leading fillers unmerge from
+adjacent restarts, and stacked/suffix exact repeats (including filler bridges)
+are exempt when repeated on the right. Structurally paired reparandum/cue
+states may replace a protected token only when a matching replacement follows
+on the right; independent v2 DELETE_CORRECTION predictions do not.
 
 An all-delete line is restored. Lossless rendering and deterministic ITN,
 clock, vocabulary, email, and developer-token normalization remain. Stage 4A/4B removes the legacy action/seam guards, stutter lists, punctuation

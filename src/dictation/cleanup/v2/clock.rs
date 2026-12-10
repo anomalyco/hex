@@ -25,6 +25,27 @@ const LEADS: &[&str] = &[
     "at", "by", "around", "until", "till", "til", "before", "after", "from", "between",
 ];
 const MERIDIEMS: &[&str] = &["am", "pm", "a.m", "p.m", "a.m.", "p.m."];
+
+/// Whether `prev` is an unpunctuated time preposition (`"at"`, `"by"`, `"around"`, ...)
+/// that anchors a following spoken clock span.
+pub(super) fn is_time_lead(prev: &str) -> bool {
+    !prev.is_empty()
+        && !ends_sentence(prev)
+        && !prev
+            .trim_end_matches(['"', '\'', '(', ')', '[', ']', '}', '”', '’'])
+            .ends_with([',', ';', ':'])
+        && LEADS.contains(&norm(prev).as_str())
+}
+
+/// Whether `next` is a trailing time marker outside a spoken clock span.
+pub(super) fn is_time_follower(next: &str) -> bool {
+    let word = norm(next);
+    MERIDIEMS.contains(&word.as_str())
+        || matches!(
+            word.as_str(),
+            "o'clock" | "hours" | "local" | "utc" | "gmt" | "est" | "pst" | "cet"
+        )
+}
 /// Words before "at" that make it a price, metric, or version: "trading at 2.30", "pinned at 2.30".
 const AMOUNT_LEADS: &[&str] = &[
     "priced",

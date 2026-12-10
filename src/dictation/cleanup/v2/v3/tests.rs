@@ -590,3 +590,257 @@ fn prose_false_code_spans_stay_as_heard_while_real_code_and_gated_spans_work() {
         "call use state"
     );
 }
+
+#[test]
+fn prefix_deletion_handles_capitalized_stutters_quotes_and_lowercase_cli_commands() {
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+
+    for (raw, deleted_prefix, expected) in [
+        (
+            "Um, sort of walk through the steps.",
+            1,
+            "Sort of walk through the steps.",
+        ),
+        (
+            "Can you can you audit the module?",
+            2,
+            "Can you audit the module?",
+        ),
+        (
+            "What, what should we build next?",
+            1,
+            "What should we build next?",
+        ),
+        ("uh, Can you can you check this?", 3, "Can you check this?"),
+        (
+            "“Um,” sort of walk through it.",
+            1,
+            "Sort of walk through it.",
+        ),
+        ("Um, git status.", 1, "git status."),
+        ("Um, cargo check", 1, "cargo check"),
+        ("Like npm install", 1, "npm install"),
+        ("Um, git --version", 1, "git --version"),
+        ("Um, git history matters.", 1, "Git history matters."),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        if deleted_prefix == 1 {
+            logits[0].action = [0.; 15];
+            logits[0].action[3] = 20.;
+        } else {
+            logits[0].action = [0.; 15];
+            logits[0].action[8] = 20.;
+            for row in &mut logits[1..deleted_prefix - 1] {
+                row.action = [0.; 15];
+                row.action[9] = 20.;
+            }
+            logits[deleted_prefix - 1].action = [0.; 15];
+            logits[deleted_prefix - 1].action[10] = 20.;
+        }
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected,
+            "{raw}"
+        );
+    }
+
+    // Deleting a capitalized opener at the start of Sentence 2 also promotes the surviving verb.
+    let atoms = Atoms::new("Close the handle. Sorry, make that a helper.");
+    let mut logits = keep(atoms.items.len());
+    logits[3].action = [0.; 15];
+    logits[3].action[3] = 20.;
+    assert_eq!(
+        decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+            .unwrap()
+            .0,
+        "Close the handle. Make that a helper."
+    );
+}
+
+#[test]
+fn cap_first_is_suppressed_after_commas_and_mid_clause_but_allowed_after_terminals() {
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+
+    for (raw, cap_idx, expected) in [
+        ("Okay, should we deploy?", 1, "Okay, should we deploy?"),
+        ("Sorry, be concise here.", 1, "Sorry, be concise here."),
+        (
+            "Wait, maybe check the logs.",
+            1,
+            "Wait, maybe check the logs.",
+        ),
+        (
+            "on our page we see metrics",
+            3,
+            "on our page we see metrics",
+        ),
+        (
+            "on our page Alice sees metrics",
+            3,
+            "on our page Alice sees metrics",
+        ),
+        (
+            "First sentence. next sentence.",
+            2,
+            "First sentence. Next sentence.",
+        ),
+        ("Ready? let's ship.", 1, "Ready? Let's ship."),
+        ("Note: check the output.", 1, "Note: Check the output."),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        logits[cap_idx].case = [0.; 4];
+        logits[cap_idx].case[1] = 20.;
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected,
+            "{raw}"
+        );
+    }
+
+    // Even when Parakeet inserts a comma right before a CAP_FIRST prediction, CAP_FIRST is suppressed.
+    let atoms = Atoms::new("once a day make sure");
+    let mut logits = keep(atoms.items.len());
+    logits[3].case = [0.; 4];
+    logits[3].case[1] = 20.;
+    let mut comma_cfg = config();
+    comma_cfg.punct_pair.bias[0] = 20.;
+    logits[2].left[0] = 1.;
+    comma_cfg.punct_pair.weight[2][0] = 40.;
+    assert_eq!(
+        decode(
+            &atoms,
+            &logits,
+            &comma_cfg,
+            Asr::Parakeet,
+            &ProtectedTerms::default()
+        )
+        .unwrap()
+        .0,
+        "once a day, make sure"
+    );
+}
+
+#[test]
+fn v3_render_guards_itn_time_partial_numbers_ordinals_and_dot_products() {
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+
+    for (raw, span_kind, span_range, expected) in [
+        (
+            "Schema migration, ten thirteen.",
+            1,
+            2..4,
+            "Schema migration, ten thirteen.",
+        ),
+        ("Meet at ten thirteen.", 1, 2..4, "Meet at 10:13."),
+        (
+            "If you are one hundred percent sure",
+            1,
+            3..4,
+            "If you are one hundred percent sure",
+        ),
+        (
+            "If you are one hundred percent sure",
+            1,
+            3..6,
+            "If you are 100% sure",
+        ),
+        (
+            "Whereas the second one works",
+            1,
+            2..3,
+            "Whereas the second one works",
+        ),
+        (
+            "Multiply by vector dot product.",
+            7,
+            2..5,
+            "Multiply by vector dot product.",
+        ),
+        (
+            "Why dot products measure similarity",
+            7,
+            1..3,
+            "Why dot products measure similarity",
+        ),
+        ("Load dot env first", 7, 1..3, "Load .env first"),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        for i in span_range.clone() {
+            logits[i].span = [0.; 11];
+            logits[i].span[if i == span_range.start {
+                span_kind
+            } else {
+                span_kind + 1
+            }] = 20.;
+        }
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected,
+            "{raw} ({span_range:?})"
+        );
+    }
+}
+
+#[test]
+fn nonseam_period_and_question_are_blocked_on_dangling_articles_and_prepositions() {
+    for (raw, split_at, edit, expected) in [
+        (
+            "shouldn't we use the don't we have",
+            3,
+            4,
+            "shouldn't we use the don't we have",
+        ),
+        (
+            "what are the i cannot tell",
+            2,
+            4,
+            "what are the i cannot tell",
+        ),
+        ("pick a do not skip", 1, 3, "pick a do not skip"),
+        ("Option A next step", 1, 3, "Option A. next step"),
+        (
+            "are we ready for did you check",
+            3,
+            4,
+            "are we ready for did you check",
+        ),
+        (
+            "what is this used for can we remove it",
+            4,
+            4,
+            "what is this used for? can we remove it",
+        ),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        logits[split_at].left[0] = 1.;
+        let mut c = config();
+        c.punct_pair.bias[0] = 20.;
+        c.punct_pair.weight[edit][0] = 40.;
+        assert_eq!(
+            decode(
+                &atoms,
+                &logits,
+                &c,
+                Asr::Parakeet,
+                &ProtectedTerms::default()
+            )
+            .unwrap()
+            .0,
+            expected,
+            "{raw}"
+        );
+    }
+}
