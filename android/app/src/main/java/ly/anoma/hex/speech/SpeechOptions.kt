@@ -9,11 +9,12 @@ import java.util.Locale
 internal enum class Style { Polished, Casual, Notes, Verbatim }
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own, and a layout can have keys
- * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН types its letters as tapped. */
+ * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН and Magyar's QWERTZ type their
+ * letters as tapped. */
 internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true) {
     English("en", "English"), Spanish("es", "Español"), German("de", "Deutsch"), Norwegian("no", "Norsk"),
     French("fr", "Français"), Italian("it", "Italiano"), Portuguese("pt", "Português"),
-    Russian("ru", "Русский", hasModel = false);
+    Russian("ru", "Русский", hasModel = false), Hungarian("hu", "Magyar", hasModel = false);
 
     // Whisper calls Bokmål "no"; the keyboard and its model use BCP 47 "nb".
     val layoutCode get() = if (this == Norwegian) "nb" else code
@@ -35,8 +36,8 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // model is Brazil's, with Portugal's spellings among its real words (benchmark/typing/README.md).
     Portuguese("pt", "Português", Spoken.Portuguese),
     // Polish has no layout of its own yet: its letters are held on the English keys. Russian has its ЙЦУКЕН
-    // keys but no typing model yet, so its letters type as tapped.
-    Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian);
+    // keys and Hungarian its QWERTZ, but neither has a typing model yet, so their letters type as tapped.
+    Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian), Hungarian("hu", "Magyar", Spoken.Hungarian);
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {

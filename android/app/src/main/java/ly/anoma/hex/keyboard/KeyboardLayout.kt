@@ -53,11 +53,16 @@ internal data class KeyboardPage(
     val swiftKey: Boolean = false,
     /** Labs › Keyboard › Compact German layout: German's letters without the ü, ö and ä keys, held on u, o and a. */
     val compactGerman: Boolean = false,
+    /** Labs › Keyboard › Hungarian QWERTY layout: Hungarian's letters on QWERTY instead of QWERTZ, the same holds. */
+    val hungarianQwerty: Boolean = false,
 ) {
     /** Which letters the keys draw and hold: [KeyboardLetters.COMPACT_GERMAN] for German with Compact German layout
-     * on, else the layout's own code. */
-    val letterLayout: String get() =
-        if (compactGerman && language.layoutCode == "de") KeyboardLetters.COMPACT_GERMAN else language.layoutCode
+     * on, [KeyboardLetters.HUNGARIAN_QWERTY] for Hungarian with Hungarian QWERTY layout on, else the layout's own code. */
+    val letterLayout: String get() = when {
+        compactGerman && language.layoutCode == "de" -> KeyboardLetters.COMPACT_GERMAN
+        hungarianQwerty && language.layoutCode == "hu" -> KeyboardLetters.HUNGARIAN_QWERTY
+        else -> language.layoutCode
+    }
 
     val lines: List<String> get() = when {
         !symbols -> KeyboardLetters.rows(letterLayout)

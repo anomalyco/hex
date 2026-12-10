@@ -197,6 +197,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val closingQuoteTakesSpace = remember(revision) { typing.closingQuoteTakesSpace }
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
     val compactGerman = remember(revision) { typing.compactGerman }
+    val hungarianQwerty = remember(revision) { typing.hungarianQwerty }
     val learnWords = remember(revision) { typing.learnWords }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
@@ -679,6 +680,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.compact_german), stringResource(R.string.compact_german_detail),
                                     compactGerman) { typing.compactGerman = it }
+                                Rule()
+                                Toggle(stringResource(R.string.hungarian_qwerty), stringResource(R.string.hungarian_qwerty_detail),
+                                    hungarianQwerty) { typing.hungarianQwerty = it }
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }

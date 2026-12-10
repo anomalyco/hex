@@ -246,6 +246,8 @@
     <string name="swiftkey_layout_detail">SwiftKey\'in basılı tutma simgeleri, alt satırı ve simge sayfaları; konuşmak için virgülü basılı tutun</string>
     <string name="compact_german">Kompakt Almanca düzen</string>
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
+    <string name="hungarian_qwerty">Macarca QWERTY düzeni</string>
+    <string name="hungarian_qwerty_detail">Macarca için QWERTZ yerine QWERTY; basılı tutulan aksanlı harfler aynı</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
