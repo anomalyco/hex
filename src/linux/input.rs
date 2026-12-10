@@ -320,6 +320,9 @@ pub(crate) struct HotkeyOptions {
     /// Only a double-tap starts recording, which then stays locked.
     pub(crate) double_tap_only: bool,
     pub(crate) toggle: bool,
+    /// Labs › Cancel in any mode: the cancel shortcut records in every
+    /// trigger mode, not only in Toggle.
+    pub(crate) cancel_any_mode: bool,
     /// Labs › Tap or hold, in Toggle mode: a press held at least
     /// [`TAP_OR_HOLD_THRESHOLD`] finishes its capture when it lifts.
     pub(crate) tap_or_hold: bool,
@@ -342,7 +345,8 @@ pub(crate) struct HotkeyOptions {
     /// hold to draw.
     pub(crate) capture: Option<LinuxHotkey>,
     /// Toggle mode's cancel shortcut, which Hex takes only while a
-    /// recording runs; `None` in Hold mode, which has no cancel.
+    /// recording runs; `None` in Hold mode without Labs › Cancel in any
+    /// mode, which has no cancel.
     pub(crate) cancel: Option<LinuxHotkey>,
 }
 
@@ -618,7 +622,7 @@ struct ShortcutState {
     toggle: bool,
     /// Labs › Tap or hold in Toggle mode: a long press finishes on release.
     tap_or_hold: bool,
-    /// Toggle mode has a cancel shortcut.
+    /// Toggle mode has a cancel shortcut, or Labs › Cancel in any mode.
     cancels: bool,
     capture: Capture,
     last_release: Option<Instant>,
@@ -627,11 +631,8 @@ struct ShortcutState {
     /// Dictate without processing, Labs › Terminal paste, or Labs › Second
     /// dictation.
     flavour: DictationFlavour,
-    /// Labs › Confirm long cancels: when the capture started, and a cancel
-    /// press waiting for its second.
+    /// When the capture started, and a cancel press waiting for its second.
     cancel_confirm: crate::dictation::cancel_confirm::CancelConfirm,
-    /// Its lab, read at each cancel press; tests turn it on.
-    confirm_long_cancels: fn() -> bool,
 }
 
 impl ShortcutState {
@@ -641,13 +642,12 @@ impl ShortcutState {
             double_tap_only: options.double_tap_only,
             toggle: options.toggle,
             tap_or_hold: options.toggle && options.tap_or_hold,
-            cancels: options.toggle && options.cancel.is_some(),
+            cancels: (options.toggle || options.cancel_any_mode) && options.cancel.is_some(),
             capture: Capture::Idle,
             last_release: None,
             key_hold: KeyHold::Up,
             flavour: DictationFlavour::Normal,
             cancel_confirm: Default::default(),
-            confirm_long_cancels: crate::labs::confirm_long_cancels,
         }
     }
 
@@ -659,9 +659,9 @@ impl ShortcutState {
         !matches!(self.key_hold, KeyHold::Up)
     }
 
-    /// Whether the cancel shortcut is Hex's now: only in Toggle mode, and
-    /// only while something records, so the key stays with every app
-    /// otherwise.
+    /// Whether the cancel shortcut is Hex's now: in Toggle mode or with
+    /// Labs › Cancel in any mode, and only while something records, so the
+    /// key stays with every app otherwise.
     fn wants_cancel(&self) -> bool {
         self.cancels && matches!(self.capture, Capture::Held { .. } | Capture::Locked)
     }
@@ -751,8 +751,8 @@ impl ShortcutState {
         Some(HotkeyEvent::Finish)
     }
 
-    /// One input's transition, keeping Labs › Confirm long cancels' capture
-    /// start in step with the events it produces.
+    /// One input's transition, keeping the capture start in step with the
+    /// events it produces.
     fn update(&mut self, input: Input, now: Instant) -> Option<HotkeyEvent> {
         let event = self.transition(input, now);
         match &event {
@@ -778,11 +778,10 @@ impl ShortcutState {
                 None
             }
             Input::Lost => self.cancel(),
-            // Labs › Confirm long cancels: a long capture's first press asks
-            // and keeps recording.
+            // A long capture's first press asks and keeps recording.
             Input::Cancel if self.wants_cancel() => self
                 .cancel_confirm
-                .press_with_notice((self.confirm_long_cancels)(), now)
+                .press_with_notice(now)
                 .then(|| self.cancel())
                 .flatten(),
             Input::Cancel => None,
@@ -2601,13 +2600,12 @@ mod tests {
         assert_eq!(test.events, [START, Cancel, START, Cancel, START, Finish]);
     }
 
-    /// Labs › Confirm long cancels: past ten seconds, the first cancel press
+    /// Confirm long cancels: past ten seconds, the first cancel press
     /// keeps recording and a second within the window discards it; a short
     /// recording still cancels at once, and so does `hex dictation cancel`.
     #[test]
     fn a_long_toggled_recording_needs_a_second_cancel() {
         let mut test = Test::with(toggle_with_cancel());
-        test.state.confirm_long_cancels = || true;
         test.tap();
         test.now += Duration::from_secs(2);
         test.input(Input::Cancel);

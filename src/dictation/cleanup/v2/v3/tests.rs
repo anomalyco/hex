@@ -473,3 +473,120 @@ fn default_install_requires_the_pin_and_a_valid_schema_three_config() {
         assert!(!super::super::is_installed(folder));
     }
 }
+
+#[test]
+fn prefix_deletion_promotes_sentence_start_without_breaking_lowercase_or_locked_surfaces() {
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+
+    for (raw, deleted_prefix, expected) in [
+        ("Like look at the diff.", 1, "Look at the diff."),
+        (
+            "I mean, you should check that.",
+            2,
+            "You should check that.",
+        ),
+        ("Like if I want to run it.", 1, "If I want to run it."),
+        ("Let's wait, let's go ahead.", 2, "Let's go ahead."),
+        ("like look at the diff.", 1, "look at the diff."),
+        ("Like useState is better.", 1, "useState is better."),
+        ("Like iPhone builds pass.", 1, "iPhone builds pass."),
+        ("Like macOS runners pass.", 1, "macOS runners pass."),
+        ("Like src/main.rs failed.", 1, "src/main.rs failed."),
+        (
+            "Like https://example.com loaded.",
+            1,
+            "https://example.com loaded.",
+        ),
+        ("Like foo_bar works.", 1, "foo_bar works."),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        if deleted_prefix == 1 {
+            logits[0].action = [0.; 15];
+            logits[0].action[3] = 20.;
+        } else {
+            logits[0].action = [0.; 15];
+            logits[0].action[8] = 20.;
+            for row in &mut logits[1..deleted_prefix - 1] {
+                row.action = [0.; 15];
+                row.action[9] = 20.;
+            }
+            logits[deleted_prefix - 1].action = [0.; 15];
+            logits[deleted_prefix - 1].action[10] = 20.;
+        }
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn prose_false_code_spans_stay_as_heard_while_real_code_and_gated_spans_work() {
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+
+    for (raw, span_range) in [
+        ("blank fill blank file rule", 0..4),
+        ("tuple variant would be great", 0..2),
+        ("why did tokens rose rise?", 2..4),
+        ("why did token count rise?", 2..4),
+        ("weird extra slash icon", 1..4),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        for i in span_range.clone() {
+            logits[i].span = [0.; 11];
+            logits[i].span[if i == span_range.start { 7 } else { 8 }] = 20.;
+        }
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            raw,
+            "{raw}"
+        );
+    }
+
+    for (raw, span_range, expected) in [
+        ("open foo slash bar now", 1..4, "open foo/bar now"),
+        ("edit src slash main dot rs", 1..6, "edit src/main.rs"),
+        ("call camel case tuple variant", 1..5, "call tupleVariant"),
+        ("call use state here", 1..3, "call useState here"),
+    ] {
+        let atoms = Atoms::new(raw);
+        let mut logits = keep(atoms.items.len());
+        for i in span_range.clone() {
+            logits[i].span = [0.; 11];
+            logits[i].span[if i == span_range.start { 7 } else { 8 }] = 20.;
+        }
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected,
+            "{raw}"
+        );
+    }
+
+    // Even a valid ITN grammar span ("use state") stays literal when its BIO
+    // posterior falls below min_span_prob.
+    let atoms = Atoms::new("call use state");
+    let mut logits = keep(3);
+    logits[1].span = [-20.; 11];
+    logits[1].span[0] = 1.0;
+    logits[1].span[7] = 0.8;
+    logits[2].span = [-20.; 11];
+    logits[2].span[0] = 0.8;
+    logits[2].span[8] = 1.1;
+    assert_eq!(
+        decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+            .unwrap()
+            .0,
+        "call use state"
+    );
+}

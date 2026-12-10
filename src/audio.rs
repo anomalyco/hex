@@ -3,6 +3,7 @@
 //! devices changed.
 
 pub(crate) mod airpods_stereo;
+mod backup;
 #[cfg(target_os = "macos")]
 pub(crate) mod browser_media;
 mod call_input;
@@ -48,6 +49,8 @@ mod wasapi_capture;
 
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+pub(crate) use backup::take_stand_in as take_backup_stand_in;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use devices::input_device_names;
 pub use devices::{InputDevices, input_devices};

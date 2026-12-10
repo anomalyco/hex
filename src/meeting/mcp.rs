@@ -202,6 +202,7 @@ present), start time, duration, status, transcript kind, participants, and wheth
                 query: args.query,
                 limit: args.limit.unwrap_or(20) as usize,
                 include_in_progress: args.include_in_progress.unwrap_or(true),
+                tag: None,
             },
             now_ms(),
         ))
@@ -228,6 +229,7 @@ and fuzzy for speech-recognition errors (Dax/DAX/Dacks).",
                 fuzzy: args.fuzzy.unwrap_or(true),
                 include_in_progress: args.include_in_progress.unwrap_or(true),
                 vocabulary: self.vocabulary(),
+                tag: None,
             },
             now_ms(),
         ))

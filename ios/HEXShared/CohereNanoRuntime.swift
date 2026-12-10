@@ -119,8 +119,11 @@ nonisolated final class CohereNanoRuntime: @unchecked Sendable {
             let text = try autoreleasepool {
                 try transcribeChunk(chunk, languageTokenID: languageTokenID)
             }
-            if !text.isEmpty {
-                parts.append(text)
+            // A pair of quotes the model wrapped a whole chunk in goes before the chunks are
+            // joined, so each one is still read as the raw model text (#3716).
+            let unwrapped = CohereNanoFrontend.unwrapped(text)
+            if !unwrapped.isEmpty {
+                parts.append(unwrapped)
             }
         }
         return CohereNanoFrontend.joinTranscripts(parts)

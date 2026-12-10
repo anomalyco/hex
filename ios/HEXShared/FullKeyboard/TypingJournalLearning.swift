@@ -109,7 +109,32 @@ nonisolated struct TypingJournalDictationOutcome: Codable, Equatable, Sendable {
     var at: TimeInterval
 }
 
+/// A word-level typing fix as Typing insights lists it under Words you fix most.
+nonisolated struct TypingJournalFix: Identifiable, Equatable, Sendable {
+    var typed: String
+    var final: String
+    var count: Int
+
+    var id: String { "\(typed)\u{0}\(final)" }
+    var label: String { "\(typed) → \(final)" }
+}
+
 extension TypingJournalSnapshot {
+    /// Word fixes counted under Words you fix most in Typing insights, most frequent first.
+    var typingFixes: [TypingJournalFix] {
+        struct Pair: Hashable {
+            let typed: String
+            let final: String
+        }
+        var counts: [Pair: Int] = [:]
+        for correction in corrections where correction.isTypingFix {
+            counts[Pair(typed: correction.typed, final: correction.final), default: 0] += 1
+        }
+        return counts
+            .map { TypingJournalFix(typed: $0.key.typed, final: $0.key.final, count: $0.value) }
+            .sorted { $0.count == $1.count ? $0.label < $1.label : $0.count > $1.count }
+    }
+
     /// Fixes Hex applies to dictation, before the ones you switched off.
     var learnedDictationFixes: [DictationLearnedFix] {
         DictationLearningRule.learned(from: dictationFixes)
@@ -269,5 +294,11 @@ extension TypingJournalCorrection {
     /// mind ("Sunda" → "Saturday") teaches nothing, in a journal written before this check too.
     var teaches: Bool {
         kind != .retyped || TypingLearning.isSlip(typed: typed, final: final, language: language)
+    }
+
+    /// Whether this correction counts as a word fix (excluding undone or kept-as-typed
+    /// rejections and non-slip retypes) under Words you fix most.
+    var isTypingFix: Bool {
+        kind != .undone && kind != .keptTyped && teaches
     }
 }

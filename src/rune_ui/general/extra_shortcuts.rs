@@ -19,6 +19,15 @@ const MODE_MENUS: [&str; MAX_EXTRA_DICTATION_SHORTCUTS] = [
     "extra-dictation-mode-4",
 ];
 
+/// The select menus for the rows' dictation modes (Labs › Each shortcut picks
+/// a mode), in row order.
+const DICTATION_MODE_MENUS: [&str; MAX_EXTRA_DICTATION_SHORTCUTS] = [
+    "extra-dictation-dictation-mode-1",
+    "extra-dictation-dictation-mode-2",
+    "extra-dictation-dictation-mode-3",
+    "extra-dictation-dictation-mode-4",
+];
+
 /// The extra shortcuts' rows: one per saved row, then Add while there is
 /// room for another.
 pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
@@ -42,6 +51,7 @@ fn extra_row(ui: &Ui, p: Paint, index: usize, layer: &mut Vec<El>) -> CardRow {
         .center_y()
         .child(keys_button(ui, p, target))
         .children(mode_select(ui, p, index, binding, layer))
+        .children(dictation_mode_select(ui, p, index, layer))
         .child(icon_button(
             p,
             &format!("remove-extra-dictation-{index}"),
@@ -106,6 +116,59 @@ fn mode_select(
             ui.update(|settings| {
                 if let Some(row) = settings.extra_dictation_hotkeys.get_mut(index) {
                     row.mode = trigger;
+                }
+            });
+        },
+        layer,
+    ))
+}
+
+/// Labs › Each shortcut picks a mode: row `index`'s dictation mode, in place
+/// of the mode matching the app in front. The first choice keeps today's
+/// behaviour; the saved rows stay while the lab is off.
+fn dictation_mode_select(ui: &Ui, p: Paint, index: usize, layer: &mut Vec<El>) -> Option<El> {
+    if !crate::labs::shortcut_picks_mode() {
+        return None;
+    }
+    let menu = *DICTATION_MODE_MENUS.get(index)?;
+    let modes: Vec<String> = ui
+        .settings
+        .dictation_processing
+        .modes
+        .iter()
+        .map(|mode| mode.name.clone())
+        .collect();
+    let saved = ui
+        .settings
+        .extra_dictation_hotkeys
+        .get(index)?
+        .dictation_mode
+        .clone();
+    let selected = saved
+        .and_then(|name| modes.iter().position(|mode| *mode == name).map(|at| at + 1))
+        .unwrap_or(0);
+    let labels: Vec<String> = std::iter::once(tr("The app's mode").to_owned())
+        .chain(modes)
+        .collect();
+    Some(quiet_select(
+        ui,
+        p,
+        Menu::Pick(menu),
+        format!("{menu}-control"),
+        tr("Dictation mode"),
+        labels,
+        selected,
+        move |ui: &mut Ui, choice| {
+            ui.update(|settings| {
+                let name = choice.checked_sub(1).and_then(|picked| {
+                    settings
+                        .dictation_processing
+                        .modes
+                        .get(picked)
+                        .map(|mode| mode.name.clone())
+                });
+                if let Some(row) = settings.extra_dictation_hotkeys.get_mut(index) {
+                    row.dictation_mode = name;
                 }
             });
         },

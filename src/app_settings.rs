@@ -38,6 +38,7 @@ mod typing_speed;
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
+pub(crate) use dictation_defaults::{any_detect_configured, any_english_configured};
 pub use dictation_defaults::{
     clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
 };
@@ -1176,12 +1177,14 @@ impl AppSettings {
             }),
             extra_dictation_modes: std::array::from_fn(|index| self.extra_dictation_mode(index)),
             cancel: self.active_cancel_hotkey().map(HotkeyBinding::runtime),
+            cancel_any_mode: self.cancel_in_any_mode(),
         }
     }
 
-    /// The cancel shortcut while it takes effect: in Toggle mode only.
+    /// The cancel shortcut while it takes effect: in Toggle mode, or in
+    /// every trigger mode while Labs › Cancel in any mode is on.
     pub fn active_cancel_hotkey(&self) -> Option<&HotkeyBinding> {
-        (self.shortcut_mode == crate::dictation::ShortcutMode::Toggle)
+        (self.shortcut_mode == crate::dictation::ShortcutMode::Toggle || self.cancel_in_any_mode())
             .then_some(&self.cancel_hotkey)
     }
 

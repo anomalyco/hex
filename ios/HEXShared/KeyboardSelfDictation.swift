@@ -15,6 +15,10 @@ nonisolated struct KeyboardSelfDictation {
         case speechModel
         /// Hex found Apple has no speech model for the language on this iPhone.
         case languageUnavailable
+        /// The keyboard's WebKit page has no microphone or no audio at all
+        /// (`KeyboardCaptureAvailability`): iOS Lockdown Mode turns `getUserMedia` and Web Audio
+        /// off, so nothing the keyboard does can record. Dictation in Hex still works.
+        case webCapture
         /// Hex saw the keyboard open it for a dictation, whatever the keyboard's reason.
         case openedHex
     }
@@ -74,6 +78,9 @@ nonisolated struct KeyboardSelfDictation {
            now.timeIntervalSince(handed.at) < Self.recentWindow {
             return handed.reason
         }
+        // Before the speech model and memory: without WebKit's microphone no model helps, and the
+        // tap can say so with Open Hex instead of failing through the capture.
+        if KeyboardCaptureAvailability(defaults: defaults).isUnavailable { return .webCapture }
         let languages = LanguageSettings(defaults: defaults)
         if languages.keyboardNeedsHex(now: now) {
             return languages.keyboardLanguageUnavailable ? .languageUnavailable : .speechModel

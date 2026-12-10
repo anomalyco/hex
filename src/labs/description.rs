@@ -17,9 +17,6 @@ impl Feature {
             Self::FasterLiveText => {
                 "Show live words sooner, and paste the text from the same shorter lookahead, at a little more GPU work"
             }
-            Self::FailureNotices => {
-                "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
-            }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
@@ -28,6 +25,9 @@ impl Feature {
                 "Changing the keyboard language switches to the speech model you picked for it"
             }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
+            Self::CancelAnyMode => {
+                "Cancel discards a dictation in every trigger mode (cancel_hotkey), including a double-tap lock, not only in Toggle"
+            }
             Self::PauseBrowser => "Also pause the browser while dictating, with Pause media",
             Self::ShareShortcut => "Let apps such as Discord see the dictation shortcut too",
             Self::UnloadIdle => {
@@ -48,6 +48,12 @@ impl Feature {
             }
             Self::FillerWords => {
                 "Remove filler words such as um and uh from dictations, without an AI model"
+            }
+            Self::TechWords => {
+                "Write common tech terms the standard way in English dictations, without an AI model: spoken letters such as \"a p i\" become API, \"prs\" becomes PRs, and \"github\" becomes GitHub. Your vocabulary's spellings win"
+            }
+            Self::ItalianCleanup => {
+                "Remove hesitations such as ehm and mmm from Italian dictations and fix accent and apostrophe slips such as perchè, pò, and qual'è, without an AI model"
             }
             Self::CleanUpWithAppleIntelligence => {
                 "Fix clearly misheard words and things you correct out loud in each dictation, using Apple Intelligence on this Mac"
@@ -135,6 +141,9 @@ impl Feature {
             Self::HideMenuBarIcon => {
                 "Hide Hex's menu bar icon; shortcuts keep working, and opening Hex again shows Settings"
             }
+            Self::StartInMenuBar => {
+                "Open Hex's window only from the menu bar icon: a launch, from the Finder or at login, keeps the window closed even with the Dock icon shown. Setup and the first-run tour still open it (macOS)"
+            }
             Self::GnomeClipboardRestore => {
                 "Put the previous clipboard back after a paste on GNOME Wayland, through the XWayland clipboard while XWayland is running"
             }
@@ -171,8 +180,8 @@ impl Feature {
             Self::DropTranscribe => {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
-            Self::PasteLastPicker => {
-                "Tap Paste Last for the newest dictation or annotation, hold it to pick another, and see dictations, annotations, screenshots, and recordings together in History (macOS)"
+            Self::KeepCancelledWords => {
+                "Keep what you said in History, labeled Cancelled, when you cancel a dictation instead of discarding it (macOS)"
             }
             Self::ApiProcessing => {
                 "Let apps using Hex's local API ask for text with Global mode's replacements, corrections, rewriting, and transformations applied"
@@ -189,9 +198,6 @@ impl Feature {
             Self::CalendarMenu => {
                 "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording (macOS, with Meetings on and a calendar connected)"
             }
-            Self::CalendarSelectAll => {
-                "Add a Select all or Deselect all button beside the Calendars row in Meetings settings, so every calendar is included or left out at once (macOS)"
-            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
@@ -206,9 +212,6 @@ impl Feature {
             }
             Self::StopPhrase => {
                 "Say a phrase at the end of a hands-free dictation to finish it; the phrase never reaches the pasted text"
-            }
-            Self::ConfirmLongCancels => {
-                "Once a dictation has recorded for 10 seconds, the first press of its cancel shortcut keeps recording and asks, beside the HUD, for a second press; a second press within 3 seconds throws the dictation away. A shorter dictation still cancels at once"
             }
             Self::HoldThroughKeys if cfg!(target_os = "windows") => {
                 "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish. Before that first second a chord still ends it, and a shortcut with a key is unchanged"
@@ -276,9 +279,6 @@ impl Feature {
             Self::MeetingMicrophoneMute => {
                 "Mute Hex's microphone while a meeting records: the call's audio keeps recording and transcribing, and the microphone's packets stay in place as silence until you unmute (macOS)"
             }
-            Self::MeetingIndicatorDisplay => {
-                "Drag the meeting recording indicator to another display and it stays there, in the corner nearest where you let go. Off, it stays on the primary display (macOS and Windows)"
-            }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in a meeting instead of all computer audio (labs.meeting_audio_source_choice); a chosen source that isn't playing records silence until it returns"
             }
@@ -321,6 +321,12 @@ impl Feature {
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
             }
+            Self::BackupMicrophone => {
+                "When the saved microphone opens but delivers only digital silence (a wireless receiver whose transmitter is off), that dictation records from the backup (labs.backup_microphone_device, System default by default) with no audio lost; every dictation checks the saved microphone again (macOS)"
+            }
+            Self::DictationMic => {
+                "Let `hex dictation start --mic <name>` and `toggle --mic <name>` record that one dictation from a connected microphone, for a foot pedal or a script, without changing the saved microphone (macOS)"
+            }
             Self::AirPodsDirectCapture => {
                 "Capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP on Linux, keeping stereo A2DP playback active, preserving pre-press speech from AirPods hardware memory, and restoring stem media controls after release; off, zero background sockets or threads run (Linux)"
             }
@@ -330,8 +336,26 @@ impl Feature {
             Self::MeetingLifecycleEvents => {
                 "For apps using Hex's local API: hex status and /control also name a transcribing meeting by its id (a recording or stopping one is always named), and GET /meetings/events?events=lifecycle also sends meeting.starting, meeting.started, meeting.stopping, meeting.transcribing, meeting.discarded, and meeting.failed beside meeting.finished. Only ids leave Hex, never a title, path, transcript, error, or audio. Off, status and the events stream are as before"
             }
+            Self::MeetingTags => {
+                "Add, change, or remove your own tags on any finished recording from its detail, older meetings included. Typing suggests tags you used before, and a tag that doesn't exist yet is added right there. The Recordings list gains a tag filter beside search, and search matches tags too. Tags are also written to the exported Markdown as YAML frontmatter (tags:), while Hex still owns the file or merges only that key into one you edited. Off, the pane and new exports are as before, and tags already saved stay in each recording"
+            }
+            Self::MeetingRetranscribe => {
+                "Meetings › ⋯ › Transcribe again runs a finished meeting's saved audio through your speech model once more, in a language you pick, for a meeting recorded with the wrong language. The model already loaded for dictation does the work between dictations, so dictation keeps priority. The transcript it replaces, with its summary and chapters, is kept as Previous until the meeting expires, and Restore previous transcript swaps them back. The new transcript rebuilds speaker names, clears the summary and chapters it no longer matches (a summary is written again when meetings are summarized automatically), and updates the exported Markdown unless you edited it. Only while the meeting's audio is still kept. Also hex meetings retranscribe. Off, meetings are transcribed once as before"
+            }
             Self::HorizonTyping => {
                 "In Omnissa Horizon's Mac client, type each dictation into the remote session one paced key at a time instead of pasting it, so it lands even where the deployment turns off clipboard redirection. Typing is slower than a paste, and a character your Mac's keyboard layout can't type may arrive differently in the session. Off, Horizon gets a clipboard paste as before (macOS)"
+            }
+            Self::HistoryActions => {
+                "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes, without changing what History stored"
+            }
+            Self::VocabularySpellings => {
+                "After a whole-clip run of a model that takes no vocabulary (Cohere Transcribe 2 and 2 Nano, GigaAM, SenseVoice, Granite CTC, or Apple Speech on a Mac), replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. These models take no prompt or term list, so a name without a Misheard as spelling still comes out as the model hears it, live text is left as heard, and Vocabulary boost Off turns the replacement off. Off, these models ignore the vocabulary as before"
+            }
+            Self::SoundAlikeVocabulary => {
+                "After a whole-clip run of any model, write a Vocabulary term where the transcript spelled it another way: a name the model capitalized mid-sentence that is spelled the same once accents and interchangeable spellings are evened out (Zofie as Žofie, Stacy as Stacey), or in English sounds the same and is at most two letters away (Jeff as Geoff), and a compound such as OpenCode, TypeGPU or kubectl split into two or three words (hive mind as HiveMind, cube cuttle as kubectl). Words in URLs, paths and identifiers, words another term spells, and words two terms fit equally are left as heard. Text can't hear the audio, so a lowercase ordinary word is never changed. Vocabulary boost Off turns it off, and live text is left as heard"
+            }
+            Self::ShortcutPicksMode => {
+                "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
             }
         }
     }

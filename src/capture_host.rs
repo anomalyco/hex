@@ -98,7 +98,9 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, pen_on, toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
@@ -201,6 +203,9 @@ const SAMPLE_RATE: u32 = 16_000;
 const MAX_CAPTURE: Duration = Duration::from_secs(8 * 60 * 60);
 /// How long shutdown waits for capture threads, inside the quit deadline.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// The least grace a later shutdown join still gets after an earlier one used
+/// the deadline, so a slow thread can't make the next join's warning a lie.
+const RETENTION_GRACE: Duration = Duration::from_millis(250);
 /// Captures being written at once: the one finishing plus those queued
 /// behind it. A start beyond this is refused.
 const MAX_FINISHING: usize = 2;
@@ -1400,8 +1405,12 @@ impl CaptureHost {
             routes.stop(deadline);
         }
         if let Some((nudge, retention)) = self.retention.take() {
+            // Dropping the nudge disconnects the thread at once. Give it a
+            // floor of grace: an earlier join that ran out the deadline must
+            // not turn its clean exit into a false "did not stop in time".
             drop(nudge);
-            join_by(retention, deadline, "capture-retention");
+            let grace = deadline.max(Instant::now() + RETENTION_GRACE);
+            join_by(retention, grace, "capture-retention");
         }
         lock(&self.outcomes).retire();
     }
@@ -2407,131 +2416,20 @@ impl CaptureShortcut {
     }
 }
 
-use capsule_keys::takes;
-pub use capsule_keys::{CapsuleKey, CapsuleKeys, EditKey, TextStep};
+pub use capsule_keys::{
+    CapsuleKey, CapsuleKeyGrab, CapsuleKeys, EditKey, TextStep, capsule_key, picking, suggesting,
+    take_keys,
+};
+// Only the macOS/Windows key taps read these.
+#[cfg_attr(target_os = "linux", allow(unused_imports))]
+pub use capsule_keys::{list_open, popover_open};
+// The Windows hook is the only reader of `takes_text`.
+#[cfg_attr(not(target_os = "windows"), allow(unused_imports))]
+pub use capsule_keys::takes_text;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-pub use capsule_keys::{ListTap, list_key};
+pub use capsule_keys::{ListTap, list_key, wants_escape};
 
-type OnCapsuleKey = Arc<dyn Fn(CapsuleKey) + Send + Sync>;
-
-struct KeyGrab {
-    id: u64,
-    keys: CapsuleKeys,
-    on_key: OnCapsuleKey,
-}
-
-static GRAB: Mutex<Option<KeyGrab>> = Mutex::new(None);
-static GRABS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// [`GRAB`]'s keys for the tap, without its lock: 0 none, then
-/// [`keys_code`].
-static GRAB_KEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-fn keys_code(keys: Option<CapsuleKeys>) -> u8 {
-    match keys {
-        None => 0,
-        Some(CapsuleKeys::Picker) => 1,
-        Some(CapsuleKeys::List) => 4,
-        // The tap reads both the same way: [`takes`] tells them apart.
-        Some(CapsuleKeys::Suggest { .. } | CapsuleKeys::Arrows { .. }) => 6,
-    }
-}
-
-fn grab() -> std::sync::MutexGuard<'static, Option<KeyGrab>> {
-    GRAB.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-/// The capsule takes `keys` until the guard drops; [`CapsuleKeyGrab::set`]
-/// changes them. Each key goes to `on_key` on the listener's thread or, for
-/// the open list, the tap's: it must not block. A newer grab replaces an
-/// older one.
-pub fn take_keys(
-    keys: CapsuleKeys,
-    on_key: impl Fn(CapsuleKey) + Send + Sync + 'static,
-) -> CapsuleKeyGrab {
-    let id = GRABS.fetch_add(1, Ordering::Relaxed) + 1;
-    *grab() = Some(KeyGrab {
-        id,
-        keys,
-        on_key: Arc::new(on_key),
-    });
-    GRAB_KEYS.store(keys_code(Some(keys)), Ordering::Release);
-    CapsuleKeyGrab(id)
-}
-
-/// The capsule's keys; see [`take_keys`].
-#[must_use = "the capsule lets the keys go when this drops"]
-pub struct CapsuleKeyGrab(u64);
-
-impl CapsuleKeyGrab {
-    pub fn set(&self, keys: CapsuleKeys) {
-        let mut grab = grab();
-        if let Some(current) = grab.as_mut().filter(|grab| grab.id == self.0) {
-            current.keys = keys;
-            GRAB_KEYS.store(keys_code(Some(keys)), Ordering::Release);
-        }
-    }
-}
-
-impl Drop for CapsuleKeyGrab {
-    fn drop(&mut self) {
-        let mut grab = grab();
-        if grab.as_ref().is_some_and(|grab| grab.id == self.0) {
-            *grab = None;
-            GRAB_KEYS.store(0, Ordering::Release);
-        }
-    }
-}
-
-/// Whether the capsule's picker is open.
-pub fn picking() -> bool {
-    GRAB_KEYS.load(Ordering::Acquire) == keys_code(Some(CapsuleKeys::Picker))
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-/// Whether the capsule takes Escape from the listener: only the picker
-/// (the open list takes it at the tap).
-pub fn wants_escape() -> bool {
-    GRAB_KEYS.load(Ordering::Acquire) == keys_code(Some(CapsuleKeys::Picker))
-}
-
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-/// Whether the open list takes every key press at the tap.
-pub fn list_open() -> bool {
-    GRAB_KEYS.load(Ordering::Acquire) == keys_code(Some(CapsuleKeys::List))
-}
-
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-/// Whether the capsule's suggestions show, taking the capture shortcut.
-pub fn suggesting() -> bool {
-    GRAB_KEYS.load(Ordering::Acquire)
-        == keys_code(Some(CapsuleKeys::Suggest {
-            cycle: false,
-            search: false,
-        }))
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-/// Whether the capsule takes text now: the open list, or suggestions the
-/// pointer moved onto (`CapsuleKeys::Suggest { search: true, .. }`). The
-/// Windows hook is its only reader: the macOS tap reads the character itself.
-pub fn takes_text() -> bool {
-    grab().as_ref().is_some_and(|grab| match grab.keys {
-        CapsuleKeys::List => true,
-        CapsuleKeys::Suggest { search, .. } | CapsuleKeys::Arrows { search } => search,
-        CapsuleKeys::Picker => false,
-    })
-}
-
-/// Hands `key` to the capsule if its keys include it; false otherwise.
-pub fn capsule_key(key: CapsuleKey) -> bool {
-    let on_key = grab()
-        .as_ref()
-        .filter(|grab| takes(grab.keys, &key))
-        .map(|grab| grab.on_key.clone());
-    on_key.map(|on_key| on_key(key)).is_some()
-}
-
-// `ListTap` and `list_key` live in `capsule_keys`.
+// The key grab and its state live in `capsule_keys`.
 
 /// Waits for `thread` until `deadline`, then leaves it running.
 fn join_by(thread: JoinHandle<()>, deadline: Instant, name: &str) {

@@ -7,6 +7,7 @@
 //! Tracks the live transcript already covered count for nothing.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hound::WavReader;
@@ -29,6 +30,24 @@ pub(super) struct Run {
     id: u64,
     /// Audio the tracks finished before the current one cover.
     base_ms: u64,
+    /// A run of its own (Transcribe meetings again) counts here instead of
+    /// in the recorder's `/control` progress.
+    sink: Option<Arc<Counters>>,
+}
+
+/// Transcribed and total milliseconds of one run that reports on its own.
+#[derive(Debug, Default)]
+pub(in crate::meeting) struct Counters {
+    done_ms: AtomicU64,
+    total_ms: AtomicU64,
+}
+
+impl Counters {
+    /// Transcribed and total milliseconds, once the total is known.
+    pub(in crate::meeting) fn snapshot(&self) -> Option<(u64, u64)> {
+        let total = self.total_ms.load(Ordering::Acquire);
+        (total > 0).then(|| (self.done_ms.load(Ordering::Relaxed).min(total), total))
+    }
 }
 
 impl Run {
@@ -55,7 +74,31 @@ impl Run {
             .sum();
             TOTAL_MS.store(total, Ordering::Release);
         }
-        Self { id, base_ms: 0 }
+        Self {
+            id,
+            base_ms: 0,
+            sink: None,
+        }
+    }
+
+    /// Counts a run that reads both tracks again into `sink`, leaving the
+    /// recorder's progress alone.
+    pub(super) fn into_sink(
+        directory: &Path,
+        manifest: &MeetingManifest,
+        sink: Arc<Counters>,
+    ) -> Self {
+        let total = [&manifest.system.file, &manifest.microphone.file]
+            .into_iter()
+            .map(|file| duration_ms(&directory.join(file)))
+            .sum();
+        sink.done_ms.store(0, Ordering::Relaxed);
+        sink.total_ms.store(total, Ordering::Release);
+        Self {
+            id: 0,
+            base_ms: 0,
+            sink: Some(sink),
+        }
     }
 
     /// Passes a chunk's transcription through, counting the chunk done.
@@ -67,8 +110,10 @@ impl Run {
     /// A chunk of the current track that ends `end` 16 kHz samples in is
     /// transcribed.
     fn chunk_done(&self, end: usize) {
-        if self.owns() {
-            let done = self.base_ms + end as u64 * 1_000 / CHUNK_RATE;
+        let done = self.base_ms + end as u64 * 1_000 / CHUNK_RATE;
+        if let Some(sink) = &self.sink {
+            sink.done_ms.fetch_max(done, Ordering::Relaxed);
+        } else if self.owns() {
             DONE_MS.fetch_max(done, Ordering::Relaxed);
         }
     }
@@ -76,13 +121,15 @@ impl Run {
     /// The current track is finished; the next counts from where it ended.
     pub(super) fn track_done(&mut self, file: &Path) {
         self.base_ms += duration_ms(file);
-        if self.owns() {
+        if let Some(sink) = &self.sink {
+            sink.done_ms.fetch_max(self.base_ms, Ordering::Relaxed);
+        } else if self.owns() {
             DONE_MS.fetch_max(self.base_ms, Ordering::Relaxed);
         }
     }
 
     fn owns(&self) -> bool {
-        RUN.load(Ordering::Acquire) == self.id
+        self.sink.is_none() && RUN.load(Ordering::Acquire) == self.id
     }
 }
 
@@ -119,6 +166,7 @@ mod tests {
         let mut run = Run {
             id: RUN.fetch_add(1, Ordering::AcqRel) + 1,
             base_ms: 0,
+            sink: None,
         };
         TOTAL_MS.store(4_000, Ordering::Release);
         run.chunk_done(16_000);

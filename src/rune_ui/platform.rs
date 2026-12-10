@@ -678,8 +678,15 @@ pub(super) enum MeetingRequest {
         id: String,
         title: String,
     },
+    /// Replace a finished meeting's tags (Labs › Meeting tags).
+    SetTags {
+        id: String,
+        tags: Vec<String>,
+    },
     Trash(String),
     Summarize(String),
+    /// Labs › Transcribe meetings again: start, cancel, restore, or dismiss.
+    Retranscribe(crate::meeting::retranscribe::Request),
     Reveal(crate::meeting::RevealTarget),
     RevealFolder,
     ChooseFolder,

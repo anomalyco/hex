@@ -103,7 +103,7 @@ pub fn prepare_visuals(
     if selected.is_empty() {
         return None;
     }
-    let (mut annotated_frames, autocrop) = autocrop::annotate_and_crop(
+    let (annotated_frames, autocrop) = autocrop::annotate_and_crop(
         selected,
         baseline,
         crop_settings,
@@ -118,19 +118,25 @@ pub fn prepare_visuals(
     let keyframes: Vec<model::Keyframe> =
         annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
     let contact_sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-    render::stamp_keyframe_badges(&mut annotated_frames);
-    let contact_sheet_webp = crate::contact_sheet::encode(&contact_sheet).ok()?;
-    let frame_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
+    // Overlap single-threaded WebP encoding with per-frame badge stamping and PNG encoding,
+    // dropping each frame buffer as soon as its PNG completes.
+    let (contact_sheet_webp, frame_pngs) = std::thread::scope(|scope| {
         let workers: Vec<_> = annotated_frames
-            .iter()
+            .into_iter()
             .map(|(kf, frame)| {
-                scope.spawn(move || render::encode_png(frame).ok().map(|b| (kf.file.clone(), b)))
+                scope.spawn(move || {
+                    render::encode_stamped_keyframe_png(frame, &kf)
+                        .ok()
+                        .map(|b| (kf.file, b))
+                })
             })
             .collect();
-        workers
+        let sheet = crate::contact_sheet::encode(&contact_sheet).ok()?;
+        let pngs = workers
             .into_iter()
             .map(|w| w.join().ok().flatten())
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<Vec<_>>>()?;
+        Some((sheet, pngs))
     })?;
     Some(PreparedVisuals {
         keyframes,
@@ -528,6 +534,8 @@ pub fn finalize_capture_bundle_for_config(
             let times: Vec<u64> = preview.iter().map(|(k, _)| k.t).collect();
             let decoded = movie_frames_at(movie, &times, video_offset_ms, 0).unwrap_or_default();
             if duration_ms >= 20_000 {
+                // `RgbaFrame::rgba` is `Arc<Vec<u8>>`, so caching decoded frames shares pixel
+                // storage with zero upfront copy while speculative visuals render.
                 let cache = if marks_fill {
                     Vec::new()
                 } else {
@@ -663,10 +671,126 @@ fn mark_transcript_pending(bundle_dir: &Path, bundle: &ScrawlBundle) {
     }
 }
 
+/// A mark or click placed on a display capture, and when: its box in capture points, or a point
+/// (a zero-size box).
+struct Ink {
+    t: u64,
+    bounds: [f64; 4],
+}
+
+/// Where the ink on a display capture landed: the topmost app window in the nearest window
+/// snapshot at or before it. `None` for a dock, menu bar or nameless window.
+fn ink_window<'a>(
+    ink: &Ink,
+    windows: &'a [crate::model::WindowSnapshot],
+) -> Option<&'a crate::model::WindowEntry> {
+    let snapshot = windows.iter().rev().find(|s| s.t <= ink.t)?;
+    let [x0, y0, x1, y1] = ink.bounds;
+    let center_x = (x0 + x1) / 2.0;
+    let center_y = (y0 + y1) / 2.0;
+    snapshot.windows.iter().find(|w| {
+        let [wx, wy, ww, wh] = w.bounds;
+        let app_layer = w.layer == 0 || (1..=crate::windows::PANEL_LAYER_MAX).contains(&w.layer);
+        app_layer
+            && w.layer != 20
+            && w.layer != 24
+            && !w.app.is_empty()
+            && center_x >= f64::from(wx)
+            && center_x <= f64::from(wx + ww)
+            && center_y >= f64::from(wy)
+            && center_y <= f64::from(wy + wh)
+    })
+}
+
+/// The window most of a display capture's ink landed in, when that's at least [`INK_SHARE`] of it:
+/// drawing on Deadbolt's floating card makes the capture about Deadbolt, not whatever app was
+/// frontmost. Captures with no marks or clicks are left alone.
+fn ink_target(
+    target: &TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) -> Option<crate::model::WindowEntry> {
+    if target.mode != CaptureMode::Display || windows.is_empty() {
+        return None;
+    }
+    let width = target.frame.width.max(1.0);
+    let height = target.frame.height.max(1.0);
+    let mut ink: Vec<Ink> = Vec::new();
+    for mark in marks {
+        // A flag is a moment, not ink on anything.
+        if mark.shape == Shape::Flag {
+            continue;
+        }
+        let [x0, y0, x1, y1] = mark.box_norm;
+        ink.push(Ink {
+            t: mark.t0,
+            bounds: [
+                f64::from(x0) * width,
+                f64::from(y0) * height,
+                f64::from(x1) * width,
+                f64::from(y1) * height,
+            ],
+        });
+    }
+    for event in events {
+        let (t, x, y) = match event {
+            InteractionEvent::Click { t, x, y, .. }
+            | InteractionEvent::Point { t, x, y, .. }
+            | InteractionEvent::Scroll { t, x, y, .. } => (*t, *x, *y),
+            InteractionEvent::Drag { t, x0, y0, .. } => (*t, *x0, *y0),
+            _ => continue,
+        };
+        let (x, y) = (f64::from(x) * width, f64::from(y) * height);
+        ink.push(Ink {
+            t,
+            bounds: [x, y, x, y],
+        });
+    }
+    if ink.is_empty() {
+        return None;
+    }
+    let mut landed: Vec<(u32, usize, crate::model::WindowEntry)> = Vec::new();
+    for item in &ink {
+        let Some(window) = ink_window(item, windows) else {
+            continue;
+        };
+        match landed.iter_mut().find(|(id, _, _)| *id == window.id) {
+            Some((_, count, _)) => *count += 1,
+            None => landed.push((window.id, 1, window.clone())),
+        }
+    }
+    let (_, count, window) = landed
+        .into_iter()
+        .max_by_key(|(id, count, _)| (*count, *id))?;
+    (count * 100 >= ink.len() * INK_SHARE).then_some(window)
+}
+
+/// The share of a display capture's ink that makes a window its subject, in percent.
+const INK_SHARE: usize = 70;
+
+/// Names the window most of a display capture's ink landed in, when there is one (see
+/// [`ink_target`]).
+fn promote_display_target(
+    target: &mut TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) {
+    let Some(window) = ink_target(target, marks, events, windows) else {
+        return;
+    };
+    target.app = Some(window.app);
+    target.bundle_id = window.bundle_id;
+    if !window.title.is_empty() {
+        target.window_title = Some(window.title);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_bundle_from_parts(
     bundle_dir: &Path,
-    target: TargetInfo,
+    mut target: TargetInfo,
     duration_ms: u64,
     frames: Vec<RgbaFrame>,
     strokes: Vec<Stroke>,
@@ -697,6 +821,9 @@ pub fn build_bundle_from_parts(
             frame: None,
         });
     }
+    // Ink drawn on a floating panel names that panel's app (Deadbolt's card), not whatever app
+    // was frontmost when the display capture began.
+    promote_display_target(&mut target, &marks, &events, &extras.activity.windows);
     let bench = std::env::var_os("SCRAWL_BENCH").is_some();
     let started = std::time::Instant::now();
     let selected = select_keyframes(
@@ -730,6 +857,7 @@ pub fn build_bundle_from_parts(
     let (keyframes, autocrop, selected_at, annotated_at, rendered_at, output) = if matches_prepared
     {
         drop(frames);
+        extras.full_frames = None;
         let mut prep = extras.prepared.take().unwrap();
         let keyframes: Vec<model::Keyframe> = selected.into_iter().map(|(kf, _)| kf).collect();
         let selected_at = std::time::Instant::now();
@@ -750,7 +878,7 @@ pub fn build_bundle_from_parts(
             frames.truncate(1);
             frames.pop()
         };
-        let selected = match &extras.full_frames {
+        let selected = match extras.full_frames.take() {
             Some(decode) if !selected.is_empty() => {
                 let times: Vec<u64> = selected.iter().map(|(k, _)| k.t).collect();
                 match decode(&times) {
@@ -1087,5 +1215,318 @@ mod tests {
         assert_eq!(merged[1].1.t_ms, 2_000);
         assert_eq!(merged[2].1.width, 160);
         assert_eq!(merged[2].1.t_ms, 3_000);
+    }
+
+    #[test]
+    fn prepare_visuals_shares_decoded_rgba_without_duplicating_and_matches_serial() {
+        let kf = |index: usize, t: u64| model::Keyframe {
+            index,
+            t,
+            reason: model::KeyframeReason::Click,
+            file: format!("frames/frame-{index:02}.png"),
+            event: "tap".into(),
+            said: None,
+            mark_id: None,
+            cursor: None,
+        };
+        let make_frame = |t: u64, seed: u8| {
+            let pixels: Vec<u8> = (0..(240 * 180 * 4))
+                .map(|i| seed.wrapping_add((i % 211) as u8))
+                .collect();
+            RgbaFrame::new(t, 240, 180, pixels)
+        };
+        let decoded = vec![
+            make_frame(1_000, 10),
+            make_frame(10_000, 90),
+            make_frame(20_000, 170),
+        ];
+        let snapshots: Vec<Vec<u8>> = decoded.iter().map(|f| (*f.rgba).clone()).collect();
+        let cache = decoded.clone();
+        for (a, b) in cache.iter().zip(&decoded) {
+            assert!(std::sync::Arc::ptr_eq(&a.rgba, &b.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&a.rgba), 2);
+        }
+        let preview: Vec<_> = [1_000_u64, 10_000, 20_000]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                (
+                    kf(i + 1, t),
+                    RgbaFrame::new(t, 16, 12, vec![0; 16 * 12 * 4]),
+                )
+            })
+            .collect();
+        let (merged, matched) = merge_full_keyframes(preview, decoded);
+        assert_eq!(matched, 3);
+        for (cached, (_, frame)) in cache.iter().zip(&merged) {
+            assert!(std::sync::Arc::ptr_eq(&cached.rgba, &frame.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 2);
+        }
+        let target = TargetInfo {
+            mode: CaptureMode::Window,
+            display_id: 1,
+            window_id: Some(7),
+            app: Some("App".into()),
+            bundle_id: None,
+            window_title: None,
+            frame: model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 180.0,
+                scale: 1.0,
+            },
+        };
+        let cached_ptrs: Vec<_> = cache
+            .iter()
+            .map(|f| std::sync::Arc::as_ptr(&f.rgba))
+            .collect();
+        let prepared = prepare_visuals(
+            merged,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("prepared visuals");
+
+        // Cached decoded frames remain untouched and return to unique ownership.
+        for ((cached, &orig_ptr), orig_bytes) in cache.iter().zip(&cached_ptrs).zip(&snapshots) {
+            assert_eq!(std::sync::Arc::as_ptr(&cached.rgba), orig_ptr);
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 1);
+            assert_eq!(cached.rgba.as_slice(), orig_bytes.as_slice());
+        }
+
+        // Order and bytes match serial contact-sheet + stamped PNG rendering.
+        let mut reference: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let expected_sheet = crate::contact_sheet::encode(
+            &render::render_contact_sheet_for_duration(25_000, &reference),
+        )
+        .unwrap();
+        assert_eq!(prepared.contact_sheet_webp, expected_sheet);
+        render::stamp_keyframe_badges(&mut reference);
+        let expected_pngs: Vec<_> = reference
+            .iter()
+            .map(|(k, f)| (k.file.clone(), render::encode_png(f).unwrap()))
+            .collect();
+        assert_eq!(prepared.frame_pngs.len(), expected_pngs.len());
+        for ((got_file, got_png), (exp_file, exp_png)) in
+            prepared.frame_pngs.iter().zip(&expected_pngs)
+        {
+            assert_eq!(got_file, exp_file);
+            let got_rgba = render::decode_png(std::io::Cursor::new(got_png)).unwrap();
+            let exp_rgba = render::decode_png(std::io::Cursor::new(exp_png)).unwrap();
+            assert_eq!(
+                (got_rgba.width, got_rgba.height),
+                (exp_rgba.width, exp_rgba.height)
+            );
+            assert_eq!(got_rgba.rgba.as_slice(), exp_rgba.rgba.as_slice());
+        }
+
+        // Uniquely owned frames match serial encoding byte-for-byte (both WebP and PNGs).
+        let unique_selected: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let unique_prepared = prepare_visuals(
+            unique_selected,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("unique prepared visuals");
+        assert_eq!(unique_prepared.contact_sheet_webp, expected_sheet);
+        assert_eq!(unique_prepared.frame_pngs, expected_pngs);
+
+        // Cache lookup returns the original Arc allocation without copying.
+        let lookup = movie_keyframes_with_cache(PathBuf::from("unused.mp4"), 0, cache);
+        let fetched = lookup(&[20_000, 1_000]).unwrap();
+        assert_eq!(fetched.len(), 2);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[0].rgba), cached_ptrs[2]);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[1].rgba), cached_ptrs[0]);
+        assert_eq!(std::sync::Arc::strong_count(&fetched[0].rgba), 1);
+    }
+
+    fn display() -> TargetInfo {
+        TargetInfo {
+            mode: CaptureMode::Display,
+            app: Some("OpenCode".into()),
+            bundle_id: Some("anomaly.opencode-rune".into()),
+            window_title: Some("OpenCode".into()),
+            window_id: None,
+            display_id: 1,
+            frame: crate::model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 1000.0,
+                height: 500.0,
+                scale: 2.0,
+            },
+        }
+    }
+
+    fn window(
+        id: u32,
+        app: &str,
+        bundle: &str,
+        bounds: [i32; 4],
+        layer: i32,
+    ) -> crate::model::WindowEntry {
+        crate::model::WindowEntry {
+            id,
+            app: app.into(),
+            bundle_id: Some(bundle.into()),
+            regular: layer == 0,
+            title: format!("{app} window"),
+            bounds,
+            layer,
+            frontmost: false,
+        }
+    }
+
+    fn ink_mark(id: &str, t0: u64, box_norm: [f32; 4]) -> Mark {
+        Mark {
+            id: id.into(),
+            strokes: Vec::new(),
+            t0,
+            t1: t0 + 200,
+            box_norm,
+            shape: Shape::Circle,
+            from: None,
+            to: None,
+            pin: None,
+            on: None,
+            description: String::new(),
+            frame: None,
+        }
+    }
+
+    #[test]
+    fn ink_on_an_accessory_apps_card_names_that_app() {
+        let deadbolt = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let opencode = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = vec![
+            crate::model::WindowSnapshot {
+                t: 0,
+                windows: vec![deadbolt.clone(), opencode.clone()],
+            },
+            // Deadbolt's card was dismissed at 5.437 s.
+            crate::model::WindowSnapshot {
+                t: 5_437,
+                windows: vec![opencode.clone()],
+            },
+        ];
+        // Four marks on the card (centres inside 520..970 × 120..460), one on the editor behind.
+        let marks = vec![
+            ink_mark("m1", 581, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 900, [0.70, 0.50, 0.72, 0.52]),
+            ink_mark("m3", 1_400, [0.80, 0.60, 0.82, 0.62]),
+            ink_mark("m4", 1_804, [0.55, 0.30, 0.57, 0.32]),
+            ink_mark("m5", 2_000, [0.10, 0.10, 0.12, 0.12]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("Deadbolt"));
+        assert_eq!(target.bundle_id.as_deref(), Some("com.thoughtbot.deadbolt"));
+        assert_eq!(target.window_title.as_deref(), Some("Deadbolt window"));
+        assert_eq!(target.mode, CaptureMode::Display, "still a display capture");
+        // A click is ink too, and a click on the card after it closed lands on the editor.
+        let clicks = vec![crate::model::InteractionEvent::Click {
+            t: 6_000,
+            x: 0.6,
+            y: 0.2,
+            button: None,
+            label: None,
+            role: None,
+        }];
+        let mut later = display();
+        promote_display_target(&mut later, &[], &clicks, &windows);
+        assert_eq!(later.bundle_id.as_deref(), Some("anomaly.opencode-rune"));
+    }
+
+    #[test]
+    fn ink_split_between_windows_promotes_neither() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let editor = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card, editor],
+        }];
+        let marks = vec![
+            ink_mark("m1", 100, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 200, [0.10, 0.10, 0.12, 0.12]),
+            ink_mark("m3", 300, [0.20, 0.20, 0.22, 0.22]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(
+            target.app.as_deref(),
+            Some("OpenCode"),
+            "one of three is not most"
+        );
+        // A window capture, or ink with no snapshot at all, is left alone.
+        let mut window_capture = display();
+        window_capture.mode = CaptureMode::Window;
+        promote_display_target(&mut window_capture, &marks, &[], &windows);
+        assert_eq!(window_capture.app.as_deref(), Some("OpenCode"));
+        let mut never = display();
+        promote_display_target(&mut never, &[], &[], &windows);
+        assert_eq!(never.app.as_deref(), Some("OpenCode"));
+    }
+
+    #[test]
+    fn a_flag_is_a_moment_not_ink() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card],
+        }];
+        let mut flag = ink_mark("f1", 100, [0.0, 0.0, 1.0, 1.0]);
+        flag.shape = Shape::Flag;
+        let mut target = display();
+        promote_display_target(&mut target, &[flag], &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("OpenCode"));
     }
 }

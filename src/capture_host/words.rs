@@ -8,10 +8,9 @@ use std::path::Path;
 use std::sync::Weak;
 #[cfg(not(target_os = "macos"))]
 use std::sync::mpsc;
+
 #[cfg(not(target_os = "macos"))]
-use std::thread;
-#[cfg(not(target_os = "macos"))]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use color_eyre::eyre::{Result, eyre};
 use scrawl_capture::audio::RecordedAudio;
@@ -390,14 +389,7 @@ fn transcribe_words(
 
 #[cfg(not(target_os = "macos"))]
 fn wait_for_dictation_idle() -> Result<()> {
-    let started = Instant::now();
-    while crate::transcription::engine::dictation_busy()
-        && !crate::desktop::process_exit::quitting()
-        && started.elapsed() < WORD_DICTATION_WAIT
-    {
-        thread::sleep(Duration::from_millis(50));
-    }
-    if crate::desktop::process_exit::quitting() {
+    if !crate::transcription::engine::wait_for_dictation_transcription(WORD_DICTATION_WAIT) {
         return Err(eyre!("Hex is quitting"));
     }
     Ok(())

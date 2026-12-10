@@ -19,6 +19,9 @@ import CoreGraphics
 nonisolated enum KeyboardFlicks {
     /// Settings › Keyboard › Key flicks, set by the keyboard view from the App Group.
     nonisolated(unsafe) static var isEnabled = true
+    /// Settings › Labs › Numbers on row 1 (off by default, `experiments.rowOneNumbers`): an
+    /// iPhone's top-row letters carry 1 to 0 the same way, without the iPad's rows 2 and 3.
+    nonisolated(unsafe) static var onPhone = false
 
     /// No change below this pull (pt).
     static let start: CGFloat = 8
@@ -71,6 +74,20 @@ nonisolated enum KeyboardFlicks {
                     keys[i].flick = flicks[n]
                 }
             }
+        }
+    }
+
+    /// The digits over an iPhone's row 1 only (Settings › Labs › Numbers on row 1): ten letters,
+    /// 1 to 0 in their columns. Rows 2 and 3 and the 123 page keep their letters and symbols, so
+    /// the phone's keys flick numbers and nothing else.
+    static func addPhoneDigits(to keys: inout [KeyboardKey], layer: KeyboardLayer) {
+        guard layer == .letters else { return }
+        let letters = keys.indices
+            .filter { keys[$0].row == 0 && keys[$0].shifted == nil && keys[$0].character?.first?.isLetter == true }
+            .sorted { keys[$0].frame.minX < keys[$1].frame.minX }
+        guard letters.count == digits.count else { return }
+        for (n, i) in letters.enumerated() {
+            keys[i].flick = digits[n]
         }
     }
 }

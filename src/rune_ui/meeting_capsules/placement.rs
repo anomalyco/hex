@@ -1,6 +1,6 @@
 //! Where a capsule's window rests, and the drag that moves it: the corner
 //! placement every capsule shares, and a release that lands in a corner of the
-//! display under the pointer while Labs › Indicator on any display is on.
+//! display under the pointer.
 
 use super::*;
 
@@ -33,10 +33,10 @@ impl Capsule {
         }
     }
 
-    /// A release: the corner it lands in, and, while Labs › Indicator on any
-    /// display is on, the display under the pointer. Landing on the display
-    /// it was dragged on glides as before; landing on another display jumps
-    /// there, because a glide is measured within one display.
+    /// A release: the corner it lands in, and the display under the pointer.
+    /// Landing on the display it was dragged on glides as before; landing on
+    /// another display jumps there, because a glide is measured within one
+    /// display.
     fn release(
         &mut self,
         shift: &Shift,
@@ -89,20 +89,14 @@ impl Capsule {
                 }
                 let display =
                     elsewhere.map_or_else(|| self.display.clone(), |landing| Some(landing.display));
-                // Off, every release is the one display it was always measured
-                // on, so nothing here changes its display.
                 self.settle(Anchor { corner, display }, tx);
             }
         }
     }
 
-    /// Where a release lands on any display, while Labs › Indicator on any
-    /// display is on: the corner of the display under the pointer nearest
-    /// where the capsule's centre would coast to rest.
+    /// Where a release lands on any display: the corner of the display under
+    /// the pointer nearest where the capsule's centre would coast to rest.
     fn elsewhere(&self, offset: (f32, f32), velocity: (f32, f32)) -> Option<screen::Landing> {
-        if !anywhere() {
-            return None;
-        }
         let displays = (self.displays)(self.scale.get())?;
         screen::release(
             &displays,
@@ -166,39 +160,8 @@ pub(super) fn place_capsule(
     handle.set_align(align, inset);
 }
 
-/// Pins a capsule's window to the display `display` names while Labs ›
-/// Indicator on any display is on; `None` is the primary display. Off, the
-/// window is put back on the primary display explicitly, so turning the lab
-/// off mid-session moves a capsule that was pinned to another display back
-/// instead of leaving it there while releases measure the primary display. A
-/// session that never turns the lab on asks for the display the overlay
-/// opened on anyway.
+/// Pins a capsule's window to the display `display` names; `None` is the
+/// primary display.
 pub(super) fn place_on(handle: &OverlayHandle<Capsule>, display: Option<&str>) {
-    handle.set_display(screen::placed_target(
-        crate::labs::meeting_indicator_display(),
-        display,
-    ));
-}
-
-#[cfg(test)]
-thread_local! {
-    /// A test's answer for Labs › Indicator on any display, which this
-    /// process's switch cannot turn on for the other OS's tests.
-    static ANYWHERE: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
-/// A test's answer for whether a release may land on any display.
-#[cfg(test)]
-pub(super) fn force_anywhere(on: Option<bool>) {
-    ANYWHERE.set(on);
-}
-
-/// Whether a release may land on any display (Labs › Indicator on any
-/// display), as this process's switches hold it.
-fn anywhere() -> bool {
-    #[cfg(test)]
-    if let Some(on) = ANYWHERE.with(Cell::get) {
-        return on;
-    }
-    crate::labs::meeting_indicator_display()
+    handle.set_display(screen::target(display));
 }

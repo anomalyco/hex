@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, eyre};
 
 use super::CaptureInstant;
-use super::interruption;
 use super::open::{InputOpenResult, OpenRequest, SelectedFallback, open_configured_input};
 use super::recovery::{MICROPHONE_RETRY_INITIAL, MICROPHONE_RETRY_MAX, MicrophoneRecovery};
 use super::routes::input_route_generation;
 use super::stream::{
     AudioInput, AudioInputEvent, Opened, STREAM_PROVEN_UPTIME, Selection, VoicePath,
 };
+use super::{backup, interruption};
 
 type Opener = Arc<dyn Fn(&OpenRequest) -> Result<Opened> + Send + Sync>;
 
@@ -190,6 +190,9 @@ pub struct RecoveringAudioInput {
     input: Option<AudioInput>,
     delivery: StreamDelivery,
     device_override: Option<String>,
+    /// `hex dictation start --mic`: the microphone one capture records from,
+    /// as named, in place of the selection and `device_override`.
+    capture_device: Option<String>,
     selected_device: Option<String>,
     voice_isolation: VoiceIsolation,
     /// The resolved microphone last installed, kept while the stream is
@@ -235,7 +238,7 @@ impl RecoveringAudioInput {
         selected_device: Option<&str>,
     ) -> Self {
         let mut input = Self::closed(device_override, selection_revision, selected_device);
-        let opened = open_configured_input(&OpenRequest {
+        let request = OpenRequest {
             stereo_hfp: true,
             device_override: device_override.map(str::to_owned),
             selected_device: selected_device.map(str::to_owned),
@@ -247,7 +250,13 @@ impl RecoveringAudioInput {
             voice_processing: input.voice_isolation.enabled(),
             voice_processing_fallback: false,
             allow_direct_airpods: true,
-        })
+        };
+        let opened = backup::open_checked(
+            &request,
+            backup::configured(),
+            &open_configured_input,
+            &backup::resolves_to_bluetooth,
+        )
         .and_then(|opened| match opened {
             Opened::Input(input) => Ok(*input),
             Opened::Unchanged { .. } => Err(eyre!("nothing was open to keep")),
@@ -282,6 +291,7 @@ impl RecoveringAudioInput {
             input: None,
             delivery: StreamDelivery::Unobserved,
             device_override: device_override.map(str::to_owned),
+            capture_device: None,
             selected_device: selected_device.map(str::to_owned),
             voice_isolation: VoiceIsolation::from_enabled(crate::labs::voice_isolation()),
             resolved_device: None,
@@ -567,6 +577,28 @@ impl RecoveringAudioInput {
         }
     }
 
+    /// Pins the microphone opens use to `device`, as named and never passed
+    /// over, or with `None` goes back to the selection. The caller closes a
+    /// stream on another device before pinning; unpinning an open stream
+    /// resolves the selection again once capture is idle.
+    pub fn pin_capture_device(&mut self, device: Option<String>) {
+        if self.capture_device == device {
+            return;
+        }
+        let unpinned = device.is_none();
+        self.capture_device = device;
+        // An open in flight was for the other device.
+        self.replacement = None;
+        if unpinned && self.input.is_some() {
+            self.recovery.request_route_check(Instant::now());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_device_for_test(&self) -> Option<&str> {
+        self.capture_device.as_deref()
+    }
+
     pub fn request_selection(&mut self, revision: u64, selected_device: Option<&str>) {
         if self.device_override.is_some() || revision == self.active_revision {
             return;
@@ -668,6 +700,7 @@ impl RecoveringAudioInput {
         // failed stream with nothing open is resolved again as well: a lid
         // opening must reach the built-in microphone at once.
         if self.device_override.is_none()
+            && self.capture_device.is_none()
             && self.replacement.is_none()
             && (self.input.is_some() || self.recovery.blocks_audio())
         {
@@ -790,7 +823,10 @@ impl RecoveringAudioInput {
         let voice_isolation_skipped = self.voice_isolation.enabled() && renegotiate_rate;
         let request = OpenRequest {
             stereo_hfp: true,
-            device_override: self.device_override.clone(),
+            device_override: self
+                .capture_device
+                .clone()
+                .or_else(|| self.device_override.clone()),
             selected_device: self.selected_device.clone(),
             fallback: SelectedFallback::AfterRetries,
             keep,
@@ -803,9 +839,12 @@ impl RecoveringAudioInput {
         };
         self.route_generation = (self.route_generation_source)();
         let opener = self.opener.clone();
+        let backup = backup::configured();
         let (sender, receiver) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let result = opener(&request).map_err(|error| format!("{error:#}"));
+            let result =
+                backup::open_checked(&request, backup, &*opener, &backup::resolves_to_bluetooth)
+                    .map_err(|error| format!("{error:#}"));
             let _ = sender.send((revision, result));
         });
         self.replacement = Some(PendingReplacement {
@@ -815,11 +854,12 @@ impl RecoveringAudioInput {
     }
 
     /// While the open input stands in for a saved microphone that would not
-    /// open, or that is not listed where the OS doesn't report new devices,
+    /// open or delivered only silence (Labs › Backup microphone), or that is
+    /// not listed where the OS doesn't report new devices,
     /// looks for it again with bounded backoff. A device change looks at once.
     fn after_resolving(&mut self, now: Instant) {
         let look_again = match self.input.as_ref().map(|input| input.selection) {
-            Some(Selection::Unopenable) => true,
+            Some(Selection::Unopenable | Selection::Silent) => true,
             Some(Selection::Unlisted | Selection::LidClosed) => !self.reports_new_devices,
             Some(Selection::InUse) | None => false,
         };

@@ -136,6 +136,87 @@ fn settings_rows_follow_each_os() {
     assert!(!out.state.settings.clean_up_what_i_say);
 }
 
+/// The cleanup tagger reads only English, and a multilingual model left on
+/// Detect skips it: the row says it is paused instead of reading on over
+/// words it leaves as heard. Another language keeps the section's own
+/// "English only".
+#[test]
+fn clean_up_says_it_is_paused_while_the_language_is_detect() {
+    let mut rt = runtime("output", true, TALL_SIZE);
+    let description = "Removes ums and repeats, and writes numbers, emails, and links as text";
+    assert!(
+        texts_under(&rt, "clean-up-output")
+            .iter()
+            .any(|text| text == description)
+    );
+
+    rt.state.settings.transcription.language = "auto".into();
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        copy.iter()
+            .any(|text| text == "Paused: dictation language is Detect"),
+        "{copy:?}"
+    );
+    assert!(!copy.iter().any(|text| text == description), "{copy:?}");
+
+    rt.state.settings.transcription.language = "es".into();
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == "English only"), "{copy:?}");
+    assert!(
+        !copy
+            .iter()
+            .any(|text| text == "Paused: dictation language is Detect")
+    );
+
+    // English, with a keyboard layout on Detect: that layout's dictations
+    // are skipped, and the row says when (#3767).
+    let skipped = "Skipped when the dictation language is Detect";
+    rt.state.settings.transcription.language = "en".into();
+    let layout = crate::app_settings::KeyboardModelChoice {
+        model: crate::transcription::models::TranscriptionModelId::Qwen3Asr17B,
+        language: "auto".into(),
+    };
+    let switching = &mut rt.state.settings.keyboard_model_switching;
+    switching
+        .mappings
+        .insert("com.apple.keylayout.ABC".into(), layout);
+    switching.enabled = true;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == skipped), "{copy:?}");
+    rt.state.settings.keyboard_model_switching.enabled = false;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == description), "{copy:?}");
+
+    // Russian, with a layout on Detect and nothing English: paused, though
+    // the dictation's own language is not Detect.
+    rt.state.settings.transcription.language = "ru".into();
+    rt.state.settings.keyboard_model_switching.enabled = true;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        copy.iter()
+            .any(|text| text == "Paused: dictation language is Detect"),
+        "{copy:?}"
+    );
+    rt.state.settings.keyboard_model_switching.enabled = false;
+
+    // Off, it makes no claim either way.
+    rt.state.settings.transcription.language = "auto".into();
+    rt.state.settings.clean_up_what_i_say = false;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        !copy
+            .iter()
+            .any(|text| text == "Paused: dictation language is Detect")
+    );
+    assert!(copy.iter().any(|text| text == description), "{copy:?}");
+}
+
 #[test]
 fn a_listener_notice_reads_apart_from_a_dictation_failure() {
     let mut rt = runtime("portal", true, TALL_SIZE);
@@ -804,6 +885,28 @@ fn the_cancel_shortcut_shows_in_toggle_and_restores_escape() {
     assert!(portal.find("cancel-hotkey").is_none());
 }
 
+/// Labs › Cancel in any mode: Hold shows the cancel row too, with the key
+/// the person saved (issue 3399).
+#[test]
+fn the_cancel_shortcut_shows_in_hold_while_cancel_any_mode_is_on() {
+    use crate::app_settings::{HotkeyBinding, HotkeyKey};
+    let mut rt = runtime("mac-settings", true, PANE_SIZE);
+    assert!(rt.find("cancel-shortcut").is_none(), "Hold has no cancel");
+    rt.state.settings.labs.cancel_any_mode = true;
+    rt.state.settings.cancel_hotkey = HotkeyBinding {
+        modifiers: Default::default(),
+        key: Some(HotkeyKey {
+            code: 105,
+            label: "F13".into(),
+        }),
+    };
+    refresh(&mut rt);
+    assert!(rt.find("cancel-shortcut").is_some(), "the lab shows it");
+    assert!(rt.find("cancel-hotkey").is_some());
+    // The row offers Reset because the saved key is not Escape.
+    assert!(rt.find("restore-cancel-shortcut").is_some());
+}
+
 #[test]
 fn general_shows_advanced_options_without_asking() {
     let rt = runtime("mac-settings", true, PANE_SIZE);
@@ -1389,12 +1492,64 @@ fn meetings_switch_between_recordings_and_settings() {
 #[test]
 fn a_meeting_recording_error_can_be_dismissed() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
-    rt.state.meetings.runtime_error = Some("Browser call: Access is denied.".into());
+    crate::rune_ui::meeting_failed(
+        &mut rt.state,
+        crate::rune_ui::MeetingFailureKind::Recording,
+        "Browser call: Access is denied.".into(),
+    );
     refresh(&mut rt);
     assert!(rt.find("meeting-runtime-error").is_some());
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Meeting could not be recorded.")
+    );
     tap(&mut rt, "meeting-runtime-error/dismiss");
     assert_eq!(rt.state.meetings.runtime_error, None);
     assert!(rt.find("meeting-runtime-error").is_none());
+}
+
+#[test]
+fn meeting_failure_headlines_distinguish_recording_from_transcription() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    crate::rune_ui::meeting_failed(
+        &mut rt.state,
+        crate::rune_ui::MeetingFailureKind::Transcription,
+        "Design sync: transcription failed: output truncated".into(),
+    );
+    refresh(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Meeting could not be transcribed. Your audio is saved."),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text == "Meeting could not be recorded."),
+        "{shown:?}"
+    );
+
+    let mut rt = runtime("meetings-failed", true, PANE_SIZE);
+    let failed = rt
+        .state
+        .meetings
+        .meetings
+        .iter_mut()
+        .find(|m| m.id == "preview-failed")
+        .unwrap();
+    failed.has_saved_audio = true;
+    refresh(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Meeting could not be transcribed. Your audio is saved."),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "Recording failed."));
 }
 
 #[test]
@@ -1692,35 +1847,34 @@ fn a_connected_calendar_saves_reminders_and_lists_meetings() {
     assert_eq!(rt.state.open, Some(Menu::Calendars));
 }
 
-/// Labs › Select all calendars puts one bulk button beside the Calendars
-/// select; off by default, it adds nothing.
+/// The Calendars menu ends with Select all or Deselect all, so every
+/// calendar is included or left out at once; the row at rest is the select
+/// alone.
 #[test]
-fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
+fn the_calendars_menu_saves_every_calendar_at_once() {
     let mut rt = runtime("meetings-calendar", true, (980.0, 2600.0));
     assert!(
-        rt.find("calendar-select-all").is_none(),
-        "the lab is off by default"
-    );
-    assert!(
         rt.find("calendar-calendars-controls").is_none(),
-        "off, the row is the select alone"
+        "no permanent bulk button beside the select"
     );
-    rt.update(|ui, _| ui.settings.labs.calendar_bulk_select = true);
-    refresh(&mut rt);
-    assert!(rt.find("calendar-select-all").is_some());
     assert!(texts(&rt).iter().any(|text| text == "2 of 3 calendars"));
+    tap(&mut rt, "calendar-calendars-control-trigger");
+    assert_eq!(rt.state.open, Some(Menu::Calendars));
     assert!(texts(&rt).iter().any(|text| text == "Select all"));
 
-    tap(&mut rt, "calendar-select-all");
+    tap(&mut rt, "calendar-calendars-control-select-all");
     assert_eq!(
         rt.state.settings.meetings.calendar.excluded_calendars,
         Vec::<String>::new()
     );
     assert!(texts(&rt).iter().any(|text| text == "All calendars"));
-    assert!(texts(&rt).iter().any(|text| text == "Deselect all"));
+    assert!(
+        texts(&rt).iter().any(|text| text == "Deselect all"),
+        "the menu stays open with the bulk choice flipped"
+    );
 
     // A stale exclusion that names no current calendar leaves every current
-    // calendar included, so the button still offers Deselect all.
+    // calendar included, so the menu still offers Deselect all.
     rt.update(|ui, _| {
         ui.settings.meetings.calendar.excluded_calendars = vec!["gone".to_string()];
     });
@@ -1728,7 +1882,7 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     assert!(texts(&rt).iter().any(|text| text == "All calendars"));
     assert!(texts(&rt).iter().any(|text| text == "Deselect all"));
 
-    tap(&mut rt, "calendar-select-all");
+    tap(&mut rt, "calendar-calendars-control-select-all");
     assert_eq!(
         rt.state.settings.meetings.calendar.excluded_calendars,
         vec![
@@ -1740,22 +1894,25 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     );
     assert!(texts(&rt).iter().any(|text| text == "0 of 3 calendars"));
     assert!(texts(&rt).iter().any(|text| text == "Select all"));
+    tap(&mut rt, "calendar-calendars-control-trigger");
+    assert_eq!(rt.state.open, None);
 
     {
-        // An organization's Labs lock hides the bulk-select lab button while
-        // keeping Meetings itself open; the saved setting stays as it was.
+        // An organization's Labs lock leaves the calendar menu open, with its
+        // bulk choice, since neither is a lab any more.
         use crate::policy::{Lock, Policy};
         let _locked = Policy::forced_for_test(Policy::default().with(Lock::Labs));
         refresh(&mut rt);
+        tap(&mut rt, "calendar-calendars-control-trigger");
         assert!(
             rt.find("calendar-calendars-control-trigger").is_some(),
             "Meetings stays open under Lock::Labs"
         );
         assert!(
-            rt.find("calendar-select-all").is_none(),
-            "a locked lab hides the button"
+            rt.find("calendar-calendars-control-select-all").is_some(),
+            "Select all is part of the menu, not a lab"
         );
-        assert!(rt.state.settings.labs.calendar_bulk_select);
+        tap(&mut rt, "calendar-calendars-control-trigger");
     }
     {
         // DisableMeetings closes the Meetings pane to its managed row.
@@ -1770,8 +1927,8 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     }
     refresh(&mut rt);
     assert!(
-        rt.find("calendar-select-all").is_some(),
-        "unlocked, the button is back"
+        rt.find("calendar-calendars-control-trigger").is_some(),
+        "unlocked, the row is back"
     );
 }
 
@@ -1848,6 +2005,84 @@ fn meetings_rename_from_the_title_field() {
     );
     assert_eq!(rt.state.meetings.meetings[1].title, "Arcade launch");
     assert!(rt.state.meetings.renaming.is_none());
+}
+
+/// Labs › Meeting tags: typing part of a tag another recording has and
+/// pressing its suggestion tags this one, and removing it untags it.
+#[test]
+fn meetings_tags_reuse_a_suggestion_and_remove_it() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.settings.labs.meeting_tags = true;
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-edit-tags");
+    assert_eq!(rt.state.meetings.tagging.as_deref(), Some("preview-notes"));
+    rt.state.meetings.tag_draft = TextEdit::new("des");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-suggestion-0");
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        asked(&rt),
+        [PlatformRequest::Meeting(MeetingRequest::SetTags {
+            id: "preview-notes".into(),
+            tags: tags(&["Anomaly Arcade", "Kickoff", "Design"]),
+        })]
+    );
+    assert_eq!(rt.state.meetings.meetings[1].tags.len(), 3);
+    assert!(rt.state.meetings.tag_draft.text.is_empty());
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-remove-tag-1");
+    assert_eq!(
+        rt.state.meetings.meetings[1].tags,
+        tags(&["Anomaly Arcade", "Design"])
+    );
+    tap(&mut rt, "meeting-tags-done");
+    assert!(rt.state.meetings.tagging.is_none());
+}
+
+/// Two quick adds and two quick removes, with no listing in between or a
+/// stale one scanned before the first save: each request builds on the one
+/// before, so no tag is lost or brought back.
+#[test]
+fn meetings_tags_back_to_back_edits_build_on_each_other() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.settings.labs.meeting_tags = true;
+    let stale = rt.state.meetings.meetings.clone();
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-edit-tags");
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    let sent = |rt: &Runtime<Ui>| match asked(rt).last() {
+        Some(PlatformRequest::Meeting(MeetingRequest::SetTags { tags, .. })) => tags.clone(),
+        other => panic!("expected SetTags, got {other:?}"),
+    };
+    rt.state.meetings.tag_draft = TextEdit::new("Acme");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-new");
+    // The feed's next listing was scanned before the save.
+    rt.state.meetings.adopt(Ok(stale.clone()));
+    rt.state.meetings.tag_draft = TextEdit::new("Q3 plan");
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-tag-new");
+    assert_eq!(
+        sent(&rt),
+        tags(&["Anomaly Arcade", "Kickoff", "Acme", "Q3 plan"])
+    );
+    tap(&mut rt, "meeting-remove-tag-0");
+    rt.state.meetings.adopt(Ok(stale));
+    refresh(&mut rt);
+    tap(&mut rt, "meeting-remove-tag-0");
+    assert_eq!(sent(&rt), tags(&["Acme", "Q3 plan"]));
+    assert_eq!(asked(&rt).len(), 4);
+}
+
+/// Off, the pane draws no tags and ignores a saved filter.
+#[test]
+fn meetings_tags_stay_hidden_while_the_lab_is_off() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    rt.state.meetings.tag_filter = Some("Kickoff".into());
+    refresh(&mut rt);
+    assert!(rt.find("meeting-edit-tags").is_none());
+    assert!(rt.find("meeting-tag-filter").is_none());
+    assert_eq!(rt.state.meetings.visible(false).len(), 4);
 }
 
 #[test]
@@ -2458,6 +2693,7 @@ fn platform_goldens() {
     check_golden("meetings-actions", true, PANE_SIZE);
     check_golden("meetings-delete", false, PANE_SIZE);
     check_golden("meetings-rename", true, PANE_SIZE);
+    check_golden("meetings-tags", false, PANE_SIZE);
     check_golden("meetings-empty", false, PANE_SIZE);
     check_golden("meetings-calls", true, PANE_SIZE);
     check_golden("meetings-calls", false, PANE_SIZE);
@@ -3433,7 +3669,7 @@ fn a_lone_lab_card_keeps_half_the_row() {
     // A chip's group can come out even as labs are added and removed, so the
     // lone card is a search that matches exactly one.
     tap(&mut rt, "chip-all");
-    rt.update(|ui, _| ui.lab_store.search = rune::TextEdit::new("failure notices".to_string()));
+    rt.update(|ui, _| ui.lab_store.search = rune::TextEdit::new("stop phrase".to_string()));
     settle(&mut rt);
     let lone: Vec<f32> = rt
         .elements()
@@ -4206,13 +4442,13 @@ fn a_stable_build_offers_only_uninstall_for_an_installed_driver() {
 fn a_stable_build_has_no_dev_only_labs() {
     let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
-    rt.state.settings.labs.paste_last_picker = true;
+    rt.state.settings.labs.voice_remote = true;
     rt.state.settings.experimental.hex_microphone = true;
     refresh(&mut rt);
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
-    assert!(rt.find("lab-paste-last-picker").is_none());
+    assert!(rt.find("lab-voice-remote").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
 }
 

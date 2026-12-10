@@ -130,10 +130,14 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
         pane.action_error
             .as_deref()
             .map(|error| ("action-error", tr("Meeting could not be updated."), error)),
-        meeting
-            .error
-            .as_deref()
-            .map(|error| ("recording-error", tr("Recording failed."), error)),
+        meeting.error.as_deref().map(|error| {
+            let headline = if meeting.has_saved_audio {
+                tr("Meeting could not be transcribed. Your audio is saved.")
+            } else {
+                tr("Recording failed.")
+            };
+            ("recording-error", headline, error)
+        }),
         meeting
             .export_error
             .as_deref()
@@ -150,14 +154,18 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
             .map(|error| ("live-error", tr("Live transcript unavailable."), error)),
     ];
     // The title leads the document and scrolls with it; the bar stays.
-    let mut body = col()
-        .key("detail-body")
-        .gap(24.0)
-        .pt(4.0)
-        .pb(16.0)
-        .child(title);
+    let mut body = col().key("detail-body").gap(24.0).pt(4.0).pb(16.0).child(
+        match super::tags::block(ui, p, meeting) {
+            // Labs › Meeting tags: the tags sit right under the title.
+            Some(tags) => col().key("heading").gap(10.0).child(title).child(tags),
+            None => title,
+        },
+    );
     for (key, title, error) in errors.into_iter().flatten() {
         body = body.child(error_panel(p, key, title, error, Tone::Danger));
+    }
+    if let Some(again) = super::again::panel(ui, p, meeting, layer) {
+        body = body.child(again);
     }
     if !active && meeting.microphone_warning == Some(crate::meeting::TrackWarning::DigitalSilence) {
         body = body.child(error_panel(
@@ -398,7 +406,14 @@ pub(super) fn overflow(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>
         }
         items += 1;
     }
-    if !active && !meeting.notes_running {
+    menu = super::again::menu_items(ui, meeting, menu, &mut items);
+    if !active
+        && !meeting.notes_running
+        && !matches!(
+            meeting.again,
+            Some(crate::meeting::retranscribe::Progress::Running { .. })
+        )
+    {
         if items > 0 {
             menu = menu.separator();
         }

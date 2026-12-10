@@ -7,7 +7,7 @@ use crate::parakeet::DictationWorker;
 use crate::paste::{
     browse::{self, Choice, Nav},
     gesture::{Effect, Gesture},
-    recent::{self, Request, Target},
+    recent::{self, Request, Target, Version},
 };
 use crate::suppression::InputEvent;
 use crate::transcription::engine::TranscriptionEngine;
@@ -17,46 +17,50 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-/// Labs › Paste Last picker as the listener holds it: the picker and the
-/// cancel path's word writer exist only while the lab is on. `sync` runs on
-/// every listener pass, so the switch applies without a restart, and turning
-/// it off drops both (closing an open picker), leaving Paste Last and Cancel
-/// exactly as they are without the lab.
+/// The Paste Last picker, and Labs › Keep cancelled words, as the listener
+/// holds them: the picker always, and the cancel path's word writer only
+/// while Keep cancelled words is on. The picker reads what History already
+/// keeps; it never asks for a cancelled dictation's words to be written.
+/// `sync` runs on every listener pass, so the lab applies without a
+/// restart, and turning it off drops the writer, so a cancel discards its
+/// words again.
 pub(super) struct Lab {
     history: Option<History>,
     engine: Option<Arc<TranscriptionEngine>>,
-    picker: Option<Picker>,
+    picker: Picker,
     writer: Option<super::cancelled_words::Writer>,
+    /// Whether Keep cancelled words is on.
+    keep_cancelled: bool,
 }
 
 impl Lab {
     pub fn new(history: Option<History>, engine: Option<Arc<TranscriptionEngine>>) -> Self {
         Self {
+            picker: Picker::new(history.clone()),
             history,
             engine,
-            picker: None,
             writer: None,
+            keep_cancelled: false,
         }
     }
-    pub fn sync(&mut self, on: bool) {
-        if on {
-            if self.picker.is_none() {
-                self.picker = Some(Picker::new(self.history.clone()));
-            }
-        } else {
-            self.picker = None;
+    pub fn sync(&mut self, keep_cancelled: bool) {
+        self.keep_cancelled = keep_cancelled;
+        if !keep_cancelled {
             self.writer = None;
         }
     }
     pub fn busy(&self) -> bool {
-        self.picker.as_ref().is_some_and(Picker::busy)
+        self.picker.busy()
     }
-    pub fn picker(&mut self) -> Option<&mut Picker> {
-        self.picker.as_mut()
+    pub fn picker(&mut self) -> &mut Picker {
+        &mut self.picker
     }
-    /// Started on the first deliberate cancel after the lab turns on.
+    /// Started on the first deliberate cancel after Keep cancelled words
+    /// turns on, and never while it is off.
     pub fn writer(&mut self) -> Option<&super::cancelled_words::Writer> {
-        self.picker.as_ref()?;
+        if !self.keep_cancelled {
+            return None;
+        }
         if self.writer.is_none() {
             let history = self.history.clone()?;
             let engine = self.engine.clone()?;
@@ -107,7 +111,11 @@ impl Picker {
             && !crate::suppression::secure_input::enabled()
             && binding.key_code.is_some();
         if !can_hold {
-            return worker.paste_recent(Request { id: None, target });
+            return worker.paste_recent(Request {
+                id: None,
+                version: Version::Cleaned,
+                target,
+            });
         }
         let epoch = browse::begin();
         // Read the rows while the key is held, so the picker opens the
@@ -166,8 +174,9 @@ impl Picker {
             self.hold.cancel();
             return match choice {
                 Choice::Cancel => Ok(()),
-                Choice::Item(id) => worker.paste_recent(Request {
+                Choice::Item(id, version) => worker.paste_recent(Request {
                     id: Some(id),
+                    version,
                     target: inv.target,
                 }),
                 Choice::Open(id) => {
@@ -195,6 +204,7 @@ impl Picker {
                 }
                 worker.paste_recent(Request {
                     id: None,
+                    version: Version::Cleaned,
                     target: inv.target,
                 })
             }
@@ -274,8 +284,8 @@ mod tests {
         let held = OPTION_KEY_MASK | SHIFT_KEY_MASK;
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
         let mut lab = Lab::new(None, None);
-        lab.sync(true);
-        let picker = lab.picker().unwrap();
+        lab.sync(false);
+        let picker = lab.picker();
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
         let up = key(v, false, held);
         assert_eq!(picker.hold.edge(up, at(90)), Effect::PasteLatest);
@@ -283,30 +293,36 @@ mod tests {
         assert_eq!(picker.hold.tick(at(1_400)), Effect::Browse);
     }
 
+    /// The picker is there from the listener's first pass, with no lab:
+    /// a hold browses.
     #[test]
-    fn toggling_the_lab_after_start_changes_what_holding_paste_last_does() {
+    fn holding_paste_last_browses_without_a_lab() {
         let binding = RuntimeHotkey {
             modifiers: Default::default(),
             key_code: Some(9),
         };
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
-        // Off at listener start: no picker, so Paste Last repastes.
         let mut lab = Lab::new(None, None);
         lab.sync(false);
-        assert!(lab.picker().is_none() && lab.writer().is_none());
-        // Turned on later: the next pass builds the picker, and a hold browses.
-        lab.sync(true);
-        let picker = lab.picker().expect("picker once the lab is on");
+        let picker = lab.picker();
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
         assert_eq!(picker.hold.tick(at(400)), Effect::Browse);
-        // Off again mid-hold: the picker and its pending hold are gone.
+    }
+
+    /// The picker on for everyone never keeps a cancelled dictation's
+    /// words: only Keep cancelled words asks for its writer, and turning it
+    /// off drops the writer again.
+    #[test]
+    fn only_keep_cancelled_words_keeps_cancelled_words() {
+        let mut lab = Lab::new(None, None);
         lab.sync(false);
-        assert!(lab.picker().is_none() && !lab.busy());
-        // On once more: a fresh gesture, nothing left of the old hold.
+        assert!(!lab.keep_cancelled && lab.writer().is_none());
         lab.sync(true);
-        assert_eq!(
-            lab.picker().unwrap().hold.press(binding, at(600), false),
-            Effect::PasteLatest
+        assert!(lab.keep_cancelled, "the lab asks for the words");
+        lab.sync(false);
+        assert!(
+            !lab.keep_cancelled && lab.writer().is_none(),
+            "off, a cancel discards its words"
         );
     }
 }

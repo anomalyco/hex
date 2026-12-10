@@ -179,7 +179,7 @@ impl Pane {
 
     pub(super) fn live() -> Self {
         Self {
-            enabled: crate::paste::recent::enabled(),
+            enabled: true,
             ..Default::default()
         }
     }

@@ -71,6 +71,11 @@ pub struct ExtraDictationHotkey {
     /// The shortcut; `None` is unbound.
     pub binding: Option<HotkeyBinding>,
     pub mode: ExtraDictationMode,
+    /// The mode (`dictation_processing.modes`'s name) this row's dictations
+    /// use while Labs › Each shortcut picks a mode is on. None matches the app
+    /// in front, as every row did before the lab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation_mode: Option<String>,
 }
 
 impl AppSettings {
@@ -99,6 +104,27 @@ impl AppSettings {
             })
     }
 
+    /// Row `index`'s dictation mode name while it takes effect: macOS, Labs ›
+    /// Each shortcut picks a mode on, the row active, and one of the saved
+    /// modes still carrying that name. Otherwise None, which lets the mode
+    /// matching the app in front choose, as it did before the lab.
+    pub fn extra_dictation_picked_mode(&self, index: usize) -> Option<&str> {
+        if !cfg!(target_os = "macos") || !self.labs.shortcut_picks_mode {
+            return None;
+        }
+        self.active_extra_dictation_hotkey(index)?;
+        let name = self
+            .extra_dictation_hotkeys
+            .get(index)?
+            .dictation_mode
+            .as_deref()?;
+        self.dictation_processing
+            .modes
+            .iter()
+            .any(|mode| mode.name == name)
+            .then_some(name)
+    }
+
     /// Adds an unbound row; `None` while there are already
     /// [`MAX_EXTRA_DICTATION_SHORTCUTS`].
     pub fn add_extra_dictation_hotkey(&mut self) -> Option<usize> {
@@ -118,6 +144,23 @@ impl AppSettings {
         self.extra_dictation_hotkeys.remove(index);
         true
     }
+}
+
+/// Labs › Each shortcut picks a mode: extra shortcut row `index`'s dictation
+/// mode from the settings last applied, while the lab is on. None matches the
+/// app in front.
+#[cfg(target_os = "macos")]
+pub fn extra_dictation_picked_mode(index: usize) -> Option<String> {
+    if !crate::labs::shortcut_picks_mode() {
+        return None;
+    }
+    let hotkeys = super::HOTKEYS.get_or_init(Default::default);
+    let hotkeys = hotkeys.read().unwrap_or_else(|error| error.into_inner());
+    hotkeys
+        .settings
+        .as_ref()?
+        .extra_dictation_picked_mode(index)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -203,6 +246,7 @@ mod tests {
         settings.extra_dictation_hotkeys[index] = ExtraDictationHotkey {
             binding: Some(modifier_only()),
             mode: ExtraDictationMode::DoubleTap,
+            dictation_mode: None,
         };
         assert_eq!(
             settings.extra_dictation_mode(index),
@@ -321,6 +365,87 @@ mod tests {
         }
     }
 
+    /// Labs › Each shortcut picks a mode: a row's saved mode takes effect
+    /// only with the lab on, a bound row, and a mode that still exists; off,
+    /// every row matches the app in front as before.
+    #[test]
+    fn a_rows_picked_mode_needs_its_lab_and_a_saved_mode() {
+        let mut settings = AppSettings::default();
+        let index = settings.add_extra_dictation_hotkey().unwrap();
+        settings.extra_dictation_hotkeys[index].binding = Some(keyed());
+        settings.extra_dictation_hotkeys[index].dictation_mode = Some("Email".into());
+        settings.labs.more_dictation_shortcuts = true;
+        settings.dictation_processing.modes = vec![crate::app_settings::DictationMode {
+            name: "Email".into(),
+            ..Default::default()
+        }];
+        let picked = |settings: &AppSettings| {
+            settings
+                .extra_dictation_picked_mode(index)
+                .map(str::to_owned)
+        };
+        // The lab is off: the row matches the app in front, as before.
+        assert_eq!(picked(&settings), None);
+        settings.labs.shortcut_picks_mode = true;
+        let expected = cfg!(target_os = "macos").then(|| "Email".to_owned());
+        assert_eq!(picked(&settings), expected);
+        // An unbound row has no capture to pick for.
+        settings.extra_dictation_hotkeys[index].binding = None;
+        assert_eq!(picked(&settings), None);
+        settings.extra_dictation_hotkeys[index].binding = Some(keyed());
+        // A mode that was renamed or deleted falls back to matching.
+        settings.dictation_processing.modes[0].name = "Mail".into();
+        assert_eq!(picked(&settings), None);
+        assert_eq!(
+            settings.extra_dictation_hotkeys[index]
+                .dictation_mode
+                .as_deref(),
+            Some("Email"),
+            "the saved name stays"
+        );
+        // Turning the lab off keeps the pick saved and stops using it.
+        settings.dictation_processing.modes[0].name = "Email".into();
+        settings.labs.shortcut_picks_mode = false;
+        assert_eq!(picked(&settings), None);
+        assert_eq!(
+            settings.extra_dictation_hotkeys[index]
+                .dictation_mode
+                .as_deref(),
+            Some("Email")
+        );
+    }
+
+    /// A row's picked mode is written only when it is set, so an existing
+    /// settings file is never rewritten with a null, and it round-trips.
+    #[test]
+    fn a_picked_row_round_trips_and_an_unpicked_one_writes_no_mode() {
+        let unpicked = serde_json::to_value(ExtraDictationHotkey {
+            binding: Some(keyed()),
+            mode: ExtraDictationMode::Tap,
+            dictation_mode: None,
+        })
+        .unwrap();
+        assert!(unpicked.get("dictation_mode").is_none());
+
+        let picked = ExtraDictationHotkey {
+            binding: Some(keyed()),
+            mode: ExtraDictationMode::Tap,
+            dictation_mode: Some("Email".into()),
+        };
+        let saved = serde_json::to_value(&picked).unwrap();
+        assert_eq!(
+            saved["dictation_mode"],
+            serde_json::Value::String("Email".into())
+        );
+        let loaded: ExtraDictationHotkey = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded, picked);
+
+        // A file saved before the lab loads with every row matching its app.
+        let old: ExtraDictationHotkey = serde_json::from_str(r#"{"mode":"tap"}"#).unwrap();
+        assert_eq!(old.dictation_mode, None);
+        assert_eq!(old.mode, ExtraDictationMode::Tap);
+    }
+
     /// At most four rows; removing one frees its place.
     #[test]
     fn adding_stops_at_the_maximum_and_removing_frees_a_place() {
@@ -354,6 +479,7 @@ mod tests {
         settings.extra_dictation_hotkeys[index] = ExtraDictationHotkey {
             binding: Some(keyed()),
             mode: ExtraDictationMode::Tap,
+            dictation_mode: None,
         };
         settings.labs.more_dictation_shortcuts = true;
         let saved = serde_json::to_value(&settings).unwrap();
@@ -387,6 +513,7 @@ mod tests {
             settings.extra_dictation_hotkeys.push(ExtraDictationHotkey {
                 binding: Some(modifier_only()),
                 mode: ExtraDictationMode::DoubleTap,
+                dictation_mode: None,
             });
         }
         settings.repair_extra_dictation_shortcuts();

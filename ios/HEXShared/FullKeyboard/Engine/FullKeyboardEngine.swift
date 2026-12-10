@@ -74,6 +74,7 @@ final class FullKeyboardEngine {
                 suggestionWorker.invalidate()
                 continuationCache = nil
                 wordStartMass = nil
+                stripState.language = nil
                 autocorrect.contextModel = letterOdds
                 primeWordStarts()
             }
@@ -83,18 +84,19 @@ final class FullKeyboardEngine {
     var letterReach: CGFloat = 5
     /// Nats of odds (ln of how many times likelier) a letter needs for each point it claims.
     var letterOddsPerPoint = 0.8
-    private var continuationCache: (prefix: [UInt8], mass: [Double]?)?
+    var continuationCache: (prefix: [UInt8], mass: [Double]?)?
     /// The first letters' frequencies, the costliest to add up (every word), kept apart.
-    private var wordStartMass: [Double]??
+    var wordStartMass: [Double]??
 
-    private(set) var activeAccentMenu: AccentMenu?
-    private var activeAccentTouchID: Int?
+    var activeAccentMenu: AccentMenu?
+    var activeAccentTouchID: Int?
     /// The callout cell under the finger when it opened. Apple's callout keeps the key's own
     /// character selected until the finger moves into another cell (iOS 27.2: held and let go
     /// at the screen's edge, where the callout shifts so another cell is under the finger, it
     /// types the key's own); then the cell under the finger is the one.
     private var accentOpenCell: Int?
     private(set) var suggestions: [KeyboardSuggestion] = []
+    private var stripState = SuggestionStripState()
 
     let suggestionWorker: SuggestionWorker
     private let continuationWorker: SuggestionWorker
@@ -185,10 +187,19 @@ final class FullKeyboardEngine {
     var commaPeriodKeys = false {
         didSet { if commaPeriodKeys != oldValue { rebuildLayout(cause: "comma_period_keys") } }
     }
+    /// Settings › Labs › No comma key: the comma goes and the period stays (KeyboardLayout).
+    var noCommaKey = false {
+        didSet { if noCommaKey != oldValue { rebuildLayout(cause: "no_comma_key") } }
+    }
     /// Settings › Labs › Quick accents (off by default): a held letter's callout opens
     /// on its language's preferred accent (`AccentCatalog.primaryVariant`, Spanish "o" → "ó"),
     /// so letting go types it; sliding into another cell still picks that one.
     var quickAccentsEnabled = false
+
+    /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
+    /// letters page offers `?` and `!` beside `…` (`AccentCatalog.options`), as SwiftKey's
+    /// does and as Android's period already holds them.
+    var periodPunctuation = false
     /// Whether the keys have the number row's band: its switch is on and this is an iPhone (the
     /// iPad keeps Apple's rows; `KeyboardMetrics.for`).
     var hasNumberRow: Bool { showsNumberRow && pad == nil }
@@ -227,6 +238,13 @@ final class FullKeyboardEngine {
     /// switches language (`onLanguageSwipe`) and the cursor slides once the space bar is held
     /// (`trackpadHoldDelay`), as on SwiftKey. With one, a slide before the hold is still a tap.
     var switchesLanguage = false
+    /// Settings › Labs › Hold space to dictate: a still hold on the space bar starts a dictation
+    /// where it moves the cursor (`holdSpace`), and a slide before the hold still switches
+    /// language. Off, the hold is Apple's trackpad.
+    var holdSpaceDictates = false
+    /// Called when a hold on the space bar should dictate (`holdSpaceDictates`), as the Hex key's
+    /// own hold does.
+    var onHoldSpaceDictate: (() -> Void)?
     private(set) var layout = KeyboardLayout(width: 375)
     private(set) var layoutRevision = 0
     private var batchDepth = 0
@@ -396,7 +414,10 @@ final class FullKeyboardEngine {
     var stripDecodeUs = 0
     var spaceDecodeUs = 0
 
-    func refreshSuggestions() {
+    /// `neuralReady`: the typing model's odds for this boundary just arrived
+    /// (`neuralBoundaryReady`). The strip keeps what it shows until the search that reads
+    /// them is done, rather than borrowing the empty left slot first and flickering.
+    func refreshSuggestions(neuralReady: Bool = false) {
         if batchDepth > 0 {
             needsBatchedSuggestionRefresh = true
             return
@@ -405,6 +426,7 @@ final class FullKeyboardEngine {
         syncLearning()
         if let swipeSuggestions {
             if !isSwiping { syncTypingLM(before: swipeLeftContext) }
+            stripState.clear(contextPrefix: nil, layoutRevision: layoutRevision, language: autocorrect.language)
             publishSuggestions(displayed(swipeSuggestions))
             return
         }
@@ -430,18 +452,27 @@ final class FullKeyboardEngine {
         let model = letterOdds
         let prefix = model?.encode(token.lowercased())
         let layoutRevision = layoutRevision
-        // A tap on a strip cell from the previous word must never replace this new buffer.
-        publishSuggestions(displayed(offeringRevert([KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)])))
+        // Keep slots 1–2 visually stable while the background search runs; stale tail taps are
+        // rejected via `stripState` until `finishSuggestions` publishes the current buffer's results.
+        if !neuralReady && suggestionWorker.execution != .immediate {
+            let tail = stripState.carriedTail(
+                before: before, token: token, current: suggestions,
+                layoutRevision: layoutRevision, language: autocorrect.language, display: displayed
+            )
+            let literal = KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)
+            publishSuggestions(displayed(offeringRevert([literal] + tail)))
+        }
+        let needsMass = prefix != nil && continuationCache?.prefix != prefix
         suggestionWorker.submit({
             let started = DispatchTime.now().uptimeNanoseconds
             let results = (mine.run(), theirs?.run())
-            let mass = prefix.flatMap { model?.continuations(after: $0) }
+            let mass: [Double]?? = needsMass ? .some(prefix.flatMap { model?.continuations(after: $0) }) : nil
             return (results, mass, Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000))
         }, completion: { [weak self] result in
             guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision,
                   self.letterOdds === model, self.autocorrect.workingPartner === partner else { return }
             self.stripDecodeUs = result.2
-            if let prefix { self.continuationCache = (prefix, result.1) }
+            if let prefix, let computed = result.1 { self.continuationCache = (prefix, computed) }
             self.autocorrect.preparedSuggestions = result.0.0
             partner?.preparedSuggestions = result.0.1
             defer {
@@ -453,6 +484,7 @@ final class FullKeyboardEngine {
     }
 
     private func finishSuggestions(before: String?, field: KeyboardFieldKind, type: UITextAutocorrectionType?, capitalizes: Bool) {
+        stripState.recordFresh(before: before, layoutRevision: layoutRevision, language: autocorrect.language)
         publishSuggestions(displayed(offeringRevert(autocorrect.suggestions(
             beforeInput: before, field: field, autocorrectionType: type,
             predictionModel: letterOdds, capitalizesNext: capitalizes
@@ -484,6 +516,7 @@ final class FullKeyboardEngine {
            AutocorrectEngine.currentToken(in: typingContext) != nil
             || typingContext.map({ !($0.isEmpty || $0.last == " " || $0.last!.isNewline) }) == true
             || !suggestions.contains(suggestion) { return }
+        if stripState.rejects(suggestion) { return }
         // The strip shows a swipe's readings: mid-swipe they're only shown, after it one
         // takes the swiped word's place.
         if isSwiping { return }
@@ -552,21 +585,6 @@ final class FullKeyboardEngine {
         adaptiveTouch?.forget()
         learning?.didFinish(word: AutocorrectEngine.currentToken(in: typingContext), language: autocorrect.language.rawValue)
         insert(text, source: source)
-    }
-
-    /// The word list's next-letter frequencies after the word being typed, or nil when they
-    /// can't help: inside something that isn't a word, or a word the list doesn't have.
-    func continuationMass(_ model: TypingDecoderModel) -> [Double]? {
-        let before = typingContext ?? ""
-        let token = AutocorrectEngine.currentToken(in: before)
-        if token == nil, let last = before.last, last.isLetter || last.isNumber || last == "'" { return nil }
-        guard let prefix = model.encode((token ?? "").lowercased()) else { return nil }
-        if prefix.isEmpty {
-            if let cached = wordStartMass { return cached }
-            return nil
-        }
-        if let cache = continuationCache, cache.prefix == prefix { return cache.mass }
-        return nil
     }
 
     // MARK: - Touches
@@ -670,8 +688,12 @@ final class FullKeyboardEngine {
         let dx = touch.point.x - touch.startPoint.x
         let dy = touch.point.y - touch.startPoint.y
         guard (dx * dx + dy * dy).squareRoot() <= Self.accentSlop else { return false }
-        guard let options = AccentCatalog.options(for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters),
-              options.count > 1 else { return false }
+        // The 123 and #+= pages keep their own lists: the lab is the letters page's period.
+        let punctuationOnPeriod = periodPunctuation && layerState.layer == .letters
+        guard let options = AccentCatalog.options(
+            for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
+            periodPunctuation: punctuationOnPeriod
+        ), options.count > 1 else { return false }
         if let cell = layout.metrics.accentCellWidth {
             // Docked on an iPad: Apple's iPad menu, two rows, in place of the iPhone's arrangement.
             let arrangement = AccentMenu.padArrangement(options, opensLeft: touch.key.frame.midX > layout.width * 0.52)
@@ -679,7 +701,10 @@ final class FullKeyboardEngine {
                 for: touch.key.frame, arrangement: arrangement, in: layout.width, horizontalInset: layout.horizontalInset,
                 cellWidth: cell, cellHeight: AccentMenu.padCellHeight
             )
-        } else if let arrangement = AccentCatalog.arrangement(for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters) {
+        } else if let arrangement = AccentCatalog.arrangement(
+            for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
+            periodPunctuation: punctuationOnPeriod
+        ) {
             activeAccentMenu = AccentMenu.build(
                 for: touch.key.frame,
                 arrangement: arrangement,
@@ -750,15 +775,23 @@ final class FullKeyboardEngine {
 
         // 1. Active long-press accent picker: horizontal drag selects the alternate character.
         if activeAccentTouchID == id, var menu = activeAccentMenu {
-            let nextIndex = accentIndex(in: menu, at: point)
-            touches[id] = touch
-            if nextIndex != menu.selectedIndex {
-                menu.selectedIndex = nextIndex
-                activeAccentMenu = menu
-                onSelectionStep?()
-                onChange?()
+            // Settings › Labs › Numbers on row 1: a pull straight down leaves the callout for the
+            // digit, which `moveFlick` below then takes.
+            if layout.flicksHere, layout.metrics.pad == nil, touch.key.flick != nil,
+               point.y - touch.startPoint.y > 4, point.y - touch.startPoint.y > abs(point.x - touch.startPoint.x) {
+                activeAccentMenu = nil
+                activeAccentTouchID = nil
+            } else {
+                let nextIndex = accentIndex(in: menu, at: point)
+                touches[id] = touch
+                if nextIndex != menu.selectedIndex {
+                    menu.selectedIndex = nextIndex
+                    activeAccentMenu = menu
+                    onSelectionStep?()
+                    onChange?()
+                }
+                return
             }
-            return
         }
 
         // 2. Spacebar cursor trackpad (`moveSpaceBar`): with two or more languages a slide of
@@ -903,6 +936,9 @@ final class FullKeyboardEngine {
                     TypingLogField("step", .int(step)),
                 ])
                 onLanguageSwipe?(step)
+            } else if touch.heldToDictate {
+                // The hold dictated instead of typing: the dictation puts its own words in.
+                typingLog?.ui("space_hold_end", [TypingLogField("id", .int(id))])
             } else if !touch.committed {
                 typeSpace(at: CGPoint(x: layout.unsplitX(touch.startPoint.x), y: touch.startPoint.y))
             }
@@ -959,27 +995,6 @@ final class FullKeyboardEngine {
     }
 
     /// A selection finger is over: its touch goes with it, the space bar's trackpad touch too.
-    func removeSelectionTouch(_ id: Int) {
-        touches.removeValue(forKey: id)
-        touchOrder.removeAll { $0 == id }
-    }
-
-    func cancelAllTouches() {
-        let hadTouches = !touches.isEmpty || activeAccentMenu != nil || isSwiping || trackpadSelectionState.session != nil
-        trackpadSelectionState.session = nil
-        touches.removeAll()
-        touchOrder.removeAll()
-        isSwiping = false
-        swipePreview = nil
-        activeAccentMenu = nil
-        activeAccentTouchID = nil
-        if shift.isHeld {
-            shift.shiftUp()
-            logState("cancel")
-        }
-        if hadTouches { onChange?() }
-    }
-
     // MARK: - Delete
 
     /// The delete key repeats after 360 ms, accelerates at 850 ms, and removes whole words after 1.4 s.
@@ -1474,6 +1489,7 @@ final class FullKeyboardEngine {
             joinsUnfoldedKeyboard: joinsUnfoldedKeyboard,
             dvorakPunctuation: dvorakPunctuation,
             commaPeriodKeys: commaPeriodKeys,
+            noCommaKey: noCommaKey,
             availableHeight: availableHeight
         )
         autocorrect.setKeys(layout.language, letters: layout.letters)

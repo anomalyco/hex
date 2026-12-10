@@ -180,6 +180,54 @@ extension FullKeyboardEngineTests {
         XCTAssertNil(engine.layout.key(.character("e"))?.flick, "an iPhone has none")
     }
 
+    /// Settings › Labs › Numbers on row 1: an iPhone's top-row letters flick 1 to 0, and pull
+    /// down types them as a docked iPad's key flicks do. Rows 2 and 3 keep their letters, a short
+    /// pull types the letter, a pull that follows a long-press accent menu closes it and types the
+    /// digit, and with the switch off nothing flicks.
+    func testPhoneRowOneNumbers() throws {
+        defer {
+            KeyboardFlicks.onPhone = false
+            engine.rebuildLayout()
+        }
+        XCTAssertNil(engine.layout.key(.character("e"))?.flick, "off by default")
+        KeyboardFlicks.onPhone = true
+        engine.rebuildLayout()
+        let e = try XCTUnwrap(engine.layout.key(.character("e")))
+        XCTAssertEqual(engine.layout.key(.character("q"))?.flick, "1")
+        XCTAssertEqual(e.flick, "3")
+        XCTAssertEqual(engine.layout.key(.character("p"))?.flick, "0")
+        XCTAssertNil(engine.layout.key(.character("d"))?.flick, "rows 2 and 3 keep their letters")
+        XCTAssertNil(engine.layout.key(.character("n"))?.flick)
+        XCTAssertNil(engine.layout.key(.space)?.flick)
+        XCTAssertNil(engine.layout.key(.delete)?.flick)
+        let start = CGPoint(x: e.frame.midX, y: e.frame.midY)
+        func pull(_ dy: CGFloat, id: Int = 1) {
+            engine.touchBegan(id: id, at: start)
+            for step in stride(from: CGFloat(3), through: dy, by: 3) {
+                engine.touchMoved(id: id, to: CGPoint(x: start.x, y: start.y + step))
+            }
+            engine.touchEnded(id: id, at: CGPoint(x: start.x, y: start.y + dy))
+        }
+        pull(30)
+        XCTAssertEqual(target.text, "3")
+        pull(10)
+        XCTAssertEqual(target.text, "3e", "a short pull types the letter")
+        // A hold that opened the accents, then a pull straight down: the number, and the menu closes.
+        engine.touchBegan(id: 2, at: start)
+        XCTAssertTrue(engine.openAccentMenuIfEligible(forTouch: 2))
+        XCTAssertNotNil(engine.activeAccentMenu)
+        for step in stride(from: CGFloat(6), through: 30, by: 6) {
+            engine.touchMoved(id: 2, to: CGPoint(x: start.x, y: start.y + step))
+        }
+        XCTAssertNil(engine.activeAccentMenu, "the pull closes the accents")
+        engine.touchEnded(id: 2, at: CGPoint(x: start.x, y: start.y + 30))
+        XCTAssertEqual(target.text, "3e3")
+        KeyboardFlicks.onPhone = false
+        engine.rebuildLayout()
+        pull(30)
+        XCTAssertEqual(target.text, "3e3e", "off, the letter")
+    }
+
     /// Without the switch, or on an iPad, the keys have no number row.
     func testNumberRowNeedsItsSwitchAndAnIPhone() {
         XCTAssertFalse(engine.layout.hasNumberRow, "off by default")
@@ -940,6 +988,85 @@ extension FullKeyboardEngineTests {
         for mark: Character in ["\u{201D}", "\u{2019}", "»", "›", ")", "]", ".", ",", "!", "?", ";", ":"] {
             XCTAssertTrue(FullKeyboardEngine.attachesAfterWord(mark, before: "hello"), "mark \(mark) must attach")
         }
+    }
+
+    /// Mid-word, a tiny downward thumb wobble (10 pt) off row 2 into the space-bar gap stays the
+    /// letter tapped; a deliberate slide (20+ pt) onto the space bar still retargets to space.
+    func testMidWordRowTwoShortSlideStaysLetterWhileDeliberateSlideTypesSpace() throws {
+        let (field, plane) = try swipeKeyboard()
+        tap(.character("c"), on: plane, id: 1)
+        tap(.character("a"), on: plane, id: 2)
+        XCTAssertTrue(plane.engine.isMidTappedWord)
+
+        let b = try XCTUnwrap(plane.engine.layout.key(.character("b")))
+        let start = CGPoint(x: b.frame.midX, y: b.frame.maxY - 3)
+        let wobble = CGPoint(x: start.x, y: start.y + 10)
+        XCTAssertEqual(plane.engine.layout.hitTest(wobble)?.kind, .space)
+        plane.began(id: 3, sample: sample(start))
+        plane.moved(id: 3, sample: sample(wobble))
+        XCTAssertEqual(plane.engine.touches[3]?.key.kind, .character("b"), "10 pt mid-word wobble must stay 'b'")
+        plane.ended(id: 3, sample: sample(wobble))
+        XCTAssertEqual(field.text, "cab")
+
+        let space = try XCTUnwrap(plane.engine.layout.key(.space))
+        let deliberate = CGPoint(x: start.x, y: space.frame.minY + 10)
+        plane.began(id: 4, sample: sample(start))
+        plane.moved(id: 4, sample: sample(deliberate))
+        XCTAssertEqual(plane.engine.touches[4]?.key.kind, .space, "deliberate downward slide still types space")
+        plane.ended(id: 4, sample: sample(deliberate))
+        XCTAssertEqual(field.text, "cab ")
+    }
+
+    /// Mid-word, a 1.5x-pitch drag does not promote into a swipe at all, and a quick 1.75x-pitch
+    /// two-key rollover still rescues back to its starting letter instead of injecting a word.
+    func testMidWordSwipeRolloverThresholdAndMicroRollRescue() throws {
+        let (field, plane) = try swipeKeyboard()
+        tap(.character("r"), on: plane, id: 1)
+        tap(.character("e"), on: plane, id: 2)
+
+        let a = try XCTUnwrap(plane.engine.layout.key(.character("a")))
+        let pitch = plane.engine.layout.swipePitch
+        let start = CGPoint(x: a.frame.midX, y: a.frame.midY)
+        let midRoll = CGPoint(x: start.x + pitch * 1.5, y: start.y)
+        plane.began(id: 3, sample: TypingLogTouchSample(point: start, timestamp: 1.0))
+        plane.moved(id: 3, sample: TypingLogTouchSample(point: midRoll, timestamp: 1.04))
+        XCTAssertFalse(plane.swipe?.isSwiping == true, "1.5x pitch mid-word must stay below 1.65x promotion threshold")
+        plane.ended(id: 3, sample: TypingLogTouchSample(point: midRoll, timestamp: 1.06))
+        XCTAssertEqual(field.text, "rea")
+
+        // Push just past 1.65x (1.75x) across two keys in 90 ms: micro-roll rescues back to 'i'.
+        let iKey = try XCTUnwrap(plane.engine.layout.key(.character("i")))
+        let oKey = try XCTUnwrap(plane.engine.layout.key(.character("o")))
+        let iStart = CGPoint(x: iKey.hitFrame.minX + 2, y: iKey.frame.midY)
+        let iEnd = CGPoint(x: iStart.x + pitch * 1.75, y: oKey.frame.midY)
+        XCTAssertEqual(plane.engine.layout.hitTest(iEnd)?.kind, .character("o"))
+        plane.began(id: 4, sample: TypingLogTouchSample(point: iStart, timestamp: 2.0))
+        plane.moved(id: 4, sample: TypingLogTouchSample(point: CGPoint(x: iStart.x + pitch * 0.9, y: iStart.y), timestamp: 2.04))
+        plane.moved(id: 4, sample: TypingLogTouchSample(point: iEnd, timestamp: 2.08))
+        XCTAssertTrue(plane.swipe?.isSwiping == true, "1.75x pitch crosses 1.65x promotion threshold")
+        plane.ended(id: 4, sample: TypingLogTouchSample(point: iEnd, timestamp: 2.09))
+        XCTAssertEqual(field.text, "reai", "fast 2-key mid-word roll past 1.65x must rescue to starting letter")
+    }
+
+    /// Lowercase mid-sentence English swipes penalise rare strongly capitalised proper nouns
+    /// (e.g. 'lakers', en.names share 95) so close common words ('lots') win instead of hijacking.
+    func testLowercaseMidSentenceSwipePrefersCommonWordOverStrongProperNoun() throws {
+        let (field, plane) = try swipeKeyboard("we have")
+        field.autocapitalizationType = .sentences
+        plane.engine.refreshAutoCapitalization()
+        XCTAssertFalse(plane.engine.isUppercase)
+        XCTAssertFalse(plane.engine.swipeStartsSentence)
+        let swipe = try XCTUnwrap(plane.swipe)
+        let close = [
+            SwipeDecoder.Candidate(text: "lakers", cost: 10.0),
+            SwipeDecoder.Candidate(text: "lots", cost: 11.5),
+        ]
+        XCTAssertEqual(swipe.ranked(close), ["lots", "lakers"])
+
+        // When the user explicitly shifts, the proper noun keeps its unpenalised rank.
+        tap(.shift, on: plane, id: 10)
+        XCTAssertTrue(plane.engine.isUppercase)
+        XCTAssertEqual(swipe.ranked(close), ["lakers", "lots"])
     }
 }
 

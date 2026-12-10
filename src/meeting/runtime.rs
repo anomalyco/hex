@@ -43,10 +43,11 @@ impl Meetings {
                     command_receiver,
                     request_receiver,
                 ) {
-                    tracing::error!(%error, "meeting controller stopped");
+                    let detail = format!("{error:#}");
+                    tracing::error!(error = %detail, "meeting controller stopped");
                     let _ = event_sender.send(ControllerEvent::Failed {
                         title: "Meeting detection stopped".into(),
-                        error: error.to_string(),
+                        error: detail,
                     });
                 }
             })?;
@@ -163,7 +164,7 @@ fn offer_unshown(window: &rune::AppHandle<Ui>, reason: String) {
         );
     }
     window.update(move |ui, tx| {
-        crate::rune_ui::meeting_failed(ui, message);
+        crate::rune_ui::meeting_failed(ui, crate::rune_ui::MeetingFailureKind::Recording, message);
         crate::rune_ui::show(ui, Destination::Meetings(None), tx);
     });
     window.open();
@@ -171,7 +172,8 @@ fn offer_unshown(window: &rune::AppHandle<Ui>, reason: String) {
 
 /// Mirrors an event into the recording state and the window.
 fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
-    crate::meeting::finished_events::follow(&state(), event);
+    let before = state();
+    crate::meeting::finished_events::follow(&before, event);
     mirror_event(event);
     match event {
         ControllerEvent::Finished(manifest) => {
@@ -181,10 +183,15 @@ fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
             tracing::info!(%id, "meeting had no speech; moved to the Trash");
         }
         ControllerEvent::Failed { title, error } => {
-            tracing::error!(%title, %error, "meeting failed");
+            let kind = if matches!(before, MeetingMenuState::Transcribing { .. }) {
+                crate::rune_ui::MeetingFailureKind::Transcription
+            } else {
+                crate::rune_ui::MeetingFailureKind::Recording
+            };
+            tracing::error!(%title, %error, ?kind, "meeting failed");
             let message = format!("{title}: {error}");
             window.update(move |ui, tx| {
-                crate::rune_ui::meeting_failed(ui, message);
+                crate::rune_ui::meeting_failed(ui, kind, message);
                 crate::rune_ui::show(ui, Destination::Meetings(None), tx);
             });
             window.open();

@@ -2,6 +2,7 @@
 //! clock, the failure it reports, and the one place its overloads reach the
 //! audio owner.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
@@ -73,6 +74,9 @@ pub struct AudioInput {
     /// Whether this stream's first chunk has reported how often it delivers
     /// audio.
     pub(super) reported_period: AtomicBool,
+    /// Chunks already read before the stream was installed (Labs › Backup
+    /// microphone's check), delivered again ahead of the stream's own.
+    pub(super) replay: Mutex<VecDeque<(Vec<f32>, CaptureInstant)>>,
 }
 
 /// A running stream delivers audio every few milliseconds, even silence. One
@@ -146,6 +150,9 @@ pub enum Selection {
     Unopenable,
     /// The saved microphone is built in and off while the lid is closed.
     LidClosed,
+    /// The saved microphone opens but delivers only digital silence, so
+    /// Labs › Backup microphone's backup stands in.
+    Silent,
 }
 
 /// What resolving and opening the configured input found.
@@ -183,6 +190,7 @@ impl AudioInput {
                 stall_after: None,
                 last_delivery: Mutex::new(Instant::now()),
                 reported_period: AtomicBool::new(false),
+                replay: Mutex::default(),
             },
             sender,
         )
@@ -344,6 +352,7 @@ impl AudioInput {
             stall_after: Some(STREAM_STALL_TIMEOUT),
             last_delivery: Mutex::new(Instant::now()),
             reported_period: AtomicBool::new(false),
+            replay: Mutex::default(),
         })
     }
 
@@ -376,6 +385,7 @@ impl AudioInput {
             stall_after: Some(STREAM_STALL_TIMEOUT),
             last_delivery: Mutex::new(Instant::now()),
             reported_period: AtomicBool::new(false),
+            replay: Mutex::default(),
         }
     }
 
@@ -388,6 +398,18 @@ impl AudioInput {
 
     pub fn feed_hex_microphone(&self, on: bool) {
         self.hex_microphone.set(on);
+    }
+
+    /// Delivers `chunks`, already read from this stream, again before
+    /// anything newer.
+    pub(super) fn replay(&self, chunks: Vec<(Vec<f32>, CaptureInstant)>) {
+        let mut replay = self
+            .replay
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for chunk in chunks.into_iter().rev() {
+            replay.push_front(chunk);
+        }
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> AudioInputEvent {
@@ -404,6 +426,17 @@ impl AudioInput {
         // chunk delivered alongside it.
         if let Some(event) = self.take_stream_error() {
             return event;
+        }
+        if let Some((samples, captured_through)) = self
+            .replay
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+        {
+            return AudioInputEvent::Chunk {
+                samples,
+                captured_through,
+            };
         }
         let received = self.chunks.recv_timeout(timeout);
         if self.watch_service_restarts

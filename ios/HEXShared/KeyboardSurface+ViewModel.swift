@@ -59,6 +59,10 @@ nonisolated enum KeyboardDictationBlock: Equatable, Sendable {
     case memory
     /// Hex's own speech model isn't set up, and the keyboard can't dictate by itself.
     case setUp
+    /// WebKit has no microphone or no audio at all here, which is what iOS Lockdown Mode does to
+    /// a keyboard extension's capture (`KeyboardCaptureAvailability`). Dictation in Hex uses
+    /// AVAudioEngine and still works, so the line offers Open Hex.
+    case webCapture
 
     var line: String {
         switch self {
@@ -70,6 +74,8 @@ nonisolated enum KeyboardDictationBlock: Equatable, Sendable {
             String(localized: "Not enough memory to dictate here")
         case .setUp:
             String(localized: "Finish setting up Hex to dictate")
+        case .webCapture:
+            String(localized: "Lockdown Mode blocks dictation in the keyboard")
         }
     }
 
@@ -99,6 +105,8 @@ nonisolated enum KeyboardDictationBlock: Equatable, Sendable {
             return .languageUnavailable(language: language ?? "en-US")
         case .opensHex(.memory):
             return .memory
+        case .opensHex(.webCapture):
+            return .webCapture
         case .opensHex(.openedHex), .opensHex(nil):
             // Only before iOS 26 (`KeyboardSelfDictation.handoffReason`).
             return nil

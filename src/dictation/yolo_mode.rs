@@ -7,7 +7,7 @@
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::Instant,
 };
 
@@ -16,13 +16,16 @@ use std::{
 /// see Return first and send an empty message.
 pub const SETTLE: Duration = Duration::from_millis(100);
 
-/// How long after a dictation is submitted (its release plus the 200 ms
-/// release tail) Return waits, so an Escape has time to stop it. Pastes land
-/// 0.15–0.5 s after submission and Return goes at least [`SETTLE`] later.
-/// The output worker waits for it without blocking, so the dictation itself
-/// finishes as soon as its text lands.
+/// How long after the hotkey release Return waits, so an Escape has time to
+/// stop it. Counted from the release itself, not from submission (the release
+/// plus the release tail and any resampling), so a dictation that finishes
+/// early sends Return early too instead of waiting out a window that mostly
+/// elapsed before it was even submitted. Pastes land 0.15–0.5 s after the
+/// release and Return goes at least [`SETTLE`] later. The output worker
+/// waits for it without blocking, so the dictation itself finishes as soon as
+/// its text lands.
 #[cfg(target_os = "macos")]
-pub const ESCAPE_WINDOW: Duration = Duration::from_millis(500);
+pub const RETURN_DELAY: Duration = Duration::from_millis(380);
 
 /// Escape presses the listener has seen. A send compares the count with its
 /// submission's to tell whether one came after its release.
@@ -35,6 +38,46 @@ pub fn note_escape() {
     ESCAPES.fetch_add(1, Ordering::AcqRel);
 }
 
+/// YOLO Returns waiting to fire or expire right now.
+#[cfg(target_os = "macos")]
+static PENDING_RETURNS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a YOLO Return is pending. The shortcut tap keeps Escape from the
+/// app in front while one is ([`ReturnWindow`]), so cancelling the Return
+/// never closes a modal or aborts a turn in the app that is about to receive
+/// the text.
+#[cfg(target_os = "macos")]
+pub fn return_pending() -> bool {
+    PENDING_RETURNS.load(Ordering::Acquire) > 0
+}
+
+/// Counts one YOLO Return as pending until it fires, expires, or is
+/// cancelled: dropping this is that end, whichever way the Return goes, so
+/// Escape passes through to the app again from then on.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub struct ReturnWindow(&'static AtomicUsize);
+
+#[cfg(target_os = "macos")]
+impl ReturnWindow {
+    /// Arms the shortcut tap's window for a Return that is now pending.
+    pub fn arm() -> Self {
+        Self::on(&PENDING_RETURNS)
+    }
+
+    pub(crate) fn on(pending: &'static AtomicUsize) -> Self {
+        pending.fetch_add(1, Ordering::AcqRel);
+        Self(pending)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ReturnWindow {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Whether a submitted dictation may still press Return: no Escape since it
 /// was submitted.
 #[derive(Clone, Copy, Debug)]
@@ -42,20 +85,29 @@ pub fn note_escape() {
 pub struct SendGate {
     escapes: &'static AtomicU64,
     seen: u64,
+    /// When the shortcut was released: Return goes [`RETURN_DELAY`] after
+    /// it, so an early finish sends early.
+    released_at: Instant,
+    /// When the clip was submitted; for the timing log only.
     submitted_at: Instant,
 }
 
 #[cfg(target_os = "macos")]
 impl SendGate {
-    /// The gate of a dictation submitted now.
-    pub fn open() -> Self {
-        Self::on(&ESCAPES, Instant::now())
+    /// The gate of a dictation released at `released_at` and submitted now.
+    pub fn open_at(released_at: Instant) -> Self {
+        Self::on(&ESCAPES, released_at.min(Instant::now()), Instant::now())
     }
 
-    pub(crate) fn on(escapes: &'static AtomicU64, submitted_at: Instant) -> Self {
+    pub(crate) fn on(
+        escapes: &'static AtomicU64,
+        released_at: Instant,
+        submitted_at: Instant,
+    ) -> Self {
         Self {
             escapes,
             seen: escapes.load(Ordering::Acquire),
+            released_at,
             submitted_at,
         }
     }
@@ -65,10 +117,10 @@ impl SendGate {
     }
 
     /// When Return may go after a paste whose ⌘V went at `pasted_at`: at
-    /// least `SETTLE` after it and no sooner than `ESCAPE_WINDOW` after
-    /// submission.
+    /// least `SETTLE` after it and no sooner than [`RETURN_DELAY`] after
+    /// the release.
     pub fn send_at(self, pasted_at: Instant) -> Instant {
-        (self.submitted_at + ESCAPE_WINDOW).max(pasted_at + SETTLE)
+        (self.released_at + RETURN_DELAY).max(pasted_at + SETTLE)
     }
 
     /// Whether an Escape came since submission, which keeps Return from
@@ -105,27 +157,53 @@ mod tests {
     #[test]
     fn escape_after_submission_closes_the_gate() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let past = Instant::now() - ESCAPE_WINDOW - SETTLE;
+        let now = Instant::now();
+        let past = now - RETURN_DELAY - SETTLE;
         ESCAPES.fetch_add(1, Ordering::AcqRel);
-        let gate = SendGate::on(&ESCAPES, past);
+        let gate = SendGate::on(&ESCAPES, past, now);
         assert!(!gate.escaped(), "an Escape before submission doesn't count");
         ESCAPES.fetch_add(1, Ordering::AcqRel);
         assert!(gate.escaped());
-        assert!(!SendGate::on(&ESCAPES, past).escaped());
+        assert!(!SendGate::on(&ESCAPES, past, now).escaped());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn return_waits_for_the_window_and_the_settle() {
+    fn return_counts_from_the_release_and_waits_for_the_settle() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now();
-        let gate = SendGate::on(&ESCAPES, submitted);
-        // A fast paste waits out the Escape window.
-        let early = submitted + Duration::from_millis(150);
-        assert_eq!(gate.send_at(early), submitted + ESCAPE_WINDOW);
+        let released = Instant::now();
+        // A slow submission (the release tail and resampling happened first)
+        // still returns `RETURN_DELAY` after the release.
+        let gate = SendGate::on(&ESCAPES, released, released + SETTLE);
+        // A quick paste is the release's own delay.
+        let early = released + Duration::from_millis(150);
+        assert_eq!(gate.send_at(early), released + RETURN_DELAY);
         // A slow paste still gets its settle, counted once from its ⌘V.
-        let late = submitted + ESCAPE_WINDOW;
+        let late = released + RETURN_DELAY + Duration::from_millis(200);
         assert_eq!(gate.send_at(late), late + SETTLE);
+        // A submission already past the release's delay sends as soon as the
+        // paste settles, never before.
+        let past = SendGate::on(
+            &ESCAPES,
+            released - Duration::from_secs(1),
+            released - Duration::from_millis(500),
+        );
+        assert_eq!(past.send_at(early), early + SETTLE);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pending_return_keeps_escape_from_the_app_until_it_ends() {
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        assert_eq!(PENDING.load(Ordering::Acquire), 0);
+        let window = ReturnWindow::on(&PENDING);
+        assert_eq!(PENDING.load(Ordering::Acquire), 1);
+        let second = ReturnWindow::on(&PENDING);
+        assert_eq!(PENDING.load(Ordering::Acquire), 2);
+        drop(window);
+        assert_eq!(PENDING.load(Ordering::Acquire), 1);
+        drop(second);
+        assert_eq!(PENDING.load(Ordering::Acquire), 0, "Escape passes again");
     }
 
     #[test]

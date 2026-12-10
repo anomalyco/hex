@@ -266,7 +266,8 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     assert_eq!(w, 736.0);
     assert_eq!(
         h,
-        PAD + CHIP_H + GAP + 450.0 + GAP + words_height("", w - 2.0 * PAD) + PAD
+        PAD + CHIP_H + GAP + 450.0 + GAP + PAD,
+        "no words row to show"
     );
     assert_eq!(
         [x, y],
@@ -288,9 +289,127 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     assert_eq!(layout.panel[2], MIN_W, "the toolbar always fits");
     assert_eq!(
         layout.image[0],
-        ((MIN_W - 100.0) / 2.0).round(),
-        "the shot centres"
+        ((MIN_W - 200.0) / 2.0).round(),
+        "the shot centres, grown to twice its 100 points"
     );
+}
+
+/// A small crop grows to twice its native points so it's readable and
+/// annotatable, and still never spills out of the room a big shot is
+/// shrunk into.
+#[test]
+fn a_small_shot_grows_to_twice_its_points_and_no_more() {
+    // 60 × 30 pixels at 2× is 30 × 15 points: an unreadable sliver today.
+    let small = Editor::still(shot([60, 30], 2.0), [1470.0, 956.0]).layout();
+    assert_eq!(small.fit, 1.0, "2× the native points");
+    assert_eq!(small.image[2..], [60.0, 30.0]);
+
+    // The same pixels at 1× are twice as large again.
+    let plain = Editor::still(shot([60, 30], 1.0), [1470.0, 956.0]).layout();
+    assert_eq!(plain.fit, 2.0);
+    assert_eq!(plain.image[2..], [120.0, 60.0]);
+
+    // A shot too big for the room still only shrinks.
+    let big = Editor::still(shot([4000, 3000], 2.0), [1470.0, 956.0]).layout();
+    assert!(big.fit < 1.0);
+    assert!(big.image[2] <= 1470.0 - 2.0 * MARGIN && big.image[3] <= 956.0 - 2.0 * MARGIN);
+}
+
+/// The decoded full-resolution shot is held while the card's preview flies
+/// and swaps in only once the flight lands, so its upload never stalls a
+/// moving frame.
+#[test]
+fn a_decoded_shot_waits_for_the_flight_to_land() {
+    let mut editor = Editor::still(shot([400, 300], 2.0), [1470.0, 956.0]);
+    let full = shot([400, 300], 2.0);
+    let full_rgba = full.rgba.clone();
+    editor.zoom = Some(zoom::Zoom::new(From {
+        card: 7,
+        rect: [100.0, 100.0, 200.0, 150.0],
+        reduced: false,
+    }));
+    editor.zoom.as_ref().unwrap().see();
+    let mut tx = Tx::default();
+    // Frame 0 hands the flight its first moving step.
+    assert!(!editor.step_zoom(0.0, &mut tx));
+    editor.stage_shot(full);
+    assert!(
+        !Arc::ptr_eq(&editor.shot.as_ref().unwrap().rgba, &full_rgba),
+        "the full shot is held during the flight"
+    );
+    assert!(!editor.settle_shot(), "still flying");
+    let mut now = 0.0;
+    let mut landed = false;
+    for _ in 0..240 {
+        now += 1.0 / 60.0;
+        editor.now = now;
+        editor.step_zoom(now, &mut tx);
+        landed |= editor.settle_shot();
+    }
+    assert!(landed, "the flight ended within four seconds");
+    assert!(
+        Arc::ptr_eq(&editor.shot.as_ref().unwrap().rgba, &full_rgba),
+        "the full shot swapped in once it landed"
+    );
+}
+
+/// Every accessibility node keyed `key` under `node`.
+fn a11y_node(node: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    if node["key"].as_str() == Some(key) {
+        return Some(node.clone());
+    }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| a11y_node(child, key))
+}
+
+/// Undo and Redo are visible buttons, disabled until their stack has a
+/// step, and each names itself to assistive technology.
+#[test]
+fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        Editor::still(shot([800, 600], 2.0), [960.0, 640.0]),
+        view::view,
+        (960.0, 640.0),
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.frame(0.0);
+    let find = |rt: &rune::Runtime<Editor>, key: &str| {
+        let tree = rt.accessibility_json();
+        a11y_node(&tree, key).unwrap_or_else(|| panic!("no {key}; {:?}", rt.find(key)))
+    };
+    let disabled = |node: &serde_json::Value| {
+        node["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|state| state == "disabled"))
+    };
+    let undo = find(&rt, "undo");
+    let redo = find(&rt, "redo");
+    assert_eq!(undo["name"], tr("Undo"));
+    assert_eq!(redo["name"], tr("Redo"));
+    assert!(
+        disabled(&undo) && disabled(&redo),
+        "nothing to take back yet"
+    );
+
+    rt.update(|s: &mut Editor, _| {
+        let before = s.snapshot();
+        s.marks.push(Mark::Box {
+            from: [10.0, 10.0],
+            to: [40.0, 40.0],
+        });
+        s.push_undo(before);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!disabled(&find(&rt, "undo")), "one step to take back");
+    assert!(disabled(&find(&rt, "redo")), "nothing to redo yet");
 }
 
 #[test]
@@ -664,9 +783,11 @@ fn key(key: Key) -> KeyEvent {
 
 /// The editor over a 960 × 640 display: a 1440 × 900 shot at 2× with an
 /// arrow, a box, text, and a crop, then with the Send to… list open, then
-/// with words said over it while a dictation still records, against `tests/golden/screenshot-editor-*.png`. `HEX_UPDATE_GOLDENS=1`
-/// rewrites them and `HEX_GOLDEN_RENDERS` also writes them there. Without a
-/// GPU adapter it skips. Checked on Linux only, like every golden.
+/// with words said over it while a dictation still records, then a tiny
+/// 60 × 30 crop grown to twice its points, against
+/// `tests/golden/screenshot-editor-*.png`. `HEX_UPDATE_GOLDENS=1` rewrites
+/// them and `HEX_GOLDEN_RENDERS` also writes them there. Without a GPU
+/// adapter it skips. Checked on Linux only, like every golden.
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
 fn editor_goldens() {
@@ -683,6 +804,7 @@ fn editor_goldens() {
         ("words", false, true, false),
         ("trim", false, false, true),
         ("failed", false, false, false),
+        ("small", false, false, false),
     ] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
@@ -715,6 +837,19 @@ fn editor_goldens() {
             if name.starts_with("screenshot-editor-failed") {
                 editor.note = Some((tr("Couldn't draw your marks").into(), 0.0));
                 editor.failed = Some(Out::Copy);
+            }
+            // A 60 × 30 crop at 2× shows upscaled to 60 × 30 points, with a
+            // crop, so a tiny shot still reads and takes marks.
+            if name.starts_with("screenshot-editor-small") {
+                editor = Editor::still(shot([60, 30], 2.0), SCREEN);
+                editor.tool = Tool::Crop;
+                editor.crop = Some([6.0, 3.0, 48.0, 24.0]);
+            }
+            if !trim {
+                // One step of history, as drawing the marks leaves it: Undo
+                // lights and Redo stays grey.
+                let before = editor.snapshot();
+                editor.push_undo(before);
             }
             if words {
                 editor.words = WORDS.into();

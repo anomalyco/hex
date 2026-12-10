@@ -2,10 +2,10 @@
 //! beside the recording HUD with what the dictation has said so far, on
 //! every OS. It shows while a recording has text and hides when the
 //! recording ends ([`crate::dictation::live_text`]); `rune_hud` says where the HUD is,
-//! so the plate sits just past it, on the HUD's screen. Labs › Failure
-//! notices reuses the same plate for one line saying why a dictation failed,
-//! for a few seconds or until the next capture, and Labs › Confirm long
-//! cancels for the line asking for a second cancel press.
+//! so the plate sits just past it, on the HUD's screen. A failed dictation
+//! reuses the same plate for one line saying why, for a few seconds or until
+//! the next capture, and a long dictation's first cancel press for the line
+//! asking for a second press.
 //!
 //! The overlay is prewarmed: macOS keeps it drawn while hidden and refreshes
 //! it before a reveal, so it never reappears with the last dictation's
@@ -37,8 +37,8 @@ const FAILURE_VISIBLE: Duration = Duration::from_secs(6);
 pub(crate) struct Plate {
     stable: String,
     tentative: String,
-    /// Labs › Failure notices: why the last dictation failed, shown instead
-    /// of the live words while it lasts.
+    /// Why the last dictation failed, shown instead of the live words while
+    /// it lasts.
     failure: Option<String>,
     /// Whether live words are being published (a recording is showing text).
     live: bool,
@@ -199,11 +199,10 @@ pub(crate) fn refollow_pointer() {
 pub(crate) type Place = fn() -> Spot;
 
 /// Adds the plate to the app. It shows while a dictation publishes its text
-/// (Labs › Live text) or while a failure notice explains a failed dictation
-/// (Labs › Failure notices), applied at once. On macOS it's always prewarmed,
-/// since either lab may be turned on after launch and an unprewarmed plate
-/// reappears for a frame with the last dictation's words (#1075); elsewhere
-/// when either is on at launch.
+/// (Labs › Live text) or while a failure notice explains a failed dictation,
+/// applied at once. It's always prewarmed, since Labs › Live text may be
+/// turned on after launch and an unprewarmed plate reappears for a frame with
+/// the last dictation's words (#1075).
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
     let spec = OverlaySpec {
         name: "Hex live text",
@@ -217,9 +216,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
         view,
     }
     .options(OverlayOptions {
-        prewarm: cfg!(target_os = "macos")
-            || crate::labs::live_text()
-            || crate::labs::failure_notices(),
+        prewarm: true,
         #[cfg(not(target_os = "macos"))]
         display: crate::rune_hud::display(),
         ..Default::default()
@@ -237,7 +234,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
             // this is a no-op, and skipping it keeps a dictation that never
             // showed text off the update queue.
             let words = WORDS.swap(false, Ordering::AcqRel);
-            let notice_up = crate::labs::failure_notices() && notice().message.is_some();
+            let notice_up = notice().message.is_some();
             if !words && !notice_up {
                 return;
             }
@@ -271,31 +268,15 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
     });
 }
 
-/// Whether a failure reaches the HUD notice: Labs › Failure notices, or a
-/// refusal the person must act on. Nothing else tells them why their words
-/// never landed.
-fn notifies_with(lab: bool, message: &str) -> bool {
-    lab || crate::paste::refused_by_macos(message) || crate::paste::blocked_by_windows(message)
-}
-
-fn notifies(message: &str) -> bool {
-    notifies_with(crate::labs::failure_notices(), message)
-}
-
 /// Shows `message` as a one-line notice beside the HUD for
-/// [`FAILURE_VISIBLE`] (Labs › Failure notices), replacing any live words
-/// until it leaves or a new capture starts. A paste macOS refused or Windows
-/// blocked is shown even with that lab off.
+/// [`FAILURE_VISIBLE`], replacing any live words until it leaves or a new
+/// capture starts.
 pub(crate) fn show_failure(message: &str) {
-    if !notifies(message) {
-        return;
-    }
     let message = crate::desktop::activity::failure_explanation(message);
     show_for(&message, FAILURE_VISIBLE);
 }
 
-/// Labs › Confirm long cancels: shows `message` on the same plate for
-/// `visible`, whatever Labs › Failure notices says, so a first cancel press
+/// Shows `message` on the same plate for `visible`, so a first cancel press
 /// says the next one discards the dictation.
 pub(crate) fn show_notice(message: String, visible: Duration) {
     show_for(&message, visible);
@@ -326,7 +307,7 @@ pub(crate) fn capture_started() {
     dismiss_notice();
 }
 
-/// Hides a failure notice when Labs › Failure notices is turned off.
+/// Hides a failure notice at once, as a confirmed cancel does.
 pub(crate) fn dismiss_failure() {
     dismiss_notice();
 }
@@ -521,14 +502,6 @@ mod tests {
     const LONG: &str = "So the plan for today is to finish the release notes, then check the \
         streaming numbers on the M4, and after lunch we can review the onboarding flow together";
     const HEBREW: &str = "אז התוכנית להיום";
-
-    #[test]
-    fn a_refused_paste_is_shown_with_failure_notices_off() {
-        assert!(notifies_with(false, crate::paste::POST_EVENT_REFUSED));
-        assert!(notifies_with(false, crate::paste::WINDOWS_PASTE_BLOCKED));
-        assert!(!notifies_with(false, "Could not open microphone"));
-        assert!(notifies_with(true, "Could not open microphone"));
-    }
 
     #[test]
     fn a_failure_notice_lasts_six_seconds() {

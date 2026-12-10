@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -653,12 +654,15 @@ pub struct Keyframe {
 }
 
 /// Raw RGBA8 frame buffer in memory used for candidate selection and compositing.
+///
+/// Pixel storage is reference-counted so cloning a frame is zero-copy until a caller mutates
+/// pixels through [`Self::rgba_mut`].
 #[derive(Clone, Debug)]
 pub struct RgbaFrame {
     pub t_ms: u64,
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub badge_top_right: bool,
     /// Normalized mark corners anchoring circled numbers, in summary order.
     pub mark_badges: Vec<[f32; 2]>,
@@ -671,10 +675,15 @@ impl RgbaFrame {
             t_ms,
             width,
             height,
-            rgba,
+            rgba: Arc::new(rgba),
             badge_top_right: false,
             mark_badges: Vec::new(),
         }
+    }
+
+    /// Returns mutable access to the pixel buffer, copying on write if shared.
+    pub fn rgba_mut(&mut self) -> &mut Vec<u8> {
+        Arc::make_mut(&mut self.rgba)
     }
 }
 
@@ -688,6 +697,21 @@ mod tests {
             t1,
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn rgba_frame_clone_shares_storage_and_copies_on_write() {
+        let original = RgbaFrame::new(100, 2, 2, vec![10; 16]);
+        let mut cloned = original.clone();
+        assert!(Arc::ptr_eq(&original.rgba, &cloned.rgba));
+        assert_eq!(Arc::strong_count(&original.rgba), 2);
+
+        cloned.rgba_mut()[0] = 99;
+        assert!(!Arc::ptr_eq(&original.rgba, &cloned.rgba));
+        assert_eq!(Arc::strong_count(&original.rgba), 1);
+        assert_eq!(Arc::strong_count(&cloned.rgba), 1);
+        assert_eq!(original.rgba[0], 10);
+        assert_eq!(cloned.rgba[0], 99);
     }
 
     #[test]

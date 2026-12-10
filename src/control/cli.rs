@@ -86,6 +86,11 @@ pub enum ControlCli {
         /// processing.
         #[arg(long)]
         raw: bool,
+        /// With `start` or `toggle` (macOS): record this dictation from the
+        /// connected microphone named (exactly as Settings lists it, any
+        /// case, or a unique part of its name); the saved microphone stays.
+        #[arg(long, value_name = "NAME")]
+        mic: Option<String>,
         #[command(flatten)]
         output: Output,
     },
@@ -461,13 +466,22 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
             action,
             print,
             raw,
+            mic,
             output,
         } => {
-            if let Err(error) = super::check_flags(action, print, raw) {
+            if let Err(error) = super::check_flags(action, print, raw, mic.is_some()) {
                 eprintln!("hex: {}", error.message);
                 return 2;
             }
-            send(ControlCommand::Dictation { action, print, raw }, output)
+            send(
+                ControlCommand::Dictation {
+                    action,
+                    print,
+                    raw,
+                    mic,
+                },
+                output,
+            )
         }
         ControlCli::PasteLast { output } => send(ControlCommand::PasteLast, output),
         ControlCli::TypedText { output } => send(ControlCommand::TypedText, output),
@@ -786,6 +800,21 @@ fn meetings(command: crate::control::transcript_cli::MeetingsCommand) -> u8 {
         MeetingsCommand::Delete { id, output } => {
             send(ControlCommand::MeetingDelete { id }, output)
         }
+        MeetingsCommand::Retranscribe {
+            id,
+            cancel: true,
+            output,
+            ..
+        } => send(ControlCommand::MeetingRetranscribeCancel { id }, output),
+        MeetingsCommand::Retranscribe {
+            id,
+            language,
+            output,
+            ..
+        } => send(ControlCommand::MeetingRetranscribe { id, language }, output),
+        MeetingsCommand::RestoreTranscript { id, output } => {
+            send(ControlCommand::MeetingRestoreTranscript { id }, output)
+        }
         command => report(crate::control::transcript_cli::meetings(&command)),
     }
 }
@@ -892,14 +921,19 @@ pub enum CaptureCommand {
         #[command(flatten)]
         output: Output,
     },
-    /// What routing sees for a capture and what it decides. Sends nothing.
+    /// What routing sees for a capture or a page URL, and what it decides. Sends nothing.
     Route {
         /// A bundle name, path, or `latest`.
-        capture: String,
+        #[arg(required_unless_present = "url")]
+        capture: Option<String>,
+        /// Explain this page URL instead of a capture, without recording anything
+        /// (`http://myapp.localhost:1355/board`).
+        #[arg(long, value_name = "URL", conflicts_with = "capture")]
+        url: Option<String>,
         /// Accepted for Scrawl's spelling; `route` only ever explains.
         #[arg(long, hide = true)]
         explain: bool,
-        /// Ask Jev again now (one call).
+        /// Ask Jev again now (one call); `--url` never asks.
         #[arg(long)]
         ask_jev: bool,
         #[command(flatten)]
@@ -973,10 +1007,20 @@ pub fn capture(command: CaptureCommand) -> u8 {
         ),
         CaptureCommand::Route {
             capture,
+            url,
             explain: _,
             ask_jev,
             output,
-        } => (C::ScrawlCaptureRoute { capture, ask_jev }, output),
+        } => match (capture, url) {
+            (Some(capture), _) => (C::ScrawlCaptureRoute { capture, ask_jev }, output),
+            (None, Some(url)) => return explain_route_url(&url, output),
+            (None, None) => {
+                return print(
+                    ControlReply::error("invalid", "route needs a capture or --url"),
+                    output,
+                );
+            }
+        },
         CaptureCommand::Undo { output } => (C::ScrawlCaptureUndo, output),
         #[cfg(target_os = "linux")]
         CaptureCommand::Draw { output } => {
@@ -1012,6 +1056,31 @@ pub fn capture(command: CaptureCommand) -> u8 {
             _ => unreachable!("only capture commands"),
         };
         print(reply.unwrap_or_else(ControlReply::from), output)
+    }
+}
+
+/// `hex annotate route --url`: the dry run runs here, on every OS, and never needs Hex
+/// running or a capture.
+fn explain_route_url(url: &str, output: Output) -> u8 {
+    match crate::capture_host::routing::explain_url(url) {
+        Ok(explanation) => {
+            if output.json {
+                let body = serde_json::json!({
+                    "version": CONTROL_VERSION,
+                    "urlRoute": explanation,
+                });
+                return match serde_json::to_string_pretty(&body) {
+                    Ok(json) => {
+                        println!("{json}");
+                        0
+                    }
+                    Err(error) => fail(&error.to_string()),
+                };
+            }
+            print!("{}", explanation.text());
+            0
+        }
+        Err(error) => print(ControlReply::error("invalid", format!("{error:#}")), output),
     }
 }
 

@@ -639,7 +639,11 @@ impl MacHost {
             MeetingRequest::Summarize(id) => self
                 .runtime()?
                 .meeting(crate::meeting::MeetingRequest::Summarize(id)),
+            MeetingRequest::Retranscribe(request) => crate::meeting::retranscribe::perform(request),
             MeetingRequest::Rename { id, title } => crate::meeting::rename(&id, &title)
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}")),
+            MeetingRequest::SetTags { id, tags } => crate::meeting::tags::set_tags(&id, &tags)
                 .map(|_| ())
                 .map_err(|error| format!("{error:#}")),
             MeetingRequest::Trash(id) => {

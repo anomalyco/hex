@@ -77,6 +77,10 @@ pub(crate) fn mark_overlay(title: &str) {
     // SAFETY: `mark` only reads `search`, which outlives the call, and sets
     // a property on windows this thread owns.
     unsafe {
-        EnumThreadWindows(GetCurrentThreadId(), Some(mark), (&raw const search) as LPARAM);
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(mark),
+            (&raw const search) as LPARAM,
+        );
     }
 }

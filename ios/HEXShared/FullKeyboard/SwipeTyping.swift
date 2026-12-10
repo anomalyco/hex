@@ -76,6 +76,10 @@ final class SwipeTyping {
     /// 4 nats let "clause" beat a swiped "Claude" half the time to save 9 of the benchmark's
     /// 12,515 typical swipes (`android/benchmark/typing/README.md` › Swipe typing).
     var nameCost = 4.0
+    /// Gentler penalty for rare strongly capitalised English proper nouns (`en.names` share >= 90)
+    /// during mid-sentence lowercase swipes so loose glides of common words (`lots`) are not
+    /// hijacked into proper nouns (`Lakers`) without burying deliberate swipes.
+    static let englishLowercaseNameCost = 2.5
     /// The model's cost (-ln p) past which such a word counts as rare: about its 2,500th word.
     static let commonNameCost = 10.0
 
@@ -166,7 +170,7 @@ final class SwipeTyping {
             pending[id] = nil
             return false
         }
-        let promotionThreshold = stroke.wasMidWord ? threshold * 1.35 : threshold
+        let promotionThreshold = stroke.wasMidWord ? threshold * 1.65 : threshold
         guard let first = stroke.points.first, hypot(point.x - first.x, point.y - first.y) > promotionThreshold,
               !touch.committed, engine.activeAccentMenu == nil,
               touch.flick == nil, engine.allowsSwipes else { return false }
@@ -316,7 +320,8 @@ final class SwipeTyping {
             length += hypot(point.x - previous.x, point.y - previous.y)
             previous = point
         }
-        return length < threshold * 1.6
+        let maxLength = stroke.wasMidWord ? threshold * 1.95 : threshold * 1.6
+        return length < maxLength
     }
 
     /// Whether a micro-roll's reading is junk rather than common prose. Your own words stay.
@@ -366,13 +371,25 @@ final class SwipeTyping {
         recordDiagnostic: Bool = false
     ) -> (candidates: [SwipeDecoder.Candidate], diagnostic: SwipeNeuralBlend.Diagnostic?) {
         let model = decoder.model
+        let isEnglish = model.language == KeyboardLanguage.english.rawValue
+        let englishNames = isEnglish && !engine.isUppercase && !engine.swipeStartsSentence
+            ? HexWordList.bundled("en", "names")
+            : nil
+        let penalty = isEnglish ? Self.englishLowercaseNameCost : nameCost
         return SwipeNeuralBlend.rank(
             candidates,
             model: model,
             snapshot: snapshot,
-            rareNameCost: nameCost,
+            rareNameCost: penalty,
             isRareName: { text in
-                guard model.language != KeyboardLanguage.english.rawValue, engine.swipeReadsAsName(text) else { return false }
+                if let englishNames {
+                    let lower = text.lowercased()
+                    guard !engine.autocorrect.ownWords.contains(where: { $0.lowercased() == lower }),
+                          let share = englishNames.value(of: lower),
+                          share >= TypingDecoder.strongProperNounShare else { return false }
+                    return model.index(of: lower).map { model.unigramCost($0) > Self.commonNameCost } ?? false
+                }
+                guard !isEnglish, engine.swipeReadsAsName(text) else { return false }
                 return model.index(of: text).map { model.unigramCost($0) > Self.commonNameCost } ?? true
             },
             spelling: { lower in engine.autocorrect.modelSpelling(of: lower) },

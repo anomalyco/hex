@@ -46,6 +46,11 @@ pub struct ContextSnapshot {
     /// what the app picker saves, when it differs from the name the running
     /// app reports (`Rex Beta.app` runs as `Rex`). Matching accepts either.
     pub bundle_name: Option<String>,
+    /// Labs › Each shortcut picks a mode: the dictation mode this capture uses
+    /// in place of the one matching the app in front. Set only on the
+    /// snapshot a shortcut's capture finishes with, so it never reaches
+    /// another dictation or a meeting.
+    pub mode: Option<String>,
 }
 
 /// The page refresh one capture owes. A shortcut's press starts it
@@ -318,6 +323,7 @@ fn snapshot_of(front: &Frontmost, page: Option<Url>) -> ContextSnapshot {
         screen_terms: Vec::new(),
         caret_text: None,
         bundle_name: front.bundle_name.clone(),
+        mode: None,
     }
 }
 
@@ -388,6 +394,7 @@ impl ContextSnapshot {
                     screen_terms: Vec::new(),
                     caret_text: None,
                     bundle_name: None,
+                    mode: None,
                 });
             }
             // The dictionary didn't answer (Automation not allowed, a
@@ -413,6 +420,7 @@ impl ContextSnapshot {
                     screen_terms: Vec::new(),
                     caret_text: None,
                     bundle_name: None,
+                    mode: None,
                 });
             }
         }

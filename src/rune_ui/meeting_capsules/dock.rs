@@ -100,9 +100,9 @@ impl Capsule {
         }
     }
 
-    /// The display it rests on and that display's width: the saved one while
-    /// Labs › Indicator on any display is on and it is connected, else the
-    /// primary. Names the primary display for claims that can't.
+    /// The display it rests on and that display's width: the saved one when
+    /// it is connected, else the primary. Names the primary display for
+    /// claims that can't.
     fn resting_display(&self) -> (Display, Option<f32>) {
         let scale = self.scale.get();
         let Some(displays) = (self.displays)(scale) else {
@@ -110,9 +110,7 @@ impl Capsule {
         };
         let primary = displays.all.iter().find(|display| display.primary);
         overlay_dock::set_primary(primary.map(|display| display.id.clone()));
-        let saved = crate::labs::meeting_indicator_display()
-            .then_some(self.display.as_deref())
-            .flatten();
+        let saved = self.display.as_deref();
         displays
             .all
             .iter()

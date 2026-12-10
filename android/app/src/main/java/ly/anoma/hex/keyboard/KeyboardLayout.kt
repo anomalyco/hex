@@ -53,30 +53,44 @@ internal data class KeyboardPage(
     val swiftKey: Boolean = false,
     /** Labs › Keyboard › Compact German layout: German's letters without the ü, ö and ä keys, held on u, o and a. */
     val compactGerman: Boolean = false,
+    /** Labs › Keyboard › Hungarian QWERTY layout: Hungarian's letters on QWERTY instead of QWERTZ, the same holds. */
+    val hungarianQwerty: Boolean = false,
 ) {
     /** Which letters the keys draw and hold: [KeyboardLetters.COMPACT_GERMAN] for German with Compact German layout
-     * on, else the layout's own code. */
-    val letterLayout: String get() =
-        if (compactGerman && language.layoutCode == "de") KeyboardLetters.COMPACT_GERMAN else language.layoutCode
+     * on, [KeyboardLetters.HUNGARIAN_QWERTY] for Hungarian with Hungarian QWERTY layout on, else the layout's own code. */
+    val letterLayout: String get() = when {
+        compactGerman && language.layoutCode == "de" -> KeyboardLetters.COMPACT_GERMAN
+        hungarianQwerty && language.layoutCode == "hu" -> KeyboardLetters.HUNGARIAN_QWERTY
+        else -> language.layoutCode
+    }
 
     val lines: List<String> get() = when {
         !symbols -> KeyboardLetters.rows(letterLayout)
         swiftKey && more -> KeyboardLetters.swiftKeySymbols(currency)
         swiftKey -> KeyboardLetters.swiftKeyNumbers(currency)
         more -> KeyboardLetters.symbols(currency)
-        else -> KeyboardLetters.numbers(currency)
+        else -> KeyboardLetters.numbers(currency, digitSet, arabic)
     }
+
+    /** Whether the layout is Arabic's (Labs › Keyboard › Arabic layout): its Eastern Arabic digits, ، ؛ ؟ and
+     * its comma key's own mark. */
+    val arabic: Boolean get() = letterLayout == "ar"
+
+    /** The digits the keys type: the layout's own set, Arabic's ١ to ٠ for العربية. */
+    val digitSet: String get() = KeyboardLetters.digits(letterLayout)
 
     /** SwiftKey's {&= page has no comma, period or emoji key in its bottom row: these four marks sit between space
      * and enter instead. Every other page has none, and keeps its comma and period keys. */
     val bottomMarks: String get() = if (swiftKey && symbols && more) KeyboardLetters.SWIFTKEY_BOTTOM else ""
 
     /** What the bottom row's comma key types: the field's own mark on the letters (Gboard's @ in an email
-     * field and / in a URL), a comma on ?123, and =<'s <, which that page's seven-key row leaves out. */
+     * field and / in a URL), a comma on ?123, and =<'s <, which that page's seven-key row leaves out.
+     * العربية types its own ، where English types a comma. */
     val commaText: String get() = when {
-        !symbols -> kind.mark
+        !symbols -> if (arabic && kind == FieldKind.Text) "،" else kind.mark
         swiftKey -> ","
         more -> "<"
+        arabic -> "،"
         else -> ","
     }
 
@@ -84,10 +98,12 @@ internal data class KeyboardPage(
     val periodText: String get() = if (symbols && more && !swiftKey) ">" else "."
 
     /** The ten digits above the letter rows while the number row shows; ?123 and the pads keep their own. */
-    val digits: String? get() = if (numberRow && !symbols && pad == null) KeyboardLetters.DIGITS else null
+    val digits: String? get() = if (numberRow && !symbols && pad == null) digitSet else null
 
-    /** Row 1's digit corner hint, or none while the number row already shows the digit. */
-    fun hint(row: Int, index: Int): Char? = if (digits != null) null else KeyboardLetters.digit(row, index)
+    /** Row 1's digit corner hint, or none while the number row already shows the digit, and none on Arabic's
+     * letters: Arabic's row-1 keys hold their hamza seats and forms first, as Apple's Arabic keyboard's do. */
+    fun hint(row: Int, index: Int): Char? =
+        if (digits != null || arabic) null else KeyboardLetters.digit(row, index, digitSet)
 }
 
 /** Sizes in dp, measured from Gboard on a Pixel 8 emulator (API 36, 411 dp wide, default

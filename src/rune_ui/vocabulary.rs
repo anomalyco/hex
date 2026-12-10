@@ -257,10 +257,11 @@ pub(super) fn summary(ui: &Ui) -> String {
 
 /// Why the list doesn't reach transcription, when the selected model takes
 /// none (Parakeet biases toward it; Whisper and Qwen3-ASR read it as a
-/// prompt).
+/// prompt), unless its "sounds like" spellings are corrected after each run
+/// anyway (Labs › Misheard as for every model).
 pub(super) fn unused_note(ui: &Ui) -> Option<String> {
     let model = crate::transcription::models::definition(ui.settings.transcription.model);
-    (!model.uses_vocabulary()).then(|| {
+    (!model.uses_vocabulary() && !spellings_corrected(ui)).then(|| {
         tr_fill(
             "{} doesn't use these terms. Rewriting and search still do.",
             &model.name,
@@ -272,6 +273,10 @@ pub(super) fn unused_note(ui: &Ui) -> Option<String> {
 /// list holds: Parakeet's bias cap, or Whisper's and Qwen3-ASR's prompt
 /// budget, as transcription applies them.
 fn budget_note(ui: &Ui) -> Option<String> {
+    if spellings_corrected(ui) {
+        // Every listed spelling is corrected; there is no term budget.
+        return None;
+    }
     ui.vocabulary.with_projection(|entries, _| {
         let read = crate::transcription::models::definition(ui.settings.transcription.model)
             .vocabulary_terms_read(entries);
@@ -285,6 +290,13 @@ fn budget_note(ui: &Ui) -> Option<String> {
             )
         })
     })
+}
+
+/// Whether the selected model reads no vocabulary but has its "sounds like"
+/// spellings corrected after each run (Labs › Misheard as for every model).
+fn spellings_corrected(ui: &Ui) -> bool {
+    let model = crate::transcription::models::definition(ui.settings.transcription.model);
+    !model.uses_vocabulary() && crate::labs::Feature::VocabularySpellings.on(&ui.settings)
 }
 
 /// Opens the sheet alone, with an empty row to type into when the list is
@@ -1111,6 +1123,29 @@ mod tests {
         );
         ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
         assert!(unused_note(&ui).is_some());
+    }
+
+    #[test]
+    fn a_model_without_a_vocabulary_slot_uses_the_list_only_with_its_lab_on() {
+        use crate::transcription::models::TranscriptionModelId;
+        let mut ui = ui();
+        ui.vocabulary = VocabularyEditor::new(&[VocabularyEntry {
+            term: "Wealthsimple".into(),
+            sounds_like: vec!["well simple".into()],
+        }]);
+        for model in [
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
+            TranscriptionModelId::GigaAmV3,
+            TranscriptionModelId::AppleSpeech,
+        ] {
+            ui.settings.transcription.model = model;
+            ui.settings.labs.vocabulary_spellings = false;
+            assert!(unused_note(&ui).is_some(), "{model:?}");
+            ui.settings.labs.vocabulary_spellings = true;
+            assert_eq!(unused_note(&ui), None, "{model:?}");
+            assert_eq!(budget_note(&ui), None, "{model:?}");
+        }
     }
 
     #[test]

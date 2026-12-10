@@ -176,7 +176,20 @@ pub(super) fn render(
         {
             0
         } else {
-            winner(&logits[start].case, decode.min_case_edit_prob)
+            let edit = winner(&logits[start].case, decode.min_case_edit_prob);
+            if m == 0
+                && start > 0
+                && edit != 3
+                && atoms.items[0]
+                    .core
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_uppercase)
+            {
+                1
+            } else {
+                edit
+            }
         };
         let core = casing(&core, case);
         let trailing = if next.is_none() && seam {

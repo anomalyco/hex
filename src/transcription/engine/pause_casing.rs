@@ -60,8 +60,8 @@ fn strip_dangling_period(previous: &mut String, next: &str) {
 /// Whether a chunk ends with a question mark (after any closing quote or
 /// bracket). Decoded without the words after it, a clause that only sounds
 /// complete on its own ("whether the backup finished") often gains one, and
-/// text alone cannot tell it from a real question, so release decodes the
-/// whole clip instead of joining at such a seam.
+/// text alone cannot tell it from a real question, so release decodes that
+/// seam's audio again as one clip instead of joining at it.
 pub(crate) fn asks_at_seam(piece: &str) -> bool {
     piece
         .trim_end()
@@ -113,13 +113,10 @@ fn ends_sentence(prefix: &str) -> bool {
     if prefix.trim_end().ends_with(['\n', '\r']) {
         return true;
     }
-    prefix
-        .trim_end()
-        .trim_end_matches(CLOSERS)
-        .ends_with([
-            '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
-            '\u{ff1b}',
-        ])
+    prefix.trim_end().trim_end_matches(CLOSERS).ends_with([
+        '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
+        '\u{ff1b}',
+    ])
 }
 
 /// The leading word of `text` (which starts with a letter): letters and

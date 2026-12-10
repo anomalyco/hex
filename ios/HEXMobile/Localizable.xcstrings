@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Hold space to dictate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住空格键听写"
+          }
+        }
+      }
+    },
+    "Instead of moving the cursor. A slide still switches language, and a tap still types a space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "而不是移动光标。滑动仍会切换语言，轻点仍会输入空格"
+          }
+        }
+      }
+    },
+    "Emoji favourites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表情收藏"
+          }
+        }
+      }
+    },
+    "Hold an emoji in the panel to pin it above your frequently used ones" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在表情面板中长按表情，即可将其置顶到常用表情之上"
+          }
+        }
+      }
+    },
+    "Favourites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏"
+          }
+        }
+      }
+    },
+    "Add to Favourites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加到收藏"
+          }
+        }
+      }
+    },
+    "Remove from Favourites" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从收藏中移除"
+          }
+        }
+      }
+    },
     "While dictating" : {
       "localizations" : {
         "zh-Hans" : {
@@ -998,6 +1068,36 @@
         }
       }
     },
+    "Download on cellular" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用蜂窝网络下载"
+          }
+        }
+      }
+    },
+    "English cleanup runs in the Hex app; in the keyboard, the smaller rules run." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "英文清理在 Hex App 中运行；键盘中只运行较小的清理规则。"
+          }
+        }
+      }
+    },
+    "Getting the cleanup model ready (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备清理模型（%@）"
+          }
+        }
+      }
+    },
     "Clear" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1332,6 +1432,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "逗号和句号键"
+          }
+        }
+      }
+    },
+    "Numbers on row 1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第一行上的数字"
+          }
+        }
+      }
+    },
+    "Hold a top-row letter and pull straight down to type its number" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住第一行的字母并向下拉到输入它的数字"
           }
         }
       }
@@ -1895,6 +2015,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "实验室"
+          }
+        }
+      }
+    },
+    "Signature" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名"
+          }
+        }
+      }
+    },
+    "Add a line to the end of each dictation, such as “Sent from Hex”" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在每次听写末尾添加一行，例如“Sent from Hex”"
+          }
+        }
+      }
+    },
+    "Use one line" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用一行"
+          }
+        }
+      }
+    },
+    "Use 200 characters or fewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用不超过 200 个字符"
           }
         }
       }
@@ -2771,6 +2931,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "精修"
+          }
+        }
+      }
+    },
+    "Punctuation on the period key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "句号键上的标点"
+          }
+        }
+      }
+    },
+    "Holding the period offers ? and ! as well as …" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住句号键时，除了 … 还提供 ? 和 !"
           }
         }
       }
@@ -4721,6 +4901,26 @@
         }
       }
     },
+    "Live words from the speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用语音模型显示实时文字"
+          }
+        }
+      }
+    },
+    "The words over the keys come from the speech model that writes your text, so they read like what goes in. Uses more battery while you dictate." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键上方的文字来自写出你文字的语音模型，读起来与插入的文字一致。听写时更耗电。"
+          }
+        }
+      }
+    },
     "Two-language dictation" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4873,6 +5073,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "首次使用 Hex 键盘后开始下载。"
+          }
+        }
+      }
+    },
+    "Waiting for Wi-Fi (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待 Wi-Fi（%@）"
           }
         }
       }
@@ -6447,6 +6657,26 @@
         }
       }
     },
+    "Show what goes in" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示将要插入的文字"
+          }
+        }
+      }
+    },
+    "The words over the keys are provisional: the text Hex inserts can read differently. This shows that text for a moment before it goes in." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键上方的文字只是临时结果，Hex 插入的文字可能读起来不同。开启后，插入前会短暂显示将要插入的文字。"
+          }
+        }
+      }
+    },
     "Lets Mic Mode in Control Center isolate your voice. Other audio may go quiet, and Bluetooth headphones may drop to call quality while you dictate." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7637,6 +7867,86 @@
         }
       }
     },
+    "Edit %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑“%@”"
+          }
+        }
+      }
+    },
+    "Edit fix" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑修正"
+          }
+        }
+      }
+    },
+    "Fixed to" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正为"
+          }
+        }
+      }
+    },
+    "Remove fix" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除此修正"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        }
+      }
+    },
+    "Show all (%lld)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示全部（%lld）"
+          }
+        }
+      }
+    },
+    "Show fewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起"
+          }
+        }
+      }
+    },
+    "Typed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入的词"
+          }
+        }
+      }
+    },
     "Unpin" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7693,6 +8003,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "剪贴板"
+          }
+        }
+      }
+    },
+    "No comma key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无逗号键"
+          }
+        }
+      }
+    },
+    "Leaves the comma off the keys beside space and the 123 page, and keeps the period" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去掉空格两侧与 123 页上的逗号键，保留句号"
+          }
+        }
+      }
+    },
+    "Lockdown Mode blocks dictation in the keyboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定模式会阻止键盘听写"
           }
         }
       }

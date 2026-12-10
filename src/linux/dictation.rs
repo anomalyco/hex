@@ -100,6 +100,9 @@ struct OutputResult {
     result: Result<String, String>,
     /// Labs › Stop phrase took every word the capture heard.
     stop_phrase_only: bool,
+    /// Time until the transcript was ready (matches the Windows transcript
+    /// event); zero for jobs without a transcript.
+    latency_ms: u32,
 }
 
 /// What the host hands a running listener. Settings apply in place while no
@@ -210,6 +213,7 @@ pub(crate) fn run(
                             kind: OutputKind::PasteLast,
                             result,
                             stop_phrase_only: false,
+                            latency_ms: 0,
                         })
                         .is_err()
                     {
@@ -236,6 +240,7 @@ pub(crate) fn run(
                             kind: OutputKind::TypedText,
                             result,
                             stop_phrase_only: false,
+                            latency_ms: 0,
                         })
                         .is_err()
                     {
@@ -246,9 +251,11 @@ pub(crate) fn run(
             };
             let started = Instant::now();
             let mut stop_phrase_only = false;
+            let mut latency_ms = 0_u32;
             let result = (|| -> Result<String> {
                 let transcribed = job.transcript.wait().map_err(|error| eyre!(error))?;
                 let inference_ms = started.elapsed().as_millis() as u64;
+                latency_ms = inference_ms.min(u64::from(u32::MAX)) as u32;
                 tracing::info!(
                     source = transcribed.source.label(),
                     finish_ms = transcribed.finish_ms,
@@ -349,6 +356,7 @@ pub(crate) fn run(
                     kind,
                     result,
                     stop_phrase_only,
+                    latency_ms,
                 })
                 .is_err()
             {
@@ -937,6 +945,7 @@ pub(crate) fn run(
                 kind,
                 result,
                 stop_phrase_only,
+                latency_ms,
             } = done;
             let phase = if kind == OutputKind::Printed {
                 DictationPhase::Printed
@@ -978,7 +987,7 @@ pub(crate) fn run(
                     events.emit(&VoiceEvent::Transcript {
                         timestamp_ms: now_ms(),
                         phase: TranscriptPhase::Completed,
-                        latency_ms: 0,
+                        latency_ms,
                         text: text.clone(),
                     })?;
                     events.dictation(phase, text)?;
@@ -1401,13 +1410,19 @@ fn submit_capture(
         }
         Finish::Transcribe(mut clip) => {
             let audio_ms = clip.duration_ms();
-            let stream = clip.take_stream();
+            let mut stream = clip.take_stream();
             let pause_chunks = clip.take_pause_chunks();
             let samples = clip.into_transcription_samples();
             let language = engine
                 .held_selection()
                 .unwrap_or_else(|| crate::app_settings::transcription_selection().1)
                 .language;
+            if let Some(stream) = &mut stream {
+                stream.set_punctuates_downstream(crate::dictation::cleanup::will_punctuate(
+                    !flavour.raw(),
+                    &language,
+                ));
+            }
             let recording = crate::history::Recording::keep(&samples);
             let job = OutputJob::Dictation(Box::new(Job {
                 transcript: engine.finish(stream, pause_chunks, samples)?,

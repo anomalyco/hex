@@ -17,6 +17,30 @@ const WAIT: Duration = Duration::from_secs(3);
 fn the_pump_idles_unless_the_hud_animates() {
     assert!(pump_interval(true) < 0.02);
     assert!(pump_interval(false) >= 0.2);
+    assert!(pump_pace_interval(PumpPace::Fast) < 0.02);
+    assert!(pump_pace_interval(PumpPace::Active) >= 0.2);
+    assert!(pump_pace_interval(PumpPace::Idle) >= 1.0);
+}
+
+#[test]
+fn runtime_backs_off_tick_interval_when_idle() {
+    let mut fixture = Fixture::new(AppSettings::default());
+    // Closed window, no preparation, no pending switch, no dictation -> idle backoff.
+    assert!(fixture.runtime.tick_interval(false) >= Duration::from_secs(1));
+    // Open window -> active cadence.
+    assert_eq!(fixture.runtime.tick_interval(true), RUNTIME_TICK);
+    // Active dictation -> active cadence even with window closed.
+    fixture.runtime.activity.state = Some(crate::desktop::events::VoiceState::Dictating);
+    assert_eq!(fixture.runtime.tick_interval(false), RUNTIME_TICK);
+    fixture.runtime.activity.state = Some(crate::desktop::events::VoiceState::Listening);
+    assert!(fixture.runtime.tick_interval(false) >= Duration::from_secs(1));
+    // Idle tick reports no change so the runtime skips rebuilding Published.
+    assert!(!fixture.runtime.tick_at(Instant::now()));
+    // Active model preparation -> active cadence.
+    fixture.start_manual();
+    assert_eq!(fixture.runtime.tick_interval(false), RUNTIME_TICK);
+    fixture.complete_manual();
+    assert!(fixture.runtime.tick_interval(false) >= Duration::from_secs(1));
 }
 
 /// ⌘Tab back to Hex opens its closed window (#1298), but never for a
@@ -42,6 +66,7 @@ fn login_item_launch_starts_without_the_window() {
                     let ready = setup_ready && onboarding_completed && status_item_available;
                     let launch = LaunchWindow::decide(
                         false,
+                        false,
                         show_dock_icon,
                         setup_ready,
                         onboarding_completed,
@@ -55,6 +80,7 @@ fn login_item_launch_starts_without_the_window() {
                     );
                     let hidden = LaunchWindow::decide(
                         true,
+                        false,
                         show_dock_icon,
                         setup_ready,
                         onboarding_completed,
@@ -68,6 +94,31 @@ fn login_item_launch_starts_without_the_window() {
                 }
             }
         }
+    }
+}
+
+/// Labs > Start in the menu bar keeps a set-up launch windowless even with
+/// the Dock icon shown, and still opens the window before setup and the
+/// first-run tour, where there is nothing else to open Hex from.
+#[test]
+fn start_in_menu_bar_keeps_a_set_up_launch_windowless() {
+    for show_dock_icon in [false, true] {
+        let quiet = LaunchWindow::decide(false, true, show_dock_icon, true, true, true);
+        assert_eq!(quiet, LaunchWindow::Quiet);
+        assert!(!quiet.opens(true));
+        assert!(!quiet.opens(false));
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, false, true, true),
+            LaunchWindow::Open
+        );
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, true, false, true),
+            LaunchWindow::Open
+        );
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, true, true, false),
+            LaunchWindow::Open
+        );
     }
 }
 

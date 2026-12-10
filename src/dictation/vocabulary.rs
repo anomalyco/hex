@@ -174,6 +174,16 @@ pub(crate) fn for_capture<R>(terms: &[String], work: impl FnOnce() -> R) -> R {
 /// Saved terms come first; unique screen terms follow. Each model applies its
 /// own term and character budget after this model-independent merge.
 fn transcription_entries() -> Vec<VocabularyEntry> {
+    let shared = saved_transcription_entries();
+    if !DICTATING.with(Cell::get) {
+        return shared;
+    }
+    SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
+}
+
+/// The saved list, after a dictation's focused mode's own terms: what
+/// [`transcription_entries`] hears with before screen terms join it.
+fn saved_transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
         return shared;
@@ -193,7 +203,7 @@ fn transcription_entries() -> Vec<VocabularyEntry> {
     };
     #[cfg(not(target_os = "macos"))]
     let _ = focused;
-    SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
+    shared
 }
 
 /// Saved and mode vocabulary owns the first slots. Screen terms use only
@@ -255,8 +265,24 @@ pub fn entries() -> Vec<VocabularyEntry> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn uses_terms() -> bool {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let definition = crate::transcription::models::definition(selection.model);
+    uses_terms_for(selection.model)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn uses_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
     terms_used(
+        definition.vocabulary_use(),
+        VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
+    )
+}
+
+/// Whether a live stream of `model` compiles and rescores vocabulary terms
+/// passed at stream begin (`gguf_session::with_vocabulary` applies
+/// `VocabularySlot::Bias` to streams, never `Prompt` or `Terms`).
+pub(crate) fn streams_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
+    stream_terms_used(
         definition.vocabulary_use(),
         VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
     )
@@ -272,6 +298,14 @@ fn terms_used(
         VocabularyUse::Prompt => true,
         VocabularyUse::None => false,
     }
+}
+
+fn stream_terms_used(
+    vocabulary_use: crate::transcription::models::VocabularyUse,
+    boost: VocabularyBoost,
+) -> bool {
+    vocabulary_use == crate::transcription::models::VocabularyUse::Bias
+        && boost != VocabularyBoost::Off
 }
 
 /// The terms and options a Parakeet run biases its transcript with, read
@@ -434,12 +468,21 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
+/// Whether a model that takes no vocabulary (no prompt, term list, or bias)
+/// still has its listed "sounds like" spellings corrected after a whole-clip
+/// run: Labs › Misheard as for every model. Read per run, so the toggle
+/// applies from the next one.
+pub(crate) fn corrects_spellings_only() -> bool {
+    crate::labs::vocabulary_spellings()
+}
+
 /// Replaces each listed "sounds like" spelling in `transcript` with its term.
 /// Called after a whole-clip run whose model read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR). Parakeet's engine already swaps the exact spelling,
-/// and a model with no vocabulary slot never read the list, so neither is
-/// corrected here. The text and its segments get every spelling; the timed
-/// words get only single-word spellings and keep their times.
+/// (Whisper, Qwen3-ASR), or of a model that takes none with its Labs toggle
+/// on ([`corrects_spellings_only`]). Parakeet's engine already swaps the
+/// exact spelling, so it is not corrected here. The text and its segments get
+/// every spelling; the timed words get only single-word spellings and keep
+/// their times.
 pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     let Some(corrections) = sounds_like_corrections() else {
         return;
@@ -447,13 +490,138 @@ pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     correct(transcript, &corrections);
 }
 
-fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLikeCorrections) {
-    transcript.text = corrections.phrases.replace(&transcript.text);
-    for segment in &mut transcript.segments {
-        segment.text = corrections.phrases.replace(&segment.text);
+/// [`correct_sounds_like`] for an Apple Speech transcript, which takes no
+/// vocabulary: corrected only with Labs › Misheard as for every model on.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn correct_spellings_only(
+    transcript: &mut crate::transcription::transcript::Transcript,
+) {
+    if !corrects_spellings_only() {
+        return;
     }
-    for word in &mut transcript.words {
-        word.text = corrections.words.replace(&word.text);
+    let Some(corrections) = sounds_like_corrections() else {
+        return;
+    };
+    correct_hex(transcript, &corrections);
+}
+
+/// Labs › Sound-alike vocabulary: the saved and mode terms (never screen
+/// terms, which nobody chose) a whole-clip transcript's names and split
+/// compounds are spelled as. `None` while the lab or the boost is off or the
+/// list is empty.
+fn sound_alike_terms() -> Option<Vec<String>> {
+    if !crate::labs::sound_alike_vocabulary()
+        || VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)) == VocabularyBoost::Off
+    {
+        return None;
+    }
+    let terms: Vec<String> = saved_transcription_entries()
+        .into_iter()
+        .map(|entry| entry.term)
+        .collect();
+    (!terms.is_empty()).then_some(terms)
+}
+
+/// Writes the vocabulary's spelling of each name and split compound a
+/// whole-clip transcript spelled another way ([`crate::dictation::sound_alike`]),
+/// after its model's own biasing and "sounds like" spellings. The text and
+/// its segments are corrected in context; each timed word alone, so it only
+/// takes a same-spelling name and keeps its times.
+pub(crate) fn correct_sound_alikes(transcript: &mut transcribe_cpp::Transcript, language: &str) {
+    let Some(terms) = sound_alike_terms() else {
+        return;
+    };
+    let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
+    sound_alike_texts(
+        &terms,
+        language,
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+    );
+}
+
+/// [`correct_sound_alikes`] for an Apple Speech transcript.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn correct_sound_alikes_in(
+    transcript: &mut crate::transcription::transcript::Transcript,
+    language: &str,
+) {
+    let Some(terms) = sound_alike_terms() else {
+        return;
+    };
+    let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
+    sound_alike_texts(
+        &terms,
+        language,
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+    );
+}
+
+fn sound_alike_texts<'a>(
+    terms: &[&str],
+    language: &str,
+    text: &mut String,
+    segments: impl Iterator<Item = &'a mut String>,
+    words: impl Iterator<Item = &'a mut String>,
+) {
+    use crate::dictation::sound_alike::apply;
+    *text = apply(terms, text, language);
+    for segment in segments {
+        *segment = apply(terms, segment, language);
+    }
+    for word in words {
+        *word = apply(terms, word, language);
+    }
+}
+
+fn correct_hex(
+    transcript: &mut crate::transcription::transcript::Transcript,
+    corrections: &SoundsLikeCorrections,
+) {
+    correct_texts(
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+        corrections,
+    );
+}
+
+fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLikeCorrections) {
+    correct_texts(
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+        corrections,
+    );
+}
+
+fn correct_texts<'a>(
+    text: &mut String,
+    segments: impl Iterator<Item = &'a mut String>,
+    words: impl Iterator<Item = &'a mut String>,
+    corrections: &SoundsLikeCorrections,
+) {
+    *text = corrections.phrases.replace(text);
+    for segment in segments {
+        *segment = corrections.phrases.replace(segment);
+    }
+    for word in words {
+        *word = corrections.words.replace(word);
     }
 }
 
@@ -887,6 +1055,22 @@ mod tests {
         assert!(!terms_used(VocabularyUse::Bias, VocabularyBoost::Off));
         assert!(terms_used(VocabularyUse::Prompt, VocabularyBoost::Off));
         assert!(!terms_used(VocabularyUse::None, VocabularyBoost::Normal));
+        assert!(stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Off
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Prompt,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::None,
+            VocabularyBoost::Normal
+        ));
     }
 
     #[test]
@@ -1150,6 +1334,27 @@ mod tests {
         assert_eq!(transcript.text, "push to GitHub.");
         assert_eq!(transcript.segments[0].text, "push to GitHub.");
         assert_eq!(timed_words(&transcript), ["push", "to", "GitHub."]);
+    }
+
+    #[test]
+    fn an_apple_speech_transcript_is_corrected_like_a_gguf_one() {
+        use crate::transcription::transcript::{Transcript, TranscriptSegment};
+        let corrections = corrections_for(&[entry("Wealthsimple", &["well simple"])]).unwrap();
+        let segment = |text: &str| TranscriptSegment {
+            start_ms: 0,
+            end_ms: 1_000,
+            text: text.into(),
+        };
+        let mut transcript = Transcript {
+            text: "Open well simple today.".into(),
+            segments: vec![segment("Open well simple today.")],
+            words: vec![segment("well"), segment("simple")],
+        };
+        correct_hex(&mut transcript, &corrections);
+        assert_eq!(transcript.text, "Open Wealthsimple today.");
+        assert_eq!(transcript.segments[0].text, "Open Wealthsimple today.");
+        // A two-word spelling never matches inside one timed word.
+        assert_eq!(transcript.words[0].text, "well");
     }
 
     #[test]

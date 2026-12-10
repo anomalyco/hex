@@ -86,7 +86,11 @@ mod tests {
         let mut settings = crate::app_settings::AppSettings::default();
         settings.transcription.model = TranscriptionModelId::FluidSpeechPro;
         let error = refuse_selected(&settings, TranscriptionModelId::FluidSpeechPro).unwrap_err();
-        assert!(error.to_string().contains("fluid_speech_pro is the selected model"));
+        assert!(
+            error
+                .to_string()
+                .contains("fluid_speech_pro is the selected model")
+        );
         refuse_selected(&settings, TranscriptionModelId::ParakeetV3).unwrap();
     }
 }

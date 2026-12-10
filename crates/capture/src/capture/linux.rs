@@ -844,7 +844,9 @@ mod tests {
 
     #[test]
     fn only_a_buffer_allocation_failure_retries_shared_memory() {
-        assert!(super::refused_buffers("error alloc buffers: Invalid argument"));
+        assert!(super::refused_buffers(
+            "error alloc buffers: Invalid argument"
+        ));
         assert!(!super::refused_buffers("no more input formats"));
         assert!(!super::refused_buffers("the screen stream ended"));
     }

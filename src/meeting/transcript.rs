@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
+#[cfg(debug_assertions)]
 use hound::WavReader;
 use serde::{Deserialize, Serialize};
 
@@ -37,9 +38,11 @@ use super::{
     AudioPacket, MeetingManifest, MeetingSource, TranscriptEntry, set_owner_only, sync_directory,
 };
 
+mod announcements;
 mod chunker;
 mod echo_words;
 mod progress;
+use announcements::is_call_announcement;
 pub(super) use chunker::{CHUNK_OVERLAP, Chunk, Chunker, FloorTransitions, ms_samples};
 pub(super) use echo_words::suppress_microphone_utterances;
 pub use progress::snapshot as final_progress;
@@ -56,7 +59,10 @@ const MAX_PENDING_AUDIO: usize = RATE * 120;
 const DICTATION_WAIT: Duration = Duration::from_secs(20);
 /// Pause before retrying a chunk that dictation preempted.
 const PREEMPTED_RETRY: Duration = Duration::from_millis(250);
-const ECHO_WINDOW_MS: u64 = 1_500;
+/// Remote speech this far from a microphone turn can explain it: bleed is
+/// near-instant, and the two tracks' chunk boundaries can place the same
+/// moment a couple of seconds apart.
+const ECHO_WINDOW_MS: u64 = 2_500;
 /// Word-level segments closer than this are judged together.
 const UTTERANCE_GAP_MS: u64 = 700;
 const ECHO_SIMILARITY: f32 = 0.6;
@@ -169,6 +175,16 @@ impl TrackTranscript {
 
     fn accept(&mut self, chunk: &Chunk, transcript: Transcript) {
         self.accept_bounded(chunk, transcript, None);
+    }
+
+    /// Advances past a chunk that failed to transcribe without dropping words
+    /// already captured from the previous chunk's overlap.
+    pub(super) fn skip(&mut self, chunk: &Chunk) {
+        self.finish();
+        let chunk_ms = self.origin_ms + samples_ms(chunk.start);
+        let duration_ms = samples_ms(chunk.samples.len());
+        let next_seam = chunk_ms + duration_ms - samples_ms(chunk.tail) / 2;
+        self.settled_ms = self.settled_ms.max(next_seam);
     }
 
     pub(super) fn accept_bounded(
@@ -571,6 +587,10 @@ fn join_timed_entries(
         }
         entry.start_ms = entry.start_ms.saturating_sub(origin_ms);
         entry.end_ms = entry.end_ms.saturating_sub(origin_ms);
+        // A call app's spoken start announcement is nobody's speech.
+        if is_call_announcement(entry.source, entry.start_ms, &entry.text) {
+            continue;
+        }
         for word in &mut entry_words {
             word.start_ms = word.start_ms.saturating_sub(origin_ms);
             word.end_ms = word.end_ms.saturating_sub(origin_ms);
@@ -610,6 +630,9 @@ pub(super) struct ChunkModel {
     selection: TranscriptionSelection,
     owned: Option<Transcriber>,
     unavailable: bool,
+    /// Transcribe meetings again: the language this run uses instead of
+    /// dictation's, on the same model.
+    language: Option<String>,
 }
 
 enum Chunked {
@@ -626,14 +649,21 @@ impl ChunkModel {
             selection,
             owned: None,
             unavailable: false,
+            language: None,
+        }
+    }
+
+    /// A model that runs in `language` rather than dictation's.
+    pub(super) fn in_language(selection: TranscriptionSelection, language: String) -> Self {
+        Self {
+            language: Some(language),
+            ..Self::new(selection)
         }
     }
 
     /// Fails with the chunk's own transcription error. A chunk without
     /// detected speech returns an empty transcript without the model.
     fn transcribe(&mut self, samples: &[f32]) -> Result<Chunked> {
-        // Quitting drops the dictation engine; a model loaded now would
-        // outlast the drain.
         if crate::desktop::process_exit::quitting() {
             return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
         }
@@ -641,19 +671,36 @@ impl ChunkModel {
             ChunkSpeech::Silent => return Ok(Chunked::Done(SpokenTranscript::default())),
             ChunkSpeech::Audible(bounds) => bounds,
         };
+        self.transcribe_audible(samples, speech_bounds)
+    }
+
+    fn transcribe_audible(
+        &mut self,
+        samples: &[f32],
+        speech_bounds: Option<(u64, u64)>,
+    ) -> Result<Chunked> {
+        // Quitting drops the dictation engine; a model loaded now would
+        // outlast the drain.
+        if crate::desktop::process_exit::quitting() {
+            return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
+        }
         let engine = crate::transcription::engine::TranscriptionEngine::shared();
         if let Some(engine) = &engine
-            && let Some(result) = Self::transcribe_shared(engine, samples, speech_bounds)
+            && let Some(result) =
+                Self::transcribe_shared(engine, samples, speech_bounds, self.language.clone())
         {
             self.owned = None;
             return result;
         }
         // In the app, follow dictation's current choice, such as Apple Speech.
-        let selection = if engine.is_some() {
+        let mut selection = if engine.is_some() {
             crate::app_settings::transcription_selection().1
         } else {
             self.selection.clone()
         };
+        if let Some(language) = &self.language {
+            selection.language.clone_from(language);
+        }
         drop(engine);
         if self
             .owned
@@ -693,6 +740,7 @@ impl ChunkModel {
         engine: &crate::transcription::engine::TranscriptionEngine,
         samples: &[f32],
         speech_bounds: Option<(u64, u64)>,
+        language: Option<String>,
     ) -> Option<Result<Chunked>> {
         let samples = samples.to_vec();
         enum Shared {
@@ -708,7 +756,10 @@ impl ChunkModel {
             match engine_model(model) {
                 Some(transcriber) => Shared::Ran(
                     crate::transcription::background_priority::at_background_priority(|| {
-                        transcriber.transcribe_segments(samples)
+                        match &language {
+                            Some(language) => transcriber.transcribe_segments_in(samples, language),
+                            None => transcriber.transcribe_segments(samples),
+                        }
                     }),
                 ),
                 None => Shared::NoModel,
@@ -726,14 +777,30 @@ impl ChunkModel {
         }
     }
 
-    /// Transcribes `samples`, waiting out dictation as often as it preempts.
-    fn transcribe_blocking(&mut self, samples: &[f32]) -> Result<SpokenTranscript> {
+    /// Transcribes `chunk`, waiting out dictation as often as it preempts,
+    /// distinguishing silent chunks, single-chunk decode errors, and fatal
+    /// model/quit failures.
+    fn transcribe_blocking_chunk(&mut self, chunk: &Chunk) -> FinalChunk {
+        if chunk.is_silent() {
+            return FinalChunk::Silent;
+        }
+        if crate::desktop::process_exit::quitting() {
+            return FinalChunk::Fatal(eyre!("Hex is quitting"));
+        }
+        let speech_bounds = match speech_bounds(&chunk.samples) {
+            ChunkSpeech::Silent => return FinalChunk::Silent,
+            ChunkSpeech::Audible(bounds) => bounds,
+        };
         loop {
             wait_for_dictation();
-            match self.transcribe(samples)? {
-                Chunked::Done(spoken) => return Ok(spoken),
-                Chunked::Preempted => thread::sleep(PREEMPTED_RETRY),
-                Chunked::Unavailable(error) => return Err(error),
+            match self.transcribe_audible(&chunk.samples, speech_bounds) {
+                Ok(Chunked::Done(spoken)) => return FinalChunk::Done(spoken),
+                Ok(Chunked::Preempted) => thread::sleep(PREEMPTED_RETRY),
+                Ok(Chunked::Unavailable(error)) => return FinalChunk::Fatal(error),
+                Err(error) if crate::desktop::process_exit::quitting() => {
+                    return FinalChunk::Fatal(error);
+                }
+                Err(error) => return FinalChunk::Failed(error),
             }
         }
     }
@@ -801,6 +868,8 @@ struct RollingTrack {
     /// Untranscribed 16 kHz samples queued for this track.
     pending: usize,
     failed: bool,
+    consecutive_failures: usize,
+    skipped_chunks: usize,
 }
 
 impl RollingTrack {
@@ -1060,155 +1129,19 @@ fn rolling_view(
     rolling_view_timed(tracks, system_advancing, microphone_shown_ms, envelope).0
 }
 
+mod finalize;
+use finalize::FinalChunk;
+// Only the macOS-only replay tests drive the whole-clip path directly.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use finalize::transcribe;
+pub(super) use finalize::transcribe_again;
+pub(super) use finalize::transcribe_timed;
+#[cfg(test)]
+use finalize::{transcribe_file, transcribe_tracks_with};
+pub(super) use progress::Counters;
+
 mod reader;
 pub use reader::TranscriptReader;
-
-/// Produces the final transcript, using complete rolling tracks and
-/// streaming any remaining track from its WAV. Returns the joined entries and
-/// the number of echo utterances removed.
-#[cfg(test)]
-pub(super) fn transcribe(
-    directory: &Path,
-    manifest: &MeetingManifest,
-    selection: &TranscriptionSelection,
-    rolling: Option<RollingOutcome>,
-) -> Result<(Vec<TranscriptEntry>, u64)> {
-    let (entries, _, dropped) = transcribe_timed(directory, manifest, selection, rolling)?;
-    Ok((entries, dropped))
-}
-
-pub(super) fn transcribe_timed(
-    directory: &Path,
-    manifest: &MeetingManifest,
-    selection: &TranscriptionSelection,
-    rolling: Option<RollingOutcome>,
-) -> Result<(Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, u64)> {
-    crate::transcription::background_priority::deprioritize_background_thread();
-    let (mut rolled, mut envelope, mut model) = match rolling {
-        Some(outcome) => (outcome.tracks, outcome.envelope, outcome.model),
-        None => (
-            [None, None],
-            EchoEnvelope::default(),
-            ChunkModel::new(selection.clone()),
-        ),
-    };
-    let origin_ms = [
-        manifest.system.first_arrival_us,
-        manifest.microphone.first_arrival_us,
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap_or_default()
-        / 1_000;
-    let mut tracks = Vec::new();
-    let mut progress = progress::Run::begin(directory, manifest, &rolled);
-    for (source, track) in [
-        (MeetingSource::System, &manifest.system),
-        (MeetingSource::Microphone, &manifest.microphone),
-    ] {
-        let track_origin_ms = track.first_arrival_us.unwrap_or_default() / 1_000;
-        let transcript = match rolled[source_index(source)].take() {
-            Some(transcript) => transcript,
-            None if track.samples == 0 => TrackTranscript::new(source, track_origin_ms),
-            None => {
-                envelope.clear(source);
-                let transcript = transcribe_file_at(
-                    |chunk| progress.after(chunk, model.transcribe_blocking(&chunk.samples)),
-                    &directory.join(&track.file),
-                    TrackTranscript::new(source, track_origin_ms),
-                    track_origin_ms.saturating_sub(origin_ms),
-                    &mut envelope,
-                )?;
-                progress.track_done(&directory.join(&track.file));
-                transcript
-            }
-        };
-        tracks.push(transcript);
-    }
-    let pairs = tracks
-        .into_iter()
-        .flat_map(|mut track| {
-            let mut words = std::mem::take(&mut track.entry_words).into_iter();
-            track
-                .entries
-                .into_iter()
-                .map(move |entry| (entry, words.next().unwrap_or_default()))
-        })
-        .collect();
-    Ok(join_timed_entries(pairs, origin_ms, &envelope))
-}
-
-/// Transcribes a track's WAV into `transcript`, a new one.
-#[cfg(test)]
-fn transcribe_file(
-    transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
-    path: &Path,
-    transcript: TrackTranscript,
-    envelope: &mut EchoEnvelope,
-) -> Result<TrackTranscript> {
-    transcribe_file_at(transcribe, path, transcript, 0, envelope)
-}
-
-fn transcribe_file_at(
-    mut transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
-    path: &Path,
-    mut transcript: TrackTranscript,
-    track_offset_ms: u64,
-    envelope: &mut EchoEnvelope,
-) -> Result<TrackTranscript> {
-    let (source, origin_ms) = (transcript.source, transcript.origin_ms);
-    let mut reader =
-        WavReader::open(path).wrap_err_with(|| format!("could not read {}", path.display()))?;
-    if reader.duration() == 0 {
-        return Ok(transcript);
-    }
-    let source_rate = reader.spec().sample_rate;
-    let mut resampler = StreamingResampler::new(source_rate).map_err(|error| eyre!(error))?;
-    let mut chunker = Chunker::new(source);
-    if source == MeetingSource::System
-        && let Some(directory) = path.parent()
-    {
-        for at_ms in super::speakers::floor_transitions(directory) {
-            if let Some(track_ms) = at_ms.checked_sub(track_offset_ms) {
-                chunker.note_floor_handoff(ms_samples(track_ms));
-            }
-        }
-    }
-    let mut samples = reader.samples::<f32>();
-    let mut block = Vec::with_capacity(source_rate as usize);
-    let mut fed = 0;
-    let mut transcribe_chunk = |chunk: Chunk, transcript: &mut TrackTranscript| -> Result<()> {
-        let result = transcribe(&chunk)?;
-        transcript.accept_bounded(&chunk, result.transcript, result.speech_bounds);
-        Ok(())
-    };
-    loop {
-        block.clear();
-        for sample in samples.by_ref().take(source_rate as usize) {
-            block.push(sample?);
-        }
-        if block.is_empty() {
-            break;
-        }
-        let samples = resampler.push(&block);
-        envelope.push(source, origin_ms + samples_ms(fed), &samples, RATE as u32);
-        fed += samples.len();
-        for chunk in chunker.push(&samples) {
-            transcribe_chunk(chunk, &mut transcript)?;
-        }
-    }
-    let tail = resampler.finish();
-    envelope.push(source, origin_ms + samples_ms(fed), &tail, RATE as u32);
-    for chunk in chunker.push(&tail) {
-        transcribe_chunk(chunk, &mut transcript)?;
-    }
-    if let Some(chunk) = chunker.finish() {
-        transcribe_chunk(chunk, &mut transcript)?;
-    }
-    transcript.finish();
-    Ok(transcript)
-}
 
 /// Debug CLI `hex meeting echo <dir>`: replays a recording's tracks and
 /// reports how many microphone lines echo suppression keeps, before (words
@@ -1642,6 +1575,8 @@ mod tests {
             next_position: 0,
             pending: 0,
             failed: false,
+            consecutive_failures: 0,
+            skipped_chunks: 0,
         }
     }
 
@@ -2494,6 +2429,199 @@ mod tests {
     }
 
     #[test]
+    fn a_slack_huddle_transcription_announcement_is_not_a_speaker_turn() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                3_000,
+                6_000,
+                "AI notes and transcription on.",
+            ),
+            entry(
+                MeetingSource::System,
+                12_000,
+                15_000,
+                "Thanks everyone for joining.",
+            ),
+        ];
+        let (kept, _) = join_entries(entries, 0, &EchoEnvelope::default());
+        assert_eq!(
+            kept.iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Thanks everyone for joining."]
+        );
+    }
+
+    #[test]
+    fn genuine_sentences_that_mention_the_announcement_survive() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                3_000,
+                9_000,
+                "We keep AI notes and transcription on for every call, so nobody writes them up.",
+            ),
+            // Long after the call started: the same words are someone talking.
+            entry(
+                MeetingSource::System,
+                200_000,
+                203_000,
+                "And transcription on.",
+            ),
+        ];
+        let (kept, _) = join_entries(entries, 0, &EchoEnvelope::default());
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn a_verbatim_copy_is_echo_even_when_the_signal_hears_local_speech() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                1_000,
+                4_000,
+                "Please send the revised release checklist tomorrow.",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                1_300,
+                4_300,
+                "Please send the revised release checklist tomorrow.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source, MeetingSource::System);
+    }
+
+    #[test]
+    fn punctuation_and_case_drift_do_not_hide_an_echo() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_400,
+                "Does it have AISDK support?",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                10_400,
+                12_800,
+                "does it have aisdk support",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| None);
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn a_trailing_fragment_of_a_remote_turn_is_echo() {
+        // Real Slack huddle bleed: the microphone re-hears the end of the
+        // remote sentence as its own turn.
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                49_000,
+                52_000,
+                "That's not a thing anymore, remember?",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                51_400,
+                52_600,
+                "anymore, remember?",
+            ),
+        ];
+        for signal in [Signal::Local, Signal::Bleed] {
+            let (kept, count) = suppress_echo(entries.clone(), |_, _| Some(signal));
+            assert_eq!(count, 1, "{signal:?}");
+            assert_eq!(kept.len(), 1, "{signal:?}");
+            assert_eq!(kept[0].source, MeetingSource::System);
+        }
+        let (kept, count) = suppress_echo(entries, |_, _| None);
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn an_echo_two_and_a_half_seconds_behind_the_remote_turn_is_dropped() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_000,
+                "Ship the beta on Friday.",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                14_000,
+                15_800,
+                "Ship the beta on Friday.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn genuine_overlapping_speech_is_kept() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                1_000,
+                4_000,
+                "Please send the revised release checklist tomorrow.",
+            ),
+            // Same moment, different words: double-talk.
+            entry(
+                MeetingSource::Microphone,
+                1_050,
+                3_800,
+                "Wait, which checklist are we sending?",
+            ),
+            // The user starts first and keeps their own words.
+            entry(
+                MeetingSource::Microphone,
+                1_200,
+                3_900,
+                "The release checklist is on the wiki.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 0);
+        assert_eq!(
+            kept.iter()
+                .filter(|entry| entry.source == MeetingSource::Microphone)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn one_word_backchannels_that_the_remote_turn_contains_are_kept() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_000,
+                "Punch it down a few points, right?",
+            ),
+            entry(MeetingSource::Microphone, 11_000, 11_400, "Right."),
+            entry(MeetingSource::Microphone, 12_600, 13_000, "Yeah."),
+        ];
+        // Bleed means the signal itself says the microphone heard the
+        // call, so only a signal that finds local speech is tested here.
+        for signal in [Some(Signal::Local), None] {
+            let (kept, count) = suppress_echo(entries.clone(), move |_, _| signal);
+            assert_eq!(count, 0, "{signal:?}");
+            assert_eq!(kept.len(), 3, "{signal:?}");
+        }
+    }
+    #[test]
     fn word_level_echo_is_dropped_as_one_utterance() {
         let mut entries = vec![entry(
             MeetingSource::System,
@@ -2514,7 +2642,7 @@ mod tests {
     }
 
     #[test]
-    fn delayed_verbatim_echo_can_override_local_envelope_evidence() {
+    fn a_verbatim_echo_can_override_local_envelope_evidence() {
         use super::super::echo::tests::{envelope, room_noise, speech};
         let system = speech(12.0, 11);
         // An unrelated envelope models bleed whose acoustic path cannot be
@@ -2555,8 +2683,9 @@ mod tests {
                 "Please do not send the revised release checklist tomorrow.",
             ),
             (1_780, "Please send"),
-            (1_000, "Please send the revised release checklist tomorrow."),
-            (5_000, "Please send the revised release checklist tomorrow."),
+            // Later than the echo window: the user really is repeating the
+            // sentence back.
+            (8_000, "Please send the revised release checklist tomorrow."),
         ] {
             let entries = vec![
                 entry(
@@ -3592,6 +3721,106 @@ mod tests {
             .map(|c| (c.start, c.start + c.samples.len(), c.overlap, c.tail))
             .collect();
         assert_eq!(rebuilt_spans, live_spans);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn finalization_skips_one_bad_chunk_with_warning_and_fails_only_if_all_speech_fails() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-finalize-resilience-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let audio = speech(36);
+        let wav_path = directory.join("system.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: RATE as u32,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for &sample in &audio {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut m = manifest();
+        m.system.samples = audio.len() as u64;
+        m.system.sample_rate = Some(RATE as u32);
+        m.system.first_arrival_us = Some(0);
+        m.microphone.samples = 0;
+
+        // One chunk fails out of 3: completes with remaining entries + warning.
+        let mut index = 0_usize;
+        let progress = progress::Run::begin(&directory, &m, &[None, None]);
+        let outcome = transcribe_tracks_with(
+            &directory,
+            &m,
+            [None, None],
+            EchoEnvelope::default(),
+            progress,
+            |_chunk| {
+                index += 1;
+                if index == 2 {
+                    let err = Err::<(), _>(eyre!("512-token cap"))
+                        .wrap_err("transcription failed")
+                        .unwrap_err();
+                    FinalChunk::Failed(err)
+                } else {
+                    FinalChunk::Done(SpokenTranscript::from(Transcript {
+                        text: format!("Chunk {index}."),
+                        ..Default::default()
+                    }))
+                }
+            },
+        )
+        .expect("a single failing chunk must not fail the entire meeting");
+        assert!(index >= 3, "expected at least 3 chunks, got {index}");
+        assert_eq!(outcome.entries.len(), index - 1);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(
+            outcome.warnings[0].contains("skipped 1 system audio chunk")
+                && outcome.warnings[0].contains("512-token cap"),
+            "{:?}",
+            outcome.warnings
+        );
+
+        // Silent chunks + all speech chunks failing must return Err with root cause.
+        let mut step = 0_usize;
+        let progress = progress::Run::begin(&directory, &m, &[None, None]);
+        let all_failed = transcribe_tracks_with(
+            &directory,
+            &m,
+            [None, None],
+            EchoEnvelope::default(),
+            progress,
+            |_chunk| {
+                step += 1;
+                if step == 1 {
+                    FinalChunk::Silent
+                } else {
+                    let err = Err::<(), _>(eyre!("backend crashed"))
+                        .wrap_err("transcription failed")
+                        .unwrap_err();
+                    FinalChunk::Failed(err)
+                }
+            },
+        );
+        let err = all_failed
+            .err()
+            .expect("all speech chunks failing must fail");
+        let full = format!("{err:#}");
+        assert!(
+            full.contains("transcription failed") && full.contains("backend crashed"),
+            "{full}"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }

@@ -1,19 +1,28 @@
 //! Resumable downloads into a `.partial` file: one ranged request per piece,
 //! so a stalled connection fails within a bounded time instead of hanging,
 //! and every piece resumes where the file ends. HTTPS only.
+//!
+//! Pieces share one kept-alive connection per host, and grow while they
+//! arrive quickly: a new connection per piece restarted TCP's slow start
+//! every 8 MiB and held a fast link to about a third of its speed.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, bail, eyre};
 
-/// Bytes asked for per request.
-const PIECE: u64 = 8 << 20;
-/// How long one piece may take: a slower link than about 27 KB/s fails.
+/// Bytes asked for by the first request, and by the next after a failure.
+const FIRST_PIECE: u64 = 8 << 20;
+/// The most asked for in one request.
+const MAX_PIECE: u64 = 64 << 20;
+/// How long one piece may take: a first piece slower than about 27 KB/s fails.
 const PIECE_TIME: Duration = Duration::from_secs(300);
+/// A piece that arrives this quickly doubles the next one, which at the same
+/// speed then takes under half of `PIECE_TIME`.
+const GROW_UNDER: Duration = Duration::from_secs(60);
 const ATTEMPTS: u32 = 3;
 
 /// One file to fetch.
@@ -39,13 +48,15 @@ pub fn download(
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
     // Keep one open file handle across all ranged pieces: reopening and closing
-    // `.partial` on every 8 MiB chunk triggers Windows Defender's on-close scan
+    // `.partial` on every piece triggers Windows Defender's on-close scan
     // (IRP_MJ_CLEANUP) dozens to hundreds of times per model download.
     let mut file: Option<File> = None;
     let mut have = std::fs::metadata(partial).map_or(0, |metadata| metadata.len());
     // Hugging Face redirects every request to a signed CDN URL; later pieces
     // go there directly, and back through the original when it expires.
     let mut location = download.url.to_owned();
+    let mut connection = None;
+    let mut size = FIRST_PIECE;
     let mut failures = 0;
     loop {
         progress(have);
@@ -58,9 +69,12 @@ pub fn download(
         if canceled() {
             bail!("download canceled");
         }
+        let started = Instant::now();
         match piece(
             download,
             &location,
+            size,
+            &mut connection,
             partial,
             &mut file,
             &mut have,
@@ -70,6 +84,9 @@ pub fn download(
             Ok(Piece::More(final_url)) => {
                 location = final_url;
                 failures = 0;
+                if started.elapsed() < GROW_UNDER {
+                    size = (size * 2).min(MAX_PIECE);
+                }
             }
             Ok(Piece::Done) => {
                 if let Some(open) = file.as_ref() {
@@ -84,8 +101,11 @@ pub fn download(
                 if failures >= ATTEMPTS {
                     return Err(error);
                 }
-                // A signed CDN link may have expired: ask the original again.
+                // A signed CDN link may have expired: ask the original again,
+                // on a new connection, for a first-sized piece.
                 location = download.url.to_owned();
+                connection = None;
+                size = FIRST_PIECE;
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
@@ -99,9 +119,16 @@ enum Piece {
     Done,
 }
 
+/// A kept-alive agent and the host it was made for, so each host keeps its
+/// own proxy (`super::agent`).
+type Connection = Option<(String, ureq::Agent)>;
+
+#[allow(clippy::too_many_arguments)]
 fn piece(
     download: &Download<'_>,
     url: &str,
+    size: u64,
+    connection: &mut Connection,
     partial: &Path,
     file_slot: &mut Option<File>,
     have: &mut u64,
@@ -111,14 +138,24 @@ fn piece(
     let start_offset = *have;
     let end = download
         .size
-        .map_or(start_offset + PIECE, |size| size.min(start_offset + PIECE))
+        .map_or(start_offset + size, |whole| whole.min(start_offset + size))
         .saturating_sub(1);
-    let agent = super::agent(url, |config| {
-        config
-            .https_only(true)
-            .max_redirects(10)
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(PIECE_TIME))
+    let host = super::host(url);
+    if connection
+        .as_ref()
+        .is_some_and(|(made_for, _)| *made_for != host)
+    {
+        *connection = None;
+    }
+    let (_, agent) = connection.get_or_insert_with(|| {
+        let agent = super::agent(url, |config| {
+            config
+                .https_only(true)
+                .max_redirects(10)
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_recv_body(Some(PIECE_TIME))
+        });
+        (host, agent)
     });
     let response = agent
         .get(url)

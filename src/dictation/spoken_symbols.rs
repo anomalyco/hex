@@ -2,9 +2,11 @@
 //! become the characters, joined to their neighbours as written text joins
 //! them: "hashtag release" is "#release", "my underscore variable" is
 //! "my_variable", and "done comma thanks" is "done, thanks". Spanish words
-//! ("arroba", "guion bajo", "punto y coma", …) work too. Matching ignores
-//! case and Spanish accents and needs word boundaries, so "commas" or
-//! "hashtags" stay as they are. The commas, periods, and spaces a model puts around a
+//! ("arroba", "guion bajo", "punto y coma", …) work too, in Spanish and
+//! "auto" dictations only, so Italian or Portuguese "coma" (a coma) stays
+//! a word; "arroba" works in every language. Matching ignores case and
+//! Spanish accents and needs word boundaries, so "commas" or "hashtags"
+//! stay as they are. The commas, periods, and spaces a model puts around a
 //! spoken symbol go with it.
 
 use super::spoken_formatting::fold;
@@ -20,6 +22,7 @@ enum Join {
     Previous,
 }
 
+/// The symbols every dictation reads.
 const SYMBOLS: &[(&[&str], char, Join)] = &[
     (&["hashtag"], '#', Join::Next),
     (&["hash", "sign"], '#', Join::Next),
@@ -31,6 +34,12 @@ const SYMBOLS: &[(&[&str], char, Join)] = &[
     (&["semicolon"], ';', Join::Previous),
     (&["colon"], ':', Join::Previous),
     (&["arroba"], '@', Join::Next),
+];
+
+/// The Spanish words that are ordinary words in other languages ("coma" is
+/// a coma in Italian and Portuguese), read only in Spanish and "auto"
+/// dictations.
+const SPANISH: &[(&[&str], char, Join)] = &[
     (&["guion", "bajo"], '_', Join::Both),
     (&["guion"], '-', Join::Both),
     (&["punto", "y", "coma"], ';', Join::Previous),
@@ -38,8 +47,17 @@ const SYMBOLS: &[(&[&str], char, Join)] = &[
     (&["dos", "puntos"], ':', Join::Previous),
 ];
 
-/// `transcript` with its spoken symbols applied.
-pub fn apply(transcript: &str) -> String {
+/// Whether a dictation in `language` reads the Spanish words: Spanish
+/// ("es", "es-MX"), or "auto" and no language, which say nothing about it.
+fn reads_spanish(language: &str) -> bool {
+    let language = language.trim();
+    let primary = language.split(['-', '_']).next().unwrap_or_default();
+    language.is_empty() || language == "auto" || primary.eq_ignore_ascii_case("es")
+}
+
+/// `transcript`, dictated in `language`, with its spoken symbols applied.
+pub fn apply(transcript: &str, language: &str) -> String {
+    let spanish = reads_spanish(language);
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     // Where the last symbol written ends, so trimming never removes it.
@@ -47,7 +65,7 @@ pub fn apply(transcript: &str) -> String {
     let mut index = 0;
     while index < chars.len() {
         let word_start = index == 0 || !chars[index - 1].is_alphanumeric();
-        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index) {
+        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index, spanish) {
             index = emit(&mut out, &mut floor, symbol, join, &chars, end);
             continue;
         }
@@ -58,32 +76,36 @@ pub fn apply(transcript: &str) -> String {
 }
 
 /// The symbol whose words start at `start`, and where they end.
-fn symbol_at(chars: &[char], start: usize) -> Option<(char, Join, usize)> {
-    SYMBOLS.iter().find_map(|(words, symbol, join)| {
-        let mut position = start;
-        for (number, word) in words.iter().enumerate() {
-            if number > 0 {
-                let spaces = chars[position..]
-                    .iter()
-                    .take_while(|c| c.is_whitespace())
-                    .count();
-                if spaces == 0 {
-                    return None;
+fn symbol_at(chars: &[char], start: usize, spanish: bool) -> Option<(char, Join, usize)> {
+    let spanish = if spanish { SPANISH } else { &[] };
+    SYMBOLS
+        .iter()
+        .chain(spanish)
+        .find_map(|(words, symbol, join)| {
+            let mut position = start;
+            for (number, word) in words.iter().enumerate() {
+                if number > 0 {
+                    let spaces = chars[position..]
+                        .iter()
+                        .take_while(|c| c.is_whitespace())
+                        .count();
+                    if spaces == 0 {
+                        return None;
+                    }
+                    position += spaces;
                 }
-                position += spaces;
-            }
-            for expected in word.chars() {
-                match chars.get(position) {
-                    Some(&c) if fold(c) == expected => position += 1,
-                    _ => return None,
+                for expected in word.chars() {
+                    match chars.get(position) {
+                        Some(&c) if fold(c) == expected => position += 1,
+                        _ => return None,
+                    }
                 }
             }
-        }
-        let word_end = chars
-            .get(position)
-            .is_none_or(|next| !next.is_alphanumeric());
-        word_end.then_some((*symbol, *join, position))
-    })
+            let word_end = chars
+                .get(position)
+                .is_none_or(|next| !next.is_alphanumeric());
+            word_end.then_some((*symbol, *join, position))
+        })
 }
 
 fn is_space(c: char) -> bool {
@@ -140,7 +162,11 @@ fn emit(
 
 #[cfg(test)]
 mod tests {
-    use super::apply;
+    use super::apply as apply_in;
+
+    fn apply(text: &str) -> String {
+        apply_in(text, "auto")
+    }
 
     #[test]
     fn symbols_join_their_neighbours() {
@@ -168,6 +194,28 @@ mod tests {
         assert_eq!(apply("hola coma gracias"), "hola, gracias");
         assert_eq!(apply("la lista dos puntos manzanas"), "la lista: manzanas");
         assert_eq!(apply("hola comma gracias"), "hola, gracias");
+    }
+
+    /// "coma" is a coma in Italian and Portuguese, so only Spanish and "auto"
+    /// dictations read the Spanish words; English ones and "arroba" work in
+    /// every language.
+    #[test]
+    fn spanish_words_are_read_only_in_spanish_and_auto_dictations() {
+        for language in ["es", "es-MX", "ES", "auto", ""] {
+            assert_eq!(apply_in("hola coma gracias", language), "hola, gracias");
+        }
+        for (said, language) in [
+            ("È in coma da ieri", "it"),
+            ("Ficou em coma dois dias", "pt-BR"),
+            ("il guion del film", "it-IT"),
+            ("tre punto y coma", "it"),
+            ("ha segnato dos puntos", "it"),
+        ] {
+            assert_eq!(apply_in(said, language), said, "{language}: {said}");
+        }
+        assert_eq!(apply_in("scrivi a arroba casa", "it"), "scrivi a @casa");
+        assert_eq!(apply_in("my underscore variable", "it"), "my_variable");
+        assert_eq!(apply_in("done comma thanks", "de"), "done, thanks");
     }
 
     #[test]

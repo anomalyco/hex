@@ -185,6 +185,7 @@ actor AppleSpeechTranscriber: LocalTranscribing {
     /// The language it dictates; the same language on `DictationTranscriber` once
     /// `SpeechTranscriber`'s model wouldn't install.
     private var language: SpeechLanguage
+    private(set) var lastTranscriptLanguage: String?
 
     private var preparedAnalyzer: SpeechAnalyzer?
     private var preparedModule: AppleSpeechModule?
@@ -304,6 +305,7 @@ actor AppleSpeechTranscriber: LocalTranscribing {
         // Labs › Two-language dictation: the same recording read by a second installed
         // language too, merged word by word. Off, or without a usable second language, the
         // single-language path below runs exactly as before.
+        lastTranscriptLanguage = nil
         let twoLanguage = TwoLanguageDictationSettings()
         if twoLanguage.isEnabled,
            let pair = await AppleSpeechTwoLanguage.usablePair(for: language),
@@ -314,6 +316,9 @@ actor AppleSpeechTranscriber: LocalTranscribing {
                lingeringModels: true
            ) {
             guard !merged.text.isEmpty else { throw TranscriberError.emptyTranscript }
+            if merged.winner == .secondary {
+                lastTranscriptLanguage = merged.language.identifier(.bcp47)
+            }
             return merged.text
         }
 

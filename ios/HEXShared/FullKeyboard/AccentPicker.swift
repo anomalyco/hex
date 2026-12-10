@@ -4,6 +4,8 @@ import UIKit
 /// (`KeyboardLanguage.letterHolds(on:)`),
 /// else the 123 and #+= pages' list, the system English keyboard's observed long-press options
 /// (iOS 27.2 simulator) unless the language's differ (`KeyboardLanguage.symbolHolds`).
+/// With `periodPunctuation` (Settings › Labs › Punctuation on the period key) a held period
+/// also offers `?` and `!`, as SwiftKey's does.
 nonisolated enum AccentCatalog {
     private static let symbols: [String: [String]] = [
         "0": ["0", "°"],
@@ -20,16 +22,22 @@ nonisolated enum AccentCatalog {
         "=": ["=", "≠", "≈"],
     ]
 
-    /// The options for a held key, base first; nil when it holds nothing.
+    /// The options for a held key, base first; nil when it holds nothing. `periodPunctuation`
+    /// adds the lab's `?` and `!` after the period's own options, where the key doesn't
+    /// already hold them (Spanish's `!` and `?` keys hold ¡ and ¿).
     static func options(
         for base: String,
         uppercase: Bool,
         language: KeyboardLanguage = .english,
-        letters: KeyboardLetterLayout? = nil
+        letters: KeyboardLetterLayout? = nil,
+        periodPunctuation: Bool = false
     ) -> [String]? {
         let key = base.lowercased()
         guard var list = language.letterHolds(on: language.offered(letters))[key] ?? language.symbolHolds[key] ?? symbols[key] else {
             return nil
+        }
+        if periodPunctuation, key == ".", !list.contains("?") {
+            list.append(contentsOf: ["!", "?"])
         }
         if uppercase, language == .greek {
             list.removeAll(where: greekWithoutCapitals.contains)
@@ -166,11 +174,15 @@ nonisolated enum AccentCatalog {
         for base: String,
         uppercase: Bool,
         language: KeyboardLanguage = .english,
-        letters: KeyboardLetterLayout? = nil
+        letters: KeyboardLetterLayout? = nil,
+        periodPunctuation: Bool = false
     ) -> AccentArrangement? {
         let key = base.lowercased()
         guard let order = displayOrder(for: language)[key],
-              let options = options(for: key, uppercase: false, language: language, letters: letters) else { return nil }
+              let options = options(
+                  for: key, uppercase: false, language: language, letters: letters,
+                  periodPunctuation: periodPunctuation
+              ) else { return nil }
         var rows = order.split(separator: "|").map { $0.split(separator: " ").map(String.init) }
         let all = rows.flatMap { $0 }
         guard all.count == options.count, Set(all) == Set(options) else { return nil }

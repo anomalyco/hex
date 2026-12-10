@@ -1,4 +1,3 @@
-import AVFAudio
 import Foundation
 import UIKit
 import WebKit
@@ -75,48 +74,6 @@ struct WarmStartTimeline {
     }
 }
 
-/// 16-bit mono PCM chunks from the page, written as a WAV file on a serial background queue.
-final class KeyboardPCMFile: @unchecked Sendable {
-    private static let writerQueue = DispatchQueue(label: "anomaly.hex.keyboard.pcm-writer", qos: .userInitiated)
-    let url: URL
-    private var file: AVAudioFile?
-    private let format: AVAudioFormat
-    private var frames: AVAudioFramePosition = 0
-
-    init(url: URL, sampleRate: Double) throws {
-        self.url = url
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true) else {
-            throw CocoaError(.featureUnsupported)
-        }
-        self.format = format
-        file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true)
-    }
-
-    func append(_ data: Data) {
-        let count = data.count / 2
-        guard count > 0 else { return }
-        Self.writerQueue.async { [self] in
-            guard let file, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
-            buffer.frameLength = AVAudioFrameCount(count)
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress, let target = buffer.int16ChannelData?[0] else { return }
-                memcpy(target, base, count * 2)
-            }
-            try? file.write(from: buffer)
-            frames += AVAudioFramePosition(count)
-        }
-    }
-
-    var sampleRate: Double { format.sampleRate }
-
-    func close() -> AVAudioFramePosition {
-        Self.writerQueue.sync {
-            file = nil
-            return frames
-        }
-    }
-}
-
 @MainActor
 final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     enum Event {
@@ -124,6 +81,9 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         case samples(Data, peak: Float)
         /// The page's audio context or microphone track changed (`KeyboardCapturePageState`).
         case state(KeyboardCapturePageState)
+        /// What the page found WebKit able to do, as it loads: Lockdown Mode leaves the keyboard
+        /// with no microphone at all (`KeyboardCaptureAvailability`).
+        case capability(KeyboardWebCaptureCapability)
         case stopped
         case loaded
         case failed(String)
@@ -295,6 +255,11 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
                 ended: (body["ended"] as? Bool) ?? false,
                 at: ((body["at"] as? Double) ?? 0) / 1000
             )))
+        case "capability":
+            onEvent?(.capability(KeyboardWebCaptureCapability(
+                hasGetUserMedia: (body["mic"] as? Bool) ?? false,
+                hasAudioContext: (body["audio"] as? Bool) ?? false
+            )))
         case "stopped":
             didStop()
             onEvent?(.stopped)
@@ -315,6 +280,9 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     // muted, the next try and its back-off, and the state the keyboard last heard (`report`).
     let constraints = null, mutedAt = 0, reopening = false, nextReopen = 0, backoff = 1000, reported = "";
     const post = (m) => webkit.messageHandlers.hex.postMessage(m);
+    // Lockdown Mode leaves WebKit without getUserMedia and the Web Audio API, which no keyboard
+    // API reports: the keyboard asks here, once per page, and says why a dictation can't start.
+    post({ type: "capability", mic: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia), audio: typeof AudioContext !== "undefined" });
     const release = (s, c) => {
       if (s) s.getTracks().forEach((t) => t.stop());
       if (c) c.close().catch(() => {});

@@ -83,12 +83,16 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   by default) with its Typing logs viewer while it's on; under **Feedback**, what
   Send feedback sends and when (only in a build with a report key); last, the note that Hex
   downloads its speech, cleanup and typing models from Hugging Face and GitHub.
-- **Labs**, in five groups (all off until turned on): **Dictation**: While dictating,
-  Two-language dictation, Voice isolation, Fix misheard words with Apple Intelligence, and
-  Cohere Transcribe; **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in
-  Latin letters), Korean keyboard (두벌식), and Use tap positions in German (greyed, its value
-  kept, unless Autocorrect and Use tap positions are on); **Keyboard layout**: Comma and period
-  keys, Dvorak punctuation keys, Quick accents, ABC under the emoji key, Key colors (its Color
+- **Labs**, in six groups (all off until turned on): **Dictation**: While dictating,
+  Two-language dictation, Show what goes in, Live words from the speech model, Voice
+  isolation, Fix misheard words with Apple Intelligence, and Cohere Transcribe; **Output**:
+  Signature (below the switch while it's on, its one line, at most 200 characters, empty
+  appending nothing; on, every normal dictation in the app and in the keyboard ends with it on
+  a line of its own, and one it already ends with is not added twice); **Languages**: Hinglish
+  (Hindi in Latin letters), Greeklish (Greek in Latin letters), Korean keyboard (두벌식), and
+  Use tap positions in German (greyed, its value kept, unless Autocorrect and Use tap
+  positions are on); **Keyboard layout**: Comma and period keys, Dvorak punctuation keys,
+  Quick accents, Punctuation on the period key, ABC under the emoji key, Key colors (its Color
   menu below the switch while it's on) and Join the keyboard when unfolded (only on a foldable
   iPhone, `FullKeyboardView.isFoldable`); **Typing**: Two-thumb selection, Delete swiped words
   letter by letter, Hide word suggestions, Emoji shortcodes and Learn each language separately;

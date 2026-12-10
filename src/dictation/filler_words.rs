@@ -24,6 +24,27 @@ pub fn strip_if(transcript: &str, language: &str, enabled: bool) -> Option<Strin
 
 /// `transcript` without its filler words.
 pub fn apply(transcript: &str) -> String {
+    apply_matching(transcript, is_english_filler)
+}
+
+/// Whether `word` is one of the English fillers, lowercase or with only its
+/// first letter capitalised.
+fn is_english_filler(word: &[char]) -> bool {
+    FILLERS.iter().any(|filler| {
+        word.len() == filler.len()
+            && word
+                .iter()
+                .zip(filler.chars())
+                .enumerate()
+                .all(|(number, (&c, expected))| {
+                    c == expected || (number == 0 && c == expected.to_ascii_uppercase())
+                })
+    })
+}
+
+/// `transcript` without the whole words `is_filler` accepts, closing up the
+/// commas, spaces, and capitals around each the way [apply] does.
+pub(crate) fn apply_matching(transcript: &str, is_filler: impl Fn(&[char]) -> bool) -> String {
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     // A filler was just removed: the next text decides the spacing.
@@ -31,7 +52,7 @@ pub fn apply(transcript: &str) -> String {
     let mut capitalize = false;
     let mut index = 0;
     while index < chars.len() {
-        if let Some(end) = filler_at(&chars, index) {
+        if let Some(end) = filler_at(&chars, index, &is_filler) {
             trim_end(&mut out, &[]);
             if !removed {
                 capitalize = chars[index].is_uppercase() && sentence_start(&out);
@@ -87,24 +108,16 @@ fn joins_word(c: char) -> bool {
 }
 
 /// Where the filler starting at `start` ends, if one does.
-fn filler_at(chars: &[char], start: usize) -> Option<usize> {
+fn filler_at(chars: &[char], start: usize, is_filler: impl Fn(&[char]) -> bool) -> Option<usize> {
     if start > 0 && joins_word(chars[start - 1]) {
         return None;
     }
-    FILLERS.iter().find_map(|word| {
-        let end = start + word.len();
-        let candidate = chars.get(start..end)?;
-        let matches =
-            candidate
-                .iter()
-                .zip(word.chars())
-                .enumerate()
-                .all(|(number, (&c, expected))| {
-                    c == expected || (number == 0 && c == expected.to_ascii_uppercase())
-                });
-        let ends = chars.get(end).is_none_or(|&next| !joins_word(next));
-        (matches && ends).then_some(end)
-    })
+    let length = chars[start..]
+        .iter()
+        .take_while(|&&c| joins_word(c))
+        .count();
+    let end = start + length;
+    (length > 0 && is_filler(&chars[start..end])).then_some(end)
 }
 
 /// Where the text continues after a filler ending at `end`, past its own

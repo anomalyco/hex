@@ -612,8 +612,14 @@ impl CapsuleState {
             return;
         }
         let now = self.now;
+        let keys = self.flow.keys();
         let actions = self.flow.hover(on, now);
         self.dispatch(actions);
+        // The pointer on the suggestions lets a key that types search with
+        // it: the tap's keys change before the next frame's sync.
+        if self.flow.keys() != keys {
+            take_keys(self);
+        }
         self.present(now);
         self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);

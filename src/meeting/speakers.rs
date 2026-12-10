@@ -159,13 +159,27 @@ impl SpeakerName {
         let name = spaced.chars().take(NAME_CHARS).collect::<String>();
         let name = name.trim_end();
         let own = ["You", "Them", "Speaker", "Notes"];
-        (!name.is_empty() && !own.iter().any(|label| name.eq_ignore_ascii_case(label)))
-            .then(|| Self(name.to_owned()))
+        (!name.is_empty()
+            && !draws_nothing(name)
+            && !own.iter().any(|label| name.eq_ignore_ascii_case(label)))
+        .then(|| Self(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Whether `text` draws nothing on the line: only spaces, control
+/// characters, invisible formatting characters, the joiners emoji sequences
+/// need, and variation selectors. A name like that is no name.
+fn draws_nothing(text: &str) -> bool {
+    text.chars().all(|character| {
+        character.is_whitespace()
+            || character.is_control()
+            || is_invisible(character)
+            || matches!(character, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+    })
 }
 
 impl fmt::Debug for SpeakerName {
@@ -354,6 +368,16 @@ impl<'a> Label<'a> {
         }
     }
 
+    /// What a transcript heading shows. A name that draws nothing (a row
+    /// from an older or hand-edited file) falls back to the track it was
+    /// heard on, so a heading is never a bare `**`.
+    pub fn heading(self) -> &'a str {
+        match self {
+            Self::Named(name) if draws_nothing(name.as_str()) => Self::Them.as_str(),
+            label => label.as_str(),
+        }
+    }
+
     pub fn as_str(self) -> &'a str {
         match self {
             Self::You => "You",
@@ -374,7 +398,7 @@ impl<'a> Label<'a> {
 
 impl fmt::Display for Label<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+        formatter.write_str(self.heading())
     }
 }
 

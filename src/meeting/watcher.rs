@@ -1113,7 +1113,7 @@ fn poll_recording(
             Err(error) => {
                 let _ = events.send(ControllerEvent::Failed {
                     title: active.title,
-                    error: error.to_string(),
+                    error: format!("{error:#}"),
                 });
             }
         }

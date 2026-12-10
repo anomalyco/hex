@@ -14,6 +14,7 @@ use strings::TRANSLATIONS;
 mod agents;
 mod airpods_direct;
 mod airpods_stereo;
+mod backup_microphone;
 mod bluetooth_warm;
 mod calls;
 mod chinese_output;
@@ -24,9 +25,11 @@ mod clock;
 mod cohere_v2;
 mod confirm_cancel;
 mod dictation_menu;
+mod dictation_mic;
 mod failures;
 mod french;
 mod history;
+mod history_actions;
 mod horizon_typing;
 mod hud_height;
 mod hungarian;
@@ -38,21 +41,27 @@ mod meeting_events;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
+mod meeting_retranscribe;
 mod meeting_shortcut;
+mod meeting_tags;
 mod meetings;
 mod menu;
 mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod paste_inspector;
 mod portuguese;
 mod rise_and_fall;
 mod routing;
 mod russian;
 mod screenshots;
 mod shortcut_paste;
+mod shortcut_picks_mode;
 mod signature;
+mod sound_alike_vocabulary;
 mod speaker_names;
+mod start_in_menu_bar;
 mod strings;
 mod style;
 mod text_language;
@@ -60,6 +69,7 @@ mod traditional_chinese;
 mod transcript_edits;
 mod turkish;
 mod unified_capture;
+mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
@@ -442,6 +452,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
+        .chain(paste_inspector::TRANSLATIONS)
         .chain(last_session::TRANSLATIONS)
         .chain(speaker_names::TRANSLATIONS)
         .chain(style::TRANSLATIONS)
@@ -460,13 +471,22 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(classic_indicator::TRANSLATIONS)
         .chain(meet_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)
+        .chain(dictation_mic::TRANSLATIONS)
+        .chain(backup_microphone::TRANSLATIONS)
         .chain(airpods_direct::TRANSLATIONS)
         .chain(airpods_stereo::TRANSLATIONS)
         .chain(meeting_events::TRANSLATIONS)
+        .chain(meeting_tags::TRANSLATIONS)
+        .chain(meeting_retranscribe::TRANSLATIONS)
         .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
         .chain(horizon_typing::TRANSLATIONS)
+        .chain(vocabulary_spellings::TRANSLATIONS)
+        .chain(sound_alike_vocabulary::TRANSLATIONS)
+        .chain(shortcut_picks_mode::TRANSLATIONS)
+        .chain(history_actions::TRANSLATIONS)
+        .chain(start_in_menu_bar::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -760,6 +780,7 @@ mod tests {
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
+        include_str!("../rune_ui/meetings/again.rs"),
         include_str!("../rune_ui/explainer.rs"),
         include_str!("../rune_ui/fun.rs"),
         include_str!("../rune_ui/general.rs"),
@@ -794,6 +815,7 @@ mod tests {
         include_str!("../rune_ui/meetings/radar_terms.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),
+        include_str!("../rune_ui/meetings/tags.rs"),
         include_str!("../rune_ui/models.rs"),
         include_str!("../rune_ui/found.rs"),
         include_str!("../rune_ui/found_choice.rs"),
@@ -985,6 +1007,7 @@ mod tests {
     fn the_confirm_cancel_notice_has_every_language() {
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
         assert_every_language(&table, crate::dictation::cancel_confirm::NOTICE);
+        assert_every_language(&table, crate::dictation::cancel_confirm::KEPT_NOTICE);
     }
 
     /// The sound picker translates each set's name and character, which are

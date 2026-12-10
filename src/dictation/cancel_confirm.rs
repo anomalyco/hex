@@ -1,9 +1,9 @@
-//! Labs › Confirm long cancels (#2837): once a dictation has recorded for
+//! Confirm long cancels (#2837): once a dictation has recorded for
 //! [`LONG_RECORDING`], its cancel shortcut asks first. The first press keeps
 //! recording and shows a notice beside the HUD; a second press within
 //! [`CONFIRM_WINDOW`] discards the recording as a cancel always has. A press
-//! after the window asks again. With the lab off, or before the threshold,
-//! every press cancels at once, as before.
+//! after the window asks again. Before the threshold, every press cancels at
+//! once.
 //!
 //! Each OS's shortcut machine owns one [`CancelConfirm`]: it says when a
 //! capture starts and ends, and asks [`CancelConfirm::press`] before it acts
@@ -13,13 +13,19 @@
 use std::time::{Duration, Instant};
 
 /// How long a dictation records before its cancel shortcut asks first.
-pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(10);
+pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(5);
 
 /// How long a first press waits for the second that cancels.
 pub(crate) const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
-/// The notice beside the HUD while a cancel waits for its second press.
+/// The notice beside the HUD while a cancel waits for its second press and
+/// the recording will be discarded.
 pub(crate) const NOTICE: &str = "Press again to discard this dictation";
+
+/// The same notice while Labs › Keep cancelled words keeps the recording's
+/// words in History. Only that lab keeps them: the Paste Last picker shows
+/// what History holds, and never asks for a cancel's words.
+pub(crate) const KEPT_NOTICE: &str = "Press again to cancel (words stay in History)";
 
 /// One shortcut machine's capture start and waiting first press.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -46,12 +52,12 @@ impl CancelConfirm {
 
     /// The cancel shortcut was pressed at `now`: whether it cancels now.
     /// `false` means it asked instead; the caller keeps recording and shows
-    /// the notice ([`ask`]). With `lab` off it always cancels.
-    pub(crate) fn press(&mut self, lab: bool, now: Instant) -> bool {
+    /// the notice ([`ask`]).
+    pub(crate) fn press(&mut self, now: Instant) -> bool {
         let long = self
             .since
             .is_some_and(|since| now.saturating_duration_since(since) >= LONG_RECORDING);
-        if !lab || !long {
+        if !long {
             return true;
         }
         let confirmed = self
@@ -67,9 +73,9 @@ impl CancelConfirm {
 
     /// [`Self::press`] with the notice: a first press shows it, and the
     /// press that confirms takes it down.
-    pub(crate) fn press_with_notice(&mut self, lab: bool, now: Instant) -> bool {
+    pub(crate) fn press_with_notice(&mut self, now: Instant) -> bool {
         let asked = self.asked_at.is_some();
-        let cancels = self.press(lab, now);
+        let cancels = self.press(now);
         if !cancels {
             ask();
         } else if asked {
@@ -79,12 +85,22 @@ impl CancelConfirm {
     }
 }
 
+/// The notice a first press shows: truthful about where the words go.
+pub(crate) fn notice() -> &'static str {
+    notice_for(crate::labs::keep_cancelled_words())
+}
+
+/// The notice when cancelled words are, or aren't, kept.
+fn notice_for(kept: bool) -> &'static str {
+    if kept { KEPT_NOTICE } else { NOTICE }
+}
+
 /// Shows the notice for a first press beside the HUD, for
 /// [`CONFIRM_WINDOW`].
 fn ask() {
     tracing::info!("dictation cancel asked for a second press");
     crate::rune_ui::live_text::show_notice(
-        crate::desktop::i18n::tr(NOTICE).to_owned(),
+        crate::desktop::i18n::tr(notice()).to_owned(),
         CONFIRM_WINDOW,
     );
 }
@@ -103,19 +119,11 @@ mod tests {
     }
 
     #[test]
-    fn with_the_lab_off_every_press_cancels() {
-        let start = Instant::now();
-        let mut confirm = CancelConfirm::default();
-        confirm.started(start);
-        assert!(confirm.press(false, at(start, 60.0)));
-    }
-
-    #[test]
     fn a_short_dictation_cancels_at_once() {
         let start = Instant::now();
         let mut confirm = CancelConfirm::default();
         confirm.started(start);
-        assert!(confirm.press(true, at(start, 9.5)));
+        assert!(confirm.press(at(start, 4.5)));
     }
 
     #[test]
@@ -123,11 +131,8 @@ mod tests {
         let start = Instant::now();
         let mut confirm = CancelConfirm::default();
         confirm.started(start);
-        assert!(
-            !confirm.press(true, at(start, 30.0)),
-            "the first press asks"
-        );
-        assert!(confirm.press(true, at(start, 32.0)), "the second cancels");
+        assert!(!confirm.press(at(start, 30.0)), "the first press asks");
+        assert!(confirm.press(at(start, 32.0)), "the second cancels");
     }
 
     #[test]
@@ -135,12 +140,9 @@ mod tests {
         let start = Instant::now();
         let mut confirm = CancelConfirm::default();
         confirm.started(start);
-        assert!(!confirm.press(true, at(start, 30.0)));
-        assert!(
-            !confirm.press(true, at(start, 34.0)),
-            "too late: it asks again"
-        );
-        assert!(confirm.press(true, at(start, 35.0)));
+        assert!(!confirm.press(at(start, 30.0)));
+        assert!(!confirm.press(at(start, 34.0)), "too late: it asks again");
+        assert!(confirm.press(at(start, 35.0)));
     }
 
     #[test]
@@ -148,15 +150,25 @@ mod tests {
         let start = Instant::now();
         let mut confirm = CancelConfirm::default();
         confirm.started(start);
-        assert!(!confirm.press(true, at(start, 30.0)));
+        assert!(!confirm.press(at(start, 30.0)));
         confirm.ended();
         confirm.started(at(start, 31.0));
-        assert!(confirm.press(true, at(start, 32.0)), "the new one is short");
+        assert!(confirm.press(at(start, 32.0)), "the new one is short");
+    }
+
+    /// The notice says the words are discarded unless Keep cancelled words
+    /// keeps them, which is off by default, Paste Last picker or not.
+    #[test]
+    fn the_notice_says_words_stay_only_when_the_lab_keeps_them() {
+        assert_eq!(notice_for(false), NOTICE);
+        assert_eq!(notice_for(true), KEPT_NOTICE);
+        let feature = crate::labs::Feature::KeepCancelledWords;
+        assert!(!feature.on(&crate::app_settings::AppSettings::default()));
     }
 
     #[test]
     fn an_unknown_start_cancels_at_once() {
         let mut confirm = CancelConfirm::default();
-        assert!(confirm.press(true, Instant::now()));
+        assert!(confirm.press(Instant::now()));
     }
 }

@@ -191,3 +191,62 @@ fn spoken_years_are_not_clocks_without_anchors() {
         Some("7:30 pm")
     );
 }
+
+#[test]
+fn code_tables_stay_sorted_and_reject_plain_english_prose_spans() {
+    for table in [
+        code::SYMBOL_META_NOUNS,
+        code::SLASH_PROSE_MODIFIERS,
+        code::PROSE_CAMEL_BLOCKLIST,
+        code::EXPLICIT_CAMEL_HEAD_BLOCKLIST,
+        code::REACT_HOOK_STEMS,
+    ] {
+        for pair in table.windows(2) {
+            assert!(pair[0] < pair[1], "unsorted code table: {:?}", pair);
+        }
+    }
+
+    for prose in [
+        "blank fill blank file",
+        "blank fill blank file rule",
+        "tuple variant",
+        "tuple variant would be great",
+        "tokens rose",
+        "token count",
+        "why did tokens rose rise",
+        "why did token count rise",
+        "extra slash icon",
+        "weird extra slash icon",
+        "slash icon",
+        "extra slash",
+        "slash",
+        "slash command",
+        "forward slash key",
+        "plus button",
+        "look at main",
+        "camel case",
+        "camel case identifier",
+        "camel case in typescript",
+        "camel case or snake case",
+        "use camel case",
+        "use tuple variant",
+        "on hover",
+    ] {
+        assert_eq!(code(&words(prose)), None, "{prose}");
+    }
+
+    for (spoken, written) in [
+        ("foo slash bar", "foo/bar"),
+        ("src slash main dot rs", "src/main.rs"),
+        ("api underscore key", "api_key"),
+        ("camel case foo bar", "fooBar"),
+        ("camel case tuple variant", "tupleVariant"),
+        ("camelCase blank fill", "blankFill"),
+        ("lower camel case token count", "tokenCount"),
+        ("set state", "setState"),
+        ("on key down", "onKeyDown"),
+        ("get userId", "getUserId"),
+    ] {
+        assert_eq!(code(&words(spoken)).as_deref(), Some(written), "{spoken}");
+    }
+}

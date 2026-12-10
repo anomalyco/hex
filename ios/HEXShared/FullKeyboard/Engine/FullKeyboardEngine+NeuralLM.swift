@@ -26,6 +26,8 @@ extension FullKeyboardEngine {
         /// The cursor's epoch at the last boundary handed over: another means it was moved.
         var epoch: UInt64?
         var debounce: DispatchWorkItem?
+        /// The model whose boundaries are watched for the strip, once told (`syncTypingLM`).
+        var observedModel: (any TypingLMScoring)?
     }
 
     struct NeuralRepairRequest {
@@ -69,8 +71,11 @@ extension FullKeyboardEngine {
     func syncTypingLM(before: String?) {
         guard let model = autocorrect.typingLM else {
             if autocorrect.typingLMReadsField { autocorrect.typingLMReadsField = false }
+            neuralTyping.observedModel?.setBoundaryObserver(nil)
+            neuralTyping.observedModel = nil
             return
         }
+        observeBoundaries(of: model)
         let reads = allowsTypingLM
         if reads != autocorrect.typingLMReadsField {
             autocorrect.typingLMReadsField = reads
@@ -84,15 +89,8 @@ extension FullKeyboardEngine {
         guard reads else { return }
         // A word under way is read against the text before it; between words, against all of
         // it. Inside something that is no word (a handle, a number, a path) nothing is asked.
-        let before = (swipedWord != nil && !isSwiping) ? swipeLeftContext : (before ?? "")
-        let left: String
-        if let token = AutocorrectEngine.currentToken(in: before) {
-            left = String(before.dropLast(token.count))
-        } else if before.last.map({ !$0.isLetter && !$0.isNumber }) ?? true {
-            left = before
-        } else {
-            return
-        }
+        guard let left = typingLMLeftContext(before: (swipedWord != nil && !isSwiping) ? swipeLeftContext : (before ?? ""))
+        else { return }
         let moved = neuralTyping.epoch != retroactiveRepair.selectionEpoch
         neuralTyping.epoch = retroactiveRepair.selectionEpoch
         neuralTyping.debounce?.cancel()
@@ -107,6 +105,43 @@ extension FullKeyboardEngine {
         }
         neuralTyping.debounce = work
         DispatchQueue.main.asyncAfter(deadline: .now() + NeuralRepairPolicy.debounce, execute: work)
+    }
+
+    /// The text a word typed after it is read against: what is on the cursor's line before
+    /// the word under way, or all of it between words. Nil inside something that is no word
+    /// (a handle, a number, a path) and at the start of a text or line, where nothing is asked.
+    func typingLMLeftContext(before: String) -> String? {
+        if let token = AutocorrectEngine.currentToken(in: before) {
+            return String(before.dropLast(token.count))
+        }
+        guard before.last.map({ !$0.isLetter && !$0.isNumber }) ?? true else { return nil }
+        return before
+    }
+
+    /// Tells `model` where to call when a boundary's odds are ready, once per model: the strip
+    /// offers them then without waiting for the next key (`neuralBoundaryReady`).
+    private func observeBoundaries(of model: any TypingLMScoring) {
+        guard neuralTyping.observedModel !== model else { return }
+        neuralTyping.observedModel?.setBoundaryObserver(nil)
+        neuralTyping.observedModel = model
+        model.setBoundaryObserver { [weak self] key in
+            Task { @MainActor [weak self] in
+                self?.neuralBoundaryReady(key)
+            }
+        }
+    }
+
+    /// The typing model worked out the odds for `key`, the text a word is read against.
+    /// Offers them on the strip, without touching the text, only if nothing has moved since:
+    /// the cursor is still at that same boundary (or inside the word after it), the field is
+    /// one the model may read, and no swipe is under way. A strip already showing them
+    /// publishes nothing (`refreshSuggestions`), so a late answer never flickers.
+    func neuralBoundaryReady(_ key: String) {
+        guard autocorrect.typingLMReadsField, autocorrect.isEnabled, !isSwiping, swipedWord == nil,
+              let model = autocorrect.typingLM, let before = stripBefore,
+              let left = typingLMLeftContext(before: before), TypingLMContext.key(left) == key,
+              model.snapshot(leftContext: left)?.contextKey == key else { return }
+        refreshSuggestions(neuralReady: true)
     }
 
     // MARK: - The word before, once the next one follows
