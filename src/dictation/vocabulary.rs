@@ -458,27 +458,21 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
-/// Whether a model of this architecture, which takes no vocabulary, still
-/// has its listed "sounds like" spellings corrected after a whole-clip run:
-/// Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary with
-/// Cohere Transcribe 2 on. Read per run, so the toggle applies from the next
-/// one.
-pub(crate) fn corrects_spellings_only(architecture: &str) -> bool {
-    spellings_only_architecture(architecture) && crate::labs::cohere_spellings()
-}
-
-/// The architectures [`corrects_spellings_only`] covers.
-pub(crate) fn spellings_only_architecture(architecture: &str) -> bool {
-    architecture == "cohere_v2"
+/// Whether a model that takes no vocabulary (no prompt, term list, or bias)
+/// still has its listed "sounds like" spellings corrected after a whole-clip
+/// run: Labs › Misheard as for every model. Read per run, so the toggle
+/// applies from the next one.
+pub(crate) fn corrects_spellings_only() -> bool {
+    crate::labs::vocabulary_spellings()
 }
 
 /// Replaces each listed "sounds like" spelling in `transcript` with its term.
 /// Called after a whole-clip run whose model read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR), or of Cohere Transcribe 2 with its Labs toggle on
-/// ([`corrects_spellings_only`]). Parakeet's engine already swaps the exact
-/// spelling, and another model with no vocabulary slot never read the list,
-/// so neither is corrected here. The text and its segments get every spelling; the timed
-/// words get only single-word spellings and keep their times.
+/// (Whisper, Qwen3-ASR), or of a model that takes none with its Labs toggle
+/// on ([`corrects_spellings_only`]). Parakeet's engine already swaps the
+/// exact spelling, so it is not corrected here. The text and its segments get
+/// every spelling; the timed words get only single-word spellings and keep
+/// their times.
 pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     let Some(corrections) = sounds_like_corrections() else {
         return;
@@ -486,13 +480,60 @@ pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     correct(transcript, &corrections);
 }
 
-fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLikeCorrections) {
-    transcript.text = corrections.phrases.replace(&transcript.text);
-    for segment in &mut transcript.segments {
-        segment.text = corrections.phrases.replace(&segment.text);
+/// [`correct_sounds_like`] for an Apple Speech transcript, which takes no
+/// vocabulary: corrected only with Labs › Misheard as for every model on.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn correct_spellings_only(
+    transcript: &mut crate::transcription::transcript::Transcript,
+) {
+    if !corrects_spellings_only() {
+        return;
     }
-    for word in &mut transcript.words {
-        word.text = corrections.words.replace(&word.text);
+    let Some(corrections) = sounds_like_corrections() else {
+        return;
+    };
+    correct_hex(transcript, &corrections);
+}
+
+fn correct_hex(
+    transcript: &mut crate::transcription::transcript::Transcript,
+    corrections: &SoundsLikeCorrections,
+) {
+    correct_texts(
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+        corrections,
+    );
+}
+
+fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLikeCorrections) {
+    correct_texts(
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+        corrections,
+    );
+}
+
+fn correct_texts<'a>(
+    text: &mut String,
+    segments: impl Iterator<Item = &'a mut String>,
+    words: impl Iterator<Item = &'a mut String>,
+    corrections: &SoundsLikeCorrections,
+) {
+    *text = corrections.phrases.replace(text);
+    for segment in segments {
+        *segment = corrections.phrases.replace(segment);
+    }
+    for word in words {
+        *word = corrections.words.replace(word);
     }
 }
 
@@ -1205,6 +1246,27 @@ mod tests {
         assert_eq!(transcript.text, "push to GitHub.");
         assert_eq!(transcript.segments[0].text, "push to GitHub.");
         assert_eq!(timed_words(&transcript), ["push", "to", "GitHub."]);
+    }
+
+    #[test]
+    fn an_apple_speech_transcript_is_corrected_like_a_gguf_one() {
+        use crate::transcription::transcript::{Transcript, TranscriptSegment};
+        let corrections = corrections_for(&[entry("Wealthsimple", &["well simple"])]).unwrap();
+        let segment = |text: &str| TranscriptSegment {
+            start_ms: 0,
+            end_ms: 1_000,
+            text: text.into(),
+        };
+        let mut transcript = Transcript {
+            text: "Open well simple today.".into(),
+            segments: vec![segment("Open well simple today.")],
+            words: vec![segment("well"), segment("simple")],
+        };
+        correct_hex(&mut transcript, &corrections);
+        assert_eq!(transcript.text, "Open Wealthsimple today.");
+        assert_eq!(transcript.segments[0].text, "Open Wealthsimple today.");
+        // A two-word spelling never matches inside one timed word.
+        assert_eq!(transcript.words[0].text, "well");
     }
 
     #[test]

@@ -857,20 +857,24 @@ mod tests {
     }
 
     #[test]
-    fn the_cohere_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
-        let feature = Feature::CohereSpellings;
-        assert_eq!(feature.name(), "cohere-spellings");
-        assert_eq!(feature.settings_key(), "labs.cohere_spellings");
-        assert_eq!(feature.title(), "Vocabulary for Cohere 2");
+    fn the_vocabulary_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::VocabularySpellings;
+        assert_eq!(feature.name(), "vocabulary-spellings");
+        assert_eq!(feature.settings_key(), "labs.vocabulary_spellings");
+        assert_eq!(feature.title(), "Misheard as for every model");
         assert_eq!(feature.group(), Group::Dictation);
         assert_eq!(feature.audience(), Audience::Everyone);
         assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
         assert!(!feature.on(&AppSettings::default()));
         assert!(feature.on_this_os());
         assert_eq!(
-            Feature::for_settings_key("labs.cohere_spellings"),
+            Feature::for_settings_key("labs.vocabulary_spellings"),
             Some(feature)
         );
+        // Saved under the key it first shipped as, it still loads on.
+        let saved: crate::app_settings::LabsSettings =
+            serde_json::from_str(r#"{"cohere_spellings": true}"#).unwrap();
+        assert!(saved.vocabulary_spellings);
     }
 
     #[test]

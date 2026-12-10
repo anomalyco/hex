@@ -258,7 +258,7 @@ pub(super) fn summary(ui: &Ui) -> String {
 /// Why the list doesn't reach transcription, when the selected model takes
 /// none (Parakeet biases toward it; Whisper and Qwen3-ASR read it as a
 /// prompt), unless its "sounds like" spellings are corrected after each run
-/// anyway (Labs › Vocabulary for Cohere 2).
+/// anyway (Labs › Misheard as for every model).
 pub(super) fn unused_note(ui: &Ui) -> Option<String> {
     let model = crate::transcription::models::definition(ui.settings.transcription.model);
     (!model.uses_vocabulary() && !spellings_corrected(ui)).then(|| {
@@ -293,16 +293,10 @@ fn budget_note(ui: &Ui) -> Option<String> {
 }
 
 /// Whether the selected model reads no vocabulary but has its "sounds like"
-/// spellings corrected after each run (Cohere Transcribe 2 and 2 Nano with
-/// Labs › Vocabulary for Cohere 2 on).
+/// spellings corrected after each run (Labs › Misheard as for every model).
 fn spellings_corrected(ui: &Ui) -> bool {
     let model = crate::transcription::models::definition(ui.settings.transcription.model);
-    crate::labs::Feature::CohereSpellings.on(&ui.settings)
-        && matches!(
-            &model.runtime,
-            crate::transcription::models::ModelRuntime::Gguf(artifact)
-                if crate::dictation::vocabulary::spellings_only_architecture(artifact.architecture)
-        )
+    !model.uses_vocabulary() && crate::labs::Feature::VocabularySpellings.on(&ui.settings)
 }
 
 /// Opens the sheet alone, with an empty row to type into when the list is
@@ -1132,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn cohere_2_uses_the_list_only_with_its_lab_on() {
+    fn a_model_without_a_vocabulary_slot_uses_the_list_only_with_its_lab_on() {
         use crate::transcription::models::TranscriptionModelId;
         let mut ui = ui();
         ui.vocabulary = VocabularyEditor::new(&[VocabularyEntry {
@@ -1142,17 +1136,16 @@ mod tests {
         for model in [
             TranscriptionModelId::CohereTranscribe2,
             TranscriptionModelId::CohereTranscribe2Nano,
+            TranscriptionModelId::GigaAmV3,
+            TranscriptionModelId::AppleSpeech,
         ] {
             ui.settings.transcription.model = model;
-            ui.settings.labs.cohere_spellings = false;
+            ui.settings.labs.vocabulary_spellings = false;
             assert!(unused_note(&ui).is_some(), "{model:?}");
-            ui.settings.labs.cohere_spellings = true;
+            ui.settings.labs.vocabulary_spellings = true;
             assert_eq!(unused_note(&ui), None, "{model:?}");
             assert_eq!(budget_note(&ui), None, "{model:?}");
         }
-        // Other models without a vocabulary slot keep the note.
-        ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
-        assert!(unused_note(&ui).is_some());
     }
 
     #[test]

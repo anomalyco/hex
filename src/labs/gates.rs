@@ -345,12 +345,12 @@ pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
 }
 
-/// Labs › Vocabulary for Cohere 2: a whole-clip Cohere
-/// Transcribe 2 or 2 Nano run writes each term in place of its listed "sounds
-/// like" spellings afterwards (every OS; read as each run finishes and by the
+/// Labs › Misheard as for every model: a whole-clip run of a model that
+/// takes no vocabulary writes each term in place of its listed "sounds like"
+/// spellings afterwards (every OS; read as each run finishes and by the
 /// Vocabulary sheet's notes).
-pub fn cohere_spellings() -> bool {
-    feature_on(Feature::CohereSpellings)
+pub fn vocabulary_spellings() -> bool {
+    feature_on(Feature::VocabularySpellings)
 }
 
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
