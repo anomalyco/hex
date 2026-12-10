@@ -517,7 +517,7 @@ mod tests {
             .collect();
         // …and the very next capture of that build finds it.
         assert_eq!(
-            policy::terminal_rule(&root, &saved).map(|(key, target)| (key, target)),
+            policy::terminal_rule(&root, &saved),
             Some((root.display().to_string(), PathBuf::from("ses_rune")))
         );
         // A bundle ID offers an app rule, even for a general-purpose app: the

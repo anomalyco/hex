@@ -288,71 +288,6 @@ pub(super) fn cli_deliver_older(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use scrawl_capture::UndoReport;
-
-    use super::*;
-    use scrawl_capture::Undone;
-
-    fn withdrawn() -> UndoReport {
-        UndoReport {
-            undone: Undone::Withdrawn,
-            session: None,
-            message_id: None,
-        }
-    }
-
-    fn delivered(delivery_id: &str) -> DeliverOutcome {
-        DeliverOutcome::Delivered {
-            session: "ses_a".into(),
-            to: "A".into(),
-            undo: Some(Sent {
-                delivery_id: delivery_id.into(),
-            }),
-            offer: None,
-        }
-    }
-
-    #[test]
-    fn a_send_taken_back_in_flight_is_undone_before_the_next_one_is_pulled() {
-        let cancel = SendCancel::default();
-        cancel.take_back();
-        let outcome = delivered("dlv_1");
-        let mut order = Vec::new();
-        let undone = take_back_inline(&cancel, &outcome, |sent| {
-            order.push(format!("undo {}", sent.delivery_id));
-            Ok(withdrawn())
-        });
-        assert!(matches!(undone, Some(Ok(ref report)) if report.undone == Undone::Withdrawn));
-        // Only after this does the worker pull the next request.
-        order.push("deliver dlv_2".into());
-        assert_eq!(order, ["undo dlv_1", "deliver dlv_2"]);
-
-        // The queued take-back that follows never undoes it a second time.
-        assert!(
-            take_back_inline(&cancel, &outcome, |_| panic!("undone twice")).is_none(),
-            "already settled"
-        );
-        assert!(
-            cancel.mark_undone(),
-            "the take-back request sees it settled"
-        );
-    }
-
-    #[test]
-    fn a_send_no_one_took_back_is_left_alone() {
-        let cancel = SendCancel::default();
-        assert!(
-            take_back_inline(&cancel, &delivered("dlv_1"), |_| panic!(
-                "nothing to take back"
-            ))
-            .is_none()
-        );
-        assert!(!cancel.mark_undone(), "nothing was undone");
-    }
-}
-
 fn rules_of(
     config: &scrawl_capture::RouterConfig,
     kind: RuleKind,
@@ -450,5 +385,70 @@ pub(super) fn forget_rule(saved: &SavedRule) {
     match result {
         Ok(()) => tracing::info!("took back a capture routing rule"),
         Err(error) => tracing::warn!(%error, "could not take back a capture routing rule"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scrawl_capture::UndoReport;
+
+    use super::*;
+    use scrawl_capture::Undone;
+
+    fn withdrawn() -> UndoReport {
+        UndoReport {
+            undone: Undone::Withdrawn,
+            session: None,
+            message_id: None,
+        }
+    }
+
+    fn delivered(delivery_id: &str) -> DeliverOutcome {
+        DeliverOutcome::Delivered {
+            session: "ses_a".into(),
+            to: "A".into(),
+            undo: Some(Sent {
+                delivery_id: delivery_id.into(),
+            }),
+            offer: None,
+        }
+    }
+
+    #[test]
+    fn a_send_taken_back_in_flight_is_undone_before_the_next_one_is_pulled() {
+        let cancel = SendCancel::default();
+        cancel.take_back();
+        let outcome = delivered("dlv_1");
+        let mut order = Vec::new();
+        let undone = take_back_inline(&cancel, &outcome, |sent| {
+            order.push(format!("undo {}", sent.delivery_id));
+            Ok(withdrawn())
+        });
+        assert!(matches!(undone, Some(Ok(ref report)) if report.undone == Undone::Withdrawn));
+        // Only after this does the worker pull the next request.
+        order.push("deliver dlv_2".into());
+        assert_eq!(order, ["undo dlv_1", "deliver dlv_2"]);
+
+        // The queued take-back that follows never undoes it a second time.
+        assert!(
+            take_back_inline(&cancel, &outcome, |_| panic!("undone twice")).is_none(),
+            "already settled"
+        );
+        assert!(
+            cancel.mark_undone(),
+            "the take-back request sees it settled"
+        );
+    }
+
+    #[test]
+    fn a_send_no_one_took_back_is_left_alone() {
+        let cancel = SendCancel::default();
+        assert!(
+            take_back_inline(&cancel, &delivered("dlv_1"), |_| panic!(
+                "nothing to take back"
+            ))
+            .is_none()
+        );
+        assert!(!cancel.mark_undone(), "nothing was undone");
     }
 }
