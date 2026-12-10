@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import ly.anoma.hex.R
+import ly.anoma.hex.speech.LetterCase
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
 
@@ -124,7 +125,8 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
             'ل' to listOf("ل", "لا"),
         )
         fun options(c: Char, language: String): List<String> {
-            val lower = c.lowercaseChar()
+            // Türkçe's I is ı's capital and İ is i's, so a shifted key still finds its own holds.
+            val lower = LetterCase.lower(c, language)
             // Labs › Keyboard › Arabic layout: the hamza seats and the forms Arabic writes a letter in, as Apple's
             // Arabic keyboard holds them (iPhone Hex's Arabic, #2433). Arabic has no capitals, and لا is a form of
             // its own rather than two letters.
@@ -178,9 +180,16 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
                     'z' -> "zžʒǯ"; 'c' -> "cçčĉ"; 'n' -> "nñňṋṉŋ"
                     else -> null
                 }
+                // Türkçe: the circumflex first, then the other i, then loanwords' accents. ğ, ü, ş, ö and ç have
+                // keys of their own, so they hold nothing and no vowel or consonant offers them again.
+                "tr" -> when (lower) {
+                    'a' -> "aâäàáãåæ"; 'e' -> "eêëèéə"; 'ı' -> "ıiîïìí"; 'i' -> "iîıïìí"; 'o' -> "oôœòóõø"
+                    'u' -> "uûùúū"; 'c' -> "cćč"; 's' -> "sßśš"; 'n' -> "nñń"; 'y' -> "yÿ"; 'z' -> "zžźż"; 'l' -> "lł"
+                    else -> null
+                }
                 else -> accents[lower]
             }
-            return raw.orEmpty().map { (if (c.isUpperCase()) (if (it == 'ß') 'ẞ' else it.uppercaseChar()) else it).toString() }
+            return raw.orEmpty().map { (if (c.isUpperCase()) (if (it == 'ß') 'ẞ' else LetterCase.upper(it, language)) else it).toString() }
         }
 
         /** What a held letter offers: on row 1 its digit first, under the finger (Gboard types the digit

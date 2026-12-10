@@ -25,6 +25,9 @@ internal object KeyboardLetters {
         // Svenska as iPhone Hex draws Apple's "QWERTY-Swedish-Finnish": 11, 11 and 7 letters (Bokmål's shape), å
         // ending row 1 and ö ä row 2, so shift and delete are one letter wide on row 3.
         "sv" to listOf("qwertyuiopå", "asdfghjklöä", "zxcvbnm"),
+        // Türkçe's Q, as iPhone Hex draws it: 12, 11 and 9 letters, so shift and delete are a key and a half wide.
+        // Dotless ı stands where QWERTY's i is and dotted i ends row 2; shift gives them I and İ (LetterCase).
+        "tr" to listOf("qwertyuıopğü", "asdfghjklşi", "zxcvbnmöç"),
         // Labs › Keyboard › Hungarian QWERTY layout: iPhone Hex's "QWERTY – Magyar", Z and Y swapped back.
         HUNGARIAN_QWERTY to listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"),
         // Labs › Keyboard › Arabic layout: Apple's Arabic keyboard on iPhone, as iPhone Hex draws it (#2433),

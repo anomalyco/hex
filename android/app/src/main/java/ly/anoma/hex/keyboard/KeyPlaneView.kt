@@ -29,6 +29,7 @@ import androidx.core.view.children
 import androidx.emoji2.emojipicker.EmojiPickerView
 import ly.anoma.hex.R
 import ly.anoma.hex.speech.DictationLanguage
+import ly.anoma.hex.speech.LetterCase
 import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.KeyRect
@@ -410,7 +411,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         else -> LetterFeedback.periodHolds
     }
 
-    private fun cased(c: Char) = if (current?.let { !it.symbols && it.shifted } == true) c.uppercaseChar().toString() else c.toString()
+    private fun cased(c: Char) = current.let { page ->
+        if (page != null && !page.symbols && page.shifted) LetterCase.upper(c, page.letterLayout).toString() else c.toString()
+    }
 
     /** The bottom row's comma and period keys type the page's own ([KeyboardPage.commaText]), which is the
      * field's mark and . on the letters, , and . on ?123, and =<'s < and >. */
@@ -1226,7 +1229,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             val dx = maxOf(cap.left - touch.x, 0.0, touch.x - cap.right)
             val dy = maxOf(row.top - touch.y, 0.0, touch.y - row.bottom)
             val dp = Math.hypot(dx, dy) / density
-            if (dp < TypingWord.REACH) near[if (text.single().isUpperCase()) other.uppercaseChar() else other] = dp
+            if (dp < TypingWord.REACH) near[if (text.single().isUpperCase()) LetterCase.upper(other, current?.letterLayout) else other] = dp
         }
         if (near.isEmpty()) return text
         return ime.engine.likelierLetter(text.single(), near, letters.keys).toString()
