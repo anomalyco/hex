@@ -58,8 +58,11 @@
     <string name="keyboard_menu_done">Done</string>
     <string name="keyboard_menu_more" translatable="false">⋯</string>
     <string name="keyboard_numbers_label" translatable="false">\?123</string>
+    <!-- Labs › Keyboard › Arabic layout: Apple's Arabic keyboard's own labels for the same two pages. -->
+    <string name="keyboard_numbers_label_arabic" translatable="false">١٢٣</string>
     <string name="keyboard_numbers">Numbers and symbols</string>
     <string name="keyboard_letters_label" translatable="false">ABC</string>
+    <string name="keyboard_letters_label_arabic" translatable="false">أبج</string>
     <string name="keyboard_letters">Letters</string>
     <string name="keyboard_emoji">Emoji</string>
     <string name="emoji_search_hint">Search emoji</string>

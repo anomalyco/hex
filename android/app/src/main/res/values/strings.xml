@@ -271,6 +271,8 @@
     <string name="compact_german_detail">German QWERTZ without the ü, ö and ä keys; hold a, o or u for them</string>
     <string name="hungarian_qwerty">Hungarian QWERTY layout</string>
     <string name="hungarian_qwerty_detail">Hungarian on QWERTY instead of QWERTZ, the same held accents</string>
+    <string name="arabic_layout">Arabic layout</string>
+    <string name="arabic_layout_detail">Adds العربية to Keyboard › Keyboard layout, with Apple\'s Arabic keys; letters type as tapped (no typing model yet)</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
     <string name="fast_taps">Looser fast taps</string>

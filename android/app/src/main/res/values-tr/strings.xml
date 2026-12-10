@@ -248,6 +248,8 @@
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
     <string name="hungarian_qwerty">Macarca QWERTY düzeni</string>
     <string name="hungarian_qwerty_detail">Macarca için QWERTZ yerine QWERTY; basılı tutulan aksanlı harfler aynı</string>
+    <string name="arabic_layout">Arapça düzen</string>
+    <string name="arabic_layout_detail">Klavye › Klavye düzeni\'ne Apple\'ın Arapça tuşlarıyla العربية ekler; harfler basıldığı gibi yazılır (henüz dil modeli yok)</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>

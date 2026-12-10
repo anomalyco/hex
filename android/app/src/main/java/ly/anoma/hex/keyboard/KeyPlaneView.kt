@@ -452,6 +452,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 // SwiftKey layout's are {&= and 123.
                 val switch = if (symbols) caps.cap(context.getString(when {
                         page.swiftKey -> if (page.more) R.string.keyboard_page_numbers else R.string.keyboard_page_swiftkey_symbols
+                        page.more && page.arabic -> R.string.keyboard_numbers_label_arabic
                         page.more -> R.string.keyboard_numbers_label
                         else -> R.string.keyboard_page_symbols
                     }),
@@ -539,6 +540,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         (emojiKey.face.getChildAt(1)).visibility = if (symbols) VISIBLE else GONE
         emojiKey.contentDescription = context.getString(if (symbols) R.string.keyboard_pad else R.string.keyboard_emoji)
         modeKey.label?.text = context.getString(if (symbols) R.string.keyboard_letters_label else R.string.keyboard_numbers_label)
+        // العربية (Labs › Keyboard › Arabic layout) labels the two pages as Apple's Arabic keyboard does.
+        if (page.arabic) modeKey.label?.text = context.getString(
+            if (symbols) R.string.keyboard_letters_label_arabic else R.string.keyboard_numbers_label_arabic)
         modeKey.contentDescription = context.getString(if (symbols) R.string.keyboard_letters else R.string.keyboard_numbers)
         val commaLabel = page.commaText
         comma.label?.text = commaLabel
