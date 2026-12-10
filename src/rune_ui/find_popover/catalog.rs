@@ -45,7 +45,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
                 g,
                 "cancel-shortcut",
                 false,
-                tr("Cancel"),
+                tr("Cancel recording"),
                 tr("Discards the recording"),
             );
         }

@@ -287,6 +287,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Add a space before a dictation pasted right after a word", "Bir kelimenin hemen ardından yapıştırılan diktenin önüne boşluk ekle"),
     ("Dictates like the shortcut above", "Yukarıdaki kısayol gibi dikte eder"),
     ("Discards the recording", "Kaydı iptal eder"),
+    ("Cancel recording", "Kaydı iptal et"),
     ("Bind hex dictation cancel to a key in your desktop's keyboard shortcuts", "hex dictation cancel komutunu masaüstünüzün klavye kısayollarında bir tuşa atayın"),
     ("Restore default shortcut", "Varsayılan kısayolu geri yükle"),
     ("Press {} to turn it off", "Kapatmak için {} tuşuna basın"),

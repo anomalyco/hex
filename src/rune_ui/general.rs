@@ -64,8 +64,7 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
         if ui.settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle
             || ui.settings.cancel_in_any_mode()
         {
-            let (_, cancel) = page::cancel_rows(ui, p);
-            rows.extend(cancel);
+            rows.extend(page::cancel_rows(ui, p));
         }
         // Labs › Second dictation shortcut: another key that dictates like
         // the one above, such as on an external keyboard.

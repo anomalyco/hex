@@ -129,41 +129,33 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 /// A cancel shortcut. In Toggle it discards the recording; Labs › Cancel in
 /// any mode makes it do the same in Hold and double-tap. A shortcuts portal
 /// would hold its key from every app for as long as Hex runs, so on Wayland
-/// it says to bind `hex dictation cancel` in the desktop instead. Its
-/// description comes back for search too.
-pub(super) fn cancel_rows(ui: &Ui, p: Paint) -> (&'static str, Vec<CardRow>) {
+/// it says to bind `hex dictation cancel` in the desktop instead.
+pub(super) fn cancel_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
     if matches!(
         ui.shortcuts(),
         Some(crate::desktop::host::DesktopShortcuts::Portal(_))
     ) {
-        let description =
-            tr("Bind hex dictation cancel to a key in your desktop's keyboard shortcuts");
-        return (
-            description,
-            vec![
-                icon_row(
-                    p,
-                    "cancel-shortcut",
-                    &CIRCLE_X,
-                    tr("Cancel"),
-                    Some(description),
-                    row().key("cancel-shortcut-control"),
-                )
-                .into(),
-            ],
-        );
+        return vec![
+            icon_row(
+                p,
+                "cancel-shortcut",
+                &CIRCLE_X,
+                tr("Cancel recording"),
+                Some(tr(
+                    "Bind hex dictation cancel to a key in your desktop's keyboard shortcuts",
+                )),
+                row().key("cancel-shortcut-control"),
+            )
+            .into(),
+        ];
     }
-    let description = tr("Discards the recording");
-    (
-        description,
-        shortcut_rows(
-            ui,
-            p,
-            "cancel-shortcut",
-            &CIRCLE_X,
-            tr("Cancel"),
-            ShortcutTarget::Cancel,
-            Some(description),
-        ),
+    shortcut_rows(
+        ui,
+        p,
+        "cancel-shortcut",
+        &CIRCLE_X,
+        tr("Cancel recording"),
+        ShortcutTarget::Cancel,
+        None,
     )
 }
