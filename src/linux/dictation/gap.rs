@@ -3,7 +3,7 @@
 //! noise rather than a stalled stream: every gap up to the stream-stall
 //! timeout is filled with silence so a held dictation keeps going. Only a
 //! longer one is a discontinuity, and audio from either side of it must not be
-//! stitched together. macOS applies its own stricter 250 ms limit in
+//! stitched together. macOS applies its own stricter 500 ms limit in
 //! [`crate::dictation::audio`].
 
 use std::time::{Duration, Instant};
