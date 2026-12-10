@@ -22,6 +22,9 @@ final class KeyboardLocalDictation {
         var recording: (fileName: String, seconds: TimeInterval)?
         /// Where the recording stopped when the keyboard closed during it.
         var stoppedAfter: TimeInterval?
+        /// Whether the preview showed words for this dictation when it stopped, which Labs ›
+        /// Show what goes in needs to hold the text it inserts (`ShowWhatGoesInSettings`).
+        var previewShown = false
 
         init(id: String, document: UUID?, preferences: DictationPipeline.Preferences) {
             self.id = id
@@ -1100,6 +1103,9 @@ final class KeyboardLocalDictation {
         endCaptureOwnership()
         releaseAudioSession()
         let job = state.job
+        // Labs › Show what goes in: the preview's words are not this dictation's text, so note
+        // whether there were any before the sink drops them (`ShowWhatGoesInSettings`).
+        job.previewShown = liveText.map { $0.showsPreview && $0.transcript != nil } ?? false
         let file = sink.pcmFile
         let seconds = Date().timeIntervalSince1970 - startedAt
         let frames: AVAudioFramePosition
@@ -1194,6 +1200,7 @@ final class KeyboardLocalDictation {
                         formatted: steps.formatted
                     )
                     : nil
+                await self.showAndHoldFinalWords(text, job: job)
                 self.setSession(.finished(
                     job: job,
                     result: KeyboardResult(
@@ -1225,6 +1232,25 @@ final class KeyboardLocalDictation {
         if case .transcribing(let currentJob, let startedAt, _) = session, currentJob === job {
             setSession(.transcribing(job: job, startedAt: startedAt, task: task))
         }
+    }
+
+    /// Labs › Show what goes in: the preview's words are provisional, and the text that goes in
+    /// comes from the whole recording read again once it stopped (the speech model, the style,
+    /// clean-up, punctuation and numbers), so it can read differently from them. While the
+    /// preview is up, its words become that text, which stays `holdMilliseconds` before it goes
+    /// in, so the last words seen are the words inserted. Off, the text goes in at once.
+    private func showAndHoldFinalWords(_ text: String, job: Job) async {
+        guard ShowWhatGoesInSettings.holds(
+            enabled: ShowWhatGoesInSettings().isEnabled,
+            previewShown: job.previewShown,
+            text: text,
+            interrupted: job.interrupted
+        ) else { return }
+        liveText?.update(LiveTranscript(settled: text))
+        KeyboardProbeLog.shared.write(
+            "show what goes in: holding \(text.count) chars for \(ShowWhatGoesInSettings.holdMilliseconds) ms"
+        )
+        try? await Task.sleep(for: .milliseconds(ShowWhatGoesInSettings.holdMilliseconds))
     }
 
     /// `message` is what the keyboard shows; `detail`, for the log only, may carry codes.

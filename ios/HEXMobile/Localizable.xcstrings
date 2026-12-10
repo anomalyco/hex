@@ -6537,6 +6537,26 @@
         }
       }
     },
+    "Show what goes in" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示将要插入的文字"
+          }
+        }
+      }
+    },
+    "The words over the keys are provisional: the text Hex inserts can read differently. This shows that text for a moment before it goes in." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键上方的文字只是临时结果，Hex 插入的文字可能读起来不同。开启后，插入前会短暂显示将要插入的文字。"
+          }
+        }
+      }
+    },
     "Lets Mic Mode in Control Center isolate your voice. Other audio may go quiet, and Bluetooth headphones may drop to call quality while you dictate." : {
       "localizations" : {
         "zh-Hans" : {
