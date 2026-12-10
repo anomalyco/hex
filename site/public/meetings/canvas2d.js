@@ -27,8 +27,11 @@ const oval = (c, x, y, rx, ry, a = 0) => { c.beginPath(); c.ellipse(x, y, rx, ry
 const disc = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, TAU) }
 const stops = (g, ...s) => { for (let i = 0; i < s.length; i += 2) g.addColorStop(s[i], s[i + 1]); return g }
 const MINT = [0.2, 0.95, 0.56]
+// The softbox's window (the HEADS shader has the same four): how far out its middle is (1 the head's edge), half its
+// thickness, where it is round the head (radians from straight up, toward the left) and half its length.
+const SHINE = [0.9, 0.034, 0.576, 0.24]
 // Where the softbox hangs, as an angle on the egg (upper left).
-const SOFTBOX = Math.atan2(-0.748, -0.664)
+const SOFTBOX = -Math.PI / 2 - SHINE[2]
 // Scratch for every outline (eggs, lids, mouths, filaments, swollen boxes): allocated once.
 const PX = new Float32Array(512), PY = new Float32Array(512)
 // The brow's shape, a gentle taper (heads.wgsl has the same numbers as BROW_...): it is as thick as the head's own brow
@@ -400,9 +403,10 @@ export class Canvas2DRenderer {
       c.scale(rx, ry)
       c.lineCap = 'round'
       c.globalAlpha = ga * sb * 0.1
-      c.beginPath(); c.arc(0, 0, 0.8, a0 - 0.24, a0 + 0.24); stroke(c, '#f2f6ff', 0.2)
+      const reach = (SHINE[3] - 0.75 * SHINE[1]) / SHINE[0]
+      c.beginPath(); c.arc(0, 0, SHINE[0], a0 - reach - 0.03, a0 + reach + 0.03); stroke(c, '#f2f6ff', 4 * SHINE[1])
       c.globalAlpha = ga * sb * 0.9
-      c.beginPath(); c.arc(0, 0, 0.8, a0 - 0.23, a0 + 0.2); stroke(c, '#f2f6ff', 0.075)
+      c.beginPath(); c.arc(0, 0, SHINE[0], a0 - reach - 0.02, a0 + reach - 0.01); stroke(c, '#f2f6ff', 1.5 * SHINE[1])
       c.globalAlpha = ga * sb * 0.4
       oval(c, Math.cos(a1) * 0.83, Math.sin(a1) * 0.83, 0.075, 0.04, a1 + Math.PI / 2); fill(c, '#c8ccd6')
       c.restore()

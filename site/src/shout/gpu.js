@@ -371,13 +371,20 @@ fn browAt(p: vec2f, A: vec2f, B: vec2f, C: vec2f, T: f32, side: f32) -> vec3f {
 }
 // The softbox, as a surface that faces nw sees it: the window (upper left), the glow round it, and the smaller
 // light that answers it (upper right).
+// The window is the lamp on the curve of the skull: a thin bar bent along the head's outline, a little inside it and
+// high. SHINE is how far out its middle is (0 the head's middle, 1 its edge), half its thickness, where it is round
+// the head (radians from straight up, toward the left) and half its length. Its soft edge and its glow are in
+// proportion to its thickness (the numbers are a bar's that is 0.05 thick). The nearer the edge, the thinner it has
+// to be: it never reaches the rim's light. (The Meetings head's shader and both 2D fallbacks have the same four.)
+const SHINE = vec4f(0.90, 0.034, 0.576, 0.24);
 fn softbox(nw: vec2f) -> vec3f {
   let rad = length(nw);
-  let c1 = vec2f(-0.664, -0.748);
+  let c1 = vec2f(-sin(SHINE.z), -cos(SHINE.z));
   let ang1 = atan2(c1.x * nw.y - c1.y * nw.x, dot(c1, nw));
-  let sd1 = sdRoundBox(vec2f(rad - 0.80, ang1 * 0.80 - 0.02), vec2f(0.050, 0.205), 0.050);
-  let win = (1.0 - smoothstep(-0.034, 0.016, sd1)) * (0.80 + 0.30 * smoothstep(0.25, -0.2, ang1));
-  let halo = exp(-max(sd1, 0.0) / 0.075);
+  let thin = SHINE.y / 0.050;
+  let sd1 = sdRoundBox(vec2f(rad - SHINE.x, ang1 * SHINE.x - 0.02), vec2f(SHINE.y, SHINE.w), SHINE.y);
+  let win = (1.0 - smoothstep(-0.034 * thin, 0.016 * thin, sd1)) * (0.80 + 0.30 * smoothstep(0.25, -0.2, ang1));
+  let halo = exp(-max(sd1, 0.0) / (0.075 * thin));
   let sd2 = sdEllipse(nw - vec2f(0.50, -0.66), vec2f(0.075, 0.040));
   return vec3f(win, halo, 1.0 - smoothstep(-0.03, 0.02, sd2));
 }
@@ -629,13 +636,11 @@ fn lipLight(mp: vec2f, mw: f32, mouth: f32, smile: f32, aa: f32) -> vec2f {
     // The sockets: the lacquer dips to meet each eye over it and at its sides, dark where it turns from the light.
     // Under the eye there is no dip, only a hairline of shade: the cheek comes up to the eyeball.
     col *= 1.0 - 0.66 * exp(-max(dSock, 0.0) / mix(0.034, 0.004, under)) * (1.0 - inEye) * (1.0 - 0.55 * heatK) * mix(0.65, 1.0, fine) * fold;
-    // The light under the eye: the cheek's top catching the light where it meets the eyeball. A thin line directly
-    // against the white's lower edge and on the same curve, no wider than the white, fading out toward both
-    // corners; none where no white is over it, or when the lower lid has left the cheek (a blink).
-    let wUnder = max(er.x * sqrt(max(1.0 - sq(1.0 - min(cheekUp, 1.0)), 0.0)), 0.5 * er.x);
-    let seen = smoothstep(0.0, 0.03, botCutY - topCutY) * (1.0 - smoothstep(0.004, 0.03, cheekY - 0.003 - botCutY));
-    col += vec3f(0.30, 0.31, 0.345) * specTone * 0.55 * exp(-sq((dSock - 0.007) / 0.005)) * (1.0 - smoothstep(0.35 * wUnder, 0.95 * wUnder, abs(ep.x)))
-      * seen * step(0.0, ep.y) * (1.0 - inEye) * fold;
+    // The socket's wall: bright along the wall that faces the light, under the eye and round its outer side, as on
+    // the Meetings head (heads.wgsl: the same place, 0.020 outside the socket's edge, the same width and the same
+    // strength). Under the eye it runs along the cheek's top, a hair off the white.
+    let wall = clamp(dot(normalize(ep + vec2f(1e-4)), vec2f(0.56, 0.78)), 0.0, 1.0);
+    col += vec3f(0.30, 0.31, 0.345) * specTone * exp(-sq((dSock - 0.020) / 0.012)) * wall * (1.0 - inEye) * (1.0 - 0.55 * heatK) * fold;
 
     // The lid's own edge, a fine bright margin, and a crease where it folds into the socket. The upper lid lies
     // over the lower one, so shut, the seam is the upper lid's edge.

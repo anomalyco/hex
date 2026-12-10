@@ -30,6 +30,9 @@ const mix3 = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t)
 // The brow's shape, a gentle taper (gpu.js has the same numbers as BROW_...): it is t thick (half of it, in head radii)
 // from its inner end to `from` of the way along, and from there eases down to `out` of that at its outer end.
 const BROW = { t: 0.047, from: 0.2, out: 0.6 }
+// The softbox's window (gpu.js has the same four): how far out its middle is (1 the head's edge), half its thickness,
+// where it is round the head (radians from straight up, toward the left) and half its length.
+const SHINE = [0.9, 0.034, 0.576, 0.24]
 
 // Each live shard's face, cut from the card atlas once into its own small canvas. Drawing a pre-cut
 // face is one drawImage; clipping the card to the shard outline every frame, twice for the motion blur,
@@ -563,12 +566,13 @@ export class Canvas2DRenderer {
     ctx.save()
     ctx.lineCap = "round"
     ctx.shadowColor = rgb(spec, 0.6)
-    ctx.shadowBlur = 0.03 * px
+    ctx.shadowBlur = 0.6 * SHINE[1] * px
     ctx.strokeStyle = rgb(spec, 0.92)
-    ctx.lineWidth = 0.07
-    const window0 = -2.297 - hd.tilt
+    ctx.lineWidth = 1.4 * SHINE[1]
+    const window0 = -Math.PI / 2 - SHINE[2] - hd.tilt + 0.02 / SHINE[0]
+    const reach = (SHINE[3] - 0.7 * SHINE[1]) / SHINE[0]
     ctx.beginPath()
-    ctx.ellipse(0, bcy, bw * 0.8, bh * 0.8, 0, window0 - 0.19, window0 + 0.24)
+    ctx.ellipse(0, bcy, bw * SHINE[0], bh * SHINE[0], 0, window0 - reach, window0 + reach)
     ctx.stroke()
     ctx.fillStyle = rgb(spec, 0.26)
     ctx.beginPath()
@@ -636,28 +640,21 @@ export class Canvas2DRenderer {
       ctx.fillRect(-1.45, -1.45, 2.9, 2.9)
       ctx.restore()
       ctx.restore()
-      // The light under the eye: the cheek's top catching the light where it meets the eyeball. A thin line
-      // directly against the white's lower edge and on the same curve, no wider than the white, fading out toward
-      // both corners; none when no white is over it, or when the lower lid has left the cheek (a blink).
-      const seen = Math.min(1, gap / 0.03) * (1 - Math.max(0, Math.min(1, ((1 - open) * 0.55 * ery - 0.004) / 0.026)))
-      if (seen > 0.02) {
-        const wUnder = Math.max(erx * Math.sqrt(Math.max(0, 1 - (1 - Math.min(cheekUp, 1)) ** 2)), 0.5 * erx)
-        const light = ctx.createLinearGradient(ex - wUnder, 0, ex + wUnder, 0)
-        const lightC = mix3([0.3, 0.31, 0.345], spec, hot * 0.5)
-        light.addColorStop(0.025, rgb(lightC, 0))
-        light.addColorStop(0.325, rgb(lightC, 0.5 * seen))
-        light.addColorStop(0.675, rgb(lightC, 0.5 * seen))
-        light.addColorStop(0.975, rgb(lightC, 0))
-        ctx.beginPath()
-        for (let i = -12; i <= 12; i++) {
-          const x = (i / 12) * wUnder
-          const oval = Math.abs(x) < erx ? ery * Math.sqrt(1 - (x / erx) * (x / erx)) : 0
-          ctx.lineTo(ex + x, ey + Math.min(ery * (1 - cheekUp) - x * x * 1.1, oval) + 0.011)
-        }
-        ctx.strokeStyle = light
-        ctx.lineWidth = 0.009
-        ctx.stroke()
+      // The socket's wall: bright along the wall that faces the light, under the eye and round its outer side, as on
+      // the Meetings head (0.020 outside the socket's edge). Under the eye it runs along the cheek's top.
+      const wallLight = ctx.createLinearGradient(ex - 0.56 * 0.21, ey - 0.78 * 0.21, ex + 0.56 * 0.21, ey + 0.78 * 0.21)
+      const wallC = mix3([0.3, 0.31, 0.345], spec, hot * 0.5)
+      wallLight.addColorStop(0.5, rgb(wallC, 0))
+      wallLight.addColorStop(1, rgb(wallC, 0.8 * (1 - 0.5 * hot)))
+      ctx.beginPath()
+      for (let i = 0; i <= 32; i++) {
+        const th = -0.65 + i * 0.1
+        const x = (erx + 0.02) * Math.cos(th)
+        ctx.lineTo(ex + x, ey + Math.min((ery + 0.02) * Math.sin(th), ery * (1 - cheekUp) + 0.023 - x * x * 1.1))
       }
+      ctx.strokeStyle = wallLight
+      ctx.lineWidth = 0.018
+      ctx.stroke()
       ctx.save()
       ctx.beginPath()
       ctx.moveTo(ex - 0.3, ey - 0.45)
