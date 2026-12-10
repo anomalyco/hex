@@ -6,3 +6,6 @@
 
 /* The kind of file Hex opens: a Hex words file (.hexwords). */
 "Hex words file" = "Hex 词语文件";
+
+/* The Local Network permission prompt (Labs › Transcribe on my computer). */
+"NSLocalNetworkUsageDescription" = "打开 Labs › Transcribe on my computer 后，Hex 会把你的听写发送到你网络中你自己的电脑。";

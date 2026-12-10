@@ -52,6 +52,11 @@ targets:
             CFBundleURLName: anomaly.hex.mobile.keyboard-session
             CFBundleURLSchemes:
               - hex-dictation
+          # Labs › Transcribe on my computer: `hex phones pair`'s QR code.
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: anomaly.hex.mobile.computer-pairing
+            CFBundleURLSchemes:
+              - hex-pair
         # Hex words files (docs/specs/hex-words.md): AirDrop, Files and Open in Hex copy them
         # into Documents/Inbox, and the review sheet reads them (HexInbox).
         CFBundleDocumentTypes:
@@ -71,6 +76,11 @@ targets:
                 - hexwords
               public.mime-type:
                 - application/vnd.anomaly.hex-words+json
+        # Labs › Transcribe on my computer: plain http only to a tailnet or home network
+        # address written as numbers (ComputerAddress), and the Local Network prompt.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: With Labs › Transcribe on my computer on, Hex sends your dictation to your own computer on your network.
         NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
         NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
         NSSupportsLiveActivities: true
@@ -129,6 +139,11 @@ targets:
       path: HEXKeyboard/Info.plist
       properties:
         CFBundleDisplayName: Hex Keyboard
+        # Labs › Transcribe on my computer: plain http only to a tailnet or home network
+        # address written as numbers (ComputerAddress), and the Local Network prompt.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: With Labs › Transcribe on my computer on, Hex sends your dictation to your own computer on your network.
         NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
         NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
         CFBundleShortVersionString: $(MARKETING_VERSION)

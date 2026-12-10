@@ -47,6 +47,16 @@
 				<string>hex-dictation</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>anomaly.hex.mobile.computer-pairing</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hex-pair</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
@@ -54,6 +64,13 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>With Labs › Transcribe on my computer on, Hex sends your dictation to your own computer on your network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

@@ -770,6 +770,36 @@ profile. With it off, both record exactly as before. Not verified on a
 device: that Control Center actually offers Voice Isolation for Hex, and how
 the mode changes a recording's level.
 
+## Transcribe on my computer (Settings › Labs › Transcribe on my computer)
+
+Off by default. A dictation's recording goes to Hex on the person's own computer, paired once
+with desktop Hex's `hex phones pair` (Labs › Phones can dictate through this computer there;
+the protocol is the desktop repository's `docs/phones.md`), and the text it sends back runs
+through the same `DictationPipeline` as on-device text. Code: `HEXShared/ComputerDictation.swift`
+(settings, address rule, client) and `HEXMobile/Settings/ComputerDictationRows.swift` (Labs rows).
+
+- **Pairing**: the address and one-time code `hex phones pair` shows, typed in Labs, or a
+  `hex-pair://v1?url=…&code=…` link from its QR code (the Camera app opens it in Hex, which
+  turns the lab on and fills the fields in). Nothing is sent until Pair. The computer answers
+  with this iPhone's own token, kept with the address in the App Group (Hex's own container,
+  readable by the keyboard).
+- **Where it runs**: first in `KeyboardTranscription.transcribe` (in-keyboard dictation) and in
+  `DictationController.finishRecording` (the app, warm session and cold start). A recording of
+  up to 30 s (16 kHz 16-bit WAV, as both already record) is sent once, as `POST /transcriptions`.
+- **Fallback**: no connection within 1.5 s, a busy or refusing computer, a removed token, or a
+  recording over 30 s: the iPhone transcribes it itself, as before. With **Use only my
+  computer** it fails instead ("Couldn't reach your computer", or "Your computer removed this
+  iPhone"), and the keyboard loads no speech model at all (`skipsLocalModel`), which is what a
+  keyboard short of memory needs.
+- **Network**: https anywhere (`tailscale serve`); plain http only to a tailnet
+  (`100.64/10`, `fd7a:115c:a1e0::/48`) or private (`10/8`, `172.16/12`, `192.168/16`,
+  `fc00::/7`) address written as numbers (`ComputerAddress`). `NSAllowsLocalNetworking` and
+  `NSLocalNetworkUsageDescription` are set for the app and the keyboard. The keyboard needs
+  Full Access, which it already asks for.
+- **Privacy**: the recording is read from the file the dictation already wrote and deleted as
+  before; nothing new is kept, sent elsewhere, or logged. The microphone prompt's "Audio never
+  leaves it" stays true while the lab is off; it is not conditional.
+
 ## Two-language dictation (Settings › Labs › Two-language dictation, iOS 26+)
 
 Off by default (`experiments.twoLanguageDictation`, App Group). While on, and while
