@@ -446,6 +446,8 @@ struct FullKeyboardSettings {
     var noCommaKey: Bool {
         get { defaults?.bool(forKey: Key.noCommaKey) ?? false }
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
+    }
+
     /// Settings › Labs › Emoji favourites (off by default): a long press on an emoji in the panel
     /// offers to pin it, pinned emoji sit in a Favourites section above Frequently used in the
     /// order they were pinned, and the same long press takes one out again. Off, the panel is
@@ -552,6 +554,7 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.noCommaKeyLaunchArgument) {
             noCommaKey = true
+        }
         if arguments.contains(Self.emojiFavouritesLaunchArgument) {
             emojiFavourites = true
         }

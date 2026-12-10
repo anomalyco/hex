@@ -354,6 +354,11 @@ struct ExperimentsSettingsPage: View {
                 title: String(localized: "No comma key"),
                 detail: String(localized: "Leaves the comma off the keys beside space and the 123 page, and keeps the period"),
                 isOn: keyboardBinding(\.noCommaKey)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Emoji favourites"),
                 detail: String(localized: "Hold an emoji in the panel to pin it above your frequently used ones"),
                 isOn: keyboardBinding(\.emojiFavourites)
