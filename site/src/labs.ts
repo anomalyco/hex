@@ -107,7 +107,8 @@ a { color: inherit; }
 /* The row stays at the top of the window (the kit fixes the navigation and the GitHub mark): the header keeps the height they gave it, and the ground
    that comes in behind the row on scroll is the page's #070707. */
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; min-height: 75.5px; padding: 23.5px 27.5px 24px 23.5px; }
-.anomaly-nav { --anomaly-ground: #070707; }
+/* (The softer ground, data-ground="soft" in the markup: the page's colour at 84 % where the kit has 76 %, so the white headline is calm as it passes under the row.) */
+.anomaly-nav { --anomaly-ground: #070707; --anomaly-ground-tint: 84%; }
 /* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
 html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
 .header__brand { display: flex; align-items: center; }

@@ -1851,8 +1851,10 @@ button.download:hover {
    and brings the page's colour in behind the row, a little clear and blurred, once the page has scrolled. Here: the header stands above what scrolls
    under it (the show and the hero are layers too), the ground is the page's #070707, and the Dictation/Meetings switch stays with the row where it is on
    the row (641 px and wider; on a phone it is a row of its own under the header and goes with the page). */
+/* (The softer ground, data-ground="soft" in the markup: the page's colour at 84 % where the kit has 76 %, so the white headline is calm as it passes under the row.) */
 .anomaly-nav {
   --anomaly-ground: #070707;
+  --anomaly-ground-tint: 84%;
 }
 
 /* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
