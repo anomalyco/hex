@@ -14,6 +14,10 @@ nonisolated enum AppleSpeechTwoLanguage {
     struct Pair: Equatable, Sendable {
         let primary: Locale
         let secondary: Locale
+
+        func language(of winner: TwoLanguageWinner) -> Locale {
+            winner == .primary ? primary : secondary
+        }
     }
 
     /// What a two-language dictation heard.
@@ -25,11 +29,15 @@ nonisolated enum AppleSpeechTwoLanguage {
         let winner: TwoLanguageWinner
         /// The second language, for the log only.
         let secondaryLanguage: String
+        /// The language of the reading that held most of the audio: what the text is in, so
+        /// the steps after it (fillers, spoken punctuation, cleanup) treat it as that
+        /// language. English rules over German text drop "er" and "um" as fillers.
+        let language: Locale
     }
 
     /// The pair to read a recording in, or nil to dictate exactly as before: Apple Speech
-    /// dictating with `DictationTranscriber`, no keyboard language other than the primary,
-    /// or the second language's `SpeechTranscriber` model not installed. It never downloads
+    /// dictating with `DictationTranscriber`, no keyboard or preferred language other than
+    /// the primary, or the second language's `SpeechTranscriber` model not installed. It never downloads
     /// anything for the second language.
     static func usablePair(for language: SpeechLanguage) async -> Pair? {
         guard language.module == .speech else { return nil }
@@ -39,10 +47,16 @@ nonisolated enum AppleSpeechTwoLanguage {
         let primaryCode = primary.language.languageCode?.identifier ?? ""
         let settings = LanguageSettings()
         // The first keyboard language that isn't the primary one, mapped to a dictation
-        // locale by the same rule the keyboard-follow language uses. One whose model
-        // wouldn't install lately is set aside, as Automatic sets it aside.
-        for keyboard in settings.keyboardLanguages where keyboard.baseLanguage != primaryCode {
-            guard let identifier = settings.dictationLanguage(for: keyboard) else { continue }
+        // locale by the same rule the keyboard-follow language uses, else the iPhone's next
+        // preferred language: with Hex's keyboard on Automatic there is no keyboard language,
+        // and the switch did nothing (an English iPhone's German read only in English). One
+        // whose model wouldn't install lately is set aside, as Automatic sets it aside.
+        let candidates = secondaryCandidates(
+            keyboard: settings.keyboardLanguages.compactMap { settings.dictationLanguage(for: $0) },
+            preferred: Locale.preferredLanguages,
+            primaryCode: primaryCode
+        )
+        for identifier in candidates {
             let wanted = Locale(identifier: identifier)
             guard !settings.speechModuleFailed(wanted.identifier(.bcp47)) else { continue }
             guard let secondary = await SpeechTranscriber.supportedLocale(equivalentTo: wanted),
@@ -53,6 +67,16 @@ nonisolated enum AppleSpeechTwoLanguage {
             return Pair(primary: primary, secondary: secondary)
         }
         return nil
+    }
+
+    /// The languages (BCP 47) to try as the second reading, in order: the keyboard's, then
+    /// the iPhone's preferred ones, each language once and never the primary's.
+    static func secondaryCandidates(keyboard: [String], preferred: [String], primaryCode: String) -> [String] {
+        var seen: Set<String> = [primaryCode]
+        return (keyboard + preferred).filter { identifier in
+            guard let code = Locale(identifier: identifier).language.languageCode?.identifier else { return false }
+            return seen.insert(code).inserted
+        }
     }
 
     /// Reads `audioURL` twice and merges the readings. Nil means the primary reading failed,
@@ -135,14 +159,16 @@ nonisolated enum AppleSpeechTwoLanguage {
             return Transcript(
                 text: "",
                 winner: .primary,
-                secondaryLanguage: pair.secondary.identifier(.bcp47)
+                secondaryLanguage: pair.secondary.identifier(.bcp47),
+                language: pair.primary
             )
         }
         let secondary = (try? await secondaryReading) ?? Reading()
         let fallback = Transcript(
             text: primary.text,
             winner: .primary,
-            secondaryLanguage: pair.secondary.identifier(.bcp47)
+            secondaryLanguage: pair.secondary.identifier(.bcp47),
+            language: pair.primary
         )
         // Nothing usable from the second or from either reading's timed words: the primary's
         // own text, exactly as dictation would have given it alone.
@@ -152,7 +178,8 @@ nonisolated enum AppleSpeechTwoLanguage {
         return Transcript(
             text: merged.text,
             winner: merged.winner,
-            secondaryLanguage: pair.secondary.identifier(.bcp47)
+            secondaryLanguage: pair.secondary.identifier(.bcp47),
+            language: pair.language(of: merged.winner)
         )
     }
 

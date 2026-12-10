@@ -64,7 +64,9 @@ enum KeyboardSpeech {
            ) {
             guard !merged.text.isEmpty else { throw Failure.empty }
             log.write("two-language \(pair.secondary.identifier(.bcp47)) won=\(merged.winner.rawValue) \(KeyboardProbeLog.memory())")
-            return (merged.text, language)
+            // The pipeline runs in the language most of the audio was read in.
+            let heardIn = merged.winner == .primary ? language : SpeechLanguage(locale: merged.language, module: .speech)
+            return (merged.text, heardIn)
         }
 
         let analyzer = SpeechAnalyzer(
