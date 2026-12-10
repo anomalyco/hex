@@ -162,14 +162,14 @@ final class KeyboardLayoutTests: XCTestCase {
 
     /// The iPhone Duo: Apple's row pitch for each screen, keycaps starting as far in from the
     /// screen's side as Apple's, and keys filling the width (folded measured on a device, the
-    /// iOS 27.2 simulator for the unfolded screens).
+    /// unfolded screens beside Apple's keyboard in the same field, #3683).
     func testDuoKeysMatchApplesRowsAndEdges() {
         let cases: [(KeyboardLayout, windowInset: CGFloat, pitch: CGFloat, appleEdge: CGFloat)] = [
             // Folded, Apple's keys start 18.5 pt in from the 466 pt cover screen: Hex's start so
             // far in too, whether iOS gives the view the whole screen or an inset platter.
             (KeyboardLayout(width: 452, posture: .cover, windowInset: 7), 7, 56, 18.5),
-            (KeyboardLayout(width: 655, posture: .unfoldedTall, windowInset: 7), 7, 59.7, 19),
-            (KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75), 75, 51.7, 86),
+            (KeyboardLayout(width: 655, posture: .unfoldedTall, windowInset: 7), 7, 63.7, 19),
+            (KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75), 75, 55.1, 86),
         ]
         for (layout, windowInset, pitch, appleEdge) in cases {
             let q = layout.key(.character("q"))!.frame
@@ -186,6 +186,51 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(land.totalHeight, 198)
     }
 
+
+    /// Apple's rows on the unfolded Duo, read off #3683's screenshots beside Apple's keyboard in
+    /// the same field (iOS 27.3, the unfolded screen 951 pt tall and 669 pt turned): where q, a, z
+    /// and space start, their keycap height, and the side inset and gap. Hex's rows landed 14 and
+    /// 13 pt below Apple's, its keycaps 3.6 and 2.7 pt shorter on a pitch 4 pt smaller, which is
+    /// the issue's "shorter … rows spaced slightly closer together". iOS puts a third-party
+    /// keyboard's view 70 and 16 pt above the screen's bottom there, so a keyboard that grows
+    /// upward keeps every row where it is and takes the room from the top, as Apple's fills it.
+    func testUnfoldedDuoRowsSitOnApples() {
+        struct Apple {
+            let posture: KeyboardPosture
+            let width: CGFloat
+            let windowInset: CGFloat
+            /// Where Apple's q, a, z and space keycaps start on the screen.
+            let tops: [CGFloat]
+            let keyHeight: CGFloat
+            let viewBottom: CGFloat
+            let side: CGFloat
+            let gap: CGFloat
+        }
+        let apple = [
+            Apple(posture: .unfoldedTall, width: 669, windowInset: 0,
+                  tops: [637, 701, 764.7, 828.3], keyHeight: 49.3, viewBottom: 881, side: 18, gap: 9),
+            Apple(posture: .unfoldedWide, width: 801, windowInset: 75,
+                  tops: [441.3, 496.7, 551.7, 606.7], keyHeight: 41.4, viewBottom: 653, side: 86, gap: 10),
+        ]
+        for a in apple {
+            let label = "\(a.posture)"
+            let layout = KeyboardLayout(width: a.width, posture: a.posture, windowInset: a.windowInset)
+            let viewTop = a.viewBottom - layout.totalHeight
+            for (row, kind) in [KeyKind.character("q"), .character("a"), .character("z"), .space].enumerated() {
+                let key = layout.key(kind)!.frame
+                XCTAssertEqual(viewTop + key.minY, a.tops[row], accuracy: 2, "\(label) row \(row)")
+                XCTAssertEqual(key.height, a.keyHeight, accuracy: 0.7, "\(label) row \(row) keycap")
+            }
+            let rows = (0..<4).map { r in layout.keys.filter { $0.row == r }.sorted { $0.frame.minX < $1.frame.minX } }
+            // Apple's side inset and gap, read off row 1's first two keys, in screen points.
+            XCTAssertEqual(a.windowInset + rows[0][0].frame.minX, a.side, accuracy: 1.5, label)
+            XCTAssertEqual(rows[0][1].frame.minX - rows[0][0].frame.maxX, a.gap, accuracy: 1, label)
+            // Every row is taller than it was: the issue's complaint is the keyboard's height.
+            XCTAssertGreaterThan(layout.metrics.keyHeight, 39, "\(label) keycaps")
+            XCTAssertEqual(layout.metrics.keyHeight + layout.metrics.rowGap, a.posture == .unfoldedTall ? 63.7 : 55.1, accuracy: 0.001, label)
+        }
+    }
+
     /// Settings › Labs › Join the keyboard when unfolded: off, the unfolded Duo splits as
     /// before; on, one joined keyboard with unfoldedTall's side inset and unfoldedWide's rows.
     func testJoiningTheUnfoldedDuoDrawsOneKeyboard() {
@@ -200,8 +245,8 @@ final class KeyboardLayoutTests: XCTestCase {
                 )
                 XCTAssertFalse(joined.isSplit, describe(joined))
                 XCTAssertEqual(joined.metrics.side, 19, accuracy: 0.001, describe(joined))
-                XCTAssertEqual(joined.metrics.keyHeight, 39, accuracy: 0.001, describe(joined))
-                XCTAssertEqual(joined.metrics.rowGap, 12.7, accuracy: 0.001, describe(joined))
+                XCTAssertEqual(joined.metrics.keyHeight, 41.7, accuracy: 0.001, describe(joined))
+                XCTAssertEqual(joined.metrics.rowGap, 13.4, accuracy: 0.001, describe(joined))
                 XCTAssertEqual(joined.totalHeight, split.totalHeight, accuracy: 0.001, describe(joined))
                 for row in 0..<4 {
                     let keys = joined.keys.filter { $0.row == row }.sorted { $0.hitFrame.minX < $1.hitFrame.minX }
@@ -1797,10 +1842,16 @@ final class KeyboardLayoutTests: XCTestCase {
             XCTAssertEqual(ios26[name]!.keys.map(\.frame.minX), today[name]!.keys.map(\.frame.minX), "\(name): the same columns")
             XCTAssertEqual(ios26[name]!.keys.map(\.frame.width), today[name]!.keys.map(\.frame.width), "\(name): the same widths")
         }
-        for name in ["cover", "cover turned", "iPad mini", "SE", "SE turned"] {
+        for name in ["cover", "cover turned", "SE", "SE turned"] {
             XCTAssertEqual(ios26[name]!.keys, today[name]!.keys, "\(name) keeps today's keys")
             XCTAssertEqual(ios26[name]!.totalHeight, today[name]!.totalHeight, name)
         }
+        // The iPad keeps its rows too, and gains the 44 pt of shortcut-bar room iPadOS 26 needed
+        // above the strip (`KeyboardMetrics.padKeepsShortcutBarClear`), so every key moves down
+        // by as much as the keyboard grows and sits as far above the view's bottom as on
+        // iPadOS 27.
+        XCTAssertEqual(ios26["iPad mini"]!.totalHeight - today["iPad mini"]!.totalHeight, KeyboardMetrics.padClearance, accuracy: 0.01)
+        XCTAssertEqual(keysFromBottom(ios26["iPad mini"]!), keysFromBottom(today["iPad mini"]!), "the iPad's rows above the bottom")
         // Rows from the view's bottom, as Apple's sit above where iOS ends a third-party keyboard.
         func rows(_ layout: KeyboardLayout) -> [(CGFloat, CGFloat)] {
             (0..<4).map { row in
@@ -3006,13 +3057,64 @@ final class KeyboardLayoutTests: XCTestCase {
             XCTAssertEqual(q.minX, side, accuracy: 0.001, label)
             XCTAssertEqual(w.minX - q.maxX, gap, accuracy: 0.001, label)
             XCTAssertEqual(layout.key(.delete)!.frame.maxX, screen.width - side, accuracy: 0.001, label)
-            // The strip, Apple's 44 pt bar, under 44 pt kept clear for iPadOS's shortcut bar.
-            XCTAssertEqual(layout.metrics.stripTop, 44, label)
+            // The strip, Apple's 44 pt bar, and above it the room iPadOS 26's shortcut bar needed
+            // (`testPadClearanceIsTheShortcutBarsRoomOnlyOnIOS26`): iPadOS 27 draws that bar above
+            // the keyboard, so on 27 the rows are the whole keyboard and it is Apple's height.
+            XCTAssertEqual(layout.metrics.stripTop, 0, label)
             XCTAssertEqual(layout.stripFrame.height, 44, label)
             XCTAssertFalse(layout.showsBalloons, label)
             XCTAssertNil(layout.balloon(for: layout.key(.character("g"))!), label)
             XCTAssertEqual(KeyboardLayout.height(for: orientation, pad: pad), layout.totalHeight, label)
         }
+    }
+
+
+    /// The 44 pt above a docked iPad's strip is the room iPadOS 26's shortcut bar needed where an
+    /// app drew it over the keyboard's top (Notes on an iPad mini, iPadOS 26.6, TestFlight). On
+    /// iPadOS 27 the bar sits in the platter's own band above the keyboard: in #3744's screenshots
+    /// (Safari on an 11-inch iPad Pro, iPadOS 27.2.1) Hex's 44 pt stayed empty under it, on top of
+    /// its own empty strip and the gap under it. So 26 keeps the room clear and 27 does not, and
+    /// only the space above the strip changes: every key keeps its place counted up from the
+    /// keyboard's bottom, so nothing moves and the keyboard is Apple's height on 27.
+    func testPadClearanceIsTheShortcutBarsRoomOnlyOnIOS26() {
+        defer { KeyboardLanguage.systemMajorVersion = 27 }
+        let cases: [(KeyboardPadPlacement, KeyboardOrientation, CGFloat)] = [
+            (.docked(.mini), .portrait, 744),
+            (.docked(.medium), .portrait, 834),
+            (.docked(.medium), .landscape, 1210),
+            (.docked(.large), .landscape, 1376),
+        ]
+        for (pad, orientation, width) in cases {
+            let label = "\(pad) \(orientation)"
+            KeyboardLanguage.systemMajorVersion = 26
+            let ios26 = KeyboardLayout(width: width, orientation: orientation, showsGlobe: true, showsEmoji: true, pad: pad)
+            KeyboardLanguage.systemMajorVersion = 27
+            let ios27 = KeyboardLayout(width: width, orientation: orientation, showsGlobe: true, showsEmoji: true, pad: pad)
+            XCTAssertEqual(ios26.metrics.stripTop, KeyboardMetrics.padClearance, label)
+            XCTAssertEqual(ios27.metrics.stripTop, 0, label)
+            XCTAssertEqual(ios26.totalHeight - ios27.totalHeight, KeyboardMetrics.padClearance, accuracy: 0.001, label)
+            // The strip is Apple's 44 pt bar either way.
+            XCTAssertEqual(ios26.stripFrame.height, 44, label)
+            XCTAssertEqual(ios27.stripFrame.height, 44, label)
+            // Every key stays where it was, counted up from the keyboard's bottom, and the rows
+            // sit as far above the screen's bottom as Apple's (iPadOS leaves 20 pt there).
+            let screenTop26 = 1210 - 20 - ios26.totalHeight, screenTop27 = 1210 - 20 - ios27.totalHeight
+            for kind in [KeyKind.character("q"), .character("a"), .character("z"), .space, .delete] {
+                let a = ios26.key(kind)!.frame, b = ios27.key(kind)!.frame
+                XCTAssertEqual(a.height, b.height, "\(label) \(kind)")
+                XCTAssertEqual(a.width, b.width, "\(label) \(kind)")
+                XCTAssertEqual(screenTop26 + a.minY, screenTop27 + b.minY, accuracy: 0.001, "\(label) \(kind)")
+            }
+            // The keys now start right under the strip, and the keyboard is 44 pt shorter.
+            let stripAndGap = ios27.metrics.stripHeight + ios27.metrics.stripBottom
+            XCTAssertEqual(ios27.keys.map(\.frame.minY).min() ?? -1, stripAndGap, accuracy: 0.001, label)
+            XCTAssertEqual(ios26.keys.map(\.frame.minY).min() ?? -1, KeyboardMetrics.padClearance + stripAndGap, accuracy: 0.001, label)
+        }
+        // A floating iPad keyboard has no shortcut bar and never kept the room.
+        KeyboardLanguage.systemMajorVersion = 27
+        XCTAssertEqual(KeyboardLayout(width: 320, pad: .floating).metrics.stripTop, 0)
+        // An iPhone is unchanged: no clearance either way.
+        XCTAssertEqual(KeyboardLayout(width: 402).metrics.stripTop, 0)
     }
 
     /// Apple's floating keyboard (the same 320 pt on every iPad): 26 pt keycaps on a 54.3 pt
@@ -3200,8 +3302,8 @@ final class KeyboardLayoutTests: XCTestCase {
                     XCTAssertFalse(a.frame.intersects(b.frame), "\(describe(layout)) \(a.label) × \(b.label)")
                 }
             }
-            // Nothing of Hex's in the room kept clear above a docked strip.
-            if layout.metrics.pad?.isDocked == true {
+            // Nothing of Hex's in the room kept clear above a docked strip, where there is one.
+            if layout.metrics.pad?.isDocked == true, layout.metrics.stripTop > 0 {
                 XCTAssertTrue(layout.keys.allSatisfy { $0.hitFrame.minY >= KeyboardMetrics.padClearance }, describe(layout))
             }
         }
