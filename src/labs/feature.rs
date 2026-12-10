@@ -161,6 +161,7 @@ define_features! {
     ReturnToApp => labs(return_to_app), "return-to-app", Output, Everyone, MACOS, 20261109;
     SpokenFormatting => labs(spoken_formatting), "spoken-formatting", Output, Everyone, EVERY, 20261031;
     FillerWords => labs(filler_words), "filler-words", Output, Everyone, EVERY, 20261031;
+    TechWords => labs(tech_words), "tech-words", Output, Everyone, EVERY, 20261210;
     CleanUpWithAppleIntelligence => labs(clean_up_with_apple_intelligence), "clean-up-apple-intelligence", Output, Everyone, MACOS, 20261113;
     NeutralVoice => labs(neutral_voice), "neutral-voice", Output, Everyone, MACOS, 20261120;
     PromptRewrite => labs(prompt_rewrite), "prompt-rewrite", Output, Everyone, MACOS, 20261130;

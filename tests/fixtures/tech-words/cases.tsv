@@ -1,0 +1,44 @@
+# Labs › Tech terms evaluation cases: heard<TAB>expected, English, no vocabulary.
+# "parakeet:" lines are Parakeet Unified English's own output for synthetic
+# clips (macOS `say`, written to files, never played); "cleanup:" lines are the
+# on-device cleanup model's output for lowercase and spelled-letter input;
+# "distractor:" lines must come back unchanged. Generated 2026-12-10.
+parakeet:	The Klee talks to the SDK over SSH.	The Klee talks to the SDK over SSH.
+parakeet:	Set up CI CD on AWS	Set up CI/CD on AWS
+parakeet:	Install it with NPM on macOS and iOS.	Install it with npm on macOS and iOS.
+parakeet:	The CICD pipeline failed.	The CI/CD pipeline failed.
+parakeet:	Merge both PRs and review the APIs	Merge both PRs and review the APIs
+parakeet:	The API's docs are out of date.	The API's docs are out of date.
+parakeet:	Call the API from the server	Call the API from the server
+parakeet:	Buy a AAA battery and visit www.example.com	Buy a AAA battery and visit www.example.com
+cleanup:	Open a P R for the a P I change.	Open a PR for the API change.
+cleanup:	Open a p R for the a P i change	Open a PR for the API change
+cleanup:	S s h into the box and check the C s s.	SSH into the box and check the CSS.
+cleanup:	The C I C D pipeline failed on a W S.	The CI/CD pipeline failed on AWS.
+cleanup:	The c I c d pipeline failed	The CI/CD pipeline failed
+cleanup:	Call the a.p.i. from the server.	Call the API from the server.
+cleanup:	Merge both PRS and review the apis.	Merge both PRs and review the APIs.
+cleanup:	The API'S docs are out of date.	The API's docs are out of date.
+cleanup:	Install it with npm on macos and ios.	Install it with npm on macOS and iOS.
+cleanup:	Push the branch to github.	Push the branch to GitHub.
+cleanup:	The LLM runs inside a tui.	The LLM runs inside a TUI.
+cleanup:	Convert the json file to yaml.	Convert the JSON file to YAML.
+cleanup:	The ui looks broken, I mean the UX.	The UI looks broken, I mean the UX.
+cleanup:	We need more GPU cpu and ram.	We need more GPU CPU and ram.
+cleanup:	So The cli talks to the sdk over ssh.	So The CLI talks to the SDK over SSH.
+cleanup:	The E R diagram is wrong.	The ER diagram is wrong.
+cleanup:	Go to w w w.example.com	Go to w w w.example.com
+distractor:	I ate a pied lunch.	I ate a pied lunch.
+distractor:	I want a pee and a bean.	I want a pee and a bean.
+distractor:	The sea is red again.	The sea is red again.
+distractor:	Send me a gift of the bog.	Send me a gift of the bog.
+distractor:	A, API is what I mean.	A, API is what I mean.
+distractor:	I ate a pie at lunch.	I ate a pie at lunch.
+distractor:	Is it a I or a?	Is it a I or a?
+distractor:	Ram the door, then cd into the folder.	Ram the door, then cd into the folder.
+distractor:	Plan A is fine, and so is plan B.	Plan A is fine, and so is plan B.
+distractor:	My id is showing and the ides of March came.	My id is showing and the ides of March came.
+distractor:	We went to the U S last year.	We went to the U S last year.
+distractor:	Edit api.ts and src/api/routes.rs now.	Edit api.ts and src/api/routes.rs now.
+distractor:	Run `npm i json` first.	Run `npm i json` first.
+distractor:	The er, the thing broke.	The er, the thing broke.

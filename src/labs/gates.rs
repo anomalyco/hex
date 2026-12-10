@@ -238,6 +238,13 @@ pub fn filler_words() -> bool {
     feature_on(Feature::FillerWords)
 }
 
+/// Labs › Tech terms: spoken letters ("a p i") and listed tech words
+/// ("github") take their standard spelling in English dictations (read as
+/// each dictation's processing starts).
+pub fn tech_words() -> bool {
+    feature_on(Feature::TechWords)
+}
+
 /// Labs › Clean up with Apple Intelligence: one on-device pass over each
 /// macOS dictation (read as each dictation's processing starts, and for the
 /// HUD's processing stage).

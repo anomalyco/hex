@@ -192,6 +192,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Say \"new line\", \"new paragraph\", \"open quote\", or \"close quote\" to insert line breaks and quotation marks", "Dites « new line », « new paragraph », « open quote » ou « close quote » pour insérer des retours à la ligne et des guillemets"),
     ("Spoken symbols", "Symboles vocaux"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Dites « comma », « colon », « hashtag », « underscore » ou « slash » pour insérer le symbole collé aux mots voisins"),
+    ("Tech terms", "Termes techniques"),
+    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "Écrire les termes techniques courants sous leur forme habituelle dans les dictées en anglais : des lettres dites une à une comme a p i deviennent API, et github devient GitHub"),
     ("Remove filler words", "Supprimer les mots de remplissage"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Supprime des dictées les mots de remplissage comme « um » et « uh », sans modèle d'IA"),
     ("Clean up with Apple Intelligence", "Nettoyer avec Apple Intelligence"),

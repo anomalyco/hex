@@ -196,6 +196,19 @@
       "title": "Remove filler words"
     },
     {
+      "added": "2026-12-10",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "tech-words",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub",
+      "title": "Tech terms"
+    },
+    {
       "added": "2026-11-13",
       "group": "output",
       "groupTitle": "Output",

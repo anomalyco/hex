@@ -642,6 +642,20 @@ mod tests {
     }
 
     #[test]
+    fn tech_words_is_an_output_lab_for_everyone_off_by_default() {
+        let feature = Feature::TechWords;
+        assert_eq!(feature.name(), "tech-words");
+        assert_eq!(feature.settings_key(), "labs.tech_words");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.added(), 20261210);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.title(), "Tech terms");
+        assert_eq!(Feature::from_name("tech-words"), Some(feature));
+        assert_eq!(Feature::for_settings_key("labs.tech_words"), Some(feature));
+    }
+
+    #[test]
     fn keep_cancelled_words_is_a_macos_history_lab_for_everyone_off_by_default() {
         let feature = Feature::KeepCancelledWords;
         assert_eq!(feature.name(), "keep-cancelled-words");
