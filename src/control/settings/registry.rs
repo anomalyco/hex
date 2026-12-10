@@ -697,6 +697,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: hide Hex's menu bar icon while nothing records; shortcuts keep working, and opening Hex again from Finder or Spotlight shows Settings (macOS)",
     ),
     key(
+        "labs.start_in_menu_bar",
+        Kind::Bool,
+        "Labs: Hex starts with its window closed and opens it only from the menu bar icon, even          with the Dock icon shown (macOS)",
+    ),
+    key(
         "labs.caps_lock_dictation",
         Kind::Bool,
         "Labs: a Caps Lock press starts and stops dictation hands-free, and its light shows when Hex records and transcribes; Caps Lock stays off so typing is unchanged (macOS)",

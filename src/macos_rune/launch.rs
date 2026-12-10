@@ -2,7 +2,7 @@
 //! apart in the open-application Apple event, so Launch at login starts Hex
 //! quietly in the menu bar even with the Dock icon shown (#1321).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -18,6 +18,7 @@ const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
 
 /// What the window does when Hex starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum LaunchWindow {
     /// Setup needs the user, or the menu bar can't bring the window back.
     Open,
@@ -30,8 +31,13 @@ pub(crate) enum LaunchWindow {
 impl LaunchWindow {
     /// `hidden` is `hex app --hidden`: menu-bar only, as on Linux and
     /// Windows, even before setup, since the menu bar opens the window.
+    /// start_in_menu_bar is Labs > Start in the menu bar: a set-up launch
+    /// stays windowless even with the Dock icon shown, and only the menu bar
+    /// opens the window. Setup and the first-run tour still open it, since
+    /// there would be nothing to open Hex from.
     pub(crate) fn decide(
         hidden: bool,
+        start_in_menu_bar: bool,
         show_dock_icon: bool,
         setup_ready: bool,
         onboarding_completed: bool,
@@ -43,6 +49,8 @@ impl LaunchWindow {
             Self::Quiet
         } else if !setup_ready || !onboarding_completed {
             Self::Open
+        } else if start_in_menu_bar {
+            Self::Quiet
         } else if show_dock_icon {
             Self::OpenUnlessLoginItem
         } else {
@@ -59,10 +67,34 @@ impl LaunchWindow {
     }
 }
 
-/// Set by a login-item launch until Hex's first activation, which macOS
-/// sends with the launch and must not open the window (see
+/// Set by a launch that didn't open the window, until Hex's first
+/// activation, which macOS sends with the launch and must not open it (see
 /// [`super::activation`]).
-static LOGIN_LAUNCH_ACTIVATION: AtomicBool = AtomicBool::new(false);
+static LAUNCH_ACTIVATION_IGNORED: AtomicBool = AtomicBool::new(false);
+
+/// What this launch decided for the window, so the launch's own
+/// applicationDidFinishLaunching: handler (inside the loop) can act on it.
+static AT_LAUNCH: AtomicU8 = AtomicU8::new(0);
+
+/// Remembers the window's decision before the loop runs.
+pub(super) fn remember(window: LaunchWindow) {
+    AT_LAUNCH.store(window as u8, Ordering::Relaxed);
+}
+
+/// What this launch decided for the window.
+pub(super) fn at_launch() -> LaunchWindow {
+    match AT_LAUNCH.load(Ordering::Relaxed) {
+        1 => LaunchWindow::OpenUnlessLoginItem,
+        2 => LaunchWindow::Quiet,
+        _ => LaunchWindow::Open,
+    }
+}
+
+/// A launch that kept the window closed still gets one activation from
+/// macOS; ignore it so the window stays closed until the person asks.
+pub(super) fn ignore_launch_activation() {
+    LAUNCH_ACTIVATION_IGNORED.store(true, Ordering::Relaxed);
+}
 
 /// Calls the target's `applicationDidFinishLaunching:` once AppKit has
 /// started. Register before the loop runs.
@@ -97,12 +129,12 @@ pub(super) fn launched_as_login_item() -> bool {
     let login_item = event_id == OPEN_APPLICATION
         && data.is_some_and(|data| data.enumCodeValue() == LAUNCHED_AS_LOGIN_ITEM);
     if login_item {
-        LOGIN_LAUNCH_ACTIVATION.store(true, Ordering::Relaxed);
+        ignore_launch_activation();
     }
     login_item
 }
 
-/// Whether this activation is the one a login-item launch brings; true once.
-pub(super) fn take_login_launch_activation() -> bool {
-    LOGIN_LAUNCH_ACTIVATION.swap(false, Ordering::Relaxed)
+/// Whether this activation is the one the launch brought; true once.
+pub(super) fn take_ignored_launch_activation() -> bool {
+    LAUNCH_ACTIVATION_IGNORED.swap(false, Ordering::Relaxed)
 }

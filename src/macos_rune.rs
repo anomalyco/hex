@@ -66,7 +66,10 @@ pub(crate) mod status_item;
 mod wake;
 
 use activation::{observe_activation, reopen_on_activation};
-use launch::{LaunchWindow, launched_as_login_item, observe_launch, take_login_launch_activation};
+use launch::{
+    LaunchWindow, at_launch, launched_as_login_item, observe_launch, remember,
+    take_ignored_launch_activation,
+};
 use main_menu::install_main_menu;
 use runtime::run_runtime;
 use wake::{PumpPace, pump_now, relay, start_pump_timer};
@@ -506,12 +509,14 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     } else {
         LaunchWindow::decide(
             hidden,
+            crate::labs::start_in_menu_bar(),
             settings.show_dock_icon,
             setup_ready,
             onboarding_completed,
             true,
         )
     };
+    remember(launch_window);
     let open_at_launch = launch_window == LaunchWindow::Open;
     if let Some(error) = settings_error {
         window.update(move |ui, _| crate::rune_ui::show_error(ui, error));
@@ -637,7 +642,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // is in place before the loop runs; the rest of `target` waits below.
     let target = MenuTarget::new(mtm);
     observe_termination(&target);
-    if launch_window == LaunchWindow::OpenUnlessLoginItem {
+    // A launch without the window still gets one activation from macOS; the
+    // handler below decides whether it opens the window or is ignored.
+    if launch_window != LaunchWindow::Open {
         observe_launch(&target);
     }
     // The status item, HUD, and main menu wait for the window's first frame
@@ -1428,15 +1435,16 @@ objc2::define_class!(
             with_window(|window| show(window, Destination::Settings));
         }
 
-        /// Observed only when the Dock icon is shown and setup is done: a
-        /// manual launch opens the window, a login-item launch stays quiet.
+        /// A manual launch opens the window unless the window is set to stay
+        /// closed, in which case this launch's activation is ignored too.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn application_did_finish_launching(&self, _notification: Option<&AnyObject>) {
             let login_item = launched_as_login_item();
-            if LaunchWindow::OpenUnlessLoginItem.opens(login_item) {
+            if at_launch().opens(login_item) {
                 with_window(bring_forward);
             } else {
-                tracing::info!("launched as a login item; starting without the window");
+                launch::ignore_launch_activation();
+                tracing::info!("starting without the window");
             }
         }
 
@@ -1445,7 +1453,7 @@ objc2::define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn application_did_become_active(&self, _notification: Option<&AnyObject>) {
             let app = NSApplication::sharedApplication(self.mtm());
-            if !take_login_launch_activation() && reopen_on_activation(
+            if !take_ignored_launch_activation() && reopen_on_activation(
                 app.activationPolicy() == NSApplicationActivationPolicy::Regular,
                 app.keyWindow().is_some(),
                 window_visible(),
