@@ -483,7 +483,9 @@ pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
 /// [`correct_sounds_like`] for an Apple Speech transcript, which takes no
 /// vocabulary: corrected only with Labs › Misheard as for every model on.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn correct_spellings_only(transcript: &mut crate::transcription::Transcript) {
+pub(crate) fn correct_spellings_only(
+    transcript: &mut crate::transcription::transcript::Transcript,
+) {
     if !corrects_spellings_only() {
         return;
     }
@@ -494,7 +496,7 @@ pub(crate) fn correct_spellings_only(transcript: &mut crate::transcription::Tran
 }
 
 fn correct_hex(
-    transcript: &mut crate::transcription::Transcript,
+    transcript: &mut crate::transcription::transcript::Transcript,
     corrections: &SoundsLikeCorrections,
 ) {
     correct_texts(
@@ -1248,7 +1250,7 @@ mod tests {
 
     #[test]
     fn an_apple_speech_transcript_is_corrected_like_a_gguf_one() {
-        use crate::transcription::{Transcript, TranscriptSegment};
+        use crate::transcription::transcript::{Transcript, TranscriptSegment};
         let corrections = corrections_for(&[entry("Wealthsimple", &["well simple"])]).unwrap();
         let segment = |text: &str| TranscriptSegment {
             start_ms: 0,
