@@ -288,12 +288,17 @@ export function OptionKey({
   )
 }
 
+// The show's sound: a mark in the top row, left of the GitHub mark and drawn like it (20 px, filled, in its ink). A
+// speaker with its waves while the sound is on, with a cross when it is muted.
+const SPEAKER = "M1.4 7.1h3.7l4.5-4v13.8l-4.5-4H1.4z"
+const WAVES = "M13.34 6.39A5.2 5.2 0 0 1 13.34 13.61L12.12 12.43A3.5 3.5 0 0 0 12.12 7.57ZM16 3.82A8.9 8.9 0 0 1 16 16.18L14.78 15A7.2 7.2 0 0 0 14.78 5Z"
+const CROSS = "M11.7 7.7L17.5 13.5L18.7 12.3L12.9 6.5ZM17.5 6.5L11.7 12.3L12.9 13.5L18.7 7.7Z"
 export function SoundToggle({ muted, onToggle }: { muted: boolean; onToggle(): void }) {
+  const label = muted ? "Unmute" : "Mute"
   return (
-    <button type="button" className="sound" aria-pressed={!muted} aria-label={muted ? "Unmute" : "Mute"} onClick={onToggle}>
-      <svg viewBox="0 0 20 20" aria-hidden="true">
-        <path d="M3 8v4h3l4 3V5L6 8z" />
-        {muted ? <path d="m13.5 8 4 4m0-4-4 4" fill="none" /> : <path d="M13 7.5a3.5 3.5 0 0 1 0 5M15.2 5.5a6.5 6.5 0 0 1 0 9" fill="none" />}
+    <button type="button" className="sound" aria-pressed={muted} aria-label={label} title={label} onClick={onToggle}>
+      <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+        <path d={`${SPEAKER}${muted ? CROSS : WAVES}`} />
       </svg>
     </button>
   )
