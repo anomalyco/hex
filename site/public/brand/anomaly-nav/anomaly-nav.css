@@ -20,7 +20,34 @@
 html[data-anomaly-scrolled] .anomaly-nav::before { opacity: 1; }   /* set by the script when the page has left its top: for a browser without scroll-driven animations, and for a page that stops all animations (reduced motion) */
 @supports (animation-timeline: scroll()) { .anomaly-nav::before { animation: anomaly-ground linear both; animation-timeline: scroll(root block); animation-range: 8px 48px; } }
 @supports not (animation-timeline: scroll()) { .anomaly-nav::before { transition: opacity .2s ease-out; } }
-@media print { .anomaly-nav, .anomaly-github { position: absolute; } .anomaly-nav::before { content: none; } }
+/* A softer ground, for a site that asks for it: data-ground="soft" on the navigation, with the kit's ground element as its first child (inline.json,
+   "groundSoft": a span with five empty layers). The ground is then taller (--anomaly-ground-h: 1.6 x the row) and its lower part (--anomaly-ground-feather:
+   .55 of it) is a feather in which the blur itself grows, from nothing at the lower edge to full strength: five layers blur what is behind them by 1, 2, 4, 8
+   and 12 px, each to a line a sixth of the feather above the one before and each fading out over a third of it, so there is no line where the blur starts.
+   The page's colour (--anomaly-ground-tint: 76 %) is ::before, with no blur of its own, and fades through the same feather. Each layer comes in on scroll as
+   the plain ground does. (The layers carry their own strength and mask: on their parent either would stop them from seeing the page.) */
+.anomaly-nav-ground { display: none; }
+.anomaly-nav[data-ground='soft'] { --anomaly-ground-h: calc(var(--anomaly-row-h) * 1.6); --anomaly-ground-feather: .55; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground { display: block; position: fixed; z-index: -1; left: var(--anomaly-ground-left, 0px); right: 0; top: 0; height: var(--anomaly-ground-h); pointer-events: none; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i { position: absolute; inset: 0; opacity: 0; --s: calc(var(--anomaly-ground-h) * var(--anomaly-ground-feather) / 6);
+  --c: calc(var(--anomaly-ground-h) - var(--k) * var(--s)); --a: calc(var(--c) - 2 * var(--s)); -webkit-backdrop-filter: blur(var(--b)); backdrop-filter: blur(var(--b)); }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i:nth-child(1) { --k: 0; --b: 1px; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i:nth-child(2) { --k: 1; --b: 2px; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i:nth-child(3) { --k: 2; --b: 4px; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i:nth-child(4) { --k: 3; --b: 8px; }
+.anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i:nth-child(5) { --k: 4; -webkit-backdrop-filter: blur(12px) saturate(1.6); backdrop-filter: blur(12px) saturate(1.6); }
+.anomaly-nav[data-ground='soft']::before { top: 0; height: var(--anomaly-ground-h); background: color-mix(in srgb, var(--anomaly-ground, Canvas) var(--anomaly-ground-tint, 76%), transparent); -webkit-backdrop-filter: none; backdrop-filter: none;
+  --c: var(--anomaly-ground-h); --a: calc(var(--anomaly-ground-h) * (1 - var(--anomaly-ground-feather))); }
+.anomaly-nav[data-ground='soft']::before, .anomaly-nav[data-ground='soft'] > .anomaly-nav-ground > i {
+  -webkit-mask: linear-gradient(#000 var(--a), rgb(0 0 0 / .86) calc(var(--a) * .75 + var(--c) * .25), rgb(0 0 0 / .5) calc(var(--a) * .5 + var(--c) * .5), rgb(0 0 0 / .14) calc(var(--a) * .25 + var(--c) * .75), transparent var(--c));
+  mask: linear-gradient(#000 var(--a), rgb(0 0 0 / .86) calc(var(--a) * .75 + var(--c) * .25), rgb(0 0 0 / .5) calc(var(--a) * .5 + var(--c) * .5), rgb(0 0 0 / .14) calc(var(--a) * .25 + var(--c) * .75), transparent var(--c)); }
+html[data-anomaly-scrolled] .anomaly-nav-ground > i { opacity: 1; }
+@supports (animation-timeline: scroll()) { .anomaly-nav-ground > i { animation: anomaly-ground linear both; animation-timeline: scroll(root block); animation-range: 8px 48px; } }
+@supports not (animation-timeline: scroll()) { .anomaly-nav-ground > i { transition: opacity .2s ease-out; } }
+/* Where the reader asks for less transparency: the page's colour, solid, behind the row and no more. */
+@media (prefers-reduced-transparency: reduce) { .anomaly-nav::before, .anomaly-nav[data-ground='soft']::before { top: -100px; height: calc(100px + var(--anomaly-row-h)); background: var(--anomaly-ground, Canvas); -webkit-backdrop-filter: none; backdrop-filter: none; -webkit-mask: none; mask: none; }
+  .anomaly-nav[data-ground='soft'] > .anomaly-nav-ground { display: none; } }
+@media print { .anomaly-nav, .anomaly-github { position: absolute; } .anomaly-nav::before { content: none; } .anomaly-nav-ground { display: none !important; } }
 .anomaly-nav-a { all: unset; box-sizing: border-box; position: relative; flex: none; display: block; width: var(--anomaly-h); height: var(--anomaly-h); border-radius: 23%; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .anomaly-nav-a::before { content: ''; position: absolute; inset: -6px; }                      /* a hit area of 40 px for a 28 px mark */
 /* The marks that show when a page opens (the A, the lockup, the GitHub mark) are inline SVG in the markup, in the text colour: they are in the page's
