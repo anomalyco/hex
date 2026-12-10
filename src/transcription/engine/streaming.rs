@@ -778,6 +778,9 @@ pub(super) fn drive_stream(
                 stream.raise_ignored_head(head);
             }
             Command::IgnoreHead { .. } => {}
+            // A running stream keeps the model warm.
+            #[cfg(not(target_os = "macos"))]
+            Command::Prewarm => {}
             // Background work never interrupts a capture.
             Command::Background { work, .. } => work(None),
             // Nor does foreground work; it runs once the stream ends.
