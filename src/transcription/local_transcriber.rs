@@ -695,8 +695,14 @@ impl LocalTranscriber {
         if self.session.ran_recently() {
             return Ok(());
         }
+        let started = Instant::now();
         self.warm_on_silence()
-            .wrap_err("could not prewarm transcription model")
+            .wrap_err("could not prewarm transcription model")?;
+        tracing::info!(
+            prewarm_ms = started.elapsed().as_millis(),
+            "prewarmed idle local transcription model"
+        );
+        Ok(())
     }
 
     /// Transcribes a complete 16 kHz clip, padded as a dictation's clip is:

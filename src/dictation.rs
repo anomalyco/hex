@@ -49,6 +49,7 @@ pub(crate) mod signature;
 pub(crate) mod spoken_formatting;
 pub(crate) mod spoken_symbols;
 pub(crate) mod stop_phrase;
+mod streaming_resampler;
 pub(crate) mod style;
 pub(crate) mod text_replacements;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -72,6 +73,7 @@ pub use release_tail::ReleaseTail;
 #[cfg(not(target_os = "macos"))]
 pub use release_tail::ReleaseWait;
 use release_tail::VoiceTrack;
+pub use streaming_resampler::StreamingResampler;
 
 #[cfg(target_os = "macos")]
 use crate::audio::recording_environment::RecordingEnvironmentController;
@@ -652,83 +654,6 @@ pub fn try_resample_for_parakeet(samples: &[f32], source_rate: u32) -> Result<Ve
     Ok(recording.finish(None))
 }
 
-/// Incremental [`resample_for_parakeet`] for long recordings that must not be
-/// held in memory. Output excludes the resampler delay, and the total length
-/// after `finish` matches the whole-buffer conversion.
-pub struct StreamingResampler {
-    source_rate: u32,
-    resampler: Option<Fft<f32>>,
-    input: Vec<f32>,
-    source_samples: usize,
-    delay_remaining: usize,
-    produced: usize,
-}
-
-impl StreamingResampler {
-    pub fn new(source_rate: u32) -> Result<Self, String> {
-        let recording = Recording::try_new(CaptureInstant::ZERO, source_rate)?;
-        let delay_remaining = recording.resampler.as_ref().map_or(0, Fft::output_delay);
-        Ok(Self {
-            source_rate,
-            resampler: recording.resampler,
-            input: Vec::with_capacity(Recording::CHUNK_SIZE),
-            source_samples: 0,
-            delay_remaining,
-            produced: 0,
-        })
-    }
-
-    pub fn push(&mut self, mut samples: &[f32]) -> Vec<f32> {
-        self.source_samples += samples.len();
-        let Some(resampler) = &mut self.resampler else {
-            self.produced += samples.len();
-            return samples.to_vec();
-        };
-        let mut output = Vec::new();
-        while !samples.is_empty() {
-            let take = samples.len().min(Recording::CHUNK_SIZE - self.input.len());
-            self.input.extend_from_slice(&samples[..take]);
-            samples = &samples[take..];
-            if self.input.len() == Recording::CHUNK_SIZE {
-                output.extend(resample_chunk(resampler, &self.input, false));
-                self.input.clear();
-            }
-        }
-        self.trim_delay(output)
-    }
-
-    pub fn finish(mut self) -> Vec<f32> {
-        let expected =
-            self.source_samples * PARAKEET_SAMPLE_RATE as usize / self.source_rate as usize;
-        let Some(mut resampler) = self.resampler.take() else {
-            return Vec::new();
-        };
-        let mut output = Vec::new();
-        if !self.input.is_empty() {
-            let flushed = resample_chunk(&mut resampler, &self.input, true);
-            output.extend(self.trim_delay(flushed));
-        }
-        for _ in 0..8 {
-            if self.produced >= expected {
-                break;
-            }
-            let flushed = resample_chunk(&mut resampler, &[], true);
-            output.extend(self.trim_delay(flushed));
-        }
-        let excess = self.produced.saturating_sub(expected);
-        output.truncate(output.len().saturating_sub(excess));
-        output
-    }
-
-    fn trim_delay(&mut self, mut output: Vec<f32>) -> Vec<f32> {
-        let trimmed = self.delay_remaining.min(output.len());
-        output.drain(..trimmed);
-        self.delay_remaining -= trimmed;
-        self.produced += output.len();
-        output
-    }
-}
-
 pub struct DictationCapture {
     sample_rate: u32,
     ring: VecDeque<f32>,
@@ -767,6 +692,9 @@ struct Recording {
     /// This capture already logged why it has no live stream, so the retry
     /// on every audio chunk never repeats it.
     stream_refusal_logged: bool,
+    /// This capture already asked the engine to warm an idle model.
+    #[cfg(not(target_os = "macos"))]
+    prewarm_sent: bool,
     pub(super) limit_reached: bool,
     limit_notified: bool,
     /// Whether this recording's stream should show the live text plate,
@@ -840,6 +768,8 @@ impl Recording {
             pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
+            #[cfg(not(target_os = "macos"))]
+            prewarm_sent: false,
             limit_reached: false,
             limit_notified: false,
             show_live_text: false,
@@ -1416,6 +1346,13 @@ impl DictationCapture {
         let Some(recording) = &mut self.recording else {
             return;
         };
+        // The hold counts, so the clip will reach the model: a model idle
+        // since before a sleep or a long pause warms while the user speaks,
+        // not after they stop (#3718).
+        #[cfg(not(target_os = "macos"))]
+        if !std::mem::replace(&mut recording.prewarm_sent, true) {
+            engine.prewarm();
+        }
         if recording.pause_chunks.is_some()
             || recording.stream.as_ref().is_some_and(|stream| {
                 recording.feed_limit.is_some() || !stream.needs_screen_terms()
@@ -2937,6 +2874,39 @@ mod tests {
         assert!(clip.take_stream().is_none());
         assert!(clip.take_pause_chunks().is_none());
         assert!(commands.try_iter().next().is_none());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn each_counted_capture_warms_the_model_once_before_its_audio() {
+        use crate::transcription::engine::Command;
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_prewarm();
+        let start = capture_time();
+        let mut capture = DictationCapture::new(16_000);
+        for round in 0..2 {
+            let started = start + Duration::from_secs(10 * round);
+            capture.start(started);
+            assert!(capture.become_intentional(started + MINIMUM_HOLD_DURATION));
+            capture.begin_stream(&engine);
+            capture.ingest(&[0.1; 1_600], started + Duration::from_millis(500));
+            capture.begin_stream(&engine);
+            let queued: Vec<_> = commands.try_iter().collect();
+            assert!(
+                matches!(queued.as_slice(), [Command::Prewarm]),
+                "one warm-up per capture, before any audio"
+            );
+            capture.cancel();
+            let _ = commands.try_iter().count();
+        }
     }
 
     #[test]

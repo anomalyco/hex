@@ -8,6 +8,7 @@
 //! order on one thread, because a live stream holds the model's compute lease.
 
 use std::collections::VecDeque;
+mod held_model;
 mod model_lease;
 pub(crate) mod pause_casing;
 mod pause_chunks;
@@ -16,6 +17,9 @@ mod slot;
 mod streaming;
 mod yielding;
 
+pub(crate) use held_model::{
+    HeldModel, held, timestamp_level, transcribe_clip, transcribe_clip_timed,
+};
 pub(crate) use model_lease::{dictation_transcribing, wait_for_dictation_transcription};
 pub use pause_chunks::PauseChunks;
 #[cfg(all(test, target_os = "macos"))]
@@ -173,6 +177,12 @@ pub(crate) enum Command {
         stream: u64,
         reply: SyncSender<Result<String, String>>,
     },
+    /// A dictation began: an idle loaded model runs a short warm-up on
+    /// silence, so its weights are back on the device before the clip
+    /// arrives (#3718). A parked model stays parked, and a model that ran
+    /// recently skips it.
+    #[cfg(not(target_os = "macos"))]
+    Prewarm,
     /// Work that needs the model itself, such as loading or switching it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Run(Box<dyn FnOnce(&mut Model) + Send>),
@@ -340,6 +350,10 @@ pub struct TranscriptionEngine {
     /// each stream begins: Labs › Live text, or a
     /// [`crate::dictation::live_text::Demand`].
     live_text: fn() -> bool,
+    /// Whether a dictation's start warms an idle model; tests that read the
+    /// commands leave it off.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    prewarms: bool,
     held: Held,
     /// Whether the worker is running a dictation stream or finish.
     dictating: Arc<AtomicBool>,
@@ -498,6 +512,7 @@ impl TranscriptionEngine {
                     || crate::labs::stop_phrase()
                     || crate::dictation::live_text::demanded()
             },
+            prewarms: true,
             held,
             dictating,
             next_stream: AtomicU64::new(0),
@@ -517,6 +532,7 @@ impl TranscriptionEngine {
             stalled: Arc::default(),
             requests: Arc::default(),
             live_text: || false,
+            prewarms: false,
             held: Held::new(Mutex::new(HeldState::Loaded {
                 selection: None,
                 backend: None,
@@ -558,6 +574,13 @@ impl TranscriptionEngine {
     #[cfg(test)]
     fn with_deadlines(mut self, deadlines: Deadlines) -> Self {
         self.deadlines = deadlines;
+        self
+    }
+
+    /// Sends [`Command::Prewarm`] as a running engine does.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(crate) fn with_prewarm(mut self) -> Self {
+        self.prewarms = true;
         self
     }
 
@@ -800,6 +823,15 @@ impl TranscriptionEngine {
             .map_err(|_| eyre!("transcription engine stopped"))
     }
 
+    /// Warms an idle loaded model before a dictation's audio reaches it; see
+    /// [`Command::Prewarm`]. Commands sent after it run once it is done.
+    #[cfg(not(target_os = "macos"))]
+    pub fn prewarm(&self) {
+        if self.prewarms {
+            let _ = self.commands.send(Command::Prewarm);
+        }
+    }
+
     /// Runs `work` with the model on the engine thread and waits for its
     /// result. Preparation proves a selection loads through the one thread
     /// that owns the dictation model, so the listener's later reload finds
@@ -1013,54 +1045,6 @@ pub(crate) fn dictation_busy() -> bool {
             .is_some_and(|engine| engine.dictating.load(Ordering::Acquire))
 }
 
-/// A model the engine can hold: the GGUF transcriber on macOS, the one local
-/// GGUF model on Linux and Windows.
-#[cfg(target_os = "macos")]
-pub(crate) type HeldModel = crate::transcription::Transcriber;
-#[cfg(not(target_os = "macos"))]
-pub(crate) type HeldModel = crate::transcription::local_transcriber::LocalTranscriber;
-
-/// The engine's model when it is the GGUF `selection`, never loading or
-/// switching one.
-pub(crate) fn held<'a>(
-    model: &'a mut Model,
-    selection: &crate::transcription::models::TranscriptionSelection,
-) -> Option<&'a mut HeldModel> {
-    #[cfg(target_os = "macos")]
-    let model = model
-        .active()
-        .filter(|model| matches!(model, crate::transcription::Transcriber::Gguf(_)))?;
-    model.matches_selection(selection).then_some(model)
-}
-
-/// Transcribes a complete 16 kHz clip with a held model, padded as a
-/// dictation's clip is.
-pub(crate) fn transcribe_clip(model: &mut HeldModel, samples: Vec<f32>) -> Result<String> {
-    #[cfg(target_os = "macos")]
-    return model.transcribe(samples);
-    #[cfg(not(target_os = "macos"))]
-    model.transcribe_clip(samples)
-}
-
-/// Transcribes a complete 16 kHz clip with a held model and its own native
-/// timings, never estimated ones.
-pub(crate) fn transcribe_clip_timed(
-    model: &mut HeldModel,
-    samples: Vec<f32>,
-) -> Result<crate::transcription::transcript::Transcript, String> {
-    model
-        .transcribe_timed(samples)
-        .map_err(|error| format!("{error:#}"))
-}
-
-/// The finest native timings a held model gives. Dictation never asks; the
-/// local API answers `422` for a level the model cannot produce.
-pub(crate) fn timestamp_level(
-    model: &HeldModel,
-) -> crate::transcription::transcript::TimestampLevel {
-    model.timestamps()
-}
-
 /// A whole clip as a non-macOS dictation run transcribes it: long pauses cut
 /// first, then the minimum duration and the model's trailing silence, so a
 /// trailing pause cannot trim Unified English's closing context (#1629).
@@ -1234,6 +1218,17 @@ impl Worker {
                         if model.active().is_some() {
                             self.slot = ModelSlot::loaded(model);
                         }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                Command::Prewarm => {
+                    if let Some(model) = self.slot.model_mut()
+                        && let Err(error) = model.prewarm()
+                    {
+                        tracing::warn!(
+                            error = format!("{error:#}"),
+                            "could not prewarm the idle speech model"
+                        );
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
