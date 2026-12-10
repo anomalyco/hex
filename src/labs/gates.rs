@@ -243,6 +243,8 @@ pub fn filler_words() -> bool {
 /// each dictation's processing starts).
 pub fn tech_words() -> bool {
     feature_on(Feature::TechWords)
+}
+
 /// Labs › Clean up Italian: Italian dictations lose hesitations and get
 /// accent and apostrophe slips respelled (read as each dictation's
 /// processing starts).
