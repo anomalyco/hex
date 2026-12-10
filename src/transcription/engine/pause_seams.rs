@@ -118,6 +118,8 @@ mod tests {
     }
 
     #[test]
+    // A single window is the case under test, so each array below is one range.
+    #[allow(clippy::single_range_in_vec_init)]
     fn only_the_seam_after_a_question_mark_is_decoded_again() {
         let asked = pieces(&["Can you check whether the backup finished?"]);
         // The question and the tail after it decode as one clip.

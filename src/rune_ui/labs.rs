@@ -1404,7 +1404,8 @@ mod tests {
     #[test]
     fn a_lab_field_keeps_focus_through_its_draft_saves() {
         type Field = fn(&mut Store) -> &mut TextEdit;
-        let fields: [(Field, fn(&crate::app_settings::LabsSettings) -> &str); 4] = [
+        type Saved = fn(&crate::app_settings::LabsSettings) -> &str;
+        let fields: [(Field, Saved); 4] = [
             (|s| &mut s.phrase, |l| &l.voice_prompt_phrase),
             (|s| &mut s.stop_phrase, |l| &l.stop_phrase_text),
             (|s| &mut s.signature, |l| &l.signature_text),

@@ -997,6 +997,8 @@ mod tests {
     }
 
     #[test]
+    // One span is the case under test: a chunk that covers one span of audio.
+    #[allow(clippy::single_range_in_vec_init)]
     fn failed_or_over_end_chunks_refuse_and_trigger_full_clip_fallback() {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(5, selection(), Arc::new(AtomicU64::new(0)), tx);
@@ -1127,6 +1129,8 @@ mod tests {
     }
 
     #[test]
+    // One span is the case under test: the cache entry a later session must not claim.
+    #[allow(clippy::single_range_in_vec_init)]
     fn consecutive_sessions_never_cross_contaminate_chunk_cache() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));

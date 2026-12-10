@@ -1131,7 +1131,8 @@ fn rolling_view(
 
 mod finalize;
 use finalize::FinalChunk;
-#[cfg(test)]
+// Only the macOS-only replay tests drive the whole-clip path directly.
+#[cfg(all(test, target_os = "macos"))]
 pub(super) use finalize::transcribe;
 pub(super) use finalize::transcribe_again;
 pub(super) use finalize::transcribe_timed;
