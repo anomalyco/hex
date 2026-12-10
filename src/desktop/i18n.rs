@@ -786,6 +786,7 @@ mod tests {
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
         include_str!("../rune_ui/agent_card.rs"),
+        include_str!("../rune_ui/agent_card/sheet.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/meetings/again.rs"),
         include_str!("../rune_ui/explainer.rs"),

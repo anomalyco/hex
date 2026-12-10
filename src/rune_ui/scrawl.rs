@@ -593,12 +593,19 @@ impl Agents {
         }
     }
 
-    /// A scene's rows: one ready to install, one outdated, one current, one
+    /// A scene's rows: one current, one ready to install, one outdated, one
     /// not found, and the link already installed.
     pub(super) fn fixture() -> Self {
         let home = std::path::PathBuf::from("/Users/you");
         Self {
             statuses: vec![
+                AgentStatus {
+                    agent: Agent::OpenCode,
+                    found: true,
+                    skill: SkillState::Current,
+                    path: home.join(".config/opencode/skills/hex-annotate/SKILL.md"),
+                    linked: false,
+                },
                 AgentStatus {
                     agent: Agent::ClaudeCode,
                     found: true,
@@ -614,13 +621,6 @@ impl Agents {
                     linked: false,
                 },
                 AgentStatus {
-                    agent: Agent::OpenCode,
-                    found: true,
-                    skill: SkillState::Current,
-                    path: home.join(".config/opencode/skills/hex-annotate/SKILL.md"),
-                    linked: false,
-                },
-                AgentStatus {
                     agent: Agent::Pi,
                     found: false,
                     skill: SkillState::Missing,
@@ -628,7 +628,7 @@ impl Agents {
                     linked: false,
                 },
             ],
-            selected: vec![true, true, false, false],
+            selected: vec![false, true, true, false],
             cli: Some(agent_install::cli::Status {
                 state: agent_install::cli::State::Installed,
                 path: std::path::PathBuf::from("/opt/homebrew/bin/hex"),
@@ -1279,7 +1279,7 @@ mod tests {
         let mut rt = agents_pane(home);
         assert_eq!(
             rt.state.agents.selected,
-            vec![true, true, false, false],
+            vec![false, true, true, false],
             "found agents without the skill start checked"
         );
         tap(&mut rt, "agents-install");
@@ -1297,7 +1297,7 @@ mod tests {
             "Pi was not found, so nothing was written for it"
         );
         assert_eq!(
-            rt.state.agents.statuses[0].skill,
+            rt.state.agents.statuses[1].skill,
             SkillState::Current,
             "the row says Installed now"
         );
@@ -1321,17 +1321,17 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::create_dir_all(home.join(".pi")).unwrap();
         let mut rt = agents_pane(home);
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, true]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, true]);
         tap(&mut rt, "agent-claude-code");
         assert_eq!(rt.state.agents.selected, vec![false, false, false, true]);
         tap(&mut rt, "agent-claude-code");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, true]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, true]);
         // Pi is found, so its row toggles; OpenCode is not found, so its row
         // has no switch and tapping it does nothing.
         tap(&mut rt, "agent-pi");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, false]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, false]);
         tap(&mut rt, "agent-opencode");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, false]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, false]);
     }
 
     /// A skill someone else manages through a symlink is read by content but
@@ -1351,8 +1351,8 @@ mod tests {
         )
         .unwrap();
         let mut rt = agents_pane(&home);
-        assert!(rt.state.agents.statuses[0].linked);
-        assert_eq!(rt.state.agents.statuses[0].skill, SkillState::Outdated);
+        assert!(rt.state.agents.statuses[1].linked);
+        assert_eq!(rt.state.agents.statuses[1].skill, SkillState::Outdated);
         assert!(
             texts(&rt).iter().any(|text| text == "Managed elsewhere"),
             "the row says someone else manages it: {:?}",

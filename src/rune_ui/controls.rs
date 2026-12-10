@@ -4,8 +4,10 @@
 //! type, radii, elevation, and motion come from the kit's tokens.
 
 mod keycaps;
+mod modal;
 
 pub(super) use keycaps::*;
+pub(super) use modal::*;
 
 use rune::{
     Color, Cursor, El, LoopSpec, SpringPair, TextStyle, Transition, Tx, col, el, row, text,
@@ -1203,50 +1205,6 @@ pub(super) fn value_button(
         )
 }
 
-/// The one modal shell: title on the text rail, body on the card edge, and
-/// footer on the control rail.
-pub(super) fn modal_panel(
-    p: Paint,
-    key: &str,
-    title: &str,
-    width: ModalWidth,
-    body: Vec<El>,
-    footer: Vec<El>,
-) -> El {
-    let c = &p.k.c;
-    col()
-        .key(key)
-        .role("dialog")
-        .label(title)
-        .w(width.px())
-        .pt(MODAL.top)
-        .px(METRICS.gutter - METRICS.row_px)
-        .pb(MODAL.bottom)
-        .gap(MODAL.gap)
-        .radius(p.k.radius.xl)
-        .fill(c.bg_base)
-        .border(p.hair, c.border_weak)
-        // Presses inside the panel stay inside.
-        .on_press(|_: &mut Ui| {})
-        .child(
-            text(title)
-                .key("title")
-                .mx(METRICS.row_px)
-                .font(p.title())
-                .color(p.text()),
-        )
-        .children(body)
-        .child(
-            row()
-                .key("footer")
-                .mx(METRICS.row_px)
-                .justify_end()
-                .center_y()
-                .gap(8.0)
-                .children(footer),
-        )
-}
-
 /// The capsule confirmation block: no icon, title and detail on the 16 pt text
 /// rail, equal-width Keep (neutral) and destructive (danger) buttons at inset
 /// 8 so their radius-6 corners are concentric with the radius-14 shell.
@@ -1343,68 +1301,6 @@ pub(crate) fn capsule_confirm<S: 'static>(
     } else {
         block.pt(CAPSULE.button_inset).pb(4.0)
     }
-}
-
-/// Wraps modal body items in a scrollable column that hugs its content while
-/// it fits and shrinks to scroll inside `modal_sheet` when the window is
-/// shorter than the body. Spans the modal's full width so card shadows stay
-/// unclipped and the scroll bar runs down the modal's right edge.
-pub(super) fn modal_scroll_body(p: Paint, key: &str, items: Vec<El>) -> El {
-    let card_edge = METRICS.gutter - METRICS.row_px;
-    const SHADOW_ROOM: f32 = 4.0;
-    let content = col()
-        .key("body-content")
-        .px(card_edge)
-        .py(SHADOW_ROOM)
-        .gap(MODAL.gap)
-        .children(items);
-    super::list_detail::fit_scroll_body(p.k, key, content)
-        .mx(-card_edge)
-        .my(-SHADOW_ROOM)
-}
-
-/// Wraps `panel` in a modal sheet's overlay elevation, scrim, and centered
-/// modal layer: keys stay inside, Escape or a press outside runs `close`, and
-/// focus returns to the control that opened it.
-pub(super) fn modal_sheet(p: Paint, prefix: &str, mut panel: El, close: fn(&mut Ui)) -> [El; 2] {
-    for shadow in &p.k.elevation.overlay {
-        panel = panel.box_shadow(*shadow);
-    }
-    let layer = |key: String| {
-        col()
-            .key(key)
-            .role("none")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-    };
-    [
-        layer(format!("{prefix}-scrim"))
-            .fill(p.k.c.scrim)
-            .on_press(close)
-            .transition(modal_scrim_transition(p)),
-        layer(format!("{prefix}-layer"))
-            .py(MODAL.margin)
-            .center()
-            .transition(modal_transition(p))
-            .child(panel.shrink().min_h(0.0).modal(true, close)),
-    ]
-}
-
-/// How a modal's surface enters and leaves: scaled from 0.96 about its
-/// centre, with a fade. Its text scales with its boxes, so the panel moves
-/// as one surface.
-fn modal_transition(p: Paint) -> Transition {
-    Transition::scale(0.96).springs(overlay_springs(p))
-}
-
-/// The scrim behind a modal: the surface's springs, fading only.
-fn modal_scrim_transition(p: Paint) -> Transition {
-    Transition::opacity().springs(overlay_springs(p))
-}
-
-fn overlay_springs(p: Paint) -> SpringPair {
-    SpringPair::new(p.k.motion.overlay, p.k.motion.overlay)
 }
 
 /// Decoration: the text beside it says what it means.
