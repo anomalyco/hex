@@ -1102,6 +1102,7 @@ impl Pump {
                     action: crate::control::CaptureAction::Toggle,
                     print: None,
                     raw: false,
+                    microphone: None,
                     reply,
                 });
             }

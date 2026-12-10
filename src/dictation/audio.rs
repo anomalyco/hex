@@ -174,6 +174,10 @@ enum Command {
         revision: u64,
         device: Option<String>,
     },
+    PinMicrophone {
+        device: Option<String>,
+        reply: SyncSender<Option<bool>>,
+    },
     SetReleaseWhileIdle(bool),
     /// The person demonstrably cannot dictate (the display asleep, the
     /// session locked, or the Mac asleep): a warm microphone released for
@@ -413,6 +417,15 @@ impl DictationAudio {
 
     pub fn start(&self, at: CaptureInstant) -> Result<bool> {
         self.start_capture(at, CaptureKind::Hotkey)
+    }
+
+    /// `hex dictation start --mic`: the next capture records from `device`
+    /// as named, and the selection returns once it ends; `None` takes back
+    /// a pin no capture started on. True when the microphone has to open
+    /// for it, so the capture is pressed cold; `None` when a capture or an
+    /// Annotate capture still uses the microphone.
+    pub fn pin_microphone(&self, device: Option<String>) -> Result<Option<bool>> {
+        self.call(|reply| Command::PinMicrophone { device, reply })
     }
 
     pub fn start_programmatic(&self, at: CaptureInstant) -> Result<()> {
@@ -861,6 +874,24 @@ impl Owner {
                 self.input.request_selection(revision, device.as_deref());
                 self.after_selecting_microphone(was_bluetooth, device.as_deref());
             }
+            Command::PinMicrophone { device, reply } => {
+                let cold = match device {
+                    Some(_) if !self.input_idle() => None,
+                    Some(device) => {
+                        let elsewhere = !self.input.is_open() || self.input.device_name() != device;
+                        if elsewhere && self.input.is_active() {
+                            self.close_input();
+                        }
+                        self.input.pin_capture_device(Some(device));
+                        Some(elsewhere)
+                    }
+                    None => {
+                        self.input.pin_capture_device(None);
+                        Some(false)
+                    }
+                };
+                let _ = reply.send(cold);
+            }
             Command::SetReleaseWhileIdle(release) => {
                 let turning_warm = self.release_while_idle && !release;
                 self.release_while_idle = release;
@@ -1006,6 +1037,7 @@ impl Owner {
     /// `State::recording = false`.
     fn leave(&mut self) {
         debug_assert!(!self.capture.is_recording());
+        self.input.pin_capture_device(None);
         crate::audio::airpods_stereo::note_dictation_finished();
         self.first_audio = FirstAudio::default();
         self.slot = CaptureSlot::Idle;
@@ -1580,6 +1612,47 @@ pub(crate) mod tests {
         response
             .recv_timeout(Duration::from_secs(5))
             .expect("the owner replies to each command")
+    }
+
+    /// `hex dictation start --mic`: a stream on another device closes so the
+    /// capture opens the named one cold; the same device keeps its stream,
+    /// and a recording capture is never moved.
+    #[test]
+    fn pinning_a_microphone_closes_a_stream_on_another_device() {
+        let (mut owner, _input, _samples) = owner_for_test(true);
+        let open = owner.input.device_name().to_owned();
+        let pin = |owner: &mut Owner, device: Option<&str>| {
+            control(owner, |reply| Command::PinMicrophone {
+                device: device.map(str::to_owned),
+                reply,
+            })
+        };
+
+        assert_eq!(pin(&mut owner, Some(&open)), Some(false));
+        assert!(owner.input.is_open());
+        assert_eq!(owner.input.capture_device_for_test(), Some(open.as_str()));
+
+        assert_eq!(pin(&mut owner, Some("Foot Pedal Mic")), Some(true));
+        assert!(!owner.input.is_active());
+        assert_eq!(
+            owner.input.capture_device_for_test(),
+            Some("Foot Pedal Mic")
+        );
+
+        assert_eq!(pin(&mut owner, None), Some(false));
+        assert_eq!(owner.input.capture_device_for_test(), None);
+
+        let (mut owner, _input, _samples) = owner_for_test(true);
+        start(&mut owner, capture_time());
+        assert_eq!(pin(&mut owner, Some("Foot Pedal Mic")), None);
+        assert!(owner.input.is_open());
+        assert_eq!(owner.input.capture_device_for_test(), None);
+        // Leaving the capture takes back any pin.
+        owner
+            .input
+            .pin_capture_device(Some("Foot Pedal Mic".into()));
+        control(&mut owner, |reply| Command::Cancel { reply });
+        assert_eq!(owner.input.capture_device_for_test(), None);
     }
 
     fn start(owner: &mut Owner, at: CaptureInstant) {

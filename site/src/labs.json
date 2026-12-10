@@ -1075,6 +1075,17 @@
       "title": "Keep Bluetooth microphone warm"
     },
     {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "dictation-mic",
+      "oses": [
+        "macos"
+      ],
+      "summary": "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays.",
+      "title": "Pick the microphone from the CLI"
+    },
+    {
       "added": "2026-12-03",
       "group": "dictation",
       "groupTitle": "Dictation",
