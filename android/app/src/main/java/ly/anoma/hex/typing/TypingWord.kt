@@ -351,6 +351,21 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (standIn || near.isEmpty()) return hit
         val token = currentToken(before)
         if (token == null && before.lastOrNull()?.let { it.isLetterOrDigit() || it == '\'' || it == '\u2019' } == true) return hit
+        return likelierKey(token, if (token == null) before else before.dropLast(token.length), hit, near, keys)
+    }
+    /** [likelierKey]'s letter from the word this keyboard is already typing ([token]) and the text before it ([before],
+     * as [reset] was given it), so the app's field is never read for it: getTextBeforeCursor waits on the app's main
+     * thread, up to 2 s on a busy app. The keyboard resets the word whenever the caret moves where it did not expect it
+     * ([KeyboardEngine.updateSelection]), so it is the field's word whenever this is asked. */
+    fun likelierKey(hit: Char, near: Map<Char, Double>, keys: Collection<Char>): Char {
+        if (standIn || near.isEmpty()) return hit
+        val typed = token.takeIf { it.isNotEmpty() }
+        if (typed == null && before.lastOrNull()?.let { it.isLetterOrDigit() || it == '\'' || it == '\u2019' } == true) return hit
+        return likelierKey(typed, before, hit, near, keys)
+    }
+    // [token] is the word right before the cursor, or null; [rest] is the text before it.
+    private fun likelierKey(token: String?, rest: String, hit: Char, near: Map<Char, Double>,
+                            keys: Collection<Char>): Char {
         val continuations = model.continuations(lookup((token ?: "").lowercase())) ?: return hit
         val keyed = keys.mapTo(HashSet()) { model.code(it.lowercaseChar()) }
         val mass = DoubleArray(continuations.size)
@@ -360,7 +375,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // Right after an elided article or pronoun ("l", "qu"), the apostrophe key is the likeliest: the
         // books split the commonest elisions off ("l'", "d'"), so the word list can't say so itself.
         val elided = token != null && lookup(token.lowercase()) in ELISIONS[model.language].orEmpty() &&
-            before.dropLast(token.length).lastOrNull().let { boundary(it) }
+            rest.lastOrNull().let { boundary(it) }
         if (elided && model.apostrophe != 0) mass[model.apostrophe] = maxOf(mass[model.apostrophe], total)
         fun odds(c: Char) = model.code(c.lowercaseChar()).takeIf { it != 0 }?.let { kotlin.math.ln(mass[it] + total * 1e-4) }
         var best = hit

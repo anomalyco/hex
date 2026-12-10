@@ -177,10 +177,12 @@ internal class KeyboardEngine(
         else anchor == current
     }
 
-    private fun wordBeforeCursorMatches(w: TypingWord): Boolean {
+    private fun wordBeforeCursorMatches(w: TypingWord, before: String? = null): Boolean {
         val token = w.token
         if (token.isEmpty() || secure) return false
-        val window = target.before(token.length + 16) ?: return false
+        // A text the caller already read is used when it ends with the word: reading the field again waits on the app's
+        // main thread for what the caller has. One that no longer does is a field that changed under it, read afresh.
+        val window = before?.takeIf { it.endsWith(token) } ?: target.before(token.length + 16) ?: return false
         if (!window.endsWith(token)) return false
         if (window.length == token.length) return true
         return w.startsWord(window.dropLast(token.length))
@@ -408,13 +410,27 @@ internal class KeyboardEngine(
         background.execute { decoder.personal = read(decoder.model) }
     }
 
+    // The caps mode the field last answered, for this cursor, this mask and this edit: a space asks for the next words it
+    // offers and again when the app reports the space, and getCursorCapsMode waits on the app's main thread like every
+    // other call. Any edit of ours asks again ([edits]).
+    private var capsCaret = -2
+    private var capsMask = -1
+    private var capsEdits = -1
+    private var capsAnswer = false
+    private var edits = 0
     /** Whether the field asks for a capital here (with Auto-capitalisation on), or caps lock is on: what shift would show. */
     private fun capsWanted(): Boolean {
         if (shift.locked) return true
         if (!feedback.autoCapitalize) return false
         val mask = (editor?.inputType ?: 0) and
             (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-        return emojiQuery == null && !secure && mask != 0 && target.capsMode(mask) != 0
+        if (emojiQuery != null || secure || mask == 0) return false
+        // A field that never told us where its cursor is has no "same cursor" to keep: ask it every time.
+        if (selStart < 0) return target.capsMode(mask) != 0
+        if (capsCaret == selStart && capsMask == mask && capsEdits == edits) return capsAnswer
+        capsAnswer = target.capsMode(mask) != 0
+        capsCaret = selStart; capsMask = mask; capsEdits = edits
+        return capsAnswer
     }
     private fun refreshCaps(force: Boolean = false) {
         val was = shift.uppercase
@@ -666,7 +682,7 @@ internal class KeyboardEngine(
     fun likelierLetter(hit: Char, near: Map<Char, Double>, keys: Collection<Char>): Char {
         val w = word ?: return hit
         if (emojiQuery != null || w.standIn || exactField || near.isEmpty() || symbols || shift.locked || !feedback.autocorrect || !target.connected) return hit
-        return w.likelierKey(before(), hit, near, keys)
+        return w.likelierKey(hit, near, keys)
     }
     /** Shift as the keys show it: letters type capitals while it is on or held. */
     val uppercase get() = shift.uppercase
@@ -852,8 +868,8 @@ internal class KeyboardEngine(
         edited()
         if (secure || (symbols && w.token.isEmpty())) return
         val old = w.token
-        if (old.isNotEmpty() && !wordBeforeCursorMatches(w)) { resetTyping(); showStrip(emptyList()); return }
         val b = before()
+        if (old.isNotEmpty() && !wordBeforeCursorMatches(w, b)) { resetTyping(); showStrip(emptyList()); return }
         val lead = old.isEmpty() && canEndWord() && !w.startsWord(b) && TypingWord.endsBareWord(b)
         // A next word goes in only where the strip offers next words: never before a letter, as inside a word.
         if (old.isEmpty() && (!canEndWord() || (!lead && !w.startsWord(b)))) return
@@ -979,7 +995,7 @@ internal class KeyboardEngine(
                     return
                 }
             }
-            if (feedback.autocorrect && correctingField && old.isNotEmpty() && wordBeforeCursorMatches(w)) {
+            if (feedback.autocorrect && correctingField && old.isNotEmpty() && wordBeforeCursorMatches(w, b)) {
                 val speed = w.speed
                 val fix = w.finish(' ', point, grid, ::smartWord) { orig, repl -> feedback.blocked(lang, orig, repl) }
                 if (fix != null && replace(fix.original, fix.replacement + " ")) {
@@ -1015,7 +1031,7 @@ internal class KeyboardEngine(
         val b = before()
         val placed = if (smartQuotesHere()) SmartQuotes.typed(value, b.lastOrNull()) else value
         val w = word
-        if (value == '\'' && w != null && w.token.isNotEmpty() && wordBeforeCursorMatches(w) &&
+        if (value == '\'' && w != null && w.token.isNotEmpty() && wordBeforeCursorMatches(w, b) &&
             canEndWord() && !w.startsWord(b + placed)) {
             keyIn(); edited(); kept.drop(); undo = null; clearSpaces()
             val str = placed.toString()
@@ -1074,7 +1090,7 @@ internal class KeyboardEngine(
                     showPredictions(advanceBefore(text, swap.original.length, inserted)); inputDone(); return
                 }
             }
-            if (feedback.autocorrect && correctingField && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) {
+            if (feedback.autocorrect && correctingField && w.token.isNotEmpty() && wordBeforeCursorMatches(w, text)) {
                 val lang = w.decoder.model.language
                 val speed = w.speed
                 val fix = w.finish(value[0], commit = ::smartWord) { orig, repl -> feedback.blocked(lang, orig, repl) }
@@ -1127,7 +1143,7 @@ internal class KeyboardEngine(
             showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed))); return
         }
         val w = word
-        val track = w != null && w.token.isNotEmpty() && !hasSelection() && wordBeforeCursorMatches(w)
+        val track = w != null && w.token.isNotEmpty() && !hasSelection() && wordBeforeCursorMatches(w, b)
         if (hasSelection()) { adaptive?.forget(); commitToTarget(""); resetTyping() }
         else {
             // Adaptive touch: a letter erased and retyped at the same place teaches where the first tap meant to go.
@@ -1342,6 +1358,7 @@ internal class KeyboardEngine(
      * last key press's read of the text after the cursor. */
     private fun edited() {
         afterRead = false
+        edits++
         if (dictated != null) offerUndo(null); continuation.clear(); forgetSwipe(); retries.forget()
     }
 
