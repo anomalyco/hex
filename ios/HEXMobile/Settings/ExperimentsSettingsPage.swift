@@ -118,6 +118,17 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Show what goes in"),
+                detail: String(localized: "The words over the keys are provisional: the text Hex inserts can read differently. This shows that text for a moment before it goes in."),
+                isOn: toggleBinding(
+                    { ShowWhatGoesInSettings().isEnabled },
+                    { ShowWhatGoesInSettings().isEnabled = $0 }
+                )
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Voice isolation"),
                 detail: String(localized: "Lets Mic Mode in Control Center isolate your voice. Other audio may go quiet, and Bluetooth headphones may drop to call quality while you dictate."),
                 isOn: toggleBinding(

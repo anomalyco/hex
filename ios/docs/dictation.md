@@ -289,7 +289,19 @@ preview: with the speech model in keyboard (Parakeet, English's default) the pre
 words are Apple's and the text Parakeet's ("10" can go in as "ten"). The words on screen
 are never what goes in: ✓ (or a tap on the words) while some are still muted throws none
 of what was said away, since the recogniser is stopped and the whole recording is read
-again for the text. **Into field**:
+again for the text. Two passes, by design: the preview is one streaming read (Apple's,
+always the dictation language alone) and the text is a second, full read of the clip
+through the speech model in keyboard (Parakeet V2 or the Multilingual model when the
+keyboard uses it), Labs › Two-language dictation's merge, Clean up what I say, Spoken
+punctuation, Numbers as digits and the style, so numbers, names and wording can come out
+differently, and it is never the same text the preview showed. Settings › Labs › **Show
+what goes in** (off by default, `experiments.showWhatGoesIn`) holds the text it inserts:
+the preview's words become that text the moment it is ready and stay 450 ms before going
+in (`KeyboardLocalDictation.showAndHoldFinalWords`), so the last words seen are the words
+that land. It runs only where the preview showed words, with the keyboard still in front
+(a dictation the keyboard left is held for its next visit), and never on a dictation cut
+short. It applies to in-keyboard dictation, not to a warm session's, whose text goes in
+from the app. **Into field**:
 the words are typed into the field as they come
 (`LiveFieldTyping`), only the changed tail retyped. It keeps exactly what it typed and
 edits only while the text before the cursor still ends with it; when the dictation's
