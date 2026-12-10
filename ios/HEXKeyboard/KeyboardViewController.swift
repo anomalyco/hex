@@ -1160,13 +1160,23 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboard?.applyPendingSelectionDictation()
         // Type as I speak's words come out first: the text goes in where and as it would without them.
         let context = liveTyping.handOver() ?? editContext
+        // Labs › Signature, read now so a toggle or text changed while it transcribed applies
+        // to this dictation. Hex's own dictations are signed here as they go in, and a text the
+        // app signed is left as it is.
+        let signature = SignatureSettings()
+        let signed = Signature.append(transcript, signature: signature.signedText, enabled: signature.isEnabled)
+        let delivered = signed ?? transcript
+        let isSigned = signature.isSigned(delivered)
         let insertion = TranscriptFormatter.insertionText(
-            for: transcript,
+            for: delivered,
             beforeContext: context.before,
             afterContext: context.after,
-            isWord: dictationWordCheck()
+            // A signed dictation is a message of its own: its first word keeps its case.
+            isWord: isSigned ? nil : dictationWordCheck()
         )
-        if learnsFromDictation {
+        // A signed dictation carries a line Hex added, not just what was said: it is never
+        // learned from, as on Android.
+        if learnsFromDictation && !isSigned {
             dictationEdits.willInsert(heard: heard, inserted: insertion, context: context)
         } else {
             dictationEdits.finish(context)
@@ -1185,7 +1195,7 @@ final class KeyboardViewController: UIInputViewController {
             resultID: resultID,
             style: bridge.style.rawValue,
             stages: stages,
-            delivered: transcript,
+            delivered: delivered,
             inserted: insertion
         )
         observeDictationEdits(fromKeys: true)
