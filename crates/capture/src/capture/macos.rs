@@ -516,6 +516,7 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
             return Vec::new();
         };
         let screens = crate::screens::displays();
+        let our_pid = std::process::id() as i32;
 
         crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| w.window_id())
             .into_iter()
@@ -523,12 +524,15 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
                 let f = w.frame();
                 let layer = w.window_layer();
                 let normal = layer == 0 && f.size.width >= 80.0 && f.size.height >= 80.0;
+                // Hex's own floating chrome (the full-display picker overlay, HUD, capsules)
+                // is never a target, matching what the display path excludes.
                 let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
                     && f.size.width >= 120.0
                     && f.size.height >= 80.0
                     && w.owning_application().as_ref().is_some_and(|a| {
                         let app = a.application_name();
-                        !crate::windows::is_passive_system_owner(&app)
+                        a.process_id() != our_pid
+                            && !crate::windows::is_passive_system_owner(&app)
                             && !crate::windows::is_system_prompt_owner(&app)
                     });
                 w.is_on_screen() && (normal || panel) && w.owning_application().is_some()
