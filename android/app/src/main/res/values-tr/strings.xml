@@ -272,9 +272,9 @@
     <string name="password_manager_suggestions">Parola yöneticisi önerileri</string>
     <string name="password_manager_suggestions_detail">Otomatik doldurma hizmetinizdeki girişleri, kodları ve kartları öneri şeridinde gösterir</string>
     <string name="voice_only_mode">Yalnızca ses modu</string>
-    <string name="voice_only_detail">Başka bir klavyeden yalnızca dikte etmek için Hex\'e geçmenizi sağlar, sonra geri geçer</string>
+    <string name="voice_only_detail">Başka bir klavyeden, örneğin Gboard\'dan, yalnızca dikte etmek için Hex\'e geçmenizi sağlar, sonra geri geçer. Android\'in klavye değiştiricisinde Yalnızca ses\'i seçin; listede yoksa Android\'in ekran klavyesi ayarlarında Hex altında işaretleyin.</string>
     <string name="speech_requests">Uygulamaların konuşma isteklerini yanıtla</string>
-    <string name="speech_requests_detail">Başka bir klavyenin mikrofonu (örneğin SwiftKey\'inki) veya bir uygulama Android\'den sesli giriş istediğinde Hex dinler ve metni geri gönderir. İlk seferde Android hangi uygulamanın kullanılacağını sorar: Hex\'i ve Her zaman\'ı seçin.</string>
+    <string name="speech_requests_detail">Başka bir klavyenin mikrofonu (örneğin SwiftKey\'inki) veya bir uygulama Android\'den sesli giriş istediğinde Hex dinler ve metni geri gönderir. İlk seferde Android hangi uygulamanın kullanılacağını sorar: Hex\'i ve Her zaman\'ı seçin. Gboard\'un mikrofonu Android\'e sormaz, bu yüzden Google\'ın sesle yazmasını kullanmaya devam eder: bunun yerine yukarıdaki Yalnızca ses modunu kullanın.</string>
     <string name="voice_bar_from_menu">Hex menüsünden ses çubuğu</string>
     <string name="voice_bar_from_menu_detail">Hex menüsüne “Yalnızca ses” ekler; bu, tuşları aynı alanda küçük bir dikte çubuğuna katlar</string>
     <string name="voice_bar_first">Ses çubuğu olarak aç</string>
@@ -408,7 +408,7 @@
     <string name="words_refused_cant_open">Hex bu dosyayı açamadı.</string>
     <string name="quick_dictation">Hızlı Ayarlar\'dan dikte et</string>
     <string name="speech_recognizer">Uygulamalar için konuşma tanıyıcı</string>
-    <string name="speech_recognizer_detail">Android\'in konuşma tanıyıcısını kullanan uygulamalar, örneğin bir sesli asistan veya akıllı gözlüğünüzün uygulaması, Google yerine Hex\'i kullanabilir. Hex siz konuşmayı bitirene kadar dinler, bağlıysa Bluetooth kulaklığınızdan, ekran kapalıyken bile, ve metni geri gönderir. Hex\'i o uygulamada veya Android sunuyorsa telefonun sesli girişi olarak seçin.</string>
+    <string name="speech_recognizer_detail">Android\'in konuşma tanıyıcısını kullanan uygulamalar, örneğin bir sesli asistan veya akıllı gözlüğünüzün uygulaması, Google yerine Hex\'i kullanabilir. Hex siz konuşmayı bitirene kadar dinler, bağlıysa Bluetooth kulaklığınızdan, ekran kapalıyken bile, ve metni geri gönderir. Hex\'i o uygulamada veya Android sunuyorsa telefonun sesli girişi olarak seçin. Gboard\'un mikrofonu Android\'e sormaz, bu yüzden Google\'ın sesle yazmasını kullanmaya devam eder: Gboard ile yazarken Hex ile dikte etmek için aşağıda Klavye\'deki Yalnızca ses modunu açın.</string>
     <string name="quick_dictation_detail">Hızlı Ayarlar\'a bir Hex kutucuğu ekler. Herhangi bir uygulamada ona dokunun, konuşun; Hex metni yapıştırmanız için kopyalar. İş uygulamaları gibi Hex\'in klavyeniz olamadığı uygulamalar için.</string>
     <string name="dictation_sounds">Dikte sesleri</string>
     <string name="dictation_sounds_detail">Hex dinlemeye başladığında, bitirdiğinizde, iptal ettiğinizde ve bir dikte başarısız olduğunda bir ses; yavaş gelen metin ulaştığında başka bir ses. Sessiz ve titreşim modları bunları kapatır.</string>
