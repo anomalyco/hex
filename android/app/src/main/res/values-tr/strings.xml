@@ -275,6 +275,8 @@
     <string name="voice_bar_from_menu_detail">Hex menüsüne “Yalnızca ses” ekler; bu, tuşları aynı alanda küçük bir dikte çubuğuna katlar</string>
     <string name="voice_bar_first">Ses çubuğu olarak aç</string>
     <string name="voice_bar_first_detail">Hex menüsünden ses çubuğu açıkken klavye küçük dikte çubuğu olarak açılır. Klavyeyi göster, klavye kapanana kadar tuşları geri getirir. Parola alanları her zaman tuşlarını alır.</string>
+    <string name="hardware_keyboard">Fiziksel klavye</string>
+    <string name="hardware_keyboard_detail">Bluetooth veya USB klavye bağlıyken klavyeyi gizlemek yerine mikrofonlu ve önerili bir şerit tutar ve klavyede yazdıklarınızı düzeltir. Dikte için Ctrl+Space</string>
     <string name="hex_key_left">Hex tuşu solda</string>
     <string name="hex_key_left_detail">Konuşmak için basılı tuttuğunuz Hex tuşunu öneri şeridinin sol ucuna taşır</string>
     <string name="volume_in_menu">Hex menüsünde ses düzeyi</string>

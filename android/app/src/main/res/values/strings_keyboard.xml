@@ -4,6 +4,8 @@
     <string name="keyboard_hint_hold">Hold Hex to talk</string>
     <string name="keyboard_hint_password">Dictation off in password fields</string>
     <string name="keyboard_hint_microphone">Allow the microphone in Hex</string>
+    <!-- Labs › Keyboard › Hardware keyboard: the strip without keys while a Bluetooth or USB keyboard is attached. -->
+    <string name="keyboard_hint_hardware">Tap Hex or press Ctrl+Space to dictate</string>
     <!-- Labs › Keyboard › Voice-only mode's bar. -->
     <string name="voice_only_hint">Say what you want to type</string>
     <string name="voice_only_listening">Listening…</string>
