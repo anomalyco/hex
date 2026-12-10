@@ -210,8 +210,9 @@ final class KeyboardViewController: UIInputViewController {
         let autoStart = DispatchWorkItem { [weak self] in
             self?.autoStartDictationIfPending()
             // Settings › Dictation › Speech model in keyboard: last, and it loads off the main thread.
-            // After a memory warning it loads nothing, and says so.
-            if let self, self.isShown, self.hasFullAccess {
+            // After a memory warning it loads nothing, and says so. Labs › Transcribe on my
+            // computer with Use only my computer loads none at all.
+            if let self, self.isShown, self.hasFullAccess, !ComputerDictationSettings().skipsLocalModel {
                 if KeyboardCohereNano.wantsTakeover() {
                     KeyboardParakeet.shared.releaseForOtherModel()
                     KeyboardCohereNano.shared.warmUp(memoryWarned: self.memoryWarned)

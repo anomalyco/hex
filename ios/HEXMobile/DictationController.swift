@@ -774,10 +774,16 @@ final class DictationController {
             let transcribeStarted = Date()
 
             do {
-                let rawText = try await activeTranscriber.transcribe(
-                    captureURL,
-                    vocabulary: session.preferences.recognitionHints
-                )
+                // Labs › Transcribe on my computer: the paired computer first.
+                let rawText: String
+                if let remote = try await ComputerDictation.transcribe(captureURL) {
+                    rawText = remote
+                } else {
+                    rawText = try await activeTranscriber.transcribe(
+                        captureURL,
+                        vocabulary: session.preferences.recognitionHints
+                    )
+                }
                 guard let self, self.jobGeneration == captureGeneration, !Task.isCancelled else {
                     return
                 }

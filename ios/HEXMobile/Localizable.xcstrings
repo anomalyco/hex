@@ -7736,6 +7736,176 @@
           }
         }
       }
+    },
+    "Transcribe on my computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在我的电脑上转写"
+          }
+        }
+      }
+    },
+    "Sends each dictation to Hex on your own computer over your tailnet or home network and types the text it sends back. On the computer, turn on Labs › Phones can dictate through this computer, then run hex phones pair." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过你的 tailnet 或家庭网络，把每次听写发送到你自己电脑上的 Hex，并输入它返回的文字。请在电脑上打开 Labs › Phones can dictate through this computer，然后运行 hex phones pair。"
+          }
+        }
+      }
+    },
+    "Paired with %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已与 %@ 配对"
+          }
+        }
+      }
+    },
+    "Forget" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忘记"
+          }
+        }
+      }
+    },
+    "Use only my computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只用我的电脑"
+          }
+        }
+      }
+    },
+    "No speech model loads in the keyboard. When your computer can’t answer, the dictation fails instead of being transcribed here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "键盘里不加载语音模型。电脑无法响应时，这次听写会失败，而不是在这里转写。"
+          }
+        }
+      }
+    },
+    "Computer address" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑地址"
+          }
+        }
+      }
+    },
+    "Pairing code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对码"
+          }
+        }
+      }
+    },
+    "Pairing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在配对…"
+          }
+        }
+      }
+    },
+    "Pair" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对"
+          }
+        }
+      }
+    },
+    "Enter the address hex phones pair shows, such as http://100.101.1.2:47831." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 hex phones pair 显示的地址，例如 http://100.101.1.2:47831。"
+          }
+        }
+      }
+    },
+    "Use an https address, or a tailnet or home network address written as numbers." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用 https 地址，或用数字写出的 tailnet 或家庭网络地址。"
+          }
+        }
+      }
+    },
+    "That code is wrong. Check it and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对码不对，请检查后重试。"
+          }
+        }
+      }
+    },
+    "That code expired or was already used. Run hex phones pair again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对码已过期或已用过，请重新运行 hex phones pair。"
+          }
+        }
+      }
+    },
+    "Couldn’t reach that computer. Is Hex running there, with this iPhone on the same tailnet or network?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到那台电脑。Hex 是否在那里运行，这部 iPhone 是否在同一个 tailnet 或网络中？"
+          }
+        }
+      }
+    },
+    "Couldn’t reach your computer. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到你的电脑，请重试。"
+          }
+        }
+      }
+    },
+    "Your computer removed this iPhone. Pair it again in Labs." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的电脑已移除这部 iPhone，请在实验室中重新配对。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

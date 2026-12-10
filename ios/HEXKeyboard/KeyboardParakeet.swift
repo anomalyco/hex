@@ -509,6 +509,11 @@ nonisolated final class FootprintPeak: @unchecked Sendable {
 @available(iOS 26.0, *)
 enum KeyboardTranscription {
     static func transcribe(_ url: URL, hints: [String], audioSeconds: Double) async throws -> (String, SpeechLanguage, String) {
+        // Labs › Transcribe on my computer: the paired computer first; nil leaves it to this iPhone.
+        if let text = try await ComputerDictation.transcribe(url) {
+            let identifier = LanguageSettings().effectiveDictationLanguage ?? "en-US"
+            return (text, SpeechLanguage(locale: Locale(identifier: identifier), module: .speech), "Your computer")
+        }
         if CohereNanoSettings().isEnabled,
            let cohere = await KeyboardCohereNano.shared.transcribe(url, audioSeconds: audioSeconds) {
             noteLanguage(cohere.language)

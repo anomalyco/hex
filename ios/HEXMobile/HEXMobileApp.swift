@@ -98,6 +98,14 @@ struct HEXMobileApp: App {
             WhatsNew.openedByLink = true
             // A Hex words file from AirDrop, Files or Open in Hex: its review sheet.
             if HexInbox.open(url) { return }
+            // Labs › Transcribe on my computer: a `hex phones pair` QR code fills in Labs'
+            // pairing row; nothing pairs until Pair is tapped.
+            if let offer = PairingOffer(link: url.absoluteString) {
+                ComputerDictationSettings().offer = offer
+                ComputerDictationSettings().isEnabled = true
+                openPage = .experiments
+                return
+            }
             guard let request = KeyboardLaunchRequest(url: url) else { return }
             if case .setup = request {
                 openedFromKeyboard = false

@@ -71,7 +71,7 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   learned below the switch), and under **Advanced**, Record typing logs (off
   by default) with its Typing logs viewer while it's on; last, under **Feedback**, what
   Send feedback sends and when (only in a build with a report key).
-- **Labs**, in four groups: **Dictation**: Two-language dictation, Voice isolation and Clean up with Apple Intelligence;
+- **Labs**, in four groups: **Dictation**: Two-language dictation, Voice isolation, Clean up with Apple Intelligence, 14-language speech model and Transcribe on my computer (below it while it is on: the address and code from desktop Hex's `hex phones pair` and Pair, or the paired computer with Forget and Use only my computer; a `hex-pair://` QR code link fills the fields in, and docs/dictation.md describes the route);
   **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in Latin letters),
   Korean keyboard (두벌식), Swipe typing in more languages (on until turned off) and German spatial autocorrect
   (greyed, its value kept, unless Autocorrect and Spatial autocorrect are on); **Keyboard

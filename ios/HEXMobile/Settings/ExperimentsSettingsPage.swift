@@ -163,6 +163,10 @@ struct ExperimentsSettingsPage: View {
                     revision += 1
                 }
             }
+
+            SettingsDivider()
+
+            ComputerDictationRows(revision: $revision)
         }
     }
 
