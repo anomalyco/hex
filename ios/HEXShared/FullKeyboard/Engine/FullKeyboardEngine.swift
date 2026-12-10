@@ -104,6 +104,7 @@ final class FullKeyboardEngine {
         activeAccentTouchID = nil
         onChange?()
     }
+
     /// The callout cell under the finger when it opened. Apple's callout keeps the key's own
     /// character selected until the finger moves into another cell (iOS 27.2: held and let go
     /// at the screen's edge, where the callout shifts so another cell is under the finger, it

@@ -9,10 +9,11 @@ extension FullKeyboardEngine {
     /// every other touch, which moves as before.
     ///
     /// On an iPhone the pull also wins over an accent menu this touch already opened (a hold,
-    /// then a pull down, types the number rather than nothing), and closes it.
+    /// then a pull down, types the number rather than nothing), and closes it; a docked iPad's
+    /// callout still swallows the pull, as before.
     func moveFlick(_ touch: inout ActiveTouch, id: Int, to point: CGPoint) -> Bool {
         guard layout.flicksHere, !touch.committed, touch.key.flick != nil else { return false }
-        let fromAccentMenu = accentMenuIsOpen(forTouch: id)
+        let fromAccentMenu = layout.metrics.pad == nil && accentMenuIsOpen(forTouch: id)
         // Another finger's callout is not this one's to close.
         guard fromAccentMenu || activeAccentMenu == nil else { return false }
         let dy = point.y - touch.startPoint.y
