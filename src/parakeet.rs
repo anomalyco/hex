@@ -1404,6 +1404,22 @@ impl Parakeet {
         self.session
             .transcribe_chunked_timed(samples, &self.options, self.max_audio_samples)
     }
+
+    /// [`Self::transcribe_segments`] in `language` for this run only, on the
+    /// weights already loaded (Labs › Transcribe meetings again).
+    pub fn transcribe_segments_in(
+        &mut self,
+        samples: &[f32],
+        language: &str,
+    ) -> Result<crate::transcription::transcript::Transcript> {
+        let hint = self
+            .model_id()
+            .and_then(|model| crate::transcription::models::language_hint(model, language));
+        let saved = std::mem::replace(&mut self.options.language, hint);
+        let result = self.transcribe_segments(samples);
+        self.options.language = saved;
+        result
+    }
 }
 
 #[cfg(test)]

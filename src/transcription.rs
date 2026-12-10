@@ -148,6 +148,22 @@ impl Transcriber {
         }
     }
 
+    /// [`Self::transcribe_segments`] in `language` for this run only. Apple
+    /// Speech keeps the locale it was loaded with.
+    pub fn transcribe_segments_in(
+        &mut self,
+        mut samples: Vec<f32>,
+        language: &str,
+    ) -> Result<Transcript> {
+        match self {
+            Self::Gguf(model) => {
+                pad_gguf_samples(&mut samples, model.model_id());
+                model.transcribe_segments_in(&samples, language)
+            }
+            Self::AppleSpeech(model) => model.transcribe(&samples),
+        }
+    }
+
     /// A complete clip with its native timings, padded exactly as
     /// [`Self::transcribe`] pads it so the text matches an untimed request.
     pub fn transcribe_timed(&mut self, mut samples: Vec<f32>) -> Result<Transcript> {

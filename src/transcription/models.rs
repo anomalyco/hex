@@ -230,6 +230,14 @@ pub fn definition(id: TranscriptionModelId) -> ModelRef {
     )
 }
 
+/// The hint `model` runs with in `language`: `None` for Auto, or for a model
+/// that hears the language itself.
+pub fn language_hint(model: TranscriptionModelId, language: &str) -> Option<String> {
+    definition(model)
+        .runtime_language_hint(language)
+        .map(str::to_string)
+}
+
 /// Every catalog model, then the imports while their Labs toggle is on.
 pub fn all_models() -> Vec<ModelRef> {
     MODELS

@@ -56,6 +56,7 @@ impl LocalMeetings {
             MeetingRequest::Summarize(id) => {
                 crate::meeting::runtime::request(Controller::Summarize(id))
             }
+            MeetingRequest::Retranscribe(request) => crate::meeting::retranscribe::perform(request),
             MeetingRequest::Rename { id, title } => crate::meeting::rename(&id, &title)
                 .map(|_| ())
                 .map_err(failed),
@@ -283,6 +284,7 @@ fn pane_meeting_with(
     use crate::meeting::MeetingStatus;
     let manifest = &meeting.manifest;
     let folder = root.join(&meeting.id);
+    let again = crate::meeting::retranscribe::progress(&meeting.id);
     Meeting {
         id: meeting.id.clone(),
         title: meeting.title(),
@@ -304,7 +306,13 @@ fn pane_meeting_with(
             .as_ref()
             .map(|notes| notes.summary.clone())
             .filter(|summary| !summary.is_empty()),
-        notes_running: crate::meeting::notes_in_progress(&meeting.id),
+        // Transcribing again holds the notes claim; it shows as its own row.
+        notes_running: !matches!(
+            again,
+            Some(crate::meeting::retranscribe::Progress::Running { .. })
+        ) && crate::meeting::notes_in_progress(&meeting.id),
+        again,
+        has_previous: crate::meeting::retranscribe::has_previous(&folder),
         reveal: crate::meeting::RevealTarget::for_meeting(manifest, &folder),
         folder,
         error: manifest.error.clone(),

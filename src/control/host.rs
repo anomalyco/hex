@@ -227,6 +227,15 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             Err(error) => ControlReply::error("failed", format!("couldn't copy it: {error}")),
         },
         ControlCommand::MeetingDelete { id } => super::meeting_deleted(crate::meeting::delete(&id)),
+        ControlCommand::MeetingRetranscribe { id, language } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Start { id, language })
+        }
+        ControlCommand::MeetingRetranscribeCancel { id } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Cancel(id))
+        }
+        ControlCommand::MeetingRestoreTranscript { id } => {
+            super::meeting_again(crate::meeting::retranscribe::Request::Restore(id))
+        }
         ControlCommand::SettingsGet { key } => reply(load().and_then(|settings| {
             Ok(ControlReply::Settings {
                 settings: match key {

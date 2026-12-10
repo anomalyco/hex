@@ -1182,6 +1182,19 @@
       ],
       "summary": "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap",
       "title": "Cancel in any mode"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-retranscribe",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore",
+      "title": "Transcribe meetings again"
     }
   ]
 }

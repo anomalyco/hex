@@ -199,6 +199,31 @@ pub enum MeetingsCommand {
         #[command(flatten)]
         output: crate::control::cli::Output,
     },
+    /// Transcribe a finished meeting again from its saved audio, in another
+    /// language (Labs › Transcribe meetings again). The transcript it
+    /// replaces is kept; `restore-transcript` swaps it back. Answers once the
+    /// run is under way; Meetings shows its progress.
+    Retranscribe {
+        /// The exact id `hex meetings list --json` prints.
+        id: String,
+        /// The language code to transcribe in, such as `de` or `auto`, when
+        /// the speech model takes one (default: dictation's language).
+        #[arg(long)]
+        language: Option<String>,
+        /// Stop the run under way instead; nothing changes.
+        #[arg(long, conflicts_with = "language")]
+        cancel: bool,
+        #[command(flatten)]
+        output: crate::control::cli::Output,
+    },
+    /// Swap a meeting's transcript with the one `retranscribe` replaced
+    /// (Labs › Transcribe meetings again).
+    RestoreTranscript {
+        /// The exact id `hex meetings list --json` prints.
+        id: String,
+        #[command(flatten)]
+        output: crate::control::cli::Output,
+    },
 }
 
 #[derive(Serialize)]
@@ -855,7 +880,11 @@ fn meetings_to(
         MeetingsCommand::Record { .. }
         | MeetingsCommand::Stop { .. }
         | MeetingsCommand::CopyLast { .. }
-        | MeetingsCommand::Delete { .. } => Err(eyre!("this command needs the running Hex")),
+        | MeetingsCommand::Delete { .. }
+        | MeetingsCommand::Retranscribe { .. }
+        | MeetingsCommand::RestoreTranscript { .. } => {
+            Err(eyre!("this command needs the running Hex"))
+        }
     }
 }
 

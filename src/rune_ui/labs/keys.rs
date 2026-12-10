@@ -121,6 +121,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::AirpodsStereo => "lab-airpods-stereo",
         Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
         Feature::MeetingTags => "lab-meeting-tags",
+        Feature::MeetingRetranscribe => "lab-meeting-retranscribe",
         Feature::HorizonTyping => "lab-horizon-typing",
         Feature::VocabularySpellings => "lab-vocabulary-spellings",
         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",

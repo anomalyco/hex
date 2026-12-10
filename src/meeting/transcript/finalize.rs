@@ -99,6 +99,38 @@ pub(in crate::meeting) fn transcribe_timed(
     })
 }
 
+/// Transcribes both tracks again from their WAVs in `language` (Transcribe
+/// meetings again), counting progress into `counters`. `cancel` stops it
+/// between chunks.
+pub(in crate::meeting) fn transcribe_again(
+    directory: &Path,
+    manifest: &MeetingManifest,
+    selection: &TranscriptionSelection,
+    language: Option<String>,
+    counters: std::sync::Arc<progress::Counters>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<FinalTranscript> {
+    crate::transcription::background_priority::deprioritize_background_thread();
+    let mut model = match language {
+        Some(language) => ChunkModel::in_language(selection.clone(), language),
+        None => ChunkModel::new(selection.clone()),
+    };
+    let progress = progress::Run::into_sink(directory, manifest, counters);
+    transcribe_tracks_with(
+        directory,
+        manifest,
+        [None, None],
+        EchoEnvelope::default(),
+        progress,
+        |chunk| {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return FinalChunk::Fatal(eyre!("cancelled"));
+            }
+            model.transcribe_blocking_chunk(chunk)
+        },
+    )
+}
+
 pub(super) fn transcribe_tracks_with(
     directory: &Path,
     manifest: &MeetingManifest,

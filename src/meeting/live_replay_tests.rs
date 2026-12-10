@@ -262,6 +262,7 @@ fn meeting_live_replay() {
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Default::default(),
         warnings: Vec::new(),
