@@ -107,6 +107,41 @@ fn a_retired_yearly_stats_key_never_returns_to_the_file() {
 }
 
 #[test]
+fn an_old_lab_key_beside_its_new_name_keeps_every_lab() {
+    let file = SettingsFile::new(
+        br#"{"labs":{"cohere_spellings":false,"vocabulary_spellings":true,"live_text":true}}"#,
+    );
+    let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+    assert!(issue.is_none());
+    assert!(settings.labs.vocabulary_spellings, "the current key wins");
+    assert!(settings.labs.live_text, "other labs keep their saved values");
+    let mut changed = settings.clone();
+    changed.sound_effect_volume = 0.37;
+    settings
+        .update_at(&changed, &file.path, Policy::default())
+        .unwrap();
+    assert!(file.backups().is_empty(), "nothing was unreadable");
+    let saved: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+    assert!(saved["labs"].get("cohere_spellings").is_none(), "{saved}");
+    assert_eq!(saved["labs"]["vocabulary_spellings"], json!(true));
+}
+
+#[test]
+fn an_old_lab_key_alone_is_saved_under_its_new_name() {
+    let file = SettingsFile::new(br#"{"labs":{"cohere_spellings":true}}"#);
+    let settings = AppSettings::load_from(&file.path).unwrap();
+    assert!(settings.labs.vocabulary_spellings);
+    let mut changed = settings.clone();
+    changed.sound_effect_volume = 0.37;
+    settings
+        .update_at(&changed, &file.path, Policy::default())
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+    assert!(saved["labs"].get("cohere_spellings").is_none(), "{saved}");
+    assert_eq!(saved["labs"]["vocabulary_spellings"], json!(true));
+}
+
+#[test]
 fn a_retired_playground_switch_loads_cleanly_without_backup() {
     for raw in [
         br#"{"labs":{"playground":true}}"#.as_slice(),
