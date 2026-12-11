@@ -70,7 +70,10 @@ mod tests {
     #[test]
     fn ipv6_first_lists_alternate_with_ipv4_second() {
         let listed = [v6(1), v6(2), v6(3), v6(4), v4(1), v4(2)];
-        assert_eq!(interleave(&listed), [v6(1), v4(1), v6(2), v4(2), v6(3), v6(4)]);
+        assert_eq!(
+            interleave(&listed),
+            [v6(1), v4(1), v6(2), v4(2), v6(3), v6(4)]
+        );
     }
 
     #[test]
