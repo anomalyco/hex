@@ -129,6 +129,182 @@ html #page > .hero > .join {
   background: none;
 }
 
+/* The stage. Each page's WebGPU canvas (Dictation: canvas.stage, the head and the show; Meetings: the canvas in
+   #stage) is a part of its own in the change, ALWAYS: at rest, during the show or a call, and for a reader who asks
+   for less motion. It must never be in the picture of the page itself (the root) or of another part: Chrome 152 draws
+   the old page's picture of a WebGPU canvas as opaque white (see below, where the old picture is hidden). On
+   10 December these rules were lost in a rewrite of this file and the white flash came back; and before that the name
+   was on the stage only at rest, so a change during the show was white. (The pages' other canvases are 2D: the
+   show's glass, the notes' backdrop, the scope. A new WebGPU canvas needs a name here and its old picture hidden.) */
+main.page:not(#page) > canvas.stage,
+main#page > #stage {
+  view-transition-name: hex-stage;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Dictation, at rest (during the show the words and the panel go with the rest of the page). The still stands in
+     the head's box until the canvas has drawn. */
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .show__head {
+    view-transition-name: hex-still-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__line {
+    view-transition-name: hex-line-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__device {
+    view-transition-name: hex-sub-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__action {
+    view-transition-name: hex-more-d;
+  }
+
+  /* Meetings, before the call. The still stands in the head's box until the stage has drawn. */
+  main#page[data-phase="idle"] #bean {
+    view-transition-name: hex-still-m;
+  }
+
+  main#page[data-phase="idle"] #hero > h1 {
+    view-transition-name: hex-line-m;
+  }
+
+  main#page[data-phase="idle"] .hero__sub {
+    view-transition-name: hex-sub-m;
+  }
+
+  main#page[data-phase="idle"] #join {
+    view-transition-name: hex-more-m;
+  }
+}
+
+/* The header holds still: the old page's picture of it, whole, until the change is done. */
+::view-transition-old(anomaly-nav-home),
+::view-transition-old(anomaly-github) {
+  animation: none;
+}
+
+::view-transition-new(anomaly-nav-home),
+::view-transition-new(anomaly-github) {
+  animation: none;
+  opacity: 0;
+}
+
+/* The switch: the labels change strength and the pill slides, on the tabs' own curve. */
+::view-transition-old(anomaly-switch),
+::view-transition-new(anomaly-switch) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+::view-transition-group(hex-switch-pill) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* What is left of the page (its ground, what is under the fold). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+/* The head. */
+::view-transition-old(hex-stage),
+::view-transition-old(hex-still-d),
+::view-transition-old(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 160ms cubic-bezier(0.3, 0, 0.6, 1) both hex-head-out;
+}
+
+::view-transition-new(hex-stage),
+::view-transition-new(hex-still-d),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 300ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-head-in;
+}
+
+::view-transition-old(hex-still-d),
+::view-transition-new(hex-still-d),
+::view-transition-old(hex-still-m),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 50%;
+}
+
+/* The old page's picture of a canvas is never shown. The owner's browser (Chrome 152) cannot take a picture of a
+   WebGPU canvas for a view transition: it gives a WHITE one, opaque, and that picture lay over the whole page while it
+   faded: the white flash at every change. (Chrome 158 takes it properly.) So the old head goes at once, with its still
+   if that is showing, and the new page's canvas comes in as before. See "The stage" above: do not take this out. */
+::view-transition-old(hex-stage) {
+  display: none;
+}
+
+/* The stage starts at the window's top left on both pages but is not the same height on both: its box takes the new
+   page's at once (no scaling of the new head from the old box). */
+::view-transition-group(hex-stage) {
+  animation: none;
+}
+
+/* The words and what is under them: out, then in with a small rise, each block a little after the one above. */
+::view-transition-old(hex-line-d),
+::view-transition-old(hex-line-m),
+::view-transition-old(hex-sub-d),
+::view-transition-old(hex-sub-m),
+::view-transition-old(hex-more-d),
+::view-transition-old(hex-more-m) {
+  animation: 140ms ease-out both hex-out;
+}
+
+::view-transition-new(hex-line-d),
+::view-transition-new(hex-line-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-in;
+}
+
+::view-transition-new(hex-sub-d),
+::view-transition-new(hex-sub-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 120ms both hex-in;
+}
+
+::view-transition-new(hex-more-d),
+::view-transition-new(hex-more-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 160ms both hex-in;
+}
+
+@keyframes hex-head-out {
+  to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes hex-head-in {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes hex-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hex-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+}
+
+/* Less motion: the pages change at once. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
 /* 640 px and narrower: the switch is in the top row, between the lockup and the GitHub mark, on their centre line
    (28 px from the top), and stays with the row as the page scrolls. It has a width of its own there (--sw), so that
    its place can be reckoned: the window's middle, unless that leaves less than 12 px to the lockup (which ends at

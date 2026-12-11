@@ -100,6 +100,15 @@ test("the header's and footer's stylesheets load once on every page", () => {
   expect(HOME).toContain('<nav class="install__os section-switch" aria-label="Hex" data-at="dictation"><i class="section-switch__pill" aria-hidden="true"></i>')
   expect(MEETINGS).toMatch(/data-at="meetings" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
   expect(read("./public/switch.css")).toContain("@view-transition")
+  // The white flash (Chrome 152 draws the old page's picture of a WebGPU canvas as opaque white): each page's stage is a part of its own in the change
+  // in every phase, outside every media query, and its old picture is never shown. A rewrite of switch.css lost these rules once (10 December 2026).
+  const change = read("./public/switch.css")
+  expect(change).toMatch(/\nmain\.page:not\(#page\) > canvas\.stage,\nmain#page > #stage \{\n  view-transition-name: hex-stage;\n\}\n/)
+  expect(change).toMatch(/\n::view-transition-old\(hex-stage\) \{\n  display: none;\n\}\n/)
+  for (const name of ["hex-still-d", "hex-line-d", "hex-sub-d", "hex-more-d", "hex-still-m", "hex-line-m", "hex-sub-m", "hex-more-m", "hex-switch-pill", "anomaly-switch"]) {
+    expect({ name, named: change.includes(`view-transition-name: ${name};`) }).toEqual({ name, named: true })
+  }
+  expect(MEETINGS).toContain('<div class="stage" id="stage"')
 })
 
 test("the surfaces are one grey family on every page: the home page's tokens are the static pages'", () => {
