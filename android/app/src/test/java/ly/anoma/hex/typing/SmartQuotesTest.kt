@@ -17,6 +17,25 @@ class SmartQuotesTest {
         assertEquals('’', SmartQuotes.typed('\'', '5'))
     }
 
+    // A quote before a digit stands for dropped digits: an apostrophe, after a space or not.
+    @Test fun aDecadesQuoteIsAnApostrophe() {
+        assertEquals("anni ’80", SmartQuotes.text("anni '80", null))
+        assertEquals("’80s", SmartQuotes.text("'80s", null))
+        assertEquals("the ’80s and ‘then’", SmartQuotes.text("the '80s and 'then'", ' '))
+        val closes = { _: String, _: String -> true }
+        assertEquals("anni ’", SmartQuotes.decade("8", "anni ‘", closes))
+        assertEquals("’", SmartQuotes.decade("8", "‘", closes))
+        assertEquals("anni ‘", SmartQuotes.decade("a", "anni ‘", closes))
+        assertEquals("(’", SmartQuotes.decade("8", "(‘", closes))
+        assertEquals("(’80)", SmartQuotes.text("('80)", ' '))
+        assertEquals("anni ’", SmartQuotes.decade("8", "anni ’", closes))
+        // The editor didn't take the change: the text before the cursor is as it was.
+        assertEquals("anni ‘", SmartQuotes.decade("8", "anni ‘") { _, _ -> false })
+        var asked = ""
+        SmartQuotes.decade("8", "anni ‘") { old, new -> asked = old + new; true }
+        assertEquals("‘’", asked)
+    }
+
     @Test fun aQuoteOpensAtTheStartAndAfterSpace() {
         assertEquals('‘', SmartQuotes.typed('\'', null))
         assertEquals('‘', SmartQuotes.typed('\'', ' '))
