@@ -504,8 +504,11 @@ AirPods stem media and noise-control gestures intact and capturing pre-press
 words from AirPods' hardware ring buffer on shortcut press. **System default**
 uses connected AirPods unless an external USB or FireWire microphone is the
 system default, and General › **Microphone** also lists `<Name> (AirPods Direct)`
-for explicit selection. Turning the lab off closes every socket and background
-worker immediately.
+for explicit selection. If the AirPods refuse, cancel, or time out a microphone
+start on every retry, Hex fails that start and routes dictation to the regular
+PipeWire input for the next two minutes (or until the AirPods reconnect), so
+dictation keeps working over the hands-free profile instead of failing every
+take. Turning the lab off closes every socket and background worker immediately.
 
 ## Shortcuts
 
