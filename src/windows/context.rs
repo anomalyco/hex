@@ -83,6 +83,7 @@ impl PendingContext {
             .and_then(browser_url);
         ContextSnapshot {
             transcription_model: None,
+            heard_language: None,
             application: self.application,
             browser_url,
             window_title: None,

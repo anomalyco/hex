@@ -27,6 +27,7 @@ use crate::transcription::models::TranscriptionSelection;
 use crate::transcription::pause_segmenter::{FRAME_SAMPLES, PauseSegmenter, SpeechFrames};
 
 use super::{Command, HeldModel, Job, Offline, Source, Transcribed, Worker, held};
+use crate::transcription::Heard;
 
 /// Most sealed chunks allowed to be queued or running on the engine at once.
 /// Keeps the queue strictly bounded on slow devices; any pause that arrives
@@ -242,6 +243,8 @@ pub(super) struct ChunkCache {
     session: u64,
     covered_samples: usize,
     texts: Vec<String>,
+    /// The language the model reported for each of `texts`, if any.
+    languages: Vec<Option<String>>,
     /// Where each of `texts` lies in the capture's clip, so a seam can be
     /// decoded again without the rest of the clip.
     spans: Vec<Range<usize>>,
@@ -253,6 +256,7 @@ pub(super) struct ChunkCache {
 /// The cached transcripts that cover a finish's sealed prefix.
 pub(super) struct Prefix {
     pub(super) texts: Vec<String>,
+    pub(super) languages: Vec<Option<String>>,
     pub(super) spans: Vec<Range<usize>>,
     pub(super) selection: Option<TranscriptionSelection>,
 }
@@ -277,7 +281,7 @@ impl Drop for InFlightGuard {
 pub(super) fn handle_chunk(
     cache: &mut Option<ChunkCache>,
     chunk: PreEncodeChunk,
-    run_chunk: impl FnOnce(&TranscriptionSelection, Vec<f32>, &CancelToken) -> Result<String, String>,
+    run_chunk: impl FnOnce(&TranscriptionSelection, Vec<f32>, &CancelToken) -> Result<Heard, String>,
 ) {
     let _guard = InFlightGuard(chunk.in_flight);
     if chunk.cancel.is_cancelled() {
@@ -289,6 +293,7 @@ pub(super) fn handle_chunk(
             session: chunk.session,
             covered_samples: 0,
             texts: Vec::new(),
+            languages: Vec::new(),
             spans: Vec::new(),
             selection: Some(chunk.selection.clone()),
             failed: false,
@@ -306,11 +311,12 @@ pub(super) fn handle_chunk(
     let samples = trim_leading_silence(trim_trailing_silence(chunk.samples));
     let started = Instant::now();
     match run_chunk(&chunk.selection, samples, &chunk.cancel) {
-        Ok(text) if !chunk.cancel.is_cancelled() => {
-            let text = drop_silence_phrase(unheard, text);
+        Ok(heard) if !chunk.cancel.is_cancelled() => {
+            let text = drop_silence_phrase(unheard, heard.text);
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 entry.texts.push(trimmed.to_string());
+                entry.languages.push(heard.language);
                 let start = entry.covered_samples;
                 entry.spans.push(start..start + chunk_len);
             }
@@ -359,6 +365,7 @@ pub(super) fn take_usable(
     }
     Ok(Prefix {
         texts: entry.texts,
+        languages: entry.languages,
         spans: entry.spans,
         selection: entry.selection,
     })
@@ -466,19 +473,21 @@ pub(super) fn join_transcripts(prefix: Vec<String>, tail: &str, terms: &[String]
 pub(super) fn transcribe_dictation_chunk(
     model: &mut HeldModel,
     samples: Vec<f32>,
-) -> Result<String, String> {
-    super::transcribe_clip(model, samples).map_err(|error| error.to_string())
+) -> Result<Heard, String> {
+    model
+        .transcribe_with_language(samples)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn transcribe_dictation_chunk(
     model: &mut HeldModel,
     samples: Vec<f32>,
-) -> Result<String, String> {
+) -> Result<Heard, String> {
     let samples =
         super::padded_whole_clip(samples, crate::labs::skip_pauses(), Some(model.model_id()));
     model
-        .transcribe(&samples)
+        .transcribe_with_language(&samples)
         .map_err(|error| format!("{error:#}"))
 }
 
@@ -541,6 +550,14 @@ impl Worker {
             }
         };
         let chunks = prefix.texts.len();
+        // Each cached piece's own report; a seam decoded again hears the
+        // same audio, so it adds nothing to them.
+        let chunk_languages = prefix.languages.clone();
+        let language = |tail: Option<Option<&str>>| {
+            crate::transcription::transcript::agreed_language(
+                chunk_languages.iter().map(Option::as_deref).chain(tail),
+            )
+        };
         let sealed_tail = &clip[finish.sealed_end..];
         let tail_skipped = sealed_tail.is_empty()
             || !worth_decoding(detector_heard_nothing(sealed_tail), sealed_tail);
@@ -589,6 +606,7 @@ impl Worker {
             job.finish(Ok(Transcribed {
                 model: Some(finish.model),
                 text,
+                language: language(None),
                 source: Source::Chunked,
                 finish_ms,
             }));
@@ -607,8 +625,11 @@ impl Worker {
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, tail)
         })
-        .map(|tail_text| {
-            let tail_text = drop_silence_phrase(unheard, tail_text);
+        .map(|tail| {
+            let tail_text = drop_silence_phrase(unheard, tail.text);
+            // A tail that came out empty heard nothing to report on.
+            let language =
+                language((!tail_text.trim().is_empty()).then_some(tail.language.as_deref()));
             let text = join_transcripts(prefix, &tail_text, &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -621,6 +642,7 @@ impl Worker {
             Transcribed {
                 model: super::model_id(model),
                 text,
+                language,
                 source: Source::Chunked,
                 finish_ms,
             }
@@ -900,14 +922,14 @@ mod tests {
             while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
                 let label = format!("Chunk {chunk_index}.");
                 chunk_index += 1;
-                handle_chunk(&mut cache, chunk, |_, _, _| Ok(label));
+                handle_chunk(&mut cache, chunk, |_, _, _| Ok(label.into()));
             }
         }
         chunks.observe(&audio);
         while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
             let label = format!("Chunk {chunk_index}.");
             chunk_index += 1;
-            handle_chunk(&mut cache, chunk, |_, _, _| Ok(label));
+            handle_chunk(&mut cache, chunk, |_, _, _| Ok(label.into()));
         }
 
         assert_eq!(chunks.submitted_chunks(), 2);
@@ -1016,6 +1038,7 @@ mod tests {
             session: 5,
             covered_samples: finish.sealed_end,
             texts: vec!["Hello.".into()],
+            languages: vec![None],
             spans: vec![0..1],
             selection: None,
             failed: false,
@@ -1164,6 +1187,7 @@ mod tests {
             session: 11,
             covered_samples: second_finish.sealed_end,
             texts: vec!["Second.".into()],
+            languages: vec![None],
             spans: vec![0..1],
             selection: None,
             failed: false,

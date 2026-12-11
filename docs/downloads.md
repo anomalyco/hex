@@ -58,7 +58,9 @@ App and model downloads have different hosts. Managed networks may need to allow
   downloads and updates (`downloads.hex.kitlangton.dev` too for releases up to
   2.3.1, which reach it through a redirect).
 - GitHub release downloads and their asset delivery host for the alternative DMG
-  and, on macOS while Labs › Clean up what I say is on, its cleanup model.
+  and, on macOS while Clean up what I say is on and can run (Language is
+  English, or Auto with a model that reports the language it heard: Whisper
+  or Qwen3-ASR), its cleanup model.
 - `huggingface.co` and its model download CDN for dictation-model setup.
   Where huggingface.co is blocked or slow, set `HF_ENDPOINT` to an HTTPS
   Hugging Face mirror (for example `HF_ENDPOINT=https://hf-mirror.com`) in

@@ -674,6 +674,7 @@ impl Profiles {
                 &crate::dictation::cleanup::Dictation {
                     model: context.transcription_model,
                     language,
+                    heard: context.heard_language.as_deref(),
                     style,
                     numbers_only,
                     cancelled,
@@ -1538,6 +1539,7 @@ mod tests {
     fn context(application: &str, url: Option<&str>) -> ContextSnapshot {
         ContextSnapshot {
             transcription_model: None,
+            heard_language: None,
             application: Some(application.into()),
             browser_url: url.map(|url| Url::parse(url).unwrap()),
             window_title: None,
@@ -2301,15 +2303,15 @@ mod tests {
         for language in ["de", "zh", "es", "auto"] {
             let other = run(said, language, Source::Dictation, on);
             assert_eq!(other.text, as_heard);
-            // Detect says nothing about the language, so History says why
-            // the words stayed as heard (#3767); a picked language is the
-            // row's own "English only".
+            // Auto with no language reported says nothing about it, so
+            // History says why the words stayed as heard (#3767); a picked
+            // language is as asked.
             let fallback = other.observation.as_ref().map(|seen| {
                 assert_eq!(seen.profile, "Clean up what I say");
                 assert!(crate::dictation::cleanup::skipped_on_detect_language(seen));
                 seen.fallback.as_deref().unwrap()
             });
-            let detect = "the dictation language is Detect, and cleanup reads English only";
+            let detect = "the dictation language is Auto, and the speech model doesn't say which language it heard";
             assert_eq!(
                 fallback,
                 (language == "auto").then_some(detect),
@@ -3585,5 +3587,41 @@ mod tests {
             DictationLabs::default(),
         );
         assert_eq!(typed.text, said);
+    }
+
+    /// An Auto dictation the model heard as English runs Clean up what I
+    /// say; another language or no report leave it as heard.
+    #[test]
+    fn an_auto_dictation_heard_as_english_is_cleaned() {
+        let profiles = Profiles::new(Profile::new("Global", ""));
+        let cancelled = AtomicBool::new(false);
+        let said = "Um, so we go";
+        let run = |heard: Option<&str>| {
+            let context = ContextSnapshot {
+                heard_language: heard.map(str::to_owned),
+                ..context("Zed", None)
+            };
+            let labs = DictationLabs {
+                clean_up_what_i_say: true,
+                ..DictationLabs::default()
+            };
+            profiles
+                .process_cancellable_inner(
+                    said,
+                    "auto",
+                    &context,
+                    &cancelled,
+                    Source::Dictation,
+                    None,
+                    true,
+                    labs,
+                )
+                .text
+        };
+        crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um", "so"])));
+        assert_eq!(run(Some("en")), "We go");
+        assert_eq!(run(Some("es")), said);
+        assert_eq!(run(None), said);
+        crate::dictation::cleanup::stand_in_v2(None);
     }
 }
