@@ -7,6 +7,7 @@
 <meta name="description" content="Hex sees the call and offers to record it. It writes the transcript on your Mac while you talk, and Copy agent prompt hands it to your coding agent, which keeps reading as the call goes on.">
 <meta name="color-scheme" content="dark">
 <link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="img/bean-idle.webp" as="image" type="image/webp" fetchpriority="high">
 <link rel="preload" href="img/duck-bakery.webp" as="image" type="image/webp">
 <link rel="preload" href="img/greg-fart.webp" as="image" type="image/webp">
 <link rel="preload" href="img/spaceman-hero.webp" as="image" type="image/webp">
@@ -17,32 +18,79 @@
 <link rel="preload" href="img/avatar-greg.webp" as="image" type="image/webp">
 <link rel="preload" href="img/avatar-priya.webp" as="image" type="image/webp">
 <link rel="preload" href="img/emoji-knife.webp" as="image" type="image/webp">
+<!-- While one page changes into the next, a click lands on the pictures of the change, not on the page under them. So a
+     click then ends the change at once and goes to what is under it: the switch (a click back), "Start call". (The
+     Dictation page has the same lines.) -->
+<script>
+addEventListener("pagereveal", (event) => {
+  const change = event.viewTransition
+  if (!change) return
+  const pass = (click) => {
+    if (click.target !== document.documentElement) return
+    removeEventListener("click", pass, true)
+    change.skipTransition()
+    change.finished.finally(() => document.elementFromPoint(click.clientX, click.clientY)?.click())
+  }
+  addEventListener("click", pass, true)
+  change.finished.finally(() => removeEventListener("click", pass, true))
+})
+</script>
+<!-- Hold the first frame (and the picture the change from Dictation shows) until the hero is parsed. -->
+<link rel="expect" href="#call" blocking="render">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="tabs.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='none' stroke='%23f2f2ef' stroke-linejoin='round'%3E%3Cpath stroke-width='2.4' d='M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z'/%3E%3Cpath stroke-width='2' d='M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z'/%3E%3Cpath fill='%23f2f2ef' stroke='none' d='m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">
+<script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>
+<script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>
+<style>
+/* Cross-document: one page changes into the next (the site's switch.css has what moves and how). The opt-in is here, in
+   the page itself, so it is known before the first frame whatever the stylesheets' timing. */
+@view-transition { navigation: auto; }
+/* The site's navigation, in the same place as every other page: the Hex lockup
+   at the window's top-left (Hex has no Anomaly A, divider or product switcher)
+   and the GitHub mark at its top-right. The kit's stylesheet does the rest;
+   this only places them. */
+/* Dictation or Meetings: the site's platform-tab box, in the top centre, on
+   the lockup's centre line (on a phone too, smaller: the site's switch.css has its place and size there, for both pages). */
+.install__os { position: relative; display: inline-grid; max-width: 100%; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid rgba(227, 236, 255, 0.1059); border-radius: 0.8rem; }
+.install__os a { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.5rem 0.95rem; border: 0; border-radius: 0.55rem; color: #9b9da3; background: transparent; font: inherit; font-size: 0.85rem; font-weight: 540; cursor: pointer; transition: color 160ms ease, background-color 160ms ease; }
+.install__os a:hover, .install__os a[aria-current="page"] { color: #f2f2ef; }
+.install__os a[aria-current="page"] { background: rgba(227, 236, 255, 0.1059); }
+.section-switch { position: absolute; z-index: 1; top: 37.5px; left: 50%; transform: translate(-50%, -50%); }
+/* (The row stays at the top of the window: the kit fixes the navigation and the GitHub mark at their place, and the switch stays with them where it is
+   on the row. The ground that comes in behind the row on scroll is the page's #070707.) */
+@media (min-width: 40.0625rem) { .section-switch { position: fixed; z-index: 41; } }
+.install__os.section-switch { width: max-content; max-width: calc(100vw - 32px); }
+/* (The softer ground, data-ground="soft" in the markup: the page's colour at 84 % where the kit has 76 %, so the white headline is calm as it passes under the row.) */
+.anomaly-nav { --anomaly-ground: #070707; --anomaly-ground-tint: 84%; }
+/* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
+html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
+</style>
+<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/svg+xml" href="/hex/favicon-dark.svg?v=20261208b" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32.png?v=20261208b" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">
 </head>
 <body>
 <main class="page" id="page" data-phase="idle">
   <div class="stage" id="stage" aria-hidden="true"></div>
 
-  <header class="header">
-    <a class="wordmark" href="https://anoma.ly/hex" aria-label="Hex home">
-      <svg aria-hidden="true" viewBox="0 0 36 36" class="hexmark wordmark__icon"><path class="hexmark__o" d="M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z"/><path class="hexmark__i" d="M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z"/><path class="hexmark__c" d="m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z"/></svg>
-      <span>Hex</span>
-      <span class="badge">Meetings</span>
-    </a>
+  <header class="header" id="header">
+    <nav class="anomaly-nav" aria-label="Anomaly" data-anomaly-nav data-ground="soft"><span class="anomaly-nav-ground" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" aria-haspopup="menu" style="--slot:2.5747"><span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100" fill="none" preserveAspectRatio="none" aria-hidden="true" focusable="false"><svg x="0" y="10" width="69.27" height="80" viewBox="0 0 144.6 167" fill="none"><polygon points="72.3,9.26 136.6,46.38 136.6,120.62 72.3,157.74 8,120.62 8,46.38" stroke="currentColor" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="10"/><g transform="translate(72.3 83.5)" fill="currentColor"><rect x="-46" y="-14" width="12" height="28"/><rect x="-26" y="-30" width="12" height="60"/><rect x="-6" y="-46" width="12" height="92"/><rect x="14" y="-30" width="12" height="60"/><rect x="34" y="-14" width="12" height="28"/></g></svg><svg x="94.87" y="0" width="111.06" height="100" viewBox="0 0 111.06 100" fill="none"><g fill="currentColor" transform="translate(-3.99 72)"><path transform="translate(0 0) scale(0.02953 -0.02953)" d="M135 0V1490H440V888H1089V1490H1395V0H1089V635H440V0Z"/><path transform="translate(45.79 0) scale(0.02953 -0.02953)" d="M633 -22Q462 -22 338.0 48.0Q214 118 147.5 247.0Q81 376 81 553Q81 726 147.0 856.0Q213 986 334.0 1059.0Q455 1132 618 1132Q728 1132 823.0 1097.0Q918 1062 990.0 991.5Q1062 921 1102.5 815.0Q1143 709 1143 565V481H204V669H996L856 619Q856 706 829.5 770.5Q803 835 750.5 870.5Q698 906 620 906Q543 906 488.5 870.0Q434 834 406.0 772.5Q378 711 378 632V499Q378 402 410.5 336.0Q443 270 501.5 237.0Q560 204 638 204Q691 204 734.0 219.0Q777 234 807.5 263.5Q838 293 854 336L1126 285Q1099 193 1032.0 123.5Q965 54 864.5 16.0Q764 -22 633 -22Z"/><path transform="translate(81.21 0) scale(0.02953 -0.02953)" d="M42 0 475 691 474 457 64 1118H388L489 941Q537 855 575.5 770.5Q614 686 654 606H540Q581 685 619.0 770.0Q657 855 707 941L812 1118H1130L712 454V685L1146 0H824L700 211Q651 296 611.5 381.0Q572 466 531 544H646Q607 466 569.5 381.0Q532 296 484 211L360 0Z"/></g></svg></svg></span></a></nav>
     <div class="header__tools">
-      <a class="header__github" href="https://github.com/anomalyco/hex" aria-label="GitHub">
-        <svg aria-hidden="true" viewBox="0 0 16 16" class="header__github-icon"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.290 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.640-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        <span>GitHub</span>
-      </a>
+      <a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></span></a>
     </div>
+    <nav class="install__os section-switch" aria-label="Hex" data-at="meetings" onkeydown="if(event.key==='ArrowLeft'||event.key==='ArrowRight'){const a=[...this.querySelectorAll('a')],i=a.indexOf(document.activeElement);if(i>=0){a[(i+(event.key==='ArrowRight'?1:a.length-1))%a.length].focus();event.preventDefault()}}">
+      <i class="section-switch__pill" aria-hidden="true"></i>
+      <a href="/hex/">Dictation</a>
+      <a href="/hex/meetings/" aria-current="page">Meetings</a>
+    </nav>
   </header>
 
   <section class="hero" id="hero">
-    <div class="hero__bean" id="bean" aria-hidden="true"></div>
+    <div class="hero__bean" id="bean" aria-hidden="true"><img src="img/bean-idle.webp" alt="" width="504" height="545" decoding="sync" fetchpriority="high"></div>
     <h1>Put your agent on the call.</h1>
-    <p class="hero__sub">Click <span class="hchip"><i class="hchip__dot" aria-hidden="true"></i><span>Record</span></span> in <span class="nowrap"><a class="hchip hchip--link hchip--punct" href="https://anoma.ly/hex" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" viewBox="0 0 36 36" class="hexmark hchip__hex"><path class="hexmark__o" d="M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z"/><path class="hexmark__i" d="M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z"/><path class="hexmark__c" d="m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z"/></svg><span>Hex</span></a>,</span> transcribe on your Mac,<br class="hero__br"> and hand it straight to <span class="nowrap"><a class="hchip hchip--link hchip--punct" href="https://opencode.ai" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" viewBox="0 0 512 512" class="hchip__oc"><path d="M320 224V352H192V224H320Z" fill="#7c7a7a"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="#f2f2ef"/></svg><span>OpenCode</span></a>.</span></p>
+    <p class="hero__sub">Click <span class="hchip"><i class="hchip__dot" aria-hidden="true"></i><span>Record</span></span> in <span class="nowrap"><a class="hchip hchip--link hchip--punct" href="https://anoma.ly/hex" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9" class="hexmark hchip__hex"><polygon class="hexmark__o" points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="hexmark__b" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg><span>Hex</span></a>,</span> transcribe on your Mac,<br class="hero__br"> and hand it straight to <span class="nowrap"><a class="hchip hchip--link hchip--punct" href="https://opencode.ai" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" viewBox="0 0 240 300" class="hchip__oc" shape-rendering="crispEdges"><path d="M180 240H60V120H180V240Z" fill="currentColor" fill-opacity="0.2"/><path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill="currentColor"/></svg><span>OpenCode</span></a>.</span></p>
     <button type="button" class="join" id="join">
       <span class="join__dot" aria-hidden="true"></span>
       <span>Start call</span>
@@ -316,7 +364,7 @@
          down into. One capsule; its Record button becomes the red dot. -->
     <div class="hex" id="pill">
       <div class="hex__offer" id="offer-in">
-        <svg aria-hidden="true" viewBox="0 0 36 36" class="hexmark hex__mark"><path class="hexmark__o" d="M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z"/><path class="hexmark__i" d="M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z"/><path class="hexmark__c" d="m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z"/></svg>
+        <svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9" class="hexmark hex__mark"><polygon class="hexmark__o" points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="hexmark__b" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg>
         <span class="hex__t">Q4 sync detected</span>
         <span class="hex__acts"><span class="hex__more"><i></i><i></i><i></i></span><span class="hex__btn hex__no">Not now</span><span class="hex__btn hex__slot" id="offer-slot">Record</span></span>
       </div>
@@ -343,7 +391,7 @@
     <div class="notes__bean" id="notes-bean" aria-hidden="true"></div>
     <article class="notes__card" id="notes-card">
       <header>
-        <svg aria-hidden="true" viewBox="0 0 36 36" class="hexmark wordmark__icon"><path class="hexmark__o" d="M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z"/><path class="hexmark__i" d="M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z"/><path class="hexmark__c" d="m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z"/></svg>
+        <svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9" class="hexmark wordmark__icon"><polygon class="hexmark__o" points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="hexmark__b" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg>
         <span>Meeting notes</span>
         <span class="notes__ready"><i></i>Ready</span>
       </header>

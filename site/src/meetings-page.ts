@@ -7,6 +7,8 @@
 // and summaries come from Apple Intelligence on a Mac and from OpenCode, only
 // when turned on, elsewhere.
 import { withBase } from "./base"
+import { siteFooter } from "./footer"
+import { TONES } from "./tones"
 import { faqPage, hexApp, MONO, type Question } from "./intent"
 import { escape } from "./labs"
 
@@ -45,7 +47,9 @@ export const MEETINGS_QUESTIONS: Question[] = [
 
 // Scoped to .mx, on the showcase's black and Inter, at the home page's sheet width.
 const STYLE = `<style>
-.mx { max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 1rem; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
+/* (The surfaces' cool family: src/tones.ts.) */
+.mx { ${TONES}
+  max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 0; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
 .mx h2 { margin: 3.5rem 0 0; font-size: 1.25rem; font-weight: 620; letter-spacing: -0.015em; line-height: 1.2; }
 .mx h2:first-child { margin-top: 0; }
 .mx h3 { margin: 1.6rem 0 0.35rem; font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; }
@@ -65,7 +69,7 @@ const STYLE = `<style>
 .mx tbody th { width: 11rem; color: #f2f2ef; font-weight: 500; }
 .mx td { color: #b4b5ba; }
 .mx td:last-child { padding-right: 0; }
-.mx pre { margin: 1.25rem 0 0; overflow-x: auto; padding: 1rem 1.125rem; border: 1px solid rgba(242, 242, 239, 0.1); border-radius: 0.8rem; background: rgba(242, 242, 239, 0.025); color: #d6d7db; font: 0.8125rem/1.7 ${MONO}; }
+.mx pre { margin: 1.25rem 0 0; overflow-x: auto; padding: 1rem 1.125rem; border: 1px solid rgba(var(--wash-ink), 0.11); border-radius: 0.8rem; background: var(--wash-faint); color: #d6d7db; font: 0.8125rem/1.7 ${MONO}; }
 .mx pre code { font: inherit; }
 .mx pre span { color: #6f7075; }
 .mx__links { margin-top: 3.5rem !important; color: #8a8b90 !important; font-size: 0.875rem; }
@@ -77,6 +81,12 @@ const STYLE = `<style>
   .mx th, .mx td { padding: 0; border: 0; }
 }
 </style>`
+
+// The showcase's mono text in the site's mono face: its --mono (a system stack) starts with OpenMono, and its
+// semibold mono labels (a speaker's name beside a quote, a metric's new value, the diff counts, the clip's name) take
+// OpenMono's Bold, which has the weight the system's semibold had.
+const MONO_STYLE = `:root { --mono: "OpenMono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; }
+.ln--q .ln__who, .metric__v b, .player__meta b, .pg--slack .sl-diff { font-weight: 700; }`
 
 export function meetingsDetails(): string {
   const how = HOW.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("\n")
@@ -110,7 +120,7 @@ hex mcp                               <span># the same meetings, over MCP</span>
 <h2>Questions</h2>
 ${questions}
 
-<p class="mx__links"><a href="${withBase("/")}">Get Hex</a> · <a href="${withBase("/mac")}">Mac</a> · <a href="${withBase("/windows")}">Windows</a> · <a href="${withBase("/linux")}">Linux</a> · <a href="${withBase("/vs-granola")}">Hex vs Granola</a> · <a href="${withBase("/vs-wispr-flow")}">Hex vs Wispr Flow</a> · <a href="${withBase("/vs-superwhisper")}">Hex vs Superwhisper</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
+<p class="mx__links"><a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
 </section>
 `
 }
@@ -135,8 +145,10 @@ export function meetingsJsonLd(origin: string): string {
   return `<script type="application/ld+json">${JSON.stringify(graph)}</script>`
 }
 
-// The built page: the search title and description, the structured data, and
-// the section above the showcase's footer.
+// The built page: the search title and description, the structured data, the
+// section above the footer, and the site's one footer (src/footer.ts) in place
+// of the showcase's own, which held only the Anomaly signature. The page's
+// header stays the other agent's.
 export function finishMeetings(html: string, origin: string): string {
   const footer = '<footer class="site-footer">'
   for (const [what, found] of [
@@ -149,6 +161,8 @@ export function finishMeetings(html: string, origin: string): string {
   return html
     .replace(/<title>[^<]*<\/title>/, `<title>${escape(MEETINGS_TITLE)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escape(MEETINGS_DESCRIPTION)}">`)
-    .replace("</head>", `${meetingsJsonLd(origin)}\n</head>`)
-    .replace(footer, `${meetingsDetails()}${footer}`)
+    .replace("</head>", `<link rel="stylesheet" href="${withBase("/site-footer.css")}">\n<link rel="stylesheet" href="${withBase("/switch.css")}">\n${meetingsJsonLd(origin)}\n</head>`)
+    .replace(/<footer class="site-footer">[\s\S]*?<\/footer>/, `${meetingsDetails()}${siteFooter(withBase("/meetings/"))}`)
+    // The mono face, after the showcase's own stylesheets.
+    .replace("</head>", `<link rel="stylesheet" href="${withBase("/fonts/openmono.css")}">\n<style>${MONO_STYLE}</style>\n</head>`)
 }

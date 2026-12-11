@@ -78,5 +78,7 @@ test("/hex/meetings redirects to its trailing-slash address", async () => {
 test("the landing page links Meetings in the header and the footer", () => {
   const source = (name: string) => readFileSync(new URL(`./src/${name}`, import.meta.url), "utf8")
   expect(source("App.tsx").match(/meetings\/`\}>\s*Meetings/g)?.length).toBe(1)
-  expect(source("Below.tsx")).toContain('<a href={withBase("/meetings/")}>Meetings</a>')
+  // The footer's one copy, which the landing page and every static page render.
+  expect(source("footer.ts")).toContain('["Meetings", "/meetings/"]')
+  expect(source("Below.tsx")).toContain("siteFooter()")
 })

@@ -18,8 +18,8 @@ const noScript = html.match(/<noscript>([\s\S]*?)<\/noscript>/)?.[1] ?? ""
 
 test("scripting off hides the inert controls", () => {
   expect(noScript).toMatch(/\.keycap[^}]*display:\s*none\s*!important/)
-  expect(noScript).toMatch(/\.install__os[^}]*display:\s*none\s*!important/)
-  expect(noScript).toMatch(/\.install__panels[^}]*display:\s*none\s*!important/)
+  expect(noScript).toMatch(/\.install \.install__os[^}]*display:\s*none\s*!important/)
+  expect(noScript).toMatch(/\.install__slot[^}]*display:\s*none\s*!important/)
   expect(noScript).toMatch(/\.hero__device[^}]*display:\s*none\s*!important/)
 })
 
@@ -35,7 +35,7 @@ test("scripts on keep the plain list and the neutral hero line hidden", () => {
 
 test("every class the swap names is on the page", () => {
   expect(shout).toContain("keycap")
-  for (const name of ["install__os", "install__panels", "install__plain"]) {
+  for (const name of ["install__os", "install__slot", "install__plain"]) {
     expect(download).toContain(name)
   }
   for (const name of ["hero__device", "hero__any"]) expect(app).toContain(name)

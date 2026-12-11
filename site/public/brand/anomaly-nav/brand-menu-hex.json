@@ -1,0 +1,41 @@
+{
+ "about": "Written by nav-kit/brand-menu/build.py from the brand export and menus.json. Do not edit by hand.",
+ "id": "hex",
+ "name": "Hex",
+ "files": "../",
+ "ink": false,
+ "rows": [
+  {
+   "kind": "logo",
+   "ink": "black",
+   "label": "Logo · Light SVG",
+   "says": "Copy the logo for light grounds as SVG",
+   "file": "hex-logo-1024-light.svg",
+   "ratio": 0.8659
+  },
+  {
+   "kind": "lockup",
+   "ink": "black",
+   "label": "Lockup · Light SVG",
+   "says": "Copy the lockup for light grounds as SVG",
+   "file": "hex-lockup-256-light.svg",
+   "ratio": 2.5741
+  },
+  {
+   "kind": "logo",
+   "ink": "white",
+   "label": "Logo · Dark SVG",
+   "says": "Copy the logo for dark grounds as SVG",
+   "file": "hex-logo-1024-dark.svg",
+   "ratio": 0.8659
+  },
+  {
+   "kind": "lockup",
+   "ink": "white",
+   "label": "Lockup · Dark SVG",
+   "says": "Copy the lockup for dark grounds as SVG",
+   "file": "hex-lockup-256-dark.svg",
+   "ratio": 2.5741
+  }
+ ]
+}

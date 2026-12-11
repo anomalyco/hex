@@ -5,14 +5,15 @@
 import { withBase } from "./base"
 import { escape } from "./labs"
 
-export const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+// The mono face is OpenMono (public/fonts/openmono.css, linked by every page's head), then the system's.
+export const MONO = '"OpenMono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 // One visible question and its answer. The answer may carry inline links and
 // code; the structured copy is the same words without the markup.
 export type Question = { question: string; answer: string }
 
 export const STYLE = `
-.intent { --line: #1d1e21; --edge: rgba(242, 242, 239, 0.1); }
+.intent { --line: #1d1e21; --edge: rgba(var(--wash-ink), 0.11); }
 .intent a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .intent a:hover { text-decoration-color: currentColor; }
 .intent a:focus-visible, .intent .copy:focus-visible { outline: 2px solid #a9b9ff; outline-offset: 3px; }
@@ -26,6 +27,11 @@ export const STYLE = `
 .vs__art { margin: 0 0 40px; overflow: hidden; border: 1px solid var(--edge); border-radius: 16px; background: #0c0c0e; }
 .vs__art img { display: block; width: 100%; height: auto; }
 .vs__vs { color: #5f6065; font-weight: 500; }
+/* The other product's name in a comparison's headline: a link to the next comparison that looks like the headline's own
+   text at rest. A thin line in the tone of "vs" fades in under it when the pointer is over it. */
+.intent .vs__next { color: inherit; cursor: pointer; text-decoration: underline transparent; text-decoration-thickness: 0.045em; text-underline-offset: 0.14em; transition: text-decoration-color 160ms ease; }
+.intent .vs__next:hover { text-decoration-color: #5f6065; }
+.intent .vs__next:focus-visible { border-radius: 0.08em; outline-offset: 0.08em; }
 .intent .actions { margin-top: 32px; }
 .compare { width: 100%; margin: 28px 0 0; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .compare col.compare__label { width: 9.5rem; }
@@ -35,10 +41,10 @@ export const STYLE = `
 .compare thead th { padding-top: 12px; padding-bottom: 12px; border-top: 0; color: #8a8b90; font-size: 13px; font-weight: 500; letter-spacing: 0.01em; }
 .compare tbody th { color: #f2f2ef; font-weight: 500; }
 .compare td { color: #9c9da2; }
-.compare .hex { padding-left: 18px; background: rgba(242, 242, 239, 0.035); color: #e6e7e9; }
+.compare .hex { padding-left: 18px; background: var(--wash); color: #e6e7e9; }
 .compare thead .hex { border-radius: 12px 12px 0 0; color: #f2f2ef; }
 .compare__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
-.compare__brand svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.compare__brand svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 12; stroke-linejoin: miter; stroke-miterlimit: 10; }
 .compare__brand .core { fill: currentColor; stroke: none; }
 .compare code { white-space: nowrap; }
 .compare--plain td { color: #b4b5ba; }
@@ -53,19 +59,21 @@ export const STYLE = `
 .row__value { display: grid; min-width: 0; gap: 4px; text-wrap: pretty; }
 .row__value small { color: #8a8b90; font-size: 14px; }
 .cmd { display: block; overflow-x: auto; padding: 0; border: 0; background: none; color: #d6d7db; font: 13px/1.6 ${MONO}; white-space: pre; scrollbar-width: none; }
-.copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid rgba(242, 242, 239, 0.14); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
+.copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid var(--ground-edge); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
 .copy[hidden] { display: none; }
 a.copy { text-decoration: none; }
-.copy:hover { border-color: rgba(242, 242, 239, 0.3); background: rgba(242, 242, 239, 0.06); }
+.copy:hover { border-color: var(--ground-edge-strong); background: var(--surface); }
 .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .copy svg + svg, .copy[data-copied] svg:first-child { display: none; }
 .copy[data-copied] svg + svg { display: block; }
-.block { margin: 20px 0 0; overflow-x: auto; padding: 16px 18px; border: 1px solid var(--edge); border-radius: 13px; background: rgba(242, 242, 239, 0.025); color: #d6d7db; font: 13px/1.7 ${MONO}; }
+.block { margin: 20px 0 0; overflow-x: auto; padding: 16px 18px; border: 1px solid var(--edge); border-radius: 13px; background: var(--wash-faint); color: #d6d7db; font: 13px/1.7 ${MONO}; }
 .block code { padding: 0; border: 0; background: none; font: inherit; white-space: pre; }
 .block .dim { color: #6f7075; }
 .questions h3 { margin: 26px 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .questions p { margin: 0; max-width: 38em; color: #b4b5ba; text-wrap: pretty; }
-.intent .about { margin-top: 64px; font-size: 14px; }
+/* The page ends where its last section ends: the footer under it (public/site-footer.css) has the links to the other
+   pages, and its own 36 px above them, as on the home page. */
+main { padding-bottom: 0; }
 @media (max-width: 640px) {
   .compare, .compare tbody, .compare tr, .compare th, .compare td { display: block; width: auto; }
   .compare colgroup, .compare thead { display: none; }
@@ -143,22 +151,3 @@ export function download(href: string, name: string): string {
 }
 
 export const GET_HEX = `<div class="actions"><a class="button button--primary" href="${withBase("/")}">Get Hex</a><a class="button button--secondary" href="https://github.com/anomalyco/hex">Source on GitHub</a></div>`
-
-// The other pages, linked at the foot of each.
-export function about(current: string): string {
-  const links: [href: string, label: string][] = [
-    [withBase("/"), "Hex for Mac, Windows, and Linux"],
-    [withBase("/meetings/"), "Meetings"],
-    [withBase("/mcp"), "MCP"],
-    [withBase("/mac"), "Mac"],
-    [withBase("/windows"), "Windows"],
-    [withBase("/linux"), "Linux"],
-    [withBase("/vs-wispr-flow"), "Hex vs Wispr Flow"],
-    [withBase("/vs-superwhisper"), "Hex vs Superwhisper"],
-    [withBase("/vs-granola"), "Hex vs Granola"],
-  ]
-  return `<section class="about">\n<p>${links
-    .filter(([href]) => href !== current)
-    .map(([href, label]) => `<a href="${href}">${label}</a>`)
-    .join(" · ")}</p>\n</section>`
-}

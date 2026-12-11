@@ -3,6 +3,9 @@
 // registry (src/labs/web.rs in the app), so a lab's title, line, group, and
 // OSes are never copied by hand; scripts/labs.ts writes the pages at build.
 import { DEV_DOWNLOAD_PATH, withBase } from "./base"
+import { siteFooter } from "./footer"
+import { TONES } from "./tones"
+import { ANOMALY_GITHUB, ANOMALY_NAV } from "./nav"
 
 export type Os = "macos" | "windows" | "linux"
 
@@ -83,25 +86,49 @@ export function cardVersion(lab: Lab): string {
 export const cardPath = (lab: Lab) => withBase(`/labs/${lab.id}.png?v=${cardVersion(lab)}`)
 export const INDEX_PATH = withBase("/labs")
 export const INDEX_CARD_PATH = withBase("/labs.png")
-const LABS = { crumb: { href: INDEX_PATH, label: "Labs" } }
 
 const STYLE = `
-:root { color-scheme: only dark; }
+:root { color-scheme: only dark;
+  ${TONES}
+}
+html { background: #070707; }
 * { box-sizing: border-box; }
+@view-transition { navigation: auto; }
+.anomaly-nav-home { view-transition-name: anomaly-nav-home; }
+.anomaly-github { view-transition-name: anomaly-github; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 50% -10%, rgba(255,255,255,0.06), transparent 520px), #070707; color: #f2f2ef; font: 16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-header { max-width: 720px; margin: 0 auto; padding: 28px 24px 0; display: flex; align-items: center; gap: 10px; font-weight: 600; }
-header a { text-decoration: none; display: inline-flex; align-items: center; gap: 10px; }
-header svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
-header svg .core { fill: currentColor; stroke: none; }
-header .crumb { color: #8a8b90; font-weight: 500; }
+/* The landing page's header, on a static page: the Hex lockup at the window's top-left
+   and the GitHub mark at its top-right, per the Anomaly placement rule
+   (23.5 px and 27.5 px at 641 px and wider, 16 px and 18 px at 640 px and
+   narrower). The header spans the window, so nothing has to cancel a column. */
+/* The row stays at the top of the window (the kit fixes the navigation and the GitHub mark): the header keeps the height they gave it, and the ground
+   that comes in behind the row on scroll is the page's #070707. */
+.header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; min-height: 75.5px; padding: 23.5px 27.5px 24px 23.5px; }
+/* (The softer ground, data-ground="soft" in the markup: the page's colour at 84 % where the kit has 76 %, so the white headline is calm as it passes under the row.) */
+.anomaly-nav { --anomaly-ground: #070707; --anomaly-ground-tint: 84%; }
+/* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
+html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
+.header__brand { display: flex; align-items: center; }
+/* The mark's centre is on the lockup's row: 37.5 px from the top (27.5 px for a mark of 20 px: 4 px under the row's top). */
+.header__tools { display: flex; align-items: center; gap: 1rem; margin-top: 4px; }
+@media (max-width: 40rem) {
+  .header { min-height: 64px; padding: 16px 16px 24px 16px; }
+  .header__tools { margin-top: 2px; }
+  .header .anomaly-nav { --anomaly-h: 24px; }
+}
 main { max-width: 720px; margin: 0 auto; padding: 72px 24px 96px; }
+/* A page that starts with an eyebrow puts its title on the same line as a page
+   that starts with its title: the eyebrow takes the first 14 + 21.7 px of it. */
+main.main--eyebrow { padding-top: 36.3px; }
 .eyebrow { margin: 0 0 14px; color: #8a8b90; font-size: 14px; font-weight: 500; letter-spacing: 0.01em; }
 h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.04; text-wrap: balance; }
 .summary { margin: 18px 0 0; color: #b4b5ba; font-size: 20px; line-height: 1.45; max-width: 32em; text-wrap: pretty; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 40px 0 0; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border-radius: 999px; font-weight: 600; text-decoration: none; transition: background-color 120ms ease, border-color 120ms ease; }
-.button--primary { background: #f2f2ef; color: #070707; }
+.button--primary { background: var(--paper); color: #070707; }
 .button--primary:hover { background: #ffffff; }
 .button--secondary { border: 1px solid #2c2d31; background: #121214; }
 .button--secondary:hover { border-color: #46474d; }
@@ -109,9 +136,10 @@ h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spac
 .note { margin: 18px 0 0; color: #8a8b90; font-size: 15px; max-width: 36em; }
 .note a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .note a:hover { text-decoration-color: currentColor; }
-code { white-space: nowrap; font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6d7db; background: #141416; border: 1px solid #222326; border-radius: 6px; padding: 2px 6px; }
-.about { margin: 56px 0 0; padding: 24px 0 0; border-top: 1px solid #1d1e21; color: #8a8b90; font-size: 15px; }
-.about p { margin: 0 0 8px; }
+code { white-space: nowrap; font: 14px "OpenMono", ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6d7db; background: #141416; border: 1px solid #222326; border-radius: 6px; padding: 2px 6px; }
+/* A page's last line: a link that belongs to its subject and is not in the footer (a lab's way to every lab). */
+.about { margin: 24px 0 0; color: #8a8b90; font-size: 15px; }
+.about p { margin: 0; }
 ol { list-style: none; margin: 40px 0 0; padding: 0; }
 li { border-top: 1px solid #1d1e21; }
 li a { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; padding: 18px 0; text-decoration: none; }
@@ -122,18 +150,23 @@ li a:hover .title { text-decoration: underline; text-decoration-color: #4a4b50; 
 .index-intro { margin: 18px 0 0; color: #b4b5ba; font-size: 18px; max-width: 34em; }
 `
 
-// Hex's mark, as the home page draws it (src/App.tsx): two rings and a solid core.
-export const MARK = `<svg aria-hidden="true" viewBox="0 0 64 64"><path d="M32 4 57 18.5v27L32 60 7 45.5v-27Z"/><path d="M32 15 48 24.25v15.5L32 49l-16-9.25v-15.5Z"/><path class="core" d="m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"/></svg>`
+// Hex's mark, as the navigation draws it (the kit's logo-hex.svg): the hexagon with the sound bars, in a square box
+// (its ink 0.88 of the box's height, in its middle).
+export const MARK = `<svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9"><polygon points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="core" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg>`
 
 export type Meta = { title: string; description: string; url: string; image: string; imageAlt: string; jsonLd?: unknown }
 
-function head(origin: string, meta: Meta, style: string): string {
+function head(origin: string, meta: Meta, style: string, code: boolean): string {
   const url = `${origin}${meta.url.slice("/hex".length)}`
   const image = `${origin}${meta.image.slice("/hex".length)}`
   const tags = [
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
     `<meta name="theme-color" content="#070707">`,
+    `<meta name="color-scheme" content="dark">`,
+    // As on the landing page: hold the first frame (and the transition's new
+    // snapshot) until the header's markup is parsed.
+    `<link rel="expect" href="#header" blocking="render">`,
     `<title>${escape(meta.title)}</title>`,
     `<meta name="description" content="${escape(meta.description)}">`,
     `<link rel="canonical" href="${escape(url)}">`,
@@ -153,26 +186,43 @@ function head(origin: string, meta: Meta, style: string): string {
     `<meta name="twitter:description" content="${escape(meta.description)}">`,
     `<meta name="twitter:image" content="${escape(image)}">`,
     `<meta name="twitter:image:alt" content="${escape(meta.imageAlt)}">`,
-    `<link rel="icon" href="${withBase("/favicon.svg")}" type="image/svg+xml">`,
+    `<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">`,
+    `<link rel="icon" type="image/svg+xml" href="/hex/favicon-dark.svg?v=20261208b" media="(prefers-color-scheme: dark)">`,
+    `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32.png?v=20261208b" media="(prefers-color-scheme: light)">`,
+    `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">`,
+    // The mono face (OpenMono, public/fonts/). A page that has code asks for its Regular with the page.
+    ...(code ? [`<link rel="preload" as="font" type="font/woff2" crossorigin href="${withBase("/fonts/openmono-400-basic.woff2")}">`] : []),
+    `<link rel="stylesheet" href="${withBase("/fonts/openmono.css")}">`,
+    `<link rel="stylesheet" href="${withBase("/brand/anomaly-nav/anomaly-nav.css")}">`,
+    `<link rel="stylesheet" href="${withBase("/site-footer.css")}">`,
+    // Warm the landing page, so going back to it is as quick as the switch.
+    `<link rel="prefetch" href="${withBase("/")}">`,
+    `<script src="${withBase("/brand/anomaly-nav/anomaly-nav.js")}" defer></script>`,
+    `<script src="${withBase("/brand/anomaly-nav/anomaly-brand-menu.js")}" defer data-manifest="brand-menu-hex.json"></script>`,
     ...(meta.jsonLd === undefined ? [] : [`<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`]),
     `<style>${STYLE}${style}</style>`,
   ]
   return tags.join("\n")
 }
 
-// A static page in the Labs pages' look: the Hex mark and a crumb, then the body.
-// The iPhone pages (src/iphone.ts) use it too, with their own crumb and styles.
-export function shell(origin: string, meta: Meta, body: string, page: { crumb: { href: string; label: string }; style?: string } = LABS): string {
+// A static page in the Labs pages' look: the landing page's header (the Hex
+// lockup, the GitHub mark), the body, then the one shared footer (src/footer.ts).
+// The iPhone pages (src/iphone.ts) use it too, with their own styles.
+export function shell(origin: string, meta: Meta, body: string, page: { style?: string } = {}): string {
   return `<!doctype html>
 <html lang="en">
 <head>
-${head(origin, meta, page.style ?? "")}
+${head(origin, meta, page.style ?? "", /<(?:code|pre)[\s>]/.test(body))}
 </head>
 <body>
-<header><a href="${withBase("/")}">${MARK}<span>Hex</span></a><span class="crumb">/</span><a class="crumb" href="${page.crumb.href}">${escape(page.crumb.label)}</a></header>
-<main>
+<header class="header" id="header">
+<div class="header__brand">${ANOMALY_NAV}</div>
+<div class="header__tools"><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span aria-hidden="true">${ANOMALY_GITHUB}</span></a></div>
+</header>
+<main${body.slice(0, body.indexOf("<h1")).includes('class="eyebrow"') ? ' class="main--eyebrow"' : ""}>
 ${body}
 </main>
+${siteFooter(meta.url)}
 </body>
 </html>
 `
@@ -207,8 +257,7 @@ export function renderLab(lab: Lab, channel: Channel, origin: string): string {
 <p class="note">${get.where}</p>
 <p class="note">${first} Or run <code>hex labs on ${escape(lab.id)}</code>.</p>
 <section class="about">
-<p>Labs are features we're trying out, each off until you turn it on in Settings › Labs.</p>
-<p><a href="${INDEX_PATH}">Every lab</a></p>
+<p>Labs are features we're trying out, each off until you turn it on in Settings › Labs. <a href="${INDEX_PATH}">Every lab</a></p>
 </section>`
   return shell(
     origin,
@@ -220,6 +269,8 @@ export function renderLab(lab: Lab, channel: Channel, origin: string): string {
       imageAlt: `Hex Labs: ${lab.title}. ${cardLine(lab.summary)}`,
     },
     body,
+    // (The page ends at its last line, 36 px above the footer's links, as the home page does.)
+    { style: "main { padding-bottom: 0; }\n" },
   )
 }
 

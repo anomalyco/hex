@@ -1,0 +1,107 @@
+/* The site footer, under every page: the row of pages, the comparisons, a
+   48 px spacer, then the Anomaly signature. This is the only copy of these
+   styles (src/footer.ts builds the matching markup): the landing page links it
+   from index.html, the static pages from the src/labs.ts shell, and Meetings
+   from src/meetings-page.ts at build. */
+.site-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  width: min(100% - 2.5rem, 42.5rem);
+  margin: 0 auto;
+  padding: 2.25rem 1.1rem 4rem;
+}
+
+.site-footer__links {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  /* (Eleven links in one line at this width: with Hex, the home page, the first, 1.25rem between them no longer fits.) */
+  gap: 0.5rem 1.125rem;
+  color: #909090;
+  font-size: 0.8125rem;
+  line-height: 1.5rem;
+}
+
+.site-footer__links a {
+  color: inherit;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+
+.site-footer__links a:hover {
+  color: #f2f2ef;
+}
+
+/* The page you are on: the stronger text colour. The footer had no current
+   style before; this is the one its hover uses. */
+.site-footer__links a[aria-current="page"] {
+  color: #f2f2ef;
+}
+
+/* The comparisons sit under the main links, quieter and centered. The row's own
+   margin plus .copyright's below make the 28 px the footer's old gap gave. */
+.site-footer__links--compare {
+  justify-content: center;
+  gap: 0.5rem 1.75rem;
+  margin-top: 0.75rem;
+  color: #6f6f6f;
+}
+
+@media (max-width: 34rem) {
+  .site-footer__links {
+    justify-content: center;
+  }
+}
+
+/* 48 px more between the comparisons and the signature than before: the space
+   from the comparisons' bottom to the signature's top grows from 8 px to 56 px. */
+.site-footer__spacer {
+  height: 48px;
+}
+
+.site-footer a:focus-visible {
+  border-radius: 0.2rem;
+  outline: 2px solid #a9b9ff;
+  outline-offset: 3px;
+}
+
+.copyright {
+  position: relative;
+  margin-top: 1.75rem;
+  color: #909090;
+  font-size: 0.8125rem;
+  line-height: 1.5rem;
+}
+
+.copyright img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.copyright p {
+  position: relative;
+  margin: 0;
+}
+
+.copyright a {
+  color: inherit;
+  text-decoration: underline rgba(255, 255, 255, 0.2);
+  text-underline-offset: 2px;
+}
+
+.copyright a:hover,
+.copyright a[aria-current="page"] {
+  color: #f2f2ef;
+}
+
+/* The landing page's footer is one HTML string (src/footer.ts), so React renders
+   it through a host that adds no box of its own. */
+.site-footer-host {
+  display: contents;
+}

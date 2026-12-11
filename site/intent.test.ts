@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { COMPARISONS, GRANOLA, renderComparison, SUPERWHISPER, WISPR_FLOW } from "./src/compare"
+import { nextComparison, siteFooter } from "./src/footer"
 import { LINUX_PATH, renderLinux } from "./src/linux"
 import { MAC_PATH, renderMac } from "./src/mac"
 import { renderWindows, WINDOWS_PATH } from "./src/windows"
@@ -57,7 +58,8 @@ test("each comparison is prerendered with its canonical, social tags, and a card
     expect(page).toContain(`<meta property="og:url" content="${url}">`)
     expect(page).toContain(`<meta property="og:image" content="${url}.png">`)
     expect(page).toContain('<meta name="twitter:card" content="summary_large_image">')
-    expect(page).toContain(`<h1 class="vs__title">Hex <span class="vs__vs">vs</span> ${comparison.name}</h1>`)
+    // (The name is a link to the next comparison: the test below.)
+    expect(text(page.match(/<h1 class="vs__title">.*?<\/h1>/s)?.[0] ?? "")).toBe(`Hex vs ${comparison.name}`)
     // Room for header art: none until a comparison sets it.
     expect(page).not.toContain("vs__art\"")
     expect(renderComparison({ ...comparison, art: { src: "/hex/vs.webp", alt: "Hex versus", width: 1440, height: 640 } }, ORIGIN)).toContain('<figure class="vs__art"><img src="/hex/vs.webp"')
@@ -91,7 +93,8 @@ test("the comparisons state the facts each side's pages state", () => {
   // Both record without a bot; the page must not claim Granola joins the call.
   expect(granola).not.toMatch(/Granola (joins|sends a bot|uses a bot)/)
   for (const page of [wispr, superwhisper, granola]) {
-    expect(page).toContain("Mac, Windows, and Linux")
+    // (The footer names each platform's page.)
+    for (const platform of ["Mac", "Windows", "Linux"]) expect(page).toContain(platform)
     expect(page).not.toContain("—")
   }
 })
@@ -106,8 +109,9 @@ test("the Linux page offers this release's commands and every desktop's path", (
   for (const phrase of ["anomaly.hex:dictation", "dbus-update-activation-environment", "wtype", "RemoteDesktop portal", "GlobalShortcuts portal", "Ctrl+Alt+Space", "AVX2", "glibc 2.36", "PipeWire", "Vulkan"]) {
     expect(page).toContain(phrase)
   }
-  // Copy buttons stay hidden until the page's one script shows them.
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  // Copy buttons stay hidden until the page's one script shows them; the nav's
+  // A is the page's other button and is always visible.
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(4)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)
@@ -125,7 +129,7 @@ test("the Windows page offers this release's installers and command, and every W
     expect(page).toContain(phrase)
   }
   // The download links work without scripts; only the copy button waits for one.
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(1)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)
@@ -142,7 +146,7 @@ test("the Mac page offers this release's DMG and Homebrew, and the Mac's models 
   for (const phrase of ["Apple silicon", "macOS 15", "Parakeet", "Whisper", "Apple Speech", "GGUF", "Core Audio process tap", "ScreenCaptureKit", "Annotate", "/hex/iphone", "Option-Shift-V", "hex mcp"]) {
     expect(page).toContain(phrase)
   }
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(1)
   expect(page.match(/<h1[ >]/g)).toHaveLength(1)
   expectFaqVisible(page)
@@ -163,6 +167,23 @@ test("the Meetings build adds the crawlable section, title, and FAQ to the showc
   expect(() => finishMeetings("<html><head></head><body></body></html>", ORIGIN)).toThrow()
 })
 
+test("the other product's name in each comparison's headline links to the next comparison, and the last to the first", () => {
+  const order = [...siteFooter().matchAll(/<a href="(\/hex\/vs-[a-z-]+)">(Hex vs [^<]+)<\/a>/g)].map((m) => ({ href: m[1], label: m[2] }))
+  // The cycle is the footer's list, and every comparison page is in it.
+  expect(order.map((entry) => entry.href)).toEqual(COMPARISONS.map((comparison) => comparison.path))
+  COMPARISONS.forEach((comparison, i) => {
+    const next = order[(i + 1) % order.length]
+    expect(nextComparison(comparison.path)).toEqual(next)
+    const h1 = renderComparison(comparison, ORIGIN).match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1] ?? ""
+    expect(h1).toBe(
+      `Hex <span class="vs__vs">vs</span> <a class="vs__next" href="${next.href}" title="Next comparison: ${next.label}" aria-label="${comparison.name}. Next comparison: ${next.label}">${comparison.name}</a>`,
+    )
+  })
+  expect(order.length).toBe(3)
+  expect(nextComparison("/hex/vs-granola")?.href).toBe("/hex/vs-wispr-flow")
+  expect(nextComparison("/hex/mac")).toBeUndefined()
+})
+
 const PAGES = ["/hex/mac", "/hex/windows", "/hex/linux", "/hex/vs-wispr-flow", "/hex/vs-superwhisper", "/hex/vs-granola"]
 
 test("the landing page's footer and the agent files link every new page", () => {
@@ -174,22 +195,34 @@ test("the landing page's footer and the agent files link every new page", () => 
     const body = read(file)
     for (const page of PAGES) expect(body).toContain(`https://anoma.ly${page}`)
   }
-  // Every page links every other at its foot.
+  // Every page links every other, and the home page, from the shared footer and
+  // nowhere else: the row of links each page had above it is gone.
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    const about = page.slice(page.indexOf('<section class="about">'))
-    expect(about.match(/<a href="\/hex\/(mac|windows|linux|vs-[a-z-]+)"/g)?.length).toBe(PAGES.length - 1)
+    expect(page).not.toContain('<section class="about">')
+    const foot = page.slice(page.indexOf("<footer"))
+    for (const href of ["/hex/", "/hex/meetings/", "/hex/mcp", ...PAGES]) expect(foot).toContain(`<a href="${href}"`)
   }
   expect(read("./scripts/build.ts")).toContain("scripts/pages.ts")
   expect([MAC_PATH, WINDOWS_PATH, LINUX_PATH]).toEqual(["/hex/mac", "/hex/windows", "/hex/linux"])
 })
 
-test("every page draws Hex's real mark: two rings and a solid core", () => {
-  const core = "m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"
-  expect(read("./src/App.tsx")).toContain(core)
-  expect(read("./public/favicon.svg")).toContain(core)
+test("every page draws Hex's real mark: the Hex lockup from the nav kit, with no Anomaly A, divider or product switcher", () => {
+  const gone = ['class="anomaly-nav-a"', 'class="anomaly-nav-mark"', 'class="anomaly-nav-bar"', 'class="anomaly-switcher"', 'popovertarget="anomaly-switcher"', 'aria-controls="anomaly-switcher"']
+  // The tab icon is the kit's Hex logo, dark ink for a light tab strip and
+  // light ink for a dark one.
+  const favicon = read("./public/favicon.svg")
+  expect(favicon).toContain("@media (prefers-color-scheme: dark)")
+  expect(favicon).toContain('stroke="#0a0a0a"')
+  expect(favicon).toContain('stroke="#fafafa"')
+  const nav = read("./src/nav.ts")
+  for (const part of gone) expect({ part, nav: nav.includes(part) }).toEqual({ part, nav: false })
+  expect(nav).toContain('data-anomaly-nav data-avoid data-ground="soft"><span class="anomaly-nav-ground" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><a class="anomaly-nav-home" href="${BASE_PATH}/" aria-label="Hex home" aria-haspopup="menu" style="--slot:2.5747">')
+  expect(nav).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
+  expect(read("./src/App.tsx")).toContain("ANOMALY_NAV")
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    expect(page).toContain(`<path class="core" d="${core}"/>`)
-    expect(page).toContain('<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">')
+    for (const part of gone) expect({ part, page: page.includes(part) }).toEqual({ part, page: false })
+    expect(page).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
+    expect(page).toContain('<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">')
   }
 })
 
