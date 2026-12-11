@@ -4,6 +4,8 @@
 //! breath they can append one nobody said. Whisper in Turkish adds a thanks
 //! for watching, or the subtitle editor's credit (#1770), and in Russian it
 //! adds "Продолжение следует" or one of the subtitle community's credits.
+//! In Norwegian it credits the subtitler Nicolai Winther or AI-Media, or
+//! thanks the viewer for watching (#3883).
 //! Only a credit at the very end is removed; the same words anywhere else are
 //! kept. The thanks is a real sentence too, so a dictation that genuinely ends
 //! with it loses it.
@@ -45,6 +47,12 @@ const CREDITS: &[&str] = &[
     "未完待續",
     "优优独播剧场",
     "優優獨播劇場",
+    // The longer Norwegian credit comes first so its "Norsk" goes with it.
+    "Norsk teksting av Nicolai Winther",
+    "Teksting av Nicolai Winther",
+    "Tekstet av Nicolai Winther",
+    "Undertekster av AI-Media",
+    "Takk for at du så på",
 ];
 
 /// A combining mark such as the dot Turkish lowercasing leaves behind (`İ`
@@ -317,6 +325,31 @@ mod tests {
             None
         );
         assert_eq!(strip("Субтитры сделал DimaTorzok для этого видео."), None);
+    }
+
+    #[test]
+    fn a_norwegian_subtitle_credit_is_removed() {
+        assert_eq!(
+            strip("Møtet er flyttet. Teksting av Nicolai Winther"),
+            Some(("Møtet er flyttet.".into(), 4))
+        );
+        assert_eq!(
+            strip("Møtet er flyttet. Norsk teksting av Nicolai Winther."),
+            Some(("Møtet er flyttet.".into(), 5))
+        );
+        assert_eq!(
+            strip("Møtet er flyttet, tekstet av nicolai winther"),
+            Some(("Møtet er flyttet".into(), 4))
+        );
+        assert_eq!(
+            strip("Møtet er flyttet. Undertekster av AI-Media"),
+            Some(("Møtet er flyttet.".into(), 4))
+        );
+        assert_eq!(
+            strip("Møtet er flyttet. TAKK FOR AT DU SÅ PÅ!"),
+            Some(("Møtet er flyttet.".into(), 6))
+        );
+        assert_eq!(strip("Teksting av Nicolai Winther er ikke noe jeg sa."), None);
     }
 
     #[test]
