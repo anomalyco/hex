@@ -41,8 +41,9 @@ pub fn interleave(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
     let Some(first) = addresses.first() else {
         return Vec::new();
     };
-    let (mut preferred, mut other): (Vec<_>, Vec<_>) = addresses
+    let (mut preferred, mut other): (Vec<SocketAddr>, Vec<SocketAddr>) = addresses
         .iter()
+        .copied()
         .partition(|address| address.is_ipv6() == first.is_ipv6());
     preferred.reverse();
     other.reverse();
