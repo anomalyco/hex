@@ -1472,6 +1472,7 @@ mod tests {
             site: None,
             application_name: Some("Slack".into()),
             call: None,
+            web_app: None,
         }
     }
 
@@ -1489,6 +1490,7 @@ mod tests {
             site: None,
             application_name: Some("Brave Browser".into()),
             call: None,
+            web_app: None,
         }
     }
 
