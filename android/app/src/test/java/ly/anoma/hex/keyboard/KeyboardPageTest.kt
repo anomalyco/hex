@@ -155,7 +155,7 @@ class KeyboardPageTest {
     @Test fun noSymbolIsDrawnOnTwoLetterKeys() {
         // With both labs on, every letter key's corner is a symbol and no mark lands on two keys, on every
         // layout and for every currency d can hold: r's = is no longer j's too.
-        val currencies = listOf<Char?>(null) + listOf("GBP", "EUR", "JPY", "CNY", "INR", "PHP", "KRW", "RUB", "UAH")
+        val currencies = listOf<Char?>(null) + listOf("GBP", "EUR", "JPY", "CNY", "INR", "PHP", "KRW", "RUB", "UAH", "TRY")
             .map { LocalCurrency.symbol(it) }
         for (language in Spoken.entries) for (currency in currencies) {
             val shown = letterHints(page(numberRow = true, language = language).copy(currency = currency))

@@ -9,7 +9,8 @@ import java.util.Locale
  * never changes with the phone's language; no country, no currency, an unknown one and USD keep $. */
 internal object LocalCurrency {
     private val symbols = mapOf("GBP" to '£', "EUR" to '€', "JPY" to '¥', "CNY" to '¥', "INR" to '₹',
-        "PHP" to '₱', "KRW" to '₩', "RUB" to '₽', "UAH" to '₴')
+        "PHP" to '₱', "KRW" to '₩', "RUB" to '₽', "UAH" to '₴',
+        "TRY" to '₺')
 
     /** [currencyCode]'s symbol, or null when Hex has none for it. */
     fun symbol(currencyCode: String): Char? = symbols[currencyCode]
