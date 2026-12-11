@@ -111,19 +111,20 @@ export default function App() {
         </div>
 
         <section className="hero">
-          <div className="hero__copy">
+          {/* (The headline's own lengths, in ems, for the line and for the gaps round it: src/styles.css.) */}
+          <div
+            className="hero__copy"
+            style={
+              { "--ink-a": headline.ink[0], "--ink-l": headline.ink[1], "--ink-r": headline.ink[2], "--ink-z": headline.ink[3], "--line-em": headline.width } as CSSProperties
+            }
+          >
             {/* The key sits in the headline, between its two halves. It is the h1's
                 sibling, not its child, so the heading's text is the headline's
                 words alone; the h1 is a subgrid of this line and the key takes
                 the middle track. The show's cards keep clear of the h1 and of
                 the paragraph, not of the whole copy: the h1 gets smaller when
                 the key has gone, and the cards take that room. */}
-            <div
-              className="hero__line"
-              style={
-                { "--ink-a": headline.ink[0], "--ink-l": headline.ink[1], "--ink-r": headline.ink[2], "--ink-z": headline.ink[3], "--line-em": headline.width } as CSSProperties
-              }
-            >
+            <div className="hero__line">
               <h1 aria-label={`${headline.left.join(" ")} ${headline.right.join(" ")}`} data-avoid>
                 <Half words={headline.left} from={0} /> <Half words={headline.right} from={headline.left.length} />
               </h1>
