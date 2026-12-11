@@ -64,9 +64,12 @@ pub fn vocabulary_use_for_architecture(architecture: &str) -> VocabularyUse {
 
 /// Whether an architecture's runs report the language they heard when none
 /// was asked for (transcribe.cpp's `transcribe_detected_language`). Cohere
-/// Transcribe 2's family passes the field along but never fills it.
+/// Transcribe 2 reports it since the allowed-languages pin (e5570b1e).
 pub fn reports_language_for_architecture(architecture: &str) -> bool {
-    matches!(architecture, "whisper" | "qwen3_asr" | "sensevoice")
+    matches!(
+        architecture,
+        "whisper" | "qwen3_asr" | "cohere_v2" | "sensevoice"
+    )
 }
 
 /// Wire label for [`VocabularyUse`] in `hex model list`.

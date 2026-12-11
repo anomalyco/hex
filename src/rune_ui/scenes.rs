@@ -290,14 +290,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.dictation_style_choice = crate::app_settings::DictationStyle::Notes;
         ui.pane = Pane::Output;
     }),
-    // Cohere Transcribe 2 on Auto doesn't say which language it heard:
+    // Parakeet v3 on Auto doesn't say which language it heard:
     // Clean up what I say's switch shows off and disabled, and a note under
     // its card says why.
     ("output-cleanup-blocked", |ui| {
         *ui = portal_fixture();
         output::fixture(ui);
         ui.settings.transcription.model =
-            crate::transcription::models::TranscriptionModelId::CohereTranscribe2;
+            crate::transcription::models::TranscriptionModelId::ParakeetV3;
         ui.settings.transcription.language = crate::transcription::models::AUTO_LANGUAGE.into();
         ui.pane = Pane::Output;
     }),
