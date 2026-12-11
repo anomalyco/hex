@@ -415,6 +415,22 @@ class KeyboardAuditFixesTest {
         assertEquals("L'homme ", fr.editor.text.toString())
     }
 
+    // Labs › Keyboard › Smart quotes: a quote before a digit stands for dropped digits, so it closes ("anni ’80"),
+    // while a quote before a word still opens.
+    @Test fun aDecadesQuoteClosesOnceItsDigitIsTyped() {
+        val it = Harness("anni ", lang = Spoken.Italian)
+        it.prefs.smartQuotes = true
+        it.engine.quote('\'')
+        assertEquals("anni ‘", it.editor.text.toString())
+        it.engine.type("8"); it.engine.type("0")
+        assertEquals("anni ’80", it.editor.text.toString())
+        val en = Harness("he said ")
+        en.prefs.smartQuotes = true
+        en.engine.quote('\'')
+        en.tap("hi")
+        assertEquals("he said ‘hi", en.editor.text.toString())
+    }
+
     @Test fun blockedFixPreservesWordForNextWordRevisionAndSentenceStartSwipeKeepsIPhoneCasing() {
         val h = Harness("Yes ")
         // Suppose user blocked "well" -> something else; "well" must still stay remembered so "well see" -> "we'll see".
