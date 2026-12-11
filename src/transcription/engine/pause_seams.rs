@@ -7,8 +7,11 @@
 //! mark from a real question, so release decodes the audio around that seam
 //! again as one clip: the chunk that asks and the piece after it. Every other
 //! chunk keeps its cached transcript, so one real question early in a long
-//! dictation no longer decodes the whole clip again (#3719).
+//! dictation no longer decodes the whole clip again (#3719). A window whose
+//! new text still ends in a question mark while a piece follows stopped
+//! mid-question too, so it grows by the next piece and decodes again (#3890).
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use transcribe_cpp::CancelToken;
@@ -47,15 +50,51 @@ pub(super) fn seam_windows(texts: &[String], tail_follows: bool) -> Vec<Range<us
     windows
 }
 
+/// Grows `window` by the piece after it, merging the next queued window when
+/// the two now touch. The caller only grows a window that has a piece after
+/// it, and windows are queued in order without overlapping.
+fn grow(window: Range<usize>, queued: &mut VecDeque<Range<usize>>) -> Range<usize> {
+    let mut end = window.end + 1;
+    if let Some(next) = queued.front()
+        && next.start < end
+    {
+        end = end.max(next.end);
+        queued.pop_front();
+    }
+    window.start..end
+}
+
+/// The window to decode instead when `window`'s new `text` still ends in a
+/// question mark while one of the `pieces` follows it: its audio stopped
+/// mid-question again (#3890). `None` keeps `text`; the dictation's own last
+/// piece may end in a real question.
+fn regrow(
+    window: &Range<usize>,
+    text: &str,
+    pieces: usize,
+    queued: &mut VecDeque<Range<usize>>,
+) -> Option<Range<usize>> {
+    (window.end < pieces && asks_at_seam(text)).then(|| grow(window.clone(), queued))
+}
+
+/// Whether `window` takes in the decoded tail after the `count` sealed
+/// chunks, so the tail decode starts at the window's first chunk instead.
+fn reaches_tail(window: &Range<usize>, count: usize) -> bool {
+    window.end > count
+}
+
 impl Worker {
     /// Decodes each of `windows` again and returns the prefix transcripts to
     /// join and where the tail to decode now starts. A window that reaches
     /// the tail moves the tail's start back to the window's first chunk, so
-    /// the tail decode hears that seam whole.
+    /// the tail decode hears that seam whole. A window that still ends in a
+    /// question mark with a piece after it (`tail_follows` counts the tail)
+    /// grows through that piece and decodes again.
     pub(super) fn redecode_seams(
         &mut self,
         prefix: Prefix,
         windows: &[Range<usize>],
+        tail_follows: bool,
         clip: &[f32],
         finish: &PauseChunkFinish,
         cancel: &CancelToken,
@@ -72,9 +111,11 @@ impl Worker {
             return Err("the chunks' audio spans were not kept".into());
         }
         let count = texts.len();
+        let pieces = count + usize::from(tail_follows);
+        let mut queued: VecDeque<Range<usize>> = windows.iter().cloned().collect();
         self.running.enter(cancel);
-        for window in windows {
-            if window.end > count {
+        while let Some(window) = queued.pop_front() {
+            if reaches_tail(&window, count) {
                 // Only the last window can reach the tail.
                 tail_start = spans[window.start].start;
                 texts.truncate(window.start);
@@ -101,7 +142,12 @@ impl Worker {
             if cancel.is_cancelled() {
                 return Err("transcription was abandoned".into());
             }
-            texts[window.start] = drop_silence_phrase(unheard, heard.text).trim().to_string();
+            let text = drop_silence_phrase(unheard, heard.text).trim().to_string();
+            if let Some(grown) = regrow(&window, &text, pieces, &mut queued) {
+                queued.push_front(grown);
+                continue;
+            }
+            texts[window.start] = text;
             for text in &mut texts[window.start + 1..window.end] {
                 text.clear();
             }
@@ -146,5 +192,49 @@ mod tests {
         let plain = pieces(&["we should probably do", "onboarding audits."]);
         assert!(seam_windows(&plain, true).is_empty());
         assert!(seam_windows(&[], true).is_empty());
+    }
+
+    #[test]
+    // Single ranges are the queues under test.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_window_that_still_asks_grows_through_the_next_piece() {
+        // #3890: chunks 0..2 decoded again still ended in `?`, so the next
+        // piece (here the tail at index 2) joins the window.
+        let mut queued = VecDeque::new();
+        assert_eq!(grow(0..2, &mut queued), 0..3);
+
+        // Growing into the next window merges the two.
+        let mut queued = VecDeque::from([2..4, 6..8]);
+        assert_eq!(grow(0..2, &mut queued), 0..4);
+        assert_eq!(queued, [6..8]);
+
+        // A window that does not reach the next one leaves it queued.
+        let mut queued = VecDeque::from([4..6]);
+        assert_eq!(grow(0..2, &mut queued), 0..3);
+        assert_eq!(queued, [4..6]);
+    }
+
+    #[test]
+    // Single ranges are the queues under test.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn only_a_redecode_that_still_asks_before_more_speech_grows() {
+        let mut queued = VecDeque::new();
+        // Two chunks and a tail: chunks 0..2 still ask, so the window takes
+        // the tail (index 2) and the tail decode starts at chunk 0.
+        let asks = "Do you think moving the chart onto the first page?";
+        assert_eq!(regrow(&(0..2), asks, 3, &mut queued), Some(0..3));
+        // Without a tail the window ends the dictation; its `?` is real.
+        assert_eq!(regrow(&(0..2), asks, 2, &mut queued), None);
+        // A grown window that reaches past the two chunks takes the tail.
+        assert!(reaches_tail(&(0..3), 2));
+        assert!(!reaches_tail(&(0..2), 2));
+        // A window that stopped asking keeps its new text.
+        let done = "Did it work? Then send the log.";
+        assert_eq!(regrow(&(0..2), done, 4, &mut queued), None);
+
+        // Growing into a queued window merges the two.
+        let mut queued = VecDeque::from([2..4]);
+        assert_eq!(regrow(&(0..2), "Two? Three?", 5, &mut queued), Some(0..4));
+        assert!(queued.is_empty());
     }
 }
