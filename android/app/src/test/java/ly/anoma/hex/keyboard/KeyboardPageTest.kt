@@ -119,6 +119,18 @@ class KeyboardPageTest {
         assertEquals("*", LetterFeedback.letterSymbol('z', topRow = true)?.toString())
     }
 
+    @Test fun turkishDotlessIHoldsTheTopRowSymbolShiftedOrNot() {
+        // Türkçe Q draws ı where QWERTY draws i, and shift gives it I: both hold i's >, in Gboard's and
+        // SwiftKey's symbols alike. Row 2's dotted i is not on the top row and keeps none.
+        for (c in listOf('ı', 'I')) {
+            assertEquals(">", LetterFeedback.letterSymbol(c, topRow = true)?.toString())
+            assertEquals(">", LetterFeedback.swiftKeySymbol(c, topRow = true)?.toString())
+            assertEquals(">", LetterFeedback.holds(c, "tr", null, symbolsOnLetters = true, topRow = true).first())
+        }
+        assertNull(LetterFeedback.letterSymbol('i', topRow = false))
+        assertNull(LetterFeedback.letterSymbol('İ', topRow = false))
+    }
+
     @Test fun theHomeAndBottomRowsShowGboardsSymbols() {
         // Gboard's English QWERTY: the marks its ?123 page draws on the same rows.
         assertEquals(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")"),
