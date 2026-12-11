@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::watch::{FIRST_FRAME, FirstFrame, HUD_BACKOFF, HUD_BACKOFF_MAX};
+use super::watch::{FIRST_FRAME, FIRST_SURFACE, FirstFrame, HUD_BACKOFF, HUD_BACKOFF_MAX};
 use super::*;
 use crate::rune_hud::dot_scope::Tuning;
 
@@ -422,7 +422,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 fn a_frame_less_start_hides_once() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 7);
+    first_frame.start(start, 7, true);
     let early = first_frame.poll(start + Duration::from_millis(100), 7, None, None);
     assert!(early.hide.is_none());
     assert_eq!(early.reason, None);
@@ -444,7 +444,7 @@ fn a_frame_less_start_hides_once() {
 fn a_new_start_does_not_hide_on_the_previous_reason() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     assert!(
         first_frame
             .poll(start + FIRST_FRAME, 0, None, None)
@@ -454,7 +454,7 @@ fn a_new_start_does_not_hide_on_the_previous_reason() {
     // The last known reason stays in Settings, but it can't hide the next
     // start before that start has had its own first-frame window.
     let next = start + FIRST_FRAME + Duration::from_millis(1);
-    first_frame.start(next, 0);
+    first_frame.start(next, 0, true);
     let tick = first_frame.poll(next + Duration::from_millis(250), 0, None, None);
     assert!(tick.hide.is_none());
     assert!(
@@ -470,9 +470,9 @@ fn a_new_start_does_not_hide_on_the_previous_reason() {
 fn a_second_start_while_pending_restarts_the_attempt() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 5);
+    first_frame.start(start, 5, true);
     let second = start + Duration::from_millis(900);
-    first_frame.start(second, 5);
+    first_frame.start(second, 5, true);
     // 1.5 s after the first start is only 600 ms into the second.
     let early = first_frame.poll(start + FIRST_FRAME, 5, None, None);
     assert!(
@@ -489,7 +489,7 @@ fn a_second_start_while_pending_restarts_the_attempt() {
 fn an_overlay_failure_never_hides_on_its_own() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     // Rune clears the failure it replaced on the overlay thread; a poll right
     // after the start still sees the previous attempt's. A failure is only a
     // reason for Settings and the log: it never hides anything by itself.
@@ -513,7 +513,7 @@ fn an_overlay_failure_never_hides_on_its_own() {
 fn an_attempt_hides_only_once() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     assert!(
         first_frame
             .poll(start + FIRST_FRAME, 0, None, None)
@@ -549,7 +549,7 @@ fn an_attempt_hides_only_once() {
 fn the_next_start_hides_again_after_a_hide() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 3);
+    first_frame.start(start, 3, true);
     assert!(
         first_frame
             .poll(start + FIRST_FRAME, 3, None, None)
@@ -560,7 +560,10 @@ fn the_next_start_hides_again_after_a_hide() {
     // A start during the backoff opens no attempt, so there is no second hide
     // to make: the blocked show builds nothing, and the HUD is shown nothing.
     let during = start + FIRST_FRAME + Duration::from_secs(1);
-    assert!(!first_frame.start(during, 4), "the HUD is backing off");
+    assert!(
+        !first_frame.start(during, 4, true),
+        "the HUD is backing off"
+    );
     assert!(
         first_frame
             .poll(during + FIRST_FRAME, 4, None, None)
@@ -572,7 +575,7 @@ fn the_next_start_hides_again_after_a_hide() {
     // After the cooldown the recovery is per start: that one gets its own hide
     // if it is frame-less too.
     let next = start + FIRST_FRAME + HUD_BACKOFF;
-    assert!(first_frame.start(next, 4), "the cooldown ended");
+    assert!(first_frame.start(next, 4, true), "the cooldown ended");
     assert!(
         first_frame
             .poll(next + FIRST_FRAME, 4, None, None)
@@ -589,7 +592,7 @@ fn the_next_start_hides_again_after_a_hide() {
 fn a_stale_attempts_hide_leaves_a_newer_start_alone() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 4);
+    first_frame.start(start, 4, true);
     let hide = first_frame
         .poll(start + FIRST_FRAME, 4, None, None)
         .hide
@@ -600,7 +603,10 @@ fn a_stale_attempts_hide_leaves_a_newer_start_alone() {
     // over: the stale hide still applies to the attempt that decided it. That
     // is harmless, since the refused start shows nothing (#2175).
     let during = start + FIRST_FRAME + Duration::from_millis(120);
-    assert!(!first_frame.start(during, 4), "the HUD is backing off");
+    assert!(
+        !first_frame.start(during, 4, true),
+        "the HUD is backing off"
+    );
     assert!(
         first_frame.should_apply_hide(hide, 4),
         "no later attempt owns the HUD"
@@ -610,7 +616,7 @@ fn a_stale_attempts_hide_leaves_a_newer_start_alone() {
     // has opened its own attempt: that start re-asserts the HUD, so the stale
     // hide must not run.
     let next = start + FIRST_FRAME + HUD_BACKOFF;
-    assert!(first_frame.start(next, 4), "the cooldown ended");
+    assert!(first_frame.start(next, 4, true), "the cooldown ended");
     assert!(
         !first_frame.should_apply_hide(hide, 4),
         "a later start owns the HUD now"
@@ -632,7 +638,7 @@ fn a_stale_attempts_hide_leaves_a_newer_start_alone() {
 fn a_hide_is_dropped_when_a_frame_presented_after_the_poll() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     let hide = first_frame
         .poll(start + FIRST_FRAME, 0, None, None)
         .hide
@@ -655,7 +661,7 @@ fn a_hide_is_dropped_when_a_frame_presented_after_the_poll() {
 fn a_late_first_frame_keeps_its_backoff_and_its_hud() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     let failed = first_frame.poll(start + FIRST_FRAME, 0, None, None);
     let hide = failed.hide.expect("the attempt presented nothing");
     assert_eq!(failed.backoff, Some(HUD_BACKOFF));
@@ -668,7 +674,7 @@ fn a_late_first_frame_keeps_its_backoff_and_its_hud() {
     assert!(first_frame.backing_off(start + FIRST_FRAME + Duration::from_secs(1)));
     assert!(first_frame.failed(), "the show was still too slow to trust");
     // A dictation during the backoff opens no attempt, so it shows nothing.
-    assert!(!first_frame.start(start + FIRST_FRAME + Duration::from_secs(2), 1));
+    assert!(!first_frame.start(start + FIRST_FRAME + Duration::from_secs(2), 1, true));
 }
 
 /// A blocked show only stops Hex from creating one; it never takes down a HUD a
@@ -701,7 +707,7 @@ fn a_blocked_show_keeps_a_hud_that_is_up() {
 fn a_failed_show_backs_off_for_a_minute() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    assert!(first_frame.start(start, 0));
+    assert!(first_frame.start(start, 0, true));
     let failed = first_frame.poll(start + FIRST_FRAME, 0, None, None);
     assert_eq!(failed.backoff, Some(HUD_BACKOFF));
     assert!(first_frame.backing_off(start + FIRST_FRAME));
@@ -717,13 +723,13 @@ fn a_failed_show_backs_off_for_a_minute() {
 fn show_is_skipped_while_backing_off_and_allowed_after() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     let failed_at = start + FIRST_FRAME;
     first_frame.poll(failed_at, 0, None, None);
-    assert!(!first_frame.start(failed_at + Duration::from_secs(30), 0));
-    assert!(!first_frame.start(failed_at + HUD_BACKOFF - Duration::from_millis(1), 0));
+    assert!(!first_frame.start(failed_at + Duration::from_secs(30), 0, true));
+    assert!(!first_frame.start(failed_at + HUD_BACKOFF - Duration::from_millis(1), 0, true));
     assert!(
-        first_frame.start(failed_at + HUD_BACKOFF, 0),
+        first_frame.start(failed_at + HUD_BACKOFF, 0, true),
         "the cooldown ended"
     );
     assert!(!first_frame.backing_off(failed_at + HUD_BACKOFF));
@@ -737,7 +743,7 @@ fn consecutive_failures_double_up_to_thirty_minutes() {
     let mut cooldowns = Vec::new();
     for _ in 0..7 {
         assert!(
-            first_frame.start(at, 0),
+            first_frame.start(at, 0, true),
             "the cooldown ended before this start"
         );
         let failed_at = at + FIRST_FRAME;
@@ -768,20 +774,20 @@ fn consecutive_failures_double_up_to_thirty_minutes() {
 fn a_success_resets_the_backoff() {
     let mut at = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(at, 0);
+    first_frame.start(at, 0, true);
     assert_eq!(
         first_frame.poll(at + FIRST_FRAME, 0, None, None).backoff,
         Some(HUD_BACKOFF)
     );
     at += FIRST_FRAME + HUD_BACKOFF;
-    assert!(first_frame.start(at, 5));
+    assert!(first_frame.start(at, 5, true));
     let presented = first_frame.poll(at + FIRST_FRAME, 6, None, None);
     assert_eq!(presented.backoff, None);
     assert!(!first_frame.backing_off(at + FIRST_FRAME));
     assert!(!first_frame.failed());
     assert_eq!(first_frame.failed_attempts(), 0);
     at += FIRST_FRAME;
-    first_frame.start(at, 6);
+    first_frame.start(at, 6, true);
     assert_eq!(
         first_frame.poll(at + FIRST_FRAME, 6, None, None).backoff,
         Some(HUD_BACKOFF),
@@ -795,13 +801,13 @@ fn a_success_resets_the_backoff() {
 fn a_failed_attempt_gets_no_second_show_in_its_capture() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     assert!(!first_frame.failed());
     first_frame.poll(start + FIRST_FRAME, 0, None, None);
     assert!(first_frame.failed());
-    assert!(!first_frame.start(start + FIRST_FRAME + Duration::from_secs(1), 0));
+    assert!(!first_frame.start(start + FIRST_FRAME + Duration::from_secs(1), 0, true));
     assert!(first_frame.failed());
-    assert!(first_frame.start(start + FIRST_FRAME + HUD_BACKOFF, 0));
+    assert!(first_frame.start(start + FIRST_FRAME + HUD_BACKOFF, 0, true));
     assert!(!first_frame.failed());
 }
 
@@ -810,7 +816,7 @@ fn a_failed_attempt_gets_no_second_show_in_its_capture() {
 fn a_backing_off_hud_still_reports_its_last_failure() {
     let start = Instant::now();
     let mut first_frame = FirstFrame::default();
-    first_frame.start(start, 0);
+    first_frame.start(start, 0, true);
     first_frame.poll(start + FIRST_FRAME, 0, None, Some("dx12 on NVIDIA"));
     let during = first_frame.poll(
         start + FIRST_FRAME + Duration::from_secs(1),
@@ -828,6 +834,72 @@ fn a_backing_off_hud_still_reports_its_last_failure() {
         during.reason
     );
     assert!(first_frame.backing_off(start + FIRST_FRAME + Duration::from_secs(1)));
+}
+
+/// After an idle the HUD's GPU device is rebuilt and its shaders compiled
+/// before any surface exists, which can take longer than [`FIRST_FRAME`] with
+/// FXC: the first-frame clock starts once the surface appears (#3847).
+#[test]
+fn a_cold_hud_gets_its_first_frame_budget_once_its_surface_appears() {
+    let start = Instant::now();
+    let mut first_frame = FirstFrame::default();
+    first_frame.start(start, 0, false);
+    let building = first_frame.poll(start + FIRST_FRAME, 0, None, None);
+    assert!(building.hide.is_none(), "the surface is still being built");
+    assert_eq!(building.backoff, None);
+    let surfaced = start + Duration::from_secs(3);
+    let early = first_frame.poll(surfaced, 0, None, Some("dx12 on NVIDIA"));
+    assert!(early.hide.is_none());
+    let late = surfaced + FIRST_FRAME - Duration::from_millis(1);
+    let pending = first_frame.poll(late, 0, None, Some("dx12 on NVIDIA"));
+    assert!(pending.hide.is_none());
+    let drew = first_frame.poll(late, 1, None, Some("dx12 on NVIDIA"));
+    assert!(drew.hide.is_none());
+    let resolved = first_frame.poll(surfaced + FIRST_FRAME, 1, None, Some("dx12 on NVIDIA"));
+    assert!(resolved.hide.is_none(), "the cold HUD presented");
+    assert_eq!(resolved.backoff, None);
+    assert!(!first_frame.failed());
+}
+
+/// A surfaced cold HUD that never presents still fails [`FIRST_FRAME`] after
+/// its surface appeared.
+#[test]
+fn a_cold_hud_that_surfaces_but_never_draws_still_backs_off() {
+    let start = Instant::now();
+    let mut first_frame = FirstFrame::default();
+    first_frame.start(start, 0, false);
+    let surfaced = start + Duration::from_secs(2);
+    first_frame.poll(surfaced, 0, None, Some("dx12 on NVIDIA"));
+    let resolved = first_frame.poll(surfaced + FIRST_FRAME, 0, None, None);
+    assert!(resolved.hide.is_some());
+    assert_eq!(resolved.backoff, Some(HUD_BACKOFF));
+}
+
+/// A surface that never appears fails after [`FIRST_SURFACE`], so a HUD that
+/// can't build still backs off (#2175).
+#[test]
+fn a_hud_whose_surface_never_appears_backs_off_after_the_surface_budget() {
+    let start = Instant::now();
+    let mut first_frame = FirstFrame::default();
+    first_frame.start(start, 0, false);
+    let waiting = first_frame.poll(
+        start + FIRST_SURFACE - Duration::from_millis(1),
+        0,
+        None,
+        None,
+    );
+    assert!(waiting.hide.is_none());
+    let resolved = first_frame.poll(start + FIRST_SURFACE, 0, None, None);
+    assert!(resolved.hide.is_some());
+    assert_eq!(resolved.backoff, Some(HUD_BACKOFF));
+    let reason = resolved.reason.unwrap_or_default();
+    assert!(
+        reason.contains(&format!(
+            "in {} ms; surface: none",
+            FIRST_SURFACE.as_millis()
+        )),
+        "{reason}"
+    );
 }
 
 /// `reshow_due` is the recording's own recovery: a HUD Rune declined or Hex hid
@@ -1003,7 +1075,7 @@ fn first_frame_state_machine_transitions() {
     assert!(idle_poll.reason.is_none());
 
     // Idle -> Waiting (attempt 1)
-    assert!(ff.start(t0, 10));
+    assert!(ff.start(t0, 10, true));
     assert!(matches!(
         ff,
         FirstFrame::Waiting {
@@ -1025,7 +1097,7 @@ fn first_frame_state_machine_transitions() {
 
     // Presented -> Waiting (attempt 2) -> Failed (attempt 2)
     let t1 = t0 + FIRST_FRAME;
-    assert!(ff.start(t1, 11));
+    assert!(ff.start(t1, 11, true));
     assert!(matches!(ff, FirstFrame::Waiting { attempt: 2, .. }));
     let fail = ff.poll(t1 + FIRST_FRAME, 11, None, Some("dx12"));
     let hide = fail
@@ -1045,7 +1117,7 @@ fn first_frame_state_machine_transitions() {
 
     // Failed during backoff refuses start and stays Failed
     let t_during = t1 + FIRST_FRAME + Duration::from_secs(5);
-    assert!(!ff.start(t_during, 11));
+    assert!(!ff.start(t_during, 11, true));
     assert!(matches!(
         ff,
         FirstFrame::Failed {
@@ -1057,7 +1129,7 @@ fn first_frame_state_machine_transitions() {
 
     // Failed after backoff -> Waiting (attempt 3), carrying prior failure
     let t2 = t1 + FIRST_FRAME + HUD_BACKOFF;
-    assert!(ff.start(t2, 11));
+    assert!(ff.start(t2, 11, true));
     assert!(matches!(
         ff,
         FirstFrame::Waiting {

@@ -538,6 +538,9 @@ impl Hud {
         #[cfg(target_os = "windows")]
         if starts && let Some(overlay) = &self.this {
             let presents = overlay.surface_stats().totals.presents;
+            // A HUD whose GPU device was dropped while idle has no surface
+            // yet: its first-frame clock waits for one (#3847).
+            let surfaced = overlay.surface_description().is_some();
             let mut watch = self.watch.lock().unwrap_or_else(|error| error.into_inner());
             if watch.position != IndicatorPosition::Hidden {
                 // Every start opens a fresh attempt: its own baseline, clock
@@ -545,7 +548,7 @@ impl Hud {
                 // start (the HUD is backing off) opens none, so there is no
                 // first frame to wait for: its recording spends its one re-ask
                 // up front, and the show below builds nothing (#2175).
-                if !watch.first_frame.start(Instant::now(), presents) {
+                if !watch.first_frame.start(Instant::now(), presents, surfaced) {
                     self.reshown = true;
                 }
             }
