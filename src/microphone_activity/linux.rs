@@ -300,7 +300,7 @@ fn is_hex_output(
 
 /// The parent pid of the running process `pid`, from `/proc`; `None` when it
 /// has exited or its entry cannot be read.
-fn parent_pid(pid: i32) -> Option<i32> {
+pub(super) fn parent_pid(pid: i32) -> Option<i32> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     status
         .lines()
