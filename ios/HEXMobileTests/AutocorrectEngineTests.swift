@@ -349,7 +349,7 @@ final class AutocorrectEngineTests: XCTestCase {
         for (typed, expected) in cases {
             XCTAssertEqual(try typedWithContext(typed, learning: learned), expected, typed)
         }
-        XCTAssertEqual(try typedWithContext("its fine "), "its fine ", "without your history it waits for a clearer next word")
+        XCTAssertEqual(try typedWithContext("for its when "), "for its when ", "without your history the words around it decide alone")
 
         // An undo leans back without blocking "its" for good.
         let undone = TypingLearning.derive(from: fixes + [TypingJournalCorrection(kind: .undone, typed: "it's", final: "its", at: 30)])
