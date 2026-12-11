@@ -42,12 +42,17 @@ pub(super) enum FirstFrame {
     /// No start has opened an attempt yet.
     #[default]
     Idle,
-    /// A show is in flight, waiting up to [`FIRST_FRAME`] for its first present.
-    /// `attempt` tags any recovery hide so a hide decided for an older attempt
-    /// never runs against a HUD a later start showed (#1793).
+    /// A show is in flight, waiting up to [`FIRST_FRAME`] after its surface
+    /// exists for its first present, or up to [`FIRST_SURFACE`] for a surface
+    /// that never appears. `attempt` tags any recovery hide so a hide decided
+    /// for an older attempt never runs against a HUD a later start showed
+    /// (#1793).
     Waiting {
         attempt: u64,
         started: Instant,
+        /// When the attempt first saw the HUD's surface: the start itself when
+        /// the surface already existed, otherwise the first poll that found it.
+        surfaced: Option<Instant>,
         presents: u64,
         /// Carried from an earlier failed attempt until this one resolves.
         prior: Option<PriorFailure>,
@@ -93,9 +98,18 @@ pub(super) struct FirstFrameCheck {
     pub(super) backoff: Option<Duration>,
 }
 
-/// How long a started HUD has to present its first frame.
+/// How long a started HUD has to present its first frame once its surface
+/// exists.
 #[cfg(any(target_os = "windows", test))]
 pub(super) const FIRST_FRAME: Duration = Duration::from_millis(1500);
+
+/// How long a started HUD has to build its surface. After an idle Rune drops
+/// the HUD's GPU device, and the next show builds it and compiles the HUD's
+/// shaders again before any surface exists; with FXC that can take seconds
+/// (#1778, #3847). That build is slow, not stuck, so it is not held to
+/// [`FIRST_FRAME`]; a surface that never appears still fails here.
+#[cfg(any(target_os = "windows", test))]
+pub(super) const FIRST_SURFACE: Duration = Duration::from_secs(15);
 
 /// How long a failed HUD show waits before the HUD is shown again.
 #[cfg(any(target_os = "windows", test))]
@@ -121,8 +135,10 @@ impl FirstFrame {
     /// that can't show is not rebuilt on every dictation (#2175). An attempt
     /// that begins has its own present baseline and clock, its own hide, and no
     /// inherited no-frame decision. A second start while the last attempt still
-    /// runs restarts it.
-    pub(super) fn start(&mut self, at: Instant, presents: u64) -> bool {
+    /// runs restarts it. `surfaced` says whether the HUD's surface already
+    /// exists: if so, the first-frame clock starts now; otherwise it starts
+    /// when a poll first sees the surface.
+    pub(super) fn start(&mut self, at: Instant, presents: u64, surfaced: bool) -> bool {
         if self.backing_off(at) {
             return false;
         }
@@ -140,6 +156,7 @@ impl FirstFrame {
         *self = Self::Waiting {
             attempt,
             started: at,
+            surfaced: surfaced.then_some(at),
             presents,
             prior,
         };
@@ -197,8 +214,11 @@ impl FirstFrame {
         self.current_attempt() == Some(hide.attempt) && hide.presents == presents
     }
 
-    /// One poll: resolves the attempt once `FIRST_FRAME` has passed, then
-    /// decides its one hide and, when it presented nothing, the show backoff.
+    /// One poll: resolves the attempt once [`FIRST_FRAME`] has passed since its
+    /// surface appeared (or since the start, once it presented or Rune
+    /// reported a failure), or once [`FIRST_SURFACE`] has passed with no
+    /// surface; then decides its one hide and, when it presented nothing, the
+    /// show backoff.
     /// Only this attempt's own frame-less resolve hides: Rune's overlay failure
     /// is a reason for Settings and the log, never a hide of its own, since a
     /// failed overlay presents nothing and the frame-less resolve covers it. A
@@ -212,10 +232,35 @@ impl FirstFrame {
         failure: Option<&str>,
         surface: Option<&str>,
     ) -> FirstFrameCheck {
-        let ready = matches!(
-            self,
-            Self::Waiting { started, .. } if now.saturating_duration_since(*started) >= FIRST_FRAME
-        );
+        let mut budget = FIRST_FRAME;
+        let ready = match self {
+            Self::Waiting {
+                started,
+                surfaced,
+                presents: baseline,
+                ..
+            } => {
+                if surfaced.is_none() && surface.is_some() {
+                    *surfaced = Some(now);
+                }
+                let since_start = now.saturating_duration_since(*started);
+                // A HUD that presented, or whose build Rune reports failed,
+                // is not waiting on a slow build.
+                let settled = presents != *baseline || failure.is_some();
+                match surfaced {
+                    Some(at) => {
+                        now.saturating_duration_since(*at) >= FIRST_FRAME
+                            || (settled && since_start >= FIRST_FRAME)
+                    }
+                    None if settled => since_start >= FIRST_FRAME,
+                    None => {
+                        budget = FIRST_SURFACE;
+                        since_start >= FIRST_SURFACE
+                    }
+                }
+            }
+            Self::Idle | Self::Presented { .. } | Self::Failed { .. } => false,
+        };
         if ready {
             let Self::Waiting {
                 attempt,
@@ -231,7 +276,7 @@ impl FirstFrame {
                 let cooldown = backoff_after(failures);
                 let reason = format!(
                     "shown but presented no frame in {} ms; surface: {}",
-                    FIRST_FRAME.as_millis(),
+                    budget.as_millis(),
                     surface.unwrap_or("none")
                 );
                 *self = Self::Failed {
