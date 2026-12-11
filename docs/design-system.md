@@ -188,7 +188,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |
 | Main, other, and destructive actions | `button(…, ButtonKind::{Primary, Secondary, Danger}, …)` in a pane header, a modal footer, or free-standing; inside a row: `lists::row_button` (24 pt, `ROW_CONTROL_H`, as tall as a row's select or value, so an action never stands taller than the choice beside it; `small_button` is its Secondary); icon only (with an accessible label): `icon_button` |
-| Modal shell, scrim, and transition | `modal_panel` (`ModalWidth`, title on the text rail, footer on the control rail) inside `modal_sheet` (`modal_transition` scale 0.96 + fade, `modal_scrim_transition`) |
+| Modal shell, scrim, and transition | `modal_panel` (`ModalWidth`, title on the text rail, footer on the control rail) inside `modal_sheet` (`modal_transition` scale 0.96 + fade, `modal_scrim_transition`); a body that may outgrow a short window goes in `modal_scroll_body`, so the title and footer never leave the window. A sheet whose title needs a line under it leads with `modal_header` (the title over one `p.description()` line, and at the line's end the sheet's one action or its `status_pill`) through `modal_panel_under` |
 | Capsule destructive confirmation | `capsule_confirm` (no icon, title + detail on the 16 pt rail, Keep / Danger buttons at inset 8, hugs content) |
 | Shortcut keycaps | `keycaps` (Small keys in a recessed tray as tall as a recorder); one live key that sinks when pressed: `keycap` inside `key_tray`; the recorder is `settings::hotkey_control` |
 | Status (never clickable) | `tone_tag`; a live or recorded state: `status_dot` |
@@ -207,8 +207,12 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 Pane-specific pieces stay in their pane module: the listener card and model
 cards in [`rune_ui/settings.rs`](../src/rune_ui/settings.rs) and
 [`rune_ui/picker.rs`](../src/rune_ui/picker.rs), the onboarding pieces in
-[`rune_ui/onboarding_kit`](../src/rune_ui/onboarding_kit.rs), and the capsules in
-[`rune_ui/meeting_capsules.rs`](../src/rune_ui/meeting_capsules.rs).
+[`rune_ui/onboarding_kit`](../src/rune_ui/onboarding_kit.rs), the capsules in
+[`rune_ui/meeting_capsules.rs`](../src/rune_ui/meeting_capsules.rs), and the Agent setup
+sheet's rows in [`rune_ui/agent_card/sheet.rs`](../src/rune_ui/agent_card/sheet.rs): each leads
+with its mark (an agent's own logo from `assets/icons/agents/`, drawn in `text_base` like any
+icon) in a 28 pt `layer_01` tile with a hair `border_muted`, radius `md`, and keeps its height
+whatever it reports, because a path trims and never wraps.
 `platform::Capabilities` decides which panes and rows exist on each OS; a
 missing capability omits the row instead of imitating it.
 

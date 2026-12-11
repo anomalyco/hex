@@ -744,16 +744,20 @@ pub(super) fn activate(
 /// only starts the new version when the old process has actually exited, so
 /// a slow shutdown can never produce two running instances.
 pub fn restart_into(staged: &Staged) -> Result<()> {
+    spawn_restart_watcher(std::process::id(), &staged.0)?;
+    Ok(())
+}
+
+fn spawn_restart_watcher(pid: u32, executable: &Path) -> Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
-    let script = restart_script(std::process::id());
+    let script = restart_script(pid);
     let mut cmd = background_process::command("powershell.exe");
     cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .env("HEX_EXECUTABLE", &staged.0)
+        .env("HEX_EXECUTABLE", executable)
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -763,12 +767,14 @@ pub fn restart_into(staged: &Staged) -> Result<()> {
     }
     // Break away from any parent Job Object so exiting Hex to apply the update
     // cannot terminate the restart watcher; fall back if the job forbids it.
-    let base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    // Do not combine DETACHED_PROCESS with CREATE_NO_WINDOW: Windows ignores
+    // CREATE_NO_WINDOW when DETACHED_PROCESS is set, and Windows PowerShell 5.1
+    // exits 0 before running -Command when detached from a console.
+    let base_flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
     cmd.creation_flags(base_flags | CREATE_BREAKAWAY_FROM_JOB)
         .spawn()
         .or_else(|_| cmd.creation_flags(base_flags).spawn())
-        .wrap_err("could not schedule the updated Hex version")?;
-    Ok(())
+        .wrap_err("could not schedule the updated Hex version")
 }
 
 /// The watcher waits on its own handle to the old process and asks that
@@ -1047,16 +1053,7 @@ mod tests {
             .spawn()
             .unwrap();
         let old_pid = old_proc.id();
-        let script = restart_script(old_pid);
-        let mut watcher = background_process::command("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .env("HEX_EXECUTABLE", &target_cmd)
-            .env_remove("PSModulePath")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut watcher = spawn_restart_watcher(old_pid, &target_cmd).unwrap();
         let _ = old_proc.wait();
         let status = wait_for_exit(&mut watcher).unwrap();
         assert!(status.success(), "restart watcher failed: {status}");
