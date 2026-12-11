@@ -1547,8 +1547,13 @@ mod tests {
         let first = watch.detector.open_offer().unwrap();
         watch.detector.offer_timed_out(first);
         assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
+        // A microphone that drops a check or two (a device switch, a
+        // Bluetooth link settling) is the same call: not offered again (#3873).
+        assert!(watch.run(None, &[], 2_000).is_empty());
+        assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
+        assert_eq!(watch.detector.open_offer(), None);
         // Joining releases and retakes the microphone: offered again.
-        assert!(watch.run(None, &[], 500).is_empty());
+        assert!(watch.run(None, &[], 3_500).is_empty());
         assert_eq!(
             watch.stable(&meet, &[]),
             Some(Detection::Offer(meet.clone()))
@@ -1558,7 +1563,7 @@ mod tests {
         // cannot shorten this offer's snooze.
         assert_ne!(watch.detector.open_offer(), Some(first));
         watch.detector.offer_timed_out(first);
-        assert!(watch.run(None, &[], 500).is_empty());
+        assert!(watch.run(None, &[], 3_500).is_empty());
         assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
     }
 
@@ -3326,8 +3331,7 @@ mod tests {
         assert_eq!(watch.detector.open_offer(), None);
         assert_eq!(watch.detector.take_withdrawn_offers(), vec![offer_id]);
 
-        // A stale timeout for that offer must not replace Stopped's 3 s grace
-        // with TimedOut's immediate reset on absence.
+        // A stale timeout for that offer must not replace Stopped's snooze.
         watch.detector.offer_timed_out(offer_id);
         assert!(watch.detector.take_withdrawn_offers().is_empty());
         assert!(watch.run(None, &[], 2_000).is_empty());
