@@ -2090,6 +2090,38 @@ button.download:hover {
   }
 }
 
+/* A taller phone (640 px and narrower, 800 px and taller: an iPhone 15 and up): the hero breathes. --air is the
+   room it gets, half of what the window is taller than 574 px (135 px at 844, 179 px at 932; no more than 14rem):
+   a fifth of it over the head, a fifth between the head and the key, about an eighth each between the key and
+   the headline and between the headline and the paragraph, and the rest (0.35) over the install panel, whose tabs
+   then start about three quarters of the way down the first screen. A shorter phone keeps the tight layout: there
+   everything has to fit. (The Meetings page's head goes down with this one: --d-air in its style.css.) */
+@media (max-width: 40rem) and (min-height: 800px) {
+  .page {
+    --air: min(calc(50vh - 287px), 14rem);
+    --head-top: calc(0.5rem + var(--air) * 0.2);
+  }
+
+  @supports (height: 1svh) {
+    .page {
+      --air: min(calc(50svh - 287px), 14rem);
+    }
+  }
+
+  .hero {
+    gap: calc(1.25rem + var(--air) * 0.35);
+    padding-top: calc(0.75rem + var(--air) * 0.2);
+  }
+
+  .hero__copy {
+    gap: calc(1rem + var(--air) * 0.13);
+  }
+
+  .hero__line {
+    --key-gap: calc(0.625rem + var(--air) * 0.12);
+  }
+}
+
 /* Scripts off (index.html's <noscript> hides the key): the plain headline. */
 @media (scripting: none) {
   .hero__line,
