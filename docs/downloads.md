@@ -108,6 +108,9 @@ managed network:
   a Windows bypass list sends a host direct, the log says so and names the
   setting. Otherwise a host Hex reaches without a proxy isn't logged (on macOS
   that includes the network's exceptions list and PAC-only networks).
+  Hex tries a host's addresses alternating IPv6 and IPv4, as browsers do,
+  so a network whose IPv6 route to one host is down (Windows lists IPv6
+  first) still connects over IPv4 instead of timing out (#3861).
   Downloads go in ranged pieces over one kept-alive connection per host,
   with a 5 minute bound each, so a stalled connection fails instead of
   hanging, and resume where they stopped. Pieces start at 8 MB and double,
