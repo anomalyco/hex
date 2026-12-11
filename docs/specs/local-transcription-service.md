@@ -122,6 +122,7 @@ GET  /capabilities
 GET  /models
 POST /models/{id}/prepare     SSE preparation progress, then ok or error
 POST /transcriptions          audio/wav body, final transcript response
+POST /processing              JSON text body, Global mode's processed text
 ```
 
 `POST /transcriptions` requires a `model` query parameter. Preparation and
@@ -147,6 +148,18 @@ a time across the local API, so while another holds it the answer is `429
 queue-full`; all three are decided before the audio body is read.
 `GET /capabilities` always includes `outputProcessing`, true only when a
 processor is installed and the lab is on.
+
+`POST /processing?process=global` applies the same processing to a text the
+client already has, for example a transcript from another speech engine. The
+body is `application/json` `{"text": "…"}` (at most 256 KiB); the optional
+`language` query parameter defaults to `en` like `/transcriptions`, and steers
+the language-specific steps (for example English casing). The answer is
+`{"text": "…", "processed": "…"}`, where `processed` matches what
+`/transcriptions?process=global` returns for the same raw transcript and
+language. `process` is required here; a missing, unknown, or repeated value,
+a malformed `language`, or a body that is not exactly that JSON answers `400
+invalid-request`. The lab, processor, and one-at-a-time gates are the same as
+above and are decided before the body is read.
 
 `POST /transcriptions` also accepts an optional `timestamps` query parameter:
 `none`, `segment`, or `word` (Labs › Timestamps in API transcripts, off by
