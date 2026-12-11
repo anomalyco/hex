@@ -135,13 +135,13 @@ mod tests {
             TranscriptionModelId::WhisperLargeV3Turbo,
             TranscriptionModelId::Qwen3Asr06B,
             TranscriptionModelId::Qwen3Asr17B,
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
         ] {
             settings.transcription.model = model;
             assert!(clean_up_may_run(&settings), "{model:?}");
         }
         for model in [
-            TranscriptionModelId::CohereTranscribe2,
-            TranscriptionModelId::CohereTranscribe2Nano,
             TranscriptionModelId::ParakeetV3,
             TranscriptionModelId::Orukeet,
             TranscriptionModelId::FluidSpeechPro,

@@ -4598,6 +4598,8 @@ fn goldens() {
     check_golden("menus", false, GOLDEN_SIZE);
     // A list longer than the window fades at its scrolling edge (#840).
     check_golden("language-menu", false, GOLDEN_SIZE);
+    // Labs › Only my languages: General's Your languages row and its menu.
+    check_golden("auto-languages-menu", false, GOLDEN_SIZE);
     check_golden("modes-opencode-not-running", false, PANE_SIZE);
     check_golden("output-trust", false, PANE_SIZE);
     check_golden("picker-custom-models", false, PANE_SIZE);
@@ -4610,6 +4612,7 @@ fn goldens() {
 mod application_picker;
 mod drop_transcribe;
 mod meeting_again;
+mod my_languages;
 mod onboarding_check;
 mod panes;
 

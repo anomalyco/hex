@@ -544,7 +544,8 @@ impl LocalTranscriber {
             variant,
             "loaded local transcription model"
         );
-        let session = OfflineGgufSession::new(model)?;
+        let mut session = OfflineGgufSession::new(model)?;
+        session.limit_auto_languages(&definition, &selection.language);
         let mut transcriber = Self {
             session,
             selection: selection.clone(),

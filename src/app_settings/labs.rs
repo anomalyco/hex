@@ -414,6 +414,13 @@ pub struct LabsSettings {
     /// another way take their Vocabulary spelling (Labs › Sound-alike
     /// vocabulary).
     pub sound_alike_vocabulary: bool,
+    /// Auto picks only among `auto_languages` on a model that can be
+    /// limited (Labs › Only my languages).
+    pub only_my_languages: bool,
+    /// The languages Labs › Only my languages limits Auto to, as language
+    /// codes, for every model; each model reads the ones it supports, and
+    /// none of them leaves Auto as it was.
+    pub auto_languages: Vec<String>,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -725,6 +732,8 @@ impl Default for LabsSettings {
             vocabulary_menu: false,
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
+            only_my_languages: false,
+            auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

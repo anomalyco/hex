@@ -27,8 +27,8 @@ use rune::{El, Icon, TextEdit, Tx, row, text};
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
-    BOOK, CAMERA, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL,
-    TIMER, VOLUME, WAVE,
+    BOOK, CAMERA, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, LANGUAGES, MIC, MOUSE, PANEL, SPARKLES,
+    TERMINAL, TIMER, VOLUME, WAVE,
 };
 use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
 use super::{Pane, Ui};
@@ -745,6 +745,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // One key swaps the dictation model with the other saved one, and back.
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
+    // Every OS's dictation runs limit Auto to the languages General lists.
+    rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));

@@ -53,6 +53,7 @@ mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod only_my_languages;
 mod paste_inspector;
 mod portuguese;
 mod rise_and_fall;
@@ -489,6 +490,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(horizon_typing::TRANSLATIONS)
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
+        .chain(only_my_languages::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)

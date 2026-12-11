@@ -70,6 +70,19 @@ pub(super) const SCENES: &[Scene] = &[
         };
         ui.picker.installed = Some(vec![TranscriptionModelId::Qwen3Asr06B]);
     }),
+    // Labs › Only my languages: Whisper on Auto picks between English and
+    // Spanish; the menu offers the rest of its languages.
+    ("auto-languages", |ui| {
+        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo)
+    }),
+    ("auto-languages-menu", |ui| {
+        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo);
+        ui.open = Some(Menu::Pick("auto-languages"));
+    }),
+    // Parakeet v3 takes no language, so the row says it blocks other alphabets.
+    ("auto-languages-script", |ui| {
+        auto_languages(ui, TranscriptionModelId::ParakeetV3)
+    }),
     ("menus", |ui| {
         *ui = portal_fixture();
         ui.open = Some(Menu::Microphone);
@@ -277,14 +290,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.dictation_style_choice = crate::app_settings::DictationStyle::Notes;
         ui.pane = Pane::Output;
     }),
-    // Cohere Transcribe 2 on Auto doesn't say which language it heard:
+    // Parakeet v3 on Auto doesn't say which language it heard:
     // Clean up what I say's switch shows off and disabled, and a note under
     // its card says why.
     ("output-cleanup-blocked", |ui| {
         *ui = portal_fixture();
         output::fixture(ui);
         ui.settings.transcription.model =
-            crate::transcription::models::TranscriptionModelId::CohereTranscribe2;
+            crate::transcription::models::TranscriptionModelId::ParakeetV3;
         ui.settings.transcription.language = crate::transcription::models::AUTO_LANGUAGE.into();
         ui.pane = Pane::Output;
     }),
@@ -1429,4 +1442,17 @@ fn labs_with_some_on(ui: &mut Ui) {
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
     }
     ui.labs_open = true;
+}
+
+/// General with Labs › Only my languages on, `model` on Auto, and English
+/// and Spanish chosen.
+fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
+    *ui = portal_fixture();
+    ui.settings.labs.only_my_languages = true;
+    ui.settings.labs.auto_languages = vec!["en".into(), "es".into()];
+    ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
+        model,
+        language: crate::transcription::models::AUTO_LANGUAGE.into(),
+    };
+    ui.picker.installed = Some(vec![model]);
 }

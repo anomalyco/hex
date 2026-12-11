@@ -682,6 +682,11 @@ fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, Contr
             }
             Ok(Value::String(path.to_string_lossy().into_owned()))
         }
+        Kind::Json if name == "labs.auto_languages" => {
+            crate::transcription::auto_languages::parse_list(trimmed)
+                .map(Value::from)
+                .map_err(|why| invalid(name, &why))
+        }
         Kind::Json if name == "labs.meeting_radar_terms" => {
             let terms = if trimmed.starts_with('[') {
                 let parsed: Vec<String> = serde_json::from_str(trimmed)
@@ -2050,6 +2055,34 @@ mod tests {
             assert_eq!(
                 unavailable("extra_dictation_hotkeys").map(|error| error.code),
                 Some("unsupported")
+            );
+        }
+    }
+
+    #[test]
+    fn auto_languages_take_a_comma_or_json_list_of_known_codes() {
+        let change = apply(
+            &AppSettings::default(),
+            "labs.auto_languages",
+            "en, ES",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(change.settings.labs.auto_languages, ["en", "es"]);
+        let change = apply(&change.settings, "labs.auto_languages", "[]", &rules()).unwrap();
+        assert!(change.settings.labs.auto_languages.is_empty());
+        for raw in ["en,klingon", "auto", "[1]"] {
+            assert_eq!(
+                apply(
+                    &AppSettings::default(),
+                    "labs.auto_languages",
+                    raw,
+                    &rules()
+                )
+                .unwrap_err()
+                .code,
+                "invalid-value",
+                "{raw}"
             );
         }
     }

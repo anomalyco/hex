@@ -185,7 +185,7 @@ fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
     rt.state.settings.transcription.language = "es".into();
     blocked(&mut rt, "Only works in English. Your language is Spanish");
 
-    rt.state.settings.transcription.model = TranscriptionModelId::CohereTranscribe2;
+    rt.state.settings.transcription.model = TranscriptionModelId::ParakeetV3;
     rt.state.settings.transcription.language = "auto".into();
     blocked(
         &mut rt,
@@ -229,7 +229,7 @@ fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
     assert!(rt.state.settings.clean_up_what_i_say);
 
     // An English mode keeps it running whatever the dictation language is.
-    rt.state.settings.transcription.model = TranscriptionModelId::CohereTranscribe2;
+    rt.state.settings.transcription.model = TranscriptionModelId::ParakeetV3;
     rt.state.settings.dictation_processing.default_mode.speech =
         Some(crate::app_settings::KeyboardModelChoice {
             model: TranscriptionModelId::WhisperLargeV3Turbo,

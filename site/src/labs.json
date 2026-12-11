@@ -1265,6 +1265,19 @@
       ],
       "summary": "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit",
       "title": "Compositor shortcuts"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "only-my-languages",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
+      "title": "Only my languages"
     }
   ]
 }
