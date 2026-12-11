@@ -554,9 +554,11 @@ impl WorkerState {
             }
             DoapNotification::Event(DoapEvent::Other(_)) => {}
             DoapNotification::Stopped { reason: 0x06 } => {
+                tracing::debug!(reason = 0x06, "AirPods refused DoAP microphone start");
                 self.apply_event(now, SessionEvent::StartRefused);
             }
-            DoapNotification::Stopped { .. } => {
+            DoapNotification::Stopped { reason } => {
+                tracing::debug!(reason, "AirPods stopped DoAP microphone stream");
                 self.apply_event(now, SessionEvent::RemoteEnded);
             }
         }
