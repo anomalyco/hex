@@ -1847,6 +1847,10 @@ button.download:hover {
      the panel starts under the first screen), its tabs just showing at 667 px, the whole panel from about 770 px.
      So the panel stands at the foot of the first screen wherever it shows, and never higher than the hero's own
      content puts it.
+   - The gaps stop growing: the copy is never taller than what is in it (--copy-content: the line and the
+     paragraph with their least gap) and --hero-air, the most its gaps may share (60 px on a wide window, the
+     gaps a desktop has at 1304 x 871; up to 160 px on a phone, where the key stands over the words and there are
+     more gaps). On a taller window the panel and what is under it follow on, and more of the page shows.
    - The height that is spare over the panel goes between the things over it: three tenths over the head (by
      reckoning: --hero-top), and what is left, exactly, to the gaps here in the shares 2 (head to line) and 3
      (paragraph to panel); where the key stands over the words (480 px and narrower) the line takes 1.2 between
@@ -1862,10 +1866,18 @@ button.download:hover {
 }
 
 .hero__copy {
+  /* (The key in the line, the line's own foot, the paragraph's top margin and its two lines.) */
+  --copy-content: calc(
+    clamp(0.75rem, clamp(2.65rem, 6.5vw, 5.5rem) / 5.5, 1rem) * 6.875 + clamp(2.65rem, 6.5vw, 5.5rem) * 0.06 + 1.5rem +
+      clamp(1rem, 1.45vw, 1.12rem) * 3.3
+  );
   gap: 0;
-  min-height: calc(
-    var(--screen, 100vh) - var(--peek, 0px) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-top) - var(--head-room) * 0.625 -
-      0.5rem - 1.5rem
+  min-height: min(
+    calc(
+      var(--screen, 100vh) - var(--peek, 0px) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-top) - var(--head-room) * 0.625 -
+        0.5rem - 1.5rem
+    ),
+    calc(var(--copy-content) + var(--hero-air, 3.75rem))
   );
 }
 
@@ -2024,6 +2036,11 @@ button.download:hover {
     flex-direction: column;
     align-items: center;
     margin-bottom: 0;
+  }
+
+  /* (What is in the copy here: the key, its gap, the words' one row, the paragraph's top margin and its three lines.) */
+  .hero__copy {
+    --copy-content: calc(0.9rem * 6.875 + 0.625rem + min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5))) * 1.08 + 1.5rem + 4.65rem);
   }
 
   .hero__line::before {

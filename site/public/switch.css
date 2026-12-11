@@ -31,7 +31,10 @@
                   stands over the words and the paragraph takes three lines).
    --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of that. Both pages'
                   heads start there, so they stand at one place across the switch. (src/styles.css shares out the
-                  rest of the spare height exactly, between the gaps under the head.) */
+                  rest of the spare height exactly, between the gaps under the head.)
+   --hero-air     the most the gaps under the head may share: they stop growing there, and on a taller window what
+                  follows comes directly. 60 px on a wide window (a desktop's gaps at 1304 x 871), more as the
+                  window narrows, up to 160 px on a phone (480 px and narrower), where there are more gaps. */
 :root {
   --screen: 100vh;
   --hero-foot: clamp(2rem, 1rem + 4vw, 4.5rem);
@@ -43,6 +46,7 @@
       clamp(13rem, 20rem - 9vw, 18rem)
   );
   --hero-top: calc(0.5rem + var(--hero-spare) * 0.3);
+  --hero-air: clamp(3.75rem, 22rem - 40vw, 10rem);
 }
 
 @supports (height: 1svh) {
@@ -52,9 +56,9 @@
 }
 
 /* The Meetings page (its stage is one window high): its head starts where the Dictation head starts, and the height
-   that is spare goes between its head and its headline (3), between its paragraph and its button (2) and under the
-   button (2), over the room at the stage's foot. (Its own style.css puts the headline by the Dictation headline's
-   place, which this replaces. The paragraph's box takes its share and its text stays at its top.) */
+   that is spare goes between its head and its headline (3) and between its paragraph and its button (2), up to
+   --hero-air between them; what is spare beyond that is under the button, at the stage's foot. (Its own style.css
+   puts the headline by the Dictation headline's old place, which this replaces.) */
 html main#page.page {
   --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top));
 }
@@ -70,6 +74,7 @@ html #page > .hero > .hero__bean {
 html #page > .hero::before {
   flex: 3 0 1rem;
   order: 1;
+  max-height: calc(1rem + var(--hero-air) * 0.6);
   content: "";
 }
 
@@ -78,19 +83,19 @@ html #page > .hero > h1 {
 }
 
 html #page > .hero > .hero__sub {
-  flex: 2 0 auto;
   order: 3;
-}
-
-html #page > .hero > .join {
-  flex: none;
-  order: 4;
 }
 
 html #page > .hero::after {
   flex: 2 0 0px;
-  order: 5;
+  order: 4;
+  max-height: calc(var(--hero-air) * 0.4);
   content: "";
+}
+
+html #page > .hero > .join {
+  flex: none;
+  order: 5;
 }
 
 /* (The name is on the lockup, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
