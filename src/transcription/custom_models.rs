@@ -1694,7 +1694,10 @@ mod tests {
         ));
         let granite = profile(&header, "file", TensorTypes::STANDARD).unwrap();
         assert_eq!(family(&granite.architecture), "Granite Speech");
-        assert!(!granite.detects_language, "the pinned file leaves lang_detect off");
+        assert!(
+            !granite.detects_language,
+            "the pinned file leaves lang_detect off"
+        );
         let manifest = Manifest {
             name: granite.name.clone(),
             metadata_name: granite.name,

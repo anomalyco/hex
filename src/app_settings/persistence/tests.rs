@@ -114,7 +114,10 @@ fn an_old_lab_key_beside_its_new_name_keeps_every_lab() {
     let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
     assert!(issue.is_none());
     assert!(settings.labs.vocabulary_spellings, "the current key wins");
-    assert!(settings.labs.live_text, "other labs keep their saved values");
+    assert!(
+        settings.labs.live_text,
+        "other labs keep their saved values"
+    );
     let mut changed = settings.clone();
     changed.sound_effect_volume = 0.37;
     settings
