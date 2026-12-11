@@ -5,7 +5,8 @@
    What happens, in about 400 ms:
    - the header (the lockup and the GitHub mark) holds still: the old page's picture of it stays up until the
      end, so nothing in it flickers while the new page's marks load;
-   - the switch's frame cross-fades its two labels and its pill slides to the other side;
+   - the switch's frame cross-fades its two labels and its pill slides to the other side (the switch's place and
+     size on a phone are below, with the pill's: one set of rules for both pages);
    - the head: the old one goes quickly (and shrinks a hair), the new one comes in behind it (from a hair larger), so
      the two outlines are never both there at strength;
    - the headline, then the paragraph, then what is under it: the old fades out (140 ms), the new fades in 80 ms
@@ -53,169 +54,104 @@
   background: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  /* Dictation, at rest (during the show the whole page goes as one). The live head and the show are on the page's
-     canvas; the still stands in the head's box until the canvas has drawn. */
-  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) > canvas.stage {
-    view-transition-name: hex-stage;
+/* 640 px and narrower: the switch is in the top row, between the lockup and the GitHub mark, on their centre line
+   (28 px from the top), and stays with the row as the page scrolls. It has a width of its own there (--sw), so that
+   its place can be reckoned: the window's middle, unless that leaves less than 12 px to the lockup (which ends at
+   --lockup-end from the left) or to the mark at the right (the GitHub mark starts 36 px from the right; the mute
+   button, while the show plays, 76 px): then it moves over by what is missing.
+   It is drawn smaller than on a desktop (14 px type), and smaller still at 430 px and narrower (13 px type, a frame
+   about 30 px high), where it must be quiet between the two marks. Each link's touch area is 44 px high whatever is
+   drawn (its ::after; the links are wider than 44 px): the focus ring is the link's own, so it follows what is drawn.
+   (html in the selectors: the pages' own rules for the switch are not always before these.) */
+@media (max-width: 40rem) {
+  html .install__os.section-switch {
+    --sw: 10.25rem;
+    --lockup-end: 77.8px;
+    --sw-from: calc(var(--lockup-end) + 12px + env(safe-area-inset-left, 0px) + var(--sw) / 2);
+    --sw-to: calc(100% - 48px - env(safe-area-inset-right, 0px) - var(--sw) / 2);
+    position: fixed;
+    z-index: 41;
+    top: calc(28px + env(safe-area-inset-top, 0px));
+    left: clamp(var(--sw-from), 50%, var(--sw-to));
+    width: var(--sw);
+    max-width: none;
+    gap: 0.125rem;
+    padding: 0.1875rem;
+    border-radius: 0.7rem;
+    transform: translate(-50%, -50%);
   }
 
-  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .show__head {
-    view-transition-name: hex-still-d;
+  html .install__os.section-switch a {
+    padding: 0.375rem 0;
+    border-radius: 0.5rem;
+    font-size: 0.875rem;
   }
 
-  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__line {
-    view-transition-name: hex-line-d;
+  html .install__os.section-switch a::after {
+    position: absolute;
+    top: calc(50% - 22px);
+    right: 0;
+    bottom: calc(50% - 22px);
+    left: 0;
+    content: "";
   }
 
-  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__device {
-    view-transition-name: hex-sub-d;
+  /* (A browser's own focus outline goes round the touch area too. This ring is the link's drawn box.) */
+  html .install__os.section-switch a:focus-visible {
+    outline: 2px solid transparent;
+    box-shadow: 0 0 0 2px #f2f2ef;
   }
 
-  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__action {
-    view-transition-name: hex-more-d;
+  html .section-switch .section-switch__pill {
+    top: 0.1875rem;
+    bottom: 0.1875rem;
+    width: calc(50% - 0.25rem);
+    border-radius: 0.5rem;
   }
 
-  /* Meetings, before the call. The stage is the head and the page's grain; the still stands in the head's box until
-     the stage has drawn. */
-  main#page[data-phase="idle"] > #stage {
-    view-transition-name: hex-stage;
+  html .section-switch[data-at="dictation"] .section-switch__pill {
+    left: 0.1875rem;
   }
 
-  main#page[data-phase="idle"] #bean {
-    view-transition-name: hex-still-m;
+  html .section-switch[data-at="meetings"] .section-switch__pill {
+    right: 0.1875rem;
   }
 
-  main#page[data-phase="idle"] #hero > h1 {
-    view-transition-name: hex-line-m;
-  }
-
-  main#page[data-phase="idle"] .hero__sub {
-    view-transition-name: hex-sub-m;
-  }
-
-  main#page[data-phase="idle"] #join {
-    view-transition-name: hex-more-m;
-  }
-}
-
-/* The header holds still: the old page's picture of it, whole, until the change is done. */
-::view-transition-old(anomaly-nav-home),
-::view-transition-old(anomaly-github) {
-  animation: none;
-}
-
-::view-transition-new(anomaly-nav-home),
-::view-transition-new(anomaly-github) {
-  animation: none;
-  opacity: 0;
-}
-
-/* The switch: the labels change strength and the pill slides, on the tabs' own curve. */
-::view-transition-old(anomaly-switch),
-::view-transition-new(anomaly-switch) {
-  animation-duration: 280ms;
-  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-::view-transition-group(hex-switch-pill) {
-  animation-duration: 280ms;
-  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-/* What is left of the page (its ground, what is under the fold). */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 220ms;
-}
-
-/* The head. */
-::view-transition-old(hex-stage),
-::view-transition-old(hex-still-d),
-::view-transition-old(hex-still-m) {
-  transform-origin: 50% 31%;
-  animation: 160ms cubic-bezier(0.3, 0, 0.6, 1) both hex-head-out;
-}
-
-::view-transition-new(hex-stage),
-::view-transition-new(hex-still-d),
-::view-transition-new(hex-still-m) {
-  transform-origin: 50% 31%;
-  animation: 300ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-head-in;
-}
-
-::view-transition-old(hex-still-d),
-::view-transition-new(hex-still-d),
-::view-transition-old(hex-still-m),
-::view-transition-new(hex-still-m) {
-  transform-origin: 50% 50%;
-}
-
-/* The old page's picture of the canvas is not shown. The owner's browser (Chrome 152) cannot take a picture of this
-   canvas (WebGPU, drawn opaque) for a view transition: it gives a WHITE one, and that picture lay over the whole page
-   for its 160 ms: the white flash at every change. (Chrome 158 takes it properly.) So the old head goes at once, with
-   its still if that is showing, and the new page's canvas comes in as before. */
-::view-transition-old(hex-stage) {
-  display: none;
-}
-
-/* The words and what is under them: out, then in with a small rise, each block a little after the one above. */
-::view-transition-old(hex-line-d),
-::view-transition-old(hex-line-m),
-::view-transition-old(hex-sub-d),
-::view-transition-old(hex-sub-m),
-::view-transition-old(hex-more-d),
-::view-transition-old(hex-more-m) {
-  animation: 140ms ease-out both hex-out;
-}
-
-::view-transition-new(hex-line-d),
-::view-transition-new(hex-line-m) {
-  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-in;
-}
-
-::view-transition-new(hex-sub-d),
-::view-transition-new(hex-sub-m) {
-  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 120ms both hex-in;
-}
-
-::view-transition-new(hex-more-d),
-::view-transition-new(hex-more-m) {
-  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 160ms both hex-in;
-}
-
-@keyframes hex-head-out {
-  to {
-    opacity: 0;
-    transform: scale(0.985);
+  html .page[data-phase="started"] .install__os.section-switch {
+    --sw-to: calc(100% - 88px - env(safe-area-inset-right, 0px) - var(--sw) / 2);
   }
 }
 
-@keyframes hex-head-in {
-  from {
-    opacity: 0;
-    transform: scale(1.015);
+@media (max-width: 26.875rem) {
+  html .install__os.section-switch {
+    --sw: 9.25rem;
+    border-radius: 0.6rem;
+  }
+
+  html .install__os.section-switch a {
+    padding: 0.1875rem 0;
+    border-radius: 0.42rem;
+    font-size: 0.8125rem;
+  }
+
+  html .section-switch .section-switch__pill {
+    border-radius: 0.42rem;
   }
 }
 
-@keyframes hex-out {
-  to {
-    opacity: 0;
+/* 340 px and narrower (an iPhone SE): the lockup is its mark alone, the hexagon, at its own size and place; the word
+   beside it does not fit with the switch and the marks at the right. The link, its name and its menu are the same.
+   (The mark is the first 0.3364 of the lockup's width: 0.866 of the row's 24 px.) */
+@media (max-width: 21.25rem) {
+  html .anomaly-nav-home {
+    width: calc(var(--anomaly-h) * 0.866);
   }
-}
 
-@keyframes hex-in {
-  from {
-    opacity: 0;
-    transform: translateY(7px);
+  html .anomaly-nav-lockup {
+    clip-path: inset(-10% 66.36% -10% -10%);
   }
-}
 
-/* Less motion: the pages change at once. */
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
+  html .install__os.section-switch {
+    --lockup-end: 36.8px;
   }
 }

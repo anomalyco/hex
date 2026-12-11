@@ -922,7 +922,8 @@ button.download:hover {
 }
 
 /* Dictation or Meetings: the platform tabs' own box, in the top centre, on the
-   A's centre line. Two rows of links, so it stays out of the header's flow. */
+   lockup's centre line. Two rows of links, so it stays out of the header's flow.
+   (On a phone it is in the top row too, smaller: public/switch.css, for both pages.) */
 .section-switch {
   position: absolute;
   z-index: 2;
@@ -935,13 +936,6 @@ button.download:hover {
 .install__os.section-switch {
   width: max-content;
   max-width: calc(100vw - 32px);
-}
-
-@media (max-width: 40rem) {
-  .section-switch {
-    top: 80px;
-    transform: translateX(-50%);
-  }
 }
 
 /* The selected-tab pill, placed by useTabIndicator. */
@@ -2014,62 +2008,85 @@ button.download:hover {
   }
 }
 
-/* A phone: the line does not fit, so it stacks: "Speak." / the key / "It
-   appears.", each centred. */
+/* 640 px and narrower: the switch is in the top row (public/switch.css), so the
+   head starts just under that row, and the gaps are a phone's: the first screen
+   holds the head, the key, the headline, the paragraph and the first rows of
+   the install panel. */
 @media (max-width: 40rem) {
+  /* From the foot of the header to the head's ink: half a rem. (The Meetings
+     page's head starts at the same place: --d-ink-top in its style.css.) */
+  .page {
+    --head-top: 0.5rem;
+  }
+
+  .hero {
+    gap: 1.25rem;
+    padding-top: 0.75rem;
+  }
+
+  .hero__copy > p {
+    margin-top: 0.25rem;
+  }
+
+  /* What follows the install panel comes directly under it, at a section's distance (the hero's 2rem and the
+     next section's 1.5rem): the page is not stretched to the window's height there, and the panel does not keep
+     the room of its tallest platform (Download.tsx sets that as the slot's min-height), which stood empty under
+     the shorter ones. A switch of platform moves what is under the panel, as the panel's height eases. */
+  .page {
+    min-height: 0;
+  }
+
+  .install .install__slot {
+    min-height: 0 !important;
+  }
+}
+
+/* 480 px and narrower: the line with the key in it no longer fits in one row
+   (at its smallest type, 2.65rem, it is 415 px long, and the page's padding
+   takes 40), so the key stands over the words, between the head and the
+   headline: the key, then "Speak. It appears." on one row, each centred. There
+   is no width at which the line wraps with the key in it. */
+@media (max-width: 30rem) {
   /* The type is as large as lets --line-em ems stand in one row: the closed
      line the page had ("You speak. It appears."). The line is shorter now and
-     the type keeps that size. */
+     the type keeps that size, so "Speak. It appears." is always one row. */
   .hero__line {
     --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
-    grid-template-columns: auto;
-    justify-items: center;
-    row-gap: 0.5rem;
+    --key-gap: 0.625rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    row-gap: var(--key-gap);
     margin-bottom: 0;
   }
 
   .hero__line h1 {
-    grid-template-columns: none;
-    grid-template-rows: subgrid;
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    justify-items: center;
+    display: block;
+    max-width: none;
     line-height: 1.08;
+    white-space: normal;
   }
 
-  .hero__half:first-child {
-    grid-column: 1;
-    grid-row: 1;
-    justify-self: center;
-  }
-
+  .hero__half:first-child,
   .hero__half:last-child {
-    grid-column: 1;
-    grid-row: 3;
-    justify-self: center;
+    margin-right: 0;
+    margin-left: 0;
   }
 
-  /* (The key is as far under the first row's baseline as it is over the top of
-     the second row's capitals: that takes a 250th of an em.) */
+  /* (The key is the h1's sibling after it: it is shown first.) */
   .hero__line .keycap {
-    top: calc(var(--f) * -0.004);
-    grid-column: 1;
-    grid-row: 2;
+    top: 0;
+    order: -1;
     margin: 0;
   }
 
-  /* The stack closes to the plain headline at its foot, and the show's cards
-     get the room above it, which they had under the old head. */
+  /* When the show breaks the key, the line keeps its height and the headline
+     stays at its foot: nothing under the key moves. */
   .page[data-key-exploded] .hero__line,
   .page[data-phase="started"] .hero__line {
     justify-content: flex-end;
-    height: calc(var(--f) * 2.16 + var(--k) * 6.875 + 1rem);
-  }
-
-  .page[data-key-exploded] .hero__line h1,
-  .page[data-phase="started"] .hero__line h1 {
-    line-height: normal;
+    height: calc(var(--k) * 6.875 + var(--key-gap) + var(--f) * 1.08);
   }
 }
 
@@ -2093,7 +2110,7 @@ button.download:hover {
 /* The top row stays at the top of the window while the page scrolls. The kit (brand/anomaly-nav) fixes the navigation and the GitHub mark at their place
    and brings the page's colour in behind the row, a little clear and blurred, once the page has scrolled. Here: the header stands above what scrolls
    under it (the show and the hero are layers too), the ground is the page's #070707, and the Dictation/Meetings switch stays with the row where it is on
-   the row (641 px and wider; on a phone it is a row of its own under the header and goes with the page). */
+   the row (at every width: on a phone it is smaller, public/switch.css). */
 /* (The softer ground, data-ground="soft" in the markup: the page's colour at 84 % where the kit has 76 %, so the white headline is calm as it passes under the row.) */
 .anomaly-nav {
   --anomaly-ground: #070707;
