@@ -139,14 +139,8 @@ button { font: inherit; color: inherit; }
 @media (max-width: 25rem) { .page { --d-lines: 3; } }
 @media (max-height: 46rem) and (min-width: 40rem) { .page { --d-f: clamp(2.65rem, 6.5vw, 3.4rem); --d-pad: 0.5rem; } }
 /* (A phone: that page's line stacks, and "Speak." is the first of its rows, in a 1.08 line.) */
-/* (640 px and narrower, where the switch is in the top row: the head starts just under that row, as the Dictation page's does: the foot of that page's header, 2 rem
-   under its top padding, and half a rem. The headline's capitals stand where that page's line begins, under the same gap.) */
-@media (max-width: 40rem) { .page { --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2.5rem); --d-pad: 0.75rem; --d-f: min(2.65rem, calc((100vw - 2.5rem - 2px) / 9.2)); } }
-/* (A taller phone, 800 px and taller: that page's hero breathes, and its head and its key stand lower by a fifth each of the room it gets, --air there. The same here.) */
-@media (max-width: 40rem) and (min-height: 800px) { .page { --d-air: min(calc(50vh - 287px), 14rem); --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2.5rem + var(--d-air) * 0.2); --d-pad: calc(0.75rem + var(--d-air) * 0.2); } }
-@supports (height: 1svh) { @media (max-width: 40rem) and (min-height: 800px) { .page { --d-air: min(calc(50svh - 287px), 14rem); } } }
-/* (480 px and narrower: that page's key stands over its words.) */
-@media (max-width: 30rem) { .page { --d-cap: calc(var(--d-ink-top) + var(--d-room) * 0.625 + var(--d-pad) + var(--d-f) * 0.1766); } }
+@media (max-width: 40rem) { .page { --d-f: min(2.65rem, calc((100vw - 2.5rem - 2px) / 9.2)); --d-cap: calc(var(--d-ink-top) + var(--d-room) * 0.625 + var(--d-pad) + var(--d-f) * 0.1766); } }
+@media (max-width: 39rem) { .page { --d-pad: 1rem; } }
 .hero__bean { width: var(--bean); aspect-ratio: 1 / 1.08; flex: none; margin-bottom: calc(var(--d-cap) - var(--h1) * 0.1148 - var(--d-ink-top) + 0.55px - var(--bean) * 0.9825); }
 /* The head at rest as a picture (the stage's own first frame), there from the first paint; it goes when the
    stage has drawn a frame (app.js: data-staged), which puts the same head in the same place. */

@@ -17,6 +17,82 @@
   navigation: auto;
 }
 
+/* The first screen: one rule for every window, and the lengths both pages share in it.
+   --screen       the window's height as it shows (a phone's with its bars up).
+   --hero-foot    the room under the first screen's last thing; with the next section's 1.5rem it is the section gap
+                  (56 px on a phone, 96 px on a wide window).
+   --peek         how much of the first screen is the home page's install panel's. On a phone: nothing on a window
+                  640 px high or shorter, 40 px (its tabs) at 667 px, and all of it (its tabs, two rows and the room
+                  under them) from about 770 px. A wider window needs less height over the panel (the key is in the
+                  line, the paragraph is two lines), so there the panel starts to show sooner (--peek-from: from
+                  640 px on a phone down to 480 px at 1467 px wide).
+   --hero-spare   about how much height is then left over what stands over the panel (the header, the head's room,
+                  and the line and the paragraph with the least gaps: longer on a narrow window, where the key
+                  stands over the words and the paragraph takes three lines).
+   --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of that. Both pages'
+                  heads start there, so they stand at one place across the switch. (src/styles.css shares out the
+                  rest of the spare height exactly, between the gaps under the head.) */
+:root {
+  --screen: 100vh;
+  --hero-foot: clamp(2rem, 1rem + 4vw, 4.5rem);
+  --peek-from: clamp(480px, 700px - 15vw, 640px);
+  --peek: clamp(0px, (var(--screen) - var(--peek-from)) * 1.5, 10rem + var(--hero-foot));
+  --hero-spare: max(
+    0px,
+    var(--screen) - var(--peek) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - clamp(13rem, min(54vw, 46.5vh), 26rem) * 0.625 -
+      clamp(13rem, 20rem - 9vw, 18rem)
+  );
+  --hero-top: calc(0.5rem + var(--hero-spare) * 0.3);
+}
+
+@supports (height: 1svh) {
+  :root {
+    --screen: 100svh;
+  }
+}
+
+/* The Meetings page (its stage is one window high): its head starts where the Dictation head starts, and the height
+   that is spare goes between its head and its headline (3), between its paragraph and its button (2) and under the
+   button (2), over the room at the stage's foot. (Its own style.css puts the headline by the Dictation headline's
+   place, which this replaces. The paragraph's box takes its share and its text stays at its top.) */
+html main#page.page {
+  --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top));
+}
+
+html #page > .hero {
+  padding-bottom: max(3rem, var(--hero-foot));
+}
+
+html #page > .hero > .hero__bean {
+  margin-bottom: 0;
+}
+
+html #page > .hero::before {
+  flex: 3 0 1rem;
+  order: 1;
+  content: "";
+}
+
+html #page > .hero > h1 {
+  order: 2;
+}
+
+html #page > .hero > .hero__sub {
+  flex: 2 0 auto;
+  order: 3;
+}
+
+html #page > .hero > .join {
+  flex: none;
+  order: 4;
+}
+
+html #page > .hero::after {
+  flex: 2 0 0px;
+  order: 5;
+  content: "";
+}
+
 /* (The name is on the lockup, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
 .anomaly-nav-home { view-transition-name: anomaly-nav-home; }
 

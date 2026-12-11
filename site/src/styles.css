@@ -1279,12 +1279,6 @@ button.download:hover {
    every static page share one copy (src/footer.ts builds its markup). */
 
 @media (max-width: 39rem) {
-  .hero {
-    gap: 1.4rem;
-    padding-top: 1rem;
-    padding-bottom: 2rem;
-  }
-
   .hero__copy p {
     max-width: 32ch;
     font-size: 1rem;
@@ -1308,12 +1302,6 @@ button.download:hover {
 }
 
 @media (max-height: 46rem) and (min-width: 40rem) {
-  .hero {
-    gap: 1.2rem;
-    padding-top: 0.5rem;
-    padding-bottom: 1.5rem;
-  }
-
   h1 {
     font-size: 3.4rem;
   }
@@ -1820,45 +1808,21 @@ button.download:hover {
 /* The head. The box is 3.2 head radii; the head's ink starts 0.1885 of the box
    under the box's top and is 0.625 of it tall. The head's top stands where the
    Meetings page's head's top stands, so the two do not jump when the switch
-   takes the visitor from one page to the other. That page centres its copy in
-   the window: its head (--m-bean wide, 1.08 times as tall, its ink 0.0892 of
-   the width under its box's top), a two-line h1, its paragraph (--m-lines
-   lines) and its button. That was the Meetings page's layout; the page now
-   takes this one's instead (its head as tall as this egg, from this top, its
-   headline's capitals where this headline's are), and public/meetings/
-   style.css carries a copy of the lengths below as --d-..., so a change here
-   needs the same change there. */
+   takes the visitor from one page to the other: public/switch.css, which both
+   pages link, reckons how far under the header's foot the head's ink starts
+   (--hero-top), from the window's height. */
 .page {
   /* The head's room is what the row under the header is sized by; the head is
      nine tenths of it, from the same top, so a tenth of the head's height is
      air between it and the headline. */
   --head-room: clamp(13rem, min(54vw, 46.5vh), 26rem);
   --head-box: calc(var(--head-room) * 0.9);
-  --stage: max(34rem, 100vh);
-  --m-bean: clamp(9rem, min(30vw, 34vh), 19rem);
-  --m-lines: 2;
-  --m-copy: calc(
-    var(--m-bean) * 1.08 + clamp(0.5rem, 2vh, 1.5rem) + clamp(2.3rem, 6.2vw, 4.6rem) * 1.96 + 1.15rem +
-      clamp(1rem, 1.65vw, 1.18rem) * 2 * var(--m-lines) + 5.15rem
-  );
-  --head-ink-top: calc(0.75rem + (var(--stage) - var(--m-copy)) / 2 + var(--m-bean) * 0.0892);
   /* From the foot of the header (its padding and its 2rem row) to the head's ink. */
-  --head-top: calc(var(--head-ink-top) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  --head-top: var(--hero-top, 0.5rem);
+  /* (The first screen is the hero's to fill, below: the page itself is as tall as what is in it.) */
+  min-height: 0;
   grid-template-rows: auto calc(var(--head-top) + var(--head-room) * 0.625) auto;
   align-content: start;
-}
-
-@supports (height: 100dvh) {
-  .page {
-    --stage: max(34rem, calc(100dvh - env(safe-area-inset-bottom, 0px)));
-  }
-}
-
-/* The Meetings page's paragraph takes three lines at 400 px and under. */
-@media (max-width: 25rem) {
-  .page {
-    --m-lines: 3;
-  }
 }
 
 /* The box's margins reach over the header and the headline, and the still is
@@ -1877,14 +1841,46 @@ button.download:hover {
   margin-top: calc(var(--head-top) - var(--head-box) * 0.1885);
 }
 
-/* A little more air: 8 px more under the headline's line and 8 px more under
-   the paragraph than the hero's gaps give. */
+/* The first screen, one rule for every window (public/switch.css has its lengths, for both pages):
+   - What is over the install panel (the header, the head, the line, the paragraph) is as tall as the window less
+     --peek, the part of the first screen that is the panel's: nothing of it on a short window (640 px and shorter:
+     the panel starts under the first screen), its tabs just showing at 667 px, the whole panel from about 770 px.
+     So the panel stands at the foot of the first screen wherever it shows, and never higher than the hero's own
+     content puts it.
+   - The height that is spare over the panel goes between the things over it: three tenths over the head (by
+     reckoning: --hero-top), and what is left, exactly, to the gaps here in the shares 2 (head to line) and 3
+     (paragraph to panel); where the key stands over the words (480 px and narrower) the line takes 1.2 between
+     the key and the words and 1 under the words. None of it goes under the panel.
+   - Under the panel there is the section gap and no more: --hero-foot and the next section's 1.5rem (56 px on a
+     phone, 96 px on a wide window). The panel keeps no room for a taller platform: what is under it moves when
+     the platform changes, as the panel's height eases.
+   The lengths under this are the least each gap can be. */
+.hero {
+  gap: 1.5rem;
+  padding-top: 0.5rem;
+  padding-bottom: var(--hero-foot, 2rem);
+}
+
 .hero__copy {
-  margin-bottom: 0.5rem;
+  gap: 0;
+  min-height: calc(
+    var(--screen, 100vh) - var(--peek, 0px) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-top) - var(--head-room) * 0.625 -
+      0.5rem - 1.5rem
+  );
+}
+
+.hero__copy::before {
+  flex: 2 0 0px;
+  content: "";
+}
+
+.hero__copy::after {
+  flex: 3 0 0px;
+  content: "";
 }
 
 .hero__copy > p {
-  margin-top: 0.5rem;
+  margin-top: 1.5rem;
 }
 
 /* The headline: its left half | the key | its right half. The line is a grid and the
@@ -2008,57 +2004,37 @@ button.download:hover {
   }
 }
 
-/* 640 px and narrower: the switch is in the top row (public/switch.css), so the
-   head starts just under that row, and the gaps are a phone's: the first screen
-   holds the head, the key, the headline, the paragraph and the first rows of
-   the install panel. */
-@media (max-width: 40rem) {
-  /* From the foot of the header to the head's ink: half a rem. (The Meetings
-     page's head starts at the same place: --d-ink-top in its style.css.) */
-  .page {
-    --head-top: 0.5rem;
-  }
-
-  .hero {
-    gap: 1.25rem;
-    padding-top: 0.75rem;
-  }
-
-  .hero__copy > p {
-    margin-top: 0.25rem;
-  }
-
-  /* What follows the install panel comes directly under it, at a section's distance (the hero's 2rem and the
-     next section's 1.5rem): the page is not stretched to the window's height there, and the panel does not keep
-     the room of its tallest platform (Download.tsx sets that as the slot's min-height), which stood empty under
-     the shorter ones. A switch of platform moves what is under the panel, as the panel's height eases. */
-  .page {
-    min-height: 0;
-  }
-
-  .install .install__slot {
-    min-height: 0 !important;
-  }
-}
-
 /* 480 px and narrower: the line with the key in it no longer fits in one row
-   (at its smallest type, 2.65rem, it is 415 px long, and the page's padding
+   (at its smallest type, 2.65rem, it is 418 px long, and the page's padding
    takes 40), so the key stands over the words, between the head and the
    headline: the key, then "Speak. It appears." on one row, each centred. There
    is no width at which the line wraps with the key in it. */
 @media (max-width: 30rem) {
   /* The type is as large as lets --line-em ems stand in one row: the closed
      line the page had ("You speak. It appears."). The line is shorter now and
-     the type keeps that size, so "Speak. It appears." is always one row. */
+     the type keeps that size, so "Speak. It appears." is always one row.
+     (The line takes its share of the first screen's spare height: 1.2 between
+     the key and the words, 1 under the words.) */
   .hero__line {
     --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
     --key-gap: 0.625rem;
     display: flex;
+    flex: 2.2 0 auto;
     flex-direction: column;
     align-items: center;
-    row-gap: var(--key-gap);
     margin-bottom: 0;
+  }
+
+  .hero__line::before {
+    flex: 1.2 0 var(--key-gap);
+    order: -1;
+    content: "";
+  }
+
+  .hero__line::after {
+    flex: 1 0 0px;
+    content: "";
   }
 
   .hero__line h1 {
@@ -2077,48 +2053,22 @@ button.download:hover {
   /* (The key is the h1's sibling after it: it is shown first.) */
   .hero__line .keycap {
     top: 0;
-    order: -1;
+    order: -2;
     margin: 0;
   }
 
-  /* When the show breaks the key, the line keeps its height and the headline
-     stays at its foot: nothing under the key moves. */
+  /* When the show breaks the key, its room stays (the gap over the words is as
+     tall as the key and the gap were), so the headline and what is under it
+     do not move. */
   .page[data-key-exploded] .hero__line,
   .page[data-phase="started"] .hero__line {
-    justify-content: flex-end;
-    height: calc(var(--k) * 6.875 + var(--key-gap) + var(--f) * 1.08);
-  }
-}
-
-/* A taller phone (640 px and narrower, 800 px and taller: an iPhone 15 and up): the hero breathes. --air is the
-   room it gets, half of what the window is taller than 574 px (135 px at 844, 179 px at 932; no more than 14rem):
-   a fifth of it over the head, a fifth between the head and the key, about an eighth each between the key and
-   the headline and between the headline and the paragraph, and the rest (0.35) over the install panel, whose tabs
-   then start about three quarters of the way down the first screen. A shorter phone keeps the tight layout: there
-   everything has to fit. (The Meetings page's head goes down with this one: --d-air in its style.css.) */
-@media (max-width: 40rem) and (min-height: 800px) {
-  .page {
-    --air: min(calc(50vh - 287px), 14rem);
-    --head-top: calc(0.5rem + var(--air) * 0.2);
+    justify-content: flex-start;
+    height: auto;
   }
 
-  @supports (height: 1svh) {
-    .page {
-      --air: min(calc(50svh - 287px), 14rem);
-    }
-  }
-
-  .hero {
-    gap: calc(1.25rem + var(--air) * 0.35);
-    padding-top: calc(0.75rem + var(--air) * 0.2);
-  }
-
-  .hero__copy {
-    gap: calc(1rem + var(--air) * 0.13);
-  }
-
-  .hero__line {
-    --key-gap: calc(0.625rem + var(--air) * 0.12);
+  .page[data-key-exploded] .hero__line::before,
+  .page[data-phase="started"] .hero__line::before {
+    flex-basis: calc(var(--k) * 6.875 + var(--key-gap));
   }
 }
 

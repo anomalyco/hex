@@ -284,8 +284,8 @@ function StackRow({ row }: { row: Row }) {
 // the measured tab: the tab's sides, its top, the two feet where they flare
 // into the panel, and the panel's top line and corners. One path means one
 // stroke weight and one anti-aliasing, with no cover patch over the canvas.
-// The panel shows one platform's rows, while the slot keeps the tallest
-// platform's height, so switching tabs never moves the page.
+// The panel shows one platform's rows and is as tall as they are: what is under
+// it moves when the platform changes, as the panel's height eases.
 type JoinGeometry = { width: number; tabTop: number; radius: number; tabRadius: number; flare: number; leftEdge: boolean; rightEdge: boolean }
 
 // The slide's ease, cubic-bezier(0.32, 0.72, 0, 1), solved for its y.
@@ -383,7 +383,6 @@ function useFolderTabs(
       tablist.dataset.measured = ""
       const heights = [...grid.children].map((child) => (child as HTMLElement).offsetHeight)
       grid.style.setProperty("--stack-h", `${heights[OSES.findIndex((entry) => entry.id === selected)] ?? 0}px`)
-      holder.style.minHeight = `${frame.offsetHeight - grid.offsetHeight + Math.max(...heights)}px`
 
       if (!drawn || !animate || sliding) {
         drawn = target
@@ -601,8 +600,7 @@ export default function Download({
           </button>
         ))}
       </div>
-      {/* The panel shows one platform's rows; the slot keeps the tallest
-          platform's height, so switching tabs never moves the page. */}
+      {/* The panel shows one platform's rows, and is as tall as they are. */}
       <div className="install__slot" ref={slot}>
         <div className="install__panel" ref={panel}>
           <div className="install__stacks" ref={stacks}>
