@@ -56,8 +56,7 @@ fn model_id(model: &Model) -> Option<crate::transcription::models::Transcription
     }
 }
 
-/// Transcribes a complete 16 kHz clip offline on the engine thread, with the
-/// language the model reported hearing when it reports one.
+/// Transcribes a complete 16 kHz clip offline, with any language the model heard.
 pub(crate) type Offline =
     Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<crate::transcription::Heard, String> + Send>;
 
@@ -283,8 +282,7 @@ enum Reply {
 pub struct Transcribed {
     pub model: Option<crate::transcription::models::TranscriptionModelId>,
     pub text: String,
-    /// The language the model reported hearing in the whole clip, when it
-    /// reports one and every piece agreed; a live stream reports none.
+    /// The language every piece of the clip was heard in; none for a stream.
     pub language: Option<String>,
     pub source: Source,
     /// Time from the finish request to the final text.
