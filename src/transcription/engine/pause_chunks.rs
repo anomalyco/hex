@@ -572,7 +572,14 @@ impl Worker {
                 windows = windows.len(),
                 "a pause chunk ended in a question mark; decoding the pieces around it again"
             );
-            match self.redecode_seams(prefix, &windows, &clip, &finish, &job.cancel) {
+            match self.redecode_seams(
+                prefix,
+                &windows,
+                !tail_skipped,
+                &clip,
+                &finish,
+                &job.cancel,
+            ) {
                 Ok(redecoded) => redecoded,
                 Err(_) if job.cancel.is_cancelled() => {
                     self.publish_slot();
