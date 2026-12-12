@@ -487,6 +487,22 @@ mod tests {
     }
 
     #[test]
+    fn cells_before_a_late_video_keep_their_own_times() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_500;
+        bundle.video_offset_ms = 500;
+        bundle.video = Some("rgbw.mp4".into());
+        let sheet = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 7, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let times: Vec<u64> = sheet.unwrap().cells.iter().map(|&(_, t)| t).collect();
+        assert_eq!(times, [0, 250, 500, 750, 1_000, 1_250, 1_500]);
+    }
+
+    #[test]
     fn a_mark_window_is_centred_on_the_mark_and_holds_all_of_it() {
         assert_eq!(mark_window(9_322, 10_908, 2_000, 13_400), (8_822, 11_408));
         assert_eq!(mark_window(6_661, 7_182, 2_000, 13_400), (5_921, 7_921));
