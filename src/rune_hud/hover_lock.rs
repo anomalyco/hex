@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cursor, Cx, El, Icon, LiveRegion, OverlayHandle, OverlayInput, el};
+use rune::{Color, Cursor, Cx, El, Icon, LiveRegion, OverlayHandle, OverlayInput, Transition, el};
 
 use super::spring::{REDUCED_FADE, Spec, Spring};
 use super::{Hud, HudEvent, WINDOW};
@@ -379,6 +379,7 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
             .role("none")
             .absolute(hx, hy)
             .size(hw, hh)
+            .transition(Transition::none())
             .on_hover_change(|hud: &mut Hud, inside, _| hud.set_hovered(inside));
         if hud.hover.hovered {
             // A native hit region: without one the panel ignores the mouse
@@ -531,10 +532,12 @@ fn hud_action_button(
         .center()
         .opacity(opacity)
         .scale(scale)
+        .transition(Transition::none())
         .child(
             rune::icon(glyph, (h * 0.57).round())
                 .key("glyph")
                 .color(rgba(1.0, 1.0, 1.0, 0.92))
+                .transition(Transition::none())
                 .a11y_hidden(),
         );
 
