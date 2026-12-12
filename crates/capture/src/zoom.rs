@@ -338,7 +338,12 @@ pub fn zoom(
     let sheet = crate::render::render_zoom_sheet(&frames);
     let out_dir = dir.join("zoom");
     std::fs::create_dir_all(&out_dir)?;
-    let path = out_dir.join(format!("zoom-{from_ms}-{to_ms}.png"));
+    // One cell shows the anchor, not the window, so two moments in the same window keep apart.
+    let name = match times.as_slice() {
+        [at] => format!("zoom-{from_ms}-{to_ms}-at-{at}.png"),
+        _ => format!("zoom-{from_ms}-{to_ms}.png"),
+    };
+    let path = out_dir.join(name);
     crate::render::save_png(&sheet, &path)?;
     Ok(ZoomSheet {
         path,
@@ -457,6 +462,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(sheet.unwrap().cells, [(1, 500)]);
         assert_eq!(last.unwrap().cells, [(1, 800)]);
+    }
+
+    #[test]
+    fn single_frame_zooms_at_different_moments_keep_their_own_png() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let first = zoom(&dir, &bundle, Focus::At("0.25"), 2_000, 1, false).unwrap();
+        let before = std::fs::read(&first.path).unwrap();
+        let second = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 1, false).unwrap();
+        let after = std::fs::read(&first.path).unwrap();
+        let other = std::fs::read(&second.path).unwrap();
+        let again = zoom(&dir, &bundle, Focus::At("0.25"), 2_000, 1, false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(first.path, second.path);
+        assert_eq!(again.path, first.path);
+        assert!(before == after, "the second zoom replaced the first PNG");
+        assert!(before != other);
     }
 
     #[test]
