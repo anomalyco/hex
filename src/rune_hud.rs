@@ -1374,8 +1374,7 @@ impl Compositor<Hud> for HudCompositor {
             let submit_stale = hud.hover.view_submit_stale(hud.model.is_hands_free());
             let geom =
                 hover_lock::WingGeom::compute(&drawn, layout, glass_hud, hover_progress, hovered);
-            let want_zone =
-                glass_hud && (can_hover || hover_is_active) && drawn.pose.opacity > 0.005;
+            let want_zone = glass_hud && can_hover && drawn.pose.opacity > 0.005;
             let sensor_moved =
                 want_zone && zone_mounted && hud.hover.sensor_moved(geom.hover_sensor);
             let uniforms = {

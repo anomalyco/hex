@@ -1442,7 +1442,7 @@ fn macos_hover_lock_transitions_to_submit_and_guards_double_click() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_settled_pill_arms_hover_on_pointer_move_keeps_regions_on_leave_and_disarms_on_stop() {
+fn macos_overlay_hover_lifecycle_rearms_across_leave_and_rapid_restart_during_retraction() {
     let _reset = ResetLiquidGlassLab;
     crate::labs::apply(&crate::app_settings::LabsSettings {
         liquid_glass_hud: true,
@@ -1466,7 +1466,6 @@ fn macos_settled_pill_arms_hover_on_pointer_move_keeps_regions_on_leave_and_disa
     assert!(hud.can_hover_lock());
     assert!(!hud.hover.step_spring(true, 1.0 / 120.0, false, None));
     assert_eq!(hud.hover.input_mode, rune::OverlayInput::Regions);
-    // Settled pill: animating is false when the user moves the cursor onto the HUD.
     hud.animating.store(false, Ordering::Release);
 
     let geom = hover_lock::WingGeom::compute(
@@ -1484,16 +1483,15 @@ fn macos_settled_pill_arms_hover_on_pointer_move_keeps_regions_on_leave_and_disa
     let mut rt = rune::Runtime::new(hud, hover_lock::view, WINDOW, rune::Env::new(true, 1.0));
     rt.frame(0.0);
 
-    // (a) Settled unhovered pill mounts hud-hover-zone with zero hit regions
-    // and zero paint instances so the compositor skips Rune's UI GPU pass.
-    assert!(!rt.state.animating.load(Ordering::Acquire));
+    // 1. Unhovered recording pill mounts hud-hover-zone with zero hit regions
+    //    and zero paint instances so the compositor skips Rune's UI GPU pass.
     assert!(rt.state.can_hover_lock());
     assert!(!rt.state.hover.ui_built());
     assert!(rt.state.hover.zone_mounted());
     assert!(rt.hit_regions().is_empty());
     assert!(rt.instances().is_empty());
 
-    // Entering hover_sensor fires on_hover_change even while animating == false.
+    // Entering hover_sensor delivers on_hover_change(true) even when animating was false.
     rt.pointer_move(inside.0, inside.1);
     rt.frame(1.0 / 120.0);
     assert!(rt.state.hover.hovered);
@@ -1503,8 +1501,8 @@ fn macos_settled_pill_arms_hover_on_pointer_move_keeps_regions_on_leave_and_disa
     assert!(rt.state.hover.ui_built());
     assert!(!rt.hit_regions().is_empty());
 
-    // (b) Leaving hover_sensor clears hovered and native hit regions while
-    // keeping OverlayInput::Regions armed so hover can re-enter.
+    // 2. Leaving hover_sensor clears hovered and native hit regions while
+    //    keeping OverlayInput::Regions armed so hover can re-enter.
     rt.pointer_move(outside.0, outside.1);
     rt.frame(1.0 / 120.0);
     assert!(!rt.state.hover.hovered);
@@ -1512,27 +1510,99 @@ fn macos_settled_pill_arms_hover_on_pointer_move_keeps_regions_on_leave_and_disa
     assert_eq!(rt.state.hover.input_mode, rune::OverlayInput::Regions);
     assert!(rt.hit_regions().is_empty());
 
-    // Re-entering during the same dictation arms hover again.
+    // Re-entering arms hover again and expands the wing through full button reveal.
     rt.pointer_move(inside.0, inside.1);
     rt.frame(1.0 / 120.0);
     assert!(rt.state.hover.hovered);
-    assert!(pointer_over_hud());
+    for _ in 0..90 {
+        rt.state.hover.step_spring(true, 1.0 / 120.0, false, None);
+    }
+    assert!(!rt.state.hover.animating());
+    assert!(rt.state.hover.alpha() > 0.99);
+    rt.invalidate();
+    rt.frame(1.0 / 120.0);
     assert!(!rt.hit_regions().is_empty());
+    assert!(!rt.instances().is_empty());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("hud-lock-btn")),
+        "expanded hover wing must mount the Lock button"
+    );
 
-    // (c) Ending recording (!can_hover_lock()) disarms OverlayInput::None.
-    let end = start + Duration::from_secs(2);
+    // 3. Stopping recording disarms OverlayInput::None and unmounts hud-hover-zone
+    //    while the retracting button still animates out on root.
+    let stop_at = start + Duration::from_secs(2);
     rt.state
         .model
-        .handle(HudEvent::Submitted { job_id: 1 }, end, false);
+        .handle(HudEvent::Submitted { job_id: 1 }, stop_at, false);
     assert!(!rt.state.can_hover_lock());
-    rt.state.hover.step_spring(false, 1.0 / 120.0, false, None);
+    for _ in 0..4 {
+        rt.state.hover.step_spring(false, 1.0 / 120.0, false, None);
+    }
     assert!(!rt.state.hover.hovered);
     assert!(!pointer_over_hud());
     assert_eq!(rt.state.hover.input_mode, rune::OverlayInput::None);
+    assert!(rt.state.hover.ui_visible());
     rt.invalidate();
     rt.frame(1.0 / 120.0);
+    assert!(
+        !rt.state.hover.zone_mounted(),
+        "hud-hover-zone must unmount while retracting so Rune clears hover_within"
+    );
+    assert!(rt.state.hover.ui_built());
     assert!(rt.hit_regions().is_empty());
+    assert!(!rt.instances().is_empty());
+
+    // 4. Rapidly restarting recording mid-retraction with the pointer stationary
+    //    inside hover_sensor remounts hud-hover-zone and re-arms hovered = true.
+    let restart_at = stop_at + Duration::from_millis(40);
+    rt.state.model.handle(HudEvent::Started, restart_at, false);
+    rt.state
+        .model
+        .handle(HudEvent::DemoVoice, restart_at, false);
+    rt.state
+        .model
+        .handle(HudEvent::Holding(true), restart_at, false);
+    for n in 1..=10 {
+        let now = restart_at + Duration::from_millis(n * 16);
+        rt.state.drawn = Some(rt.state.model.step_with_start(now, 0.016, false, true));
+    }
+    assert!(rt.state.can_hover_lock());
+    assert!(rt.state.hover.ui_visible());
+    rt.state.hover.step_spring(true, 1.0 / 120.0, false, None);
+    assert_eq!(rt.state.hover.input_mode, rune::OverlayInput::Regions);
+    rt.invalidate();
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert!(rt.state.hover.zone_mounted());
+    assert!(
+        rt.state.hover.hovered,
+        "rapid restart mid-retraction under a stationary pointer must re-arm hover"
+    );
+    assert!(pointer_over_hud());
+    assert!(!rt.hit_regions().is_empty());
+
+    // 5. Stopping again and letting retraction complete returns to zero UI instances.
+    let final_stop = restart_at + Duration::from_secs(1);
+    rt.state
+        .model
+        .handle(HudEvent::Submitted { job_id: 2 }, final_stop, false);
+    assert!(!rt.state.can_hover_lock());
+    for _ in 0..120 {
+        rt.state.hover.step_spring(false, 1.0 / 120.0, false, None);
+    }
+    assert!(!rt.state.hover.hovered);
+    assert!(!pointer_over_hud());
+    assert_eq!(rt.state.hover.input_mode, rune::OverlayInput::None);
+    assert!(!rt.state.hover.ui_visible());
+    assert!(!rt.state.hover.animating());
+    rt.invalidate();
+    rt.frame(1.0 / 120.0);
     assert!(!rt.state.hover.zone_mounted());
+    assert!(!rt.state.hover.ui_built());
+    assert!(rt.hit_regions().is_empty());
+    assert!(rt.instances().is_empty());
 }
 
 #[test]

@@ -67,9 +67,10 @@ static SUBMIT_ICON: Icon = Icon {
 /// Defaults to `OverlayInput::None` (zero AppKit event monitors when idle,
 /// transcribing, hidden, or when Labs › Liquid Glass HUD is off). While
 /// recording with the lab on, `OverlayInput::Regions` stays armed with zero
-/// `.hit()` regions while unhovered (100% click-through and zero 120 Hz region
-/// polling in Rune) so Rune's shared mouse-move monitors drive
-/// `El::on_hover_change` even when the pill has settled.
+/// `.hit()` regions while unhovered (100% click-through), avoiding Rune's
+/// dedicated 120 Hz region-polling timer and eliminating Hex's duplicate
+/// `NSEvent::mouseLocation()` hover polling while Rune's shared mouse-move
+/// monitors (and visible event-loop turns) drive `El::on_hover_change`.
 pub(super) struct HoverState {
     pub(super) hovered: bool,
     pub(super) spring: Spring,
@@ -204,6 +205,11 @@ impl HoverState {
         self.ui_built.store(ui_visible, Ordering::Release);
     }
 
+    fn record_retracting(&self) {
+        self.zone_mounted.store(false, Ordering::Release);
+        self.ui_built.store(true, Ordering::Release);
+    }
+
     /// Whether live hands-free state changed while hover controls are shown.
     pub(super) fn view_submit_stale(&self, submit: bool) -> bool {
         self.hovered && self.last_view_submit.load(Ordering::Acquire) != submit
@@ -301,13 +307,14 @@ impl WingGeom {
     }
 }
 
-/// The HUD overlay's Rune view. When Labs › Liquid Glass HUD is on and a
-/// recording pill can hover-lock (or its wing is retracting), mounts
-/// `hud-hover-zone` with `on_hover_change` unconditionally so Rune's overlay
-/// hover monitor fires even when the pill is settled. While unhovered, the
-/// zone omits `.hit()` and all visual children (zero paint instances,
-/// `ui_built == false`), keeping the panel click-through and letting the
-/// compositor skip Rune's UI GPU pass.
+/// The HUD overlay's Rune view. While Labs › Liquid Glass HUD is on and a
+/// recording pill can hover-lock, mounts `hud-hover-zone` with
+/// `on_hover_change` (omitting `.hit()` and all visual children while
+/// unhovered so paint instances stay empty and the compositor skips Rune's UI
+/// GPU pass). Once recording ends, `hud-hover-zone` unmounts immediately so
+/// Rune clears its hovered path (allowing a rapid restart under a stationary
+/// pointer to re-enter hover), while any retracting button keeps animating out
+/// directly on `root`.
 pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
     let status = hud.model.status().map_or("", tr);
     let root = el()
@@ -346,22 +353,7 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
         hud.hover.progress(),
         hud.hover.hovered,
     );
-    hud.hover.record_zone(geom.hover_sensor, ui_visible);
-
-    let [hx, hy, hw, hh] = geom.hover_sensor;
-    let mut zone = el()
-        .key("hud-hover-zone")
-        .role("none")
-        .absolute(hx, hy)
-        .size(hw, hh)
-        .on_hover_change(|hud: &mut Hud, inside, _| hud.set_hovered(inside));
-    if hud.hover.hovered && can_hover {
-        // A native hit region: without one the panel ignores the mouse
-        // everywhere and a click on Lock or Submit lands in the app underneath.
-        zone = zone.hit();
-    }
-
-    if ui_visible {
+    let action_btn = ui_visible.then(|| {
         // A wing closing after Submit keeps Submit's glyph: nothing records any
         // more, and Lock would flash in its place as it goes.
         let submit = if can_hover {
@@ -376,8 +368,26 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
         let reveal = button_reveal(hover_alpha);
         let btn_opacity = pose.opacity * reveal;
         let btn_scale = 0.78 + 0.22 * reveal;
+        (submit, btn_opacity, btn_scale, clickable)
+    });
 
-        if let Some([bx, by, bw, bh]) = geom.action_btn {
+    if can_hover {
+        hud.hover.record_zone(geom.hover_sensor, ui_visible);
+        let [hx, hy, hw, hh] = geom.hover_sensor;
+        let mut zone = el()
+            .key("hud-hover-zone")
+            .role("none")
+            .absolute(hx, hy)
+            .size(hw, hh)
+            .on_hover_change(|hud: &mut Hud, inside, _| hud.set_hovered(inside));
+        if hud.hover.hovered {
+            // A native hit region: without one the panel ignores the mouse
+            // everywhere and a click on Lock or Submit lands in the app underneath.
+            zone = zone.hit();
+        }
+        if let (Some((submit, btn_opacity, btn_scale, clickable)), Some([bx, by, bw, bh])) =
+            (action_btn, geom.action_btn)
+        {
             let rect = [bx - hx, by - hy, bw, bh];
             zone = zone.child(hud_action_button(
                 submit,
@@ -387,9 +397,22 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
                 clickable,
             ));
         }
+        return root.child(zone);
     }
 
-    root.child(zone)
+    hud.hover.record_retracting();
+    if let (Some((submit, btn_opacity, btn_scale, clickable)), Some(rect)) =
+        (action_btn, geom.action_btn)
+    {
+        return root.child(hud_action_button(
+            submit,
+            rect,
+            btn_opacity,
+            btn_scale,
+            clickable,
+        ));
+    }
+    root
 }
 
 impl Hud {
