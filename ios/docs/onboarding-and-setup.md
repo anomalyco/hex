@@ -53,7 +53,7 @@ Hex is a keyboard first. The
 full keyboard types without Full Access or network: letters, shift and caps
 lock, numbers and symbols, accents, delete, return, the globe key, and
 suggestions and autocorrect (`UITextChecker`, the supplementary lexicon,
-and, where a typing model is bundled for the language, Spatial autocorrect's
+and, where a typing model is bundled for the language, Use tap positions'
 model: English, Spanish and French, and German with its experiment on). Words
 it learns may last only while the keyboard runs, as an iPhone may not let
 it write the App Group; haptics, key clicks (Apple's keyboard guide), Paste and

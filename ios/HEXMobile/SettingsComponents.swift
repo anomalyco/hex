@@ -429,10 +429,10 @@ enum SettingsSnapshotFixture {
         scene?.hasSuffix("-end") == true
     }
 
-    /// `settings-experiments-on`: Adaptive touch partway through learning, as a keyboard with
+    /// `settings-keyboard-on`: Adaptive touch partway through learning, as a keyboard with
     /// Full Access reports it.
     static var adaptiveTouchStatus: AdaptiveTouchStatus? {
-        guard let scene, scene.hasPrefix("settings-experiments") else { return nil }
+        guard let scene, scene.hasPrefix("settings-keyboard") else { return nil }
         return scene.contains("-on") ? .learning(taps: 240) : nil
     }
 

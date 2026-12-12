@@ -362,38 +362,38 @@ final class ParakeetUltraDownload {
 
     nonisolated static func message(for error: Error) -> String {
         if isOutOfSpace(error) {
-            return String(localized: "The multilingual model needs \(ParakeetUltraTranscriber.downloadSize) of free space. Free some up, then try again.")
+            return String(localized: "Parakeet Ultra needs \(ParakeetUltraTranscriber.downloadSize) of free space. Free some up, then try again.")
         }
         if error is StallWatch.Stalled || error is URLError {
-            return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
+            return String(localized: "Parakeet Ultra's download stopped. Check your connection and try again.")
         }
         if let downloadError = error as? DownloadError {
             switch downloadError {
             case .stalled:
-                return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
+                return String(localized: "Parakeet Ultra's download stopped. Check your connection and try again.")
             case .rateLimited(429, _):
                 return String(localized: "Hugging Face is limiting downloads right now. Try again in a few minutes.")
             case .rateLimited(let status, _):
-                return String(localized: "The multilingual model didn't download (error \(status)). Try again later.")
+                return String(localized: "Parakeet Ultra didn't download (error \(status)). Try again later.")
             case .downloadFailed(_, let underlying):
                 if underlying is URLError {
-                    return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
+                    return String(localized: "Parakeet Ultra's download stopped. Check your connection and try again.")
                 }
                 let ns = underlying as NSError
                 if ns.domain == "HTTP" {
                     if ns.code == 429 {
                         return String(localized: "Hugging Face is limiting downloads right now. Try again in a few minutes.")
                     }
-                    return String(localized: "The multilingual model didn't download (error \(ns.code)). Try again later.")
+                    return String(localized: "Parakeet Ultra didn't download (error \(ns.code)). Try again later.")
                 }
-                return String(localized: "The multilingual model didn't download. Try again.")
+                return String(localized: "Parakeet Ultra didn't download. Try again.")
             case .invalidArtifact, .htmlErrorResponse:
-                return String(localized: "Part of the multilingual model arrived damaged. Try again.")
+                return String(localized: "Part of Parakeet Ultra arrived damaged. Try again.")
             case .invalidResponse, .modelNotFound, .networkDisabled, .modelMissing:
-                return String(localized: "The multilingual model didn't download. Try again.")
+                return String(localized: "Parakeet Ultra didn't download. Try again.")
             }
         }
-        return String(localized: "The multilingual model didn't download. Try again.")
+        return String(localized: "Parakeet Ultra didn't download. Try again.")
     }
 
     /// What Hex says about it, or nil while there's nothing to say.
@@ -402,13 +402,13 @@ final class ParakeetUltraDownload {
         case .idle:
             nil
         case .downloading(let bytes):
-            String(localized: "Downloading the multilingual model: \(Self.size(bytes)) of \(Self.size(total))")
+            String(localized: "Downloading Parakeet Ultra: \(Self.size(bytes)) of \(Self.size(total))")
         case .waiting(_, let seconds?):
-            String(localized: "The multilingual model's download stopped. Trying again in \(seconds) s.")
+            String(localized: "Parakeet Ultra's download stopped. Trying again in \(seconds) s.")
         case .waiting(_, nil):
-            String(localized: "The multilingual model's download resumes when you open Hex.")
+            String(localized: "Parakeet Ultra's download resumes when you open Hex.")
         case .loading:
-            String(localized: "Getting the multilingual model ready")
+            String(localized: "Getting Parakeet Ultra ready")
         case .failed(let message):
             message
         case .waitingForWiFi:
@@ -492,7 +492,7 @@ struct MultilingualModelStatus: View {
                     HStack(spacing: 8) {
                         Button("Try again", action: retry)
                             .accessibilityIdentifier("multilingual-model-try-again")
-                        Button("Use English", action: turnOff)
+                        Button("Use Parakeet", action: turnOff)
                             .accessibilityIdentifier("multilingual-model-use-english")
                     }
                     .font(.subheadline.weight(.medium))

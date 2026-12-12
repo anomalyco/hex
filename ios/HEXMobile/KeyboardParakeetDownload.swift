@@ -246,7 +246,7 @@ final class KeyboardParakeetDownload {
                 guard let self, !Task.isCancelled else { return }
                 print("speech model in keyboard: download stopped: \(error)")
                 self.task = nil
-                self.state = .failed(String(localized: "The speech model didn't download. Check your connection and try again."))
+                self.state = .failed(String(localized: "Parakeet didn't download. Check your connection and try again."))
             }
         }
     }
@@ -517,7 +517,7 @@ struct KeyboardParakeetStatus: View {
     ) -> String? {
         switch state {
         case .downloading:
-            return String(localized: "Downloading the speech model")
+            return String(localized: "Downloading Parakeet")
         case .failed(let message):
             return message
         case .idle:
@@ -676,7 +676,7 @@ struct SpeechModelHomeCard: View {
                     .foregroundStyle(HexTheme.textMuted)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("New: Hex's own speech model")
+                    Text("New: Parakeet in the keyboard")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(HexTheme.textBase)
                     Text("English dictation, right in the keyboard.")

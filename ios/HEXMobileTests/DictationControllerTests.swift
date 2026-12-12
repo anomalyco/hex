@@ -2475,7 +2475,7 @@ final class DictationControllerTests: XCTestCase {
         } else {
             XCTFail("\(download.state)")
         }
-        XCTAssertEqual(download.status, "Downloading the multilingual model: 1\u{00A0}KB of 5\u{00A0}KB")
+        XCTAssertEqual(download.status, "Downloading Parakeet Ultra: 1\u{00A0}KB of 5\u{00A0}KB")
         try await waitUntil { download.state == .loading }
 
         XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
@@ -2639,7 +2639,7 @@ final class DictationControllerTests: XCTestCase {
         download.start()
         try await waitUntil { download.isFailed }
         XCTAssertEqual(UltraStubProtocol.requested.count, ParakeetUltraDownload.automaticTries)
-        XCTAssertEqual(download.status, "The multilingual model didn't download (error 503). Try again later.")
+        XCTAssertEqual(download.status, "Parakeet Ultra didn't download (error 503). Try again later.")
 
         UltraStubProtocol.script([.status(404)])
         download.restart()
@@ -2648,11 +2648,11 @@ final class DictationControllerTests: XCTestCase {
 
         XCTAssertEqual(
             ParakeetUltraDownload.message(for: URLError(.notConnectedToInternet)),
-            "The multilingual model's download stopped. Check your connection and try again."
+            "Parakeet Ultra's download stopped. Check your connection and try again."
         )
         XCTAssertEqual(
             ParakeetUltraDownload.message(for: DownloadError.stalled(path: "Encoder.mlmodelc", window: 20)),
-            "The multilingual model's download stopped. Check your connection and try again."
+            "Parakeet Ultra's download stopped. Check your connection and try again."
         )
         XCTAssertEqual(
             ParakeetUltraDownload.message(for: DownloadError.rateLimited(statusCode: 429, message: "slow down")),
@@ -2660,7 +2660,7 @@ final class DictationControllerTests: XCTestCase {
         )
         XCTAssertEqual(
             ParakeetUltraDownload.message(for: DownloadError.invalidArtifact(path: "weight.bin", reason: "short")),
-            "Part of the multilingual model arrived damaged. Try again."
+            "Part of Parakeet Ultra arrived damaged. Try again."
         )
         XCTAssertTrue(ParakeetUltraDownload.message(for: CocoaError(.fileWriteOutOfSpace)).contains("free space"))
         XCTAssertEqual(ParakeetUltraDownload.backoff(1), 2)

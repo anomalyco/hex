@@ -92,7 +92,7 @@ struct WordReplacementsPage: View {
     @State private var problem: WordReplacementsSettings.Problem?
 
     var body: some View {
-        Text(String(localized: "Hex writes these instead of the words it hears, matching whole words, up to 8. Yours win over fixes Hex learned."))
+        Text(String(localized: "Hex writes these instead of the words it hears, matching whole words, up to 8 words heard. Yours win over fixes Hex learned."))
             .font(.callout)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)

@@ -13,20 +13,20 @@ enum SpeechModelChoice: String, CaseIterable, Hashable {
 
     var label: String {
         switch self {
-        case .english: String(localized: "English")
-        case .multilingual: String(localized: "Multilingual")
+        case .english: String(localized: "Parakeet")
+        case .multilingual: String(localized: "Parakeet Ultra")
         }
     }
 
-    /// What the choice means, before anything downloads: its download, and Multilingual's
+    /// What the choice means, before anything downloads: its download, and Parakeet Ultra's
     /// languages (all 25 of `MultilingualParakeetSettings.languages` are European).
     @MainActor
     var detail: String {
         switch self {
         case .english:
-            String(localized: "A \(KeyboardParakeetDownload.format(KeyboardParakeetDownload.bytes)) download on Wi-Fi")
+            String(localized: "English. \(KeyboardParakeetDownload.wholeMegabytes(KeyboardParakeetDownload.bytes)) download on Wi-Fi.")
         case .multilingual:
-            String(localized: "25 European languages, even mixed in one sentence. A \(ParakeetUltraTranscriber.downloadSize) download on Wi-Fi.")
+            String(localized: "25 European languages, even mixed in one sentence. \(KeyboardParakeetDownload.wholeMegabytes(ParakeetUltraModel.expectedBytes)) download on Wi-Fi.")
         }
     }
 
@@ -69,10 +69,11 @@ extension SpeechModelChoice {
     }
 }
 
-/// The Model row in the speech model card: English · Multilingual, what the picked one means,
+/// The Model row in the speech model card: Parakeet · Parakeet Ultra, what the picked one means,
 /// and that a downloaded model stays.
 struct SpeechModelChoiceRow: View {
     let choice: SpeechModelChoice
+    var cohereNanoOn = false
     let onSelect: (SpeechModelChoice) -> Void
 
     var body: some View {
@@ -90,6 +91,13 @@ struct SpeechModelChoiceRow: View {
                 .foregroundStyle(HexTheme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speech-model-choice-detail")
+            if cohereNanoOn {
+                Text("Cohere Transcribe is on in Labs and is used instead once ready, on Automatic or its 14 languages.")
+                    .font(.footnote)
+                    .foregroundStyle(HexTheme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("speech-model-cohere-override")
+            }
             Text("Other languages use Apple's speech recognition. Switching models downloads the new one and removes the old.")
                 .font(.footnote)
                 .foregroundStyle(HexTheme.textFaint)

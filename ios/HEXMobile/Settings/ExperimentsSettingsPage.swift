@@ -1,17 +1,12 @@
 import SwiftUI
 
-/// Settings › Labs: unfinished features grouped by domain (Dictation, Output, Languages,
-/// Keyboard layout, Typing), off until turned on, except Adaptive touch, Shift key targets,
-/// Smart context autocorrect, Swipe typing in more languages, Trackpad haptics, and Steadier
-/// key haptics, which are on until turned off. They live in the App Group so the keyboard reads
-/// them too. Smart context autocorrect is the one with a download (`TypingLMDownload`), shown
-/// under its switch.
+/// Settings › Labs: opt-in features grouped by domain (Dictation, Output, Languages,
+/// Keyboard layout, Typing, Clipboard), all off until turned on. They live in the App Group so
+/// the keyboard reads them too.
 struct ExperimentsSettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
     @State private var cleanupAvailability = AppleIntelligenceCleanupAvailability.current
-    @State private var adaptiveTouchStatus = AdaptiveTouchStatus.sessionOnly
-    @State private var confirmingTouchReset = false
     @State private var signatureDraft = SignatureSettings().signedText
 
     private func toggleBinding(_ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> Binding<Bool> {
@@ -37,13 +32,6 @@ struct ExperimentsSettingsPage: View {
         )
     }
 
-    /// Adaptive touch as the keyboard runs it: on until turned off, though without Full
-    /// Access only once turned on here (`AdaptiveTouchSettings.isEnabled(fullAccess:)`).
-    private var adaptiveTouchOn: Bool {
-        _ = revision
-        return AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil)
-    }
-
     private var keyboardThemesOn: Bool {
         _ = revision
         return FullKeyboardSettings().keyboardThemesEnabled
@@ -54,15 +42,9 @@ struct ExperimentsSettingsPage: View {
         return ClipboardHistorySettings().isEnabled
     }
 
-    /// Smart context autocorrect as the keyboard runs it: its switch, on an iPhone that runs it.
     private var cohereNanoOn: Bool {
         _ = revision
         return CohereNanoSettings().isEnabled
-    }
-
-    private var smartContextOn: Bool {
-        _ = revision
-        return FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible()
     }
 
     private var spatialAutocorrectOn: Bool {
@@ -76,9 +58,9 @@ struct ExperimentsSettingsPage: View {
             dictationSection
             outputSection
             languagesSection
-            ClipboardHistorySettingsSection(revision: $revision)
             layoutSection
             typingSection
+            ClipboardHistorySettingsSection(revision: $revision)
 
             // Testers tell the team how an experiment went (absent without a report key).
             if Feedback.isAvailable {
@@ -88,14 +70,11 @@ struct ExperimentsSettingsPage: View {
                 .padding(.top, 8)
             }
         }
-        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: clipboardHistoryOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: cohereNanoOn)
-        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: smartContextOn)
         .onAppear {
             cleanupAvailability = AppleIntelligenceCleanupAvailability.current
-            refreshAdaptiveTouchStatus()
             revision += 1
         }
     }
@@ -150,8 +129,8 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
-                title: String(localized: "Clean up with Apple Intelligence"),
-                detail: cleanupAvailability.reason ?? String(localized: "Fixes misheard words on device"),
+                title: String(localized: "Fix misheard words with Apple Intelligence"),
+                detail: cleanupAvailability.reason,
                 isOn: toggleBinding(
                     { AppleIntelligenceCleanupSettings().isEnabled },
                     { AppleIntelligenceCleanupSettings().isEnabled = $0 }
@@ -162,8 +141,8 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
-                title: String(localized: "14-language speech model"),
-                detail: String(localized: "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)."),
+                title: String(localized: "Cohere Transcribe"),
+                detail: String(localized: "14 languages, including Arabic, Chinese, Japanese and Korean. Finds the language by itself. \(KeyboardParakeetDownload.wholeMegabytes(CohereNanoModelStore.release.bytes)) download on Wi-Fi."),
                 isOn: toggleBinding(
                     { CohereNanoSettings().isEnabled },
                     { enabled in
@@ -210,7 +189,7 @@ struct ExperimentsSettingsPage: View {
                 }
                 .accessibilityLabel(String(localized: "While dictating"))
             }
-            Text("Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio.")
+            Text("Applies in the app, with the Action Button, or with Keep mic warm on. Otherwise, keyboard dictation may pause other audio.")
                 .font(.footnote)
                 .foregroundStyle(HexTheme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -321,16 +300,8 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
-                title: String(localized: "Swipe typing in more languages"),
-                detail: String(localized: "French and Polish, and German with German spatial autocorrect"),
-                isOn: keyboardBinding(\.swipeMoreLanguages)
-            )
-
-            SettingsDivider()
-
-            SettingsToggleRow(
-                title: String(localized: "German spatial autocorrect"),
-                detail: String(localized: "Needs Spatial autocorrect"),
+                title: String(localized: "Use tap positions in German"),
+                detail: String(localized: "Needs Use tap positions"),
                 isOn: keyboardBinding(\.germanSpatialAutocorrect)
             )
             .disabled(!spatialAutocorrectOn)
@@ -454,102 +425,9 @@ struct ExperimentsSettingsPage: View {
 
         SettingsCard {
             SettingsToggleRow(
-                title: String(localized: "Smart context autocorrect"),
-                detail: String(localized: "Understands the sentence to catch wrong words across languages"),
-                isOn: toggleBinding(
-                    { FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible() },
-                    { enabled in
-                        FullKeyboardSettings().smartContextAutocorrect = enabled
-                        if enabled {
-                            TypingLMDownload.shared.switchTurnedOn()
-                        } else {
-                            TypingLMDownload.shared.switchTurnedOff()
-                        }
-                    }
-                )
-            )
-            .disabled(!TypingLMHardwareGate.isEligible())
-
-            // Its model's state while it is on, and wherever the model is still on the
-            // iPhone, so Remove is always in reach; on an iPhone that can't run it, why.
-            if smartContextOn || !TypingLMHardwareGate.isEligible() || TypingLMDownload.shared.isInstalled {
-                SmartContextStatus(download: TypingLMDownload.shared)
-            }
-
-            SettingsDivider()
-
-            SettingsToggleRow(
-                title: String(localized: "Adaptive touch"),
-                detail: String(localized: "Learns where you tap each key"),
-                isOn: toggleBinding(
-                    { AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil) },
-                    { enabled in
-                        AdaptiveTouchSettings().isEnabled = enabled
-                        refreshAdaptiveTouchStatus()
-                    }
-                )
-            )
-
-            if adaptiveTouchOn {
-                Text(adaptiveTouchStatusText)
-                    .font(.footnote)
-                    .foregroundStyle(HexTheme.textMuted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-                    .accessibilityIdentifier("adaptive-touch-status")
-
-                SettingsDivider()
-
-                SettingsToggleRow(
-                    title: String(localized: "Shift key targets"),
-                    detail: String(localized: "Moves each key's tap area slightly to match where your thumbs land"),
-                    isOn: keyboardBinding(\.adaptiveTouchHitTest)
-                )
-
-                SettingsDivider()
-
-                Button {
-                    confirmingTouchReset = true
-                } label: {
-                    Text("Reset touch learning")
-                        .font(.body)
-                        .foregroundStyle(HexTheme.danger)
-                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .confirmationDialog("Reset touch learning?", isPresented: $confirmingTouchReset, titleVisibility: .visible) {
-                    Button("Reset touch learning", role: .destructive) {
-                        AdaptiveTouchSettings().requestReset()
-                        refreshAdaptiveTouchStatus()
-                    }
-                }
-            }
-
-            SettingsDivider()
-
-            SettingsToggleRow(
                 title: String(localized: "Two-thumb selection"),
                 detail: String(localized: "On the space bar trackpad, a second thumb selects text"),
                 isOn: keyboardBinding(\.twoThumbSelection)
-            )
-
-            SettingsDivider()
-
-            SettingsToggleRow(
-                title: String(localized: "Trackpad haptics"),
-                detail: String(localized: "On the space bar trackpad, ticks at words, lines, and edges"),
-                isOn: keyboardBinding(\.trackpadHaptics)
-            )
-
-            SettingsDivider()
-
-            SettingsToggleRow(
-                title: String(localized: "Steadier key haptics"),
-                detail: String(localized: "A different way to play key taps. Try it if taps drop while you type fast."),
-                isOn: keyboardBinding(\.coreHapticsKeyTicks)
             )
 
             SettingsDivider()
@@ -586,22 +464,6 @@ struct ExperimentsSettingsPage: View {
                 )
             )
         }
-    }
-
-    private var adaptiveTouchStatusText: String {
-        switch adaptiveTouchStatus {
-        case .sessionOnly:
-            String(localized: "Without Full Access, resets when the keyboard closes")
-        case .learning(let taps):
-            String(localized: "Learning: \(taps) of \(AdaptiveTouchModel.activeTaps) taps")
-        case .active:
-            String(localized: "Active, using your own key centers")
-        }
-    }
-
-    private func refreshAdaptiveTouchStatus() {
-        adaptiveTouchStatus = SettingsSnapshotFixture.adaptiveTouchStatus
-            ?? AdaptiveTouchStatus.current(fullAccessConfirmed: KeyboardBridge().fullAccessSeenAt != nil)
     }
 }
 

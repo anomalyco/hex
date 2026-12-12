@@ -111,12 +111,12 @@
         }
       }
     },
-    "Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio." : {
+    "Applies in the app, with the Action Button, or with Keep mic warm on. Otherwise, keyboard dictation may pause other audio." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "控制 Hex 在应用内、通过操作按钮或开启“保持麦克风预热”时录音期间其他应用的音频。未开启麦克风预热时，键盘内听写可能会暂停其他音频。"
+            "value" : "适用于在 App 内、通过操作按钮或开启“麦克风待命”时录音。否则键盘听写可能会暂停其他音频。"
           }
         }
       }
@@ -729,12 +729,12 @@
         }
       }
     },
-    "AirPods and car mics, in call quality" : {
+    "AirPods and car mics; call quality when full quality isn't supported" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也用 AirPods 和车载麦克风（通话音质）"
+            "value" : "也用 AirPods 和车载麦克风；不支持全音质时使用通话音质"
           }
         }
       }
@@ -1028,12 +1028,12 @@
         }
       }
     },
-    "Car mic in CarPlay, otherwise iPhone" : {
+    "Wired or USB headset, CarPlay car mic, otherwise iPhone" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CarPlay 中用车载麦克风，其他情况用 iPhone"
+            "value" : "优先用有线或 USB 耳机、CarPlay 车载麦克风，否则用 iPhone"
           }
         }
       }
@@ -1054,6 +1054,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "整理我说的话"
+          }
+        }
+      }
+    },
+    "Fix misheard words with Apple Intelligence" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用 Apple 智能修正听错的词"
           }
         }
       }
@@ -1084,16 +1094,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备清理模型（%@）"
-          }
-        }
-      }
-    },
-    "Clean up with Apple Intelligence" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用 Apple 智能整理"
           }
         }
       }
@@ -1602,16 +1602,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完成设置，还剩 %lld 步"
-          }
-        }
-      }
-    },
-    "Fixes misheard words on device" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在设备端修正听错的词"
           }
         }
       }
@@ -2149,12 +2139,12 @@
         }
       }
     },
-    "Casual starts sentences lowercase anyway. Pick Polished for capitals." : {
+    "Casual already starts lowercase" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“随意”本来就让句首小写。要大写请选“精修”。"
+            "value" : "“随意”风格句首本就是小写"
           }
         }
       }
@@ -2195,16 +2185,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多语言…"
-          }
-        }
-      }
-    },
-    "Off still keeps ? and !" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭时仍保留问号和感叹号"
           }
         }
       }
@@ -2725,42 +2705,42 @@
         }
       }
     },
-    "Shift key targets" : {
+    "Move key tap areas" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "偏移按键触控区"
+            "value" : "微调按键点击区"
           }
         }
       }
     },
-    "Moves each key's tap area slightly to match where your thumbs land" : {
+    "Slightly, toward where your thumbs land" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "根据你拇指的落点微调每个按键的点击区域"
+            "value" : "略微移向你拇指的落点"
           }
         }
       }
     },
-    "Smart context autocorrect" : {
+    "Use sentence context" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "智能语境自动纠错"
+            "value" : "使用句子语境"
           }
         }
       }
     },
-    "Understands the sentence to catch wrong words across languages" : {
+    "Reads the sentence to catch wrong words" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "理解整句语境，在多种语言中纠正用错的词"
+            "value" : "结合整句语境纠正用错的词"
           }
         }
       }
@@ -2781,16 +2761,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在下载…"
-          }
-        }
-      }
-    },
-    "Needs an iPhone with 6 GB of memory" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要配备 6 GB 内存的 iPhone"
           }
         }
       }
@@ -2865,12 +2835,12 @@
         }
       }
     },
-    "New: Hex's own speech model" : {
+    "New: Parakeet in the keyboard" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新功能：Hex 自带的语音模型"
+            "value" : "新功能：在键盘中使用 Parakeet"
           }
         }
       }
@@ -2991,16 +2961,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备"
-          }
-        }
-      }
-    },
-    "Preparing model…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在准备模型…"
           }
         }
       }
@@ -3325,12 +3285,12 @@
         }
       }
     },
-    "Spatial autocorrect" : {
+    "Use tap positions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按触点自动改正"
+            "value" : "使用点击位置"
           }
         }
       }
@@ -3658,7 +3618,7 @@
         }
       }
     },
-    "Turn On" : {
+    "Turn on" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3724,16 +3684,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用%@"
-          }
-        }
-      }
-    },
-    "English, Spanish, French and Polish only" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅限英语、西班牙语、法语和波兰语"
           }
         }
       }
@@ -4301,22 +4251,22 @@
         }
       }
     },
-    "German spatial autocorrect" : {
+    "Use tap positions in German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "德语按触点自动改正"
+            "value" : "在德语中使用点击位置"
           }
         }
       }
     },
-    "Needs Spatial autocorrect" : {
+    "Needs Use tap positions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需开启“按触点自动改正”"
+            "value" : "需开启“使用点击位置”"
           }
         }
       }
@@ -4331,32 +4281,32 @@
         }
       }
     },
-    "English, Spanish, French and Polish" : {
+    "English, Spanish, French, Italian, Portuguese, Polish and Norwegian" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "英语、西班牙语、法语和波兰语"
+            "value" : "英语、西班牙语、法语、意大利语、葡萄牙语、波兰语和挪威语"
           }
         }
       }
     },
-    "English, Spanish, French, Polish and German" : {
+    "English, Spanish, French, Italian, Portuguese, Polish, Norwegian and German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "英语、西班牙语、法语、波兰语和德语"
+            "value" : "英语、西班牙语、法语、意大利语、葡萄牙语、波兰语、挪威语和德语"
           }
         }
       }
     },
-    "French and Polish, and German with German spatial autocorrect" : {
+    "French, Italian, Portuguese, Polish and Norwegian, and German with Use tap positions in German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "法语和波兰语；德语需开启“德语按触点自动改正”"
+            "value" : "法语、意大利语、葡萄牙语、波兰语和挪威语；德语需开启“在德语中使用点击位置”"
           }
         }
       }
@@ -4421,12 +4371,12 @@
         }
       }
     },
-    "The multilingual model isn't ready." : {
+    "Parakeet Ultra isn't ready." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型尚未就绪。"
+            "value" : "Parakeet Ultra 尚未就绪。"
           }
         }
       }
@@ -4441,22 +4391,22 @@
         }
       }
     },
-    "Not enough memory for the multilingual model." : {
+    "Not enough memory for Parakeet Ultra." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内存不足，无法使用多语言模型。"
+            "value" : "内存不足，无法使用 Parakeet Ultra。"
           }
         }
       }
     },
-    "Not enough memory for the multilingual model. Hex is using its usual model." : {
+    "Not enough memory for Parakeet Ultra. Hex is using its usual model." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内存不足，无法使用多语言模型。Hex 正在使用平时的模型。"
+            "value" : "内存不足，无法使用 Parakeet Ultra。Hex 正在使用平时的模型。"
           }
         }
       }
@@ -4721,42 +4671,42 @@
         }
       }
     },
-    "The multilingual model isn't downloaded yet." : {
+    "Parakeet Ultra isn't downloaded yet." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型尚未下载。"
+            "value" : "Parakeet Ultra 尚未下载。"
           }
         }
       }
     },
-    "Hex closed while getting the multilingual model ready, likely short of memory." : {
+    "Hex closed while getting Parakeet Ultra ready, likely short of memory." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 在准备多语言模型时关闭了，可能是内存不足。"
+            "value" : "Hex 在准备 Parakeet Ultra 时关闭了，可能是内存不足。"
           }
         }
       }
     },
-    "The multilingual model needs %@ of free space. Free some up, then try again." : {
+    "Parakeet Ultra needs %@ of free space. Free some up, then try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型需要 %@ 的可用空间。请先释放一些空间，然后重试。"
+            "value" : "Parakeet Ultra 需要 %@ 的可用空间。请先释放一些空间，然后重试。"
           }
         }
       }
     },
-    "The multilingual model's download stopped. Check your connection and try again." : {
+    "Parakeet Ultra's download stopped. Check your connection and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型的下载已停止。请检查网络连接后重试。"
+            "value" : "Parakeet Ultra 的下载已停止。请检查网络连接后重试。"
           }
         }
       }
@@ -4771,42 +4721,42 @@
         }
       }
     },
-    "The multilingual model didn't download (error %lld). Try again later." : {
+    "Parakeet Ultra didn't download (error %lld). Try again later." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型未能下载（错误 %lld）。请稍后再试。"
+            "value" : "Parakeet Ultra 未能下载（错误 %lld）。请稍后再试。"
           }
         }
       }
     },
-    "Part of the multilingual model arrived damaged. Try again." : {
+    "Part of Parakeet Ultra arrived damaged. Try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型有一部分下载后已损坏。请重试。"
+            "value" : "Parakeet Ultra 有一部分下载后已损坏。请重试。"
           }
         }
       }
     },
-    "The multilingual model didn't download. Try again." : {
+    "Parakeet Ultra didn't download. Try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型未能下载。请重试。"
+            "value" : "Parakeet Ultra 未能下载。请重试。"
           }
         }
       }
     },
-    "Downloading the multilingual model: %@ of %@" : {
+    "Downloading Parakeet Ultra: %@ of %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在下载多语言模型：已下载 %1$@，共 %2$@"
+            "value" : "正在下载 Parakeet Ultra：已下载 %1$@，共 %2$@"
           }
         }
       }
@@ -4821,32 +4771,32 @@
         }
       }
     },
-    "The multilingual model's download stopped. Trying again in %lld s." : {
+    "Parakeet Ultra's download stopped. Trying again in %lld s." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言模型的下载已停止。%lld 秒后重试。"
+            "value" : "Parakeet Ultra 的下载已停止。%lld 秒后重试。"
           }
         }
       }
     },
-    "The multilingual model's download resumes when you open Hex." : {
+    "Parakeet Ultra's download resumes when you open Hex." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Hex 后，多语言模型会继续下载。"
+            "value" : "打开 Hex 后，Parakeet Ultra 会继续下载。"
           }
         }
       }
     },
-    "Getting the multilingual model ready" : {
+    "Getting Parakeet Ultra ready" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在准备多语言模型"
+            "value" : "正在准备 Parakeet Ultra"
           }
         }
       }
@@ -5097,12 +5047,12 @@
         }
       }
     },
-    "Speech model in keyboard" : {
+    "Use in keyboard" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "键盘内语音模型"
+            "value" : "在键盘中使用"
           }
         }
       }
@@ -5537,12 +5487,12 @@
         }
       }
     },
-    "Hex downloads its own speech models from Hugging Face; that request carries nothing about you or what you say, though Hugging Face sees your internet address, as with any website." : {
+    "Hex downloads its speech, cleanup and typing models from Hugging Face and GitHub. Those requests carry nothing about you or what you say, though those sites see your internet address, as any website does." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 会从 Hugging Face 下载自己的语音模型；这个请求不包含任何关于你或你所说内容的信息，不过和访问任何网站一样，Hugging Face 会看到你的网络地址。"
+            "value" : "Hex 会从 Hugging Face 和 GitHub 下载其语音、整理和输入模型。这些请求不包含任何关于你或你所说内容的信息，不过和访问任何网站一样，这些网站会看到你的网络地址。"
           }
         }
       }
@@ -5647,22 +5597,22 @@
         }
       }
     },
-    "English" : {
+    "Parakeet" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "英语"
+            "value" : "Parakeet"
           }
         }
       }
     },
-    "Multilingual" : {
+    "Parakeet Ultra" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "多语言"
+            "value" : "Parakeet Ultra"
           }
         }
       }
@@ -5677,12 +5627,12 @@
         }
       }
     },
-    "Use English" : {
+    "Use Parakeet" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "改用英语"
+            "value" : "改用 Parakeet"
           }
         }
       }
@@ -5737,17 +5687,17 @@
         }
       }
     },
-    "A %@ download on Wi-Fi" : {
+    "English. %@ download on Wi-Fi." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "通过 Wi-Fi 下载 %@"
+            "value" : "英语。通过 Wi-Fi 下载 %@。"
           }
         }
       }
     },
-    "25 European languages, even mixed in one sentence. A %@ download on Wi-Fi." : {
+    "25 European languages, even mixed in one sentence. %@ download on Wi-Fi." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -6247,12 +6197,12 @@
         }
       }
     },
-    "Hex writes these instead of the words it hears, matching whole words, up to 8. Yours win over fixes Hex learned." : {
+    "Hex writes these instead of the words it hears, matching whole words, up to 8 words heard. Yours win over fixes Hex learned." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 听到这些词时会改写成你设定的内容，按整词匹配，最多 8 个词。你的设定优先于 Hex 学到的修正。"
+            "value" : "Hex 听到这些词时会改写成你设定的内容，按整词匹配，最多 8 个听到的词。你的设定优先于 Hex 学到的修正。"
           }
         }
       }
@@ -7097,32 +7047,32 @@
         }
       }
     },
-    "A different way to play key taps. Try it if taps drop while you type fast." : {
+    "Plays key taps directly so fast typing doesn't drop them" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用另一种方式播放按键触感。如果快速打字时触感丢失，可以试试。"
+            "value" : "直接播放按键触感，快速打字时不易丢失"
           }
         }
       }
     },
-    "14-language speech model" : {
+    "Cohere Transcribe" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型"
+            "value" : "Cohere Transcribe"
           }
         }
       }
     },
-    "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)." : {
+    "14 languages, including Arabic, Chinese, Japanese and Korean. Finds the language by itself. %@ download on Wi-Fi." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "支持阿拉伯语、中文、日语、韩语、越南语、希腊语等 14 种语言的设备端语音模型，支持自动语言检测（通过 Wi-Fi 下载，约 418 MB）。"
+            "value" : "支持阿拉伯语、中文、日语和韩语等 14 种语言。自动识别语言。通过 Wi-Fi 下载 %@。"
           }
         }
       }
@@ -7187,162 +7137,162 @@
         }
       }
     },
-    "Use mobile data to download the 14-language speech model" : {
+    "Use mobile data to download Cohere Transcribe" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用蜂窝数据下载 14 种语言语音模型"
+            "value" : "使用蜂窝数据下载 Cohere Transcribe"
           }
         }
       }
     },
-    "Cancel 14-language speech model download" : {
+    "Cancel Cohere Transcribe download" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "取消下载 14 种语言语音模型"
+            "value" : "取消下载 Cohere Transcribe"
           }
         }
       }
     },
-    "Try getting the 14-language speech model ready again" : {
+    "Try getting Cohere Transcribe ready again" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重试准备 14 种语言语音模型"
+            "value" : "重试准备 Cohere Transcribe"
           }
         }
       }
     },
-    "Download 14-language speech model" : {
+    "Download Cohere Transcribe" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下载 14 种语言语音模型"
+            "value" : "下载 Cohere Transcribe"
           }
         }
       }
     },
-    "Remove 14-language speech model" : {
+    "Remove Cohere Transcribe" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除 14 种语言语音模型"
+            "value" : "移除 Cohere Transcribe"
           }
         }
       }
     },
-    "Free up %@ to download the 14-language speech model." : {
+    "Free up %@ to download Cohere Transcribe." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请腾出 %@ 的可用空间，以便下载 14 种语言语音模型。"
+            "value" : "请腾出 %@ 的可用空间，以便下载 Cohere Transcribe。"
           }
         }
       }
     },
-    "The 14-language speech model didn't download. Check your connection and try again." : {
+    "Cohere Transcribe didn't download. Check your connection and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型未能下载。请检查网络连接后再试。"
+            "value" : "Cohere Transcribe 未能下载。请检查网络连接后再试。"
           }
         }
       }
     },
-    "The 14-language speech model couldn't be prepared. Try again." : {
+    "Cohere Transcribe couldn't be prepared. Try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法准备 14 种语言语音模型。请再试一次。"
+            "value" : "无法准备 Cohere Transcribe。请再试一次。"
           }
         }
       }
     },
-    "The 14-language speech model isn't ready." : {
+    "Cohere Transcribe isn't ready." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型尚未就绪。"
+            "value" : "Cohere Transcribe 尚未就绪。"
           }
         }
       }
     },
-    "Not enough memory for the 14-language speech model." : {
+    "Not enough memory for Cohere Transcribe." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内存不足，无法载入 14 种语言语音模型。"
+            "value" : "内存不足，无法载入 Cohere Transcribe。"
           }
         }
       }
     },
-    "Not enough memory for the 14-language speech model. Hex is using its usual model." : {
+    "Not enough memory for Cohere Transcribe. Hex is using its usual model." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内存不足，无法载入 14 种语言语音模型。Hex 正在使用默认模型。"
+            "value" : "内存不足，无法载入 Cohere Transcribe。Hex 正在使用平时的模型。"
           }
         }
       }
     },
-    "The 14-language speech model isn't downloaded yet." : {
+    "Cohere Transcribe isn't downloaded yet." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型尚未下载。"
+            "value" : "Cohere Transcribe 尚未下载。"
           }
         }
       }
     },
-    "Hex closed while getting the 14-language speech model ready, likely short of memory." : {
+    "Hex closed while getting Cohere Transcribe ready, likely short of memory." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 在准备 14 种语言语音模型时意外关闭，可能是内存不足所致。"
+            "value" : "Hex 在准备 Cohere Transcribe 时意外关闭，可能是内存不足所致。"
           }
         }
       }
     },
-    "The 14-language speech model files are damaged." : {
+    "Cohere Transcribe files are damaged." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型文件已损坏。"
+            "value" : "Cohere Transcribe 文件已损坏。"
           }
         }
       }
     },
-    "The 14-language speech model vocabulary couldn't be read." : {
+    "Cohere Transcribe's vocabulary couldn't be read." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取 14 种语言语音模型的词表。"
+            "value" : "无法读取 Cohere Transcribe 的词表。"
           }
         }
       }
     },
-    "The 14-language speech model has an unexpected layout." : {
+    "Cohere Transcribe has an unexpected layout." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型的结构异常。"
+            "value" : "Cohere Transcribe 的结构异常。"
           }
         }
       }
@@ -7357,22 +7307,22 @@
         }
       }
     },
-    "The 14-language speech model produced an invalid result." : {
+    "Cohere Transcribe produced an invalid result." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型返回了无效结果。"
+            "value" : "Cohere Transcribe 返回了无效结果。"
           }
         }
       }
     },
-    "The 14-language speech model didn't return a result." : {
+    "Cohere Transcribe didn't return a result." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "14 种语言语音模型未返回结果。"
+            "value" : "Cohere Transcribe 未返回结果。"
           }
         }
       }
@@ -7747,12 +7697,12 @@
         }
       }
     },
-    "Keeps recent copies and dictations on this device. Hold Paste or tap the clipboard icon to open." : {
+    "Keeps recent copies and dictations on this iPhone. Hold Paste or tap the clipboard icon to open." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此设备上保留最近的复制和听写内容。长按“粘贴”或轻点剪贴板图标即可打开。"
+            "value" : "在这台 iPhone 上保留最近的复制和听写内容。长按“粘贴”或轻点剪贴板图标即可打开。"
           }
         }
       }
@@ -8003,6 +7953,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消置顶"
+          }
+        }
+      }
+    },
+    "Cohere Transcribe is on in Labs and is used instead once ready, on Automatic or its 14 languages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“实验室”中已开启 Cohere Transcribe。就绪后，在“自动”或其支持的 14 种语言中会改用该模型。"
+          }
+        }
+      }
+    },
+    "Downloading Parakeet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载 Parakeet"
+          }
+        }
+      }
+    },
+    "Parakeet didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parakeet 未能下载。请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Look and feel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外观与触感"
+          }
+        }
+      }
+    },
+    "Clipboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板"
           }
         }
       }
