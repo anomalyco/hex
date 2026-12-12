@@ -418,6 +418,11 @@ struct AudioPacket {
     position: u64,
     sample_rate: u32,
     samples: Vec<f32>,
+    /// The first packet of a stream that just opened, reopened, switched
+    /// input, or swapped its tap: the writer pads any real gap before it,
+    /// not only one of a second or more, so a short break at a restart does
+    /// not leave this source's later audio early against the other track.
+    resumed: bool,
 }
 
 #[derive(Default)]

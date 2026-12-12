@@ -975,6 +975,7 @@ impl RollingFeed {
             position: packet.position,
             sample_rate: packet.sample_rate,
             samples: Vec::with_capacity(packet.sample_rate as usize),
+            resumed: false,
         });
         block.samples.extend_from_slice(&packet.samples);
         if block.samples.len() >= block.sample_rate as usize {
@@ -2305,6 +2306,7 @@ mod tests {
             position,
             sample_rate: RATE as u32,
             samples,
+            resumed: false,
         }
     }
 

@@ -501,6 +501,7 @@ mod tests {
             position: 0,
             sample_rate: 10,
             samples: vec![0.0; 2_999],
+            resumed: false,
         };
         watch.observe(&packet, &mut track);
         assert_eq!(
@@ -537,6 +538,7 @@ mod tests {
             position: 0,
             sample_rate: 10,
             samples: vec![0.0; 3_000],
+            resumed: false,
         };
         watch.observe(&packet, &mut track);
         assert_eq!(track.warning, None);
