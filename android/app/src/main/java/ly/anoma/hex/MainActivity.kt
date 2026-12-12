@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
         const val PAGE_KEYBOARD = "keyboard"
         /** The keyboard's "Speed test done" line opens Labs › Diagnostics. */
         const val PAGE_DIAGNOSTICS = "diagnostics"
+        /** A `hex-pair://` link opens Labs, where Transcribe on my computer's row waits with it filled in. */
+        const val PAGE_LABS = "labs"
     }
     private val prefs by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val imm by lazy { getSystemService(InputMethodManager::class.java) }
@@ -92,7 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Home,
+        capture = MicCapture(applicationContext, dictationRecognizer(applicationContext), DictationPlace.Home,
             // Home's Dictate bar too: onStop cancels, so the screen mustn't sleep mid-dictation.
             update = { next, reason -> phase = next; notice = speechNote(reason); window.keepAwake(next) },
             meter = {}, insert = { text, _, _, _ -> transcript = text })

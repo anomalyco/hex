@@ -140,6 +140,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
         mutableStateOf(when (startPage) {
             MainActivity.PAGE_KEYBOARD -> Page.Keyboard
             MainActivity.PAGE_DIAGNOSTICS -> if (BuildConfig.DIAGNOSTICS) Page.Diagnostics else Page.Home
+            MainActivity.PAGE_LABS -> Page.Labs
             else -> Page.Home
         })
     }
@@ -150,7 +151,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     // Observe them even while trying the keyboard inside this page.
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
-        val stores = listOf("speech", "typing", AdaptiveTouchStore.FILE, ModelChoiceStore.FILE).map { context.getSharedPreferences(it, Context.MODE_PRIVATE) }
+        val stores = listOf("speech", "typing", AdaptiveTouchStore.FILE, ModelChoiceStore.FILE, ComputerStore.FILE).map { context.getSharedPreferences(it, Context.MODE_PRIVATE) }
         val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
         stores.forEach { it.registerOnSharedPreferenceChangeListener(changed) }
         onDispose { stores.forEach { it.unregisterOnSharedPreferenceChangeListener(changed) } }
@@ -478,6 +479,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 R.string.adaptive_touch to R.string.settings_privacy_lab_touch,
                                 R.string.fast_taps to R.string.settings_privacy_lab_fast_taps,
                                 R.string.pick_model to R.string.settings_privacy_lab_model,
+                                R.string.computer_lab to R.string.settings_privacy_lab_computer,
                                 R.string.clipboard_history to R.string.settings_privacy_lab_clipboard,
                                 R.string.imported_words to R.string.settings_privacy_lab_words,
                                 R.string.learn_words to R.string.settings_privacy_lab_learned).forEachIndexed { i, (name, keeps) ->
@@ -607,6 +609,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 // Labs › Dictation sounds: off, dictation is silent and no sound is loaded.
                                 DictationSoundRows(dictationSounds, soundSet, { speech.dictationSounds = it }) { open(Page.Sounds) }
+                                Rule()
+                                ComputerRows(revision)
                             }
                             Label(stringResource(R.string.labs_output), muted = true, size = 14,
                                 mod = Modifier.padding(start = 16.dp))

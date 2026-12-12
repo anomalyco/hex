@@ -42,9 +42,12 @@ import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.MainActivity
 import ly.anoma.hex.R
 import ly.anoma.hex.diagnostics.Diagnostics
+import ly.anoma.hex.speech.COMPUTER_FALLBACK_NOTE
+import ly.anoma.hex.speech.COMPUTER_UNPAIRED_NOTE
+import ly.anoma.hex.speech.COMPUTER_UNREACHABLE_NOTE
 import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
-import ly.anoma.hex.speech.LocalSpeech
+import ly.anoma.hex.speech.dictationRecognizer
 import ly.anoma.hex.speech.DictationFixStore
 import ly.anoma.hex.speech.DictationPlace
 import ly.anoma.hex.speech.MicCapture
@@ -79,6 +82,9 @@ internal fun Context.speechNote(note: String?) = when (note) {
     "Speech model unavailable" -> getString(R.string.keyboard_note_model)
     "Stopped at 1 minute" -> getString(R.string.keyboard_note_minute)
     LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_low_memory)
+    COMPUTER_FALLBACK_NOTE -> getString(R.string.keyboard_note_computer_fallback)
+    COMPUTER_UNREACHABLE_NOTE -> getString(R.string.keyboard_note_computer_unreachable)
+    COMPUTER_UNPAIRED_NOTE -> getString(R.string.keyboard_note_computer_unpaired)
     else -> note
 }
 
@@ -267,7 +273,7 @@ class HexKeyboard : InputMethodService() {
         super.onCreate()
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
+        capture = MicCapture(applicationContext, dictationRecognizer(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)

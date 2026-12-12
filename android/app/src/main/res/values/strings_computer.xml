@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Labs › Transcribe on my computer. -->
+<resources>
+    <string name="computer_lab">Transcribe on my computer</string>
+    <string name="computer_lab_detail">Sends each dictation to Hex on your own computer over your tailnet or home network and types the text it sends back. On the computer, turn on Labs › Phones can dictate through this computer, then run hex phones pair.</string>
+    <string name="computer_address">Computer address</string>
+    <string name="computer_code">Pairing code</string>
+    <string name="computer_pair">Pair</string>
+    <string name="computer_pairing">Pairing…</string>
+    <string name="computer_wrong_code">That code is wrong. Check it and try again.</string>
+    <string name="computer_no_code">That code expired or was already used. Run hex phones pair again.</string>
+    <string name="computer_unreachable">Couldn’t reach that computer. Is Hex running there, with this phone on the same tailnet or network?</string>
+    <string name="computer_bad_address">Enter the address hex phones pair shows, such as http://100.101.1.2:47831.</string>
+    <string name="computer_unencrypted">Use an https address, or a tailnet or home network address written as numbers.</string>
+    <string name="computer_paired">Paired with %1$s</string>
+    <string name="computer_forget">Forget</string>
+    <string name="computer_only">Use only my computer</string>
+    <string name="computer_only_detail">No speech model loads on this phone. When your computer can’t answer, the dictation fails instead of being transcribed here.</string>
+    <string name="settings_privacy_lab_computer">Each dictation’s audio goes to your paired computer and isn’t kept there or here. This phone keeps the computer’s address and its own pairing token.</string>
+</resources>

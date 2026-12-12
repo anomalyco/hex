@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is allowed only because Labs › Transcribe on my computer reaches Hex on the person's own computer over a
+     tailnet or home network, whose addresses no build-time list can name. ComputerAddress.problem refuses http to
+     anything but a tailnet or private address written as numbers; every other request Hex makes is https
+     (ModelStore's HttpsURLConnection and host list, feedback, updates). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
