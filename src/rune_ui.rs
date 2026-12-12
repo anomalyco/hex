@@ -1174,7 +1174,7 @@ impl Ui {
         }
         self.pane = pane;
         match pane {
-            Pane::General => self.refresh_login_item(),
+            Pane::General => self.host.refresh_login_item(&mut self.platform),
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
@@ -1187,22 +1187,6 @@ impl Ui {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// Re-reads Launch at login from the OS (non-blocking worker refresh on
-    /// macOS, direct registry/autostart read on Windows and Linux). Fixtures
-    /// keep their scripted state untouched.
-    fn refresh_login_item(&mut self) {
-        match &self.host {
-            platform::PlatformHost::Local(_) => {
-                self.platform.set_login_item(host::launch_at_login());
-            }
-            platform::PlatformHost::Native(_) => {
-                self.platform.login_item_checking = true;
-                self.ask(platform::PlatformRequest::RefreshLoginItem);
-            }
-            platform::PlatformHost::Fixture(_) => {}
         }
     }
 }
@@ -1640,7 +1624,7 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
             agent_card::refresh(ui);
         }
         if ui.pane == Pane::General || ui.tour.is_some() {
-            ui.refresh_login_item();
+            ui.host.refresh_login_item(&mut ui.platform);
         }
     }
     // Screen Recording is often switched on in System Settings, so the

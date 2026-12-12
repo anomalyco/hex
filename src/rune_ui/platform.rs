@@ -893,6 +893,20 @@ impl PlatformHost {
     pub(super) fn is_fixture(&self) -> bool {
         matches!(self, Self::Fixture(_))
     }
+
+    /// Re-reads Launch at login from the OS (non-blocking worker refresh on
+    /// macOS, direct registry/autostart read on Windows and Linux). Fixtures
+    /// keep their scripted state untouched.
+    pub(super) fn refresh_login_item(&mut self, state: &mut PlatformState) {
+        match self {
+            Self::Local(_) => state.set_login_item(super::host::launch_at_login()),
+            Self::Native(host) => {
+                state.login_item_checking = true;
+                let _ = host.send(PlatformRequest::RefreshLoginItem);
+            }
+            Self::Fixture(_) => {}
+        }
+    }
 }
 
 /// The Annotate pane on Linux and Windows. Linux's portal asks for the screen at each capture and
