@@ -558,16 +558,13 @@ impl Input {
         }
     }
 
+    /// The windows of the latest snapshot at or before `t`. None before the first snapshot: the
+    /// window log starts after the screen capture, and a later layout may not match the frame.
     fn windows_at(&self, t: u64, s: &Settings) -> Vec<&Win> {
-        let Some(first) = self.snapshots.first() else {
+        let taken = self.snapshots.partition_point(|(st, _)| *st <= t);
+        let Some(snap) = taken.checked_sub(1).map(|i| &self.snapshots[i]) else {
             return Vec::new();
         };
-        let snap = self
-            .snapshots
-            .iter()
-            .take_while(|(st, _)| *st <= t)
-            .last()
-            .unwrap_or(first);
         snap.1
             .iter()
             .filter(|w| {
@@ -1917,6 +1914,23 @@ mod tests {
             label: None,
             role: None,
         }
+    }
+
+    #[test]
+    fn a_frame_before_the_first_window_snapshot_sees_no_windows() {
+        let windows = [WindowSnapshot {
+            t: 1_000,
+            windows: vec![window(1, "Later", [100, 100, 600, 400], true)],
+        }];
+        let crop = |t| {
+            let input = Input::new(FRAME, 2_000, &[t], &[], &[], &windows, &[], &[]);
+            compute(&input, &Settings::default()).remove(0)
+        };
+        assert_eq!(crop(1_000).snapped, [1]);
+        assert_eq!(crop(1_500).snapped, [1]);
+        let early = crop(500);
+        assert_eq!(early.rect, FULL, "{early:?}");
+        assert!(early.snapped.is_empty(), "{early:?}");
     }
 
     #[test]
