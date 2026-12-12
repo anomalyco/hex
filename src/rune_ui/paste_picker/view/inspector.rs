@@ -279,7 +279,7 @@ fn picture<S: 'static>(
             )
             .cursor(Cursor::Pointer)
             .hit()
-            .on_press_tx(move |s: &mut S, tx| act(s, Act::Open(id.clone()), tx)),
+            .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Open(id.clone()), tx)),
     )
 }
 
@@ -314,7 +314,7 @@ fn actions<S: 'static>(
         let id = id.clone();
         Button::new(tr("Open in Editor"))
             .variant(ButtonVariant::Neutral)
-            .on_press_tx(move |s: &mut S, tx| act(s, Act::Open(id.clone()), tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Open(id.clone()), tx))
             .build_push(p.k)
             .key("paste-open")
     });
@@ -322,13 +322,13 @@ fn actions<S: 'static>(
     let copy = Button::new(tr("Copy"))
         .variant(ButtonVariant::Neutral)
         .label_with(keyed(tr("Copy"), "⌘C"))
-        .on_press_tx(move |s: &mut S, tx| act(s, Act::Copy(at), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Copy(at), tx))
         .build_push(p.k)
         .key("paste-copy");
     let paste = Button::new(tr("Paste"))
         .variant(ButtonVariant::Contrast)
         .label_with(keyed(tr("Paste"), "↵"))
-        .on_press_tx(move |s: &mut S, tx| act(s, Act::Paste(id.clone()), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Paste(id.clone()), tx))
         .build_push(p.k)
         .key("paste-commit");
     row()

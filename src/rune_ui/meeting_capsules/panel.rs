@@ -224,7 +224,7 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
             }
             tx.live_only();
         })
-        .on_press_tx(move |c: &mut Capsule, tx| {
+        .on_press(move |c: &mut Capsule, tx: &mut Tx| {
             if !std::mem::take(&mut c.live.row_swiped) {
                 press(c, tx);
             }

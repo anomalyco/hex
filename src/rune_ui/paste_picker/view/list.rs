@@ -324,7 +324,7 @@ fn line<S: 'static>(
         .press(c.pressed)
         .hit()
         .focusable(false)
-        .on_press_tx(move |s: &mut S, tx| act(s, Act::Select(id.clone()), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Select(id.clone()), tx))
 }
 
 /// The row's digit, level with its first line, in a key's outline; an

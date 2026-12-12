@@ -267,7 +267,7 @@ fn sound_button(p: Paint, bar: &Bar, visible: bool) -> El {
     let button = toolbar::sound_item(p, &bar.microphone, bar.system_audio, None, visible)
         .transition(Transition::opacity().springs(SpringPair::new(FADE, FADE)));
     if visible {
-        button.on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
+        button.on_press(|s: &mut PickerState, tx: &mut Tx| audio_menu(s, tx))
     } else {
         button
     }

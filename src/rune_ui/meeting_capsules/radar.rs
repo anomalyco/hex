@@ -209,7 +209,7 @@ fn action_button(
         .radius(CAPSULE.inner(CAPSULE.button_inset))
         .cursor(Cursor::Pointer)
         .no_window_drag()
-        .on_press_tx(on_press)
+        .on_press(on_press)
 }
 
 /// Renders the quiet "Tap on the Shoulder" alert card beside the recording pill.

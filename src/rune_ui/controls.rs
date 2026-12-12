@@ -924,13 +924,13 @@ pub(super) fn select_sized(
             .current(Some(label))
             .open(open)
             .trigger(p.k)
-            .on_press_tx(press)
+            .on_press(press)
             .label(name)
             .a11y_value(label)
             .mr(-8.0),
         Some(detail) => detailed_field(p, key, label, detail, open, width)
             .label(name)
-            .on_press_tx(press),
+            .on_press(press),
     };
     // A described row stacks its hint, so the menu needs room for both.
     let menu_width = if choices.iter().any(|choice| choice.detail.is_some()) {
@@ -1115,7 +1115,7 @@ pub(super) fn button_enabled(
     Button::new(label)
         .variant(variant)
         .disabled(!enabled)
-        .on_press_tx(press)
+        .on_press(press)
         .build_push(p.k)
         .key(key)
 }
@@ -1240,7 +1240,7 @@ pub(crate) fn capsule_confirm<S: 'static>(
             button
                 .cursor(Cursor::Pointer)
                 .no_window_drag()
-                .on_press_tx(press)
+                .on_press(press)
         }
     }
     let (keep_label, on_keep) = keep;

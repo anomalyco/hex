@@ -806,7 +806,7 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
                         .a11y_hidden(),
                 ),
         )
-        .on_press_tx(move |ui: &mut Ui, _: &mut Tx| open(ui, id))
+        .on_press(move |ui: &mut Ui| open(ui, id))
         .drag_out(move |ui: &Ui| {
             ui.captures
                 .entry(id)

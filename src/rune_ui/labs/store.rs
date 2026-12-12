@@ -329,7 +329,7 @@ fn chip(p: Paint, key: &str, label: &str, selected: bool, group: Option<Group>) 
         } else {
             p.muted()
         }))
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.group = group;
         })
@@ -482,7 +482,7 @@ fn lab_switch(p: Paint, entry: &Row) -> El {
 fn footer(p: Paint) -> El {
     let run = Button::new(tr("Run setup again"))
         .variant(ButtonVariant::Ghost)
-        .on_press_tx(|ui: &mut Ui, tx: &mut Tx| {
+        .on_press(|ui: &mut Ui, tx: &mut Tx| {
             if let Err(error) = super::super::onboarding_kit::live::restart(ui, tx) {
                 ui.error = Some(error);
             }

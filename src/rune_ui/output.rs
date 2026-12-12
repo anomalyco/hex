@@ -644,7 +644,7 @@ fn fix_row(ui: &Ui, p: Paint, trial: &str) -> El {
         let copied = ui.output.prompt_copied && ui.output.fix_copied.as_deref() == Some(trial);
         Button::new(if copied { tr("Copied") } else { tr("Fix this") })
             .variant(ButtonVariant::Ghost)
-            .on_press_tx(|ui: &mut Ui, tx: &mut Tx| fix_this(ui, tx))
+            .on_press(|ui: &mut Ui, tx: &mut Tx| fix_this(ui, tx))
             .build_push(p.k)
             .key("fix-this")
     });

@@ -565,7 +565,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .hover(c.hover)
         .press(c.pressed)
         .hover_group()
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             tx.copy(prompt.text().to_owned());
             ui.agent_card.copy(Copied::Prompt(prompt));
         })

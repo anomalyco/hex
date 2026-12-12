@@ -285,7 +285,7 @@ pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, sele
             ui.meetings.selection.toggle(&down);
         }
     })
-    .on_press_tx(move |ui: &mut Ui, _: &mut Tx| {
+    .on_press(move |ui: &mut Ui| {
         if ui.meetings.selection.pressed.take().as_ref() == Some(&release) {
             return;
         }
