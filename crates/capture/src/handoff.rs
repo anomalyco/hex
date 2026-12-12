@@ -652,6 +652,12 @@ pub fn extract_frames_range(
             .join("zoom")
             .join(format!("range-{from_ms}-{to_ms}"));
         if let Some(ffmpeg) = on_path("ffmpeg") {
+            // Requests use the capture clock; the movie may start later.
+            let movie_from = from_ms.saturating_sub(offset_ms);
+            let movie_to = to_ms.saturating_sub(offset_ms);
+            if movie_to <= movie_from {
+                return existing_keyframes(&directory, from_ms, to_ms, fps);
+            }
             fs::create_dir_all(&output_dir)?;
             for entry in fs::read_dir(&output_dir)? {
                 let entry = entry?;
@@ -674,12 +680,12 @@ pub fn extract_frames_range(
                     "-y",
                     "-ss",
                 ])
-                .arg(format!("{:.3}", from_ms as f64 / 1_000.0))
+                .arg(format!("{:.3}", movie_from as f64 / 1_000.0))
                 .args(["-threads", "1", "-filter_threads", "1"])
                 .arg("-i")
                 .arg(&video)
                 .arg("-t")
-                .arg(format!("{:.3}", (to_ms - from_ms) as f64 / 1_000.0))
+                .arg(format!("{:.3}", (movie_to - movie_from) as f64 / 1_000.0))
                 .arg("-vf")
                 .arg(format!("fps={fps}"))
                 .args(["-threads", "1"])
@@ -963,6 +969,45 @@ mod tests {
         );
         assert!(extract_frames_range(&path, 5_000, 2_000, 4).is_err());
         assert!(extract_frames_range(&path, 0, 2_000, 0).is_err());
+    }
+
+    #[test]
+    fn ffmpeg_frames_seek_from_the_movie_start() {
+        if on_path("ffmpeg").is_none() {
+            return;
+        }
+        let fixture = Fixture::new();
+        let (_, mut bundle) = load_bundle(&fixture.bundle("late", 1)).unwrap();
+        let dir = fixture.0.join("late.hexannotation");
+        fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        fs::write(dir.join("recording.mp4"), movie).unwrap();
+        bundle.video = Some("recording.mp4".into());
+        bundle.video_offset_ms = 500;
+        bundle.duration_ms = 1_500;
+        bundle.keyframes.clear();
+        scrawl_router::bundle::publish(&dir, &bundle).unwrap();
+
+        // rgbw.mp4 shows red, green, blue, white for 250 ms each.
+        let colors = |from, to| {
+            extract_frames_range(&dir, from, to, 4)
+                .unwrap()
+                .iter()
+                .map(|path| {
+                    let png = fs::read(path).unwrap();
+                    let frame = crate::render::decode_png(std::io::Cursor::new(png)).unwrap();
+                    [0usize, 1, 2].map(|channel| frame.rgba[channel] > 128)
+                })
+                .collect::<Vec<_>>()
+        };
+        let red = [true, false, false];
+        let green = [false, true, false];
+        let blue = [false, false, true];
+        let white = [true, true, true];
+        assert_eq!(colors(500, 1_000), [red, green]);
+        assert_eq!(colors(1_000, 1_500), [blue, white]);
+        assert_eq!(colors(250, 750), [red]);
+        assert!(colors(0, 500).is_empty());
     }
 
     #[test]
