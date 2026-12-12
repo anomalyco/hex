@@ -334,15 +334,22 @@ fn macos_bytes_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Fallback macOS pasteboard image reader for WebP, outside Rune's ImageIO
-/// clipboard path (PNG, TIFF, JPEG, HEIC, and GIF).
+/// Fallback macOS pasteboard image reader when Rune's clipboard image path
+/// returns `None` (for example WebP or PNGs over Rune's size limit).
 #[cfg(target_os = "macos")]
 pub(super) fn read_macos_clipboard_image() -> Option<DecodedImage> {
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::NSString;
 
-    const IMAGE_TYPES: [&str; 1] = ["org.webmproject.webp"];
+    const IMAGE_TYPES: [&str; 6] = [
+        "public.png",
+        "public.tiff",
+        "public.jpeg",
+        "org.webmproject.webp",
+        "public.heic",
+        "com.compuserve.gif",
+    ];
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         for uti in IMAGE_TYPES {
