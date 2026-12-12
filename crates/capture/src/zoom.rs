@@ -173,16 +173,18 @@ pub fn clock(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1_000 % 60, ms % 1_000)
 }
 
+/// The narration overlapping `from..=to`: timed words when the transcript has them (so a pause
+/// inside a sentence stays silent), otherwise whole segments.
 fn said_between(bundle: &ScrawlBundle, from: u64, to: u64) -> String {
-    let words: Vec<&str> = bundle
-        .transcript
-        .words
-        .iter()
-        .filter(|w| w.t1 >= from && w.t0 <= to)
-        .map(|w| w.text.as_str())
-        .collect();
-    if !words.is_empty() {
-        return words.join(" ");
+    if !bundle.transcript.words.is_empty() {
+        return bundle
+            .transcript
+            .words
+            .iter()
+            .filter(|w| w.t1 >= from && w.t0 <= to)
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
     }
     bundle
         .transcript
@@ -374,6 +376,17 @@ mod tests {
             ..Default::default()
         };
         bundle
+    }
+
+    #[test]
+    fn said_stays_silent_in_a_pause_between_timed_words() {
+        let mut bundle = bundle_with_words(&[("Move", 1_000), ("here.", 6_000)]);
+        bundle.transcript.segments =
+            crate::transcribe::segments_from_words(&bundle.transcript.words);
+        assert_eq!(said_between(&bundle, 900, 1_300), "Move");
+        assert_eq!(said_between(&bundle, 2_000, 4_000), "");
+        bundle.transcript.words.clear();
+        assert_eq!(said_between(&bundle, 2_000, 4_000), "Move here.");
     }
 
     #[test]
