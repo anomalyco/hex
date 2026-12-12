@@ -60,7 +60,6 @@ pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
 pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut Vec<El>) -> El {
     let rows = shown(ui);
     let store = &ui.lab_store;
-    let empty_query = store.query().is_empty();
     let query = store.search.text.trim();
     let fold = search_fold();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
@@ -71,7 +70,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .key("content")
         .px(METRICS.edge())
         .gap(METRICS.section_gap);
-    let browsing = store.tab == Tab::Discover && store.group.is_none() && empty_query;
+    let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // Labs in New in Labs aren't repeated in the grid below.
     let mut featured_labs = Vec::new();
     if browsing {
@@ -101,7 +100,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
-        let empty = if store.tab == Tab::On && empty_query {
+        let empty = if store.tab == Tab::On && query.is_empty() {
             tr("Nothing turned on yet")
         } else {
             tr("No labs match")
@@ -116,7 +115,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         );
     } else {
         // A search or chip shows every match, whatever its group's fold.
-        let filtering = !empty_query || store.group.is_some();
+        let filtering = !query.is_empty() || store.group.is_some();
         for group in Group::ALL {
             let members: Vec<&Row> = matching
                 .iter()

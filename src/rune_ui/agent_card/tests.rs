@@ -211,40 +211,67 @@ fn copied_ends_two_seconds_after_copy_and_restarts_on_second_copy() {
     assert!(!card.copy_timer.is_copied());
     assert!(!card.finish_copied_at(5.0), "nothing was copied");
 
-    let mut tx = Tx::default();
-    card.copy(Copied::Mcp, &mut tx);
-    assert_eq!(card.copied, Some(Copied::Mcp));
-    assert!(card.copy_timer.is_copied());
-    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(2.0));
-    assert!(!card.finish_copied_at(1.5));
-    assert_eq!(card.copied, Some(Copied::Mcp));
-    assert!(card.finish_copied_at(2.0));
-    assert_eq!(card.copied, None);
-    assert!(!card.copy_timer.is_copied());
+    // Exercise production copy() / trigger_tx() with Rune's clock advancing.
+    let mut rt = runtime("mac-settings");
+    rt.frame(10.0);
+    let t0 = rt.clock();
+    rt.update(|ui, tx| ui.agent_card.copy(Copied::Mcp, tx));
+    assert_eq!(rt.state.agent_card.copied, Some(Copied::Mcp));
+    assert!(rt.state.agent_card.copy_timer.is_copied());
+    let first_due = rt
+        .state
+        .agent_card
+        .copy_timer
+        .due()
+        .map(|(_, due)| due)
+        .unwrap();
+    assert!((first_due - (t0 + 2.0)).abs() < 1e-6);
 
-    // A second copy extends the timer from its own clock timestamp.
-    card.copied = Some(Copied::Prompt(Prompt::Teach));
-    let _ = card.copy_timer.trigger(10.0, COPIED_FOR.as_secs_f64());
-    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(12.0));
-    card.copied = Some(Copied::Prompt(Prompt::Meeting));
-    let _ = card.copy_timer.trigger(11.5, COPIED_FOR.as_secs_f64());
-    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(13.5));
-    assert!(!card.finish_copied_at(12.0));
-    assert_eq!(card.copied, Some(Copied::Prompt(Prompt::Meeting)));
-    assert!(card.finish_copied_at(13.5));
-    assert_eq!(card.copied, None);
+    // Before expiry, a second copy via copy() / trigger_tx() extends the deadline.
+    rt.frame(1.5);
+    let t1 = rt.clock();
+    assert!(!rt.state.agent_card.finish_copied_at(t1));
+    assert_eq!(rt.state.agent_card.copied, Some(Copied::Mcp));
+    rt.update(|ui, tx| ui.agent_card.copy(Copied::Prompt(Prompt::Meeting), tx));
+    let second_due = rt
+        .state
+        .agent_card
+        .copy_timer
+        .due()
+        .map(|(_, due)| due)
+        .unwrap();
+    assert!((second_due - (t1 + 2.0)).abs() < 1e-6);
 
-    // Fixture scenes hold their Copied state indefinitely across poll.
-    let mut rt = runtime("mac-settings-agents-copied");
+    // Passing the original deadline keeps the second copy active.
+    rt.frame(0.5);
+    assert!(!rt.state.agent_card.finish_copied_at(rt.clock()));
     assert_eq!(
         rt.state.agent_card.copied,
-        Some(Copied::Prompt(Prompt::Teach))
+        Some(Copied::Prompt(Prompt::Meeting))
     );
-    assert!(!poll(&mut rt.state, 100.0, &mut Tx::default()));
+
+    // Reaching the extended deadline clears copied and disarms the timer.
+    rt.frame(1.5);
+    assert!(rt.state.agent_card.finish_copied_at(rt.clock()));
+    assert_eq!(rt.state.agent_card.copied, None);
+    assert!(!rt.state.agent_card.copy_timer.is_copied());
+
+    // Fixture scenes hold Copied across poll even with a real armed timer past COPIED_FOR.
+    let mut fixture_rt = runtime("mac-settings-agents-copied");
+    assert!(fixture_rt.state.is_fixture());
+    fixture_rt.update(|ui, tx| ui.agent_card.copy(Copied::Prompt(Prompt::Teach), tx));
+    assert!(fixture_rt.state.agent_card.copy_timer.is_copied());
+    fixture_rt.frame(5.0);
+    assert!(!poll(
+        &mut fixture_rt.state,
+        fixture_rt.clock(),
+        &mut Tx::default()
+    ));
     assert_eq!(
-        rt.state.agent_card.copied,
+        fixture_rt.state.agent_card.copied,
         Some(Copied::Prompt(Prompt::Teach))
     );
+    assert!(fixture_rt.state.agent_card.copy_timer.is_copied());
 }
 
 #[test]

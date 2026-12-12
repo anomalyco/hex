@@ -151,26 +151,19 @@ pub(super) fn source_item(item: El, selected: bool) -> El {
     item.focusable(true).focus_selected(selected)
 }
 
-/// Selects a list row as fast as it can: on the pointer's press, as the
-/// sidebar does, with nothing animated. The selected fill and the detail
-/// beside the list swap in that frame. The keyboard (Space, and the arrows
-/// in a [`source_list`]) selects through `on_press`, which leaves a selected
-/// row alone, so a click's release doesn't select it again.
+/// Selects a list row as fast as it can: on mouse-down, as the sidebar does,
+/// with nothing animated. `press_on_down` fires `on_press` once on pointer
+/// down (suppressing release activation while letting touch scrolls cancel a
+/// tap), and keyboard activation (Space, Enter, and the arrows in a
+/// [`source_list`]) runs through the same `on_press`.
 pub(super) fn select_at_once(row: El, selected: bool, select: impl Fn(&mut Ui) + 'static) -> El {
-    let select = std::rc::Rc::new(select);
-    let on_down = select.clone();
-    row.on_pressing_change(move |ui: &mut Ui, pressing, tx: &mut Tx| {
-        if pressing {
-            tx.instant();
-            on_down(ui);
-        }
-    })
-    .on_press(move |ui: &mut Ui, tx: &mut Tx| {
-        if !selected {
-            tx.instant();
-            select(ui);
-        }
-    })
+    row.press_on_down()
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
+            if !selected {
+                tx.instant();
+                select(ui);
+            }
+        })
 }
 
 /// A selectable list row: title (with trailing pieces) over a meta line,
@@ -933,4 +926,98 @@ fn slider_track<S: 'static>(
                 .border(p.hair.max(0.5), c.border_strong)
                 .a11y_hidden(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use rune::text::TextSystem;
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime};
+
+    use super::*;
+    use crate::app_settings::AppSettings;
+    use crate::rune_ui::{Service, offscreen};
+
+    thread_local! {
+        static SELECTED: Cell<usize> = const { Cell::new(0) };
+        static HITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn test_view(_: &Ui, _: &mut Cx<Ui>) -> El {
+        let current = SELECTED.with(Cell::get);
+        let mut list = col()
+            .key("list")
+            .role("list")
+            .focus_group()
+            .size(240.0, 120.0);
+        for i in 0..2 {
+            let item = el()
+                .key(format!("row-{i}"))
+                .role("listitem")
+                .size(200.0, 40.0);
+            list = list.child(source_item(
+                select_at_once(item, current == i, move |_| {
+                    SELECTED.with(|cell| cell.set(i));
+                    HITS.with(|cell| cell.set(cell.get() + 1));
+                }),
+                current == i,
+            ));
+        }
+        list
+    }
+
+    fn row_runtime() -> Runtime<Ui> {
+        SELECTED.with(|cell| cell.set(0));
+        HITS.with(|cell| cell.set(0));
+        let state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt =
+            offscreen::runtime(state, test_view, (240.0, 120.0), Env::new(true, 1.0), text);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn select_at_once_fires_once_on_same_frame_press_and_release() {
+        let mut rt = row_runtime();
+        let (x, y) = rt.find("row-1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert_eq!(SELECTED.with(Cell::get), 1);
+        assert_eq!(HITS.with(Cell::get), 1);
+    }
+
+    #[test]
+    fn select_at_once_keeps_keyboard_space_and_enter_activation() {
+        let mut rt = row_runtime();
+
+        rt.update(|_, tx| tx.focus("row-1", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(SELECTED.with(Cell::get), 1);
+        assert_eq!(HITS.with(Cell::get), 1);
+
+        rt.update(|_, tx| tx.focus("row-0", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(SELECTED.with(Cell::get), 0);
+        assert_eq!(HITS.with(Cell::get), 2);
+    }
 }
