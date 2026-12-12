@@ -129,8 +129,8 @@ pub(super) struct AgentCard {
     /// The hex link. None reads as already on PATH.
     cli: Option<cli::Status>,
     copied: Option<Copied>,
-    /// The poll clock when `copied` was first seen.
-    copied_at: Option<f64>,
+    /// Confirmation timer for `copied`.
+    copy_timer: rune_kit::CopyButtonState,
     error: Option<String>,
     cli_error: Option<String>,
 }
@@ -286,17 +286,19 @@ impl AgentCard {
         }
     }
 
-    fn copy(&mut self, copied: Copied) {
+    fn copy(&mut self, copied: Copied, tx: &mut Tx) {
         self.copied = Some(copied);
-        self.copied_at = None;
+        self.copy_timer.trigger_tx(COPIED_FOR.as_secs_f64(), tx);
     }
 
-    /// The seconds Copied has left, while something says it. The first ask
-    /// after a copy starts its clock.
-    fn copied_left(&mut self, clock: f64) -> Option<f64> {
-        self.copied?;
-        let since = *self.copied_at.get_or_insert(clock);
-        Some(COPIED_FOR.as_secs_f64() - (clock - since))
+    /// Clears `copied` once its confirmation timer has elapsed.
+    fn finish_copied_at(&mut self, clock: f64) -> bool {
+        if self.copy_timer.poll(clock) {
+            self.copied = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// A scene's card. Its folders are named, never read.
@@ -375,22 +377,11 @@ fn close(ui: &mut Ui) {
 
 /// Ends a row's Copied once it has shown for [`COPIED_FOR`]. True when it
 /// ended. A scene holds its Copied: nothing there runs on real time.
-pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
     if ui.is_fixture() {
         return false;
     }
-    match ui.agent_card.copied_left(clock) {
-        None => false,
-        Some(left) if left <= 0.0 => {
-            ui.agent_card.copied = None;
-            ui.agent_card.copied_at = None;
-            true
-        }
-        Some(left) => {
-            tx.wake_after(Duration::from_secs_f64(left));
-            false
-        }
-    }
+    ui.agent_card.finish_copied_at(clock)
 }
 
 /// The section: its label with the install or the status on its line, then
@@ -567,7 +558,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .hover_group()
         .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             tx.copy(prompt.text().to_owned());
-            ui.agent_card.copy(Copied::Prompt(prompt));
+            ui.agent_card.copy(Copied::Prompt(prompt), tx);
         })
         .child(
             row()

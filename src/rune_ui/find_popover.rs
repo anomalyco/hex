@@ -57,23 +57,32 @@ pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn search_fold() -> rune_kit::search::Fold {
+    let tag = if tr("Language") == "Dil" { "tr" } else { "en" };
+    rune_kit::search::Fold::for_language(tag)
+}
+
 fn results(find: &Find) -> Vec<&Entry> {
-    let q = find.field.text.trim().to_lowercase();
+    let q = find.field.text.trim();
     if q.is_empty() {
         return Vec::new();
     }
+    let fold = search_fold();
     let mut hits: Vec<_> = find
         .entries
         .iter()
         .filter_map(|e| {
-            let title = e.title.to_lowercase();
-            let rank = if title == q {
+            let matches = fold.find(e.title, q);
+            let rank = if matches
+                .first()
+                .is_some_and(|r| r.start == 0 && r.end == e.title.len())
+            {
                 0
-            } else if title.starts_with(&q) {
+            } else if matches.first().is_some_and(|r| r.start == 0) {
                 1
-            } else if title.contains(&q) {
+            } else if !matches.is_empty() {
                 2
-            } else if e.about.to_lowercase().contains(&q) || e.path.to_lowercase().contains(&q) {
+            } else if fold.contains(&e.about, q) || fold.contains(&e.path, q) {
                 3
             } else {
                 return None;
@@ -230,4 +239,87 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
         Placement::Bottom,
         2.0,
     ));
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    struct RestoreLanguage;
+
+    impl Drop for RestoreLanguage {
+        fn drop(&mut self) {
+            crate::desktop::i18n::apply(Some("en"));
+        }
+    }
+
+    fn entry(title: &'static str, about: &'static str, path: &str) -> Entry {
+        Entry {
+            link: Link::Setting(Pane::General, "entry", false),
+            title,
+            about: std::borrow::Cow::Borrowed(about),
+            path: path.to_owned(),
+        }
+    }
+
+    fn titles(entries: Vec<Entry>, query: &str) -> Vec<&'static str> {
+        let find = Find {
+            field: TextEdit::new(query),
+            entries,
+            ..Find::default()
+        };
+        results(&find).into_iter().map(|e| e.title).collect()
+    }
+
+    #[test]
+    fn folds_accents_and_preserves_four_tier_ranking() {
+        let entries = vec![
+            entry("About match", "Contains Słownik here", "General"),
+            entry("Mój słownik", "In title", "General"),
+            entry("Słownik wyrazów", "Prefix match", "General"),
+            entry("Słownik", "Exact match", "General"),
+            entry("Slownik", "Plain ASCII", "General"),
+        ];
+        assert_eq!(
+            titles(entries.clone(), "slownik"),
+            vec![
+                "Słownik",
+                "Slownik",
+                "Słownik wyrazów",
+                "Mój słownik",
+                "About match",
+            ]
+        );
+        // Asymmetric accents: an accented query skips plain ASCII text.
+        assert_eq!(
+            titles(entries, "słownik"),
+            vec!["Słownik", "Słownik wyrazów", "Mój słownik", "About match"]
+        );
+    }
+
+    #[test]
+    fn folds_german_sharp_s() {
+        let entries = vec![
+            entry("Größe", "Schriftgröße", "Darstellung"),
+            entry("Sprache", "System", "Allgemein"),
+        ];
+        assert_eq!(titles(entries.clone(), "grosse"), vec!["Größe"]);
+        assert_eq!(titles(entries, "ss"), vec!["Größe"]);
+    }
+
+    #[test]
+    fn respects_turkish_dotted_and_dotless_i() {
+        let _restore = RestoreLanguage;
+        crate::desktop::i18n::apply(Some("tr"));
+        let entries = vec![
+            entry("Işık", "Parlaklık", "Genel"),
+            entry("İstanbul", "Saat dilimi", "Genel"),
+            entry("Hız", "Hız ayarı", "Genel"),
+        ];
+        // In Turkish, uppercase I folds to dotless ı, never matching İstanbul.
+        assert_eq!(titles(entries.clone(), "I"), vec!["Işık", "Hız"]);
+        // Dotted İ and lowercase i fold together, matching İstanbul and skipping Işık/Hız.
+        assert_eq!(titles(entries.clone(), "İ"), vec!["İstanbul"]);
+        assert_eq!(titles(entries, "i"), vec!["İstanbul"]);
+    }
 }
