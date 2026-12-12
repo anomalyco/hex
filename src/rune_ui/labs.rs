@@ -763,6 +763,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // macOS's paster can bring the app a capture started in back to the front.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::ReturnToApp, Some(&PANEL)));
+        // macOS's paster offers dictation audio alongside text for OpenCode Desktop.
+        rows.push(row(Feature::PasteDictationAudio, None));
         // macOS's paster types into Omnissa Horizon instead of pasting, so
         // Linux renders of macOS scenes leave it out.
         if cfg!(target_os = "macos") {

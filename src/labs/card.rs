@@ -23,6 +23,7 @@ impl Feature {
             Self::UnloadIdle => "Free memory when idle",
             Self::KeepMicrophoneOpen => "Keep mic open after dictating",
             Self::KeepOnClipboard => "Keep dictation on clipboard",
+            Self::PasteDictationAudio => "Paste dictation audio",
             Self::CopyOnly => "Copy dictation only",
             Self::ReturnToApp => "Return to app",
             Self::SpokenFormatting => "Spoken formatting",
@@ -173,6 +174,9 @@ impl Feature {
             }
             Self::KeepOnClipboard => {
                 "Leave the dictation on the clipboard after pasting instead of restoring what was there"
+            }
+            Self::PasteDictationAudio => {
+                "When you dictate into the OpenCode desktop app, Hex pastes the recording along with the words. OpenCode uses the audio when its model can listen, and the words otherwise. Nothing is saved."
             }
             Self::CopyOnly => "Put the dictation on the clipboard instead of pasting it",
             Self::ReturnToApp => {

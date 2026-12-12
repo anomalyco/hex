@@ -42,6 +42,9 @@ impl Feature {
             Self::KeepOnClipboard => {
                 "Leave the dictation on the clipboard after pasting instead of restoring what was there"
             }
+            Self::PasteDictationAudio => {
+                "When you dictate into the OpenCode desktop app, paste the dictation's audio alongside the words. OpenCode uses the audio when its model can listen, and the words otherwise; nothing is saved to disk (macOS)"
+            }
             Self::CopyOnly => "Put the dictation on the clipboard instead of pasting it",
             Self::ReturnToApp => {
                 "If another app comes to the front while you dictate, switch back to the app you started in before pasting"

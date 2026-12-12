@@ -147,6 +147,17 @@
       "title": "Keep dictation on clipboard"
     },
     {
+      "added": "2026-12-12",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "paste-dictation-audio",
+      "oses": [
+        "macos"
+      ],
+      "summary": "When you dictate into the OpenCode desktop app, Hex pastes the recording along with the words. OpenCode uses the audio when its model can listen, and the words otherwise. Nothing is saved.",
+      "title": "Paste dictation audio"
+    },
+    {
       "added": "2026-10-31",
       "group": "output",
       "groupTitle": "Output",

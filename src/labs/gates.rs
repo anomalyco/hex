@@ -213,6 +213,14 @@ pub fn keep_on_clipboard() -> bool {
     feature_on(Feature::KeepOnClipboard)
 }
 
+/// When dictating into the OpenCode desktop app, paste the dictation's audio
+/// alongside the words without saving anything to disk (macOS; read as a
+/// capture is submitted and again as its paste commits).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn paste_dictation_audio() -> bool {
+    feature_on(Feature::PasteDictationAudio)
+}
+
 /// A dictation goes to the clipboard and is never pasted (macOS and
 /// Windows; read as each dictation's output commits).
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]

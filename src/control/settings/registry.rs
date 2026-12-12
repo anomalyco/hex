@@ -522,6 +522,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",
     ),
     key(
+        "labs.paste_dictation_audio",
+        Kind::Bool,
+        "Labs: paste the dictation's audio alongside the words when dictating into the OpenCode desktop app, without saving anything to disk (macOS)",
+    ),
+    key(
         "labs.copy_only",
         Kind::Bool,
         "Labs: put the dictation on the clipboard instead of pasting it (macOS and Windows)",
