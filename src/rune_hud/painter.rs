@@ -8,9 +8,10 @@ use super::{
     DOT_BYTES, DOT_UNIFORM_BINDING, DOT_UNIFORM_BYTES, DotUniforms, Target, bytes, packed_dots,
 };
 
-/// The HUD's shaders, ready to draw into targets of one format.
+/// The HUD's shaders, ready to draw into targets of one format and blend space.
 pub(crate) struct Painter {
     pub(crate) format: wgpu::TextureFormat,
+    pub(crate) linear: bool,
     /// `None` when `DotUniforms` travel as immediates, set in the pass with
     /// no buffer write.
     dot_uniforms: Option<wgpu::Buffer>,
@@ -151,6 +152,7 @@ impl Painter {
             (!dots_only).then(|| make_pipeline("classic_indicator_fragment", &classic_constants));
         Painter {
             format,
+            linear,
             dot_uniforms,
             dots,
             bind,
