@@ -16,6 +16,7 @@ use super::settings::Chord;
 use super::{HostState, ServiceView};
 use crate::app_settings::HotkeyBinding;
 use crate::desktop::i18n::tr;
+use crate::desktop::login_item::LoginItemStatus;
 use crate::windows::input::{ChordCapture, ChordPoll, NumpadWatch, WindowsHotkey};
 use crate::windows::rune::RuntimeHandle;
 pub(super) use crate::windows::rune::{Request, ShortcutTarget};
@@ -282,12 +283,12 @@ pub(super) fn focused_application_known() -> bool {
     true
 }
 
-/// The current-user Run key is the source of truth, never `settings.json`.
-pub(super) fn launch_at_login() -> Option<Result<bool, String>> {
-    Some(crate::windows::login_item::is_enabled().map_err(|error| format!("{error:#}")))
+/// The current-user Run key and StartupApproved override are the source of
+/// truth, never `settings.json`.
+pub(super) fn launch_at_login() -> Option<Result<LoginItemStatus, String>> {
+    Some(Ok(crate::windows::login_item::status()))
 }
 
-pub(super) fn set_launch_at_login(enabled: bool) -> Result<bool, String> {
-    crate::windows::login_item::set_enabled(enabled).map_err(|error| format!("{error:#}"))?;
-    crate::windows::login_item::is_enabled().map_err(|error| format!("{error:#}"))
+pub(super) fn set_launch_at_login(enabled: bool) -> Result<LoginItemStatus, String> {
+    crate::windows::login_item::set_status(enabled).map_err(|error| format!("{error:#}"))
 }

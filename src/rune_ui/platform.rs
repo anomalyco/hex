@@ -512,15 +512,11 @@ impl PlatformState {
     /// Adopts what the window host's login item reported: `None` where the
     /// host has no such row (it stays unavailable), an error beside the last
     /// known state.
-    pub(super) fn set_login_item(&mut self, result: Option<Result<bool, String>>) {
+    pub(super) fn set_login_item(&mut self, result: Option<Result<LoginItemStatus, String>>) {
         match result {
             None => {}
-            Some(Ok(enabled)) => {
-                self.login_item = Some(if enabled {
-                    LoginItemStatus::Enabled
-                } else {
-                    LoginItemStatus::Disabled
-                });
+            Some(Ok(status)) => {
+                self.login_item = Some(status);
                 self.login_item_error = None;
             }
             Some(Err(error)) => {
@@ -845,6 +841,10 @@ impl PlatformHost {
                         crate::desktop::onboarding::WINDOWS_MICROPHONE_SETTINGS,
                     )
                     .map_err(|error| format!("{error:#}"))?;
+                }
+                if request == PlatformRequest::OpenLoginItemSettings {
+                    crate::desktop::opencode_catalog::open_url("ms-settings:startupapps")
+                        .map_err(|error| format!("{error:#}"))?;
                 }
                 if let PlatformRequest::Scrawl(request) = request {
                     scrawl_request(request);

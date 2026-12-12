@@ -5,8 +5,30 @@ use color_eyre::eyre::{Result, WrapErr};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 
+use crate::desktop::login_item::{LoginItemStatus, from_rune};
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE_NAME: &str = "Hex";
+
+fn rune_options() -> rune::login_item::LoginItemOptions {
+    rune::login_item::LoginItemOptions::new()
+        .app_id(VALUE_NAME)
+        .args(["app", "--hidden"])
+}
+
+/// Return the Windows startup status, including `RequiresApproval` when the
+/// user disabled Hex in Task Manager or Windows Startup Apps.
+pub fn status() -> LoginItemStatus {
+    from_rune(rune::login_item::status_with(&rune_options()))
+}
+
+/// Register or unregister Hex for Windows startup and return the resulting
+/// status (including `RequiresApproval` when blocked in Startup Apps).
+pub fn set_status(enabled: bool) -> Result<LoginItemStatus> {
+    rune::login_item::set_enabled_with(enabled, &rune_options())
+        .map(from_rune)
+        .map_err(|error| color_eyre::eyre::eyre!("{error}"))
+}
 
 /// Return the Windows-owned startup registration state.
 pub fn is_enabled() -> Result<bool> {

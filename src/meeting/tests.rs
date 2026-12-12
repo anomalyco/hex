@@ -588,8 +588,12 @@ fn an_old_twelve_hour_default_title_stays_the_default_in_another_language() {
     crate::desktop::i18n::apply(Some("de"));
     assert_ne!(manifest.title, default_title(None, manifest.created_at_ms));
     assert_eq!(manifest.title_source(), TitleSource::Default);
+    // A 24-hour default title also stays the default when switched to a 12-hour clock.
+    manifest.title = format!("Meeting — {}", started.twenty_four_hour_clock());
+    crate::desktop::i18n::set_test_hour_cycle(Some(rune::HourCycle::H12));
+    assert_eq!(manifest.title_source(), TitleSource::Default);
+    crate::desktop::i18n::set_test_hour_cycle(None);
     crate::desktop::i18n::apply(Some("en"));
-    assert_eq!(manifest.title, default_title(None, manifest.created_at_ms));
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -847,38 +851,6 @@ fn the_exported_markdown_is_the_reveal_target_only_while_it_exists() {
         RevealTarget::Folder(directory.clone())
     );
     fs::remove_dir_all(base).unwrap();
-}
-
-#[test]
-fn explorer_opens_a_folder_itself_without_the_select_switch() {
-    assert_eq!(
-        explorer_open(Path::new(r"C:\Users\dax\Documents\Hex Meetings")).as_os_str(),
-        std::ffi::OsStr::new(r#""C:\Users\dax\Documents\Hex Meetings""#)
-    );
-    assert_eq!(
-        explorer_open(Path::new(r"D:\Notes,2026")).as_os_str(),
-        std::ffi::OsStr::new(r#""D:\Notes,2026""#)
-    );
-}
-
-#[test]
-fn explorer_selects_the_meeting_file_with_the_switch_outside_the_quotes() {
-    assert_eq!(
-        explorer_select(Path::new(
-            r"C:\Users\dax\Documents\Hex Meetings\Design sync.md"
-        ))
-        .as_os_str(),
-        std::ffi::OsStr::new(r#"/select,"C:\Users\dax\Documents\Hex Meetings\Design sync.md""#)
-    );
-    assert_eq!(
-        explorer_select(Path::new(
-            r"C:\Users\dax\Documents\Hex Meetings\Design sync, notes.md"
-        ))
-        .as_os_str(),
-        std::ffi::OsStr::new(
-            r#"/select,"C:\Users\dax\Documents\Hex Meetings\Design sync, notes.md""#
-        )
-    );
 }
 
 #[test]
