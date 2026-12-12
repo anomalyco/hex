@@ -1136,10 +1136,22 @@ fn recovered_status(
     }
 }
 
-/// The local clock time of a timestamp: `2:30 PM` in English, `14:30` in
-/// every other language.
+/// The local clock time of a timestamp, following the OS 12-hour or 24-hour
+/// clock preference (`2:30 PM` or `14:30`).
 pub fn clock(milliseconds: u64) -> String {
     transcript::LocalTime::from_ms(milliseconds).clock()
+}
+
+/// The local 12-hour clock time of a timestamp (`2:30 PM`), for matching
+/// default titles written under a 12-hour clock preference.
+pub fn twelve_hour_clock(milliseconds: u64) -> String {
+    transcript::LocalTime::from_ms(milliseconds).twelve_hour_clock()
+}
+
+/// The local 24-hour clock time of a timestamp (`14:30`), for matching
+/// default titles written under a 24-hour clock preference.
+pub fn twenty_four_hour_clock(milliseconds: u64) -> String {
+    transcript::LocalTime::from_ms(milliseconds).twenty_four_hour_clock()
 }
 
 /// `Today`, `Yesterday`, or a date such as `Thursday, October 15, 2026`.

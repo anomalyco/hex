@@ -774,6 +774,7 @@ impl Ui {
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
+            || self.platform.login_item_checking
             || !matches!(self.capture, Capture::Idle)
             || self.draft_since.is_some()
             || self.tour.is_some()
@@ -1173,6 +1174,7 @@ impl Ui {
         }
         self.pane = pane;
         match pane {
+            Pane::General => self.refresh_login_item(),
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
@@ -1185,6 +1187,22 @@ impl Ui {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Re-reads Launch at login from the OS (non-blocking worker refresh on
+    /// macOS, direct registry/autostart read on Windows and Linux). Fixtures
+    /// keep their scripted state untouched.
+    fn refresh_login_item(&mut self) {
+        match &self.host {
+            platform::PlatformHost::Local(_) => {
+                self.platform.set_login_item(host::launch_at_login());
+            }
+            platform::PlatformHost::Native(_) => {
+                self.platform.login_item_checking = true;
+                self.ask(platform::PlatformRequest::RefreshLoginItem);
+            }
+            platform::PlatformHost::Fixture(_) => {}
         }
     }
 }
@@ -1616,13 +1634,13 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     if focused {
         ui.send(Request::Desktop(DesktopAction::WindowFocused));
         // An agent installed since, or a link made in a terminal, shows;
-        // Windows and Linux also re-read Launch at login in case the user
-        // changed it in OS startup settings.
+        // General and the onboarding finale also re-read Launch at login in
+        // case the user changed approval in OS startup settings.
         if ui.pane == Pane::General {
             agent_card::refresh(ui);
-            if matches!(ui.host, platform::PlatformHost::Local(_)) {
-                ui.platform.set_login_item(host::launch_at_login());
-            }
+        }
+        if ui.pane == Pane::General || ui.tour.is_some() {
+            ui.refresh_login_item();
         }
     }
     // Screen Recording is often switched on in System Settings, so the

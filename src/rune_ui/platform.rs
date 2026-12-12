@@ -706,6 +706,7 @@ pub(super) enum PlatformRequest {
     SystemAudio,
     SetLaunchAtLogin(bool),
     OpenLoginItemSettings,
+    RefreshLoginItem,
     InstallHexMicrophone,
     UninstallHexMicrophone,
     Meeting(MeetingRequest),

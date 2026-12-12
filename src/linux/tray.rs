@@ -32,6 +32,8 @@ const SESSION_BUS_TIMEOUT: Duration = Duration::from_millis(250);
 const COLOR_SCHEME_TIMEOUT: Duration = Duration::from_millis(250);
 /// How long it waits for KIconLoader's reload broadcast to leave.
 const RELOAD_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long the live appearance watcher waits to register its D-Bus match rule.
+const APPEARANCE_SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the live appearance watcher checks for shutdown or tray drop.
 const APPEARANCE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const PORTAL_DESKTOP: &str = "org.freedesktop.portal.Desktop";
@@ -143,7 +145,12 @@ async fn watch_appearance(
     else {
         return;
     };
-    let Ok(mut stream) = MessageStream::for_match_rule(rule, &bus, None).await else {
+    let Ok(Ok(mut stream)) = tokio::time::timeout(
+        APPEARANCE_SUBSCRIBE_TIMEOUT,
+        MessageStream::for_match_rule(rule, &bus, None),
+    )
+    .await
+    else {
         return;
     };
     // Catch a theme switch that landed between the startup read and subscribing.

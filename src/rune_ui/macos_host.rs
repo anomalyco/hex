@@ -750,6 +750,9 @@ impl NativeHost for MacHost {
             PlatformRequest::OpenLoginItemSettings => {
                 let _ = self.request_login(LoginItemRequest::OpenSettings);
             }
+            PlatformRequest::RefreshLoginItem => {
+                let _ = self.request_login(LoginItemRequest::Status);
+            }
             PlatformRequest::InstallHexMicrophone
             | PlatformRequest::UninstallHexMicrophone
             | PlatformRequest::SetTuning(_)
