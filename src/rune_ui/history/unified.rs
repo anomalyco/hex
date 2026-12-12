@@ -207,6 +207,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
         state.reader = None;
         state.last_read = None;
         ui.captures.entries.clear();
+        ui.captures.entries_version = ui.captures.entries_version.wrapping_add(1);
         state.receipts.clear();
         state.marked_cache.clear();
         state.source = Some(sources.clone());
@@ -215,9 +216,13 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     if let Some(rx) = &state.reader {
         match rx.try_recv() {
             Ok(((rows, receipts), cache)) => {
-                changed |= rows != ui.captures.entries || receipts != state.receipts;
+                let entries_changed = rows != ui.captures.entries;
+                changed |= entries_changed || receipts != state.receipts;
                 state.receipts = receipts;
                 state.marked_cache = cache;
+                if entries_changed {
+                    ui.captures.entries_version = ui.captures.entries_version.wrapping_add(1);
+                }
                 ui.captures.entries = rows;
                 state.reader = None;
             }

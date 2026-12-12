@@ -1427,10 +1427,7 @@ objc2::define_class!(
 
         #[unsafe(method(minimizeWindow:))]
         fn minimize_window(&self, _sender: Option<&AnyObject>) {
-            let mtm = self.mtm();
-            if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
-                window.miniaturize(None);
-            }
+            with_window(|window| window.minimize());
         }
 
         #[unsafe(method(handleReopen:withReplyEvent:))]

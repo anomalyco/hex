@@ -1181,7 +1181,7 @@ fn choose_file_button(p: Paint) -> El {
 }
 
 pub(super) fn application_icon(key: impl Into<String>, icon: &rune::Pixels, size: f32) -> El {
-    el().key(key)
+    el().key(key.into())
         .size(size, size)
         .pixels_fit(icon, rune::SurfaceFit::Fit)
 }

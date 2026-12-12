@@ -645,7 +645,7 @@ fn nav_slot(p: Paint, pane: Pane, on: bool, above: f32, below: f32) -> El {
         .on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
             select_on_down(ui, d, tx, pane)
         })
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
         .child(nav_item(p, pane, on))
 }
 
@@ -673,7 +673,7 @@ fn nav_item(p: Paint, pane: Pane, on: bool) -> El {
         .on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
             select_on_down(ui, d, tx, pane)
         })
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
         // The slot's hover, drawn on the item.
         .child(
             el().key("hover")

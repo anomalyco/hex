@@ -215,7 +215,7 @@ pub(super) fn gesture(row: El, id: u64, primary: bool) -> El {
         }
     };
     row.on_drag(gesture)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             // A pointer press chose this row on the way down, so its release
             // presses nothing and leaves no `pressed` behind for the next
             // keyboard activation. Space and the arrows come here without one.

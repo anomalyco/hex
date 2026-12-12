@@ -165,7 +165,7 @@ pub(super) fn select_at_once(row: El, selected: bool, select: impl Fn(&mut Ui) +
             on_down(ui);
         }
     })
-    .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+    .on_press(move |ui: &mut Ui, tx: &mut Tx| {
         if !selected {
             tx.instant();
             select(ui);
@@ -712,7 +712,7 @@ pub(super) fn row_button(
     };
     rune_kit::Button::new(label)
         .variant(variant)
-        .on_press_tx(press)
+        .on_press(press)
         .build_small_push(p.k)
         .key(key)
 }

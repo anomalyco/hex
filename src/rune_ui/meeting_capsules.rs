@@ -719,35 +719,31 @@ impl MeetingCapsules {
         let open_meeting: OpenMeeting = Arc::new(open_meeting);
         let save_anchor: SaveAnchor = Arc::new(save_anchor);
         let overlay = |app: &mut rune::App<S>, name, size: (f32, f32), recording: bool| {
-            let spec = OverlaySpec {
-                name,
-                size,
-                edge: ScreenEdge::Top,
-                margin: WINDOW_MARGIN + MENU_BAR,
-                align: Align::End,
-                inset: WINDOW_MARGIN,
-                interactive: true,
-                view,
-            }
-            // The capsules show the call's words (its transcript's last
-            // lines, a finished meeting's summary): a screen share or a
-            // recording of the screen leaves them out, as far as the OS can.
-            .options(rune::OverlayOptions {
-                exclude_from_capture: {
-                    #[cfg(hex_capture)]
-                    {
-                        !crate::capture_host::own_windows_recorded()
-                    }
-                    #[cfg(not(hex_capture))]
-                    {
-                        true
-                    }
-                },
-                ..Default::default()
-            })
-            // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
-            // at rest (same as every other Hex overlay).
-            .release_gpu_when_hidden();
+            let spec = OverlaySpec::new(name, size, view)
+                .edge(ScreenEdge::Top)
+                .margin(WINDOW_MARGIN + MENU_BAR)
+                .align(Align::End)
+                .inset(WINDOW_MARGIN)
+                .interactive(true)
+                // The capsules show the call's words (its transcript's last
+                // lines, a finished meeting's summary): a screen share or a
+                // recording of the screen leaves them out, as far as the OS can.
+                .options(rune::OverlayOptions {
+                    exclude_from_capture: {
+                        #[cfg(hex_capture)]
+                        {
+                            !crate::capture_host::own_windows_recorded()
+                        }
+                        #[cfg(not(hex_capture))]
+                        {
+                            true
+                        }
+                    },
+                    ..Default::default()
+                })
+                // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
+                // at rest (same as every other Hex overlay).
+                .release_gpu_when_hidden();
             let spec = if recording {
                 spec.compositor(waveform::Ink::default())
             } else {
@@ -1103,7 +1099,7 @@ fn button(
         // The capsule's body drags; its buttons are buttons.
         .cursor(Cursor::Pointer)
         // The surface answers in the frame of the press.
-        .on_press_tx(move |c: &mut Capsule, tx| {
+        .on_press(move |c: &mut Capsule, tx: &mut Tx| {
             press(c);
             c.stir(tx);
         })
@@ -2412,7 +2408,7 @@ mod tests {
                 ("recording", &mut live, RECORDING),
                 ("summary", &mut ready, size),
             ] {
-                rt.transparent = true;
+                rt.set_transparent(true);
                 let (w, h, pixels) = render(&gpu, rt, size);
                 rune::render::write_png(&dir.join(format!("{name}.png")), w, h, &pixels).unwrap();
             }

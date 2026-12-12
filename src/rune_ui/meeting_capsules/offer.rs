@@ -121,7 +121,7 @@ pub(super) fn actions(
         };
         face.key(key)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |c: &mut Capsule, tx| {
+            .on_press(move |c: &mut Capsule, tx: &mut rune::Tx| {
                 if !c.presentation.inherits_offer_window()
                     && matches!(
                         c.state,

@@ -179,7 +179,7 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
             .radius(p.k.radius.sm)
             .hover(p.k.c.hover)
             .press(p.k.c.pressed)
-            .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| reveal(ui, tx, link));
+            .on_press(move |ui: &mut Ui, tx: &mut Tx| reveal(ui, tx, link));
         if selected == Some(i) {
             item = item.fill(p.k.c.hover);
         }

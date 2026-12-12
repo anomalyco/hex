@@ -846,30 +846,26 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
     // tags it, and the sender polls it from the runtime thread (#1793).
     #[cfg(target_os = "windows")]
     let watch: Arc<Mutex<Watch>> = Arc::default();
-    let configured = OverlaySpec {
-        name: "hex-hud",
-        size: WINDOW,
-        edge: ScreenEdge::Top,
-        margin: 0.0,
-        align: rune::Align::Center,
-        inset: 0.0,
-        interactive: false,
-        view: hover_lock::view,
-    }
-    .options(OverlayOptions {
-        // The first press never waits on the window: macOS keeps the
-        // panel drawn at alpha zero; elsewhere only the window waits,
-        // and its GPU surface comes with the show (`release_gpu_after`).
-        prewarm: true,
-        #[cfg(not(target_os = "macos"))]
-        display: display(),
-        ..OverlayOptions::default()
-    })
-    // The shaders write display (sRGB-encoded) values.
-    .srgb_blend(true)
-    // On Linux a burst of dictations keeps the GPU surface, so each HUD
-    // shows at once; a Hex at rest gives the GPU device back.
-    .release_gpu_after(GPU_IDLE);
+    let configured = OverlaySpec::new("hex-hud", WINDOW, hover_lock::view)
+        .edge(ScreenEdge::Top)
+        .margin(0.0)
+        .align(rune::Align::Center)
+        .inset(0.0)
+        .interactive(false)
+        .options(OverlayOptions {
+            // The first press never waits on the window: macOS keeps the
+            // panel drawn at alpha zero; elsewhere only the window waits,
+            // and its GPU surface comes with the show (`release_gpu_after`).
+            prewarm: true,
+            #[cfg(not(target_os = "macos"))]
+            display: display(),
+            ..OverlayOptions::default()
+        })
+        // The shaders write display (sRGB-encoded) values.
+        .srgb_blend(true)
+        // On Linux a burst of dictations keeps the GPU surface, so each HUD
+        // shows at once; a Hex at rest gives the GPU device back.
+        .release_gpu_after(GPU_IDLE);
     // Windows' overlay has no display link: Hex caps the HUD at ~60 Hz on top
     // of Rune's swap-chain slot wait (`windows_pacing`).
     #[cfg(target_os = "windows")]
@@ -1304,8 +1300,8 @@ impl Compositor<Hud> for HudCompositor {
     }
 
     fn render(&mut self, f: &mut Frame<'_, Hud>) {
-        let reduce = f.rt.reduced_motion;
-        let target = Target::whole(f.size, f.rt.env.scale);
+        let reduce = f.rt.reduced_motion();
+        let target = Target::whole(f.size, f.rt.env().scale);
         if crate::labs::classic_indicator() {
             classic::render(self, f, target);
             return;

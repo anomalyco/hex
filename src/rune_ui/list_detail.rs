@@ -387,7 +387,7 @@ pub(super) fn quiet_action(
                         .group_color(hovered)
                 }))
         })
-        .on_press_tx(press);
+        .on_press(press);
     if let Some(open) = open {
         button = button.expanded(open);
     }

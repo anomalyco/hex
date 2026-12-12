@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rune::{Align, Cursor, El, Icon, TextEdit, Tx, col, el, row, text};
+use rune::{Align, Cursor, El, Icon, TextEdit, col, el, row, text};
 use rune_kit::TextInput;
 
 use super::Ui;
@@ -130,6 +130,8 @@ pub(super) struct CapturesPane {
     pub(super) view: super::scrawl::View,
     pub(super) confirm_trash: Option<(u64, PathBuf)>,
     pub(super) entries: Vec<Listed>,
+    /// Bumped whenever `entries` changes so `virtual_rows_version` skips O(N) re-keying.
+    pub(super) entries_version: u64,
     search: TextEdit,
     /// The query the entries were read for.
     searched: String,
@@ -197,7 +199,11 @@ impl CapturesPane {
             captures::list(&self.searched),
             annotations::list(&self.searched),
         );
-        self.entries != previous || changed
+        let list_changed = self.entries != previous;
+        if list_changed {
+            self.entries_version = self.entries_version.wrapping_add(1);
+        }
+        list_changed || changed
     }
 
     fn entry(&self, id: u64) -> Option<&Listed> {
@@ -538,6 +544,7 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
         Listed::Saved(entry) => entry.file,
         Listed::Annotated(annotation) => annotation.bundle,
     };
+    ui.captures.entries_version = ui.captures.entries_version.wrapping_add(1);
     if !ui.captures.fixture {
         super::screenshot_thumbnail::files::trash(path);
     }
@@ -612,6 +619,8 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 None,
             ))
     } else {
+        let first = pane.entries.first().map(Listed::id);
+        let last = pane.entries.last().map(Listed::id);
         col()
             .key("captures-list")
             .label(label)
@@ -622,11 +631,10 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 |ui: &Ui, index| {
                     std::borrow::Cow::Owned(format!("capture{}", ui.captures.entries[index].id()))
                 },
-                move |ui: &Ui, index| {
-                    let count = ui.captures.entries.len();
-                    item(ui, p, &ui.captures.entries[index]).position_in_set(index + 1, count)
-                },
+                move |ui: &Ui, index| item(ui, p, &ui.captures.entries[index]),
             )
+            .virtual_rows_version((pane.entries_version, count, first, last))
+            .virtual_row_set_pos(move |index| Some((index + 1, Some(count))))
     };
     col()
         .key("captures-pane")
@@ -806,7 +814,7 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
                         .a11y_hidden(),
                 ),
         )
-        .on_press_tx(move |ui: &mut Ui, _: &mut Tx| open(ui, id))
+        .on_press(move |ui: &mut Ui| open(ui, id))
         .drag_out(move |ui: &Ui| {
             ui.captures
                 .entry(id)

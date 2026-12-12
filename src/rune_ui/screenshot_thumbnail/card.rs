@@ -141,7 +141,7 @@ fn entry(
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .label(tr("Close"))
-        .on_press_tx(move |s: &mut Cards, tx| s.close(id, tx))
+        .on_press(move |s: &mut Cards, tx: &mut Tx| s.close(id, tx))
         .build(k)
         .key("close")
         .absolute(CLOSE_INSET, CLOSE_INSET)
@@ -160,7 +160,7 @@ fn entry(
         .role("button")
         .label(a11y_name)
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |s: &mut Cards, tx| s.open(id, tx))
+        .on_press(move |s: &mut Cards, tx: &mut Tx| s.open(id, tx))
         .on_secondary_press(move |_: &mut Cards, press, tx| menu(id, recording, press, tx))
         .drag_out(move |s: &Cards| {
             s.get(id).filter(|card| card.lent == Lent::No).map(|card| {

@@ -325,7 +325,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
             k,
             Button::new(tr("Retry"))
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut Editor, tx| s.retry(tx)),
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
         ));
     }
     if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
@@ -333,7 +333,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
             k,
             Button::new(tr("Annotate"))
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut Editor, tx| s.annotate(tx)),
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
         ));
     }
     // A recording's size is picked beside it, so its save says what it does.
@@ -346,13 +346,13 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
         k,
         Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
             .variant(ButtonVariant::Contrast)
-            .on_press_tx(|s: &mut Editor, tx| s.deliver(Out::Copy, tx)),
+            .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
     ))
     .child(push(
         k,
         Button::new(pressed_label(s, Pressed::Save, save))
             .variant(ButtonVariant::Ghost)
-            .on_press_tx(|s: &mut Editor, tx| s.choose_save(tx)),
+            .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
     ))
     .child(push(
         k,
@@ -367,7 +367,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
             .control_size(ControlSize::Large)
             .label(tr("Close"))
             .help(tr("Close"))
-            .on_press_tx(|s: &mut Editor, tx| s.close(tx))
+            .on_press(|s: &mut Editor, tx: &mut Tx| s.close(tx))
             .build(k)
             .key("close"),
     )
@@ -430,7 +430,7 @@ fn export_size(k: &rune_kit::Kit, s: &Editor) -> El {
                 .child(text(shown).font(font).color(ink).single_line())
                 .child(rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 10.0).color(ink))
         })
-        .on_press_tx(move |_: &mut Editor, tx| {
+        .on_press(move |_: &mut Editor, tx: &mut Tx| {
             let menu = PopupMenu::picker(options.clone(), size.id());
             tx.popup_menu(menu, "export-size", |s: &mut Editor, picked, tx| {
                 if let Some(size) = ExportSize::ALL
@@ -562,7 +562,7 @@ fn transport_el(p: Paint, clip: &Clip, layout: Layout) -> El {
         .label(name)
         .help(name)
         .shortcut("Space")
-        .on_press_tx(|s: &mut Editor, tx| {
+        .on_press(|s: &mut Editor, tx: &mut Tx| {
             if let Some(clip) = &mut s.clip {
                 clip.toggle_play();
             }
@@ -816,9 +816,10 @@ fn send_list(p: Paint, list: &SendList) -> El {
         if i == list.selected {
             entry = entry.fill(k.c.hover);
         }
-        body = body.child(
-            entry.on_press_tx(move |s: &mut Editor, tx| s.deliver(Out::Send(dest.clone()), tx)),
-        );
+        body =
+            body.child(entry.on_press(move |s: &mut Editor, tx: &mut Tx| {
+                s.deliver(Out::Send(dest.clone()), tx)
+            }));
     }
     body
 }

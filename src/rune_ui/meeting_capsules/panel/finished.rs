@@ -65,7 +65,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
         .no_window_drag()
         .hover(p.k.c.hover)
         .hover_group()
-        .on_press_tx(move |c: &mut Capsule, tx| {
+        .on_press(move |c: &mut Capsule, tx: &mut rune::Tx| {
             if let Some(open) = &c.open_meeting {
                 open(id.clone());
             }
