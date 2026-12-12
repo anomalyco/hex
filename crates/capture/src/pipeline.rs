@@ -233,9 +233,27 @@ fn movie_frames_at_with(
     let at: Vec<u64> = times.iter().map(|t| t.saturating_sub(offset_ms)).collect();
     let mut frames = decode(movie, helper::FrameTimes::At(&at), max_edge)?;
     // The helper stamps each frame with the time it was asked for, clamped to the movie (the
-    // last keyframe can fall just past its end); map it back to the bundle time.
-    for frame in &mut frames {
-        if let Some(i) = (0..at.len()).min_by_key(|&i| at[i].abs_diff(frame.t_ms)) {
+    // last keyframe can fall just past its end); map it back to the bundle time. Requests before
+    // the movie starts (or past its end) share one movie time, so each request is claimed once,
+    // in order: exact stamps first, then the nearest request still free.
+    let mut claimed = vec![false; at.len()];
+    let mut request = vec![None; frames.len()];
+    for (slot, frame) in request.iter_mut().zip(&frames) {
+        if let Some(i) = (0..at.len()).find(|&i| !claimed[i] && at[i] == frame.t_ms) {
+            claimed[i] = true;
+            *slot = Some(i);
+        }
+    }
+    for (slot, frame) in request.iter_mut().zip(&mut frames) {
+        let i = slot.or_else(|| {
+            let free = (0..at.len()).filter(|&i| !claimed[i]);
+            let i = free
+                .min_by_key(|&i| at[i].abs_diff(frame.t_ms))
+                .or_else(|| (0..at.len()).min_by_key(|&i| at[i].abs_diff(frame.t_ms)))?;
+            claimed[i] = true;
+            Some(i)
+        });
+        if let Some(i) = i {
             frame.t_ms = times[i];
         }
     }
@@ -1183,6 +1201,28 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn movie_frames_before_the_movie_starts_keep_their_own_times() {
+        // Stamps each frame with its request, clamped to a 1 s movie; skips 250 and reverses.
+        fn decode(_: &Path, times: helper::FrameTimes, _: u32) -> Result<Vec<RgbaFrame>> {
+            let helper::FrameTimes::At(at) = times else {
+                unreachable!()
+            };
+            let mut out: Vec<RgbaFrame> = at
+                .iter()
+                .filter(|&&t| t != 250)
+                .map(|&t| RgbaFrame::new(t.min(999), 1, 1, vec![0; 4]))
+                .collect();
+            out.reverse();
+            Ok(out)
+        }
+        let times = [0, 250, 500, 750, 1_500, 1_750];
+        let frames = movie_frames_at_with(decode, Path::new("m.mp4"), &times, 500, 0).unwrap();
+        let mut got: Vec<u64> = frames.iter().map(|f| f.t_ms).collect();
+        got.sort_unstable();
+        assert_eq!(got, [0, 250, 500, 1_500, 1_750]);
     }
 
     #[test]
