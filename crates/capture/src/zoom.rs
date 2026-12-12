@@ -439,8 +439,11 @@ mod tests {
         bundle.duration_ms = 1_000;
         bundle.video = Some("rgbw.mp4".into());
         let sheet = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 1, false);
+        // 800 ms is past the last frame's start (750 ms) but still on screen.
+        let last = zoom(&dir, &bundle, Focus::At("0.8"), 2_000, 1, false);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(sheet.unwrap().cells, [(1, 500)]);
+        assert_eq!(last.unwrap().cells, [(1, 800)]);
     }
 
     #[test]
