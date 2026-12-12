@@ -95,7 +95,9 @@ ambiguous.
 Use `zoom` when the problem is motion (an animation, a jump, a flicker) or
 happens between keyframes, or when you can't tell what a mark points at. It
 writes a dense contact sheet of frames around the moment into
-`<bundle>/zoom/zoom-<from>-<to>.png` and prints:
+`<bundle>/zoom/zoom-<from>-<to>.png` (with `--frames 1`,
+`zoom-<from>-<to>-at-<ms>.png`, so single frames at different moments don't
+replace each other) and prints:
 
 ```text
 …/captures/1792933491953.scrawl/zoom/zoom-9500-11500.png
