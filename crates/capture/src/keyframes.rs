@@ -404,7 +404,8 @@ const SPOKEN_CUES: &[(&str, f32, bool)] = &[
 
 fn ends_clause(text: &str, clause_words: usize) -> bool {
     let trimmed = text.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
-    trimmed.ends_with(['.', '!', '?', ';', ':']) || (clause_words >= 3 && trimmed.ends_with(','))
+    trimmed.ends_with(crate::transcribe::SENTENCE_END)
+        || (clause_words >= 3 && trimmed.ends_with(','))
 }
 
 fn word_count(text: &str) -> usize {
@@ -508,7 +509,8 @@ pub fn said_per_keyframe(
             .unwrap_or(0);
         // ASR words normally include their punctuation; separate punctuation tokens
         // and contractions should still produce natural text.
-        let attached = unit.starts_with([',', '.', '!', '?', ';', ':', '’', '\'', ')', ']', '”']);
+        let attached = unit.starts_with(crate::transcribe::SENTENCE_END)
+            || unit.starts_with([',', '、', '’', '\'', ')', ']', '”']);
         // A separate punctuation token at a keyframe's start ends the one before.
         if attached && text[index].is_empty() && index > 0 {
             index -= 1;
@@ -1811,5 +1813,30 @@ mod tests {
             said_per_keyframe(&[1_000, 5_000], &[], &transcript),
             [Some("Lots of glitches.".into()), Some("Yeah".into())]
         );
+    }
+
+    #[test]
+    fn full_width_sentence_marks_end_the_caption_they_follow() {
+        // A full stop timed on its own at a keyframe joins the caption it ends.
+        let transcript = TranscriptData {
+            words: words(&[(0, "完了"), (800, "。"), (1_000, "次へ")]),
+            ..Default::default()
+        };
+        assert_eq!(
+            said_per_keyframe(&[0, 800], &[], &transcript),
+            [Some("完了。".into()), Some("次へ".into())]
+        );
+        // A full stop inside a word ends its clause, so the next sentence stays whole.
+        let transcript = TranscriptData {
+            words: words(&[(0, "完了。"), (400, "Next"), (900, "screen")]),
+            ..Default::default()
+        };
+        assert_eq!(
+            said_per_keyframe(&[0, 900], &[], &transcript),
+            [Some("完了。".into()), Some("Next screen".into())]
+        );
+        let segments = crate::transcribe::segments_from_words(&transcript.words);
+        let texts: Vec<_> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["完了。", "Next screen"]);
     }
 }
