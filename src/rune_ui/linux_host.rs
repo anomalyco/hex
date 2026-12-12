@@ -11,6 +11,7 @@ use color_eyre::eyre::eyre;
 use super::{HostState, ServiceView};
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::desktop::i18n::tr;
+use crate::desktop::login_item::LoginItemStatus;
 use crate::linux::app::HostHandle;
 pub(super) use crate::linux::app::{HostRequest as Request, ShortcutTarget};
 use crate::linux::input::LinuxHotkey;
@@ -220,13 +221,28 @@ pub(super) fn focused_application_known() -> bool {
 }
 
 /// The XDG autostart entry is the source of truth, never `settings.json`.
-pub(super) fn launch_at_login() -> Option<Result<bool, String>> {
-    Some(crate::linux::login_item::is_enabled().map_err(|error| format!("{error:#}")))
+pub(super) fn launch_at_login() -> Option<Result<LoginItemStatus, String>> {
+    Some(
+        crate::linux::login_item::is_enabled()
+            .map(|enabled| {
+                if enabled {
+                    LoginItemStatus::Enabled
+                } else {
+                    LoginItemStatus::Disabled
+                }
+            })
+            .map_err(|error| format!("{error:#}")),
+    )
 }
 
-pub(super) fn set_launch_at_login(enabled: bool) -> Result<bool, String> {
+pub(super) fn set_launch_at_login(enabled: bool) -> Result<LoginItemStatus, String> {
     crate::linux::login_item::set_enabled(enabled).map_err(|error| format!("{error:#}"))?;
-    crate::linux::login_item::is_enabled().map_err(|error| format!("{error:#}"))
+    let enabled = crate::linux::login_item::is_enabled().map_err(|error| format!("{error:#}"))?;
+    Ok(if enabled {
+        LoginItemStatus::Enabled
+    } else {
+        LoginItemStatus::Disabled
+    })
 }
 
 /// Room kept around the window on a small screen, in logical pixels: a

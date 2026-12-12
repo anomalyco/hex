@@ -285,9 +285,11 @@ fn pane_meeting_with(
     let manifest = &meeting.manifest;
     let folder = root.join(&meeting.id);
     let again = crate::meeting::retranscribe::progress(&meeting.id);
+    let start_ms = meeting.start_ms();
     Meeting {
         id: meeting.id.clone(),
         title: meeting.title(),
+        title_source: manifest.title_source(),
         status: match meeting.status {
             MeetingStatus::Starting => Status::Starting,
             MeetingStatus::Recording => Status::Recording,
@@ -296,8 +298,10 @@ fn pane_meeting_with(
             MeetingStatus::Interrupted => Status::Interrupted,
             MeetingStatus::Failed => Status::Failed,
         },
-        day: crate::meeting::day_label(meeting.start_ms(), now_ms),
-        clock: crate::meeting::clock(meeting.start_ms()),
+        day: crate::meeting::day_label(start_ms, now_ms),
+        clock: crate::meeting::clock(start_ms),
+        twelve_hour_clock: crate::meeting::twelve_hour_clock(start_ms),
+        twenty_four_hour_clock: crate::meeting::twenty_four_hour_clock(start_ms),
         duration_ms: meeting.duration_ms(now_ms),
         app: manifest.app.clone(),
         tags: manifest.tags.clone(),

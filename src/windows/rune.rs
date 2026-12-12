@@ -667,8 +667,8 @@ impl crate::control::host::Host for WindowsControl {
         let format = |error: color_eyre::Report| format!("{error:#}");
         Some(match enabled {
             None => crate::windows::login_item::is_enabled().map_err(format),
-            Some(enabled) => crate::windows::login_item::set_enabled(enabled)
-                .and_then(|()| crate::windows::login_item::is_enabled())
+            Some(enabled) => crate::windows::login_item::set_status(enabled)
+                .map(|status| status == crate::desktop::login_item::LoginItemStatus::Enabled)
                 .map_err(format),
         })
     }

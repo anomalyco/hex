@@ -205,15 +205,17 @@ mod tray {
             }
             if !self.models.is_empty() {
                 menu.push(TrayItem::Separator);
-                menu.push(TrayItem::action("models", tr("Speech model")).enabled(false));
-                menu.extend(self.models.iter().map(|entry| {
-                    let mark = if entry.selected { "✓ " } else { "    " };
-                    TrayItem::action(
-                        format!("model:{}", entry.model.as_str()),
-                        format!("{mark}{}", entry.title),
-                    )
-                    .enabled(entry.enabled)
-                }));
+                menu.push(TrayItem::submenu(
+                    tr("Speech model"),
+                    self.models.iter().map(|entry| {
+                        TrayItem::check(
+                            format!("model:{}", entry.model.as_str()),
+                            entry.title.clone(),
+                            entry.selected,
+                        )
+                        .enabled(entry.enabled)
+                    }),
+                ));
             }
             menu.push(TrayItem::Separator);
             // A stop under way still holds Restart to update: the recorder
@@ -297,14 +299,20 @@ mod tests {
             &DesktopUpdateStatus::ReadyToRestart,
             models,
         );
+        fn collect_ids<'a>(items: &'a [rune::TrayItem], out: &mut Vec<&'a str>) {
+            for item in items {
+                match item {
+                    rune::TrayItem::Action { id, .. } | rune::TrayItem::Check { id, .. } => {
+                        out.push(id.as_str());
+                    }
+                    rune::TrayItem::Submenu { items, .. } => collect_ids(items, out),
+                    _ => {}
+                }
+            }
+        }
         let menu = view.menu();
-        let ids: Vec<&str> = menu
-            .iter()
-            .filter_map(|item| match item {
-                rune::TrayItem::Action { id, .. } => Some(id.as_str()),
-                _ => None,
-            })
-            .collect();
+        let mut ids = Vec::new();
+        collect_ids(&menu, &mut ids);
         let model_id = format!("model:{}", settings.transcription.model.as_str());
         assert_eq!(
             ids,
@@ -312,13 +320,33 @@ mod tests {
                 "status",
                 "show",
                 "paste-last",
-                "models",
                 model_id.as_str(),
                 "update",
                 "toggle",
                 "quit"
             ]
         );
+        let submenu = menu
+            .iter()
+            .find_map(|item| match item {
+                rune::TrayItem::Submenu {
+                    label,
+                    enabled,
+                    items,
+                } if label == "Speech model" => Some((*enabled, items.as_slice())),
+                _ => None,
+            })
+            .expect("Speech model submenu");
+        assert!(submenu.0);
+        assert!(matches!(
+            submenu.1,
+            [rune::TrayItem::Check {
+                id,
+                label,
+                enabled: false,
+                checked: true,
+            }] if id == &model_id && !label.starts_with('✓')
+        ));
         assert_eq!(
             TrayCommand::from_id(&model_id),
             Some(TrayCommand::UseModel(settings.transcription.model))

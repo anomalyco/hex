@@ -371,6 +371,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Couldn't paste image", "Impossible de coller l’image"),
     ("Auto-close screenshot cards", "Fermer automatiquement les vignettes de capture"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Ferme chaque vignette de capture dans le coin au bout de cinq secondes, sauf si le pointeur est dessus"),
+    ("Windows wants your OK in Startup Apps first.", "Windows veut d'abord votre accord dans Applications au démarrage."),
 ];
 
 #[rustfmt::skip]
@@ -405,6 +406,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Couldn't paste image", "Não foi possível colar a imagem"),
     ("Auto-close screenshot cards", "Fechar cartões de captura automaticamente"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Fecha cada cartão de captura no canto após cinco segundos, a menos que o ponteiro esteja sobre ele"),
+    ("Windows wants your OK in Startup Apps first.", "O Windows quer seu OK primeiro em Aplicativos de inicialização."),
 ];
 
 #[rustfmt::skip]
@@ -439,6 +441,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Couldn't paste image", "Не удалось вставить изображение"),
     ("Auto-close screenshot cards", "Автоматически закрывать карточки снимков"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Закрывает каждую карточку снимка в углу через пять секунд, если на ней нет указателя"),
+    ("Windows wants your OK in Startup Apps first.", "Windows сначала хочет вашего согласия в Приложениях автозагрузки."),
 ];
 
 /// Hungarian, for the strings above.
@@ -474,6 +477,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't paste image", "Nem sikerült beilleszteni a képet"),
     ("Auto-close screenshot cards", "Képernyőkép-kártyák automatikus bezárása"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Öt másodperc után bezárja a sarokban lévő képernyőkép-kártyákat, hacsak nincs rajtuk a mutató"),
+    ("Windows wants your OK in Startup Apps first.", "A Windows előbb az Ön jóváhagyását kéri az Indítópult alkalmazásoknál."),
 ];
 
 #[rustfmt::skip]
@@ -508,4 +512,5 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Couldn't paste image", "Görüntü yapıştırılamadı"),
     ("Auto-close screenshot cards", "Ekran görüntüsü kartlarını otomatik kapat"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Köşedeki her ekran görüntüsü kartını, işaretçi üzerinde değilse beş saniye sonra kendiliğinden kapatır"),
+    ("Windows wants your OK in Startup Apps first.", "Windows önce Başlangıç Uygulamaları'nda onayınızı istiyor."),
 ];

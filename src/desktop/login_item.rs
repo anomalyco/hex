@@ -6,8 +6,6 @@
 
 #[cfg(target_os = "macos")]
 use color_eyre::eyre::{Result, eyre};
-#[cfg(target_os = "macos")]
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoginItemStatus {
@@ -16,47 +14,44 @@ pub enum LoginItemStatus {
     RequiresApproval,
 }
 
-#[cfg(target_os = "macos")]
-fn status() -> Result<LoginItemStatus> {
-    // SAFETY: mainAppService and status do not retain caller-owned pointers.
-    let status = unsafe { SMAppService::mainAppService().status() };
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn from_rune(status: rune::login_item::LoginItemStatus) -> LoginItemStatus {
     match status {
-        SMAppServiceStatus::NotRegistered | SMAppServiceStatus::NotFound => {
-            Ok(LoginItemStatus::Disabled)
-        }
-        SMAppServiceStatus::Enabled => Ok(LoginItemStatus::Enabled),
-        SMAppServiceStatus::RequiresApproval => Ok(LoginItemStatus::RequiresApproval),
-        _ => Err(eyre!("macOS returned an unknown login item status")),
+        rune::login_item::LoginItemStatus::Enabled => LoginItemStatus::Enabled,
+        rune::login_item::LoginItemStatus::RequiresApproval => LoginItemStatus::RequiresApproval,
+        rune::login_item::LoginItemStatus::Disabled
+        | rune::login_item::LoginItemStatus::NotFound
+        | rune::login_item::LoginItemStatus::Unsupported => LoginItemStatus::Disabled,
     }
 }
 
 #[cfg(target_os = "macos")]
+fn status() -> Result<LoginItemStatus> {
+    Ok(from_rune(rune::login_item::status()))
+}
+
+#[cfg(target_os = "macos")]
 fn set_enabled(enabled: bool) -> Result<LoginItemStatus> {
-    // SAFETY: SMAppService owns the NSError produced by these synchronous APIs.
-    let service = unsafe { SMAppService::mainAppService() };
-    let current = status()?;
-    if enabled && current == LoginItemStatus::Disabled {
-        unsafe { service.registerAndReturnError() }.map_err(|error| eyre!(error.to_string()))?;
-    } else if !enabled && current != LoginItemStatus::Disabled {
-        unsafe { service.unregisterAndReturnError() }.map_err(|error| eyre!(error.to_string()))?;
-    }
-    status()
+    rune::login_item::set_enabled(enabled)
+        .map(from_rune)
+        .map_err(|error| eyre!(error.to_string()))
 }
 
 /// Reads, or turns on or off, the login item right away. ServiceManagement
 /// can block: call it off the main thread.
 #[cfg(target_os = "macos")]
 pub fn set_now(enabled: Option<bool>) -> Result<LoginItemStatus> {
-    objc2::rc::autoreleasepool(|_| match enabled {
+    match enabled {
         Some(enabled) => set_enabled(enabled),
         None => status(),
-    })
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn open_settings() {
-    // SAFETY: This asks macOS to open its Login Items settings pane.
-    unsafe { SMAppService::openSystemSettingsLoginItems() };
+    if let Err(error) = rune::login_item::open_settings() {
+        tracing::warn!(%error, "could not open Login Items settings");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -90,24 +85,21 @@ pub struct LoginItemWorker {
 impl LoginItemWorker {
     pub fn new() -> Result<Self, String> {
         Self::with_handler(|request| {
-            let handle = || {
-                let result = match request {
-                    LoginItemRequest::Status => status(),
-                    LoginItemRequest::SetEnabled(enabled) => set_enabled(enabled),
-                    LoginItemRequest::OpenSettings => {
-                        open_settings();
-                        status()
-                    }
-                };
-                result.map_err(|error| LoginItemFailure {
-                    // Registration may change the OS state even when it reports an error.
-                    status: matches!(request, LoginItemRequest::SetEnabled(_))
-                        .then(|| status().ok())
-                        .flatten(),
-                    message: error.to_string(),
-                })
+            let result = match request {
+                LoginItemRequest::Status => status(),
+                LoginItemRequest::SetEnabled(enabled) => set_enabled(enabled),
+                LoginItemRequest::OpenSettings => {
+                    open_settings();
+                    status()
+                }
             };
-            objc2::rc::autoreleasepool(|_| handle())
+            result.map_err(|error| LoginItemFailure {
+                // Registration may change the OS state even when it reports an error.
+                status: matches!(request, LoginItemRequest::SetEnabled(_))
+                    .then(|| status().ok())
+                    .flatten(),
+                message: error.to_string(),
+            })
         })
     }
 
