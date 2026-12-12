@@ -360,6 +360,7 @@ fn meeting_live_replay() {
                         position: 0,
                         sample_rate: track.rate,
                         samples,
+                        resumed: false,
                     })
                     .unwrap();
             }
