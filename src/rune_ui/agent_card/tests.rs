@@ -244,7 +244,8 @@ fn copied_ends_two_seconds_after_copy_and_restarts_on_second_copy() {
 
     // Passing the original deadline keeps the second copy active.
     rt.frame(0.5);
-    assert!(!rt.state.agent_card.finish_copied_at(rt.clock()));
+    let t2 = rt.clock();
+    assert!(!rt.state.agent_card.finish_copied_at(t2));
     assert_eq!(
         rt.state.agent_card.copied,
         Some(Copied::Prompt(Prompt::Meeting))
@@ -252,7 +253,8 @@ fn copied_ends_two_seconds_after_copy_and_restarts_on_second_copy() {
 
     // Reaching the extended deadline clears copied and disarms the timer.
     rt.frame(1.5);
-    assert!(rt.state.agent_card.finish_copied_at(rt.clock()));
+    let t3 = rt.clock();
+    assert!(rt.state.agent_card.finish_copied_at(t3));
     assert_eq!(rt.state.agent_card.copied, None);
     assert!(!rt.state.agent_card.copy_timer.is_copied());
 
@@ -262,11 +264,8 @@ fn copied_ends_two_seconds_after_copy_and_restarts_on_second_copy() {
     fixture_rt.update(|ui, tx| ui.agent_card.copy(Copied::Prompt(Prompt::Teach), tx));
     assert!(fixture_rt.state.agent_card.copy_timer.is_copied());
     fixture_rt.frame(5.0);
-    assert!(!poll(
-        &mut fixture_rt.state,
-        fixture_rt.clock(),
-        &mut Tx::default()
-    ));
+    let clock = fixture_rt.clock();
+    assert!(!poll(&mut fixture_rt.state, clock, &mut Tx::default()));
     assert_eq!(
         fixture_rt.state.agent_card.copied,
         Some(Copied::Prompt(Prompt::Teach))
