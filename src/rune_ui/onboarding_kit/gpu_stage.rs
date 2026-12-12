@@ -170,23 +170,12 @@ impl OnboardingGpu {
         hud.seen = true;
         let [x, y, w, h] = site.instance.rect;
         let [ox, oy] = site.origin;
-        let [tw, th] = site.size.map(|v| v as f32);
-        let [cx, cy, right, bottom] = site.instance.clip;
-        let left = (cx.max(x) - ox).clamp(0.0, tw).floor();
-        let top = (cy.max(y) - oy).clamp(0.0, th).floor();
-        let right = (right.min(x + w) - ox).clamp(0.0, tw).ceil();
-        let bottom = (bottom.min(y + h) - oy).clamp(0.0, th).ceil();
-        if w <= 0.0 || h <= 0.0 || right <= left || bottom <= top {
+        if w <= 0.0 || h <= 0.0 || site.scissor[2] == 0 || site.scissor[3] == 0 {
             return;
         }
         let target = Target {
             viewport: [x - ox, y - oy, w, h],
-            clip: [
-                left as u32,
-                top as u32,
-                (right - left) as u32,
-                (bottom - top) as u32,
-            ],
+            clip: site.scissor,
             scale: w / WINDOW.0,
         };
         let painter = hud

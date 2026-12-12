@@ -1114,7 +1114,7 @@ pub(super) fn recorder_face(p: Paint, face: Face, live: bool) -> El {
                             .shrink()
                             .py(HELD_SHADOW_ROOM)
                             .pr(HELD_FADE)
-                            .clip_fade(0.0, 0.0, HELD_FADE, 0.0)
+                            .clip_fade_x_edges(0.0, HELD_FADE)
                             .child(row().key("keys").gap(KEY_GAP).children(
                                 held.iter().enumerate().map(|(index, cap)| {
                                     keycap(p, index, cap, KeySize::Small, true)
