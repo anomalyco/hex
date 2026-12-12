@@ -318,6 +318,12 @@ impl WarmTranscriber {
         }
     }
 
+    /// Brings the loaded model's weights back before a dictation's audio
+    /// arrives (see [`Transcriber::prewarm`]); nothing loaded, nothing to warm.
+    pub(crate) fn prewarm(&mut self) -> Result<()> {
+        self.active.as_mut().map_or(Ok(()), Transcriber::prewarm)
+    }
+
     /// The loaded model, without switching or loading one.
     pub(crate) fn active(&mut self) -> Option<&mut Transcriber> {
         self.active.as_mut()
