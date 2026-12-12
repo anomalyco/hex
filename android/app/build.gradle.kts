@@ -113,7 +113,8 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
-            targets += listOf("hexspeech", "hexenglish")
+            // Whisper.kt loads hexspeech_v82 on an ARMv8.2 processor with dot-product and FP16 instructions, else hexspeech.
+            targets += listOf("hexspeech", "hexspeech_v82", "hexenglish")
         }
     }
     externalNativeBuild.cmake {

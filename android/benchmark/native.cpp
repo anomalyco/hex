@@ -15,6 +15,8 @@
 #include <vector>
 #ifdef PARAKEET
 #include "sherpa-onnx/c-api/c-api.h"
+#elif defined(TSTT)
+#include "tstt.h"
 #elif defined(TRANSCRIBE)
 #include "transcribe.h"
 #else
@@ -24,7 +26,7 @@
 static double ms(clockid_t clock) {
     timespec t{}; clock_gettime(clock, &t); return t.tv_sec*1000.0+t.tv_nsec/1e6;
 }
-#if !defined(PARAKEET) && !defined(TRANSCRIBE)
+#if !defined(PARAKEET) && !defined(TSTT) && !defined(TRANSCRIBE)
 // hexspeech.cpp's repeated(): no end-of-text, and the last 32 tokens fail Whisper's entropy test.
 static bool repeated(whisper_context *ctx, whisper_state *state, float thold) {
     std::vector<whisper_token> t;
@@ -72,8 +74,11 @@ int main(int argc, char **argv) {
     cfg.model_config.tokens=tokens.c_str(); cfg.model_config.provider="cpu"; cfg.model_config.num_threads=threads;
     cfg.decoding_method="greedy_search";
     auto ctx=SherpaOnnxCreateOfflineRecognizer(&cfg);
+#elif defined(TSTT)
+    // Faster English dictation's settings (app/src/main/cpp/hexenglish.cpp): vendored tstt on CPU, the app's thread count.
+    tstt_model *ctx=tstt_load(model.c_str());
+    if (ctx) tstt_set_threads(ctx,threads);
 #elif defined(TRANSCRIBE)
-    // Faster English dictation's settings (app/src/main/cpp/hexenglish.cpp): CPU only, the app's thread count.
     transcribe_model_load_params lp; transcribe_model_load_params_init(&lp); lp.backend=TRANSCRIBE_BACKEND_CPU;
     transcribe_session_params sp; transcribe_session_params_init(&sp); sp.n_threads=threads;
     transcribe_session *ctx=nullptr;
@@ -110,6 +115,10 @@ int main(int argc, char **argv) {
         SherpaOnnxDecodeOfflineStream(ctx,stream);
         auto result=SherpaOnnxGetOfflineStreamResult(stream); if (result) text=result->text;
         SherpaOnnxDestroyOfflineRecognizerResult(result);SherpaOnnxDestroyOfflineStream(stream);
+#elif defined(TSTT)
+        std::vector<char> out(audio.size()/80+4096);
+        if (tstt_transcribe_chunked(ctx,audio.data(),(int)audio.size(),30.0f,out.data(),out.size())<0) return 6;
+        text=out.data();
 #elif defined(TRANSCRIBE)
         transcribe_run_params rp; transcribe_run_params_init(&rp);
         if (transcribe_run(ctx,audio.data(),(int)audio.size(),&rp)!=TRANSCRIBE_OK) return 6;
@@ -188,6 +197,8 @@ int main(int argc, char **argv) {
     }
 #ifdef PARAKEET
     SherpaOnnxDestroyOfflineRecognizer(ctx);
+#elif defined(TSTT)
+    tstt_free(ctx);
 #elif defined(TRANSCRIBE)
     transcribe_close(ctx);
 #else
