@@ -123,12 +123,14 @@ pub fn sample_times(from: u64, to: u64, count: usize) -> Vec<u64> {
 /// How much of a gesture still under way a cell shows: the finger now and its recent path.
 const TRAIL_MS: u64 = 350;
 
-/// The interactions as they stood at `t`. A drag still under way is cut to its last
-/// `TRAIL_MS`, so the cell shows where the finger is rather than the whole gesture to come
-/// (its samples are evenly spaced in time, so a point's index gives its time).
+/// The interactions as they stood at `t`. Nothing that starts after `t` is kept, so a cell never
+/// shows a click before it happens. A drag still under way is cut to its last `TRAIL_MS`, so the
+/// cell shows where the finger is rather than the whole gesture to come (its samples are evenly
+/// spaced in time, so a point's index gives its time).
 fn events_at(events: &[InteractionEvent], t: u64) -> Vec<InteractionEvent> {
     events
         .iter()
+        .filter(|event| event.timestamp_ms() <= t)
         .map(|event| match event {
             InteractionEvent::Drag {
                 t: t0,
@@ -500,6 +502,40 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let times: Vec<u64> = sheet.unwrap().cells.iter().map(|&(_, t)| t).collect();
         assert_eq!(times, [0, 250, 500, 750, 1_000, 1_250, 1_500]);
+    }
+
+    #[test]
+    fn a_zoomed_click_appears_only_once_it_happens() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let pixels = |bundle: &ScrawlBundle, at: &str| {
+            let sheet = zoom(&dir, bundle, Focus::At(at), 2_000, 1, false).unwrap();
+            let png = std::fs::read(sheet.path).unwrap();
+            crate::render::decode_png(std::io::Cursor::new(png))
+                .unwrap()
+                .rgba
+        };
+        let before = [pixels(&bundle, "0.5"), pixels(&bundle, "0.75")];
+        bundle.events.push(InteractionEvent::Click {
+            t: 750,
+            x: 0.5,
+            y: 0.5,
+            button: None,
+            label: None,
+            role: None,
+        });
+        let after = [pixels(&bundle, "0.5"), pixels(&bundle, "0.75")];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(before[0] == after[0], "the click shows 250 ms early");
+        assert!(
+            before[1] != after[1],
+            "the click is missing when it happens"
+        );
     }
 
     #[test]
