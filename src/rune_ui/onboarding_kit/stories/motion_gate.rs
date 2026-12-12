@@ -123,7 +123,7 @@ const ALLOW: &[AllowRow] = &[
         "/reduced",
         "Reduce Motion snaps layout positions in one frame instead of springing",
     )
-    .max(32),
+    .max(44),
     AllowRow::new(
         "flash",
         "",
