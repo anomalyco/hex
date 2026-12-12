@@ -12,7 +12,7 @@ use crate::dictation::modes::output::{
 pub(super) fn deliver_completed(
     target: TranscriptionTarget,
     completed: CompletedTranscript,
-    paste: &mut impl FnMut(&str, PasteMode) -> Result<String>,
+    paste: &mut impl FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>,
     last_transcript: &mut Option<LastDictation>,
     history: Option<&History>,
     pending: &mut PendingSend,
@@ -20,6 +20,7 @@ pub(super) fn deliver_completed(
     let paste_started = Instant::now();
     let timings = completed.timings;
     let return_to = completed.return_to;
+    let paste_audio = completed.paste_audio;
     let input = DeliveryInput {
         target,
         raw_text: completed.raw,
@@ -38,6 +39,7 @@ pub(super) fn deliver_completed(
         target,
         return_to,
         send_gate: timings.send_gate,
+        paste_audio,
         paste,
         last_transcript,
         history,
@@ -77,6 +79,7 @@ struct MacOutputAdapter<'a, F> {
     target: TranscriptionTarget,
     return_to: Option<i32>,
     send_gate: Option<crate::dictation::yolo_mode::SendGate>,
+    paste_audio: Option<Vec<f32>>,
     paste: &'a mut F,
     last_transcript: &'a mut Option<LastDictation>,
     history: Option<&'a History>,
@@ -86,7 +89,9 @@ struct MacOutputAdapter<'a, F> {
     history_ms: Option<u128>,
 }
 
-impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAdapter<'_, F> {
+impl<F: FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>> OutputAdapter
+    for MacOutputAdapter<'_, F>
+{
     fn clipboard_text(&mut self) -> Option<String> {
         crate::dictation::clipboard_phrase::system_text()
     }
@@ -124,8 +129,10 @@ impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAda
             );
             return Err(error.to_string());
         }
+        let audio = self.paste_audio.take();
         let started = Instant::now();
-        let pasted = (self.paste)(text, mode).map_err(|error| error.to_string())?;
+        let pasted =
+            (self.paste)(text, mode, audio.as_deref()).map_err(|error| error.to_string())?;
         // The paste returns once ⌘V went, so this is when Return's settle
         // starts, counted once.
         let pasted_at = Instant::now();
