@@ -25,6 +25,7 @@ impl Painter {
     /// What a compositor drawing with a `Painter` asks its device for.
     pub(crate) const FEATURES: wgpu::Features = wgpu::Features::IMMEDIATES;
 
+    #[cfg(test)]
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
         Self::with_color_space(device, format, format.is_srgb())
     }
