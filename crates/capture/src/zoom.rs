@@ -34,19 +34,24 @@ pub fn find_phrase_ms(bundle: &ScrawlBundle, phrase: &str) -> Option<u64> {
     if needle.is_empty() {
         return None;
     }
-    let words = &bundle.transcript.words;
-    let tokens: Vec<String> = words
+    // One token per spoken word, each keeping its entry's start: an entry may hold several words
+    // ("Save the") or only punctuation (",", which yields none).
+    let tokens: Vec<(String, u64)> = bundle
+        .transcript
+        .words
         .iter()
-        .map(|w| normalize(&w.text).replace(' ', ""))
+        .flat_map(|w| {
+            normalize(&w.text)
+                .split_whitespace()
+                .map(|t| (t.to_owned(), w.t0))
+                .collect::<Vec<_>>()
+        })
         .collect();
-    let matched = (0..tokens.len()).find(|&i| {
-        needle
-            .iter()
-            .enumerate()
-            .all(|(j, n)| tokens.get(i + j).is_some_and(|t| t == n))
-    });
-    if let Some(i) = matched {
-        return Some(words[i].t0);
+    let matched = tokens
+        .windows(needle.len())
+        .find(|run| run.iter().map(|(t, _)| t).eq(needle.iter()));
+    if let Some(run) = matched {
+        return Some(run[0].1);
     }
     let joined = needle.join(" ");
     bundle
@@ -377,6 +382,37 @@ mod tests {
         assert_eq!(resolve_moment(&bundle, "width changes").unwrap(), 9_500);
         assert_eq!(resolve_moment(&bundle, "0:12").unwrap(), 12_000);
         assert!(resolve_moment(&bundle, "tabular numbers").is_err());
+    }
+
+    #[test]
+    fn phrases_match_across_multiword_and_punctuation_entries() {
+        let cases: [(&[(&str, u64)], &str); 2] = [
+            (
+                &[
+                    ("Click", 1_000),
+                    ("on", 1_300),
+                    ("Save the", 5_000),
+                    ("file", 5_400),
+                ],
+                "save the file",
+            ),
+            (
+                &[
+                    ("Select", 1_000),
+                    ("the", 1_300),
+                    ("button", 5_000),
+                    (",", 5_200),
+                    ("then", 5_400),
+                ],
+                "button then",
+            ),
+        ];
+        for (words, phrase) in cases {
+            let mut bundle = bundle_with_words(words);
+            bundle.transcript.segments =
+                crate::transcribe::segments_from_words(&bundle.transcript.words);
+            assert_eq!(find_phrase_ms(&bundle, phrase), Some(5_000), "{phrase}");
+        }
     }
 
     #[test]
