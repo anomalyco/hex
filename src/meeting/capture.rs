@@ -142,7 +142,15 @@ impl PacketSink {
         observe: bool,
     ) {
         let arrival_us = self.elapsed_us();
-        self.deliver_at(sample_rate, samples, pts_us, muted, observe, arrival_us, false);
+        self.deliver_at(
+            sample_rate,
+            samples,
+            pts_us,
+            muted,
+            observe,
+            arrival_us,
+            false,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
