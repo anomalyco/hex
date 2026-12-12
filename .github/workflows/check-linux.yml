@@ -21,7 +21,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       SOURCE_DATE_EPOCH: "0"
       BLA_VENDOR: OpenBLAS
@@ -54,6 +53,8 @@ jobs:
             sway wl-clipboard wtype dbus-x11 jq mesa-vulkan-drivers \
             pulseaudio pulseaudio-utils libasound2-plugins xdotool
       - run: cargo fmt --all --check
+      - run: cargo clippy --locked --bin hex --tests -- -D warnings
+      - run: cargo clippy --locked -p scrawl-router --all-targets -- -D warnings
       - run: cargo nextest run --locked --profile ci --bin hex
       - run: cargo nextest run --locked --profile ci -p scrawl-router
       - name: Upload renders that missed their goldens
@@ -98,8 +99,6 @@ jobs:
         run: scripts/test-install-linux-release.sh
       - name: Exercise service IPC and client-independent lifecycle
         run: python3 scripts/test-linux-service.py target/debug/hex
-      - run: cargo clippy --locked --bin hex --tests -- -D warnings
-      - run: cargo clippy --locked -p scrawl-router --all-targets -- -D warnings
 
   nix:
     runs-on: ubuntu-24.04
@@ -110,15 +109,10 @@ jobs:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31
-      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
-        with:
-          use-gha-cache: enabled
-          use-flakehub: disabled
-          diagnostic-endpoint: ""
       - run: nix flake check --all-systems --no-build
       - name: Check packaging configuration and session readiness
         run: |
-          nix build --no-link \
+          nix build --no-link --print-build-logs \
             .#checks.x86_64-linux.shell-environment \
             .#checks.x86_64-linux.modules \
             .#checks.x86_64-linux.session-readiness
