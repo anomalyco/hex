@@ -219,6 +219,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
         })
         // Hidden, it holds no GPU surface (nor, on Windows, a window), so it
         // never passes for a game to capture tools (#1308).
+        .frame_latency(1)
         .release_gpu_when_hidden();
     let overlay = app.overlay(spec, Plate::default());
     let _ = LIVE.set(overlay.clone());

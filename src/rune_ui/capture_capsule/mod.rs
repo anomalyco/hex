@@ -1274,13 +1274,13 @@ impl Compositor<CapsuleState> for TraceFrames {
                 width: PANEL_W,
                 height: PANEL_H,
                 hz: 120.0,
-                scale: f.rt.env.scale,
+                scale: f.rt.env().scale,
             };
             if let Ok(trace) = rune_motion::MotionTrace::new(file, &header) {
-                f.rt.scene.set_trace(Some(trace.host("capsule")));
+                f.rt.set_trace(Some(trace.host("capsule")));
             }
         }
-        if f.rt.scene.trace_mut().is_some() {
+        if f.rt.tracing() {
             trace_channels(f.rt);
         }
     }

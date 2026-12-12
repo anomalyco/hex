@@ -2408,7 +2408,7 @@ mod tests {
                 ("recording", &mut live, RECORDING),
                 ("summary", &mut ready, size),
             ] {
-                rt.transparent = true;
+                rt.set_transparent(true);
                 let (w, h, pixels) = render(&gpu, rt, size);
                 rune::render::write_png(&dir.join(format!("{name}.png")), w, h, &pixels).unwrap();
             }

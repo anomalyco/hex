@@ -129,6 +129,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
             prewarm: crate::labs::voice_remote(),
             ..Default::default()
         })
+        .frame_latency(1)
         .release_gpu_when_hidden();
     let handle = app.overlay(spec, EchoPlate::default());
     let _ = OVERLAY.set(handle);

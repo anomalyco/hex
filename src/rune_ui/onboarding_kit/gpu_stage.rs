@@ -67,13 +67,12 @@ pub(crate) fn warm_later_pipelines(device: &wgpu::Device, format: wgpu::TextureF
     static WARMED: std::sync::Once = std::sync::Once::new();
     WARMED.call_once(|| {
         let device = device.clone();
-        // Rune's isolated layers draw into this format.
-        const LAYER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
         let warm = move || {
             let mut renderer = rune::render::Renderer::new(&device, format);
-            renderer.add_format(&device, LAYER);
+            let layer = renderer.layer_format();
+            renderer.add_format(&device, layer);
             drop(renderer.first_use_ms(&device));
-            drop(Painter::with_color_space(&device, LAYER, true));
+            drop(Painter::with_color_space(&device, layer, true));
             drop(super::game::fx::GameFx::new(&device));
             drop(fireworks::Painter::new(&device));
         };

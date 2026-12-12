@@ -671,8 +671,8 @@ fn render(gpu: &rune::render::Gpu, out: &std::path::Path, hz: u32) {
         ),
         editor: offscreen::runtime(new_editor(), super::super::view::view, size, env, text()),
     };
-    rendered.cards.transparent = true;
-    rendered.editor.transparent = true;
+    rendered.cards.set_transparent(true);
+    rendered.editor.set_transparent(true);
     let mut driver = Driver::new(rendered);
     let mut cards_paint = offscreen::renderer(&gpu.device);
     let mut editor_paint = offscreen::renderer(&gpu.device);

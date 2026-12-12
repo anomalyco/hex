@@ -1300,8 +1300,8 @@ impl Compositor<Hud> for HudCompositor {
     }
 
     fn render(&mut self, f: &mut Frame<'_, Hud>) {
-        let reduce = f.rt.reduced_motion;
-        let target = Target::whole(f.size, f.rt.env.scale);
+        let reduce = f.rt.reduced_motion();
+        let target = Target::whole(f.size, f.rt.env().scale);
         if crate::labs::classic_indicator() {
             classic::render(self, f, target);
             return;

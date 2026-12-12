@@ -145,7 +145,7 @@ fn runtime_at(s: Onboard, dark: bool, reduced: bool) -> Run<Onboard> {
     let mut rt: Runtime<Onboard> =
         crate::rune_ui::offscreen::runtime(s, view, crate::rune_ui::WINDOW_SIZE, env, text);
     rt.clock = now;
-    rt.reduced_motion = reduced;
+    rt.set_system_reduced_motion(reduced);
     rt.poll = Some(poll);
     Run::new(rt, HZ)
 }
