@@ -196,8 +196,10 @@ pub(super) fn list<S: 'static>(
                     )
                     .position_in_set(at + 1, entry_count);
                     // The gap below each row, inside it, so every row stands
-                    // one step below the one before.
-                    col().w_full().pb(CAPSULE.row_gap).child(line)
+                    // one step below the one before. `role("none")` keeps the
+                    // keyed spacing wrapper out of the accessibility tree so
+                    // `paste-rows` directly owns its `listitem`s and `setSize`.
+                    col().role("none").w_full().pb(CAPSULE.row_gap).child(line)
                 }
             },
         )
