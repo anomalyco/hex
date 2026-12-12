@@ -14,6 +14,7 @@ use rune_kit::ScrollBar;
 use crate::desktop::i18n::{event_age_at, tr};
 use crate::paste::recent::{Entry, Id};
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
+use crate::rune_ui::glass;
 use crate::rune_ui::list_detail::{scroll_gutter, scroll_style};
 use crate::rune_ui::lists::{Tone, tone_tag};
 
@@ -89,7 +90,7 @@ pub(in crate::rune_ui::paste_picker) fn follow(tx: &mut Tx, reveal: Reveal) {
 }
 
 /// How long ago a row was made, by the local calendar.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::rune_ui::paste_picker) enum Day {
     Today,
     Yesterday,
@@ -147,11 +148,22 @@ pub(super) fn list<S: 'static>(
 ) -> El {
     let view = shown.view;
     let rows = view.rows.clone();
+    let entry_count = rows.len();
     let lines: Arc<[Line]> = lines(&rows, shown.now).into();
     let (cursor, now, numbered) = (view.cursor, shown.now, view.query.is_empty());
     let count = lines.len();
+    let day_headers: Vec<(usize, Day)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| match line {
+            Line::Day(day) => Some((i, *day)),
+            Line::Row(_) => None,
+        })
+        .collect();
+    let day_indices: Vec<usize> = day_headers.iter().map(|&(i, _)| i).collect();
     let keys = lines.clone();
     let heights = lines.clone();
+    let positions = lines.clone();
     let list = col()
         .key("paste-rows")
         .role("list")
@@ -189,9 +201,18 @@ pub(super) fn list<S: 'static>(
                 }
             },
         )
+        // Row keys depend only on the day-header slots and row count (not
+        // cursor or `view.revision`), so cursor movement and hover commits skip
+        // O(N) re-keying across the full list.
+        .virtual_rows_version((view.epoch, count, day_headers, numbered))
+        .virtual_sticky_headers(day_indices)
         .virtual_row_heights(move |_: &S, i| match heights[i] {
             Line::Day(_) => DAY_H,
             Line::Row(_) => STEP,
+        })
+        .virtual_row_set_pos(move |i| match positions.get(i).copied() {
+            Some(Line::Row(at)) => Some((at + 1, Some(entry_count))),
+            Some(Line::Day(_)) | None => None,
         });
     let viewport = col()
         .key(RAIL)
@@ -211,6 +232,11 @@ pub(super) fn list<S: 'static>(
 }
 
 fn day_label(p: Paint, day: Day) -> El {
+    let surface = if glass::on() {
+        glass::GLASS.body()
+    } else {
+        p.k.c.bg_base
+    };
     row()
         .key("day")
         .role("heading")
@@ -218,6 +244,8 @@ fn day_label(p: Paint, day: Day) -> El {
         .w_full()
         .h(DAY_H)
         .px(CAPSULE.row_px)
+        .fill(surface)
+        .sticky_top(0.0)
         .center_y()
         .child(
             text(day.label())

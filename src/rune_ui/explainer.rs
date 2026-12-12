@@ -392,7 +392,7 @@ pub(super) fn visual(
                 .child(fill(canvas(tracks(colors, width)).key("tracks")))
                 .child(
                     fill(el().key("tape").role("none"))
-                        .clip_fade(fade, 0.0, 0.0, 0.0)
+                        .clip_fade_x_edges(fade, 0.0)
                         .child(fill(canvas(tape(colors, script, width, now)).key("marks"))),
                 )
                 .child(fill(canvas(pen(colors, width)).key("pen"))),
