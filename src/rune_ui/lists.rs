@@ -159,8 +159,8 @@ pub(super) fn source_item(item: El, selected: bool) -> El {
 pub(super) fn select_at_once(row: El, selected: bool, select: impl Fn(&mut Ui) + 'static) -> El {
     let select = std::rc::Rc::new(select);
     let on_down = select.clone();
-    row.on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
-        if d.phase == rune::Phase::Down {
+    row.on_pressing_change(move |ui: &mut Ui, pressing, tx: &mut Tx| {
+        if pressing {
             tx.instant();
             on_down(ui);
         }

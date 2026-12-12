@@ -206,16 +206,45 @@ fn the_hex_skill_documents_every_command_a_prompt_names() {
 }
 
 #[test]
-fn copied_ends_two_seconds_after_the_first_poll_sees_it() {
+fn copied_ends_two_seconds_after_copy_and_restarts_on_second_copy() {
     let mut card = AgentCard::default();
-    assert_eq!(card.copied_left(5.0), None, "nothing was copied");
-    card.copy(Copied::Mcp);
-    assert_eq!(card.copied_left(10.0), Some(2.0));
-    assert_eq!(card.copied_left(11.5), Some(0.5));
-    assert!(card.copied_left(12.0).is_some_and(|left| left <= 0.0));
-    // A second copy starts its own two seconds.
-    card.copy(Copied::Prompt(Prompt::Meeting));
-    assert_eq!(card.copied_left(12.0), Some(2.0));
+    assert!(!card.copy_timer.is_copied());
+    assert!(!card.finish_copied_at(5.0), "nothing was copied");
+
+    let mut tx = Tx::default();
+    card.copy(Copied::Mcp, &mut tx);
+    assert_eq!(card.copied, Some(Copied::Mcp));
+    assert!(card.copy_timer.is_copied());
+    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(2.0));
+    assert!(!card.finish_copied_at(1.5));
+    assert_eq!(card.copied, Some(Copied::Mcp));
+    assert!(card.finish_copied_at(2.0));
+    assert_eq!(card.copied, None);
+    assert!(!card.copy_timer.is_copied());
+
+    // A second copy extends the timer from its own clock timestamp.
+    card.copied = Some(Copied::Prompt(Prompt::Teach));
+    let _ = card.copy_timer.trigger(10.0, COPIED_FOR.as_secs_f64());
+    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(12.0));
+    card.copied = Some(Copied::Prompt(Prompt::Meeting));
+    let _ = card.copy_timer.trigger(11.5, COPIED_FOR.as_secs_f64());
+    assert_eq!(card.copy_timer.due().map(|(_, due)| due), Some(13.5));
+    assert!(!card.finish_copied_at(12.0));
+    assert_eq!(card.copied, Some(Copied::Prompt(Prompt::Meeting)));
+    assert!(card.finish_copied_at(13.5));
+    assert_eq!(card.copied, None);
+
+    // Fixture scenes hold their Copied state indefinitely across poll.
+    let mut rt = runtime("mac-settings-agents-copied");
+    assert_eq!(
+        rt.state.agent_card.copied,
+        Some(Copied::Prompt(Prompt::Teach))
+    );
+    assert!(!poll(&mut rt.state, 100.0, &mut Tx::default()));
+    assert_eq!(
+        rt.state.agent_card.copied,
+        Some(Copied::Prompt(Prompt::Teach))
+    );
 }
 
 #[test]

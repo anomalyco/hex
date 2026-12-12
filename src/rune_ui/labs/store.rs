@@ -60,7 +60,9 @@ pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
 pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut Vec<El>) -> El {
     let rows = shown(ui);
     let store = &ui.lab_store;
-    let query = store.query();
+    let empty_query = store.query().is_empty();
+    let query = store.search.text.trim();
+    let fold = search_fold();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
     // Headings, cards, and the footer share the page's edge, as a settings
@@ -69,7 +71,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .key("content")
         .px(METRICS.edge())
         .gap(METRICS.section_gap);
-    let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
+    let browsing = store.tab == Tab::Discover && store.group.is_none() && empty_query;
     // Labs in New in Labs aren't repeated in the grid below.
     let mut featured_labs = Vec::new();
     if browsing {
@@ -95,11 +97,11 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .iter()
         .filter(|row| store.tab == Tab::Discover || row.on)
         .filter(|row| store.group.is_none_or(|group| row.group == group))
-        .filter(|row| matches(row, &query))
+        .filter(|row| matches(row, query, fold))
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
-        let empty = if store.tab == Tab::On && query.is_empty() {
+        let empty = if store.tab == Tab::On && empty_query {
             tr("Nothing turned on yet")
         } else {
             tr("No labs match")
@@ -114,7 +116,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         );
     } else {
         // A search or chip shows every match, whatever its group's fold.
-        let filtering = !query.is_empty() || store.group.is_some();
+        let filtering = !empty_query || store.group.is_some();
         for group in Group::ALL {
             let members: Vec<&Row> = matching
                 .iter()
@@ -165,13 +167,18 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         ))
 }
 
-/// Whether `row` matches a lowercase search.
-fn matches(row: &Row, query: &str) -> bool {
+fn search_fold() -> rune_kit::search::Fold {
+    let tag = if tr("Language") == "Dil" { "tr" } else { "en" };
+    rune_kit::search::Fold::for_language(tag)
+}
+
+/// Whether `row` matches a search query under Unicode and accent folding.
+fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
         || [row.title, row.about.as_ref(), note, group::name(row.group)]
             .iter()
-            .any(|copy| copy.to_lowercase().contains(query))
+            .any(|copy| fold.contains(copy, query))
 }
 
 /// A heading over its cards, as far apart as a settings section's label
@@ -639,5 +646,51 @@ mod tests {
     fn settle(rt: &mut Runtime<Ui>) {
         rt.settle_all();
         rt.frame(0.0);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    struct RestoreLanguage;
+
+    impl Drop for RestoreLanguage {
+        fn drop(&mut self) {
+            crate::desktop::i18n::apply(Some("en"));
+        }
+    }
+
+    fn row(title: &'static str, about: &'static str, note: Option<&str>) -> Row {
+        Row {
+            lab: super::super::Lab::Feature(crate::labs::Feature::LiveText),
+            icon: &rune_theme_opencode::icons::CHECK,
+            title,
+            about: std::borrow::Cow::Borrowed(about),
+            note: note.map(str::to_owned),
+            on: false,
+            locked: false,
+            group: Group::Models,
+        }
+    }
+
+    #[test]
+    fn matches_accents_sharp_s_and_turkish_i() {
+        let card = row("Słownik", "Dictée au café", Some("Schriftgröße"));
+        let fold = search_fold();
+        assert!(matches(&card, "slownik", fold));
+        assert!(matches(&card, "cafe", fold));
+        assert!(matches(&card, "ss", fold));
+        assert!(!matches(&card, "słowniki", fold));
+
+        let _restore = RestoreLanguage;
+        crate::desktop::i18n::apply(Some("tr"));
+        let tr_fold = search_fold();
+        let tr_dotless = row("Işık", "Parlaklık", None);
+        let tr_dotted = row("İstanbul", "Saat dilimi", None);
+        assert!(matches(&tr_dotless, "I", tr_fold));
+        assert!(!matches(&tr_dotted, "I", tr_fold));
+        assert!(matches(&tr_dotted, "İ", tr_fold));
+        assert!(matches(&tr_dotted, "i", tr_fold));
     }
 }
