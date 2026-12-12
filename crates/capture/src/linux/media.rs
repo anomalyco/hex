@@ -351,8 +351,8 @@ mod tests {
     #[test]
     fn each_request_gets_the_frame_on_screen_at_that_moment() {
         // Red, green, blue and white frames start at 0, 250, 500 and 750 ms of a 1 s movie.
-        let movie = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/media/rgbw.mp4");
+        let movie =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/media/rgbw.mp4");
         let times = [0, 249, 250, 500, 501, 749, 750, 800, 999];
         let decoded = frames(&movie, FrameTimes::At(&times), 0).unwrap();
         let colors: Vec<_> = decoded
