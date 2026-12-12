@@ -222,6 +222,15 @@ rustPlatform.buildRustPackage (finalAttrs: {
                 exit 1
               fi
               ln -sfn "$rune_vendor" $out/git/rune
+              # Rune's `crates/rune-paint/build.rs` parses shader constants from
+              # `../rune-render/src/shaders/*.wgsl`. Point `git/rune-render` at
+              # the vendored `rune-render-*` package beside it.
+              rune_render_vendor=$(basename "$(ls -d "$out/git"/rune-render-* | head -n 1)")
+              if [ ! -d "$out/git/$rune_render_vendor/src/shaders" ]; then
+                echo "nix/package.nix: $out/git/$rune_render_vendor/src/shaders is missing; rune-paint's build.rs needs it" >&2
+                exit 1
+              fi
+              ln -sfn "$rune_render_vendor" $out/git/rune-render
             '';
       });
 
