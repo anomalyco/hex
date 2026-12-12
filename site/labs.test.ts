@@ -47,6 +47,9 @@ test("the index lists every lab, newest first", () => {
   }
   const html = renderIndex(labs, origin)
   for (const lab of labs) expect(html).toContain(`href="/hex/labs/${lab.id}"`)
+  // The site leaves some labs out, so the index points to Settings › Labs for the rest.
+  expect(html).toContain("For the full list on your device, open Settings › Labs.")
+  expect(renderLab(yolo, { dev: true }, origin)).not.toContain("Every lab")
 })
 
 test("a card's line keeps the first sentence of a long one", () => {
