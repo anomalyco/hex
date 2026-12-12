@@ -235,7 +235,8 @@ pub fn zoom(
                     .unwrap_or_else(|| "The bundle has no video to zoom into".to_owned())
             }
         })?;
-    let ((from_ms, to_ms), mark) = match &focus {
+    // `anchor` is the moment asked for: a single cell shows it rather than the window's start.
+    let ((from_ms, to_ms), mark, anchor) = match &focus {
         Focus::At(at) => {
             let at_ms = resolve_moment(bundle, at)?;
             ensure!(
@@ -244,18 +245,22 @@ pub fn zoom(
                 clock(at_ms),
                 clock(bundle.duration_ms)
             );
-            (window(at_ms, span_ms, bundle.duration_ms), None)
+            (window(at_ms, span_ms, bundle.duration_ms), None, at_ms)
         }
         Focus::Mark(entry) => (
             mark_window(entry.mark.t0, entry.mark.t1, span_ms, bundle.duration_ms),
             Some(entry),
+            entry.mark.t0.min(bundle.duration_ms),
         ),
     };
     let mark_crop = mark
         .and_then(|e| e.keyframe)
         .and_then(|index| bundle.keyframes.iter().position(|k| k.index == index))
         .map(|k| crop_of(bundle, k));
-    let times = sample_times(from_ms, to_ms, count);
+    let times = match count {
+        0 | 1 => vec![anchor],
+        _ => sample_times(from_ms, to_ms, count),
+    };
     let crops: Vec<Option<crate::autocrop::Rect>> = times
         .iter()
         .map(|&t| {
@@ -386,6 +391,20 @@ mod tests {
         assert_eq!(window(24_800, 2_000, 25_000), (23_000, 25_000));
         assert_eq!(sample_times(1_000, 2_000, 3), vec![1_000, 1_500, 2_000]);
         assert_eq!(clock(61_234), "1:01.234");
+    }
+
+    #[test]
+    fn a_single_frame_zoom_shows_the_moment_asked_for() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let sheet = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 1, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(sheet.unwrap().cells, [(1, 500)]);
     }
 
     #[test]

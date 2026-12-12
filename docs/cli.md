@@ -389,7 +389,8 @@ prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the
 [--span secs] [--frames N] [--full] [--json]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
 12 frames: #1 0:09.500, …`, and `Said: “…”` when anything was said over the
-window; for a mark it prints the mark's line first. `frames [<capture>]
+window; for a mark it prints the mark's line first. `--frames 1` shows the moment itself
+(a mark's start) rather than the window's start. `frames [<capture>]
 --from <M:SS|secs> --to <M:SS|secs> [--fps 4] [--json]` writes one PNG per frame into
 `<bundle>/zoom/range-*/`, clamped to the recording's length and at most 240
 frames a call, and prints each path. With `--json`, `zoom` prints one object
