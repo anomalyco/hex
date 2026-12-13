@@ -653,6 +653,10 @@ pub fn extract_frames_range(
             .join(format!("range-{from_ms}-{to_ms}"));
         if let Some(ffmpeg) = on_path("ffmpeg") {
             // Requests use the capture clock; the movie may start later.
+            // A plain `-ss` drops the frame already on screen at `movie_from`, and `fps`'s
+            // default rounding picks later frames. Seeking to the keyframe before keeps that
+            // frame (at a negative time), and a grid starting at 0 that rounds up emits the
+            // frame covering each sample time.
             let movie_from = from_ms.saturating_sub(offset_ms);
             let movie_to = to_ms.saturating_sub(offset_ms);
             if movie_to <= movie_from {
@@ -678,6 +682,7 @@ pub fn extract_frames_range(
                     "error",
                     "-nostdin",
                     "-y",
+                    "-noaccurate_seek",
                     "-ss",
                 ])
                 .arg(format!("{:.3}", movie_from as f64 / 1_000.0))
@@ -687,7 +692,7 @@ pub fn extract_frames_range(
                 .arg("-t")
                 .arg(format!("{:.3}", (movie_to - movie_from) as f64 / 1_000.0))
                 .arg("-vf")
-                .arg(format!("fps={fps}"))
+                .arg(format!("fps={fps}:start_time=0:round=up"))
                 .args(["-threads", "1"])
                 .arg(output_dir.join("frame-%03d.png"))
                 .output()
@@ -1008,6 +1013,9 @@ mod tests {
         assert_eq!(colors(1_000, 1_500), [blue, white]);
         assert_eq!(colors(250, 750), [red]);
         assert!(colors(0, 500).is_empty());
+        // The frame on screen at the start of a range is kept, even mid-frame.
+        assert_eq!(colors(625, 1_375), [red, green, blue]);
+        assert_eq!(colors(1_300, 1_500), [white]);
     }
 
     #[test]
