@@ -489,7 +489,11 @@ mod tests {
         assert!(default_bypasses_sound_server());
         assert_eq!(listing(), before.wrapping_add(1));
         set_default_bypasses_sound_server(true);
-        assert_eq!(listing(), before.wrapping_add(1), "only a change lists again");
+        assert_eq!(
+            listing(),
+            before.wrapping_add(1),
+            "only a change lists again"
+        );
         set_default_bypasses_sound_server(false);
         assert_eq!(listing(), before.wrapping_add(2));
         assert_eq!(crate::audio::input_route_generation(), route);

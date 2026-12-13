@@ -542,7 +542,10 @@ fn closes_previous_word(unit: &str) -> bool {
         .trim_end_matches(',')
         .strip_prefix(['’', '\''])
         .map(str::to_ascii_lowercase);
-    matches!(suffix.as_deref(), Some("s" | "d" | "m" | "t" | "ve" | "re" | "ll"))
+    matches!(
+        suffix.as_deref(),
+        Some("s" | "d" | "m" | "t" | "ve" | "re" | "ll")
+    )
 }
 
 /// Select representative captured frames. Callers use `keyframe_budget` for the
