@@ -3401,6 +3401,23 @@ fn unload_when_idle_shows_its_minutes_on_its_card_while_on() {
     assert!(rt.find("unload-idle-minutes-trigger").is_some());
 }
 
+/// A saved minute count outside the menu's choices shows the 15 min default,
+/// not whichever choice happens to sit at a fixed position.
+#[test]
+fn unload_after_shows_the_default_for_an_unlisted_minute_count() {
+    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
+    rt.update(|ui, _| {
+        ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
+        ui.settings.labs.unload_idle = true;
+        ui.settings.labs.unload_idle_minutes = 10;
+    });
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "unload-idle-minutes-trigger").as_deref(),
+        Some("15 min")
+    );
+}
+
 /// At the window's smallest size, in a longer language, the minutes stay
 /// inside their card and the last choice is still reachable.
 #[test]
@@ -3421,10 +3438,11 @@ fn unload_after_fits_its_card_in_a_small_translated_window() {
         "the minutes' control stays inside its card: {control:?} in {card:?}"
     );
     tap(&mut rt, "unload-idle-minutes-trigger");
-    tap(&mut rt, "option3");
+    let last = crate::app_settings::UNLOAD_IDLE_MINUTES.len() - 1;
+    tap(&mut rt, &format!("option{last}"));
     assert_eq!(
         rt.state.settings.labs.unload_idle_minutes,
-        crate::app_settings::UNLOAD_IDLE_MINUTES[3]
+        crate::app_settings::UNLOAD_IDLE_MINUTES[last]
     );
 }
 
