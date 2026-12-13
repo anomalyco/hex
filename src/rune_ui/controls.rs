@@ -451,7 +451,7 @@ pub(super) fn card_surface(p: Paint, key: &str) -> El {
         .border(p.hair, p.k.c.border_muted)
 }
 
-/// `rows` as a card's children, a separator between each pair.
+/// Each divider spans the card. Only the rows inset their contents.
 fn stack(p: Paint, rows: Vec<CardRow>) -> Vec<El> {
     let mut children = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
@@ -492,8 +492,6 @@ pub(super) fn folds() -> Transition {
 fn separator(p: Paint, key: String) -> El {
     el().key(key)
         .h(p.hair)
-        .ml(METRICS.row_px)
-        .mr(METRICS.row_px)
         .fill(p.k.c.border_muted)
         .a11y_hidden()
 }
@@ -753,8 +751,8 @@ pub(super) fn copy_row_tagged(
     compact: bool,
 ) -> El {
     let m = METRICS;
-    let described = description.is_some();
-    let height = if described && !compact {
+    let described = description.is_some() && !compact;
+    let height = if described {
         m.row_h_described
     } else {
         m.row_h
@@ -777,11 +775,7 @@ pub(super) fn copy_row_tagged(
         .min_w(COPY_MIN_WIDTH)
         .grow(1.0)
         .gap(if compact { 0.0 } else { 2.0 })
-        .pb(if described && !compact {
-            m.copy_tail
-        } else {
-            0.0
-        })
+        .pb(if described { m.copy_tail } else { 0.0 })
         .child(match tag {
             None => title_text(),
             Some(tag) => row()
@@ -796,7 +790,8 @@ pub(super) fn copy_row_tagged(
         .key(key)
         .min_h(height)
         .px(m.row_px)
-        .py(if compact { 4.0 } else { 8.0 })
+        // The shortcut's 32 pt hit target fits the same 44 pt line as a select.
+        .py(if described { 8.0 } else { 4.0 })
         .gaps(8.0, 24.0)
         .center_y()
         .justify_between()

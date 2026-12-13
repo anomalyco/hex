@@ -2,7 +2,7 @@
 //! switch, and under Restart to update what the staged dev build changed.
 
 use super::controls::PushSize;
-use super::sidebar::FOOTER_LINE;
+use super::sidebar::{FOOTER_LINE, SIDEBAR_PAD};
 use super::*;
 
 const SHOWN: usize = 3;
@@ -28,8 +28,7 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
             })
             .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())))
             .build_push(p.k)
-            .key("sidebar-update")
-            .mt(8.0),
+            .key("sidebar-update"),
     )
 }
 
@@ -47,7 +46,7 @@ pub(super) fn blocked(ui: &Ui, p: Paint) -> Option<El> {
             .color(p.faint())
             .wrap()
             .mt(4.0)
-            .px(6.0),
+            .px(SIDEBAR_PAD),
     )
 }
 
@@ -70,7 +69,7 @@ fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
     let link = row()
         .key("whats-new")
         .h(FOOTER_LINE)
-        .px(6.0)
+        .px(SIDEBAR_PAD)
         .center_y()
         .self_start()
         .radius(p.k.radius.sm)
@@ -105,7 +104,7 @@ fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
                 .font(p.k.ty.small)
                 .color(p.faint())
                 .truncate()
-                .px(6.0)
+                .px(SIDEBAR_PAD)
         });
     Some(
         col()

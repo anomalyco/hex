@@ -178,6 +178,9 @@ const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
 /// top-left (macOS). AppKit's own (9, 9) crowds the window's corner.
 pub(super) const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 14.0);
 
+/// From the sidebar edge to a row, and again from the row to its contents.
+pub(super) const SIDEBAR_PAD: f32 = 8.0;
+
 /// The slot extends into half of each gap on either side.
 const NAV_ROW_GAP: f32 = 2.0;
 
@@ -220,7 +223,11 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
 /// every pane's body starts under the same rule and a split's divider runs
 /// up to meet it.
 pub(super) fn pane_header_rule(p: Paint) -> El {
-    el().key("header-rule")
+    rule(p, "header-rule")
+}
+
+fn rule(p: Paint, key: &str) -> El {
+    el().key(key)
         .h(p.hair)
         .fill(p.k.c.border_weak)
         .a11y_hidden()
@@ -245,7 +252,6 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
                 }
             },
         ))
-        .child(el().key("spacer").grow(1.0))
         .child(pane_slot(ui, p, Pane::WhatsNew));
     title_bar(col())
         .key("sidebar")
@@ -253,10 +259,11 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .w(METRICS.sidebar_w)
         .h_full()
         .pt(SIDEBAR_TOP)
-        .pb(12.0)
-        .px(8.0)
-        .child(find_popover::trigger(ui, p).mb(8.0))
+        .pb(SIDEBAR_PAD)
+        .px(SIDEBAR_PAD)
+        .child(find_popover::trigger(ui, p).mb(SIDEBAR_PAD))
         .child(nav.grow(1.0))
+        .child(rule(p, "footer-rule").mx(-SIDEBAR_PAD).my(SIDEBAR_PAD))
         .child(footer(ui, p))
 }
 
@@ -271,20 +278,16 @@ fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
     )
 }
 
-/// Below the navigation, separated by whitespace alone: the version at the
-/// left of its line with a small refresh button at the right edge, then the
-/// OpenCode credit anchored at the foot. A check the person asks for says
-/// how it went on a line under the version, so the version never moves;
-/// what the updater is doing on its own (downloading, managed, a package
-/// manager) takes the same line. An available update is the Update button
-/// in place of that line.
+/// Only an actual update needs space above the version and credit.
+/// Keep the version and refresh button anchored while a manual check
+/// runs, then show its result in the same place. Hourly checks stay quiet.
 fn footer(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
         row()
             .key(key)
             .h(FOOTER_LINE)
-            .px(8.0)
+            .px(SIDEBAR_PAD)
             .center_y()
             .self_start()
             .radius(p.k.radius.sm)
@@ -360,7 +363,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
                 .font(p.k.ty.small)
                 .color(p.muted())
                 .wrap()
-                .px(8.0)
+                .px(SIDEBAR_PAD)
                 .py(2.0),
         ),
     };
@@ -424,19 +427,13 @@ fn footer(ui: &Ui, p: Paint) -> El {
     } else {
         version
     };
-    let about = col()
-        .key("about")
-        .min_h(FOOTER_LINE * 2.0)
-        .child(version)
+    col()
+        .key("footer")
         .children(status)
         .children(sidebar_update::control(ui, p))
         .children(sidebar_update::notes(ui, p))
-        .children(sidebar_update::blocked(ui, p));
-    col()
-        .key("footer")
-        .mt(12.0)
-        .gap(FOOTER_GROUP_GAP)
-        .child(about)
+        .children(sidebar_update::blocked(ui, p))
+        .child(version)
         .children(built_with_opencode(p))
 }
 
@@ -447,7 +444,7 @@ fn check_button(p: Paint, ready: bool) -> El {
     let c = &p.k.c;
     let button = row()
         .key("update-check")
-        .size(FOOTER_LINE, FOOTER_LINE)
+        .size(CHECK_ICON + 2.0 * SIDEBAR_PAD, FOOTER_LINE)
         .center()
         .radius(p.k.radius.sm)
         .role("button")
@@ -477,10 +474,6 @@ fn check_button(p: Paint, ready: bool) -> El {
 /// The refresh glyph: small enough to sit with the version's small text.
 const CHECK_ICON: f32 = 12.0;
 
-/// Between the version/update pair and the credit: twice the air inside a
-/// group, so each reads as its own without adding a divider line.
-const FOOTER_GROUP_GAP: f32 = 8.0;
-
 /// OpenCode's site: where the credit at the foot of the sidebar goes.
 const OPENCODE_URL: &str = "https://opencode.ai";
 
@@ -503,7 +496,7 @@ fn built_with_opencode(p: Paint) -> Option<El> {
         row()
             .key("built-with-opencode")
             .h(FOOTER_LINE)
-            .px(8.0)
+            .px(SIDEBAR_PAD)
             .center_y()
             .self_start()
             .radius(p.k.radius.sm)
@@ -622,8 +615,8 @@ fn build_kind() -> BuildKind {
     }
 }
 
-/// The footer's lines: as tall as each other, so a check moves nothing.
-pub(super) const FOOTER_LINE: f32 = 20.0;
+/// Equal hit areas for the version, status links and credit.
+pub(super) const FOOTER_LINE: f32 = 24.0;
 
 /// A test build names its commit too: dev moves past a release without
 /// changing the version.
@@ -662,7 +655,7 @@ fn nav_slot(
         // The selected pane stays the first tab stop, then Search.
         .tab_index(1)
         .h(METRICS.nav_h)
-        .px(8.0)
+        .px(SIDEBAR_PAD)
         .gap(8.0)
         .center_y()
         .radius(p.k.radius.md)

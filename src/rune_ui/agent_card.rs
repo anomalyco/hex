@@ -18,19 +18,16 @@ use std::time::Duration;
 use rune::{El, Tx, col, row, text};
 
 pub(super) use self::sheet::modal;
-use super::controls::{ButtonKind, METRICS, Paint, card_surface, note, status_dot};
+use super::controls::{ButtonKind, METRICS, Paint, card, note, status_dot};
 use super::icons::{BOOK, LIST, SPARKLES};
 use super::lists::{ROW_CONTROL_H, row_button};
 use super::{Modal, Ui};
 use crate::agent_install::{self, Agent, AgentStatus, SkillState, cli};
 use crate::desktop::i18n::{tr, tr_fill};
 
-/// A prompt row's inset in its card, so its hover fill sits inside the
-/// card's corners.
+/// Only the highlight is inset. Its padding makes up the rest of the
+/// standard row inset, so the icons and text line up across cards.
 const PROMPT_INSET: f32 = 4.0;
-/// Each end of a prompt is a square as tall as the row. Its glyph has
-/// the same clearance from the edge, the two lines and the top and bottom.
-const PROMPT_ICON: f32 = METRICS.item_h - 2.0 * METRICS.row_px;
 /// How long a row says Copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// The command the sheet's MCP row copies.
@@ -386,16 +383,11 @@ pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
 /// the card of prompts.
 pub(super) fn section(ui: &Ui, p: Paint) -> El {
     let state = &ui.agent_card;
-    let prompts = col()
-        .key("agent-prompts")
-        .padding(PROMPT_INSET)
-        .gap(2.0)
-        .children(
-            Prompt::ALL
-                .into_iter()
-                .map(|prompt| prompt_row(ui, p, prompt)),
-        );
-    let mut body = card_surface(p, "card").child(prompts);
+    let prompts = Prompt::ALL
+        .into_iter()
+        .map(|prompt| prompt_row(ui, p, prompt))
+        .collect();
+    let mut body = card(p, "card", prompts);
     if let Some(error) = &state.cli_error {
         body = body.child(note(
             "agent-cli-error",
@@ -413,10 +405,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
     col()
         .key("agent-card")
         .gap(METRICS.label_gap)
-        .child(
-            p.section_header(tr("Control with an agent"), header(state, p))
-                .mx(PROMPT_INSET + METRICS.row_px),
-        )
+        .child(p.section_header(tr("Control with an agent"), header(state, p)))
         .child(body)
 }
 
@@ -508,11 +497,11 @@ fn status_button(p: Paint, label: &str) -> El {
 /// that turns into Copied. The whole row is the button.
 fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
     let c = &p.k.c;
-    let lead = prompt == Prompt::ALL[0];
+    let m = METRICS;
     let (detail, command) = prompt.detail();
     let title = text(prompt.title())
         .key("title")
-        .font(if lead { p.strong() } else { p.row_title() })
+        .font(p.row_title())
         .color(p.text())
         .wrap()
         .a11y_hidden();
@@ -529,7 +518,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
     let end = if ui.agent_card.copied == Some(Copied::Prompt(prompt)) {
         copied_hint(p)
     } else {
-        rune::icon(super::list_detail::COPY_ICON, PROMPT_ICON)
+        rune::icon(super::list_detail::COPY_ICON, m.icon)
             .key("copy")
             .color(c.icon_muted)
             .group_color(p.text())
@@ -542,10 +531,12 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .description(tr("Copies a prompt for your agent"))
         .focusable(true)
         .focus_ring(2.0, 0.0, c.border_focus)
-        .min_h(METRICS.item_h)
+        .mx(PROMPT_INSET)
+        .my(PROMPT_INSET)
+        .min_h(m.row_h_described - 2.0 * PROMPT_INSET)
+        .px(m.row_px - PROMPT_INSET)
         .py(4.0)
-        .px(METRICS.row_px)
-        .gap(METRICS.row_px)
+        .gap(m.icon_lead - m.icon)
         .center_y()
         .radius(p.k.radius.sm)
         .hover(c.hover)
@@ -556,7 +547,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
             ui.agent_card.copy(Copied::Prompt(prompt), tx);
         })
         .child(
-            rune::icon(prompt.glyph(), PROMPT_ICON)
+            rune::icon(prompt.glyph(), m.icon)
                 .key("icon")
                 .color(c.icon_muted)
                 .a11y_hidden(),
@@ -564,7 +555,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .child(
             col()
                 .key("copy-lines")
-                .pb(METRICS.copy_tail)
+                .pb(m.copy_tail)
                 .grow(1.0)
                 .shrink()
                 .gap(2.0)

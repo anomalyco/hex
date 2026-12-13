@@ -90,7 +90,7 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   and startup options with Launch at login. History links back to its
   retention control in General.
 - **Use tone to group rows.** `card_surface` sits on `surface_base` with
-  `border_muted` hairlines, inset between rows. Save elevation for controls
+  `border_muted` hairlines from edge to edge between rows. Save elevation for controls
   and overlays. Labs gives a category the full column, with switches on
   the same right edge and enabled options under their own switch.
 - **Leave room for the words.** A heading with actions takes the height of
@@ -103,7 +103,9 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   selected page a stronger label and an accent glyph. Labs participates in
   the same arrow navigation as the other panes. Select on press, cancel an
   outgoing recorder or confirmation, and give each scroll body its own key.
-  The update footer reserves a second line for status.
+  What's new follows Labs. A full-width rule separates the two 24 pt
+  footer rows from navigation. Update messages appear above the version
+  and credit so the refresh button stays put without an empty status row.
 
 ## Spatial scale (4 pt base)
 
@@ -127,10 +129,10 @@ uses the search icon's inset (10) for the text inside its selection.
 | `METRICS.header_h` | 56 | Pane header height |
 | `METRICS.row_h_compact` | 28 | Menu row |
 | `METRICS.row_h` | 44 | Minimum for a one-line setting |
-| `METRICS.row_h_described` | 60 | Minimum for a title and description |
+| `METRICS.row_h_described` | 60 | Minimum for a title and description or an agent prompt |
 | `METRICS.copy_tail` | 2 | Extra space below a title and description to centre the visible letters in the row |
 | `METRICS.value_bleed` | 8 | How far the value button extends beyond its chevron's alignment line |
-| `METRICS.item_h` | 52 | Two-line list item or agent prompt |
+| `METRICS.item_h` | 52 | Two-line list item in split panes |
 | `METRICS.icon` / `icon_lead` | 16 / 28 | `p.row_icon` and `lists::lead_mark` centre icons and marks on the first title line |
 | `METRICS.list_w` / `reading_w` | 320 / 320 | Preferred list width and minimum text width in a reading pane |
 | `METRICS.detail_pad` | 24 | From the split rule to the detail text; the far side follows the page edge |
@@ -166,11 +168,11 @@ the inner shape is free and takes its component's own token.
 | Capsule push button, inset 8 | 6 | `radius.md` | `14 - 8` (compile-time assert) |
 | Dot, knob, switch | `h / 2` | pill | |
 
-A prompt is one button. Centre both 20 pt icons on the whole 52 pt row,
-with 16 pt around each icon and 16 pt between the icon and the copy.
-The hover sits 4 pt inside the card, so the heading and install button
-line up with the icons 20 pt in. A translated title can make a row taller;
-both icons stay centred on it.
+Agent prompts have the same icon size, title weight and text column as the
+settings above them. Each is a two-line row. Its hover sits 4 pt inside the
+card and the dividers, so it needs only 12 pt of padding to put both icons
+on the usual 16 pt inset. Centre both icons on the whole prompt, even when
+the title wraps.
 
 ## Typography by role
 
