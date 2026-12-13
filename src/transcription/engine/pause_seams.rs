@@ -83,6 +83,18 @@ fn reaches_tail(window: &Range<usize>, count: usize) -> bool {
     window.end > count
 }
 
+/// A seam window's re-decoded text, or why release must transcribe the whole
+/// clip instead: an empty result would clear words the window's chunks
+/// already held, silently losing that clause.
+fn seam_text(unheard: bool, text: String) -> Result<String, &'static str> {
+    let text = drop_silence_phrase(unheard, text).trim().to_string();
+    if text.is_empty() {
+        Err("a pause seam re-decode returned no text")
+    } else {
+        Ok(text)
+    }
+}
+
 impl Worker {
     /// Decodes each of `windows` again and returns the prefix transcripts to
     /// join and where the tail to decode now starts. A window that reaches
@@ -142,7 +154,7 @@ impl Worker {
             if cancel.is_cancelled() {
                 return Err("transcription was abandoned".into());
             }
-            let text = drop_silence_phrase(unheard, heard.text).trim().to_string();
+            let text = seam_text(unheard, heard.text)?;
             if let Some(grown) = regrow(&window, &text, pieces, &mut queued) {
                 queued.push_front(grown);
                 continue;
@@ -236,5 +248,21 @@ mod tests {
         let mut queued = VecDeque::from([2..4]);
         assert_eq!(regrow(&(0..2), "Two? Three?", 5, &mut queued), Some(0..4));
         assert!(queued.is_empty());
+    }
+
+    /// Regression: a seam re-decode that returned nothing once cleared the
+    /// window's cached words. It now refuses the cache so release decodes the
+    /// whole clip instead (#3900's silent-loss path).
+    #[test]
+    fn an_empty_seam_redecode_is_refused_instead_of_clearing_chunk_text() {
+        assert!(seam_text(false, String::new()).is_err());
+        assert!(seam_text(false, "  ".into()).is_err());
+        assert_eq!(
+            seam_text(false, " Is it ready? ".into()).unwrap(),
+            "Is it ready?"
+        );
+        // A stock silence phrase is a deliberate drop for a piece the detector
+        // heard nothing in; a window with cached words still refuses it.
+        assert!(seam_text(true, "Thank you.".into()).is_err());
     }
 }
