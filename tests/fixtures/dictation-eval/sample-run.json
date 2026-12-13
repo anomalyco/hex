@@ -1,0 +1,7 @@
+{
+  "source": "fixture",
+  "stages": ["asr", "final"],
+  "tool": "hex-dictation-eval self-test",
+  "note": "Synthetic observations authored to exercise every scoring path. Not a measurement of Hex.",
+  "started_at": "2026-12-13T00:00:00Z"
+}

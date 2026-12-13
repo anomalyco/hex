@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "hex-dictation-cleanup-audio-smoke",
+  "provenance": {
+    "kind": "reused-synthetic-corpus",
+    "license": "MIT",
+    "synthetic": true,
+    "description": "Three of the repository's vocabulary WAVs, reused unchanged as audio inputs for the collector. They were generated with a cloned voice; see tests/fixtures/vocabulary/README.md. No new audio was recorded or downloaded.",
+    "source": "tests/fixtures/vocabulary/manifest.json"
+  },
+  "cases": [
+    {
+      "id": "audio-hex-1",
+      "category": "fixture",
+      "audio": "../vocabulary/audio/term-hex-1.wav",
+      "verbatim": "I use Hex to dictate my notes.",
+      "final": "I use Hex to dictate my notes.",
+      "identifiers": [
+        "Hex"
+      ],
+      "notes": "Vocabulary target clip; a clean control.",
+      "audio_sha256": "01211cba2a40f03f914a92d761332dfef9ecb166e6031cc4378303b7f51e261d"
+    },
+    {
+      "id": "audio-opencode-2",
+      "category": "fixture",
+      "audio": "../vocabulary/audio/term-opencode-2.wav",
+      "verbatim": "Send the patch to OpenCode for review.",
+      "final": "Send the patch to OpenCode for review.",
+      "identifiers": [
+        "OpenCode"
+      ],
+      "notes": "Vocabulary target clip with a split-compound spelling.",
+      "audio_sha256": "ef5383953cba7cce0053837d9d387cdaab564a7b77c1793d8bd4a921006089fa"
+    },
+    {
+      "id": "audio-hanks-1",
+      "category": "fixture",
+      "audio": "../vocabulary/audio/distractor-01.wav",
+      "verbatim": "Tom Hanks starred in that movie.",
+      "final": "Tom Hanks starred in that movie.",
+      "identifiers": [],
+      "notes": "Distractor clip: Hanks is an ordinary name, not a product term.",
+      "audio_sha256": "2888a2220be34810571c7bc7bb0d379281ec12864d6b07ec91cf197a55d78533"
+    }
+  ]
+}

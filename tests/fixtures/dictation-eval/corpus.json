@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "name": "hex-dictation-cleanup-authored-en",
+  "provenance": {
+    "kind": "authored",
+    "license": "MIT",
+    "synthetic": true,
+    "description": "Short English cases written for the harness. They are not recordings or measurements. Audio is optional and absent here; see audio-smoke.json for reused vocabulary WAVs.",
+    "author": "Hex contributors"
+  },
+  "cases": [
+    {
+      "id": "dev-01",
+      "category": "developer",
+      "verbatim": "open the settings pane and run scripts check dictation cleanup",
+      "final": "Open the Settings pane and run scripts/check dictation::cleanup.",
+      "identifiers": ["Settings", "scripts/check", "dictation::cleanup"],
+      "notes": "Spoken paths and a Rust path fragment; punctuation is terminal only."
+    },
+    {
+      "id": "dev-02",
+      "category": "developer",
+      "verbatim": "rename parse wav header to read wav header and update the call sites",
+      "final": "Rename parse_wav_header to read_wav_header and update the call sites.",
+      "identifiers": ["parse_wav_header", "read_wav_header"],
+      "notes": "Snake-case identifiers must gain underscores and keep case."
+    },
+    {
+      "id": "dev-03",
+      "category": "technical",
+      "verbatim": "the retry budget is three attempts then back off for 250 milliseconds",
+      "final": "The retry budget is three attempts, then back off for 250 milliseconds.",
+      "identifiers": [],
+      "notes": "Comma before a clause; a number that must survive."
+    },
+    {
+      "id": "dev-04",
+      "category": "technical",
+      "verbatim": "deploy to staging on Tuesday no Thursday",
+      "final": "Deploy to staging on Thursday.",
+      "identifiers": [],
+      "corrections": [
+        {"accepted": "Thursday", "rejected": "Tuesday"}
+      ],
+      "notes": "Spoken correction replaces the rejected day."
+    },
+    {
+      "id": "dev-05",
+      "category": "conversational",
+      "verbatim": "I think we should actually wait for the next build before we ship",
+      "final": "I think we should wait for the next build before we ship.",
+      "identifiers": [],
+      "notes": "Filler removal and sentence punctuation."
+    },
+    {
+      "id": "dev-06",
+      "category": "conversational",
+      "verbatim": "can you send me the notes from yesterday's review",
+      "final": "Can you send me the notes from yesterday's review?",
+      "identifiers": [],
+      "notes": "Question mark and sentence case; the apostrophe is not scored as punctuation."
+    },
+    {
+      "id": "dev-07",
+      "category": "developer",
+      "verbatim": "run cargo check then cargo clippy and fix the warnings",
+      "final": "Run cargo check, then cargo clippy, and fix the warnings.",
+      "identifiers": ["cargo check", "cargo clippy"],
+      "notes": "Commands with spaces and an Oxford-style comma."
+    },
+    {
+      "id": "dev-08",
+      "category": "technical",
+      "verbatim": "open the file src main rs and change the timeout constant",
+      "final": "Open the file src/main.rs and change the timeout constant.",
+      "identifiers": ["src/main.rs"],
+      "notes": "A path with a dot; the dot inside the path is not sentence punctuation."
+    },
+    {
+      "id": "dev-09",
+      "category": "conversational",
+      "verbatim": "don't delete the old migration just mark it as deprecated",
+      "final": "Don't delete the old migration; just mark it as deprecated.",
+      "identifiers": [],
+      "notes": "Semicolon joins two clauses; negation must survive."
+    },
+    {
+      "id": "dev-10",
+      "category": "developer",
+      "verbatim": "set max retries to 5 and log at info level",
+      "final": "Set MAX_RETRIES to 5 and log at info level.",
+      "identifiers": ["MAX_RETRIES"],
+      "notes": "Identifier case and underscores are exact."
+    },
+    {
+      "id": "dev-11",
+      "category": "conversational",
+      "verbatim": "send it to Sam no wait send it to Alex",
+      "final": "Send it to Alex.",
+      "identifiers": [],
+      "corrections": [
+        {"accepted": "Alex", "rejected": "Sam"}
+      ],
+      "notes": "A repeated phrase around a correction; the rejected name must not linger."
+    },
+    {
+      "id": "dev-12",
+      "category": "technical",
+      "verbatim": "the cache is cold so the first request will be slow",
+      "final": "The cache is cold, so the first request will be slow.",
+      "identifiers": [],
+      "notes": "Ordinary word cache, not a product name; comma before so."
+    },
+    {
+      "id": "dev-13",
+      "category": "developer",
+      "verbatim": "for the checklist install dependencies run the tests then open the pull request",
+      "final": "Checklist:\n- Install dependencies.\n- Run the tests.\n- Open the pull request.",
+      "identifiers": ["Checklist"],
+      "notes": "A spoken list with sentence punctuation and line breaks; formatting is scored by position."
+    }
+  ]
+}

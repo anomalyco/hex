@@ -1,0 +1,208 @@
+{
+  "summary": {
+    "cases": 13,
+    "attempt_records": 13,
+    "successful_cases": 12,
+    "partial_cases": 0,
+    "failed_cases": 0,
+    "missing_cases": 1,
+    "asr": {
+      "evaluated": true,
+      "evaluated_cases": 13,
+      "word_errors": 15,
+      "reference_words": 141,
+      "wer": 0.10638297872340426,
+      "successful_cases": 12,
+      "successful_word_errors": 4,
+      "successful_reference_words": 130,
+      "successful_wer": 0.03076923076923077,
+      "failed_reference_words": 11
+    },
+    "final": {
+      "evaluated": true,
+      "evaluated_cases": 13,
+      "exact_cases": 8,
+      "exact_rate": 0.6153846153846154,
+      "word_errors": 17,
+      "reference_words": 129,
+      "wer": 0.13178294573643412,
+      "punctuation": {
+        "expected": 21,
+        "matched": 16,
+        "missing": 5,
+        "extra": 2,
+        "misplaced": 1,
+        "precision": 0.8888888888888888,
+        "recall": 0.7619047619047619,
+        "f1": 0.8205128205128205,
+        "position_accuracy": 0.7619047619047619
+      },
+      "identifiers": {
+        "cases": 6,
+        "cases_exact": 5,
+        "expected_occurrences": 10,
+        "exact_occurrences": 9,
+        "missing": 1,
+        "extra": 0,
+        "wrong_case": 1,
+        "recall": 0.9
+      },
+      "formatting": {
+        "line_break_cases": 1,
+        "line_breaks_exact_cases": 1,
+        "sentence_starts": 16,
+        "sentence_starts_capitalized": 15,
+        "capitalization_rate": 0.9375
+      },
+      "corrections": {
+        "cases": 2,
+        "expected": 2,
+        "applied": 1
+      }
+    }
+  },
+  "latency": {
+    "kind": "observed_paste",
+    "unit": "ms",
+    "observations": 0,
+    "successful_observations": 0,
+    "failed_observations": 0,
+    "incomplete_observations": 0,
+    "unselected_observations": 0,
+    "groups": [],
+    "absent_cases": [
+      "dev-01",
+      "dev-02",
+      "dev-03",
+      "dev-04",
+      "dev-05",
+      "dev-06",
+      "dev-07",
+      "dev-08",
+      "dev-09",
+      "dev-10",
+      "dev-11",
+      "dev-12",
+      "dev-13"
+    ],
+    "failed_attempts": [],
+    "incomplete_attempts": []
+  },
+  "estimate": {
+    "kind": "fixture_end_to_final_estimate",
+    "unit": "ms",
+    "observations": 0,
+    "successful_observations": 0,
+    "failed_observations": 0,
+    "incomplete_observations": 0,
+    "unselected_observations": 0,
+    "groups": [],
+    "absent_cases": [
+      "dev-01",
+      "dev-02",
+      "dev-03",
+      "dev-04",
+      "dev-05",
+      "dev-06",
+      "dev-07",
+      "dev-08",
+      "dev-09",
+      "dev-10",
+      "dev-11",
+      "dev-12",
+      "dev-13"
+    ],
+    "failed_attempts": [],
+    "incomplete_attempts": [],
+    "event_corroborated_observations": 0
+  },
+  "attempts": {
+    "records": 13,
+    "ok": 12,
+    "failed": 1,
+    "cases_observed": 12,
+    "missing_cases": [
+      "dev-12"
+    ]
+  },
+  "cases": {
+    "dev-01": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-02": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-03": {
+      "status": "ok",
+      "attempt": 2,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-04": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-05": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": false
+    },
+    "dev-06": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-07": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    },
+    "dev-08": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.2727272727272727,
+      "final_exact": true
+    },
+    "dev-09": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": false
+    },
+    "dev-10": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.1,
+      "final_exact": false
+    },
+    "dev-11": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": false
+    },
+    "dev-12": {
+      "status": "missing",
+      "attempt": null,
+      "asr_wer": 1.0,
+      "final_exact": false
+    },
+    "dev-13": {
+      "status": "ok",
+      "attempt": 1,
+      "asr_wer": 0.0,
+      "final_exact": true
+    }
+  }
+}

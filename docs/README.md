@@ -26,6 +26,7 @@ Start with the document for your task.
 - [`specs/local-transcription-service.md`](specs/local-transcription-service.md): embedded local transcription service protocol and host lifecycle guarantees.
 - [`specs/hex-words.md`](specs/hex-words.md): cross-platform `.hexwords` v1 vocabulary and word-replacement file spec.
 - [`perf.md`](perf.md): strobe benchmark harness and isolated desktop benchmark cases.
+- [`dictation-eval.md`](dictation-eval.md): offline dictation and cleanup corpus scoring, local-build collection, and paste-latency observation rules.
 - [`downloads.md`](downloads.md): `src/net` TLS, proxy resolution, resumable downloads, and public download URLs.
 - [`releasing.md`](releasing.md): Release and Deploy workflows, security boundary (`.github/release/`), channels, and legacy feeds.
 - [`plans/release-service.md`](plans/release-service.md): Anomaly release service target names, `install.json` receipt, and updater client rules.
