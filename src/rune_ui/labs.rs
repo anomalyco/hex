@@ -1272,7 +1272,11 @@ fn unload_after(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let selected = UNLOAD_IDLE_MINUTES
         .iter()
         .position(|minutes| *minutes == ui.settings.labs.unload_idle_minutes)
-        .unwrap_or(1);
+        .or_else(|| {
+            let default = crate::app_settings::LabsSettings::default().unload_idle_minutes;
+            UNLOAD_IDLE_MINUTES.iter().position(|minutes| *minutes == default)
+        })
+        .unwrap_or(0);
     super::general::quiet_select(
         ui,
         p,
