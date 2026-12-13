@@ -515,7 +515,7 @@ fn mic_value(ui: &Ui, p: Paint, microphone: &str, detail: Option<&str>, layer: &
         }
         menu = menu.item(item.on_select(move |ui: &mut Ui| (choice.choose)(ui)));
     }
-    menu.build(p.k, layer).mr(-9.0)
+    menu.build(p.k, layer).mr(-super::METRICS.value_bleed)
 }
 
 /// How often the microphone row follows the level while audio arrives.
@@ -1166,8 +1166,8 @@ pub(super) fn disclosure_link(
         .expanded(open)
         .min_h(super::METRICS.row_h_compact)
         .px(8.0)
-        // The label, not its hover fill, starts on the page's edge.
-        .ml(-8.0)
+        // Bleed the fill past the heading, keeping the words above the rows.
+        .ml(super::METRICS.row_px - 8.0)
         .gap(4.0)
         .center_y()
         .self_start()

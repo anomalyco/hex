@@ -46,14 +46,12 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
-    // Like a row icon, the mark's centre sits one point below the centre
-    // of the 20 pt title line.
-    const LEAD_MARK_H: f32 = STEP_BADGE + 2.0;
+    // Match the 20 pt first line, including on a two-line step.
     row()
         .key("mark")
         .w(METRICS.icon_lead)
         .min_w(METRICS.icon_lead)
-        .h(LEAD_MARK_H)
+        .h(STEP_BADGE)
         .self_start()
         .center_y()
         .child(mark)
@@ -186,7 +184,7 @@ pub(super) fn list_row(
                 .child(
                     text(title)
                         .key("title")
-                        .font(p.k.ty.ui_medium)
+                        .font(p.item_title(selected))
                         .color(p.text())
                         .grow(1.0)
                         .shrink()
@@ -218,12 +216,13 @@ pub(super) fn list_row(
         .role("listitem")
         .label(title)
         .description(meta)
+        .min_h(METRICS.item_h)
         .px(LIST_ROW_PX)
         .py(8.0)
         .radius(p.k.radius.md)
         .hover(c.hover);
     if selected {
-        item = item.fill(c.layer_02);
+        item = item.fill(p.selection());
     }
     source_item(select_at_once(item, selected, select), selected)
 }

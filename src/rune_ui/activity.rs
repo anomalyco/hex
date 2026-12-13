@@ -214,7 +214,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     .color(p.muted()),
             );
         if selected {
-            item = item.fill(c.layer_02);
+            item = item.fill(p.selection());
         }
         list = list.child(source_item(item, selected));
     }

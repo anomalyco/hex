@@ -231,7 +231,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
                 .child(
                     text(item.title.clone())
                         .key("title")
-                        .font(p.k.ty.ui_medium)
+                        .font(p.item_title(item.selected))
                         .color(p.text())
                         .grow(1.0)
                         .shrink()
@@ -281,7 +281,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
         }))
         .child(words);
     if item.selected {
-        row_el = row_el.fill(c.layer_02);
+        row_el = row_el.fill(p.selection());
     }
     row_el
 }

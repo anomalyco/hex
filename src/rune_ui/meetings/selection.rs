@@ -271,7 +271,7 @@ pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, sele
         .child(box_icon)
         .child(body);
     if selected {
-        line = line.fill(p.k.c.layer_02);
+        line = line.fill(p.selection());
     }
     if turn.entries.is_empty() {
         return line;

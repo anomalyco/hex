@@ -1224,7 +1224,7 @@ fn corrections(ui: &Ui, p: Paint) -> El {
             row()
                 .key(format!("correction{index}"))
                 .px(METRICS.row_px)
-                .py(6.0)
+                .min_h(METRICS.row_h)
                 .gap(8.0)
                 .center_y()
                 .child(
@@ -1259,7 +1259,7 @@ fn corrections(ui: &Ui, p: Paint) -> El {
                 )),
         );
     }
-    section_with(p, "corrections", tr("Corrections"), add.mr(-4.0), rows)
+    section_with(p, "corrections", tr("Corrections"), add, rows)
 }
 
 fn processing(
