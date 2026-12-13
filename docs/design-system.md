@@ -89,7 +89,7 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   with playback during dictation. Put recognition options with Vocabulary
   and startup options with Launch at login. History links back to its
   retention control in General.
-- **Use tone to group rows.** `card_surface` sits on `layer_01` with
+- **Use tone to group rows.** `card_surface` sits on `surface_base` with
   `border_muted` hairlines, inset between rows. Save elevation for controls
   and overlays. Labs gives a category the full column, with switches on
   the same right edge and enabled options under their own switch.
@@ -97,8 +97,10 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   the taller side, then the full label gap. Titles and descriptions can wrap.
   Output stacks the preview below the example if the pair doesn't fit.
   In History and Meetings the list yields space to the document.
-- **Keep navigation predictable.** The selected sidebar item uses
-  `layer_02`, a stronger label and an accent glyph. Labs participates in
+- **Keep navigation predictable.** Use `p.selection()` on the sidebar,
+  lists and filter chips. The kit's pressed overlay is one step stronger
+  than hover against each background, including the light sidebar. Give the
+  selected page a stronger label and an accent glyph. Labs participates in
   the same arrow navigation as the other panes. Select on press, cancel an
   outgoing recorder or confirmation, and give each scroll body its own key.
   The update footer reserves a second line for status.
@@ -107,26 +109,29 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
 
 Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 8,
 12, 16, 24, 32, 48**. 6, 10, and 14 exist only as derived concentric capsule
-values and inside kit controls. Two rails per side govern the window: the page's
-edge (16), where the pane title, the header's actions, section labels, cards,
-and fields sit, and the text rail (32), where a row's icon, text, and control
-sit inside its card. A modal keeps its title, labels, and footer on the text
-rail. A list + detail row's text sits 10 in from its fill, under the search
-field's icon (the kit field's own inset).
+values and inside kit controls. The page has two edges on each side:
+the pane title, toolbar actions, cards and fields sit 16 pt into the
+panel. Section headings, row icons and controls sit 32 pt in. A heading
+with an action uses that same inset at both ends. A fold button or chip
+extends past its label so the words stay aligned even on hover. A sheet
+keeps its title, headings and footer on the 32 pt line too. A split list
+uses the search icon's inset (10) for the text inside its selection.
 
 | Token | Value | Use |
 |---|---:|---|
-| `METRICS.gutter` | 32 | Text rail: row icons, text, and controls inside cards; modal titles, labels, and footers |
-| `METRICS.row_px` / `edge()` | 16 / 16 | Row inset inside cards; the page's edge = `gutter - row_px`: pane title, header actions, section labels, cards, fields |
+| `METRICS.gutter` | 32 | Section headings, row marks and controls; modal titles and footers |
+| `METRICS.row_px` / `edge()` | 16 / 16 | Row inset inside cards; the page's edge = `gutter - row_px`: pane title, header actions, cards, fields |
 | `METRICS.section_gap` | 24 | Between sections on a page |
 | `METRICS.label_gap` | 8 | Section label to its card |
 | `METRICS.sidebar_w` / `nav_h` | 200 / 32 | Sidebar width and navigation item height |
 | `METRICS.header_h` | 56 | Pane header height |
 | `METRICS.row_h_compact` | 28 | Menu row |
 | `METRICS.row_h` | 44 | Minimum for a one-line setting |
-| `METRICS.row_h_described` | 56 | Minimum for a title and description |
-| `METRICS.item_h` | 52 | Two-line list item in split panes |
-| `METRICS.icon` / `icon_lead` | 16 / 28 | `p.row_icon` and `lists::lead_mark` centre icons and marks 1 pt below the centre of the first title line |
+| `METRICS.row_h_described` | 60 | Minimum for a title and description |
+| `METRICS.copy_tail` | 2 | Extra space below a title and description to centre the visible letters in the row |
+| `METRICS.value_bleed` | 8 | How far the value button extends beyond its chevron's alignment line |
+| `METRICS.item_h` | 52 | Two-line list item or agent prompt |
+| `METRICS.icon` / `icon_lead` | 16 / 28 | `p.row_icon` and `lists::lead_mark` centre icons and marks on the first title line |
 | `METRICS.list_w` / `reading_w` | 320 / 320 | Preferred list width and minimum text width in a reading pane |
 | `METRICS.detail_pad` | 24 | From the split rule to the detail text; the far side follows the page edge |
 | `METRICS.fact_label_w` | 120 | Fact label column width |
@@ -150,6 +155,8 @@ the inner shape is free and takes its component's own token.
 |---|---:|---|---|
 | Badge, tone tag | 2 | `radius.xs` | |
 | Small button, value button | 4 | `radius.sm` | |
+| Selected segment | 4 | `radius.sm` | Track `md` (6) − 2 pt groove on every edge |
+| Prompt hover and search result | 4 | `radius.sm` | Card or popover `lg` (8) − 4 pt inset |
 | Sidebar item, push button, select, text field, list row fill, error panel | 6 | `radius.md` | |
 | Card, detail card, window content panel, empty-state badge | 8 | `radius.lg` | Sits 16 inside the panel: free |
 | Modal, picker | 10 | `radius.xl` | Cards sit 16 inside: free, stay 8 |
@@ -158,6 +165,12 @@ the inner shape is free and takes its component's own token.
 | Capsule row, inset 6 | 8 | `radius.lg` | `14 - 6` (compile-time assert) |
 | Capsule push button, inset 8 | 6 | `radius.md` | `14 - 8` (compile-time assert) |
 | Dot, knob, switch | `h / 2` | pill | |
+
+A prompt is one button. Centre both 20 pt icons on the whole 52 pt row,
+with 16 pt around each icon and 16 pt between the icon and the copy.
+The hover sits 4 pt inside the card, so the heading and install button
+line up with the icons 20 pt in. A translated title can make a row taller;
+both icons stay centred on it.
 
 ## Typography by role
 
@@ -168,14 +181,17 @@ stacks in a column; reserve `ty.mono` for code, paths, and commands only.
 
 | Role | Helper / Token | Colour |
 |---|---|---|
-| Section heading, kind detail title | `p.title()` (`ty.body_medium`, 14/500/21) | `text_base` |
+| Section heading | `p.section_label()` (14/500, same 20 pt line as a row title) | `text_muted` |
+| Kind detail title | `p.title()` (`ty.body_medium`, 14/500/21) | `text_base` |
 | Document title leading its own full-width column (meeting name) | `ld::card_heading` (`HEADLINE`, 22/600/28, tracking −0.3) | `text_base` |
-| Pane, setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; `p.tabular` for stats) | `text_base` |
+| Pane, setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; tracking −0.3 for pane titles, `p.tabular` for stats) | `text_base` |
 | Document body: transcript, summary | `p.k.ty.body` (14/400/21) | `text_base` |
 | Row value | `p.label()` (`ty.ui_medium` lh 16) | `text_base` |
-| Heading inside a detail, list title, capsule title/primary row, button | `p.strong()` (`ty.ui_medium`, 13/530/20) | `text_base` |
-| Row title, sidebar item, capsule secondary row | `p.row_title()` (`ty.ui`, 13/440/20) | `text_base` / `text_muted` |
-| Description, note, detail meta, capsule detail/summary, empty hint | `p.description()` (`DESCRIPTION`, 12/440/16) | `text_muted` |
+| Heading inside a detail, capsule title/primary row, button | `p.strong()` (`ty.ui_medium`, 13/530/20) | `text_base` |
+| Sidebar item, selectable list title | `p.item_title(selected)` (13/440/20, 530 when selected) | `text_base` / `text_muted` |
+| Row title, capsule secondary row | `p.row_title()` (`ty.ui`, 13/440/20) | `text_base` / `text_muted` |
+| Setting or prompt description | `ty.text_xsmall` (12/400/18), same line height as a command | `text_muted` |
+| Note, detail meta, capsule detail/summary, empty hint | `p.description()` (`DESCRIPTION`, 12/440/16) | `text_muted` |
 | List item meta, sidebar footer, "Copied" hint | `p.meta()` (`ty.small`, 11/440/12) | `text_muted` / `success.fg` |
 | List time, transcript timestamp | `p.tabular(p.meta())` | `text_muted` |
 | Group label, speaker label, tag | `p.k.ty.small_medium` (11/530/12) | `text_muted` / tone |
@@ -207,8 +223,8 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 
 | Job | Piece |
 |---|---|
-| Settings page (the gutter and the rhythm between sections) | `page` (labels and cards on the page's edge, under the title; row text `row_px` inside) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
-| Settings card, titled group, or group with an action | `card`, `section`, `section_with` (`modal_section_with` in a sheet). Only the leading group of essentials can go without a heading. Keep settings visible. Reserve disclosures for instructions and fine adjustments. |
+| Settings page (the gutter and the rhythm between sections) | `page` (cards on the page's edge, labels `row_px` inside) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
+| Settings card, titled group, or group with an action | `card`, `section`, `section_with` (also in sheets). Only the leading group of essentials can go without a heading. Keep settings visible. Reserve disclosures for instructions and fine adjustments. |
 | Settings row (title, description, control) | `setting_row`, `described_row`, `link_row`, `toggle_row`. A whole-row toggle uses `pressable_row` with `row_switch`. Use `p.row_icon` for a glyph and `lists::lead_mark` for a number, app icon or dot. Output and Annotate share `step_row` for numbered steps with an optional description and tag. |
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |

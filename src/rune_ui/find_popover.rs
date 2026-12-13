@@ -259,7 +259,7 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
             .press(p.k.c.pressed)
             .on_press(move |ui: &mut Ui, tx: &mut Tx| reveal(ui, tx, link));
         if selected == Some(i) {
-            item = item.fill(p.k.c.layer_02);
+            item = item.fill(p.selection());
         }
         rows = rows.child(
             item.child(
@@ -282,7 +282,7 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
                             .center_y()
                             .child(
                                 text(hit.title)
-                                    .font(p.k.ty.ui_medium)
+                                    .font(p.item_title(selected == Some(i)))
                                     .color(p.text())
                                     .grow(1.0)
                                     .shrink()

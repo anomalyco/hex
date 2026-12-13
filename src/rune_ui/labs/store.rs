@@ -59,8 +59,6 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let fold = search_fold();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    // Headings, cards, and the footer share the page's edge, as a settings
-    // page's do.
     let mut content = controls::page("content");
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // A featured lab only appears once.
@@ -73,7 +71,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         if !featured.is_empty() {
             content = content.child(
                 section("new")
-                    .child(heading(p, "new-heading", tr("New in Labs")))
+                    .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
                     .child(controls::card(
                         p,
                         "featured",
@@ -189,7 +187,11 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .center_y()
         .child(heading(p, "label", name).a11y_hidden());
     if filtering {
-        return header.role("heading").level(2).label(name);
+        return header
+            .role("heading")
+            .level(2)
+            .label(name)
+            .mx(METRICS.row_px);
     }
     header = header
         .child(
@@ -212,13 +214,14 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
     row()
         .key(format!("group-{}-slot", group.id()))
         .role("none")
-        .mt(-2.0)
-        .mb(-2.0)
-        .ml(-4.0)
-        .child(header.px(4.0).py(2.0))
+        .my(-4.0)
+        .ml(METRICS.row_px - CHIP_PX)
+        .child(header.px(CHIP_PX).py(4.0))
 }
 
 const CHIP_PX: f32 = 8.0;
+/// The text of the first chip lines up with the heading below it.
+const CHIP_BAR_PX: f32 = METRICS.gutter - CHIP_PX;
 const CHIP_GAP: f32 = 4.0;
 
 /// All and the selected category always stay on the row. Measure the translated
@@ -232,7 +235,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let all = tr("All");
     let mut bar = row()
         .key("chips")
-        .px(METRICS.edge())
+        .px(CHIP_BAR_PX)
         // As much room under the chips as over them, so the first heading
         // doesn't crowd the row.
         .py(super::super::list_detail::BODY_TOP)
@@ -245,7 +248,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
             groups.push((group, CHIP_GAP + pill_width(group::name(group))));
         }
     }
-    let mut room = width - 2.0 * METRICS.edge() - pill_width(all);
+    let mut room = width - 2.0 * CHIP_BAR_PX - pill_width(all);
     let overflow = groups.iter().map(|g| g.1).sum::<f32>() > room;
     if overflow {
         room -= CHIP_GAP + frame + label_width(&more);
@@ -253,10 +256,13 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     if let Some(g) = groups.iter().find(|g| Some(g.0) == selected) {
         room -= g.1;
     }
+    // Keep a stable prefix as the window narrows. A later short name
+    // must not jump past a category that moved to More. The selected
+    // category already has its space reserved above.
     let mut hidden = Vec::new();
     for (group, cost) in groups {
         let chosen = Some(group) == selected;
-        if overflow && !chosen && cost > room {
+        if overflow && !chosen && (!hidden.is_empty() || cost > room) {
             hidden.push(group);
             continue;
         }
@@ -330,7 +336,7 @@ fn chip_frame(p: Paint, selected: bool) -> El {
         .hover(c.hover)
         .press(c.pressed);
     if selected {
-        chip.fill(c.layer_02)
+        chip.fill(p.selection())
     } else {
         chip
     }
@@ -422,6 +428,7 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
+        .mx(METRICS.row_px)
         .gap(8.0)
         .center_y()
         .child(

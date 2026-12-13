@@ -18,7 +18,7 @@ use std::time::Duration;
 use rune::{El, Tx, col, row, text};
 
 pub(super) use self::sheet::modal;
-use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, card_surface, note, status_dot};
+use super::controls::{ButtonKind, METRICS, Paint, card_surface, note, status_dot};
 use super::icons::{BOOK, LIST, SPARKLES};
 use super::lists::{ROW_CONTROL_H, row_button};
 use super::{Modal, Ui};
@@ -28,9 +28,9 @@ use crate::desktop::i18n::{tr, tr_fill};
 /// A prompt row's inset in its card, so its hover fill sits inside the
 /// card's corners.
 const PROMPT_INSET: f32 = 4.0;
-/// A prompt row's own padding: with [`PROMPT_INSET`], its icon and its copy
-/// glyph sit on the card's text rail.
-const PROMPT_PX: f32 = METRICS.row_px - PROMPT_INSET;
+/// Each end of a prompt is a square as tall as the row. Its glyph has
+/// the same clearance from the edge, the two lines and the top and bottom.
+const PROMPT_ICON: f32 = METRICS.item_h - 2.0 * METRICS.row_px;
 /// How long a row says Copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// The command the sheet's MCP row copies.
@@ -388,8 +388,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
     let state = &ui.agent_card;
     let prompts = col()
         .key("agent-prompts")
-        .px(PROMPT_INSET)
-        .py(PROMPT_INSET)
+        .padding(PROMPT_INSET)
         .gap(2.0)
         .children(
             Prompt::ALL
@@ -414,7 +413,10 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
     col()
         .key("agent-card")
         .gap(METRICS.label_gap)
-        .child(p.section_header(tr("Control with an agent"), header(state, p)))
+        .child(
+            p.section_header(tr("Control with an agent"), header(state, p))
+                .mx(PROMPT_INSET + METRICS.row_px),
+        )
         .child(body)
 }
 
@@ -425,7 +427,7 @@ fn header(state: &AgentCard, p: Paint) -> El {
         label_action(p, "agent-manage").pr(8.0).child(
             text(tr("Manage…"))
                 .key("label")
-                .font(p.label())
+                .font(p.row_title())
                 .color(p.muted())
                 .group_color(p.text())
                 .a11y_hidden(),
@@ -478,9 +480,7 @@ fn status_button(p: Paint, label: &str) -> El {
     label_action(p, "agent-status")
         .a11y_value(label)
         .pr(4.0)
-        // Its chevron stands over the rows' chevrons: a row's value button
-        // ends 9 pt past the row's padding.
-        .mr(METRICS.row_px - 9.0)
+        .mr(-METRICS.value_bleed)
         .gap(8.0)
         .child(status_dot(p.success()))
         .child(
@@ -518,14 +518,18 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .a11y_hidden();
     let detail = text(detail)
         .key("detail")
-        .font(if command { p.k.ty.mono } else { DESCRIPTION })
+        .font(if command {
+            p.k.ty.mono
+        } else {
+            p.k.ty.text_xsmall
+        })
         .color(p.muted())
         .truncate()
         .a11y_hidden();
     let end = if ui.agent_card.copied == Some(Copied::Prompt(prompt)) {
         copied_hint(p)
     } else {
-        rune::icon(super::list_detail::COPY_ICON, METRICS.icon)
+        rune::icon(super::list_detail::COPY_ICON, PROMPT_ICON)
             .key("copy")
             .color(c.icon_muted)
             .group_color(p.text())
@@ -540,8 +544,8 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .focus_ring(2.0, 0.0, c.border_focus)
         .min_h(METRICS.item_h)
         .py(4.0)
-        .px(PROMPT_PX)
-        .gap(12.0)
+        .px(METRICS.row_px)
+        .gap(METRICS.row_px)
         .center_y()
         .radius(p.k.radius.sm)
         .hover(c.hover)
@@ -552,22 +556,20 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
             ui.agent_card.copy(Copied::Prompt(prompt), tx);
         })
         .child(
-            row()
-                .key("lead")
+            rune::icon(prompt.glyph(), PROMPT_ICON)
+                .key("icon")
+                .color(c.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(
+            col()
+                .key("copy-lines")
+                .pb(METRICS.copy_tail)
                 .grow(1.0)
                 .shrink()
-                .gap(METRICS.icon_lead - METRICS.icon)
-                .items_start()
-                .child(p.row_icon(prompt.glyph()))
-                .child(
-                    col()
-                        .key("copy-lines")
-                        .grow(1.0)
-                        .shrink()
-                        .gap(2.0)
-                        .child(title)
-                        .child(detail),
-                ),
+                .gap(2.0)
+                .child(title)
+                .child(detail),
         )
         .child(end)
 }

@@ -206,7 +206,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
                 .key("pane-title")
                 .role("heading")
                 .level(1)
-                .font(p.display())
+                .font(p.display().tracking(-0.3))
                 .color(p.text())
                 .shrink()
                 .truncate(),
@@ -255,7 +255,7 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .pt(SIDEBAR_TOP)
         .pb(12.0)
         .px(8.0)
-        .child(find_popover::trigger(ui, p).mb(12.0))
+        .child(find_popover::trigger(ui, p).mb(8.0))
         .child(nav.grow(1.0))
         .child(footer(ui, p))
 }
@@ -686,14 +686,14 @@ fn nav_slot(
         .child(
             text(title)
                 .key("label")
-                .font(if on { p.strong() } else { p.row_title() })
+                .font(p.item_title(on))
                 .color(if on { p.text() } else { p.muted() })
                 .shrink()
                 .truncate()
                 .a11y_hidden(),
         );
     if on {
-        item = item.fill(c.layer_02);
+        item = item.fill(p.selection());
     }
     col()
         .key(format!("{key}-slot"))

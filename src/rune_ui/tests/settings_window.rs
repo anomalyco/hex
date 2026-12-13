@@ -84,6 +84,65 @@ fn search_has_a_visible_anchor_even_during_setup() {
     }
 }
 
+/// A missing groove is too small to trip the whole-window pixel threshold.
+#[test]
+fn the_selected_tab_sits_inside_the_track_at_either_end() {
+    for (scene, dark) in [("mac-labs", true), ("mac-labs-on", false)] {
+        let rt = runtime(scene, dark, (860.0, 560.0));
+        let track = element(&rt, "labs-tab");
+        let tab = element(&rt, "labs-tab/indicator");
+        let [x, y, w, h] = track.rect;
+        let [u, v, width, height] = tab.rect;
+        let end = (u - x).min(x + w - u - width);
+        for gap in [end, v - y, y + h - v - height] {
+            assert!(
+                gap > 0.0 && (gap + tab.radius - track.radius).abs() < 0.5,
+                "{scene}: gap {gap}, radii {} and {}",
+                tab.radius,
+                track.radius
+            );
+        }
+    }
+}
+
+#[test]
+fn prompt_icons_share_the_row_centre_and_clearance_on_hover() {
+    let mut rt = runtime("mac-settings", true, (860.0, 560.0));
+    let title = element(&rt, "agent-card/header-row/header").rect;
+    let [x, _, w, _] = element(&rt, "agent-install").rect;
+    for key in [
+        "agent-prompt-teach",
+        "agent-prompt-vocabulary",
+        "agent-prompt-meeting",
+    ] {
+        let (u, v) = rt.find(key).unwrap();
+        rt.pointer_move(u, v);
+        rt.frame(1.0 / 60.0);
+        let row = element(&rt, key);
+        assert!(row.hover > 0.0);
+        let [left, top, width, height] = row.rect;
+        let mark = element(&rt, &format!("{key}/icon")).rect;
+        let copy = element(&rt, &format!("{key}/copy")).rect;
+        let words = element(&rt, &format!("{key}/copy-lines")).rect;
+        let gap = mark[0] - left;
+        for space in [
+            mark[1] - top,
+            top + height - mark[1] - mark[3],
+            words[0] - mark[0] - mark[2],
+            copy[1] - top,
+            top + height - copy[1] - copy[3],
+            left + width - copy[0] - copy[2],
+        ] {
+            assert!((space - gap).abs() < 0.5, "{key}: {space} vs {gap}");
+        }
+        assert!((title[0] - mark[0]).abs() < 0.5, "{key}: title and icon");
+        assert!(
+            (x + w - copy[0] - copy[2]).abs() < 0.5,
+            "{key}: install and copy"
+        );
+    }
+}
+
 #[test]
 fn output_keeps_the_preview_readable_when_the_window_narrows() {
     let mut rt = runtime("output", true, PANE_SIZE);

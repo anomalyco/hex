@@ -356,7 +356,7 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             .center_y()
             .pr(8.0)
             .radius(p.k.radius.md)
-            .fill(if applied { c.layer_02 } else { c.bg_base })
+            .fill(if applied { p.selection() } else { c.bg_base })
             .child(choice);
         if ui.platform.demo.is_some() {
             let action = if playing { tr("Stop") } else { tr("Play") };
