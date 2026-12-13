@@ -404,20 +404,17 @@ pub fn marks_of(strokes: &[Stroke]) -> Vec<Mark> {
                     match shape {
                         Shape::Circle => {
                             mark.shape = Shape::Circle;
-                            // What was circled: the loops, without any lead-in or tail.
-                            mark.box_norm = if rest.iter().all(|r| r.1.shape == Shape::Circle) {
-                                bounds(
-                                    &sized
-                                        .iter()
-                                        .flat_map(|r| {
-                                            let [x0, y0, x1, y1] = r.1.region;
-                                            [[x0, y0], [x1, y1]]
-                                        })
-                                        .collect::<Vec<_>>(),
-                                )
-                            } else {
-                                ink.region
-                            };
+                            // What was marked: each circle's loop without its lead-in or
+                            // tail, plus every other stroke drawn with it (an underline under
+                            // the circle is part of what the keyframe has to show).
+                            let corners: Vec<_> = sized
+                                .iter()
+                                .flat_map(|r| {
+                                    let [x0, y0, x1, y1] = r.1.region;
+                                    [[x0, y0], [x1, y1]]
+                                })
+                                .collect();
+                            mark.box_norm = bounds(&corners);
                         }
                         Shape::Line if rest.is_empty() => {
                             mark.shape = Shape::Line;
@@ -1693,6 +1690,43 @@ mod tests {
             marks[1].description,
             "drew an arrow from x 0.41, y 0.30 pointing to x 0.47, y 0.31"
         );
+    }
+
+    /// A circle drawn with an underline covers the underline too, so a row that later vanishes
+    /// under the line keeps the keyframe from before it went.
+    #[test]
+    fn a_circle_with_an_underline_keeps_the_underlined_row_in_its_frame() {
+        let circle = ellipse_turns([0.35, 0.40], [0.10, 0.06], 1.0);
+        let strokes = [
+            stroke(&circle, 0),
+            stroke(&[[0.25, 0.72], [0.45, 0.72]], 400),
+            stroke(&[[0.70, 0.22], [0.85, 0.22]], 3_000),
+        ];
+        let mut marks = marks_of(&strokes);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].strokes, [0, 1]);
+        assert_eq!(marks[0].shape, Shape::Circle);
+        assert_eq!(marks[0].box_norm[3], 0.72);
+        assert!(
+            marks[0].box_norm[1] > 0.3,
+            "the circle's box: {:?}",
+            marks[0].box_norm
+        );
+        let blank = [40, 40, 40, 255].repeat(100 * 100);
+        let mut before = RgbaFrame::new(500, 100, 100, blank.clone());
+        for y in 60..72 {
+            before.rgba_mut()[(100 * y + 25) * 4..(100 * y + 45) * 4].fill(255);
+        }
+        let after = RgbaFrame::new(3_100, 100, 100, blank);
+        crate::keyframes::select_keyframes(
+            &[before, after],
+            &strokes,
+            &mut marks,
+            &[],
+            &TranscriptData::default(),
+            MAX_KEYFRAMES,
+        );
+        assert_ne!(marks[0].frame, marks[1].frame);
     }
 
     /// A circle that runs on into a tail, or past where it began, or starts with a lead-in, is
