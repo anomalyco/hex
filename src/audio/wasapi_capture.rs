@@ -33,10 +33,11 @@ use super::stream::StreamError;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement};
 
+use super::CaptureInstant;
 use super::hex_microphone::{CaptureFeed, CaptureFeedSwitch, capture_feed};
 use super::input_format::{InputStream, StartedStream};
+use super::instant::CaptureClock;
 use super::mix_format::{MixFormat, float_format_bytes};
-use super::{CaptureInstant, duration_for_frames};
 
 /// How long opening, across every path, may take before Hex gives up.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -621,6 +622,7 @@ fn capture(
 ) -> std::result::Result<(), String> {
     let block = usize::from(opened.format.block_align);
     let rate = opened.format.sample_rate;
+    let mut clock = CaptureClock::default();
     while !stop.load(Ordering::Acquire) {
         match &opened.event {
             Some(event) => {
@@ -662,10 +664,10 @@ fn capture(
                 continue;
             }
             // QPC positions are in 100 ns units, as cpal's WASAPI timestamps.
+            // A driver that reports one frozen position advances the capture
+            // timeline by the audio it delivers instead (#3228).
             let captured_at = CaptureInstant::from_nanos(qpc_position.saturating_mul(100));
-            let captured_through = captured_at
-                .checked_add(duration_for_frames(samples.len(), rate))
-                .unwrap_or(captured_at);
+            let captured_through = clock.captured_through(captured_at, samples.len(), rate);
             feed.push(&samples);
             if chunks.send((samples, captured_through)).is_err() {
                 return Ok(());

@@ -11,7 +11,9 @@ use color_eyre::eyre::{Result, eyre};
 
 #[cfg(test)]
 use crate::app_settings::HotkeyBinding;
-use crate::app_settings::{FUNCTION_KEY_MASK, HOTKEY_MODIFIERS_MASK, RuntimeHotkey, RuntimeHotkeys};
+use crate::app_settings::{
+    FUNCTION_KEY_MASK, HOTKEY_MODIFIERS_MASK, RuntimeHotkey, RuntimeHotkeys,
+};
 use crate::audio::CaptureInstant;
 use crate::continuation::InputActivity;
 use crate::dictation::{BOTH_SIDES_WINDOW, DOUBLE_TAP_WINDOW, MINIMUM_HOLD_DURATION};
