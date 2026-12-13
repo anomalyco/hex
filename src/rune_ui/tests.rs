@@ -4322,6 +4322,33 @@ fn a_passed_over_bluetooth_default_names_the_input_in_use() {
     assert!(!texts(&rt).contains(&note.to_owned()));
 }
 
+#[test]
+fn a_default_that_bypasses_the_sound_server_says_how_to_fix_it() {
+    let note = "Hex is recording from another sound card, not this microphone. Install pipewire-alsa, then restart Hex.";
+    let mut rt = runtime("mac-microphone-bluetooth", true, TALL_SIZE);
+    assert!(!texts(&rt).contains(&note.to_owned()));
+    // Both a picked microphone and System default record from the card.
+    for saved in [Some("Alex Pods".to_owned()), None] {
+        rt.state.settings.microphone = saved;
+        if let Ok(devices) = &mut rt.state.microphones {
+            devices.default_bypasses_sound_server = true;
+        }
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(texts(&rt).contains(&note.to_owned()), "{:?}", texts(&rt));
+    }
+}
+
+#[test]
+fn a_listing_change_lists_the_microphones_again() {
+    let mut rt = runtime("mac-microphone-bluetooth", true, TALL_SIZE);
+    rt.state.microphones_route = Some(crate::audio::input_listing_generation());
+    assert!(!settings::microphones_outdated(&rt.state));
+    // Linux finding that ALSA's default skips the sound server.
+    crate::audio::notify_input_listing_changed();
+    assert!(settings::microphones_outdated(&rt.state));
+}
+
 /// `HEX_ANNOTATE_SNAPS=<folder>` writes the Annotate pane, light and dark,
 /// tall enough to show How it works.
 #[cfg(hex_capture)]

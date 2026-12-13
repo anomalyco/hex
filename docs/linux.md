@@ -447,6 +447,13 @@ A microphone saved earlier under an ALSA name stays chosen and opens as before.
 While a picked microphone won't open (or Hex's stream can't be moved to it),
 System default records and Hex keeps trying the picked one every few seconds,
 warning once rather than on every try.
+This needs ALSA's default device to go through the sound server
+(`pipewire-alsa`, or PulseAudio's ALSA plugin). Without it, ALSA's default is a
+sound card (the first one, unless ALSA's configuration names another), so
+neither a picked microphone nor System default records from the microphone
+named. Hex notices when the sound server lists none of its streams after an
+open; General lists the inputs again, and the **Microphone** row says so and
+suggests installing `pipewire-alsa`, then restarting Hex (#3970).
 A dictation whose microphone stops mid-recording keeps the audio heard before
 the loss, as on macOS and Windows: it is transcribed, kept in History and for
 Paste last dictation, and copied instead of pasted (never with Live typing or a
