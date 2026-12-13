@@ -76,6 +76,7 @@ pub(super) fn entries(
             super::start_in_menu_bar::FRENCH,
             super::speaker_diarization::FRENCH,
             super::cleanup_language::FRENCH,
+            super::sound_server::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -130,6 +131,7 @@ pub(super) fn entries(
             super::start_in_menu_bar::PORTUGUESE,
             super::speaker_diarization::PORTUGUESE,
             super::cleanup_language::PORTUGUESE,
+            super::sound_server::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -184,6 +186,7 @@ pub(super) fn entries(
             super::start_in_menu_bar::RUSSIAN,
             super::speaker_diarization::RUSSIAN,
             super::cleanup_language::RUSSIAN,
+            super::sound_server::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -238,6 +241,7 @@ pub(super) fn entries(
             super::start_in_menu_bar::HUNGARIAN,
             super::speaker_diarization::HUNGARIAN,
             super::cleanup_language::HUNGARIAN,
+            super::sound_server::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -292,6 +296,7 @@ pub(super) fn entries(
             super::start_in_menu_bar::TURKISH,
             super::speaker_diarization::TURKISH,
             super::cleanup_language::TURKISH,
+            super::sound_server::TURKISH,
         ],
     };
 

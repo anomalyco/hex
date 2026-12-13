@@ -521,7 +521,7 @@ pub(crate) struct Ui {
     open: Option<Menu>,
     // General
     microphones: Result<crate::audio::InputDevices, String>,
-    /// The [`crate::audio::input_route_generation`] `microphones` was listed at.
+    /// The [`crate::audio::input_listing_generation`] `microphones` was listed at.
     microphones_route: Option<u64>,
     /// The poll clock `microphones` was last listed at.
     microphones_listed_at: f64,
@@ -1386,8 +1386,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     if lists_microphones
         && ui.live()
         && on_screen
-        && (ui.microphones_route != Some(crate::audio::input_route_generation())
-            || windows_fallback)
+        && (settings::microphones_outdated(ui) || windows_fallback)
     {
         settings::refresh_microphones(ui);
         ui.microphones_listed_at = clock;

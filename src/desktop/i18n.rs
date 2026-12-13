@@ -65,6 +65,7 @@ mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
+mod sound_server;
 mod speaker_diarization;
 mod speaker_names;
 mod start_in_menu_bar;
@@ -385,6 +386,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(start_in_menu_bar::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)
         .chain(cleanup_language::TRANSLATIONS)
+        .chain(sound_server::TRANSLATIONS)
 }
 
 #[cfg(test)]
