@@ -470,6 +470,14 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // macOS and Windows surfaces, from preview data (see `platform`).
     ("mac-settings", |ui| *ui = mac_fixture()),
+    ("mac-settings-search", |ui| {
+        *ui = mac_fixture();
+        find_popover::fixture(ui, "microphone");
+    }),
+    ("mac-whats-new", |ui| {
+        *ui = mac_fixture();
+        ui.pane = Pane::WhatsNew;
+    }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
     ("mac-settings-reset", |ui| {

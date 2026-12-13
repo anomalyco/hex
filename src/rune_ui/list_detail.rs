@@ -1,8 +1,6 @@
-//! The list-and-detail layout Commands, Meetings, and History share: the
-//! list on the pane title's edge with no rule beside it, and the selected
-//! item in a raised card. A hovered row takes a hover fill and its action
-//! (Copy) takes the time's place. Detail actions are ghost icons in the
-//! card's corner.
+//! The reading panes: a searchable source list and a full-height document
+//! share one toolbar. The document keeps enough room to read when the
+//! window narrows. Row actions take the timestamp's place on hover.
 
 use rune::{Align, El, Icon, col, el, icon, row, text};
 use rune_kit::ScrollBar;
@@ -17,8 +15,6 @@ pub(super) const HANG: f32 = METRICS.edge();
 /// sits inside the field (the kit's 8 pt padding and the glyph's own 2), so
 /// the icon, the group labels, and the rows share one left edge.
 pub(super) const ROW_X: f32 = 10.0;
-/// The list column's width, its hanging edge included.
-const LIST_W: f32 = METRICS.list_w;
 /// How far a list fades as rows slide under the search field.
 const LIST_FADE: (f32, f32) = (18.0, 28.0);
 /// The pane bar's thumb: a sleek 4 pt pill at rest and 6 under the pointer,
@@ -29,7 +25,7 @@ const PANE_THUMB_HOVER: f32 = 6.0;
 /// divider as from the panel's edge, under the title.
 const LIST_X: f32 = HANG;
 /// The detail's inset from the divider.
-const DETAIL_X: f32 = METRICS.gutter;
+const DETAIL_X: f32 = METRICS.detail_pad;
 /// The detail's inset from the panel's right edge: the page's edge, so its
 /// last action ends where the header's does.
 const DETAIL_END: f32 = HANG;
@@ -73,7 +69,7 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
                     .key("detail-card")
                     .grow(1.0)
                     .shrink()
-                    .min_w(0.0)
+                    .min_w(DETAIL_X + METRICS.reading_w + DETAIL_END)
                     .pl(DETAIL_X)
                     .pr(DETAIL_END)
                     .pt(BODY_TOP)
@@ -92,7 +88,9 @@ fn hairline(p: Paint, key: &str) -> El {
 pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> El {
     col()
         .key("list-column")
-        .w(LIST_W + LIST_X)
+        .w(METRICS.list_w)
+        .shrink()
+        .min_w(0.0)
         .h_full()
         .child(
             col()
@@ -127,7 +125,7 @@ pub(super) fn group(p: Paint, key: &str, label: &str, first: bool) -> El {
         .role("heading")
         .level(3)
         .font(p.k.ty.small_medium)
-        .color(p.faint())
+        .color(p.muted())
         .px(ROW_X)
         .pt(if first { 0.0 } else { 16.0 })
         .pb(6.0)
@@ -201,7 +199,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
     let time = text(item.time)
         .key("time")
         .font(p.tabular(p.meta()))
-        .color(p.faint())
+        .color(p.muted())
         .align(Align::End)
         .a11y_hidden();
     let end = if item.hover.is_empty() {
@@ -273,7 +271,11 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
                 .child(
                     icon(glyph, LEADING_ICON)
                         .key("leading-icon")
-                        .color(c.icon_faint),
+                        .color(if item.selected {
+                            c.icon_accent
+                        } else {
+                            c.icon_muted
+                        }),
                 )
                 .a11y_hidden()
         }))
@@ -427,7 +429,7 @@ pub(super) fn card_title(p: Paint, title: &str) -> El {
         .key("detail-title")
         .role("heading")
         .level(2)
-        .font(p.k.ty.body_medium)
+        .font(p.display())
         .color(p.text())
         .wrap()
 }
@@ -476,6 +478,7 @@ pub(super) fn faded_body_sticky(
     let viewport = viewport
         .clip_fade(0.0, top, 0.0, bottom)
         .scroll(super::ScrollSpec { stick_bottom })
+        .scroll_margin(top.max(bottom))
         .child(col().key("inset").pt(top).pb(bottom).child(content));
     // The track starts under the top fade, level with the first row, not
     // beside whatever sits above the body (a search field, a header).
@@ -565,24 +568,19 @@ pub(super) fn empty_state(
         .grow(1.0)
         .shrink()
         .center()
-        .gap(6.0)
-        .pb(40.0)
+        .gap(4.0)
+        .pb(METRICS.section_gap * 2.0)
         .child(
             el().key("badge")
-                .size(40.0, 40.0)
-                .mb(6.0)
+                .size(48.0, 48.0)
+                .mb(12.0)
                 .radius(p.k.radius.lg)
                 .fill(p.k.c.layer_01)
                 .center()
-                .child(icon(glyph, 20.0).key("icon").color(p.k.c.icon_faint))
+                .child(icon(glyph, 24.0).key("icon").color(p.k.c.icon_muted))
                 .a11y_hidden(),
         )
-        .child(
-            text(title)
-                .key("title")
-                .font(p.k.ty.ui_medium)
-                .color(p.text()),
-        )
+        .child(text(title).key("title").font(p.title()).color(p.text()))
         .children(hint.map(|hint| {
             text(hint)
                 .key("hint")

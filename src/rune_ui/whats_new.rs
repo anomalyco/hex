@@ -51,7 +51,7 @@ impl Highlight {
                 tr("Sounds"),
             ),
         };
-        let link = controls::button(
+        let link = lists::row_button(
             p,
             &button,
             label,
@@ -60,24 +60,14 @@ impl Highlight {
         );
         (
             day,
-            rune::row()
-                .key(id)
-                .center_y()
-                .pl(controls::METRICS.row_px)
-                .gap(12.0)
-                .child(icons::tile(p, symbol, 36.0))
-                .child(
-                    controls::setting_row(
-                        p,
-                        &format!("highlight-{id}"),
-                        title,
-                        Some(summary),
-                        link,
-                    )
-                    .pl(0.0)
-                    .grow(1.0)
-                    .shrink(),
-                ),
+            controls::icon_row(
+                p,
+                &format!("highlight-{id}"),
+                symbol,
+                title,
+                Some(summary),
+                link,
+            ),
         )
     }
 }

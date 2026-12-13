@@ -13,12 +13,8 @@ use super::Ui;
 use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
 use crate::desktop::i18n::tr;
 
-const LIST_WIDTH: f32 = METRICS.list_w;
 /// A [`list_row`]'s text inset.
 const LIST_ROW_PX: f32 = 10.0;
-/// A list column's leading padding, which puts its rows' text on the pane
-/// title's edge.
-pub(super) const LIST_COLUMN_PL: f32 = METRICS.gutter - LIST_ROW_PX;
 static CLOSE: &rune::Icon = &rune_theme_opencode::icons::CLOSE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,10 +46,9 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
-    /// A row icon's centre (its 4 pt top margin and half its 16 pt) and a
-    /// point more, so a 20 pt badge reads level with the title beside it.
-    const LEAD_MARK_H: f32 = 26.0;
-    // Centred where a row's icon is: on the title's line, a little low.
+    // Like a row icon, the mark's centre sits one point below the centre
+    // of the 20 pt title line.
+    const LEAD_MARK_H: f32 = STEP_BADGE + 2.0;
     row()
         .key("mark")
         .w(METRICS.icon_lead)
@@ -89,26 +84,22 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
 /// A [`status_pill`]'s height.
 pub(super) const PILL_H: f32 = 20.0;
 /// A [`status_pill`]'s dot.
-const PILL_DOT: f32 = 5.5;
+const PILL_DOT: f32 = 6.0;
 
-/// A soft status pill, never pressable: a borderless capsule washed in the
-/// tone's ink, a small dot, and the label in that ink. It reports a live
-/// state (Recording) where a [`tone_tag`] would name a kind.
+/// A status pill reports a live state (Recording). Its dot carries the
+/// colour; the label stays readable against each tone's background.
 pub(super) fn status_pill(p: Paint, key: &str, label: &str, tone: Tone) -> El {
-    let (_, _, ink) = tone.colors(p);
-    let wash = if p.k.dark { 0.16 } else { 0.12 };
-    let mut font = p.k.ty.small_medium.lh(12.0);
-    font.size = 11.5;
+    let (fill, _, ink) = tone.colors(p);
     row()
         .key(key)
         .role("status")
         .label(label)
         .h(PILL_H)
         .px(8.0)
-        .gap(5.0)
+        .gap(4.0)
         .center_y()
-        .radius(999.0)
-        .fill(ink.alpha(wash))
+        .radius(PILL_H / 2.0)
+        .fill(fill)
         .child(
             el().key("dot")
                 .size(PILL_DOT, PILL_DOT)
@@ -116,7 +107,12 @@ pub(super) fn status_pill(p: Paint, key: &str, label: &str, tone: Tone) -> El {
                 .fill(ink)
                 .a11y_hidden(),
         )
-        .child(text(label).key("label").font(font).color(ink))
+        .child(
+            text(label)
+                .key("label")
+                .font(p.k.ty.small_medium)
+                .color(p.text()),
+        )
 }
 
 /// A list's group heading (a task, a day).
@@ -126,7 +122,7 @@ pub(super) fn group_label(p: Paint, key: &str, label: &str, first: bool) -> El {
         .role("heading")
         .level(3)
         .font(p.k.ty.small_medium)
-        .color(p.faint())
+        .color(p.muted())
         .px(LIST_ROW_PX)
         .pt(group_label_top(first))
         .pb(GROUP_LABEL_BOTTOM)
@@ -322,7 +318,7 @@ pub(super) fn dismissible_error_panel(
 }
 
 /// The list column and the detail beside it, split by a hairline.
-pub(super) fn split(p: Paint, key: &str, list: El, detail: El) -> El {
+pub(super) fn split(p: Paint, key: &str, width: f32, list: El, detail: El) -> El {
     row()
         .key(key)
         .grow(1.0)
@@ -330,10 +326,9 @@ pub(super) fn split(p: Paint, key: &str, list: El, detail: El) -> El {
         .child(
             col()
                 .key("list-column")
-                .w(LIST_WIDTH)
+                .w(width)
                 .h_full()
-                .pl(LIST_COLUMN_PL)
-                .pr(8.0)
+                .px(METRICS.edge())
                 .child(list),
         )
         .child(
@@ -388,7 +383,7 @@ pub(super) fn detail_title(p: Paint, title: &str) -> El {
 }
 
 pub(super) fn section_label(p: Paint, key: &str, label: &str) -> El {
-    text(label).key(key).font(p.k.ty.small).color(p.faint())
+    text(label).key(key).font(p.k.ty.small).color(p.muted())
 }
 
 /// A label and its value, side by side.
@@ -738,12 +733,12 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
         .child(
             rune::el()
                 .key("badge")
-                .size(40.0, 40.0)
+                .size(48.0, 48.0)
                 .mb(METRICS.row_px)
                 .radius(p.k.radius.lg)
                 .fill(p.k.c.layer_01)
                 .center()
-                .child(rune::icon(glyph, 20.0).key("icon").color(p.k.c.icon_faint))
+                .child(rune::icon(glyph, 24.0).key("icon").color(p.k.c.icon_accent))
                 .a11y_hidden(),
         )
         .child(
@@ -829,7 +824,7 @@ fn slider_in<S: 'static>(
                     text(display.clone())
                         .key("value")
                         .font(p.tabular(p.description()))
-                        .color(p.faint()),
+                        .color(p.muted()),
                 )
                 // The slider reads its name and value.
                 .a11y_hidden(),
@@ -862,7 +857,7 @@ pub(super) fn inline_slider(
                 .child(
                     text(display)
                         .font(p.tabular(p.description()))
-                        .color(p.faint()),
+                        .color(p.muted()),
                 ),
         )
 }

@@ -61,6 +61,7 @@ mod rise_and_fall;
 mod routing;
 mod russian;
 mod screenshots;
+mod settings;
 mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
@@ -386,6 +387,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(start_in_menu_bar::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)
         .chain(cleanup_language::TRANSLATIONS)
+        .chain(settings::TRANSLATIONS)
         .chain(sound_server::TRANSLATIONS)
 }
 

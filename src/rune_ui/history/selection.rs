@@ -385,7 +385,9 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
                 "history-selection-cancel-delete",
                 tr("Cancel"),
                 ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.history.selection.delete_armed = false,
+                |ui: &mut Ui, tx| {
+                    ui.history.cancel_delete(tx);
+                },
             ))
     } else {
         actions.child(button(
@@ -393,7 +395,10 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
             "history-selection-delete",
             tr("Delete…"),
             ButtonKind::Secondary,
-            |ui: &mut Ui, _| ui.history.selection.delete_armed = true,
+            |ui: &mut Ui, tx| {
+                ui.history.selection.delete_armed = true;
+                tx.focus("history-selection-cancel-delete", tx.focus_visible());
+            },
         ))
     };
     col()

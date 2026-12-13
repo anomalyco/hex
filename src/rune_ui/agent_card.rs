@@ -18,9 +18,7 @@ use std::time::Duration;
 use rune::{El, Tx, col, row, text};
 
 pub(super) use self::sheet::modal;
-use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, SECTION_LABEL_LINE, note, raised, status_dot,
-};
+use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, card_surface, note, status_dot};
 use super::icons::{BOOK, LIST, SPARKLES};
 use super::lists::{ROW_CONTROL_H, row_button};
 use super::{Modal, Ui};
@@ -84,7 +82,7 @@ impl Prompt {
                 tr("Copies agent instructions with anoma.ly/hex/skill.md"),
                 false,
             ),
-            Self::Vocabulary => ("hex history · hex vocabulary add", true),
+            Self::Vocabulary => ("hex history --since 7d · hex vocabulary add", true),
             Self::Meeting => ("hex meetings show latest", true),
         }
     }
@@ -398,7 +396,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
                 .into_iter()
                 .map(|prompt| prompt_row(ui, p, prompt)),
         );
-    let mut body = raised(p, "card").child(prompts);
+    let mut body = card_surface(p, "card").child(prompts);
     if let Some(error) = &state.cli_error {
         body = body.child(note(
             "agent-cli-error",
@@ -416,15 +414,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
     col()
         .key("agent-card")
         .gap(METRICS.label_gap)
-        .child(
-            row()
-                .key("header-row")
-                .h(SECTION_LABEL_LINE)
-                .gap(8.0)
-                .center_y()
-                .child(p.section_label(tr("Control with an agent")).grow(1.0))
-                .child(header(state, p)),
-        )
+        .child(p.section_header(tr("Control with an agent"), header(state, p)))
         .child(body)
 }
 
@@ -524,7 +514,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .key("title")
         .font(if lead { p.strong() } else { p.row_title() })
         .color(p.text())
-        .truncate()
+        .wrap()
         .a11y_hidden();
     let detail = text(detail)
         .key("detail")
@@ -548,7 +538,8 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
         .description(tr("Copies a prompt for your agent"))
         .focusable(true)
         .focus_ring(2.0, 0.0, c.border_focus)
-        .h(METRICS.item_h)
+        .min_h(METRICS.item_h)
+        .py(4.0)
         .px(PROMPT_PX)
         .gap(12.0)
         .center_y()
@@ -567,13 +558,7 @@ fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
                 .shrink()
                 .gap(METRICS.icon_lead - METRICS.icon)
                 .items_start()
-                .child(
-                    rune::icon(prompt.glyph(), METRICS.icon)
-                        .key("icon")
-                        .mt(4.0)
-                        .color(c.icon_base)
-                        .a11y_hidden(),
-                )
+                .child(p.row_icon(prompt.glyph()))
                 .child(
                     col()
                         .key("copy-lines")

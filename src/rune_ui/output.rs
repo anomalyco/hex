@@ -10,11 +10,12 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
+    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, card_surface,
+    folding, nested, note, page, section, section_with, select_sized, setting_row, status_dot,
+    toggle_row,
 };
 use super::icons::MIC;
-use super::lists::{STEP_BADGE, Tone, lead_mark, step_badge, tone_tag};
+use super::lists::{STEP_BADGE, Tone, lead_mark, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
 use super::{Menu, ShortcutTarget, Ui};
@@ -62,6 +63,8 @@ pub(super) struct OutputPane {
     pub(super) fix_copied: Option<String>,
     /// The app rule opened to show its steps.
     pub(super) expanded: Option<usize>,
+    /// Rune reports Reduce Motion during layout, after poll.
+    reduced: std::cell::Cell<bool>,
     /// Where the agent card's examples stand.
     pub(super) examples: examples::Moment,
     /// The order they show in.
@@ -80,6 +83,9 @@ impl OutputPane {
 
 /// Steps the agent card's examples to `clock`; true when they changed.
 pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+    if ui.output.prompt_copied || ui.output.reduced.get() {
+        return false;
+    }
     let (changed, wait) = examples::poll(&mut ui.output.examples, clock);
     if ui.window.as_ref().is_none_or(rune::AppHandle::is_visible) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
@@ -151,7 +157,7 @@ fn steps(ui: &Ui, mode: &DictationMode) -> Vec<Step> {
         steps.push(match builtin(id) {
             Some((title, detail)) => Step {
                 title: title.into(),
-                detail: Some(detail.into()),
+                detail: detail.map(str::to_owned),
                 runner: Runner::BuiltIn,
             },
             None => {
@@ -173,14 +179,14 @@ fn steps(ui: &Ui, mode: &DictationMode) -> Vec<Step> {
 }
 
 /// A built-in transformation's name and what it does.
-fn builtin(id: &str) -> Option<(&'static str, &'static str)> {
+fn builtin(id: &str) -> Option<(&'static str, Option<&'static str>)> {
     match id {
-        "lowercase" => Some((tr("Lowercase"), tr("Lowercases everything"))),
+        "lowercase" => Some((tr("Lowercase"), None)),
         "no-trailing-punctuation" => Some((
             tr("No final period"),
-            tr("Drops the final period, keeps ? and !"),
+            Some(tr("Drops the final period, keeps ? and !")),
         )),
-        "spongebob-case" => Some((tr("SpongeBob case"), tr("aLtErNaTeS every letter"))),
+        "spongebob-case" => Some((tr("SpongeBob case"), Some(tr("aLtErNaTeS every letter")))),
         _ => None,
     }
 }
@@ -201,6 +207,7 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
 // View
 
 pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El {
+    ui.output.reduced.set(reduced);
     let processing = &ui.settings.dictation_processing;
     let mut content = page("output-content")
         .children(trust_card(ui, p))
@@ -247,7 +254,7 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
         if ui.output.prompt_copied && ui.output.fix_copied.is_none() {
             tr("Copied")
         } else {
-            tr("Edit with agent")
+            tr("Copy agent prompt")
         },
         ButtonKind::Secondary,
         |ui: &mut Ui, tx: &mut Tx| {
@@ -256,12 +263,12 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
             ui.output.fix_copied = None;
         },
     );
-    raised(p, "agent-card").child(
+    card_surface(p, "agent-card").child(
         row()
             .key("agent")
             .px(METRICS.row_px)
-            .py(14.0)
-            .gaps(8.0, 14.0)
+            .py(12.0)
+            .gaps(8.0, 12.0)
             .center_y()
             .flex_wrap()
             .child(
@@ -328,11 +335,11 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
         move |ui: &mut Ui, _: &mut Tx| allow_config(ui, &hash),
     );
     Some(
-        raised(p, "trust-card").child(
+        card_surface(p, "trust-card").child(
             row()
                 .key("trust")
                 .px(METRICS.row_px)
-                .py(14.0)
+                .py(12.0)
                 .center_y()
                 .child(lead_mark(status_dot(p.warning())))
                 .child(
@@ -361,8 +368,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
     )
 }
 
-/// The steps every dictation goes through, numbered in order, then Try,
-/// which runs them on a sentence.
+/// The ordered steps and the preview of those that can run on a sample.
 fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
     let steps = steps(ui, mode);
     let mut rows: Vec<CardRow> = if steps.is_empty() {
@@ -384,13 +390,7 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
             .collect()
     };
     rows.push(try_row(ui, p, mode).into());
-    labeled(
-        p,
-        "every-dictation",
-        tr("Every dictation"),
-        tr("Runs top to bottom"),
-        rows,
-    )
+    section(p, "every-dictation", tr("Every dictation"), rows)
 }
 
 /// Space between Chinese characters and English words or numbers, shown in
@@ -443,32 +443,31 @@ fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         layer,
         200.0,
     );
-    labeled(
+    section_with(
         p,
         "dictation-style",
         tr("Dictation style"),
-        tr("After the rewrite"),
-        vec![
-            setting_row(
-                p,
-                "dictation-style-row",
-                tr("Style"),
-                Some(tr(current.hint())),
-                control,
-            )
-            .into(),
-        ],
+        text(tr("After the rewrite"))
+            .key("hint")
+            .font(p.meta())
+            .color(p.muted()),
+        vec![setting_row(
+            p,
+            "dictation-style-row",
+            tr("Style"),
+            Some(tr(current.hint())),
+            control,
+        )],
     )
 }
 
 /// Dictate without processing: a second dictation shortcut that skips
 /// every step above. Unbound until the person records one.
 fn without_processing(ui: &Ui, p: Paint) -> El {
-    labeled(
+    section(
         p,
         "without-processing",
         tr("Without processing"),
-        tr("Skips every step"),
         super::general::shortcut_rows(
             ui,
             p,
@@ -481,69 +480,13 @@ fn without_processing(ui: &Ui, p: Paint) -> El {
     )
 }
 
-/// A section label with a faint hint at its end, over a card.
-fn labeled<'a>(
-    p: Paint,
-    key: &str,
-    title: &str,
-    hint: impl Into<Option<&'a str>>,
-    rows: Vec<CardRow>,
-) -> El {
-    col()
-        .key(key)
-        .gap(METRICS.label_gap)
-        .child(
-            row()
-                .key("header-row")
-                .gap(8.0)
-                .center_y()
-                .child(p.section_label(title).grow(1.0))
-                .children(
-                    hint.into()
-                        .map(|hint| text(hint).key("hint").font(p.k.ty.small).color(p.faint())),
-                ),
-        )
-        .child(card(p, "card", rows))
-}
-
 fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
-    let badge = step_badge(p, index + 1);
-    // Hex's own steps need no tag; only the person's scripts and the AI
-    // rewrite are marked.
     let tag = match step.runner {
         Runner::BuiltIn => None,
         Runner::Script => Some(tone_tag(p, "runner", tr("Custom"), Tone::Neutral)),
         Runner::Rewrite => Some(tone_tag(p, "runner", "AI", Tone::Accent)),
     };
-    row()
-        .key(key)
-        .min_h(METRICS.row_h_described)
-        .px(METRICS.row_px)
-        .py(8.0)
-        .center_y()
-        .label(step.title.clone())
-        .child(lead_mark(badge))
-        .child(
-            col()
-                .key("copy")
-                .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(
-                    text(step.title.clone())
-                        .key("title")
-                        .font(p.k.ty.ui)
-                        .color(p.text()),
-                )
-                .children(step.detail.as_ref().map(|detail| {
-                    text(detail.clone())
-                        .key("detail")
-                        .font(DESCRIPTION)
-                        .color(p.muted())
-                        .wrap()
-                })),
-        )
-        .children(tag.map(|tag| tag.ml(TRAIL_GAP)))
+    super::controls::step_row(p, key, index + 1, &step.title, step.detail.as_deref(), tag)
 }
 
 /// Labs › Transform typed text: a shortcut that runs the focused app's
@@ -551,11 +494,10 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
 /// it. Unbound until the person records one (Linux).
 #[cfg(target_os = "linux")]
 fn typed_text(ui: &Ui, p: Paint) -> El {
-    labeled(
+    section(
         p,
         "typed-text",
         tr("Typed text"),
-        tr("Runs Output on what you typed"),
         super::general::shortcut_rows(
             ui,
             p,
@@ -568,11 +510,12 @@ fn typed_text(ui: &Ui, p: Paint) -> El {
     )
 }
 
-/// Every dictation's last row: a sentence in, and what Hex would paste for
-/// it out, read-only, so it is text rather than a second field.
+/// A preview, not a live dictation. Keep the two halves together until
+/// either would get less than a line of body copy, then stack them.
 fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
     let c = &p.k.c;
     let input = TextInput::new(&ui.output.trial)
+        .label(tr("Try"))
         .placeholder(tr("Type what you might say"))
         .width(None)
         .on_edit(|ui: &mut Ui| &mut ui.output.trial)
@@ -580,7 +523,7 @@ fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
         .key("try-input");
     let trial = ui.output.trial.text.trim();
     let (result, ink) = if trial.is_empty() {
-        (tr("What Hex pastes").to_string(), p.faint())
+        (tr("Preview").to_string(), p.muted())
     } else {
         (preview(mode, trial), p.text())
     };
@@ -598,37 +541,70 @@ fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
                 .wrap()
                 .grow(1.0),
         );
-    let try_row = row()
+    let half = |key: &str| {
+        row()
+            .key(key)
+            .grow(1.0)
+            .flex_basis(METRICS.copy_w + METRICS.icon_lead)
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+    };
+    let pair = row()
         .key("try")
-        .min_h(METRICS.row_h)
-        .px(METRICS.row_px)
-        .py((METRICS.row_h - TRY_FIELD) / 2.0)
-        .gap(10.0)
+        .min_h(TRY_FIELD)
+        .gap(12.0)
         .center_y()
+        .flex_wrap()
         .child(
-            text(tr("Try"))
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(p.muted()),
+            half("in")
+                .child(
+                    text(tr("Try"))
+                        .key("label")
+                        .font(p.row_title())
+                        .color(p.muted()),
+                )
+                .child(col().grow(1.0).shrink().min_w(0.0).child(input)),
         )
-        .child(col().key("in").w(0.0).grow(1.0).child(input))
         .child(
-            rune::icon(&rune_kit::glyphs::ARROW_RIGHT, 16.0)
-                .key("arrow")
-                .color(c.icon_faint),
-        )
-        .child(col().key("out").w(0.0).grow(1.0).child(result));
-    if !ui.settings.labs.output_fixes {
-        return try_row;
+            half("out")
+                .child(
+                    rune::icon(&rune_kit::glyphs::ARROW_RIGHT, METRICS.icon)
+                        .key("arrow")
+                        .color(c.icon_muted)
+                        .a11y_hidden(),
+                )
+                .child(result.grow(1.0).shrink().min_w(0.0)),
+        );
+    let mut preview = col()
+        .key("preview")
+        .px(METRICS.row_px)
+        .py(12.0)
+        .gap(8.0)
+        .child(pair);
+    if mode.post_processing.enabled
+        || mode.transformations.iter().any(|id| builtin(id).is_none())
+        || !mode.vocabulary.is_empty()
+        || ui.settings.clean_up_what_i_say
+    {
+        preview = preview.child(
+            text(tr(
+                "The preview only applies word replacements and built-in steps",
+            ))
+            .key("scope")
+            .font(DESCRIPTION)
+            .color(p.muted())
+            .wrap(),
+        );
     }
     col()
         .key("try-row")
-        .child(try_row)
-        .child(fix_row(ui, p, trial))
+        .child(preview)
+        .children(ui.settings.labs.output_fixes.then(|| fix_row(ui, p, trial)))
 }
 
 /// Labs › Fix results in Output: Vocabulary opens the shared vocabulary
-/// sheet, and Fix this (once there is a sentence) copies Edit with agent's
+/// sheet, and Fix this (once there is a sentence) copies the agent
 /// prompt ending with the sentence and what Hex pastes for it.
 fn fix_row(ui: &Ui, p: Paint, trial: &str) -> El {
     let vocabulary = Button::new(tr("Vocabulary"))
@@ -678,13 +654,7 @@ fn some_apps(ui: &Ui, p: Paint, modes: &[DictationMode]) -> El {
                 }),
         ));
     }
-    labeled(
-        p,
-        "some-apps",
-        tr("In some apps"),
-        tr("Used there instead"),
-        rows,
-    )
+    section(p, "some-apps", tr("In some apps"), rows)
 }
 
 fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]) -> El {
@@ -703,14 +673,11 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
     let summary = if steps.is_empty() {
         tr("Pastes your words as Hex heard them").to_string()
     } else {
-        tr_fill(
-            "Only: {}",
-            &steps
-                .iter()
-                .map(|step| step.title.as_str())
-                .collect::<Vec<_>>()
-                .join(" · "),
-        )
+        steps
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     let icon = mode
         .applications

@@ -21,7 +21,7 @@ use super::Ui;
 
 /// Row descriptions and secondary copy.
 pub(super) const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
-/// User-content detail titles (such as a meeting's name) and headline stat numbers.
+/// Pane, setup and sheet titles, and headline stat numbers.
 pub(super) const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0);
 /// A document's title where it leads its own column at full width: a
 /// meeting's name over its summary and transcript. Above [`DISPLAY`], and
@@ -39,8 +39,8 @@ pub(super) const DEVICE_SELECT_WIDTH: f32 = 320.0;
 /// the window's 860 px minimum width).
 const COPY_MIN_WIDTH: f32 = 100.0;
 
-/// A settings page's and split pane's measurements: raised cards of rows under
-/// muted labels. The title, section labels, cards, and fields share one edge
+/// A settings page's and split pane's measurements: tonal groups of rows under
+/// section headings. The title, section labels, cards, and fields share one edge
 /// ([`Metrics::edge`]) on each side, where the title bar's actions end too;
 /// row text sits `row_px` inside its card, on the gutter.
 #[derive(Clone, Copy)]
@@ -58,7 +58,10 @@ pub(super) struct Metrics {
     pub(super) row_h_described: f32,
     /// Pane header height.
     pub(super) header_h: f32,
-    /// Compact row height (sidebar items, menu rows).
+    /// The sidebar holds global search, navigation and the update footer.
+    pub(super) sidebar_w: f32,
+    pub(super) nav_h: f32,
+    /// Compact row height (menu rows).
     pub(super) row_h_compact: f32,
     /// Two-line list item height in split panes.
     pub(super) item_h: f32,
@@ -66,7 +69,9 @@ pub(super) struct Metrics {
     pub(super) icon: f32,
     /// Leading icon column width (icon + gap) in settings rows and list rows.
     pub(super) icon_lead: f32,
-    /// Fixed list column width in list + detail panes.
+    /// Leave the detail this much room to read before growing the list.
+    pub(super) reading_w: f32,
+    /// Preferred list column width in list + detail panes.
     pub(super) list_w: f32,
     /// Gap between list column and detail card.
     pub(super) split_gap: f32,
@@ -85,13 +90,16 @@ pub(super) const METRICS: Metrics = Metrics {
     section_gap: 24.0,
     label_gap: 8.0,
     row_px: 16.0,
-    row_h: 48.0,
-    row_h_described: 60.0,
-    header_h: 52.0,
+    row_h: 44.0,
+    row_h_described: 56.0,
+    header_h: 56.0,
+    sidebar_w: 200.0,
+    nav_h: 32.0,
     row_h_compact: 28.0,
     item_h: 52.0,
     icon: 16.0,
     icon_lead: 28.0,
+    reading_w: 320.0,
     list_w: 320.0,
     split_gap: 12.0,
     detail_pad: 24.0,
@@ -235,6 +243,25 @@ impl Paint {
             hair: 1.0 / scale,
         }
     }
+    /// On a pale settings group the switch's white thumb needs an outline
+    /// around its track. Let the kit draw it, including hover and press.
+    pub(super) fn window(dark: bool, scale: f32) -> Self {
+        static LIGHT: std::sync::LazyLock<Kit> = std::sync::LazyLock::new(|| {
+            let mut kit = rune_theme_opencode::kit(false).clone();
+            kit.metrics.switch_look = Some(rune_kit::SwitchLook {
+                track_border: 1.0,
+                track_border_off: kit.c.icon_muted,
+                ..rune_kit::SwitchLook::kit(&kit)
+            });
+            kit
+        });
+        let mut paint = Self::new(dark, scale);
+        if !dark {
+            paint.k = &LIGHT;
+        }
+        paint
+    }
+
     /// A section label: above its card, on the page's text edge. Screen
     /// readers move between sections by it.
     pub(super) fn section_label(self, title: &str) -> El {
@@ -242,21 +269,39 @@ impl Paint {
             .key("header")
             .role("heading")
             .level(2)
-            .font(self.label())
-            .color(self.k.c.text_muted)
+            .font(self.title())
+            .color(self.text())
     }
-    /// Pane title, modal title, and kind detail titles.
+    /// Let the taller of the label and its actions set the height. The gap to the
+    /// card belongs below both, including when a translated title wraps.
+    pub(super) fn section_header(self, title: &str, accessory: El) -> El {
+        row()
+            .key("header-row")
+            .gap(8.0)
+            .center_y()
+            .child(self.section_label(title).grow(1.0).shrink().wrap())
+            .child(accessory)
+    }
+    /// The icon sits on the title's first line even when the explanation wraps.
+    pub(super) fn row_icon(self, glyph: &'static rune::Icon) -> El {
+        rune::icon(glyph, METRICS.icon)
+            .key("icon")
+            .mt((self.row_title().line_px() - METRICS.icon) / 2.0 + 1.0)
+            .color(self.k.c.icon_muted)
+            .a11y_hidden()
+    }
+    /// Section and kind detail titles.
     pub(super) fn title(self) -> TextStyle {
         self.k.ty.body_medium
     }
-    /// User-content detail titles (such as a meeting's name) and headline stat numbers.
+    /// Pane, setup and sheet titles, and headline stat numbers.
     #[allow(dead_code)]
     pub(super) fn display(self) -> TextStyle {
         DISPLAY
     }
-    /// Section label above a card and a row's value (value button, borderless select).
+    /// A row’s value (value button, borderless select).
     pub(super) fn label(self) -> TextStyle {
-        self.k.ty.ui_medium.lh(SECTION_LABEL_LINE)
+        self.k.ty.ui_medium.lh(16.0)
     }
     /// Row title and sidebar item.
     #[allow(dead_code)]
@@ -350,9 +395,7 @@ pub(super) fn section(p: Paint, key: &str, title: &str, rows: Vec<impl Into<Card
         .child(card(p, "card", rows))
 }
 
-/// A [`section`] with a control on its label's line (a status, Add). The
-/// line keeps the label's height, so a taller control overhangs it rather
-/// than pushing the card down, and the control ends on the card's edge.
+/// A section with a control on its label’s line (a status, Add).
 pub(super) fn section_with(
     p: Paint,
     key: &str,
@@ -386,33 +429,22 @@ fn section_line(
     col()
         .key(key)
         .gap(METRICS.label_gap)
-        .child(
-            row()
-                .key("header-row")
-                .h(SECTION_LABEL_LINE)
-                .mx(inset)
-                .gap(8.0)
-                .center_y()
-                .child(p.section_label(title).grow(1.0))
-                .child(accessory),
-        )
+        .child(p.section_header(title, accessory).mx(inset))
         .child(card(p, "card", rows))
 }
 
-pub(super) const SECTION_LABEL_LINE: f32 = 16.0;
-
-/// A raised card of rows with hairline separators between them.
+/// A group of rows with hairline separators.
 pub(super) fn card(p: Paint, key: &str, rows: Vec<impl Into<CardRow>>) -> El {
-    raised(p, key).children(stack(p, rows.into_iter().map(Into::into).collect()))
+    card_surface(p, key).children(stack(p, rows.into_iter().map(Into::into).collect()))
 }
 
-/// The card's raised surface, empty.
-pub(super) fn raised(p: Paint, key: &str) -> El {
-    let mut surface = col().key(key).fill(p.k.c.bg_base).radius(p.k.radius.lg);
-    for shadow in &p.k.elevation.raised {
-        surface = surface.box_shadow(*shadow);
-    }
-    surface
+/// Group related settings by tone. Elevation belongs to controls and overlays.
+pub(super) fn card_surface(p: Paint, key: &str) -> El {
+    col()
+        .key(key)
+        .fill(p.k.c.layer_01)
+        .radius(p.k.radius.lg)
+        .border(p.hair, p.k.c.border_muted)
 }
 
 /// `rows` as a card's children, a separator between each pair.
@@ -515,35 +547,53 @@ pub(super) fn nested(row: El) -> El {
     row.pl(METRICS.row_px + METRICS.icon_lead)
 }
 
-/// One numbered step of a how-to card: the number in its badge, the title,
-/// and the description under it, on a described row's rails.
-#[cfg(hex_capture)]
-pub(super) fn step_row(p: Paint, key: &str, number: usize, title: &str, description: &str) -> El {
+/// A numbered instruction or processing step. Explanations wrap under
+/// the title, tags stay at the trailing edge.
+pub(super) fn step_row(
+    p: Paint,
+    key: &str,
+    number: usize,
+    title: &str,
+    description: Option<&str>,
+    tag: Option<El>,
+) -> El {
     use super::lists::{lead_mark, step_badge};
+    let copy = col()
+        .key("copy")
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(
+            text(title)
+                .key("label")
+                .font(p.row_title())
+                .color(p.text())
+                .wrap()
+                .a11y_hidden(),
+        )
+        .children(description.map(|copy| described_copy(copy, p.muted())));
     let step = row()
         .key(key)
-        .min_h(METRICS.row_h_described)
+        .min_h(if description.is_some() {
+            METRICS.row_h_described
+        } else {
+            METRICS.row_h
+        })
         .px(METRICS.row_px)
         .py(8.0)
         .center_y()
         .label(title)
-        .child(lead_mark(step_badge(p, number)))
         .child(
-            col()
-                .key("copy")
+            row()
+                .key("lead")
+                .items_start()
                 .grow(1.0)
                 .shrink()
-                .gap(2.0)
-                .child(
-                    text(title)
-                        .key("label")
-                        .font(p.k.ty.ui)
-                        .color(p.text())
-                        .a11y_hidden(),
-                )
-                .child(described_copy(description, p.muted())),
-        );
-    described(step, Some(description.to_string()))
+                .child(lead_mark(step_badge(p, number)))
+                .child(copy),
+        )
+        .children(tag.map(|tag| tag.ml(12.0)));
+    described(step, description.map(str::to_owned))
 }
 
 /// A row's description line. The row reads it to assistive technology as
@@ -705,8 +755,11 @@ pub(super) fn copy_row_tagged(
     let title_text = || {
         text(title)
             .key("label")
-            .font(p.k.ty.ui)
+            .font(p.row_title())
             .color(p.text())
+            .shrink()
+            .min_w(0.0)
+            .wrap()
             .a11y_hidden()
     };
     let copy = col()
@@ -719,7 +772,7 @@ pub(super) fn copy_row_tagged(
             None => title_text(),
             Some(tag) => row()
                 .key("title")
-                .gap(6.0)
+                .gap(8.0)
                 .center_y()
                 .child(title_text())
                 .child(tag),
@@ -745,18 +798,7 @@ pub(super) fn copy_row_tagged(
                     .min_w(COPY_MIN_WIDTH + METRICS.icon_lead)
                     .grow(1.0)
                     .gap(METRICS.icon_lead - METRICS.icon);
-                let icon = rune::icon(glyph, METRICS.icon)
-                    .key("icon")
-                    .color(p.k.c.icon_base)
-                    .a11y_hidden();
-                // Level with the title's words, which sit a little under
-                // their line's middle: beside a lone title, and on the
-                // title's line above a description, never between the two.
-                if described {
-                    lead.items_start().child(icon.mt(4.0)).child(copy)
-                } else {
-                    lead.center_y().child(icon.mt(1.0)).child(copy)
-                }
+                lead.items_start().child(p.row_icon(glyph)).child(copy)
             }
         })
         .child(control)
