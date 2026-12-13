@@ -196,13 +196,18 @@ fn off_line(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     ((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])).abs() / distance(a, b)
 }
 
+/// The most a one-stroke arrow's head must turn back or run out its barbs (pixels).
+const HEAD_SLACK_PX: f32 = 16.0;
+
 /// The tip of an arrow drawn in one stroke (pixels, `big` its box's long side): a straight shaft
 /// from the first point to the tip, where the stroke turns back into one or two straight barbs
 /// that end behind the tip, and the head reaches both sides of the shaft. Two barbs (out, back
 /// and out again) are each at most 0.9 of the shaft; a lone barb, which must then run on across
 /// the shaft, is at most 0.6 of it and clearly off it. An underline whose end hooks back to one
-/// side, check marks, V's and zigzags fail.
+/// side, check marks, V's and zigzags fail. The head's slack is 0.15 of the shaft, capped at
+/// `HEAD_SLACK_PX`: people draw heads about the same size whatever the shaft's length.
 fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
+    let head_slack = |shaft: f32| (0.15 * shaft).min(HEAD_SLACK_PX);
     let start = points[0];
     // The tip is where the stroke first heads back toward its start, once half its size away.
     let mut tip = 0;
@@ -211,7 +216,7 @@ fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
         let (d, far) = (distance(start, p), distance(start, points[tip]));
         if d >= far {
             tip = i;
-        } else if far >= 0.5 * big && d < 0.85 * far {
+        } else if far >= 0.5 * big && d < far - head_slack(far) {
             turned = true;
             break;
         }
@@ -246,7 +251,7 @@ fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
         (t[1] - points[back][1]) / along,
     ];
     // Barbs: runs away from the tip by at least `slack`, each from the nearest point before it.
-    let slack = 0.15 * shaft;
+    let slack = head_slack(shaft);
     let mut barbs: Vec<(usize, usize)> = Vec::new();
     let (mut out, mut near, mut rising) = (tip, tip, true);
     for (i, &p) in points.iter().enumerate().skip(tip + 1) {
@@ -1840,6 +1845,19 @@ mod tests {
             assert_eq!(mark.from, Some([0.1, 0.3]));
             let to = mark.to.unwrap();
             assert!((to[0] - 0.3).abs() < 0.001 && (to[1] - 0.25).abs() < 0.001);
+        }
+    }
+
+    /// A head keeps its size as the shaft grows, so it must not need to grow with it.
+    #[test]
+    fn a_long_shaft_keeps_its_small_arrowhead() {
+        for x in [0.3, 0.5, 0.8] {
+            let tip = [x, 0.5];
+            let path = polyline(&[[0.2, 0.5], tip, [x - 0.02, 0.488], tip, [x - 0.02, 0.512]]);
+            let mark = &marks_of(&[stroke(&path, 0)])[0];
+            assert_eq!(mark.shape, Shape::Arrow, "tip at {x}");
+            let to = mark.to.unwrap();
+            assert!((to[0] - x).abs() < 0.001 && (to[1] - 0.5).abs() < 0.001);
         }
     }
 
