@@ -224,25 +224,32 @@ pub(super) fn settings_row(ui: &Ui, p: Paint) -> El {
         .into_iter()
         .filter(|call| meetings.has_own_answer(&call.key))
         .collect();
+    let answer = |call: &CallRow| {
+        tr_named(
+            "{name}: {answer}",
+            &[
+                ("name", tr(&call.label)),
+                ("answer", tr(meetings.policy_for(&call.key).label())),
+            ],
+        )
+    };
     let description = match own.as_slice() {
-        [] => default.to_owned(),
-        [call] => format!(
-            "{default} · {}",
-            tr_named(
-                "{name}: {answer}",
-                &[
-                    ("name", tr(&call.label)),
-                    ("answer", tr(meetings.policy_for(&call.key).label())),
-                ],
-            )
-        ),
-        own => format!(
-            "{default} · {}",
-            tr_fill(
+        [] => None,
+        [call] => Some(answer(call)),
+        [first, second] => Some(format!("{} · {}", answer(first), answer(second))),
+        own => {
+            let total = tr_fill(
                 "{} apps and websites answer differently",
-                &own.len().to_string()
-            )
-        ),
+                &own.len().to_string(),
+            );
+            let automatic = own
+                .iter()
+                .find(|call| meetings.policy_for(&call.key) == MeetingPolicy::AlwaysRecord);
+            Some(match automatic {
+                Some(call) => format!("{} · {total}", answer(call)),
+                None => total,
+            })
+        }
     };
     let control = super::controls::value_button(
         p,
@@ -257,7 +264,7 @@ pub(super) fn settings_row(ui: &Ui, p: Paint) -> El {
         "calls",
         &icons::CALL,
         tr("Calls"),
-        Some(&description),
+        description.as_deref(),
         control,
     )
     .on_press(open)
@@ -391,7 +398,7 @@ fn call_row(
             text(when)
                 .key("when-text")
                 .font(p.k.ty.small)
-                .color(p.faint())
+                .color(p.muted())
                 .mr(4.0)
         }))
         .child(

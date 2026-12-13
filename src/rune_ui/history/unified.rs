@@ -572,15 +572,7 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     if ui.settings.capture.enabled || ui.settings.labs.screenshots {
         actions.push(types(ui, p, layer));
     }
-    let more = header_actions(ui, p);
-    if more.is_empty()
-        && let Some(menu) = actions.pop()
-    {
-        // Last in the header: its chevron, not its hover fill, ends on the
-        // page's edge, over the detail's last action.
-        actions.push(menu.mr(-8.0));
-    }
-    actions.extend(more);
+    actions.extend(header_actions(ui, p));
     let all_rows = rows(ui);
     let n = all_rows.len();
     let searching = !ui.history.search.text.trim().is_empty();
@@ -629,9 +621,7 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                                 |app| format!("{} · {app}", tr(e.kind.label())),
                             )
                         },
-                        // A cancelled dictation is History-only; its kind
-                        // line says so, faint, under the words it kept.
-                        meta_ink: e.cancelled.then(|| p.faint()),
+                        meta_ink: None,
                         time: event_age(e.timestamp_ms),
                         hover: vec![copy_action(ui, p, id, true)],
                         selected: ui.history.is_selected(id),

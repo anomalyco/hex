@@ -178,10 +178,8 @@ const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
 /// top-left (macOS). AppKit's own (9, 9) crowds the window's corner.
 pub(super) const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 14.0);
 
-/// Sidebar rows follow OpenCode Desktop's settings navigation: 28 pt rows
-/// with a 4 pt gap, so each row's highlight stays its own.
-pub(super) const NAV_ROW_HEIGHT: f32 = METRICS.row_h_compact;
-pub(super) const NAV_ROW_GAP: f32 = 4.0;
+/// The slot extends into half of each gap on either side.
+const NAV_ROW_GAP: f32 = 2.0;
 
 /// On macOS the sidebar and the pane header stand in for the title bar the
 /// window draws none of: pressing their background moves the window.
@@ -208,7 +206,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
                 .key("pane-title")
                 .role("heading")
                 .level(1)
-                .font(p.title())
+                .font(p.display())
                 .color(p.text())
                 .shrink()
                 .truncate(),
@@ -229,35 +227,48 @@ pub(super) fn pane_header_rule(p: Paint) -> El {
 }
 
 pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
-    let mut nav = lists::source_list(col().key("nav"));
-    for pane in labs::main_panes(ui) {
-        nav = nav.child(nav_slot(
+    let nav = lists::source_list(col().key("nav"))
+        .children(
+            labs::main_panes(ui)
+                .into_iter()
+                .map(|pane| pane_slot(ui, p, pane)),
+        )
+        .child(nav_slot(
             p,
-            pane,
-            ui.pane == pane && !ui.labs_open,
-            NAV_ROW_GAP / 2.0,
-            NAV_ROW_GAP / 2.0,
-        ));
-    }
-    nav = nav.child(labs::nav(ui, p));
-    // Pinned to the foot of the list, but still reached by Down from Labs.
-    nav = nav.child(el().key("spacer").grow(1.0)).child(nav_slot(
-        p,
-        Pane::WhatsNew,
-        ui.pane == Pane::WhatsNew && !ui.labs_open,
-        NAV_ROW_GAP / 2.0,
-        NAV_ROW_GAP / 2.0,
-    ));
+            "nav-labs",
+            &labs::LABS_ICON,
+            tr("Labs"),
+            ui.labs_open,
+            |ui, tx| {
+                if !ui.labs_open {
+                    labs::open(ui, tx);
+                }
+            },
+        ))
+        .child(el().key("spacer").grow(1.0))
+        .child(pane_slot(ui, p, Pane::WhatsNew));
     title_bar(col())
         .key("sidebar")
         .role("navigation")
-        .w(220.0)
+        .w(METRICS.sidebar_w)
         .h_full()
-        .pt(SIDEBAR_TOP - NAV_ROW_GAP / 2.0)
+        .pt(SIDEBAR_TOP)
         .pb(12.0)
         .px(8.0)
+        .child(find_popover::trigger(ui, p).mb(12.0))
         .child(nav.grow(1.0))
         .child(footer(ui, p))
+}
+
+fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
+    nav_slot(
+        p,
+        pane.key(),
+        pane.icon(),
+        pane.title(),
+        ui.pane == pane && !ui.labs_open,
+        move |ui, tx| ui.select_pane(pane, tx),
+    )
 }
 
 /// Below the navigation, separated by whitespace alone: the version at the
@@ -273,7 +284,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
         row()
             .key(key)
             .h(FOOTER_LINE)
-            .px(6.0)
+            .px(8.0)
             .center_y()
             .self_start()
             .radius(p.k.radius.sm)
@@ -317,7 +328,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
         Some(DesktopUpdateStatus::Checking) if ui.update_asked => Some(line(
             "update-status",
             tr("Checking for updates…"),
-            p.faint(),
+            p.muted(),
         )),
         Some(
             DesktopUpdateStatus::Current
@@ -327,29 +338,29 @@ fn footer(ui: &Ui, p: Paint) -> El {
         Some(DesktopUpdateStatus::Managed) => Some(line(
             "update-status",
             tr("Managed by your organization"),
-            p.faint(),
+            p.muted(),
         )),
         Some(DesktopUpdateStatus::Downloading) => {
-            Some(line("update-status", tr("Downloading update"), p.faint()))
+            Some(line("update-status", tr("Downloading update"), p.muted()))
         }
         Some(DesktopUpdateStatus::SourceBuild) if matches!(build, BuildKind::Local { .. }) => None,
         Some(DesktopUpdateStatus::SourceBuild) => Some(line(
             "update-status",
             tr("Updated from your source checkout"),
-            p.faint(),
+            p.muted(),
         )),
         Some(DesktopUpdateStatus::PackageManager) => Some(line(
             "update-status",
             tr("Updated by your package manager"),
-            p.faint(),
+            p.muted(),
         )),
         Some(DesktopUpdateStatus::PackageUpdate { command }) => Some(
             text(command.clone())
                 .key("update-command")
                 .font(p.k.ty.small)
-                .color(p.faint())
+                .color(p.muted())
                 .wrap()
-                .px(6.0)
+                .px(8.0)
                 .py(2.0),
         ),
     };
@@ -367,7 +378,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
                 None => version,
             }
         }
-        _ => version_line(ui, p, line("version", &version_label(), p.faint())),
+        _ => version_line(ui, p, line("version", &version_label(), p.muted())),
     };
     // The refresh button pins to the right edge of the item column, so the
     // version reads flush-left and the check flush-right, both on the same
@@ -415,6 +426,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
     };
     let about = col()
         .key("about")
+        .min_h(FOOTER_LINE * 2.0)
         .child(version)
         .children(status)
         .children(sidebar_update::control(ui, p))
@@ -445,7 +457,7 @@ fn check_button(p: Paint, ready: bool) -> El {
         .child(
             icon(&super::icons::REFRESH, CHECK_ICON)
                 .key("icon")
-                .color(p.faint())
+                .color(p.muted())
                 .a11y_hidden(),
         );
     if !ready {
@@ -491,7 +503,7 @@ fn built_with_opencode(p: Paint) -> Option<El> {
         row()
             .key("built-with-opencode")
             .h(FOOTER_LINE)
-            .px(6.0)
+            .px(8.0)
             .center_y()
             .self_start()
             .radius(p.k.radius.sm)
@@ -512,7 +524,7 @@ fn built_with_opencode(p: Paint) -> Option<El> {
                 text(words)
                     .key("label")
                     .font(p.k.ty.small)
-                    .color(p.faint())
+                    .color(p.muted())
                     .spans(Vec::from_iter(name))
                     .truncate(),
             ),
@@ -566,7 +578,7 @@ fn version_line(ui: &Ui, p: Paint, version: El) -> El {
             row()
                 .key("build-badge")
                 .h(16.0)
-                .px(6.0)
+                .px(8.0)
                 .gap(4.0)
                 .center_y()
                 .radius(p.k.radius.lg)
@@ -634,59 +646,61 @@ fn version_badge(version: &str) -> String {
 /// reaching halfway into the gaps around its item, so wherever the pointer
 /// is in the column, the nearest item shows its hover, and a press there
 /// selects it.
-fn nav_slot(p: Paint, pane: Pane, on: bool, above: f32, below: f32) -> El {
-    col()
-        .key(format!("{}-slot", pane.key()))
-        // Assistive technology sees the item alone.
-        .role("none")
-        .pt(above)
-        .pb(below)
-        .hover_group()
-        .press_on_down()
-        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
-        .child(nav_item(p, pane, on))
-}
-
-fn nav_item(p: Paint, pane: Pane, on: bool) -> El {
+fn nav_slot(
+    p: Paint,
+    key: &'static str,
+    glyph: &'static Icon,
+    title: &'static str,
+    on: bool,
+    press: impl Fn(&mut Ui, &mut Tx) + Copy + 'static,
+) -> El {
     let c = &p.k.c;
-    // A row of the navigation list, selected while its pane shows.
     let mut item = row()
-        .key(pane.key())
+        .key(key)
         .role("listitem")
-        .label(pane.title())
-        .h(NAV_ROW_HEIGHT)
-        .px(6.0)
+        .label(title)
+        // The selected pane stays the first tab stop, then Search.
+        .tab_index(1)
+        .h(METRICS.nav_h)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(p.k.radius.sm)
+        .radius(p.k.radius.md)
         .press(c.pressed)
         .press_on_down()
-        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
-        // The slot's hover, drawn on the item.
+        .on_press(press)
         .child(
             el().key("hover")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(p.k.radius.sm)
+                .radius(p.k.radius.md)
                 .fill(c.hover)
                 .group_opacity(0.0, 1.0)
                 .a11y_hidden(),
         )
         .child(
-            icon(pane.icon(), 16.0)
+            icon(glyph, METRICS.icon)
                 .key("icon")
-                .color(if on { c.icon_base } else { c.icon_muted })
+                .color(if on { c.icon_accent } else { c.icon_muted })
                 .a11y_hidden(),
         )
         .child(
-            text(pane.title())
+            text(title)
                 .key("label")
-                .font(p.k.ty.ui)
-                .color(if on { c.text_base } else { c.text_muted })
+                .font(if on { p.strong() } else { p.row_title() })
+                .color(if on { p.text() } else { p.muted() })
+                .shrink()
                 .truncate()
                 .a11y_hidden(),
         );
     if on {
         item = item.fill(c.layer_02);
     }
-    lists::source_item(item, on)
+    col()
+        .key(format!("{key}-slot"))
+        .role("none")
+        .py(NAV_ROW_GAP / 2.0)
+        .hover_group()
+        .press_on_down()
+        .on_press(press)
+        .child(lists::source_item(item, on))
 }

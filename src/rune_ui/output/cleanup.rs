@@ -6,7 +6,7 @@ use rune::{El, row, text};
 use super::super::Ui;
 use super::super::controls::{DESCRIPTION, METRICS, Paint, icon_row, icon_toggle_row};
 use super::super::icons::ERASER;
-use super::labeled;
+use super::section;
 use crate::desktop::i18n::{tr, tr_fill};
 
 /// Why Clean up what I say can't run on any dictation with these settings,
@@ -38,9 +38,8 @@ fn blocked_reason(settings: &crate::app_settings::AppSettings) -> Option<String>
 /// off here.
 ///
 /// When it can't run on any dictation, the switch shows off and is disabled
-/// (the saved value stays), and while the saved value is on, a note under the
-/// card says why rather than letting the row read on over words it leaves as
-/// heard.
+/// (the saved value stays). Explain the unavailable switch even when its
+/// saved value is off.
 pub(super) fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
     let on = ui.settings.clean_up_what_i_say;
     let title = tr("Clean up what I say");
@@ -58,13 +57,7 @@ pub(super) fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
                 ui.update(|settings| settings.clean_up_what_i_say = on);
             },
         );
-        return labeled(
-            p,
-            "clean-up-output",
-            tr("Cleanup"),
-            None,
-            vec![toggle.into()],
-        );
+        return section(p, "clean-up-output", tr("Cleanup"), vec![toggle]);
     };
     let switch = rune_kit::Switch::new(false)
         .disabled(true)
@@ -84,24 +77,19 @@ pub(super) fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
     .role("switch")
     .checked(false)
     .disabled(true);
-    // The note sits on the card's edge, where a row's icon does.
-    let note = on.then(|| {
-        row().key("clean-up-blocked").px(METRICS.row_px).child(
-            text(reason)
-                .key("copy")
-                .font(DESCRIPTION)
-                .color(p.warning())
-                .wrap()
-                .grow(1.0)
-                .a11y_hidden(),
-        )
-    });
-    labeled(
-        p,
-        "clean-up-output",
-        tr("Cleanup"),
-        None,
-        vec![blocked.into()],
+    section(p, "clean-up-output", tr("Cleanup"), vec![blocked]).child(
+        row()
+            .key("clean-up-blocked")
+            .pl(METRICS.row_px + METRICS.icon_lead)
+            .pr(METRICS.row_px)
+            .child(
+                text(reason)
+                    .key("copy")
+                    .font(DESCRIPTION)
+                    .color(p.muted())
+                    .wrap()
+                    .grow(1.0)
+                    .a11y_hidden(),
+            ),
     )
-    .children(note)
 }

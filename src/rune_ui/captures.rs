@@ -752,7 +752,7 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
     let time_el = text(time.clone())
         .key("time")
         .font(p.k.ty.small)
-        .color(p.faint())
+        .color(p.muted())
         .align(Align::End)
         .a11y_hidden();
     let time_el = if confirming {

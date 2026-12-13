@@ -521,7 +521,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             "enable",
             vec![super::platform_settings::meetings_toggle(ui, p)],
         ));
-        return (Vec::new(), super::scroll_body(p.k, "scroll", content));
+        return (
+            Vec::new(),
+            super::scroll_body(p.k, "meetings-locked-scroll", content),
+        );
     }
     let action = recording_action(ui, p);
     if ui.meetings.view == View::Settings {
@@ -552,22 +555,27 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
-            let view = if index == 0 {
-                View::Recordings
-            } else {
-                View::Settings
-            };
-            if ui.meetings.view != view {
-                tx.settle();
-                ui.flush_drafts();
-                ui.open = None;
-                ui.meetings.view = view;
-                ui.meetings.renaming = None;
-                ui.meetings.tagging = None;
-                ui.meetings.delete_armed = None;
-            }
+            select_view(
+                ui,
+                if index == 0 {
+                    View::Recordings
+                } else {
+                    View::Settings
+                },
+                tx,
+            );
         },
     ))
+}
+
+pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
+    if ui.meetings.view != view {
+        tx.settle();
+        ui.leave_pane();
+        ui.meetings.view = view;
+        ui.meetings.renaming = None;
+        ui.meetings.tagging = None;
+    }
 }
 
 fn search(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {

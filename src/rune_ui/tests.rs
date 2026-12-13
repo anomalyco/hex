@@ -6,7 +6,7 @@ use rune::render::Gpu;
 use rune::text::TextSystem;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-/// Tall enough to show every General section without scrolling.
+/// The tall reference window. Platform-specific rows may still need scrolling.
 const GOLDEN_SIZE: (f32, f32) = (980.0, 1720.0);
 /// The window's own size, for the other panes.
 const PANE_SIZE: (f32, f32) = (980.0, 760.0);
@@ -188,7 +188,7 @@ fn portal_desktops_show_what_they_granted_beside_each_recorder() {
     open_advanced(&mut rt, Pane::General);
     let shown = texts(&rt);
     for expected in [
-        "Shortcut",
+        "Dictation shortcut",
         "Your desktop granted F12",
         "Your desktop granted Ctrl+Alt+V",
     ] {
@@ -308,6 +308,7 @@ fn an_asked_update_check_says_how_it_went() {
             .any(|request| matches!(request, Request::Desktop(DesktopAction::CheckForUpdates)))
     );
     status(&mut rt, DesktopUpdateStatus::Checking);
+    assert_eq!(check.rect, element(&rt, "update-check").rect);
     assert!(
         texts(&rt)
             .iter()
@@ -467,6 +468,7 @@ fn choosing_an_update_channel_saves_it_and_checks_now() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
     assert_eq!(rt.state.settings.updates.channel, None);
     let (other, index) = other_update_channel();
+    scroll_into_view(&mut rt, "update-channel", "general-scroll");
     pick(&mut rt, "update-channel", index);
     assert_eq!(rt.state.settings.updates.channel, Some(other));
     assert_eq!(saved(&rt), 1);
@@ -502,6 +504,7 @@ fn choosing_the_channel_in_effect_keeps_following_the_build() {
         .iter()
         .position(|channel| *channel == build)
         .unwrap();
+    scroll_into_view(&mut rt, "update-channel", "general-scroll");
     pick(&mut rt, "update-channel", index);
     assert_eq!(rt.state.settings.updates.channel, None);
     assert_eq!(saved(&rt), 0);
@@ -572,10 +575,8 @@ fn enabling_sends_the_listener_action() {
 #[test]
 fn the_microphone_switch_sits_beside_the_picker_and_needs_no_confirmation() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    assert!(
-        rt.find("basics/microphone-mode").is_some(),
-        "in General, not Advanced"
-    );
+    assert!(rt.find("audio/card/microphone").is_some());
+    assert!(rt.find("audio/card/microphone-mode").is_some());
     let ready = "The mic stays ready so dictation starts instantly. Your system shows it in use.";
     let released = "The mic opens only while you dictate. The first moment can be clipped.";
     assert!(texts(&rt).iter().any(|text| text == ready));
@@ -1129,13 +1130,21 @@ fn switching_panes_is_instant() {
         .into_iter()
         .filter(|e| e.path.contains("/panel/"))
         .collect();
-    assert!(!panel.is_empty());
     assert!(
-        !panel.iter().any(|e| e.key.as_deref() == Some("lede")),
+        panel
+            .iter()
+            .any(|e| e.key.as_deref() == Some("output-content"))
+    );
+    assert!(
+        !panel.iter().any(|e| e.key.as_deref() == Some("labs-store")),
         "Labs left at once"
     );
-    // Output's spark turns on its own; it is not a pane transition.
-    for element in panel.iter().filter(|e| !spark(e)) {
+    // The examples animate independently. Rune's scrollbar also has its
+    // own visibility: even at rest its unpainted hit strips aren't opaque.
+    let content = panel
+        .iter()
+        .filter(|e| !spark(e) && !e.path.split('/').any(|part| part == "scroll-bar"));
+    for element in content {
         assert!(
             element.opacity >= 0.999 && !element.moving,
             "{} is still animating",
@@ -1548,6 +1557,11 @@ fn history_selects_deletes_and_clears_in_two_steps() {
     tap(&mut rt, "history-cancel-clear");
     assert!(!rt.state.history.clear_armed);
     assert_eq!(rt.state.history.entries.len(), 2);
+    tap(&mut rt, "history-clear");
+    assert!(focused(&rt).ends_with("history-cancel-clear"));
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.history.clear_armed);
+    assert!(focused(&rt).ends_with("history-clear"));
     // Leaving General answers it too.
     tap(&mut rt, "history-clear");
     tap(&mut rt, "nav-output");
@@ -1927,7 +1941,7 @@ fn history_stats_strip_fits_the_smallest_window_in_russian() {
 
 /// The agent card's request field fits beside its actions in the smallest
 /// window: a long translation wraps inside the card instead of running
-/// under Open file and Edit with agent.
+/// under Open file and Copy agent prompt.
 #[test]
 fn output_agent_card_keeps_a_long_request_beside_its_actions() {
     let mut rt = runtime("output", true, MIN_WINDOW_SIZE);
@@ -2369,8 +2383,9 @@ fn history_command_click_deselects_the_only_selected_row() {
 fn general_sets_history_retention_and_keep_recordings() {
     use crate::history::HistoryRetention;
     let mut rt = runtime("history", true, TALL_SIZE);
-    tap(&mut rt, "nav-general");
-    assert!(rt.find("history-retention-field-trigger").is_none());
+    tap(&mut rt, "history-settings");
+    assert_eq!(rt.state.pane, Pane::General);
+    assert!(focused(&rt).contains("history-retention-row"));
     let index = |retention: HistoryRetention| {
         HistoryRetention::ALL
             .iter()
@@ -3524,6 +3539,7 @@ fn the_wheel_scrolls_a_long_term_list() {
     rt.state.vocabulary = super::vocabulary::VocabularyEditor::new(&rt.state.settings.vocabulary);
     rt.invalidate();
     settle(&mut rt);
+    scroll_into_view(&mut rt, "vocabulary-control", "general-scroll");
     tap(&mut rt, "vocabulary-control");
     settle(&mut rt);
     let first = |rt: &Runtime<Ui>| element(rt, "term0").rect[1];
@@ -4360,7 +4376,7 @@ fn annotate_pane_snapshots() {
     let folder = std::path::PathBuf::from(folder);
     std::fs::create_dir_all(&folder).unwrap();
     for dark in [false, true] {
-        let Some((width, height, pixels)) = render("mac-scrawl", dark, (PANE_SIZE.0, 1500.0))
+        let Some((width, height, pixels)) = render("mac-scrawl-open", dark, (PANE_SIZE.0, 1500.0))
         else {
             eprintln!("skipping Annotate snapshots: no GPU adapter");
             return;
@@ -4642,6 +4658,7 @@ mod meeting_again;
 mod my_languages;
 mod onboarding_check;
 mod panes;
+mod settings_window;
 
 /// Rune hands focus back to a menu's trigger when it closes. A key the
 /// window means for something else must not reach that trigger.
@@ -4735,7 +4752,7 @@ fn hungarian_output_keeps_the_agent_cards_text_clear_of_its_buttons() {
     );
     assert!(
         edit[0] + edit[2] <= card[0] + card[2],
-        "Edit with agent leaves the card: {edit:?} vs {card:?}"
+        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
     );
 
     let output = case("output", 536.0);
@@ -4751,15 +4768,15 @@ fn hungarian_output_keeps_the_agent_cards_text_clear_of_its_buttons() {
         );
         assert!(
             !overlaps(text, edit),
-            "the {name} runs under Edit with agent: {text:?} vs {edit:?}"
+            "the {name} runs under Copy agent prompt: {text:?} vs {edit:?}"
         );
     }
     assert!(
         edit[0] + edit[2] <= card[0] + card[2],
-        "Edit with agent leaves the card: {edit:?} vs {card:?}"
+        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
     );
 
-    // After Edit with agent, the same title is a plain line instead of the
+    // After Copy agent prompt, the same title is a plain line instead of the
     // animated one, so it must wrap on its own.
     let copied = case("output-open", 536.0);
     let title = copied
@@ -4771,7 +4788,7 @@ fn hungarian_output_keeps_the_agent_cards_text_clear_of_its_buttons() {
     let open = element(&copied, "open-settings-file").rect;
     let edit = element(&copied, "edit-with-agent").rect;
     let card = element(&copied, "agent-card").rect;
-    for (button, name) in [(open, "Open file"), (edit, "Edit with agent")] {
+    for (button, name) in [(open, "Open file"), (edit, "Copy agent prompt")] {
         assert!(
             !overlaps(title, button),
             "the copied title runs under {name}: {title:?} vs {button:?}"
@@ -4779,7 +4796,7 @@ fn hungarian_output_keeps_the_agent_cards_text_clear_of_its_buttons() {
     }
     assert!(
         edit[0] + edit[2] <= card[0] + card[2],
-        "Edit with agent leaves the card: {edit:?} vs {card:?}"
+        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
     );
 }
 

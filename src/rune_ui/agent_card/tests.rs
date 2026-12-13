@@ -122,7 +122,7 @@ fn rect(rt: &Runtime<Ui>, key: &str) -> [f32; 4] {
 
 #[test]
 fn the_card_is_second_on_general_and_on_screen_when_the_window_opens() {
-    let rt = runtime("mac-settings");
+    let mut rt = runtime("mac-settings");
     let [_, basics_y, _, basics_h] = rect(&rt, "basics");
     let [_, card_y, _, _] = rect(&rt, "agent-card");
     let [_, dictation_y, _, _] = rect(&rt, "more-dictation");
@@ -131,22 +131,27 @@ fn the_card_is_second_on_general_and_on_screen_when_the_window_opens() {
         "under the basics, above Dictation"
     );
     assert!(shows(&rt, "Control with an agent"));
-    for prompt in Prompt::ALL {
-        let [_, y, _, h] = rect(&rt, prompt.key());
-        assert!(
-            y + h <= SIZE.1,
-            "{} ends at {} in a {} pt window",
-            prompt.key(),
-            y + h,
-            SIZE.1
-        );
+    for size in [SIZE, (860.0, 560.0)] {
+        rt.set_viewport(size, 2.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for prompt in Prompt::ALL {
+            let [_, y, _, h] = rect(&rt, prompt.key());
+            assert!(
+                y + h <= size.1,
+                "{} ends at {} in a {} pt window",
+                prompt.key(),
+                y + h,
+                size.1
+            );
+        }
     }
     for title in [
         "Teach me about Hex and help me configure it",
         "Find misheard words in my history and add them to Vocabulary",
         "Summarize my last meeting",
         "Copies agent instructions with anoma.ly/hex/skill.md",
-        "hex history · hex vocabulary add",
+        "hex history --since 7d · hex vocabulary add",
         "hex meetings show latest",
     ] {
         assert!(shows(&rt, title), "{title}");
@@ -669,7 +674,7 @@ fn the_sheet_s_header_offers_everything_left_or_says_ready() {
     let foreign = sheet(AgentCard::fixture(Fixture::Foreign), SIZE);
     assert!(foreign.find("agent-install-all").is_none());
     assert!(foreign.find("agent-ready").is_none());
-    assert!(shows(&new, "Let your coding agents control Hex"));
+    assert!(shows(&new, "Agent setup"));
 }
 
 #[cfg(unix)]
@@ -784,7 +789,10 @@ fn the_sheet_keeps_its_height_and_fits_the_smallest_window() {
             "{name}: the sheet stays inside the window's margins: {dialog:?}"
         );
         let [_, row_y, row_w, row_h] = rect(&rt, "agent-cli");
-        assert_eq!(row_h, 60.0, "{name}: the row keeps its height");
+        assert_eq!(
+            row_h, METRICS.row_h_described,
+            "{name}: the row keeps its height"
+        );
         if let Some(([x, y, w, h], _)) = rt.presented("agent-cli/copy/detail/path") {
             let [row_x, ..] = rect(&rt, "agent-cli");
             assert!(

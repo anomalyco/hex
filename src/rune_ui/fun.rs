@@ -267,11 +267,21 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
         } else {
             source_row(ui, p)
         };
+        let ready = ui
+            .platform
+            .hex_microphone
+            .as_ref()
+            .is_some_and(|mic| mic.driver_loaded);
         content = content
+            .child(card(p, "fun-hex-microphone", vec![setup]))
             .child(super::controls::section(
                 p,
                 "effect",
-                tr("What callers hear"),
+                if ready {
+                    tr("What callers hear")
+                } else {
+                    tr("Try it")
+                },
                 // One row, so no rule parts the effects from their preview.
                 vec![
                     col()
@@ -279,8 +289,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                         .child(effect_grid(ui, p))
                         .child(try_it(ui, p)),
                 ],
-            ))
-            .child(card(p, "fun-hex-microphone", vec![setup]));
+            ));
         if ui.platform.tuning.mode != VoiceFilterMode::Normal {
             content = content.child(super::general::disclosure_toggle(
                 ui,
@@ -315,9 +324,9 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             .checked(applied)
             .grow(1.0)
             .shrink()
-            .px(10.0)
-            .min_h(36.0)
-            .gap(6.0)
+            .px(12.0)
+            .min_h(METRICS.row_h)
+            .gap(8.0)
             .center_y()
             .focusable(true)
             .focus_ring(2.0, 0.0, c.border_focus)
@@ -328,7 +337,7 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             .child(
                 text(label)
                     .key("name")
-                    .font(p.k.ty.ui)
+                    .font(if applied { p.strong() } else { p.row_title() })
                     .color(p.text())
                     .wrap(),
             );
@@ -341,13 +350,13 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
         }
         let mut tile = row()
             .key(mode.id())
+            .w(180.0)
             .min_w(180.0)
             .grow(1.0)
             .center_y()
             .pr(8.0)
-            .border(p.hair, if applied { p.accent() } else { c.border_weak })
             .radius(p.k.radius.md)
-            .fill(if applied { c.layer_01 } else { c.bg_base })
+            .fill(if applied { c.layer_02 } else { c.bg_base })
             .child(choice);
         if ui.platform.demo.is_some() {
             let action = if playing { tr("Stop") } else { tr("Play") };
@@ -356,8 +365,9 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             } else {
                 &super::controls::PLAY
             })
-            .variant(rune_kit::IconButtonVariant::Neutral)
+            .variant(rune_kit::IconButtonVariant::Ghost)
             .control_size(rune_kit::ControlSize::Regular)
+            .help(format!("{action}: {label}"))
             .label(format!("{action}: {label}"))
             .on_press(move |ui: &mut Ui| {
                 ask_demo(
@@ -650,7 +660,7 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
                             } else {
                                 p.k.ty.small
                             })
-                            .color(if accent { p.accent() } else { p.faint() })
+                            .color(if accent { p.accent() } else { p.muted() })
                             .truncate()
                             .shrink()
                             .min_w(0.0),
@@ -706,7 +716,7 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
                     text(format!("{:.1}s", demo.duration_ms as f64 / 1000.0))
                         .key("duration")
                         .font(p.k.ty.mono)
-                        .color(p.faint()),
+                        .color(p.muted()),
                 ),
         )
         .child(track(
@@ -740,7 +750,7 @@ fn bars(p: Paint, peaks: &[f32], span: &DictationSpan, duration_ms: u32, accent:
     let (inside, outside) = if accent {
         (p.accent(), c.text_muted)
     } else {
-        (c.text_base, c.text_faint)
+        (c.text_base, c.text_muted)
     };
     let count = peaks.len().max(1);
     let width = count as f32 * 4.0;

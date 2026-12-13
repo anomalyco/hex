@@ -137,8 +137,8 @@ fn settings_rows_follow_each_os() {
 }
 
 /// The cleanup tagger reads only English. When it can't run, its switch
-/// shows off and disabled (the saved value stays) and, while that value is
-/// on, a note under the card says why. Auto runs it on a model that reports
+/// shows off and disabled (the saved value stays), and a note under
+/// the card says why. Auto runs it on a model that reports
 /// the language it heard.
 #[test]
 fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
@@ -211,10 +211,13 @@ fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
     blocked(&mut rt, "Only works in English. Your language is Russian");
     rt.state.settings.transcription.language = "auto".into();
 
-    // Off, the switch stays disabled but nothing is said.
+    // A person trying to turn it on needs the same explanation.
     rt.state.settings.clean_up_what_i_say = false;
     refresh(&mut rt);
-    assert_eq!(note(&rt), None);
+    assert_eq!(
+        note(&rt).as_deref(),
+        Some("Your model doesn't say which language it heard. Set Language to English to use it")
+    );
     tap(&mut rt, "clean-up-what-i-say");
     assert!(!rt.state.settings.clean_up_what_i_say);
     rt.state.settings.clean_up_what_i_say = true;
@@ -3657,7 +3660,7 @@ fn the_labs_search_clear_button_empties_the_field_and_brings_every_card_back() {
 }
 
 #[test]
-fn a_lone_lab_card_keeps_half_the_row() {
+fn filtering_labs_keeps_the_full_reading_width() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let mut width = None;
@@ -3700,14 +3703,19 @@ fn a_lone_lab_card_keeps_half_the_row() {
         .map(|e| e.rect[2])
         .collect();
     assert_eq!(lone.len(), 1, "the search matches one card: {lone:?}");
+    let pane = element(&rt, "panel").rect;
+    assert!(
+        lone[0] > pane[2] * 0.9,
+        "use the full column for the description"
+    );
     assert!(
         (lone[0] - width.expect("a chip shows cards")).abs() < 0.5,
-        "a card alone in its row keeps half the width: {lone:?}"
+        "the remaining setting stays as wide as its group: {lone:?}"
     );
 }
 
 #[test]
-fn new_in_labs_isnt_repeated_in_the_grid() {
+fn new_in_labs_isnt_repeated_in_the_groups() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let featured: Vec<String> = rt
@@ -4052,11 +4060,9 @@ fn activity_lists_events_and_shows_the_raw_one() {
     assert!(texts(&rt).iter().any(|t| t == "Context changed to Slack"));
     tap(&mut rt, "activity-event4");
     assert_eq!(rt.state.activity.selected, Some(4));
-    assert!(
-        texts(&rt)
-            .iter()
-            .any(|t| t.contains("\"application\":\"Slack\""))
-    );
+    let raw = element(&rt, "raw").text.unwrap();
+    let event: serde_json::Value = serde_json::from_str(&raw).expect("the event stays valid JSON");
+    assert_eq!(event["application"], "Slack");
 }
 
 #[test]

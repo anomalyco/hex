@@ -192,7 +192,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             .gap(12.0)
             .radius(p.k.radius.md)
             .hover(c.hover)
-            .press(c.pressed)
+            .press_on_down()
             .on_press(move |ui: &mut Ui| ui.activity.selected = Some(index))
             .child(
                 text(summary)
@@ -202,7 +202,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     } else {
                         p.k.ty.ui
                     })
-                    .color(if boundary { p.faint() } else { p.muted() })
+                    .color(if boundary { p.muted() } else { p.text() })
                     .wrap()
                     .grow(1.0)
                     .shrink(),
@@ -211,7 +211,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                 text(event_age(event.timestamp_ms()))
                     .key("age")
                     .font(p.k.ty.small)
-                    .color(p.faint()),
+                    .color(p.muted()),
             );
         if selected {
             item = item.fill(c.layer_02);
@@ -222,12 +222,13 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
     let detail = match pane.selected.and_then(|index| pane.events.get(index)) {
         None => placeholder(p, "activity-detail", "Select an activity row."),
         Some(event) => {
-            let raw = serde_json::to_string(event).unwrap_or_else(|error| error.to_string());
+            let raw = serde_json::to_string_pretty(event).unwrap_or_else(|error| error.to_string());
             col()
                 .key("activity-detail")
                 .grow(1.0)
                 .shrink()
-                .px(METRICS.gutter)
+                .px(METRICS.detail_pad)
+                .pt(super::list_detail::BODY_TOP)
                 .child(detail_header(
                     detail_title(p, &crate::desktop::activity::event_summary(event)),
                     Vec::new(),
@@ -257,11 +258,14 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                             text(raw)
                                 .key("raw")
                                 .font(p.k.ty.mono)
-                                .color(p.faint())
+                                .color(p.muted())
                                 .wrap(),
                         ),
                 ))
         }
     };
-    (actions, split(p, "activity-body", list, detail))
+    (
+        actions,
+        split(p, "activity-body", METRICS.list_w, list, detail),
+    )
 }
