@@ -863,6 +863,20 @@ pub fn select_keyframes(
         }
     }
     selected.sort_by_key(|candidate| frames[candidate.frame].t_ms);
+    // Output that grows a line at a time never registers as a transition, yet it can end far from
+    // every chosen frame. With a slot to spare, keep the view where the screen last settled.
+    if selected.len() < max_keyframes.min(BASE_KEYFRAMES.max(navigation_end))
+        && let Some(settled) = deltas.iter().rposition(|&d| d > 0.0).map(|i| i + 1)
+        && selected
+            .last()
+            .is_some_and(|last| frames[last.frame].t_ms < frames[settled].t_ms)
+    {
+        let t = frames[settled].t_ms;
+        let result = scene_candidate(settled, (t, t), 0.0);
+        if admissible(&result, &selected) {
+            selected.push(result);
+        }
+    }
     let anchors: Vec<u64> = selected
         .iter()
         .map(|c| c.span.0.min(frames[c.frame].t_ms))
@@ -1072,6 +1086,48 @@ mod tests {
             role: None,
             button: None,
         }
+    }
+
+    #[test]
+    fn output_that_grows_a_line_at_a_time_keeps_its_final_view() {
+        // A terminal prints a line every 440 ms after Run, each too small to count as a change.
+        let frames: Vec<_> = (0_u64..=36)
+            .map(|i| frame(i * 220, 40 + (i.saturating_sub(5) / 2).min(12) as u8 * 4))
+            .collect();
+        let transcript = TranscriptData {
+            words: words(&[
+                (900, "Running"),
+                (1_100, "it."),
+                (6_500, "The"),
+                (6_700, "build"),
+                (6_900, "failed."),
+            ]),
+            ..Default::default()
+        };
+        let select =
+            |budget| select_keyframes(&frames, &[], &mut [], &[click(880)], &transcript, budget);
+        let captions: Vec<_> = select(BASE_KEYFRAMES)
+            .iter()
+            .map(|(k, f)| (f.rgba[0], k.said.clone()))
+            .collect();
+        assert_eq!(
+            captions,
+            [
+                (40, Some("Running it.".to_string())),
+                (88, Some("The build failed.".to_string())),
+            ]
+        );
+        assert_eq!(select(1).len(), 1);
+        let still: Vec<_> = (0_u64..=36).map(|i| frame(i * 220, 40)).collect();
+        let selected = select_keyframes(
+            &still,
+            &[],
+            &mut [],
+            &[click(880)],
+            &transcript,
+            BASE_KEYFRAMES,
+        );
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]
