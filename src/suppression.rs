@@ -21,10 +21,12 @@ use crate::dictation::{BOTH_SIDES_WINDOW, DOUBLE_TAP_WINDOW, MINIMUM_HOLD_DURATI
 
 pub(crate) mod dictation_key;
 mod hotkey;
+mod hotkey_action;
 pub(crate) mod physical_keys;
 pub(crate) mod secure_input;
 mod tap;
-pub use hotkey::{DictationHotkey, HotkeyAction};
+pub use hotkey::DictationHotkey;
+pub use hotkey_action::HotkeyAction;
 use tap::*;
 
 const ESCAPE_KEY_CODE: u16 = 53;

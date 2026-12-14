@@ -7,7 +7,7 @@ use color_eyre::Result;
 
 use crate::audio::CaptureInstant;
 use crate::desktop::events::{DictationPhase, EventLog, VoiceEvent, VoiceState, now_ms};
-use crate::dictation::audio::DictationAudio;
+use crate::dictation::audio::{DictationAudio, FinishTail};
 use crate::dictation::context::ContextSnapshot;
 use crate::dictation::indicator::DictationIndicatorEvent;
 use crate::dictation::{DictationClip, Finish};
@@ -92,7 +92,7 @@ pub(super) fn salvage_dictation(
 pub(super) fn finish_dictation(
     capture: &DictationAudio,
     ended_at: CaptureInstant,
-    tail: Duration,
+    tail: FinishTail,
     worker: &DictationWorker,
     target: TranscriptionTarget,
     context: &ContextSnapshot,
@@ -139,7 +139,7 @@ fn release_instant(at: CaptureInstant) -> Instant {
 pub(super) fn finish_dictation_with(
     capture: &DictationAudio,
     ended_at: CaptureInstant,
-    tail: Duration,
+    tail: FinishTail,
     submit: impl FnOnce(DictationClip, bool) -> Result<DictationJobId, &'static str>,
     device: &str,
     events: &mut EventLog,
@@ -174,8 +174,9 @@ pub(super) fn finish_dictation_with(
             });
         }
     };
-    // The audio owner already announced a release with a tail.
-    if tail.is_zero() {
+    // The audio owner already announced a release with a tail, or one that
+    // stopped immediately.
+    if tail == FinishTail::After(Duration::ZERO) {
         feedback::play(Tone::DictationStop);
     }
     submit_dictation(
