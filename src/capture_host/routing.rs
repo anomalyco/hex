@@ -213,7 +213,8 @@ pub fn router() -> Router {
             }
         })
         .with_summary(scrawl_capture::sketch::summary_markdown)
-        .with_https(opencode::https_post);
+        .with_https(opencode::https_post)
+        .with_png(scrawl_capture::contact_sheet::as_png);
     if cfg!(test) {
         router
     } else {
