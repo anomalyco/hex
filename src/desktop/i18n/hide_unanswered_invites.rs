@@ -10,7 +10,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Hide unanswered invitations", "Masquer les invitations sans réponse"),
+    (
+        "Hide unanswered invitations",
+        "Masquer les invitations sans réponse",
+    ),
     (
         "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
         "Exclut les invitations d'agenda auxquelles vous n'avez pas répondu des réunions à venir, des rappels et de l'association des appels.",
@@ -18,7 +21,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Hide unanswered invitations", "Ocultar convites sem resposta"),
+    (
+        "Hide unanswered invitations",
+        "Ocultar convites sem resposta",
+    ),
     (
         "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
         "Deixa os convites de calendário que você não respondeu fora das próximas reuniões, dos lembretes e da associação de chamadas.",
@@ -26,7 +32,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Hide unanswered invitations", "Скрывать приглашения без ответа"),
+    (
+        "Hide unanswered invitations",
+        "Скрывать приглашения без ответа",
+    ),
     (
         "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
         "Не показывает приглашения из календаря, на которые вы не ответили, в предстоящих встречах, напоминаниях и сопоставлении звонков.",
@@ -34,7 +43,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Hide unanswered invitations", "Megválaszolatlan meghívások elrejtése"),
+    (
+        "Hide unanswered invitations",
+        "Megválaszolatlan meghívások elrejtése",
+    ),
     (
         "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
         "A naptármeghívások, amelyekre nem válaszoltál, kimaradnak a közelgő megbeszélésekből, emlékeztetőkből és a hívások párosításából.",
@@ -42,7 +54,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Hide unanswered invitations", "Yanıtlanmamış davetleri gizle"),
+    (
+        "Hide unanswered invitations",
+        "Yanıtlanmamış davetleri gizle",
+    ),
     (
         "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
         "Yanıtlamadığınız takvim davetlerini yaklaşan toplantıların, hatırlatıcıların ve arama eşleştirmenin dışında bırakır.",
