@@ -91,12 +91,48 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
     #[cfg(test)]
     {
         let _ = samples;
-        OVERRIDE.with(|verdict| verdict.get())
+        VERDICT_CHECKS.with(|checks| checks.set(checks.get().saturating_add(1)));
+        match OVERRIDE.with(|verdict| verdict.get()) {
+            Some(verdict) => Some(verdict),
+            None => {
+                start_download();
+                None
+            }
+        }
     }
     #[cfg(not(test))]
     {
         let mut state = lock_state();
         let session = loaded_session(&mut state)?;
+        match has_speech(session, samples) {
+            Ok(heard) => Some(heard),
+            Err(error) => {
+                log_run_failure(&error);
+                None
+            }
+        }
+    }
+}
+
+/// Whether 16 kHz mono `samples` contain speech, using only an installed
+/// detector and never starting a download. Digital silence is answered
+/// `Some(false)` without running the detector; `None` means the detector is
+/// absent, failed, or unavailable.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+pub(crate) fn installed_contains_speech(samples: &[f32]) -> Option<bool> {
+    if digital_silence(samples) {
+        return Some(false);
+    }
+    #[cfg(test)]
+    {
+        let _ = samples;
+        VERDICT_CHECKS.with(|checks| checks.set(checks.get().saturating_add(1)));
+        OVERRIDE.with(|verdict| verdict.get())
+    }
+    #[cfg(not(test))]
+    {
+        let mut state = lock_state();
+        let session = installed_session(&mut state)?;
         match has_speech(session, samples) {
             Ok(heard) => Some(heard),
             Err(error) => {
@@ -235,6 +271,28 @@ fn lock_state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// The loaded session for recovery, loading an installed detector only and
+/// never starting a download.
+#[cfg(all(not(test), any(target_os = "linux", target_os = "windows")))]
+fn installed_session(state: &mut State) -> Option<&mut VadSession> {
+    if matches!(state, State::Unloaded) {
+        if !transcription_models::speech_detector_installed() {
+            return None;
+        }
+        *state = match transcription_models::speech_detector_path().and_then(|path| load(&path)) {
+            Ok(session) => State::Loaded(session),
+            Err(error) => {
+                tracing::warn!(%error, "could not load the speech detector");
+                State::Failed
+            }
+        };
+    }
+    match state {
+        State::Loaded(session) => Some(session),
+        State::Unloaded | State::Failed => None,
+    }
+}
+
 /// The loaded session, loading it on first use. A missing detector starts a
 /// background download and stays unloaded, so it loads once the file lands.
 #[cfg_attr(test, allow(dead_code))]
@@ -347,7 +405,9 @@ fn confirms_speech_early(session: &mut VadSession, samples: &[f32]) -> bool {
     let mut streak = SpeechStreak::default();
     let mut confirmed = false;
     for block in samples
-        .chunks_exact(EARLY_BLOCK_FRAMES * FRAME_SAMPLES)
+        .as_chunks::<{ EARLY_BLOCK_FRAMES * FRAME_SAMPLES }>()
+        .0
+        .iter()
         .take(EARLY_BLOCKS)
     {
         let Ok(result) = session.stream_feed(block) else {
@@ -399,12 +459,19 @@ thread_local! {
     static BOUNDS_OVERRIDE: std::cell::Cell<Option<Option<(usize, usize)>>> =
         const { std::cell::Cell::new(None) };
     static DOWNLOAD_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VERDICT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many detector downloads this thread requested.
 #[cfg(test)]
 pub(crate) fn download_requests_for_test() -> usize {
     DOWNLOAD_REQUESTS.with(std::cell::Cell::get)
+}
+
+/// How many detector verdicts this thread asked for.
+#[cfg(test)]
+pub(crate) fn verdict_checks_for_test() -> usize {
+    VERDICT_CHECKS.with(std::cell::Cell::get)
 }
 
 /// Makes `contains_speech` answer `verdict` on this thread until the guard
@@ -516,11 +583,17 @@ mod tests {
 
     #[test]
     fn speech_is_confirmed_only_by_a_long_enough_streak() {
-        assert_eq!(CONFIRMING_FRAMES, 6, "192 ms, the first length above 160 ms");
+        assert_eq!(
+            CONFIRMING_FRAMES, 6,
+            "192 ms, the first length above 160 ms"
+        );
 
         let mut streak = SpeechStreak::default();
         assert!(!streak.extend(&[0.9; 5]), "160 ms is not above the minimum");
-        assert!(streak.extend(&[0.4]), "the threshold itself counts as speech");
+        assert!(
+            streak.extend(&[0.4]),
+            "the threshold itself counts as speech"
+        );
 
         let mut broken = SpeechStreak::default();
         assert!(!broken.extend(&[0.9, 0.9, 0.9, 0.39, 0.9, 0.9, 0.9, 0.9, 0.9]));
