@@ -130,6 +130,7 @@ mod tests {
             Feature::VoiceFilter,
             Feature::VoiceRemote,
             Feature::MeetingRadar,
+            Feature::Translate,
             Feature::Screenshots,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,

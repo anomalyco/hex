@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_late_result_cannot_reopen_a_dismissed_or_replaced_translation() {
-        if !super::super::available() {
+        if !super::super::available() || !crate::labs::Feature::Translate.shipped() {
             return;
         }
         let mut settings = AppSettings::default();

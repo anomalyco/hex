@@ -1877,17 +1877,15 @@ mod tests {
         settings.translate_hotkey = Some(binding.clone());
         assert_eq!(settings.runtime_hotkeys().translate, None);
         settings.labs.translate = true;
+        let live = crate::labs::Feature::Translate.saved_on(&settings);
         assert_eq!(
             settings.runtime_hotkeys().translate,
-            crate::translate::available().then(|| binding.runtime())
+            live.then(|| binding.runtime())
         );
         settings.dictation_hotkey = binding;
         assert_eq!(settings.runtime_hotkeys().translate, None);
         settings.repair_translate_hotkey();
-        assert_eq!(
-            settings.translate_hotkey.is_none(),
-            crate::translate::available()
-        );
+        assert_eq!(settings.translate_hotkey.is_none(), live);
     }
 
     /// Labs › Second dictation shortcut (issue 627): its binding takes

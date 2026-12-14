@@ -1007,12 +1007,22 @@ fn the_modes_editor_lab_brings_modes_back_to_the_sidebar() {
 #[test]
 fn translate_controls_change_only_translation_preferences() {
     let mut rt = runtime("mac-labs-translate", false, PANE_SIZE);
+    assert!(
+        texts_under(&rt, "lab-card-translate")
+            .iter()
+            .any(|text| text == "Dev"),
+        "Translate is a Dev lab"
+    );
     let dictation = rt.state.settings.dictation_hotkey.clone();
     tap(&mut rt, "translate-speak");
     assert!(!rt.state.settings.translate_speak);
-    tap(&mut rt, "translate-target");
+    tap(&mut rt, "translate-target-trigger");
     tap(&mut rt, "option1");
     assert_eq!(rt.state.settings.translate_target, "en");
+    assert_eq!(
+        a11y_value(&rt, "translate-target-trigger").as_deref(),
+        Some("English")
+    );
     assert_eq!(rt.state.settings.dictation_hotkey, dictation);
     assert!(rt.state.settings.labs.translate);
 }

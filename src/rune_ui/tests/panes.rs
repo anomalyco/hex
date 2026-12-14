@@ -4507,12 +4507,24 @@ fn a_stable_build_has_no_dev_only_labs() {
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
     rt.state.settings.labs.voice_remote = true;
     rt.state.settings.experimental.hex_microphone = true;
+    rt.state.settings.labs.translate = true;
     refresh(&mut rt);
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
     assert!(rt.find("lab-voice-remote").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
+    assert!(rt.find("lab-translate").is_none());
+    assert!(rt.find("translate-speak").is_none());
+    assert!(
+        super::super::labs::search_entries(&rt.state).all(|entry| entry.lab.id() != "translate"),
+        "Labs search hides Dev labs too"
+    );
+    let rt = runtime("mac-labs-translate", true, PANE_SIZE);
+    assert!(rt.state.settings.labs.translate);
+    assert!(rt.find("lab-translate").is_none());
+    assert!(rt.find("translate-speak").is_none());
+    assert!(rt.find("empty-copy").is_some());
 }
 
 fn fun_driver_installed(rt: &rune::Runtime<Ui>) -> bool {
