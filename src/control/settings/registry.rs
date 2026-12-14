@@ -63,25 +63,17 @@ const fn key(key: &'static str, kind: Kind, about: &'static str) -> Key {
     }
 }
 
-const fn optional(key: &'static str, kind: Kind, about: &'static str) -> Key {
+const fn optional(name: &'static str, kind: Kind, about: &'static str) -> Key {
     Key {
-        key,
-        kind,
         optional: true,
-        read_only: None,
-        dev_build: false,
-        about,
+        ..key(name, kind, about)
     }
 }
 
-const fn read_only(key: &'static str, kind: Kind, about: &'static str, why: &'static str) -> Key {
+const fn read_only(name: &'static str, kind: Kind, about: &'static str, why: &'static str) -> Key {
     Key {
-        key,
-        kind,
-        optional: false,
         read_only: Some(why),
-        dev_build: false,
-        about,
+        ..key(name, kind, about)
     }
 }
 
@@ -334,8 +326,7 @@ pub(super) const KEYS: &[Key] = &[
     dev(
         "screenshots.format",
         Kind::Choice(&[ScreenshotFormat::Png.id(), ScreenshotFormat::Jpeg.id()]),
-        "Dev: what a still screenshot is saved as: png (the default) or jpeg at \
-         screenshots.jpeg_quality (macOS, dev builds)",
+        "Still image format: png (default) or jpeg at screenshots.jpeg_quality (macOS, dev builds)",
     ),
     dev(
         "screenshots.jpeg_quality",
@@ -350,26 +341,32 @@ pub(super) const KEYS: &[Key] = &[
     dev(
         "screenshots.timer_seconds",
         Kind::Integer { min: 0, max: 60 },
-        "Dev: seconds before a still screenshot is taken, from 0 to 60; 0 takes it at once \
-         (macOS, dev builds)",
+        "Delay in seconds after selection; 0 captures immediately (macOS, dev builds)",
     ),
     dev(
         "screenshots.window_wallpaper",
         Kind::Bool,
-        "Dev: a window screenshot keeps the desktop wallpaper behind it; off by default \
-         (macOS, dev builds)",
+        "Show the desktop wallpaper behind a captured window (macOS, dev builds)",
     ),
     dev(
         "screenshots.window_padding",
         Kind::Integer { min: 0, max: 128 },
-        "Dev: points of desktop kept around a window screenshot, from 0 to 128; 0 hugs the \
-         window (macOS, dev builds)",
+        "Padding around a captured window in points, from 0 to 128 (macOS, dev builds)",
     ),
     dev(
         "screenshots.window_shadow",
         Kind::Bool,
-        "Dev: a window screenshot keeps the window's shadow; off by default (macOS, dev \
-         builds)",
+        "Add a shadow to window screenshots (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.copy_only",
+        Kind::Bool,
+        "Copy screenshots without saving a file, card or history entry (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.image_1x",
+        Kind::Bool,
+        "Save stills at one pixel per point instead of native resolution (macOS, dev builds)",
     ),
     key(
         "show_dock_icon",

@@ -586,7 +586,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             about: if feature == Feature::Screenshots
                 && Feature::UnifiedCapture.card_owner() == feature
             {
-                tr("Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.").into()
+                tr("Use unified capture to take screenshots, record your screen or copy text")
+                    .into()
             } else {
                 tr(feature.summary()).into()
             },
@@ -1249,11 +1250,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         // Wayland reports no file drags, so its card offers the file dialog.
         Lab::Feature(Feature::DropTranscribe) => Some(super::drop_transcribe::card(p)),
         #[cfg(all(target_os = "macos", hex_capture))]
-        Lab::Feature(Feature::Screenshots) => Some(screenshots::body(
-            ui,
-            p,
-            crate::screenshots::system_takes_shortcut(),
-        )),
+        Lab::Feature(Feature::Screenshots) => Some(screenshots::body(ui, p)),
         _ => None,
     }
 }

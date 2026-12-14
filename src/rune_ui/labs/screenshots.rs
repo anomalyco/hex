@@ -1,6 +1,7 @@
 //! Labs › Screenshots' card while on: its shortcut, where shots go, and a note
-//! while macOS's own screenshot shortcut takes the same keys first. On dev's
-//! standalone pane it adds the still-image choices in `stills`.
+//! while macOS's own screenshot shortcut takes the same keys first. Dev builds
+//! replace the card's inline controls with a button to the Screenshots pane,
+//! whose grouped settings live in `stills` and here.
 
 mod stills;
 
@@ -14,10 +15,10 @@ use super::super::controls::{
     note, segmented, setting_row, stack, toggle_row, value_button,
 };
 use super::super::general::keys_button;
-use super::super::{ShortcutTarget, Ui};
+use super::super::lists::small_button;
+use super::super::{Pane, ShortcutTarget, Ui};
 use crate::desktop::file_dialog::{Choice, Dialog, Pending, Target};
 use crate::desktop::i18n::{tr, tr_named};
-use crate::labs::Feature;
 
 /// The saves-folder chooser's answer and the last save's, polled from the
 /// window: a picked folder is saved as `screenshots.folder` and applied
@@ -47,110 +48,122 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
 }
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
-    let content = settings(ui, p, crate::screenshots::system_takes_shortcut(), true);
-    crate::rune_ui::scroll_body(p.k, "screenshots-scroll", content)
+    crate::rune_ui::scroll_body(p.k, "screenshots-scroll", dev_page(ui, p))
 }
 
-pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
-    settings(ui, p, system_takes_shortcut, false)
+pub(super) fn body(ui: &Ui, p: Paint) -> El {
+    if crate::dev_build::is_dev_build() {
+        // A row keeps the button its own width, as the card's other controls do.
+        return row()
+            .key("screenshots-settings-row")
+            .items_start()
+            .child(small_button(
+                p,
+                "open-screenshots-settings",
+                tr("Open Screenshots settings"),
+                |ui: &mut Ui, tx: &mut rune::Tx| ui.select_pane(Pane::Screenshots, tx),
+            ));
+    }
+    stable_card(ui, p)
 }
 
-fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) -> El {
+/// Dev's dedicated Screenshots pane: shortcuts, how a shot is captured and
+/// what happens after, image settings, window framing, and recording.
+fn dev_page(ui: &Ui, p: Paint) -> El {
+    let mut shortcuts = vec![
+        setting_row(
+            p,
+            "screenshot-shortcut",
+            tr("Screenshot"),
+            None,
+            capture_control(ui, p),
+        ),
+        setting_row(
+            p,
+            "screenshot-record-shortcut",
+            tr("Record screen"),
+            None,
+            record_control(ui, p),
+        ),
+        text_shortcut(ui, p),
+    ];
+    if crate::screenshots::system_takes_shortcut() {
+        shortcuts.push(system_shortcut_notice(p, true));
+    }
+    let mut page = controls::page(p, "screenshots")
+        .child(controls::section(
+            p,
+            "shortcuts",
+            tr("Shortcuts"),
+            shortcuts,
+        ))
+        .child(controls::section(
+            p,
+            "capture",
+            tr("Capture"),
+            stills::capture_rows(ui, p),
+        ))
+        .child(controls::section(
+            p,
+            "after-capture",
+            tr("After capture"),
+            after_capture_rows(ui, p),
+        ))
+        .child(controls::section(
+            p,
+            "image",
+            tr("Image"),
+            stills::image_rows(ui, p),
+        ))
+        .child(controls::section(
+            p,
+            "window-screenshots",
+            tr("Window screenshots"),
+            stills::window_rows(ui, p),
+        ));
+    if ui.settings.capture_on() {
+        page = page.child(controls::section(
+            p,
+            "recording",
+            tr("Recording"),
+            recording_rows(ui, p, true),
+        ));
+    }
+    page
+}
+
+/// Stable builds keep the existing inline options.
+fn stable_card(ui: &Ui, p: Paint) -> El {
     let folder = ui.settings.screenshots.folder();
     let label = folder_label(&folder);
     let open_at = folder;
-    let mut shortcut = keys_button(ui, p, ShortcutTarget::Screenshot);
-    // Another Hex action may have claimed the chord while the Lab was off.
-    if ui.settings.labs.screenshots && ui.settings.active_screenshot_hotkey().is_none() {
-        shortcut = row()
-            .key("control")
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(tr("Already in use"))
-                    .key("screenshot-shortcut-conflict")
-                    .font(DESCRIPTION)
-                    .color(p.danger()),
-            )
-            .child(shortcut);
-    }
-    let mut rows = vec![
-        fact(p, "screenshot-shortcut", tr("Shortcut"), shortcut),
+    let rows = vec![
+        fact(
+            p,
+            "screenshot-shortcut",
+            tr("Shortcut"),
+            capture_control(ui, p),
+        ),
         fact(
             p,
             "screenshot-record-shortcut",
             tr("Record screen"),
             record_control(ui, p),
         ),
-        folder_row(p, &label, open_at),
+        folder_row_legacy(p, &label, open_at),
     ];
-    // The still-image choices belong to the pane, never the Labs card or a
-    // stable build's card.
-    let show_stills = standalone && crate::dev_build::is_dev_build();
-    if show_stills {
-        rows.insert(2, text_shortcut(ui, p));
-        rows.extend(stills::capture_rows(ui, p));
-    }
-    // Dev folds the auto-close setting into this card instead of a card of
-    // its own; stable keeps the standalone card and this one as it was.
-    if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
-        rows.push(auto_close(ui, p));
-    }
-    let mut body = if standalone {
-        controls::page(p, "screenshots").child(group(p, "capture", tr("Capture"), rows))
-    } else {
-        col().key("screenshots").gap(12.0).child(options(p, rows))
-    };
-    if show_stills {
-        body = body
-            .child(group(p, "image", tr("Image"), stills::image_rows(ui, p)))
-            .child(group(
-                p,
-                "window-screenshots",
-                tr("Window screenshots"),
-                stills::window_rows(ui, p),
-            ));
-    }
+    let mut body = col().key("screenshots").gap(12.0).child(options(p, rows));
     if let Some(error) = &ui.screenshot_folder.error {
         body = body.child(note("screenshot-folder-error", error, p.danger()));
     } else if let Some((failed, error)) = crate::screenshots::save_error() {
-        // The folder the save meant, which the setting may have left since.
-        let failed = folder_label(&failed);
-        body = body.child(note(
-            "screenshot-save-error",
-            &tr_named(
-                "Couldn't save to {folder}: {error}",
-                &[("folder", failed.as_str()), ("error", error.as_str())],
-            ),
-            p.danger(),
-        ));
+        body = body.child(save_error_note(&failed, &error, p));
     }
-    if system_takes_shortcut {
-        body = body.child(
-            col()
-                .key("system-shortcut")
-                .gap(8.0)
-                .child(
-                    text(tr("macOS takes this shortcut first. Turn off its screenshot shortcuts in Keyboard Shortcuts › Screenshots, or choose another"))
-                        .key("copy")
-                        .font(DESCRIPTION)
-                        .color(p.muted())
-                        .wrap(),
-                )
-                .child(row().key("actions").child(button(
-                    p,
-                    "open-keyboard-settings",
-                    tr("Open Keyboard Settings"),
-                    ButtonKind::Secondary,
-                    |_, _| open_keyboard_settings(),
-                ))),
-        );
+    if crate::screenshots::system_takes_shortcut() {
+        body = body.child(system_shortcut_notice(p, false));
     }
     if ui.settings.capture_on() {
-        let rows = recording_rows(ui, p);
-        body = body.child(if standalone {
-            group(p, "recording", tr("Recording"), rows)
-        } else {
+        let rows = recording_rows(ui, p, false);
+        body = body.child({
             let heading = if p.rows_v2 {
                 p.section_label(tr("Recording"))
             } else {
@@ -169,19 +182,92 @@ fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) ->
     body
 }
 
-fn group(p: Paint, key: &str, title: &str, rows: Vec<El>) -> El {
-    if p.rows_v2 {
-        return controls::section(p, key, title, rows);
+fn capture_control(ui: &Ui, p: Paint) -> El {
+    let shortcut = keys_button(ui, p, ShortcutTarget::Screenshot);
+    // Another Hex action may have claimed the chord while the Lab was off.
+    if ui.settings.labs.screenshots && ui.settings.active_screenshot_hotkey().is_none() {
+        row()
+            .key("control")
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(tr("Already in use"))
+                    .key("screenshot-shortcut-conflict")
+                    .font(DESCRIPTION)
+                    .color(p.danger()),
+            )
+            .child(shortcut)
+    } else {
+        shortcut
     }
-    col()
-        .key(key)
-        .gap(METRICS.label_gap)
-        .child(p.section_label(title).mx(METRICS.row_px))
+}
+
+fn after_capture_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    let copy_only = ui.settings.screenshots.copy_only;
+    let description = copy_only.then(|| tr("No file, History, or card"));
+    let mut rows = vec![toggle_row(
+        p,
+        "screenshot-copy-only",
+        tr("Copy only"),
+        description,
+        copy_only,
+        |ui| {
+            ui.update(|settings| {
+                settings.screenshots.copy_only = !settings.screenshots.copy_only;
+            });
+        },
+    )];
+    if copy_only {
+        return rows;
+    }
+    let folder = ui.settings.screenshots.folder();
+    let label = folder_label(&folder);
+    rows.push(folder_row(p, &label, folder));
+    if let Some(error) = &ui.screenshot_folder.error {
+        rows.push(note("screenshot-folder-error", error, p.danger()));
+    } else if let Some((failed, error)) = crate::screenshots::save_error() {
+        // The folder the save meant, which the setting may have left since.
+        rows.push(save_error_note(&failed, &error, p));
+    }
+    rows.push(auto_close(ui, p));
+    rows
+}
+
+fn save_error_note(failed: &Path, error: &str, p: Paint) -> El {
+    let failed = folder_label(failed);
+    note(
+        "screenshot-save-error",
+        &tr_named(
+            "Couldn't save to {folder}: {error}",
+            &[("folder", failed.as_str()), ("error", error)],
+        ),
+        p.danger(),
+    )
+}
+
+fn system_shortcut_notice(p: Paint, inset: bool) -> El {
+    let notice = col()
+        .key("system-shortcut")
+        .gap(8.0)
         .child(
-            controls::card_surface(p, "card")
-                .padding(METRICS.row_px)
-                .child(options(p, rows)),
+            text(tr("macOS takes this shortcut first. Turn off its screenshot shortcuts in Keyboard Shortcuts › Screenshots, or choose another"))
+                .key("copy")
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .wrap(),
         )
+        .child(row().key("actions").child(button(
+            p,
+            "open-keyboard-settings",
+            tr("Open Keyboard Settings"),
+            ButtonKind::Secondary,
+            |_, _| open_keyboard_settings(),
+        )));
+    if inset {
+        notice.px(METRICS.row_px).py(12.0)
+    } else {
+        notice
+    }
 }
 
 fn text_shortcut(ui: &Ui, p: Paint) -> El {
@@ -217,7 +303,7 @@ fn text_shortcut(ui: &Ui, p: Paint) -> El {
     )
 }
 
-fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
+fn folder_controls(p: Paint, label: &str, open_at: PathBuf) -> El {
     let shown = label.to_owned();
     let chooser = Button::new(label)
         .variant(ButtonVariant::Neutral)
@@ -242,29 +328,44 @@ fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
         .on_press(move |ui: &mut Ui| open_folder(ui, &open_at))
         .build(p.k)
         .key("open-screenshot-folder");
+    row()
+        .key("controls")
+        .min_w(0.0)
+        .shrink()
+        .gap(4.0)
+        .center_y()
+        .child(chooser)
+        .child(open)
+}
+
+fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
+    setting_row(
+        p,
+        "screenshot-folder",
+        tr("Saves to"),
+        None,
+        folder_controls(p, label, open_at),
+    )
+}
+
+fn folder_row_legacy(p: Paint, label: &str, open_at: PathBuf) -> El {
     fact(
         p,
         "screenshot-folder",
         tr("Saves to"),
-        row()
-            .key("controls")
-            .min_w(0.0)
-            .shrink()
-            .gap(4.0)
-            .center_y()
-            .child(chooser)
-            .child(open),
+        folder_controls(p, label, open_at),
     )
 }
 
-/// Labs › Screenshot auto-close, on this card in dev builds: a screenshot
+/// Screenshot auto-close, under After capture in dev builds: a screenshot
 /// card left alone closes by itself, as macOS's own thumbnail does. It reads
 /// and writes the same saved preference the standalone stable card did.
 fn auto_close(ui: &Ui, p: Paint) -> El {
-    switch_row(
+    toggle_row(
         p,
         "screenshot-auto-close",
         tr("Auto-close screenshot cards"),
+        None,
         ui.settings.labs.screenshot_auto_close,
         |ui| {
             ui.update(|settings| {
@@ -434,21 +535,29 @@ fn clear_record_shortcut(p: Paint) -> El {
 
 /// How a recording is made: at one pixel a point, its largest size, its
 /// frame rate, its codec, and its quality. Each applies from the next
-/// recording.
-fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
+/// recording. Stable's legacy card keeps its old rows; the dev pane uses the
+/// shared rows.
+fn recording_rows(ui: &Ui, p: Paint, shared: bool) -> Vec<El> {
     use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality};
     let s = &ui.settings.screenshots;
-    let one_x = switch_row(
-        p,
-        "scale-to-1x",
-        tr("Scale Retina to 1x"),
-        s.scale_to_1x,
-        |ui| {
-            ui.update(|settings| {
-                settings.screenshots.scale_to_1x = !settings.screenshots.scale_to_1x;
-            });
-        },
-    );
+    let one_x = if shared {
+        toggle_row(
+            p,
+            "scale-to-1x",
+            tr("Scale Retina to 1x"),
+            None,
+            s.scale_to_1x,
+            toggle_scale_to_1x,
+        )
+    } else {
+        switch_row(
+            p,
+            "scale-to-1x",
+            tr("Scale Retina to 1x"),
+            s.scale_to_1x,
+            toggle_scale_to_1x,
+        )
+    };
     let chosen = s.max_resolution;
     let sizes: Vec<(String, String)> = MaxResolution::ALL
         .iter()
@@ -490,9 +599,16 @@ fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
         .unwrap_or(0);
     vec![
         one_x,
-        fact(p, "max-resolution", tr("Max resolution"), max_resolution),
-        fact(
+        recording_row(
             p,
+            shared,
+            "max-resolution",
+            tr("Max resolution"),
+            max_resolution,
+        ),
+        recording_row(
+            p,
+            shared,
             "frame-rate",
             tr("Frame rate"),
             segmented(p, "frame-rate", &rates, rate, |ui, index| {
@@ -502,8 +618,9 @@ fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 });
             }),
         ),
-        fact(
+        recording_row(
             p,
+            shared,
             "codec",
             tr("Codec"),
             segmented(p, "codec", &codecs, codec, |ui, index| {
@@ -511,8 +628,9 @@ fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 ui.update(|settings| settings.screenshots.record_codec = codec);
             }),
         ),
-        fact(
+        recording_row(
             p,
+            shared,
             "quality",
             tr("Quality"),
             segmented(p, "quality", &qualities, quality, |ui, index| {
@@ -521,6 +639,20 @@ fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
             }),
         ),
     ]
+}
+
+fn toggle_scale_to_1x(ui: &mut Ui) {
+    ui.update(|settings| {
+        settings.screenshots.scale_to_1x = !settings.screenshots.scale_to_1x;
+    });
+}
+
+fn recording_row(p: Paint, shared: bool, key: &str, label: &str, value: El) -> El {
+    if shared {
+        setting_row(p, key, label, None, value)
+    } else {
+        fact(p, key, label, value)
+    }
 }
 
 fn options(p: Paint, rows: Vec<El>) -> El {
@@ -616,9 +748,10 @@ fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
     assert!(screenshots_runtime().find("nav-screenshots").is_none());
 }
 
-/// The still-image options live on the standalone pane in dev builds only:
-/// the Labs card keeps its rows, and a stable build keeps the pane's old
-/// settings. Their controls write the saved choices.
+/// The still-image options and grouped pane live in dev builds only: the
+/// Labs card gives way to a button that opens the pane, while a stable build
+/// keeps the card's rows and the pane's old settings. The controls write the
+/// saved choices.
 #[test]
 fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     use crate::app_settings::ScreenshotFormat;
@@ -626,12 +759,25 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     let labs = screenshots_runtime();
     assert!(
         labs.find("screenshot-format").is_none(),
-        "the Labs card keeps its own rows"
+        "the dev Labs card has no inline still controls"
     );
+    assert!(labs.find("open-screenshots-settings").is_some());
+    assert!(labs.find("choose-screenshot-folder").is_none());
 
     let mut rt = screenshots_pane_runtime();
     for key in [
+        "shortcuts",
+        "capture",
+        "after-capture",
+        "image",
+        "window-screenshots",
+        "recording",
+        "screenshot-shortcut",
+        "screenshot-record-shortcut",
+        "screenshot-text-shortcut",
         "screenshot-format",
+        "screenshot-image-1x",
+        "screenshot-copy-only",
         "screenshot-timer",
         "screenshot-freeze-screen",
         "screenshot-window-background",
@@ -652,6 +798,8 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     assert_eq!(rt.state.settings.screenshots.format, ScreenshotFormat::Png);
     assert!(rt.find("screenshot-jpeg-quality").is_none());
 
+    tap(&mut rt, "screenshot-image-1x");
+    assert!(rt.state.settings.screenshots.image_1x);
     tap(&mut rt, "screenshot-window-wallpaper");
     assert!(rt.state.settings.screenshots.window_wallpaper);
     tap(&mut rt, "screenshot-window-transparent");
@@ -661,18 +809,39 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     assert!(rt.state.settings.screenshots.freeze_screen);
     tap(&mut rt, "screenshot-window-shadow");
     assert!(rt.state.settings.screenshots.window_shadow);
+}
 
-    let _stable = crate::dev_build::pretend_stable();
-    let stable = screenshots_pane_runtime();
+/// Copy only puts a shot on the clipboard alone: the save folder and
+/// auto-close disappear, and the row says there is no file, History entry,
+/// or card; turning it off brings them back.
+#[test]
+fn screenshot_copy_only_hides_the_folder_and_auto_close() {
+    let mut rt = screenshots_pane_runtime();
+    assert!(rt.find("screenshot-folder").is_some());
+    assert!(rt.find("screenshot-auto-close").is_some());
+    assert!(!rt.state.settings.screenshots.copy_only);
+
+    tap(&mut rt, "screenshot-copy-only");
+    assert!(rt.state.settings.screenshots.copy_only);
+    assert!(rt.find("screenshot-folder").is_none());
+    assert!(rt.find("choose-screenshot-folder").is_none());
+    assert!(rt.find("screenshot-auto-close").is_none());
     assert!(
-        stable.find("screenshot-format").is_none(),
-        "a stable build keeps the pane's old settings"
+        rt.find("screenshot-copy-only/copy/description").is_some(),
+        "Copy only explains there is no file, History entry, or card"
     );
+
+    tap(&mut rt, "screenshot-copy-only");
+    assert!(!rt.state.settings.screenshots.copy_only);
+    assert!(rt.find("screenshot-folder").is_some());
+    assert!(rt.find("choose-screenshot-folder").is_some());
+    assert!(rt.find("screenshot-auto-close").is_some());
+    assert!(rt.find("screenshot-copy-only/copy/description").is_none());
 }
 
 #[test]
 fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
-    let mut rt = screenshots_runtime();
+    let mut rt = screenshots_pane_runtime();
     let original = rt.state.settings.capture.hotkey.clone();
     rt.update(|ui, _| {
         ui.settings.capture.enabled = true;
@@ -693,7 +862,7 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
 
 #[test]
 fn screenshot_settings_rows_toggle_from_the_label_without_icons() {
-    let mut rt = screenshots_runtime();
+    let mut rt = screenshots_pane_runtime();
     rt.update(|ui, _| {
         ui.settings.labs.settings_rows = true;
         ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
@@ -709,32 +878,35 @@ fn screenshot_settings_rows_toggle_from_the_label_without_icons() {
     assert_ne!(rt.state.settings.labs.screenshot_auto_close, before);
 }
 
-/// Dev folds the screenshot companions into one Screenshots card, whose
-/// auto-close switch writes the same saved preference, and the old links land
-/// there; stable keeps its three cards and the setting on its own card.
+/// The dev Labs card shows only a button that opens the Screenshots pane;
+/// the pane's auto-close switch writes the existing saved preference, and a
+/// stable build keeps its old card rows and separate companion cards.
 #[test]
-fn dev_folds_auto_close_into_screenshots_and_stable_keeps_the_three_cards() {
+fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
     use crate::labs::Group;
+    use crate::rune_ui::Pane;
     use crate::rune_ui::deep_link;
 
     let mut dev = screenshots_runtime();
     assert!(dev.find("lab-card-screenshots").is_some());
     assert!(
         dev.find("lab-card-screenshot-auto-close").is_none(),
-        "auto-close is on the Screenshots card in dev"
+        "auto-close folds into Screenshots in dev"
     );
     assert!(
         dev.find("lab-card-unified-capture").is_none(),
-        "unified capture is on the Screenshots card in dev"
+        "unified capture folds into Screenshots in dev"
     );
+    assert!(dev.find("screenshot-auto-close").is_none());
+    assert!(dev.find("choose-screenshot-folder").is_none());
+    assert!(dev.find("screenshot-shortcut").is_none());
+    assert!(dev.find("open-screenshots-settings").is_some());
+
+    tap(&mut dev, "open-screenshots-settings");
+    assert_eq!(dev.state.pane, Pane::Screenshots);
+    assert!(!dev.state.labs_open);
     assert!(!dev.state.settings.labs.screenshot_auto_close);
-    let (x, y) = dev
-        .find("screenshot-auto-close/switch")
-        .expect("the auto-close switch on the Screenshots card");
-    dev.pointer_down(x, y);
-    dev.pointer_up(x, y);
-    dev.settle_all();
-    dev.frame(0.0);
+    tap(&mut dev, "screenshot-auto-close/copy/label");
     assert!(
         dev.state.settings.labs.screenshot_auto_close,
         "the switch writes the existing preference"
@@ -759,6 +931,11 @@ fn dev_folds_auto_close_into_screenshots_and_stable_keeps_the_three_cards() {
     assert!(stable.find("lab-card-screenshots").is_some());
     assert!(stable.find("lab-card-screenshot-auto-close").is_some());
     assert!(stable.find("lab-card-unified-capture").is_some());
+    assert!(
+        stable.find("open-screenshots-settings").is_none(),
+        "stable keeps its inline card rows"
+    );
+    assert!(stable.find("choose-screenshot-folder").is_some());
     assert!(
         stable.find("screenshot-auto-close").is_none(),
         "stable keeps the auto-close setting on its own card"

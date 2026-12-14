@@ -64,6 +64,13 @@ pub struct ScreenshotSettings {
     pub window_padding: u32,
     /// A window screenshot keeps the window's shadow.
     pub window_shadow: bool,
+    /// Dev builds: a still screenshot goes only to the clipboard, without
+    /// saving a file in `folder`.
+    pub copy_only: bool,
+    /// Dev builds: a still screenshot keeps one pixel a point, so a Retina
+    /// display shoots at its size in points: a quarter of the pixels.
+    /// Independent of `scale_to_1x`, which is for recordings.
+    pub image_1x: bool,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
     pub scale_to_1x: bool,
@@ -102,6 +109,8 @@ impl Default for ScreenshotSettings {
             window_wallpaper: false,
             window_padding: 0,
             window_shadow: false,
+            copy_only: false,
+            image_1x: false,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
             frame_rate: 60,
@@ -398,6 +407,8 @@ impl ScreenshotSettings {
             still.window_wallpaper = defaults.window_wallpaper;
             still.window_padding = defaults.window_padding;
             still.window_shadow = defaults.window_shadow;
+            still.copy_only = defaults.copy_only;
+            still.image_1x = defaults.image_1x;
         }
         still
     }
@@ -863,6 +874,8 @@ mod tests {
         assert!(!defaults.window_wallpaper);
         assert_eq!(defaults.window_padding, 0);
         assert!(!defaults.window_shadow);
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
 
         // A file saved before these options could be chosen loads their
         // defaults and keeps what it had.
@@ -875,6 +888,8 @@ mod tests {
         assert!(!saved.window_wallpaper);
         assert_eq!(saved.window_padding, 0);
         assert!(!saved.window_shadow);
+        assert!(!saved.copy_only);
+        assert!(!saved.image_1x);
 
         let jpeg = ScreenshotSettings {
             format: ScreenshotFormat::Jpeg,
@@ -914,6 +929,8 @@ mod tests {
             window_wallpaper: true,
             window_padding: 24,
             window_shadow: true,
+            copy_only: true,
+            image_1x: true,
             scale_to_1x: true,
             frame_rate: 30,
             quality: RecordingQuality::Low,
@@ -937,6 +954,8 @@ mod tests {
             assert!(!still.window_wallpaper);
             assert_eq!(still.window_padding, 0);
             assert!(!still.window_shadow);
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
 
             // Every preference stable had before these options is kept.
             assert_eq!(still.folder, saved.folder);
@@ -949,6 +968,57 @@ mod tests {
             assert_eq!(still.text_hotkey, saved.text_hotkey);
             assert_eq!(still.record_microphone, saved.record_microphone);
             assert_eq!(still.record_system_audio, saved.record_system_audio);
+        }
+    }
+
+    #[test]
+    fn copy_only_and_image_1x_are_still_options_independent_of_recording_scale_to_1x() {
+        let defaults = ScreenshotSettings::default();
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
+        assert!(!defaults.scale_to_1x);
+
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"copy_only":true,"image_1x":true,"scale_to_1x":true}"#)
+                .unwrap();
+        assert!(saved.copy_only);
+        assert!(saved.image_1x);
+        assert!(saved.scale_to_1x);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["copy_only"], true);
+        assert_eq!(json["image_1x"], true);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            saved
+        );
+
+        // The recording's 1x choice never turns on a still's.
+        let recording_only: ScreenshotSettings =
+            serde_json::from_str(r#"{"scale_to_1x":true}"#).unwrap();
+        assert!(!recording_only.copy_only);
+        assert!(!recording_only.image_1x);
+        assert!(recording_only.scale_to_1x);
+
+        // A still's 1x choice never changes the recording's.
+        let still_only = ScreenshotSettings {
+            image_1x: true,
+            ..ScreenshotSettings::default()
+        };
+        assert!(still_only.image_1x);
+        assert!(!still_only.scale_to_1x);
+
+        let dev = saved.for_still();
+        assert!(dev.copy_only);
+        assert!(dev.image_1x);
+        assert!(dev.scale_to_1x);
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
+            assert!(still.scale_to_1x, "stable keeps the recording option");
         }
     }
 

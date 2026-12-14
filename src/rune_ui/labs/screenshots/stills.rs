@@ -1,7 +1,7 @@
-//! Labs › Screenshots' still-image options: what a shot is saved as, the
-//! timer and screen freeze, and how a window shot is framed. These show on
-//! the standalone Screenshots pane in dev builds, never on the Labs card or a
-//! stable build.
+//! Labs › Screenshots' still-image options: what a shot is saved as, how
+//! Retina shots are scaled, the timer and screen freeze, and how a window
+//! shot is framed. These show on the Screenshots pane in dev builds, never on
+//! the Labs card or a stable build.
 
 use rune::{Cursor, El, col, el, icon, row, text};
 use rune_theme_opencode::icons::{CHECK, CHEVRON_GRABBER_VERTICAL};
@@ -31,9 +31,22 @@ pub(super) fn capture_rows(ui: &Ui, p: Paint) -> Vec<El> {
     vec![timer_row(p, still.timer_seconds), freeze_row(ui, p)]
 }
 
-/// What a still is saved as, and a JPEG's quality while JPEG is chosen.
+/// A still's pixel scale, what it is saved as, and a JPEG's quality while
+/// JPEG is chosen.
 pub(super) fn image_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let still = &ui.settings.screenshots;
+    let one_x = toggle_row(
+        p,
+        "screenshot-image-1x",
+        tr("Scale Retina to 1x"),
+        None,
+        still.image_1x,
+        |ui| {
+            ui.update(|settings| {
+                settings.screenshots.image_1x = !settings.screenshots.image_1x;
+            });
+        },
+    );
     let selected = ScreenshotFormat::ALL
         .iter()
         .position(|format| *format == still.format)
@@ -52,13 +65,10 @@ pub(super) fn image_rows(ui: &Ui, p: Paint) -> Vec<El> {
     );
     let description = (still.format == ScreenshotFormat::Jpeg)
         .then(|| tr("JPEG files fill transparent areas with white"));
-    let mut rows = vec![setting_row(
-        p,
-        "screenshot-format",
-        tr("Format"),
-        description,
-        format,
-    )];
+    let mut rows = vec![
+        one_x,
+        setting_row(p, "screenshot-format", tr("Format"), description, format),
+    ];
     if still.format == ScreenshotFormat::Jpeg {
         rows.push(quality_row(ui, p));
     }
@@ -76,7 +86,7 @@ pub(super) fn window_rows(ui: &Ui, p: Paint) -> Vec<El> {
             p,
             "screenshot-window-shadow",
             tr("Window shadow"),
-            Some(tr("Keep the window's shadow")),
+            None,
             still.window_shadow,
             |ui| {
                 ui.update(|settings| {
@@ -135,16 +145,13 @@ fn timer_label(seconds: u32) -> String {
 
 fn freeze_row(ui: &Ui, p: Paint) -> El {
     let still = &ui.settings.screenshots;
-    let description = if still.timer_seconds == 0 {
-        tr("Freeze the display while selecting an area or full screen")
-    } else {
-        tr("Not used while a timer is set; delayed shots take the live screen")
-    };
+    let description = (still.timer_seconds != 0)
+        .then(|| tr("Not used while a timer is set; delayed shots take the live screen"));
     toggle_row(
         p,
         "screenshot-freeze-screen",
         tr("Freeze screen"),
-        Some(description),
+        description,
         still.freeze_screen,
         |ui| {
             ui.update(|settings| {

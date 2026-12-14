@@ -85,6 +85,7 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         options_open: false,
         over: false,
         act: noop,
+        freeze_display: None,
     }
 }
 

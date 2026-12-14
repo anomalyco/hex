@@ -7,21 +7,54 @@
 //! still holds. A window pick, a recording, and Annotate never take a frozen
 //! frame, and a session that outlives its capture stores nothing stale.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 use crate::capture_host::CaptureTarget;
 
 /// One frozen display: the pixels ScreenCaptureKit took and the global frame
 /// in points they cover.
-pub(super) struct Frozen {
-    pub(super) display_id: u32,
-    pub(super) frame: [f64; 4],
-    pub(super) image: capture_core::Image,
+pub(super) struct Pending {
+    display_id: u32,
+    frame: [f64; 4],
+    image: mpsc::Receiver<anyhow::Result<rune::Pixels>>,
+}
+
+impl Pending {
+    /// The capture worker can outlive the picker. Never wait on the event tap
+    /// or substitute a live image if an early selection beats the frozen frame.
+    pub(super) fn resolve(
+        self,
+        display: u32,
+        bounds: [f64; 4],
+        target: CaptureTarget,
+    ) -> anyhow::Result<(capture_core::Image, f64)> {
+        anyhow::ensure!(
+            self.display_id == display && same_frame(self.frame, bounds),
+            "display changed during selection"
+        );
+        let pixels = self.image.recv_timeout(Duration::from_secs(5))??;
+        let rect = match target {
+            CaptureTarget::Area { rect } => rect,
+            CaptureTarget::Display { .. } => self.frame,
+            _ => anyhow::bail!("unexpected frozen target"),
+        };
+        // Borrow the same buffer Rune displays. Only the selected rows are copied.
+        pixels
+            .with_rgba(|w, h, rgba| {
+                let image = crop_pixels(w, h, rgba, self.frame, rect)?;
+                Some((image, f64::from(w) / self.frame[2]))
+            })
+            .flatten()
+            .ok_or_else(|| anyhow::anyhow!("invalid frozen selection"))
+    }
 }
 
 struct Session {
     id: u64,
-    frozen: Option<Frozen>,
+    token: u64,
+    pending: Pending,
 }
 
 fn current() -> MutexGuard<'static, Option<Session>> {
@@ -29,68 +62,72 @@ fn current() -> MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Starts freezing the display under `at` for picker session `id`. `ready`
-/// runs on the capture thread once the display's pixels are in hand and the
-/// session is still open, so the picker can show them.
-///
-/// Repeated calls for the same picker keep the original frame.
-pub(super) fn start(id: u64, at: [f64; 2], ready: impl FnOnce(u32, rune::Pixels) + Send + 'static) {
+fn same_frame(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01)
+}
+
+/// An obsolete capture loses its receiver when the display changes. The
+/// token also fences a preview already queued on the main thread.
+pub(super) fn start(
+    id: u64,
+    display_id: u32,
+    frame: [f64; 4],
+    ready: impl FnOnce(u64, u32, [f64; 4], rune::Pixels) + Send + 'static,
+) -> u64 {
+    static TOKEN: AtomicU64 = AtomicU64::new(1);
+    let (send, image) = mpsc::sync_channel(1);
+    let mut session = current();
+    if let Some(previous) = session.as_ref()
+        && previous.id == id
+        && previous.pending.display_id == display_id
+        && same_frame(previous.pending.frame, frame)
     {
-        let mut session = current();
-        if session.as_ref().is_some_and(|s| s.id == id) {
-            return;
-        }
-        *session = Some(Session { id, frozen: None });
+        return previous.token;
     }
+    let token = TOKEN.fetch_add(1, Ordering::Relaxed);
+    *session = Some(Session {
+        id,
+        token,
+        pending: Pending {
+            display_id,
+            frame,
+            image,
+        },
+    });
+    drop(session);
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-freeze".into())
         .spawn(move || {
-            let Some(display) = display_at(at) else {
-                cancel(id);
-                return;
-            };
-            let source = capture_core::Source::Display(display.id);
-            let image = match capture_core::screenshot_with(
-                &source,
+            let result = capture_core::screenshot_with(
+                &capture_core::Source::Display(display_id),
                 &super::take::exclusions(),
                 None,
                 false,
-            ) {
-                Ok(image) => image,
-                Err(error) => {
-                    tracing::debug!(%error, "could not freeze the screenshot picker's display");
-                    cancel(id);
-                    return;
-                }
-            };
-            let pixels = rune::Pixels::from_rgba(image.width, image.height, image.rgba.clone());
-            let mut session = current();
-            let Some(active) = session.as_mut().filter(|s| s.id == id) else {
-                return;
-            };
-            active.frozen = Some(Frozen {
-                display_id: display.id,
-                frame: display.frame,
-                image,
-            });
-            drop(session);
-            ready(display.id, pixels);
+            )
+            .map(|image| rune::Pixels::from_rgba(image.width, image.height, image.rgba))
+            .map_err(anyhow::Error::from);
+            let preview = result.as_ref().ok().cloned();
+            if send.send(result).is_ok()
+                && let Some(pixels) = preview
+            {
+                ready(token, display_id, frame, pixels);
+            }
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start freezing the screenshot picker's display");
-        cancel(id);
     }
+    token
 }
 
 /// Move the frame to the worker. Never crop a 5K frame on the event tap.
-pub(super) fn take(id: u64, target: CaptureTarget) -> Option<Frozen> {
+pub(super) fn take(id: u64, target: CaptureTarget) -> Option<Pending> {
     if !matches!(
         target,
         CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
     ) {
         return None;
     }
-    current().as_mut().filter(|s| s.id == id)?.frozen.take()
+    current().take_if(|s| s.id == id).map(|s| s.pending)
 }
 
 /// Releases everything session `id` froze, including frames a worker is still
@@ -114,6 +151,16 @@ pub(super) fn crop(
     display_frame: [f64; 4],
     rect: [f64; 4],
 ) -> Option<capture_core::Image> {
+    crop_pixels(image.width, image.height, &image.rgba, display_frame, rect)
+}
+
+fn crop_pixels(
+    w: u32,
+    h: u32,
+    bytes: &[u8],
+    display_frame: [f64; 4],
+    rect: [f64; 4],
+) -> Option<capture_core::Image> {
     let [dx, dy, dw, dh] = display_frame;
     let [x, y, width, height] = rect;
     if !display_frame.into_iter().chain(rect).all(f64::is_finite)
@@ -124,16 +171,10 @@ pub(super) fn crop(
     {
         return None;
     }
-    if image.width == 0
-        || image.height == 0
-        || image.rgba.len()
-            != (image.width as usize)
-                .checked_mul(image.height as usize)?
-                .checked_mul(4)?
-    {
+    if w == 0 || h == 0 || bytes.len() != (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
         return None;
     }
-    let (image_w, image_h) = (f64::from(image.width), f64::from(image.height));
+    let (image_w, image_h) = (f64::from(w), f64::from(h));
     let sx = image_w / dw;
     let sy = image_h / dh;
     if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
@@ -147,12 +188,12 @@ pub(super) fn crop(
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
-    let stride = image.width as usize * 4;
+    let stride = w as usize * 4;
     let row_len = (x1 - x0) as usize * 4;
     let mut rgba = Vec::with_capacity(row_len * (y1 - y0) as usize);
     for row in y0..y1 {
         let start = row as usize * stride + x0 as usize * 4;
-        rgba.extend_from_slice(&image.rgba[start..start + row_len]);
+        rgba.extend_from_slice(&bytes[start..start + row_len]);
     }
     Some(capture_core::Image {
         width: x1 - x0,
@@ -161,14 +202,42 @@ pub(super) fn crop(
     })
 }
 
-fn display_at(at: [f64; 2]) -> Option<scrawl_capture::screens::Screen> {
-    let displays = scrawl_capture::screens::displays();
-    scrawl_capture::screens::index_at(&displays, at).map(|index| displays[index])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_pick_uses_the_original_capture_and_never_recaptures_on_failure() {
+        let frame = [0.0, 0.0, 4.0, 2.0];
+        let target = CaptureTarget::Area {
+            rect: [1.0, 0.0, 2.0, 2.0],
+        };
+        let (send, receiver) = mpsc::sync_channel(1);
+        let pending = Pending {
+            display_id: 7,
+            frame,
+            image: receiver,
+        };
+        let worker = std::thread::spawn(move || pending.resolve(7, frame, target));
+        let original = image(8, 4);
+        let expected = crop(&original, frame, [1.0, 0.0, 2.0, 2.0]).unwrap();
+        send.send(Ok(rune::Pixels::from_rgba(8, 4, original.rgba)))
+            .unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), (expected, 2.0));
+        for display in [7, 8] {
+            let (send, image) = mpsc::sync_channel(1);
+            send.send(Err(anyhow::anyhow!("capture failed"))).unwrap();
+            assert!(
+                Pending {
+                    display_id: 7,
+                    frame,
+                    image
+                }
+                .resolve(display, frame, target)
+                .is_err()
+            );
+        }
+    }
 
     /// `width` × `height` pixels whose red and green channels name their
     /// column and row, so a cut's origin and size are both visible.

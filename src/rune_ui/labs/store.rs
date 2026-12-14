@@ -160,6 +160,14 @@ fn search_fold() -> rune_kit::search::Fold {
 fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
+        || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
+            && crate::dev_build::is_dev_build()
+            && [
+                crate::labs::Feature::ScreenshotAutoClose,
+                crate::labs::Feature::UnifiedCapture,
+            ]
+            .iter()
+            .any(|feature| fold.contains(tr(feature.title()), query)))
         || [row.title, row.about.as_ref(), note, group::name(row.group)]
             .iter()
             .any(|copy| fold.contains(copy, query))

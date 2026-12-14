@@ -130,6 +130,8 @@ mod tests {
                 "screenshots.window_wallpaper",
                 "screenshots.window_padding",
                 "screenshots.window_shadow",
+                "screenshots.copy_only",
+                "screenshots.image_1x",
                 "screenshots.text_hotkey",
             ] {
                 let key = keys().find(|key| key.key == name).expect(name);

@@ -86,7 +86,7 @@ hex
 │   ├── send <capture> [--to <session>] [--always]  send it to an OpenCode session
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
-├── screenshot [--pick]           Labs (macOS): capture the display under the pointer immediately and print the image path; --pick opens the interactive picker and honors the screenshot timer
+├── screenshot [--pick]           Labs (macOS): capture the display under the pointer and print the path (or confirm the copy with screenshots.copy_only); --pick opens the picker and honors the timer
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now

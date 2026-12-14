@@ -35,8 +35,11 @@ it pastes.
   **Copy**, **Save** or **Send to…** in the editor. The original file and
   the initial clipboard copy still contain those details.
   In dev builds, enabling the Lab adds **Screenshots** to the sidebar.
-  Choose lossless PNG or set the quality for JPEG. Both keep the display's
-  native resolution. For window shots, choose a wallpaper or transparent
+  Choose lossless PNG or set the quality for JPEG. Both default to native
+  pixels. **Scale Retina to 1x** under Image saves one pixel per point
+  without changing recording resolution. **Copy only** skips the file,
+  thumbnail and History entry, so paste the image directly instead of
+  opening it in the editor. For window shots, choose a wallpaper or transparent
   background, padding and shadow. Use PNG to keep transparency.
   Freeze the screen to select an area or full display from a still frame.
   With a timer, Hex captures the live screen after the delay instead.

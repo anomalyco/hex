@@ -1318,6 +1318,8 @@ mod tests {
             "screenshots.window_wallpaper",
             "screenshots.window_padding",
             "screenshots.window_shadow",
+            "screenshots.copy_only",
+            "screenshots.image_1x",
             "screenshots.scale_to_1x",
             "screenshots.max_resolution",
             "screenshots.frame_rate",

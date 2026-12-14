@@ -55,6 +55,7 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
+                let still = settings.for_still();
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
@@ -72,6 +73,8 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         system_audio: settings.record_system_audio,
                         over: false,
                         act,
+                        freeze_display: (still.freeze_screen && still.timer_seconds == 0)
+                            .then_some(freeze_display),
                     }),
                     crate::desktop::i18n::tr("Full screen"),
                 )
@@ -88,12 +91,6 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                     },
                 )
             };
-            let freeze = bar
-                .as_ref()
-                .is_some_and(|bar| bar.purpose != Purpose::Record);
-            if freeze {
-                start_freeze(id);
-            }
             drop(state);
             if is_unified && annotate {
                 spawn_microphone_load(id);
@@ -102,22 +99,28 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
         });
 }
 
-/// Freezes the display under the pointer for still shot `id`, so the picker
-/// shows the pixels the shot will save. A timer shoots live later, and a
-/// recording never freezes.
-fn start_freeze(id: u64) {
-    let still = crate::app_settings::screenshot_settings().for_still();
-    if !still.freeze_screen || still.timer_seconds != 0 {
-        return;
-    }
+/// Freezes `display_id` for picker session `id`, so the picker shows the
+/// pixels the shot will save and a pick resolves that same capture. A timer
+/// shoots live later, and a recording never asks for a freeze.
+fn freeze_display(id: u64, display_id: u32, frame: [f64; 4]) -> u64 {
     let Some(overlays) = super::OVERLAYS.get() else {
-        return;
+        return 0;
     };
+    // Serialize registration with picker_take/cancel. A late placement
+    // callback must never retain a screen after its session closed.
+    let front = super::front();
+    if !front.picker_current(id) {
+        return 0;
+    }
     let picker = overlays.picker.clone();
-    let at = scrawl_capture::screens::pointer().unwrap_or_default();
-    super::freeze::start(id, at, move |display_id, pixels| {
-        picker.set_frozen_if(id, FrozenDisplay::new(display_id, pixels));
-    });
+    super::freeze::start(
+        id,
+        display_id,
+        frame,
+        move |token, display_id, frame, pixels| {
+            picker.set_frozen_if(id, token, FrozenDisplay::new(display_id, frame, pixels));
+        },
+    )
 }
 
 pub(super) fn spawn_microphone_load(id: u64) {
@@ -171,11 +174,6 @@ fn show_purpose(id: u64, purpose: Purpose) {
         overlays
             .picker
             .set_bar_purpose_if(id, purpose, move || super::front().picker_current(id));
-    }
-    if purpose != Purpose::Record {
-        // A picker opened for a recording starts its freeze only when it
-        // turns to stills, from the screen it is aiming at now.
-        start_freeze(id);
     }
 }
 

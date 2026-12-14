@@ -36,7 +36,7 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 
 # Vision may initialize its recognition models on the first request.
 [[profile.default.overrides]]
-filter = "test(screenshot_ocr::tests::vision_reads_the_settings_fixture)"
+filter = "test(screenshot_ocr::tests::)"
 slow-timeout = { period = "45s", terminate-after = 2 }
 
 # CI runners are slower and render on software Vulkan.

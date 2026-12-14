@@ -1085,6 +1085,8 @@ mod tests {
             "screenshots.freeze_screen",
             "screenshots.window_wallpaper",
             "screenshots.window_shadow",
+            "screenshots.copy_only",
+            "screenshots.image_1x",
         ] {
             let change = apply(&settings, name, "on", &rules()).unwrap();
             let saved = serde_json::to_value(&change.settings).unwrap();
@@ -1125,6 +1127,8 @@ mod tests {
                 "screenshots.window_wallpaper",
                 "screenshots.window_padding",
                 "screenshots.window_shadow",
+                "screenshots.copy_only",
+                "screenshots.image_1x",
                 "screenshots.text_hotkey",
             ] {
                 let error = unavailable(name).expect(name);

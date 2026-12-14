@@ -150,6 +150,10 @@ impl RecordOption {
     }
 }
 
+/// Requests a frozen still for session `id` on `display_id` with `frame`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) type FreezeDisplay = fn(u64, u32, [f64; 4]) -> u64;
+
 /// The unified capture bar's state inside [`PickerState`].
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone)]
@@ -166,6 +170,9 @@ pub(crate) struct Bar {
     pub options_open: bool,
     pub over: bool,
     pub act: fn(BarAction),
+    /// Requests a frozen still for session `id` on `display_id`; `None` when
+    /// screen freeze is off or a timer shoots live.
+    pub freeze_display: Option<FreezeDisplay>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -213,6 +220,7 @@ impl PickerState {
         self.session_id = id;
         self.menu_open = false;
         self.frozen = None;
+        self.freeze_token = 0;
         self.shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -226,6 +234,11 @@ impl PickerState {
         // the host's poll cannot advance its fade in this same update/frame.
         if self.unified.is_some() {
             super::poll(self, self.now, tx);
+            // A rapid reopen can reuse the same placement while the previous
+            // picker is closing. The new session still needs its own pixels.
+            if self.freeze_token == 0 {
+                self.request_freeze();
+            }
         } else {
             self.restage();
         }
@@ -341,16 +354,14 @@ impl super::PickerOverlay {
         });
     }
 
-    /// Shows the display frozen for session `id` behind the picker if that
-    /// session is still open, replacing an older display's frame.
+    /// Shows the display frozen for session `id` and capture `token` behind
+    /// the picker only while it is still the current display's request.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_frozen_if(&self, id: u64, frozen: super::FrozenDisplay) {
+    pub(crate) fn set_frozen_if(&self, id: u64, token: u64, frozen: super::FrozenDisplay) {
         self.overlay.update(move |s, tx| {
-            if s.session_id != id || s.want.is_none() {
-                return;
+            if s.accept_frozen(id, token, frozen) {
+                tx.instant();
             }
-            s.frozen = Some(frozen);
-            tx.instant();
         });
     }
 
@@ -435,6 +446,7 @@ impl super::PickerOverlay {
                 if let Some(pointer) = s.aim.as_ref().and_then(|a| a.pointer) {
                     s.camera.set(s.pointer_offset(pointer));
                 }
+                s.request_freeze();
                 s.dock_bar();
                 tx.animated();
             }

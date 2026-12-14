@@ -21,6 +21,7 @@ pub(crate) mod narration;
 mod permission;
 mod picker;
 mod recording;
+mod resolution;
 pub(crate) mod save;
 mod shift;
 pub(crate) mod system_shortcut;
@@ -118,7 +119,15 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     dim::install(app);
     timer::install(app);
     let _ = OVERLAYS.set(Overlays { picker, thumbnail });
+    warm_text();
     crate::capture_host::on_clip_written(recording::written);
+}
+
+/// Only warm inside a live app with Screenshots enabled, never for CLI reads.
+fn warm_text() {
+    if crate::dev_build::is_dev_build() && OVERLAYS.get().is_some() && crate::labs::screenshots() {
+        crate::screenshot_ocr::prewarm();
+    }
 }
 
 /// Follows `capture.show_overlays_in_recordings` on the screenshot picker.
@@ -320,6 +329,7 @@ pub(crate) fn reconcile_settings() {
         toolbar::close();
         return;
     }
+    warm_text();
     let unified_on = crate::labs::unified_capture();
     let can_capture = unified::can_capture();
     if !can_capture {
@@ -444,7 +454,22 @@ fn picked(action: Action) {
     finish_pick(purpose, target, frozen);
 }
 
-fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<freeze::Frozen>) {
+fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<freeze::Pending>) {
+    let still = crate::app_settings::screenshot_settings().for_still();
+    if purpose != picker::Purpose::Record
+        && still.freeze_screen
+        && still.timer_seconds == 0
+        && matches!(
+            target,
+            CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
+        )
+        && frozen.is_none()
+    {
+        // An early Return can beat display placement. Don't silently take a
+        // live frame when the user asked to freeze the screen.
+        crate::feedback::play(crate::feedback::Tone::Error);
+        return;
+    }
     if purpose == picker::Purpose::Text {
         take::copy_text(target, frozen);
         return;
@@ -465,9 +490,7 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<f
         }
         return;
     }
-    let delay = crate::app_settings::screenshot_settings()
-        .for_still()
-        .timer_seconds;
+    let delay = still.timer_seconds;
     if delay > 0 {
         timer::start(target, delay);
         return;
@@ -482,7 +505,7 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<f
 }
 
 /// `hex screenshot`: the whole display under the pointer, at once.
-pub(crate) fn shoot_display() -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn shoot_display() -> anyhow::Result<Option<std::path::PathBuf>> {
     anyhow::ensure!(crate::labs::screenshots(), "Labs › Screenshots is off");
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
     take::take(
@@ -496,7 +519,11 @@ fn shoot(target: CaptureTarget, started: std::time::Instant) {
     shoot_frame(target, started, None);
 }
 
-fn shoot_frame(target: CaptureTarget, started: std::time::Instant, frozen: Option<freeze::Frozen>) {
+fn shoot_frame(
+    target: CaptureTarget,
+    started: std::time::Instant,
+    frozen: Option<freeze::Pending>,
+) {
     match take::take(target, started, frozen) {
         Ok(_) => {}
         Err(error) => {

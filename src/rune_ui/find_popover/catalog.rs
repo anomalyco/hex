@@ -471,16 +471,45 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     if Pane::Screenshots.shown(ui) {
         let pane = Pane::Screenshots;
         for (key, label) in [
-            ("screenshot-shortcut", "Shortcut"),
+            ("screenshot-shortcut", "Screenshot"),
             ("screenshot-record-shortcut", "Record screen"),
             ("screenshot-text-shortcut", "Copy text"),
-            ("screenshot-folder", "Saves to"),
+        ] {
+            add(pane, key, Some(tr("Shortcuts")), tr(label), "");
+        }
+        for (key, label) in [
             ("screenshot-timer", "Timer"),
             ("screenshot-freeze-screen", "Freeze screen"),
-            ("screenshot-auto-close", "Auto-close screenshot cards"),
         ] {
             add(pane, key, Some(tr("Capture")), tr(label), "");
         }
+        let copy_only = ui.settings.screenshots.copy_only;
+        add(
+            pane,
+            "screenshot-copy-only",
+            Some(tr("After capture")),
+            tr("Copy only"),
+            if copy_only {
+                tr("No file, History, or card")
+            } else {
+                ""
+            },
+        );
+        if !copy_only {
+            for (key, label) in [
+                ("screenshot-folder", "Saves to"),
+                ("screenshot-auto-close", "Auto-close screenshot cards"),
+            ] {
+                add(pane, key, Some(tr("After capture")), tr(label), "");
+            }
+        }
+        add(
+            pane,
+            "screenshot-image-1x",
+            Some(tr("Image")),
+            tr("Scale Retina to 1x"),
+            "",
+        );
         add(
             pane,
             "screenshot-format",

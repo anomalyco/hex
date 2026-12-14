@@ -20,6 +20,8 @@ pub(crate) mod bar_place;
 mod canvas;
 mod frozen;
 #[cfg(all(test, target_os = "macos"))]
+mod frozen_tests;
+#[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
 mod presentation;
 pub(crate) mod unified;
@@ -500,6 +502,8 @@ pub(crate) struct PickerState {
     /// The display a still shot froze at open, drawn behind Area and Full
     /// screen picks.
     frozen: Option<frozen::FrozenDisplay>,
+    /// Capture token of the latest freeze request; stale deliveries never draw.
+    freeze_token: u64,
     scene: Scene,
     /// Where an empty target closes onto, and grows from.
     rest: [f32; 2],
@@ -542,6 +546,7 @@ impl PickerState {
             want: None,
             aim: None,
             frozen: None,
+            freeze_token: 0,
             scene: Scene::default(),
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
@@ -614,7 +619,9 @@ impl PickerState {
         let aim = self.aim.as_ref()?;
         let bar = self.unified.as_ref()?;
         let frozen = self.frozen.as_ref()?;
-        frozen::shown(aim.mode, bar.purpose, aim.display_id, frozen.display_id).then_some(frozen)
+        (frozen::shown(aim.mode, bar.purpose, aim.display_id, frozen.display_id)
+            && frozen.matches(aim.display))
+        .then_some(frozen)
     }
 
     /// Moves the scene to the aim. True when it changed.
@@ -808,6 +815,14 @@ impl PickerState {
         if !fresh {
             return false;
         }
+        if self
+            .frozen
+            .as_ref()
+            .is_some_and(|frozen| Some(frozen.display_id) != display_id || !frozen.matches(display))
+        {
+            self.frozen = None;
+            self.freeze_token = 0;
+        }
         // Windows listed at another display's scale are in other points.
         let windows = self
             .aim
@@ -857,6 +872,7 @@ impl PickerState {
         } else {
             Lifecycle::Opening
         };
+        self.request_freeze();
         self.looked = self.now;
         tx.instant();
         tx.wake_after(Duration::ZERO);
@@ -918,6 +934,7 @@ impl PickerState {
                     overlay.set_input(OverlayInput::None);
                 }
                 self.frozen = None;
+                self.freeze_token = 0;
                 self.clear_shared();
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));

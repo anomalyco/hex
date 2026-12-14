@@ -252,13 +252,22 @@ pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// one, so a paste into a chat gets the picture and a paste into Finder
 /// the file.
 pub(crate) fn copy(bytes: &[u8], file: Option<&Path>) -> anyhow::Result<()> {
+    copy_to(
+        &objc2_app_kit::NSPasteboard::generalPasteboard(),
+        bytes,
+        file,
+    )
+}
+
+pub(super) fn copy_to(
+    pasteboard: &objc2_app_kit::NSPasteboard,
+    bytes: &[u8],
+    file: Option<&Path>,
+) -> anyhow::Result<()> {
     use objc2::runtime::ProtocolObject;
-    use objc2_app_kit::{
-        NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
-    };
+    use objc2_app_kit::{NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG};
     use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
-    let pasteboard = NSPasteboard::generalPasteboard();
     let item = NSPasteboardItem::new();
     // SAFETY: the pasteboard type constants are AppKit statics.
     let (png_type, file_type) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeFileURL) };
