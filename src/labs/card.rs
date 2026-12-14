@@ -132,6 +132,7 @@ impl Feature {
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
             Self::SidebarSearch => "Inline settings search in sidebar",
+            Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
         }
     }
 
@@ -502,6 +503,9 @@ impl Feature {
             }
             Self::SidebarSearch => {
                 "Type in the sidebar to search every setting. Results replace the sidebar until you clear them"
+            }
+            Self::ToggleStopImmediately => {
+                "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
             }
         }
     }
