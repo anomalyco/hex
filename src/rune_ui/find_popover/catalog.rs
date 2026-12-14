@@ -467,6 +467,29 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             }
         }
     }
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if Pane::Screenshots.shown(ui) {
+        let pane = Pane::Screenshots;
+        for (key, label) in [
+            ("screenshot-shortcut", "Shortcut"),
+            ("screenshot-record-shortcut", "Record screen"),
+            ("screenshot-folder", "Saves to"),
+            ("screenshot-auto-close", "Auto-close screenshot cards"),
+        ] {
+            add(pane, key, Some(tr("Capture")), tr(label), "");
+        }
+        if ui.settings.capture_on() {
+            for (key, label) in [
+                ("scale-to-1x", "Scale Retina to 1x"),
+                ("max-resolution", "Max resolution"),
+                ("frame-rate", "Frame rate"),
+                ("codec", "Codec"),
+                ("quality", "Quality"),
+            ] {
+                add(pane, key, Some(tr("Recording")), tr(label), "");
+            }
+        }
+    }
     // Labs › New settings layout: General's rows by the lab's names and
     // groups, so a result reads as the row it lands on.
     if general::rows_v2(ui) {

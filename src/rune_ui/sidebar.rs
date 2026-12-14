@@ -72,6 +72,10 @@ pub(super) enum Pane {
     /// when Labs › Screenshots is on) and its settings, switched in the header.
     #[cfg(hex_capture)]
     Annotate,
+    /// Screenshots' own pane (macOS, dev builds, while unified capture folds
+    /// into Labs › Screenshots), below Annotate.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    Screenshots,
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
     /// its Labs toggle is on).
     VoiceFilter,
@@ -113,6 +117,16 @@ impl Pane {
             Pane::VoiceFilter => caps.fun && fun::running(ui),
             #[cfg(hex_capture)]
             Pane::Annotate => ui.platform.scrawl.is_some(),
+            // Only where dev's unified capture folds into Labs › Screenshots,
+            // saved on. It reads the Lab's saved switch rather than
+            // `capture.enabled`, and needs Scrawl like Annotate does.
+            #[cfg(all(target_os = "macos", hex_capture))]
+            Pane::Screenshots => {
+                ui.platform.scrawl.is_some()
+                    && crate::labs::Feature::UnifiedCapture.card_owner()
+                        == crate::labs::Feature::Screenshots
+                    && crate::labs::Feature::Screenshots.saved_on(&ui.settings)
+            }
             _ => true,
         }
     }
@@ -126,6 +140,8 @@ impl Pane {
             Pane::Meetings => tr("Meetings"),
             #[cfg(hex_capture)]
             Pane::Annotate => tr("Annotate"),
+            #[cfg(all(target_os = "macos", hex_capture))]
+            Pane::Screenshots => tr("Screenshots"),
             Pane::VoiceFilter => tr("Voice Filter"),
             Pane::HudLab => "HUD Lab",
             Pane::Activity => tr("Activity"),
@@ -142,6 +158,8 @@ impl Pane {
             Pane::Meetings => "nav-meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "nav-annotate",
+            #[cfg(all(target_os = "macos", hex_capture))]
+            Pane::Screenshots => "nav-screenshots",
             Pane::VoiceFilter => "nav-voice-filter",
             Pane::HudLab => "nav-hud-lab",
             Pane::Activity => "nav-activity",
@@ -158,6 +176,8 @@ impl Pane {
             Pane::Meetings => &MEETINGS_ICON,
             #[cfg(hex_capture)]
             Pane::Annotate => &SCRAWL_ICON,
+            #[cfg(all(target_os = "macos", hex_capture))]
+            Pane::Screenshots => &icons::CAMERA,
             Pane::VoiceFilter => &VOICE_FILTER_ICON,
             Pane::HudLab => &HUD_LAB_ICON,
             Pane::Activity => &ACTIVITY_ICON,

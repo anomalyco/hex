@@ -1523,6 +1523,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             scrawl::header_actions(ui, p),
             scrawl::pane(ui, p, &mut layer),
         ),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Pane::Screenshots => (Vec::new(), labs::screenshots::pane(ui, p)),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),

@@ -1097,6 +1097,8 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.unload_idle = true;
         ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
     }),
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-screenshots", labs::screenshots::scene),
     // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
     // no row).
     ("mac-labs-screenshots", |ui| {

@@ -7,8 +7,8 @@ use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Switch};
 
 use super::super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, folder_label, icon_button, note,
-    segmented, setting_row, stack, toggle_row, value_button,
+    self, ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, folder_label, icon_button,
+    note, segmented, setting_row, stack, toggle_row, value_button,
 };
 use super::super::general::keys_button;
 use super::super::{ShortcutTarget, Ui};
@@ -35,7 +35,24 @@ pub(in crate::rune_ui) struct FolderChoice {
     pub(in crate::rune_ui) opened: Option<PathBuf>,
 }
 
+pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
+    *ui = crate::rune_ui::mac_fixture();
+    ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+    ui.settings.labs.screenshots = true;
+    ui.settings.labs.settings_rows = true;
+    ui.pane = crate::rune_ui::Pane::Screenshots;
+}
+
+pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
+    let content = settings(ui, p, crate::screenshots::system_takes_shortcut(), true);
+    crate::rune_ui::scroll_body(p.k, "screenshots-scroll", content)
+}
+
 pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
+    settings(ui, p, system_takes_shortcut, false)
+}
+
+fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) -> El {
     let folder = ui.settings.screenshots.folder();
     let label = folder_label(&folder);
     let open_at = folder;
@@ -69,11 +86,11 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
     if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
         rows.push(auto_close(ui, p));
     }
-    let mut body = col().key("screenshots").gap(12.0).child(options(p, rows));
-    // How a recording is made, only while one can be.
-    if ui.settings.capture_on() {
-        body = body.child(recording(ui, p));
-    }
+    let mut body = if standalone {
+        controls::page(p, "screenshots").child(group(p, "capture", tr("Capture"), rows))
+    } else {
+        col().key("screenshots").gap(12.0).child(options(p, rows))
+    };
     if let Some(error) = &ui.screenshot_folder.error {
         body = body.child(note("screenshot-folder-error", error, p.danger()));
     } else if let Some((failed, error)) = crate::screenshots::save_error() {
@@ -109,7 +126,42 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
                 ))),
         );
     }
+    if ui.settings.capture_on() {
+        let rows = recording_rows(ui, p);
+        body = body.child(if standalone {
+            group(p, "recording", tr("Recording"), rows)
+        } else {
+            let heading = if p.rows_v2 {
+                p.section_label(tr("Recording"))
+            } else {
+                text(tr("Recording"))
+                    .key("title")
+                    .font(p.k.ty.ui_medium)
+                    .color(p.text())
+            };
+            col()
+                .key("recording")
+                .gap(if p.rows_v2 { 0.0 } else { 12.0 })
+                .child(heading)
+                .child(options(p, rows))
+        });
+    }
     body
+}
+
+fn group(p: Paint, key: &str, title: &str, rows: Vec<El>) -> El {
+    if p.rows_v2 {
+        return controls::section(p, key, title, rows);
+    }
+    col()
+        .key(key)
+        .gap(METRICS.label_gap)
+        .child(p.section_label(title).mx(METRICS.row_px))
+        .child(
+            controls::card_surface(p, "card")
+                .padding(METRICS.row_px)
+                .child(options(p, rows)),
+        )
 }
 
 fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
@@ -330,7 +382,7 @@ fn clear_record_shortcut(p: Paint) -> El {
 /// How a recording is made: at one pixel a point, its largest size, its
 /// frame rate, its codec, and its quality. Each applies from the next
 /// recording.
-fn recording(ui: &Ui, p: Paint) -> El {
+fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
     use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality};
     let s = &ui.settings.screenshots;
     let one_x = switch_row(
@@ -383,15 +435,7 @@ fn recording(ui: &Ui, p: Paint) -> El {
         .iter()
         .position(|codec| *codec == s.record_codec)
         .unwrap_or(0);
-    let heading = if p.rows_v2 {
-        p.section_label(tr("Recording"))
-    } else {
-        text(tr("Recording"))
-            .key("title")
-            .font(p.k.ty.ui_medium)
-            .color(p.text())
-    };
-    let rows = vec![
+    vec![
         one_x,
         fact(p, "max-resolution", tr("Max resolution"), max_resolution),
         fact(
@@ -423,12 +467,7 @@ fn recording(ui: &Ui, p: Paint) -> El {
                 ui.update(|settings| settings.screenshots.quality = quality);
             }),
         ),
-    ];
-    col()
-        .key("recording")
-        .gap(if p.rows_v2 { 0.0 } else { 12.0 })
-        .child(heading)
-        .child(options(p, rows))
+    ]
 }
 
 fn options(p: Paint, rows: Vec<El>) -> El {
@@ -480,6 +519,33 @@ fn screenshots_runtime() -> rune::Runtime<Ui> {
     rt.settle_all();
     rt.frame(0.0);
     rt
+}
+
+#[test]
+fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
+    use crate::rune_ui::Pane;
+    let mut rt = screenshots_runtime();
+    let (x, y) = rt.find("nav-screenshots").expect("Screenshots in sidebar");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.pane, Pane::Screenshots);
+    assert!(!rt.state.labs_open);
+    assert!(rt.find("choose-screenshot-folder").is_some());
+    assert!(rt.find("screenshot-shortcut").is_some());
+    rt.update(|ui, _| {
+        ui.settings.capture.enabled = false;
+        assert!(Pane::Screenshots.shown(ui));
+        ui.settings.labs.screenshots = false;
+        assert!(crate::rune_ui::leave_hidden_pane(ui));
+    });
+    rt.frame(0.0);
+    assert!(rt.find("nav-screenshots").is_none());
+    assert_eq!(rt.state.pane, Pane::General);
+    let _stable = crate::dev_build::pretend_stable();
+    assert!(screenshots_runtime().find("nav-screenshots").is_none());
 }
 
 #[test]
