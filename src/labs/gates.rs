@@ -671,6 +671,13 @@ pub fn calendar_menu() -> bool {
     feature_on(Feature::CalendarMenu)
 }
 
+/// Calendar invitations the user hasn't answered don't count as meetings
+/// (macOS; read at each calendar read).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hide_unanswered_invites() -> bool {
+    feature_on(Feature::HideUnansweredInvites)
+}
+
 /// A physical Caps Lock press starts and stops dictation, and its light
 /// follows Hex's recording and processing (macOS; read by the listener on
 /// every pass and by the event tap and HID tracker through their own flag).

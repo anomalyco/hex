@@ -1011,6 +1011,13 @@ pub(super) const KEYS: &[Key] = &[
          recording (macOS, with Meetings on and a calendar connected)",
     ),
     key(
+        "labs.hide_unanswered_invites",
+        Kind::Bool,
+        "Labs: calendar invitations you haven't accepted, declined, or marked maybe stay out of \
+         upcoming meetings, reminders, and call matching (macOS, with Meetings on and a calendar \
+         connected)",
+    ),
+    key(
         "labs.pause_menu",
         Kind::Bool,
         "Labs: the menu bar offers Pause Hex, which makes every capture shortcut inert until \
