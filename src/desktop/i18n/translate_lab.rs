@@ -24,6 +24,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("German", ["Niemiecki", "德语", "ドイツ語", "Deutsch", "Alemán", "Німецька"]),
     ("Italian", ["Włoski", "意大利语", "イタリア語", "Italienisch", "Italiano", "Італійська"]),
     ("Portuguese", ["Portugalski", "葡萄牙语", "ポルトガル語", "Portugiesisch", "Portugués", "Португальська"]),
+    ("Polish", ["Polski", "波兰语", "ポーランド語", "Polnisch", "Polaco", "Польська"]),
     ("Korean", ["Koreański", "韩语", "韓国語", "Koreanisch", "Coreano", "Корейська"]),
     ("Simplified Chinese", ["Chiński uproszczony", "简体中文", "中国語（簡体字）", "Chinesisch (vereinfacht)", "Chino simplificado", "Спрощена китайська"]),
 ];
@@ -48,6 +49,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("German", "Allemand"),
     ("Italian", "Italien"),
     ("Portuguese", "Portugais"),
+    ("Polish", "Polonais"),
     ("Korean", "Coréen"),
     ("Simplified Chinese", "Chinois simplifié"),
 ];
@@ -72,6 +74,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("German", "Alemão"),
     ("Italian", "Italiano"),
     ("Portuguese", "Português"),
+    ("Polish", "Polonês"),
     ("Korean", "Coreano"),
     ("Simplified Chinese", "Chinês simplificado"),
 ];
@@ -96,6 +99,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("German", "Немецкий"),
     ("Italian", "Итальянский"),
     ("Portuguese", "Португальский"),
+    ("Polish", "Польский"),
     ("Korean", "Корейский"),
     ("Simplified Chinese", "Упрощённый китайский"),
 ];
@@ -120,6 +124,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("German", "Német"),
     ("Italian", "Olasz"),
     ("Portuguese", "Portugál"),
+    ("Polish", "Lengyel"),
     ("Korean", "Koreai"),
     ("Simplified Chinese", "Egyszerűsített kínai"),
 ];
@@ -144,6 +149,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("German", "Almanca"),
     ("Italian", "İtalyanca"),
     ("Portuguese", "Portekizce"),
+    ("Polish", "Lehçe"),
     ("Korean", "Korece"),
     ("Simplified Chinese", "Basitleştirilmiş Çince"),
 ];
