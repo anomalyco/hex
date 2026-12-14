@@ -1495,7 +1495,7 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = Paint::window(dark, cx.env().scale);
+    let p = Paint::window(dark, cx.env().scale).landing(find_popover::landing(ui));
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings

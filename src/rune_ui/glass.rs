@@ -40,6 +40,7 @@ pub(crate) fn paint(dark: bool, scale: f32) -> Paint {
         Paint {
             k: kit(),
             hair: 1.0 / scale,
+            landing: None,
         }
     } else {
         Paint::new(dark, scale)

@@ -159,6 +159,35 @@ pub(super) fn permissions_section(ui: &Ui, p: Paint) -> Option<El> {
     Some(section(p, "permissions", tr("Permissions needed"), rows))
 }
 
+/// The rows [`permissions_section`] shows, as (key, name), for settings search.
+pub(super) fn permission_rows(ui: &Ui) -> Option<Vec<(&'static str, &'static str)>> {
+    if ui.tour.is_some() {
+        return None;
+    }
+    if ui
+        .platform
+        .paste
+        .is_some_and(|paste| paste != PasteAccess::Allowed)
+    {
+        return Some(vec![("permission-paste", tr("Paste into apps"))]);
+    }
+    if !ui.platform.caps.permissions {
+        return None;
+    }
+    let rows = crate::desktop::onboarding::permission_warnings(ui.platform.permissions)
+        .into_iter()
+        .map(|warning| {
+            let (key, name, _) = permission_copy(
+                warning.kind,
+                ui.platform.accessibility_renamed,
+                ui.platform.accessibility_drag_supported,
+            );
+            (key, name)
+        })
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then_some(rows)
+}
+
 /// The desktop's paste permission on GNOME and KDE Wayland until it is
 /// allowed, for people who skipped onboarding (#932).
 fn paste_permission(ui: &Ui, p: Paint) -> Option<El> {

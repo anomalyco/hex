@@ -238,6 +238,8 @@ pub(super) fn bare_page(key: &str) -> El {
 pub(crate) struct Paint {
     pub(super) k: &'static Kit,
     pub(super) hair: f32,
+    /// The row settings search just opened, shaded while it lands.
+    pub(super) landing: Option<&'static str>,
 }
 
 impl Paint {
@@ -245,6 +247,7 @@ impl Paint {
         Self {
             k: rune_theme_opencode::kit(dark),
             hair: 1.0 / scale,
+            landing: None,
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -271,6 +274,15 @@ impl Paint {
         Self {
             k: if dark { &DARK } else { &LIGHT },
             hair: 1.0 / scale,
+            landing: None,
+        }
+    }
+
+    /// Shades the row keyed `key` while settings search lands on it.
+    pub(super) fn landing(self, key: Option<&'static str>) -> Self {
+        Self {
+            landing: key,
+            ..self
         }
     }
 
@@ -798,6 +810,9 @@ pub(super) fn copy_row_tagged(
         .flex_wrap()
         .radius(p.k.radius.md)
         .label(title)
+        // Settings search's coverage test finds every setting by this id.
+        .test_id(SETTING_ROW)
+        .children((p.landing == Some(key)).then(|| landing_shade(p)))
         .child(match glyph {
             None => copy,
             Some(glyph) => {
@@ -812,6 +827,25 @@ pub(super) fn copy_row_tagged(
         })
         .child(control)
 }
+
+/// The shade behind a row settings search opened: it shows at once, then
+/// fades as it leaves.
+fn landing_shade(p: Paint) -> El {
+    let mut fade = Transition::opacity().springs(SpringPair::new(
+        rune::Spring::new(0.15, 0.0),
+        rune::Spring::new(0.6, 0.0),
+    ));
+    fade.insertion.opacity = 1.0;
+    el().key("landing")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(p.k.radius.md)
+        .fill(p.selection())
+        .a11y_hidden()
+        .transition(fade)
+}
+
+/// The test id of every [`copy_row`], which settings search must index.
+pub(super) const SETTING_ROW: &str = "setting-row";
 
 /// The switch of a row that toggles: the row takes focus and presses, and
 /// the switch shows its state and the focus ring. The row is the switch

@@ -133,6 +133,24 @@ impl Pane {
         }
     }
 
+    /// The title's English source, which settings search matches in every
+    /// interface language.
+    pub(super) fn english(self) -> &'static str {
+        match self {
+            Pane::General => "General",
+            Pane::Output => "Output",
+            Pane::Modes => "Modes",
+            Pane::History => "History",
+            Pane::Meetings => "Meetings",
+            #[cfg(hex_capture)]
+            Pane::Annotate => "Annotate",
+            Pane::VoiceFilter => "Voice Filter",
+            Pane::HudLab => "HUD Lab",
+            Pane::Activity => "Activity",
+            Pane::WhatsNew => "What's new",
+        }
+    }
+
     pub(super) fn key(self) -> &'static str {
         match self {
             Pane::General => "nav-general",
@@ -262,7 +280,11 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .pb(SIDEBAR_PAD)
         .px(SIDEBAR_PAD)
         .child(find_popover::trigger(ui, p).mb(SIDEBAR_PAD))
-        .child(nav.grow(1.0))
+        .child(if find_popover::sidebar::active(ui) {
+            find_popover::sidebar::results(ui, p)
+        } else {
+            nav.grow(1.0)
+        })
         .child(rule(p, "footer-rule").mx(-SIDEBAR_PAD).my(SIDEBAR_PAD))
         .child(footer(ui, p))
 }

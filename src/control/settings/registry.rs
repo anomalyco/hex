@@ -761,6 +761,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: the appearance the main window uses while Labs › Appearance is on",
     ),
     key(
+        "labs.sidebar_search",
+        Kind::Bool,
+        "Labs: search settings from a field at the top of the sidebar; results replace the sidebar's items until the field is cleared",
+    ),
+    key(
         "labs.notch_indicator",
         Kind::Bool,
         "Labs: on a screen with a notch, the recording indicator grows out of the notch at either visible position; Hidden still hides it, and flat screens keep the Top or Bottom setting (macOS)",

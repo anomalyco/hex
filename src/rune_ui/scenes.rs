@@ -474,6 +474,28 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         find_popover::fixture(ui, "microphone");
     }),
+    // Labs › Search in the sidebar (`find_popover::sidebar::scene`).
+    ("mac-sidebar-search-idle", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-idle")
+    }),
+    ("mac-sidebar-search", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search")
+    }),
+    ("mac-sidebar-search-letter", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-letter")
+    }),
+    ("mac-sidebar-search-empty", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-empty")
+    }),
+    ("mac-sidebar-search-picked", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-picked")
+    }),
+    ("mac-sidebar-search-meetings-off", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-meetings-off")
+    }),
+    ("mac-sidebar-search-german", |ui| {
+        find_popover::sidebar::scene(ui, "mac-sidebar-search-german")
+    }),
     ("mac-whats-new", |ui| {
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;

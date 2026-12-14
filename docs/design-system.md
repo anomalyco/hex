@@ -23,9 +23,22 @@ actions at the end. A feature that is off shows its setup screen without that
 header: the setup's own icon, heading, and line name the pane, and its one
 button turns the feature on. Search settings (⌘K or Ctrl+K) lives in the
 sidebar, including during setup. A result names its destination and moves
-focus there without changing a setting. Pane search stays local: Labs and
-Annotations search from the header, while a list with a detail view keeps
-search over the list. Scroll bars rest hidden, whatever the system
+focus there without changing a setting; its row stays shaded for a moment,
+and a draft still saving keeps it from opening. One index
+([`find_popover/catalog.rs`](../src/rune_ui/find_popover/catalog.rs)) serves
+the popover and the sidebar: every row `copy_row` draws needs an entry with
+its title in the interface language, its English source, English keywords
+(former titles included), and the heading the row sits under.
+`scripts/check find_popover` renders every scene and fails when a row has no
+entry or its title or section drifts; a row of a feature that is off says so
+("Meetings is off") and leads to where it turns on. Labs › Search in the
+sidebar (off by default, `labs.sidebar_search`) turns the button into a
+field: typing replaces the navigation with results grouped by sidebar item,
+labs stop at three before "Show all N labs", and the shortcut focuses the
+field instead of opening the popover. Results stay after a pick, the first
+Escape clears them, the next leaves the field. Pane search stays local: Labs
+and Annotations search from the header, while a list with a detail view
+keeps search over the list. Scroll bars rest hidden, whatever the system
 preference, and show while a body scrolls or the pointer is over it, so a
 pointer without a wheel still finds a thumb to drag. The Paste Last picker's
 list is the one exception: its scroll bar rests in view when the list
@@ -238,7 +251,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Short message under a control | `note` |
 | Wrapped text | Rune's pretty wrapping is on for every window (`rune::text::set_pretty_wrap`, set in `rune_ui::build` and `offscreen::runtime`), so no paragraph ends on a lone short word. Text cut with `max_lines` wraps greedily, so show a description whole where it fits; text that grows while it's read opts out with `wrap_greedy` |
 | Text entry saved when typing pauses | `text_field` |
-| Keyboard highlight in a search popover | `Highlight` |
+| Keyboard highlight in a search popover, and the shade on the row a result opens | `Highlight`, `landing_shade` (through `copy_row`'s `.landing`) |
 | Reading panes (Meetings, History) | `list_detail::body` splits `list_column` and the document with a hairline. Put search over the list, aligned with the detail header. Group labels and row text start under the search icon. `row_end` reserves the width of hover actions that replace the timestamp. The document uses `card_header`, `card_title`, `meta_text`, `ghost_icon`, `card_scroll` and `facts`, or `empty_state` with no selection. |
 | List + detail (Activity, Modes) | `split` with a fixed-width list, `list_row`, `group_label`, `detail_header`, `detail_title`, `section_label`, `fact` |
 | Keyboard-selectable list (sidebar, list + detail, picker languages) | `source_list` around rows made with `list_row` or `source_item` |
@@ -290,6 +303,7 @@ cargo run -- app -- --snap /tmp/hex-modes.png --scene modes
 cargo run -- app -- --snap /tmp/hex-modes-light.png --scene modes --theme light
 cargo run -- app -- --snap /tmp/hex-mac-settings.png --scene mac-settings
 cargo run -- app -- --snap /tmp/hex-find.png --scene mac-settings-search --size 860x560
+cargo run -- app -- --snap /tmp/hex-sidebar-search.png --scene mac-sidebar-search
 # Both themes of several scenes into one folder:
 OUT=/tmp/hex-snaps scripts/snap-set.sh modes mac-settings
 # Goldens (light and dark) and pane behavior:

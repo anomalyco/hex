@@ -1,9 +1,14 @@
-//! Find a setting or lab in this window. Every result is a destination, never an action.
+//! Find a setting or lab in this window. Every result is a destination, never
+//! an action. One index ([`catalog`]) and one ranking ([`rank`]) serve the
+//! ⌘K popover and, while Labs › Search in the sidebar is on, the sidebar's
+//! own field ([`sidebar`]).
 use super::*;
 
 use rune::KeyEvent;
 use rune_kit::{Placement, TextInput, popover};
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Find {
@@ -12,24 +17,94 @@ pub(super) struct Find {
     field: TextEdit,
     highlight: controls::Highlight,
     entries: Vec<Entry>,
+    /// The sidebar's field and its results (Labs › Search in the sidebar).
+    pub(super) sidebar: sidebar::SidebarFind,
+    /// The row a result opened, shaded until [`LANDING`] has passed.
+    landing: Option<(&'static str, Instant)>,
+    /// A result could not open because typing elsewhere wasn't saved yet.
+    blocked: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How long the row a result opens stays shaded before it fades.
+const LANDING: Duration = Duration::from_millis(1800);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Link {
     Setting(Pane, &'static str), // pane and stable row key
+    Pane(Pane),
     Lab(labs::Lab),
 }
 
+/// One thing search finds: public UI copy and where it leads, never a
+/// setting's current value or anything a person typed.
 #[derive(Clone)]
 struct Entry {
     link: Link,
     title: &'static str,
-    about: std::borrow::Cow<'static, str>,
-    path: String,
+    /// The title's English source, matched in every interface language.
+    english: &'static str,
+    /// English words people may search for instead, former titles included.
+    keywords: &'static str,
+    about: Cow<'static, str>,
+    /// The heading the row sits under, when it has one.
+    section: Option<&'static str>,
+    /// Set while the feature the row belongs to is off ("Meetings is off"):
+    /// the result then leads to where it turns on.
+    off: Option<&'static str>,
+}
+
+impl Entry {
+    fn about(&mut self, about: impl Into<Cow<'static, str>>) -> &mut Self {
+        self.about = about.into();
+        self
+    }
+
+    fn keywords(&mut self, keywords: &'static str) -> &mut Self {
+        self.keywords = keywords;
+        self
+    }
+
+    /// The sidebar item it belongs to.
+    fn area(&self) -> &'static str {
+        match self.link {
+            Link::Setting(pane, _) | Link::Pane(pane) => pane.title(),
+            Link::Lab(_) => tr("Labs"),
+        }
+    }
+
+    fn path(&self) -> String {
+        match self.section {
+            Some(section) => format!("{} › {}", self.area(), section),
+            None => self.area().to_owned(),
+        }
+    }
+
+    /// The line under its title: why it is off, else its section.
+    fn detail(&self) -> Option<&'static str> {
+        self.off.or(self.section)
+    }
+}
+
+/// A title in the interface language with its English source.
+#[derive(Clone, Copy)]
+struct Words {
+    shown: &'static str,
+    english: &'static str,
+}
+
+/// Translates `english` and keeps it, so search matches both.
+fn tr_both(english: &'static str) -> Words {
+    Words {
+        shown: tr(english),
+        english,
+    }
 }
 
 mod catalog;
+mod rank;
+pub(super) mod sidebar;
 use catalog::entries;
+use rank::rank;
 
 #[cfg(test)]
 mod tests;
@@ -50,20 +125,31 @@ pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    open(ui);
+    if sidebar::on(ui) {
+        sidebar::focus(ui);
+    } else {
+        open(ui);
+    }
     true
 }
 
 const TRIGGER: &str = "find-settings";
 
-/// Global search is available even on setup screens, where there is no pane header.
-pub(super) fn trigger(ui: &Ui, p: Paint) -> El {
-    let c = &p.k.c;
-    let shortcut = if cfg!(target_os = "macos") {
+fn shortcut_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
         "⌘K"
     } else {
         "Ctrl+K"
-    };
+    }
+}
+
+/// Global search is available even on setup screens, where there is no pane header.
+pub(super) fn trigger(ui: &Ui, p: Paint) -> El {
+    if sidebar::on(ui) {
+        return sidebar::field(ui, p);
+    }
+    let c = &p.k.c;
+    let shortcut = shortcut_hint();
     row()
         .key(TRIGGER)
         .role("button")
@@ -116,6 +202,7 @@ fn open(ui: &mut Ui) {
     ui.find.entries = entries(ui);
     ui.find.highlight = Default::default();
     ui.find.field = Default::default();
+    ui.find.blocked = false;
     ui.find.open = true;
 }
 
@@ -125,41 +212,8 @@ pub(super) fn fixture(ui: &mut Ui, query: &str) {
     ui.find.field = TextEdit::new(query.to_owned());
 }
 
-fn search_fold() -> rune_kit::search::Fold {
-    let tag = if tr("Language") == "Dil" { "tr" } else { "en" };
-    rune_kit::search::Fold::for_language(tag)
-}
-
 fn results(find: &Find) -> Vec<&Entry> {
-    let q = find.field.text.trim();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let fold = search_fold();
-    let mut hits: Vec<_> = find
-        .entries
-        .iter()
-        .filter_map(|e| {
-            let matches = fold.find(e.title, q);
-            let rank = if matches
-                .first()
-                .is_some_and(|r| r.start == 0 && r.end == e.title.len())
-            {
-                0
-            } else if matches.first().is_some_and(|r| r.start == 0) {
-                1
-            } else if !matches.is_empty() {
-                2
-            } else if fold.contains(&e.about, q) || fold.contains(&e.path, q) {
-                3
-            } else {
-                return None;
-            };
-            Some((rank, e))
-        })
-        .collect();
-    hits.sort_by_key(|(rank, _)| *rank);
-    hits.into_iter().map(|(_, e)| e).collect()
+    rank(&find.entries, &find.field.text)
 }
 
 pub(super) fn close(ui: &mut Ui) {
@@ -167,15 +221,36 @@ pub(super) fn close(ui: &mut Ui) {
     ui.find.entries.clear();
 }
 
-fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) {
-    close(ui);
+/// The row a result opened, while it is still shaded.
+pub(super) fn landing(ui: &Ui) -> Option<&'static str> {
+    ui.find
+        .landing
+        .filter(|(_, at)| at.elapsed() < LANDING)
+        .map(|(key, _)| key)
+}
+
+/// Opens `link`: false, and nothing changes, when it no longer exists or
+/// typing elsewhere is still waiting to be saved.
+fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
     // A service update can remove a destination between opening and Return.
-    // Never leave a draft by forcing its normal pane-change save.
-    if !entries(ui).iter().any(|e| e.link == link) || ui.drafted() != ui.settings {
-        return;
+    if !entries(ui).iter().any(|e| e.link == link) {
+        close(ui);
+        return false;
     }
+    // Never leave a draft by forcing its normal pane-change save: say why
+    // nothing opened, and let the draft save as typing pauses.
+    if ui.drafted() != ui.settings {
+        ui.find.blocked = true;
+        return false;
+    }
+    ui.find.blocked = false;
+    close(ui);
     match link {
         Link::Lab(lab) => labs::reveal_card(ui, lab, tx),
+        Link::Pane(pane) => {
+            ui.select_pane(pane, tx);
+            tx.focus(pane.key(), true);
+        }
         Link::Setting(pane, key) => {
             ui.select_pane(pane, tx);
             match pane {
@@ -186,8 +261,22 @@ fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) {
             }
             tx.scroll_into_view(key);
             tx.focus(key, true); // Focus the row’s control, never press it.
+            ui.find.landing = Some((key, Instant::now()));
+            tx.wake_after(LANDING);
         }
     }
+    true
+}
+
+/// Why a result didn't open, while typing elsewhere waits to be saved.
+fn blocked_note(p: Paint) -> El {
+    text(tr(
+        "Hex is still saving what you typed. Try again in a moment.",
+    ))
+    .key("find-blocked")
+    .font(p.k.ty.small)
+    .color(p.muted())
+    .wrap()
 }
 
 fn row_key(i: usize) -> String {
@@ -206,7 +295,10 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
         .leading_icon(p.k.glyph.search)
         .width(None)
         .on_edit(|ui: &mut Ui| &mut ui.find.field)
-        .on_change(|_: &mut Ui, tx: &mut Tx| tx.scroll_into_view(row_key(0)))
+        .on_change(|ui: &mut Ui, tx: &mut Tx| {
+            ui.find.blocked = false;
+            tx.scroll_into_view(row_key(0));
+        })
         .on_key(|ui: &mut Ui, e: &KeyEvent, tx: &mut Tx| {
             let n = results(&ui.find).len();
             let q = &ui.find.field.text;
@@ -243,12 +335,13 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
         let link = hit.link;
         let glyph = match link {
             Link::Lab(_) => &labs::LABS_ICON,
-            Link::Setting(pane, ..) => pane.icon(),
+            Link::Setting(pane, ..) | Link::Pane(pane) => pane.icon(),
         };
+        let path = hit.path();
         let mut item = row()
             .key(row_key(i))
             .role("button")
-            .label(format!("{}, {}", hit.title, hit.path))
+            .label(format!("{}, {}", hit.title, path))
             .min_h(METRICS.row_h)
             .px(12.0)
             .py(8.0)
@@ -257,10 +350,16 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
             .radius(p.k.radius.sm)
             .hover(p.k.c.hover)
             .press(p.k.c.pressed)
-            .on_press(move |ui: &mut Ui, tx: &mut Tx| reveal(ui, tx, link));
+            .on_press(move |ui: &mut Ui, tx: &mut Tx| {
+                reveal(ui, tx, link);
+            });
         if selected == Some(i) {
             item = item.fill(p.selection());
         }
+        let about = match hit.off {
+            Some(off) => Cow::Borrowed(off),
+            None => hit.about.clone(),
+        };
         rows = rows.child(
             item.child(
                 icon(glyph, METRICS.icon)
@@ -288,14 +387,12 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
                                     .shrink()
                                     .truncate(),
                             )
-                            .child(text(hit.path.clone()).font(p.k.ty.small).color(p.muted())),
+                            .child(text(path).font(p.k.ty.small).color(p.muted())),
                     )
-                    .children((!hit.about.is_empty()).then(|| {
-                        text(hit.about.clone())
-                            .font(p.k.ty.small)
-                            .color(p.muted())
-                            .truncate()
-                    })),
+                    .children(
+                        (!about.is_empty())
+                            .then(|| text(about).font(p.k.ty.small).color(p.muted()).truncate()),
+                    ),
             ),
         );
     }
@@ -307,7 +404,13 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
         .w(448.0)
         .min_h(0.0)
         .shrink()
-        .child(col().padding(8.0).child(field))
+        .child(
+            col()
+                .padding(8.0)
+                .gap(8.0)
+                .child(field)
+                .children(ui.find.blocked.then(|| blocked_note(p).px(4.0))),
+        )
         .children(querying.then(|| rune::rule(p.hair, p.k.c.border_weak)))
         .children(querying.then(|| popover::fit_scroll(rows).max_h(202.0)));
     layer.push(popover::anchored(
@@ -317,87 +420,4 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
         Placement::BottomStart,
         4.0,
     ));
-}
-
-#[cfg(test)]
-mod fold_tests {
-    use super::*;
-
-    struct RestoreLanguage;
-
-    impl Drop for RestoreLanguage {
-        fn drop(&mut self) {
-            crate::desktop::i18n::apply(Some("en"));
-        }
-    }
-
-    fn entry(title: &'static str, about: &'static str, path: &str) -> Entry {
-        Entry {
-            link: Link::Setting(Pane::General, "entry"),
-            title,
-            about: std::borrow::Cow::Borrowed(about),
-            path: path.to_owned(),
-        }
-    }
-
-    fn titles(entries: Vec<Entry>, query: &str) -> Vec<&'static str> {
-        let find = Find {
-            field: TextEdit::new(query),
-            entries,
-            ..Find::default()
-        };
-        results(&find).into_iter().map(|e| e.title).collect()
-    }
-
-    #[test]
-    fn folds_accents_and_preserves_four_tier_ranking() {
-        let entries = vec![
-            entry("About match", "Contains Słownik here", "General"),
-            entry("Mój słownik", "In title", "General"),
-            entry("Słownik wyrazów", "Prefix match", "General"),
-            entry("Słownik", "Exact match", "General"),
-            entry("Slownik", "Plain ASCII", "General"),
-        ];
-        assert_eq!(
-            titles(entries.clone(), "slownik"),
-            vec![
-                "Słownik",
-                "Slownik",
-                "Słownik wyrazów",
-                "Mój słownik",
-                "About match",
-            ]
-        );
-        // Asymmetric accents: an accented query skips plain ASCII text.
-        assert_eq!(
-            titles(entries, "słownik"),
-            vec!["Słownik", "Słownik wyrazów", "Mój słownik", "About match"]
-        );
-    }
-
-    #[test]
-    fn folds_german_sharp_s() {
-        let entries = vec![
-            entry("Größe", "Schriftgröße", "Darstellung"),
-            entry("Sprache", "System", "Allgemein"),
-        ];
-        assert_eq!(titles(entries.clone(), "grosse"), vec!["Größe"]);
-        assert_eq!(titles(entries, "ss"), vec!["Größe"]);
-    }
-
-    #[test]
-    fn respects_turkish_dotted_and_dotless_i() {
-        let _restore = RestoreLanguage;
-        crate::desktop::i18n::apply(Some("tr"));
-        let entries = vec![
-            entry("Işık", "Parlaklık", "Genel"),
-            entry("İstanbul", "Saat dilimi", "Genel"),
-            entry("Hız", "Hız ayarı", "Genel"),
-        ];
-        // In Turkish, uppercase I folds to dotless ı, never matching İstanbul.
-        assert_eq!(titles(entries.clone(), "I"), vec!["Işık", "Hız"]);
-        // Dotted İ and lowercase i fold together, matching İstanbul and skipping Işık/Hız.
-        assert_eq!(titles(entries.clone(), "İ"), vec!["İstanbul"]);
-        assert_eq!(titles(entries, "i"), vec!["İstanbul"]);
-    }
 }
