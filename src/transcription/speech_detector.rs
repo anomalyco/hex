@@ -347,7 +347,9 @@ fn confirms_speech_early(session: &mut VadSession, samples: &[f32]) -> bool {
     let mut streak = SpeechStreak::default();
     let mut confirmed = false;
     for block in samples
-        .chunks_exact(EARLY_BLOCK_FRAMES * FRAME_SAMPLES)
+        .as_chunks::<{ EARLY_BLOCK_FRAMES * FRAME_SAMPLES }>()
+        .0
+        .iter()
         .take(EARLY_BLOCKS)
     {
         let Ok(result) = session.stream_feed(block) else {
@@ -516,11 +518,17 @@ mod tests {
 
     #[test]
     fn speech_is_confirmed_only_by_a_long_enough_streak() {
-        assert_eq!(CONFIRMING_FRAMES, 6, "192 ms, the first length above 160 ms");
+        assert_eq!(
+            CONFIRMING_FRAMES, 6,
+            "192 ms, the first length above 160 ms"
+        );
 
         let mut streak = SpeechStreak::default();
         assert!(!streak.extend(&[0.9; 5]), "160 ms is not above the minimum");
-        assert!(streak.extend(&[0.4]), "the threshold itself counts as speech");
+        assert!(
+            streak.extend(&[0.4]),
+            "the threshold itself counts as speech"
+        );
 
         let mut broken = SpeechStreak::default();
         assert!(!broken.extend(&[0.9, 0.9, 0.9, 0.39, 0.9, 0.9, 0.9, 0.9, 0.9]));
