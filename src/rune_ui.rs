@@ -1495,7 +1495,8 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui);
+    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
+        .landing(find_popover::landing(ui));
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1608,7 +1609,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     if let Some(first_run) = onboarding_kit::live::overlay(ui, p, cx.is_reduced_motion()) {
         layer.push(first_run);
     }
-    find_popover::layer(ui, p, &mut layer);
+    find_popover::layer(ui, p, cx.layout_size("window"), &mut layer);
     // A file drag shows over everything else in the window, the first run
     // included.
     layer.extend(drop_transcribe::overlay(ui, p));

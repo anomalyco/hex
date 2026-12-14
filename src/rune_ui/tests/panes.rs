@@ -2725,6 +2725,23 @@ fn platform_goldens() {
     check_golden("meetings-calls-empty", true, PANE_SIZE);
 }
 
+/// Search in both places: the ⌘K settings popover, and Labs › Inline settings search in
+/// sidebar, in the appearance each scene needs.
+#[test]
+fn settings_search_goldens() {
+    let _goldens = Goldens::collect();
+    for dark in [true, false] {
+        check_golden("mac-sidebar-search", dark, PANE_SIZE);
+        check_golden("mac-sidebar-search-picked", dark, PANE_SIZE);
+        check_golden("mac-settings-search", dark, PANE_SIZE);
+    }
+    check_golden("mac-sidebar-search-idle", true, PANE_SIZE);
+    check_golden("mac-sidebar-search-letter", false, PANE_SIZE);
+    check_golden("mac-sidebar-search-empty", true, PANE_SIZE);
+    check_golden("mac-sidebar-search-meetings-off", false, PANE_SIZE);
+    check_golden("mac-sidebar-search-german", true, PANE_SIZE);
+}
+
 #[test]
 fn voice_filter_saves_the_mode_and_applies_the_tuning_live() {
     use crate::audio::voice_filter::VoiceFilterMode;

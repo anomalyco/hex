@@ -131,6 +131,7 @@ impl Feature {
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
+            Self::SidebarSearch => "Inline settings search in sidebar",
         }
     }
 
@@ -498,6 +499,9 @@ impl Feature {
             }
             Self::SettingsRows => {
                 "Flat groups, plainer names and one-click controls in every settings view"
+            }
+            Self::SidebarSearch => {
+                "Type in the sidebar to search every setting. Results replace the sidebar until you clear them"
             }
         }
     }

@@ -372,6 +372,9 @@ impl Feature {
             Self::SettingsRows => {
                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off"
             }
+            Self::SidebarSearch => {
+                "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-F (Ctrl+F) focuses the field. Command-K (Ctrl+K) still opens the search pop-up"
+            }
         }
     }
 }

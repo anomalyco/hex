@@ -534,10 +534,40 @@ fn find_cards(ui: &Ui) -> impl Iterator<Item = Row> {
     shown(ui).into_iter().filter(|row| !row.locked)
 }
 
-pub(super) fn search_entries(
-    ui: &Ui,
-) -> impl Iterator<Item = (Lab, &'static str, Cow<'static, str>, &'static str)> {
-    find_cards(ui).map(|row| (row.lab, row.title, row.about, group::name(row.group)))
+/// A lab as settings search lists it.
+pub(super) struct SearchEntry {
+    pub(super) lab: Lab,
+    pub(super) title: &'static str,
+    pub(super) english: &'static str,
+    /// The card's English summary, which search matches as keywords.
+    pub(super) english_about: &'static str,
+    pub(super) about: Cow<'static, str>,
+    pub(super) group: &'static str,
+}
+
+pub(super) fn search_entries(ui: &Ui) -> impl Iterator<Item = SearchEntry> {
+    find_cards(ui).map(|row| SearchEntry::from(&row))
+}
+
+impl From<&Row> for SearchEntry {
+    fn from(row: &Row) -> Self {
+        let (english, english_about) = match row.lab {
+            Lab::Feature(feature) => (feature.title(), feature.summary()),
+            #[cfg(hex_capture)]
+            Lab::Annotate => (
+                "Annotate",
+                "Record your screen, draw on it, and talk over it with a shortcut",
+            ),
+        };
+        SearchEntry {
+            lab: row.lab,
+            title: row.title,
+            english,
+            english_about,
+            about: row.about.clone(),
+            group: group::name(row.group),
+        }
+    }
 }
 
 pub(super) fn reveal_card(ui: &mut Ui, lab: Lab, tx: &mut Tx) {
@@ -623,6 +653,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
+    // Every OS's window searches every setting from the top of its sidebar.
+    rows.push(row(Feature::SidebarSearch, None));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     if caps.meetings {

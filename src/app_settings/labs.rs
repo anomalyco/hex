@@ -307,6 +307,10 @@ pub struct LabsSettings {
     pub appearance: bool,
     /// Which appearance the window shows while `appearance` is on.
     pub appearance_theme: AppearanceTheme,
+    /// Settings' sidebar grows a search field at its top, whose results
+    /// replace the sidebar's items until it's cleared (Labs › Inline settings search in
+    /// sidebar).
+    pub sidebar_search: bool,
     /// A paste restores the clipboard through a running XWayland on Wayland desktops without data-control, such as GNOME (Linux, issue 1111).
     pub gnome_clipboard_restore: bool,
     /// A shortcut runs the focused app's Output steps on the text already
@@ -752,6 +756,7 @@ impl Default for LabsSettings {
             middle_mouse_dictation: false,
             appearance: false,
             appearance_theme: AppearanceTheme::System,
+            sidebar_search: false,
             gnome_clipboard_restore: false,
             typed_text: false,
             notch_indicator: false,
