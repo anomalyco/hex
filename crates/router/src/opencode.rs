@@ -1116,7 +1116,9 @@ fn file_uri(path: &Path) -> String {
 const MAX_INLINE_BYTES: usize = 12 << 20;
 
 /// The contact sheet as a `data:` URL, so an OpenCode server on another machine gets the
-/// picture without the bundle's folder. Unreadable or oversized, it is left out.
+/// picture without the bundle's folder. A WebP sheet goes as PNG when the host can convert it
+/// and the PNG fits: some model servers (LM Studio) refuse WebP images. Unreadable or
+/// oversized, it is left out.
 fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_json::Value> {
     let Some(mime) = bundle.contact_sheet_mime() else {
         return Vec::new();
@@ -1124,13 +1126,29 @@ fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_js
     let Ok(bytes) = fs::read(directory.join(&bundle.contact_sheet)) else {
         return Vec::new();
     };
-    let encoded = base64(&bytes);
+    let png = (mime == "image/webp")
+        .then_some(crate::env::get().as_png)
+        .flatten()
+        .and_then(|as_png| as_png(&bytes).ok())
+        .map(|png| base64(&png))
+        .filter(|encoded| encoded.len() <= MAX_INLINE_BYTES);
+    let (name, mime, encoded) = match png {
+        Some(encoded) => (
+            Path::new(&bundle.contact_sheet)
+                .with_extension("png")
+                .to_string_lossy()
+                .into_owned(),
+            "image/png",
+            encoded,
+        ),
+        None => (bundle.contact_sheet.clone(), mime, base64(&bytes)),
+    };
     if encoded.len() > MAX_INLINE_BYTES {
         return Vec::new();
     }
     vec![serde_json::json!({
         "uri": format!("data:{mime};base64,{encoded}"),
-        "name": bundle.contact_sheet,
+        "name": name,
         "mime": mime,
         "description": "Hex contact sheet: the capture's keyframes in order",
     })]
@@ -1919,6 +1937,33 @@ mod host_transport {
                     .starts_with(&format!("data:{mime};base64,"))
             );
         }
+        fn converts(_: &[u8]) -> anyhow::Result<Vec<u8>> {
+            Ok(b"\x89PNG\r\n\x1a\n".to_vec())
+        }
+        fn refuses(_: &[u8]) -> anyhow::Result<Vec<u8>> {
+            anyhow::bail!("not WebP")
+        }
+        // A host that converts sheets sends a WebP sheet as PNG (LM Studio refuses WebP).
+        let _entered = env::enter(Arc::new(Env {
+            as_png: Some(converts),
+            ..Default::default()
+        }));
+        let files = inline_contact_sheet(&bundle, &with_sheet);
+        assert_eq!(files[0]["name"], "contact-sheet.png");
+        assert_eq!(files[0]["mime"], "image/png");
+        assert_eq!(
+            files[0]["uri"],
+            format!("data:image/png;base64,{}", base64(b"\x89PNG\r\n\x1a\n"))
+        );
+        // A sheet the host can't convert still goes, as WebP.
+        let _entered = env::enter(Arc::new(Env {
+            as_png: Some(refuses),
+            ..Default::default()
+        }));
+        assert_eq!(
+            inline_contact_sheet(&bundle, &with_sheet)[0]["mime"],
+            "image/webp"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }
