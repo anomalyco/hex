@@ -6,6 +6,8 @@ use super::sidebar::{FOOTER_LINE, SIDEBAR_PAD};
 use super::*;
 
 const SHOWN: usize = 3;
+const NOTES_TOP: f32 = 4.0;
+const NOTE_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MeetingHold {
@@ -113,18 +115,36 @@ pub(super) fn blocked(ui: &Ui, p: Paint) -> Option<El> {
 }
 
 /// What the staged dev build changed, while Restart to update shows.
-pub(super) fn notes(ui: &Ui, p: Paint) -> Option<El> {
-    ui.view
-        .as_ref()
-        .filter(|view| view.update_status == DesktopUpdateStatus::ReadyToRestart)
-        .and_then(|view| view.update_notes.as_ref())
-        .and_then(|notes| list(p, notes))
-}
-
-/// The first few changes and the release notes for this staged build.
-fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
-    if notes.items.is_empty() {
+pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
+    let view = ui.view.as_ref()?;
+    let notes = view.update_notes.as_ref()?;
+    if view.update_status != DesktopUpdateStatus::ReadyToRestart || notes.items.is_empty() {
         return None;
+    }
+    // Give navigation and the translated explanation their full height.
+    // Keep the link before any preview rows, and only show whole rows.
+    let mut shown = SHOWN;
+    if ui.restart_hold.is_some() && !find_popover::sidebar::active(ui) {
+        let nav_end = cx.layout_with("nav-whats-new-slot", |r| r[1] + r[3])?;
+        let held = cx.layout_size("sidebar-update-held")?[1];
+        let version = cx
+            .layout_size("version-and-quit")
+            .map_or(FOOTER_LINE, |r| r[1]);
+        let credit = cx.layout_size("built-with-opencode").map_or(0.0, |r| r[1]);
+        // Two insets around the divider and one below the footer.
+        let room = cx.window_size().1
+            - nav_end
+            - 3.0 * SIDEBAR_PAD
+            - p.hair
+            - held
+            - version
+            - credit
+            - NOTES_TOP
+            - FOOTER_LINE;
+        if room < 0.0 {
+            return None;
+        }
+        shown = SHOWN.min((room / (p.meta().line_height + NOTE_GAP)) as usize);
     }
     let c = &p.k.c;
     let url = notes.url.clone();
@@ -158,7 +178,7 @@ fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
     let items = notes
         .items
         .iter()
-        .take(SHOWN)
+        .take(shown)
         .enumerate()
         .map(|(index, item)| {
             text(format!("· {item}"))
@@ -171,8 +191,8 @@ fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
     Some(
         col()
             .key("sidebar-update-notes")
-            .mt(4.0)
-            .gap(2.0)
+            .mt(NOTES_TOP)
+            .gap(NOTE_GAP)
             .child(link)
             .children(items),
     )
@@ -231,6 +251,7 @@ mod tests {
                 assert!(states.iter().any(|s| s == "disabled"));
                 assert!(rt.find("sidebar-update-reason").is_some());
                 assert!(rt.find("save-error").is_none());
+                assert!(!rt.accessibility_action("sidebar-update", Action::Click, None));
                 let (x, y) = rt.find("sidebar-update").unwrap();
                 rt.pointer_down(x, y);
                 rt.pointer_up(x, y);
@@ -262,6 +283,49 @@ mod tests {
         assert!(rt.find("sidebar-update-reason").is_none());
         assert!(rt.find("save-error").is_some());
         press_update(&mut rt, DesktopAction::OpenUpdate);
+    }
+
+    #[test]
+    fn meeting_hold_preview_yields_to_navigation_and_returns_on_resize() {
+        for scene in ["mac-update-recording", "mac-update-finishing"] {
+            let mut rt = runtime(scene);
+            assert_eq!(
+                labs::main_panes(&rt.state).len() + 2,
+                if cfg!(hex_capture) { 9 } else { 8 }
+            );
+            for language in crate::desktop::i18n::LANGUAGE_CHOICES
+                .iter()
+                .filter_map(|(code, _)| *code)
+            {
+                crate::desktop::i18n::apply(Some(language));
+                rt.set_viewport(MIN_WINDOW_SIZE, 2.0);
+                refresh(&mut rt);
+                let elements = rt.elements();
+                let rect = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                        .rect
+                };
+                let nav = rect("nav-whats-new-slot");
+                let rule = rect("footer-rule");
+                let credit = rect("built-with-opencode");
+                let reason = rect("sidebar-update-reason");
+                assert!(
+                    nav[1] + nav[3] <= rule[1],
+                    "{scene} {language}: {nav:?} {rule:?}"
+                );
+                assert!(reason[1] + reason[3] <= credit[1] - FOOTER_LINE);
+                assert!(
+                    credit[1] + credit[3] <= MIN_WINDOW_SIZE.1 - SIDEBAR_PAD,
+                    "{scene} {language}: {credit:?}"
+                );
+                rt.set_viewport(WINDOW_SIZE, 2.0);
+                refresh(&mut rt);
+                assert!(rt.find("sidebar-update-notes/item2").is_some());
+            }
+        }
     }
 
     /// Only the shared update control, at its actual sidebar width. Pin the

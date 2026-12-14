@@ -263,7 +263,7 @@ fn rule(p: Paint, key: &str) -> El {
         .a11y_hidden()
 }
 
-pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
+pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
     let nav = lists::source_list(col().key("nav"))
         .children(
             labs::main_panes(ui)
@@ -308,7 +308,7 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
             nav.grow(1.0)
         })
         .child(rule(p, "footer-rule").mx(-SIDEBAR_PAD).my(SIDEBAR_PAD))
-        .child(footer(ui, p))
+        .child(footer(ui, p, cx))
 }
 
 fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
@@ -325,7 +325,7 @@ fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
 /// Only an actual update needs space above the version and credit.
 /// Keep the version and refresh button anchored while a manual check
 /// runs, then show its result in the same place. Hourly checks stay quiet.
-fn footer(ui: &Ui, p: Paint) -> El {
+fn footer(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
         row()
@@ -475,7 +475,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
         .key("footer")
         .children(status)
         .children(sidebar_update::control(ui, p))
-        .children(sidebar_update::notes(ui, p))
+        .children(sidebar_update::notes(ui, p, cx))
         .children(sidebar_update::blocked(ui, p))
         .child(version)
         .children(built_with_opencode(p))
