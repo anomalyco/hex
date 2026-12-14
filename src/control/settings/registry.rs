@@ -448,6 +448,12 @@ pub(super) const KEYS: &[Key] = &[
          Transcription, App and Agents) or none (developer builds)",
     ),
     key(
+        "labs.settings_rows_agents_done",
+        Kind::Bool,
+        "Labs: New settings layout's agent setup on General is finished, so its steps fold \
+         away (developer builds)",
+    ),
+    key(
         "labs.only_my_languages",
         Kind::Bool,
         "Labs: with Language on Auto, a dictation is transcribed only in the languages \

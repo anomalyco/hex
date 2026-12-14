@@ -455,6 +455,9 @@ pub struct LabsSettings {
     pub settings_rows: bool,
     /// Labs › New settings layout: which rows lead with an icon.
     pub settings_rows_icons: SettingsRowsIcons,
+    /// Labs › New settings layout: the agent setup on General is finished
+    /// (a prompt was copied), so its steps fold away.
+    pub settings_rows_agents_done: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -774,6 +777,7 @@ impl Default for LabsSettings {
             only_my_languages: false,
             settings_rows: false,
             settings_rows_icons: SettingsRowsIcons::All,
+            settings_rows_agents_done: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,

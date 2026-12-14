@@ -11,6 +11,9 @@
 //! none: its state is a fixture.
 
 mod sheet;
+mod tutorial;
+
+pub(super) use self::tutorial::{first_row_key, rows_v2, tutorial_done};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,7 +22,7 @@ use rune::{El, Tx, col, row, text};
 
 pub(super) use self::sheet::modal;
 use super::controls::{ButtonKind, METRICS, Paint, card, icon_row, note, status_dot};
-use super::icons::{BOOK, LIST, SPARKLES, TERMINAL};
+use super::icons::{BOOK, LIST, SPARKLES};
 use super::lists::{ROW_CONTROL_H, row_button};
 use super::{Modal, Ui};
 use crate::agent_install::{self, Agent, AgentStatus, SkillState, cli};
@@ -126,6 +129,8 @@ pub(super) struct AgentCard {
     copied: Option<Copied>,
     /// Confirmation timer for `copied`.
     copy_timer: rune_kit::CopyButtonState,
+    /// Labs › New settings layout: the prompt the finished setup shows.
+    pick: Option<Prompt>,
     error: Option<String>,
     cli_error: Option<String>,
 }
@@ -411,102 +416,6 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
 
 /// The label line's end: Manage… and the one-press install while there is
 /// something to install, else the status, which opens the sheet too.
-/// Labs › New settings layout: setup as a row that opens the sheet, then each
-/// prompt as a row with a Copy button; any error goes under the group.
-pub(super) fn rows_v2(ui: &Ui, p: Paint) -> El {
-    let state = &ui.agent_card;
-    // While something is missing, one press installs it and Manage… opens
-    // the sheet; once everything is in, the status opens it.
-    let setup = match (state.next_step(), state.ready_label()) {
-        (Some(step), _) => row()
-            .key("agent-actions")
-            .gap(4.0)
-            .center_y()
-            .child(manage_action(p))
-            .child(row_button(
-                p,
-                "agent-install",
-                step,
-                ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.agent_card.install_all(),
-            )),
-        (None, Some(label)) => status_button(p, &label),
-        (None, None) => row_button(
-            p,
-            "agent-setup-open",
-            tr("Set up…"),
-            ButtonKind::Secondary,
-            |ui: &mut Ui, _| open(ui),
-        ),
-    };
-    let mut rows = vec![icon_row(
-        p,
-        "agent-setup",
-        &TERMINAL,
-        tr("Agent setup"),
-        Some(tr(
-            "Command-line tool and the Hex skill for OpenCode, Claude Code, Codex",
-        )),
-        setup,
-    )];
-    rows.extend(Prompt::ALL.into_iter().map(|prompt| {
-        let control = if ui.agent_card.copied == Some(Copied::Prompt(prompt)) {
-            copied_hint(p)
-        } else {
-            row_button(
-                p,
-                "copy",
-                tr("Copy"),
-                ButtonKind::Secondary,
-                move |ui: &mut Ui, tx: &mut Tx| {
-                    tx.copy(prompt.text().to_owned());
-                    ui.agent_card.copy(Copied::Prompt(prompt), tx);
-                },
-            )
-        };
-        let (title, detail) = match prompt {
-            Prompt::Teach => (
-                tr("Teach me about Hex and help me set it up"),
-                tr("Copies a prompt that points your agent at the Hex skill"),
-            ),
-            Prompt::Vocabulary => (
-                tr("Find misheard words and add them to Vocabulary"),
-                tr("Copies a prompt that uses hex history and hex vocabulary"),
-            ),
-            Prompt::Meeting => (
-                tr("Summarize my last meeting"),
-                tr("Copies a prompt that uses hex meetings"),
-            ),
-        };
-        icon_row(
-            p,
-            prompt.key(),
-            prompt.glyph(),
-            title,
-            Some(detail),
-            control,
-        )
-    }));
-    let errors = [
-        state.cli_error.as_ref().map(|error| {
-            note(
-                "agent-cli-error",
-                &tr_fill("Couldn't link the command-line tool: {}", error),
-                p.danger(),
-            )
-        }),
-        state.error.as_ref().map(|error| {
-            note(
-                "agent-skill-error",
-                &tr_fill("Couldn't install the skill: {}", error),
-                p.danger(),
-            )
-        }),
-    ];
-    super::controls::section(p, "agent-card", tr("Agents"), rows)
-        .children(errors.into_iter().flatten())
-}
-
 /// Manage…: a quiet press that opens the setup sheet.
 fn manage_action(p: Paint) -> El {
     label_action(p, "agent-manage").pr(8.0).child(

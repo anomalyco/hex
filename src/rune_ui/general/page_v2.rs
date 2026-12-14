@@ -166,6 +166,10 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         let (group, index) = place(row_key(&row));
         groups[group].push((index, row));
     }
+    // The agent setup sits high, after Shortcut, until it's finished, then
+    // folds to the end like the other groups.
+    let agents_done = crate::rune_ui::agent_card::tutorial_done(ui);
+    let mut agents = Some(crate::rune_ui::agent_card::rows_v2(ui, p));
     for (index, mut rows) in groups.into_iter().enumerate() {
         if rows.is_empty() {
             continue;
@@ -174,8 +178,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         let key = GROUPS.get(index).map_or("more", |(key, _)| key);
         let rows: Vec<CardRow> = rows.into_iter().map(|(_, row)| row).collect();
         content = content.child(section(p, key, title(key), rows));
+        if !agents_done {
+            content = content.children(agents.take());
+        }
     }
-    content = content.child(crate::rune_ui::agent_card::rows_v2(ui, p));
+    content = content.children(agents);
     scroll_body(p.k, "scroll", content)
 }
 
@@ -265,11 +272,9 @@ pub(in crate::rune_ui) fn search_copy(
         ),
         "history-clear-row" => (key, Some(tr("Delete all history")), None),
         _ if key.starts_with("agent-prompt") => (
-            "agent-setup",
-            Some(tr("Agent setup")),
-            Some(tr(
-                "Command-line tool and the Hex skill for OpenCode, Claude Code, Codex",
-            )),
+            crate::rune_ui::agent_card::first_row_key(ui),
+            Some(tr("Use Hex from your coding agent")),
+            Some(tr("Install the hex command and skill")),
         ),
         _ => return None,
     })
@@ -467,7 +472,7 @@ mod tests {
             "transcription-language",
             "transcription",
             "dock-icon",
-            "agent-setup",
+            "agent-ready",
             "agent-prompt-teach",
         ] {
             assert!(super::keeps_icon(key), "{key}");

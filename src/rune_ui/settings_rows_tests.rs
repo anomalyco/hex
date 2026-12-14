@@ -92,7 +92,14 @@ fn headings_sit_on_their_groups_edge_in_the_figma_type() {
     let rt = runtime("mac-settings-rows", TALL);
     let title = rect(&rt, "pane-title");
     let mut above: Option<[f32; 4]> = None;
-    for group in GROUPS {
+    // The agent setup sits high until it's finished, so walk the groups
+    // top to bottom.
+    let mut groups = GROUPS.to_vec();
+    groups.sort_by(|a, b| {
+        let top = |group: &str| rect(&rt, &format!("{group}/card"))[1];
+        top(a).total_cmp(&top(b))
+    });
+    for group in groups {
         let heading = element(&rt, &format!("{group}/header"));
         let card = rect(&rt, &format!("{group}/card"));
         let style = heading.text_style.expect("a heading is text");
@@ -159,7 +166,11 @@ fn search_finds_general_rows_by_the_labs_names_and_groups() {
             "microphone-mode",
         ),
         ("Dictation sounds", "General › While dictating", "sound-set"),
-        ("Agent setup", "General › Agents", "agent-setup"),
+        (
+            "Use Hex from your coding agent",
+            "General › Agents",
+            "agent-step-install",
+        ),
     ] {
         let mut rt = runtime("mac-settings-rows", PANE);
         let initial = rt.state.settings.clone();
@@ -180,13 +191,46 @@ fn search_finds_general_rows_by_the_labs_names_and_groups() {
 #[test]
 fn agent_setup_installs_in_one_press_while_something_is_missing() {
     let rt = runtime("mac-settings-rows", TALL);
-    let row = rect(&rt, "agent-setup");
+    let row = rect(&rt, "agent-step-install");
     for control in ["agent-install", "agent-manage"] {
         let [x, y, w, h] = rect(&rt, control);
         assert!(
             x >= row[0] && y >= row[1] && x + w <= row[0] + row[2] && y + h <= row[1] + row[3],
-            "{control} sits in the Agent setup row"
+            "{control} sits in the install step"
         );
     }
     assert!(rt.find("agent-setup-open").is_none());
+}
+
+#[test]
+fn the_agent_setup_sits_high_until_a_copied_prompt_folds_it_to_the_end() {
+    let mut rt = runtime("mac-settings-rows-agents-installed", TALL);
+    let top = |rt: &Runtime<Ui>, group: &str| rect(rt, &format!("{group}/card"))[1];
+    assert!(
+        top(&rt, "agent-card") < top(&rt, "microphone"),
+        "after Shortcut"
+    );
+    assert!(rt.find("agent-ready").is_none());
+    tap(&mut rt, "agent-copy-first");
+    assert!(rt.state.settings.labs.settings_rows_agents_done);
+    assert!(rt.find("agent-step-ask").is_none(), "the steps fold away");
+    assert!(
+        top(&rt, "agent-card") > top(&rt, "app"),
+        "and the group moves last"
+    );
+    assert!(rt.find("agent-ready").is_some());
+}
+
+#[test]
+fn a_pill_picks_the_prompt_the_finished_setup_copies() {
+    let mut rt = runtime("mac-settings-rows-agents-done", TALL);
+    let prompt = |rt: &Runtime<Ui>| element(rt, "bubble/prompt").text.unwrap_or_default();
+    assert_eq!(
+        prompt(&rt),
+        "Find misheard words and add them to Vocabulary"
+    );
+    tap(&mut rt, "agent-prompt-meeting-pill");
+    assert_eq!(prompt(&rt), "Summarize my last meeting");
+    let pills = element(&rt, "agent-prompts/pills");
+    assert_eq!(pills.role, "radiogroup");
 }
