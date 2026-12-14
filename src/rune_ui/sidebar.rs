@@ -282,6 +282,10 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(
             find_popover::trigger(ui, p).mb(if find_popover::sidebar::active(ui) {
                 find_popover::sidebar::RESULTS_GAP
+            } else if find_popover::sidebar::on(ui) {
+                // The field sits as close to the first item as the results
+                // do: 4 pt, with the item slot's half gap.
+                find_popover::sidebar::RESULTS_GAP - NAV_ROW_GAP / 2.0
             } else {
                 SIDEBAR_PAD
             }),
