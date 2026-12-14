@@ -28,7 +28,10 @@ pub(super) const ROW_SPACING: (f32, f32, f32, f32) = (10.0, 4.0, 4.0, 0.0);
 pub(in crate::rune_ui) fn settings_paint(mut p: Paint, ui: &crate::rune_ui::Ui) -> Paint {
     if crate::labs::Feature::SettingsRows.on(&ui.settings) {
         p.rows_v2 = true;
-        p.icons = !ui.settings.labs.settings_rows_hide_icons;
+        // Limited is General's choice; it narrows the icons in
+        // `general::page_v2`, and every other view keeps them.
+        p.icons =
+            ui.settings.labs.settings_rows_icons != crate::app_settings::SettingsRowsIcons::None;
     }
     p
 }

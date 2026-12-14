@@ -1181,16 +1181,21 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                         .font(controls::DESCRIPTION)
                         .color(p.muted()),
                 )
-                .child(controls::segmented(
-                    p,
-                    "settings-rows-icons",
-                    &[tr("Show"), tr("Hide")],
-                    usize::from(ui.settings.labs.settings_rows_hide_icons),
-                    |ui, index| {
-                        let hide = index == 1;
-                        ui.update(|settings| settings.labs.settings_rows_hide_icons = hide);
-                    },
-                )),
+                .child({
+                    use crate::app_settings::SettingsRowsIcons;
+                    let labels: Vec<&str> = SettingsRowsIcons::ALL
+                        .iter()
+                        .map(|icons| tr(icons.name()))
+                        .collect();
+                    let selected = SettingsRowsIcons::ALL
+                        .iter()
+                        .position(|icons| *icons == ui.settings.labs.settings_rows_icons)
+                        .unwrap_or(0);
+                    controls::segmented(p, "settings-rows-icons", &labels, selected, |ui, index| {
+                        let icons = SettingsRowsIcons::ALL[index];
+                        ui.update(|settings| settings.labs.settings_rows_icons = icons);
+                    })
+                }),
         ),
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),

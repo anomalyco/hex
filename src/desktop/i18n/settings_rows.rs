@@ -45,12 +45,11 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", ["Kopiuje prompt, który używa hex history i hex vocabulary", "复制一条使用 hex history 和 hex vocabulary 的提示", "hex history と hex vocabulary を使うプロンプトをコピーします", "Kopiert einen Prompt, der hex history und hex vocabulary nutzt", "Copia un prompt que usa hex history y hex vocabulary", "Копіює промпт, що використовує hex history і hex vocabulary"]),
     ("Copies a prompt that uses hex meetings", ["Kopiuje prompt, który używa hex meetings", "复制一条使用 hex meetings 的提示", "hex meetings を使うプロンプトをコピーします", "Kopiert einen Prompt, der hex meetings nutzt", "Copia un prompt que usa hex meetings", "Копіює промпт, що використовує hex meetings"]),
     ("Icons", ["Ikony", "图标", "アイコン", "Symbole", "Iconos", "Значки"]),
-    ("Show", ["Pokaż", "显示", "表示", "Zeigen", "Mostrar", "Показати"]),
-    ("Hide", ["Ukryj", "隐藏", "非表示", "Ausblenden", "Ocultar", "Сховати"]),
     ("Shortcut behavior", ["Działanie skrótu", "快捷键行为", "ショートカットの動作", "Verhalten des Kurzbefehls", "Comportamiento del atajo", "Поведінка сполучення"]),
     ("Which {} key", ["Który klawisz {}", "哪个 {} 键", "どちらの {} キー", "Welche {}-Taste", "Qué tecla {}", "Яка клавіша {}"]),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", ["Narzędzie wiersza poleceń i umiejętność Hex dla OpenCode, Claude Code, Codex", "适用于 OpenCode、Claude Code、Codex 的命令行工具和 Hex 技能", "OpenCode、Claude Code、Codex 向けのコマンドラインツールと Hex スキル", "Befehlszeilen-Tool und der Hex-Skill für OpenCode, Claude Code, Codex", "Herramienta de línea de comandos y el skill de Hex para OpenCode, Claude Code, Codex", "Інструмент командного рядка й навичка Hex для OpenCode, Claude Code, Codex"]),
     ("Turn off shortcut", ["Wyłącz skrót", "关闭快捷键", "ショートカットをオフにする", "Kurzbefehl ausschalten", "Desactivar atajo", "Вимкнути сполучення"]),
+    ("Limited", ["Ograniczone", "部分", "一部", "Einige", "Algunos", "Деякі"]),
 ];
 
 #[rustfmt::skip]
@@ -95,12 +94,11 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", "Copie un prompt qui utilise hex history et hex vocabulary"),
     ("Copies a prompt that uses hex meetings", "Copie un prompt qui utilise hex meetings"),
     ("Icons", "Icônes"),
-    ("Show", "Afficher"),
-    ("Hide", "Masquer"),
     ("Shortcut behavior", "Comportement du raccourci"),
     ("Which {} key", "Quelle touche {}"),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", "Outil en ligne de commande et skill Hex pour OpenCode, Claude Code, Codex"),
     ("Turn off shortcut", "Désactiver le raccourci"),
+    ("Limited", "Certaines"),
 ];
 
 #[rustfmt::skip]
@@ -145,12 +143,11 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", "Copia um prompt que usa hex history e hex vocabulary"),
     ("Copies a prompt that uses hex meetings", "Copia um prompt que usa hex meetings"),
     ("Icons", "Ícones"),
-    ("Show", "Mostrar"),
-    ("Hide", "Ocultar"),
     ("Shortcut behavior", "Comportamento do atalho"),
     ("Which {} key", "Qual tecla {}"),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", "Ferramenta de linha de comando e a skill do Hex para OpenCode, Claude Code, Codex"),
     ("Turn off shortcut", "Desativar atalho"),
+    ("Limited", "Algumas"),
 ];
 
 #[rustfmt::skip]
@@ -195,12 +192,11 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", "Копирует промпт, который использует hex history и hex vocabulary"),
     ("Copies a prompt that uses hex meetings", "Копирует промпт, который использует hex meetings"),
     ("Icons", "Значки"),
-    ("Show", "Показать"),
-    ("Hide", "Скрыть"),
     ("Shortcut behavior", "Поведение сочетания"),
     ("Which {} key", "Какая клавиша {}"),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", "Инструмент командной строки и навык Hex для OpenCode, Claude Code, Codex"),
     ("Turn off shortcut", "Отключить сочетание"),
+    ("Limited", "Некоторые"),
 ];
 
 #[rustfmt::skip]
@@ -245,12 +241,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", "Kimásol egy promptot, amely a hex history és a hex vocabulary parancsot használja"),
     ("Copies a prompt that uses hex meetings", "Kimásol egy promptot, amely a hex meetings parancsot használja"),
     ("Icons", "Ikonok"),
-    ("Show", "Megjelenítés"),
-    ("Hide", "Elrejtés"),
     ("Shortcut behavior", "Billentyűparancs működése"),
     ("Which {} key", "Melyik {} billentyű"),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", "Parancssori eszköz és Hex skill az OpenCode-hoz, a Claude Code-hoz és a Codexhez"),
     ("Turn off shortcut", "Billentyűparancs kikapcsolása"),
+    ("Limited", "Néhány"),
 ];
 
 #[rustfmt::skip]
@@ -295,10 +290,9 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Copies a prompt that uses hex history and hex vocabulary", "hex history ve hex vocabulary kullanan bir istem kopyalar"),
     ("Copies a prompt that uses hex meetings", "hex meetings kullanan bir istem kopyalar"),
     ("Icons", "Simgeler"),
-    ("Show", "Göster"),
-    ("Hide", "Gizle"),
     ("Shortcut behavior", "Kısayol davranışı"),
     ("Which {} key", "Hangi {} tuşu"),
     ("Command-line tool and the Hex skill for OpenCode, Claude Code, Codex", "OpenCode, Claude Code ve Codex için komut satırı aracı ve Hex becerisi"),
     ("Turn off shortcut", "Kısayolu kapat"),
+    ("Limited", "Bazıları"),
 ];

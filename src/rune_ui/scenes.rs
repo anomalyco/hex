@@ -487,7 +487,13 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-settings-rows-no-icons", |ui| {
         *ui = mac_fixture();
         ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_hide_icons = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    ("mac-settings-rows-limited-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::Limited;
         crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings

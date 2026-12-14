@@ -126,7 +126,26 @@ fn place(key: &str) -> (usize, usize) {
     best.map_or((GROUPS.len(), 0), |(group, index, _)| (group, index))
 }
 
+/// Limited icons: only the groups of unlike rows keep theirs, where an icon
+/// tells one row from the next. Shortcut, Microphone, Spelling, While
+/// dictating and History are named by their heading, and their icons
+/// repeat (a mic twice, a window twice) or say what the keys and switches
+/// already show.
+fn keeps_icon(key: &str) -> bool {
+    key.starts_with("agent")
+        || matches!(
+            GROUPS.get(place(key).0).map(|(group, _)| *group),
+            Some("transcription" | "app")
+        )
+}
+
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    let limited =
+        ui.settings.labs.settings_rows_icons == crate::app_settings::SettingsRowsIcons::Limited;
+    let p = Paint {
+        icon_rows: limited.then_some(keeps_icon as fn(&str) -> bool),
+        ..p
+    };
     let mut content = controls::page(p, "content")
         .children(os::permissions_section(ui, p))
         .children(os::error_section(ui, p));
@@ -440,5 +459,28 @@ mod tests {
         assert_eq!(place("history-clear-row").0, 5);
         assert_eq!(place("update-channel").0, 6);
         assert_eq!(place("something-new").0, 7);
+    }
+
+    #[test]
+    fn limited_icons_stay_on_the_groups_of_unlike_rows() {
+        for key in [
+            "transcription-language",
+            "transcription",
+            "dock-icon",
+            "agent-setup",
+            "agent-prompt-teach",
+        ] {
+            assert!(super::keeps_icon(key), "{key}");
+        }
+        for key in [
+            "dictation-shortcut",
+            "microphone",
+            "microphone-mode",
+            "vocabulary",
+            "indicator",
+            "history-clear-row",
+        ] {
+            assert!(!super::keeps_icon(key), "{key}");
+        }
     }
 }

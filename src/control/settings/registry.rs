@@ -442,9 +442,10 @@ pub(super) const KEYS: &[Key] = &[
          and one-click controls (developer builds)",
     ),
     key(
-        "labs.settings_rows_hide_icons",
-        Kind::Bool,
-        "Labs: New settings layout's rows without their leading icons (developer builds)",
+        "labs.settings_rows_icons",
+        Kind::Choice(&["all", "limited", "none"]),
+        "Labs: which rows lead with an icon in New settings layout: all, limited (only General's \
+         Transcription, App and Agents) or none (developer builds)",
     ),
     key(
         "labs.only_my_languages",

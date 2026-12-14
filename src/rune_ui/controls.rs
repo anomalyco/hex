@@ -247,6 +247,9 @@ pub(crate) struct Paint {
     /// Whether rows lead with their icon (Labs › New settings layout can hide
     /// them).
     pub(super) icons: bool,
+    /// Which rows keep their icon, by row key, when only some do (Labs › New
+    /// settings layout's Limited icons, on General).
+    pub(super) icon_rows: Option<fn(&str) -> bool>,
 }
 
 impl Paint {
@@ -256,6 +259,7 @@ impl Paint {
             hair: 1.0 / scale,
             rows_v2: false,
             icons: true,
+            icon_rows: None,
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -284,6 +288,7 @@ impl Paint {
             hair: 1.0 / scale,
             rows_v2: false,
             icons: true,
+            icon_rows: None,
         }
     }
 
@@ -775,7 +780,7 @@ pub(super) fn copy_row_tagged(
 ) -> El {
     let m = METRICS;
     let described = description.is_some() && !compact;
-    let glyph = glyph.filter(|_| p.icons);
+    let glyph = glyph.filter(|_| p.icons && p.icon_rows.is_none_or(|keeps| keeps(key)));
     let height = if p.rows_v2 {
         0.0
     } else if described {
