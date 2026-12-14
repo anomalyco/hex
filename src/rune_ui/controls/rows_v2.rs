@@ -50,6 +50,16 @@ pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
     panel
 }
 
+/// Shortcut keys under the lab: the other theme's keys, so they stand out
+/// from the group as contrast keys do in Figma (dark on light, light on
+/// dark).
+pub(in crate::rune_ui) fn key_paint(p: Paint) -> Paint {
+    Paint {
+        k: rune_theme_opencode::kit(!p.k.dark),
+        ..p
+    }
+}
+
 /// The space between a page's sections: 28 pt under the lab, whose groups
 /// sit further apart.
 pub(super) fn section_gap(p: Paint) -> f32 {

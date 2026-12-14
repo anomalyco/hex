@@ -1085,13 +1085,10 @@ pub(super) fn recorder_face(
     live: bool,
     erasable: Option<ShortcutTarget>,
 ) -> El {
-    // Labs › New settings layout: keys are dark in either theme, as a saved
+    // Labs › New settings layout: keys in the other theme, as a saved
     // shortcut's are.
     let keys = if p.rows_v2 {
-        Paint {
-            k: rune_theme_opencode::kit(true),
-            ..p
-        }
+        super::controls::key_paint(p)
     } else {
         p
     };

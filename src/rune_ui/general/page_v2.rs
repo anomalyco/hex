@@ -269,7 +269,7 @@ fn side_name(ui: &Ui) -> &'static str {
 }
 
 /// A shortcut's keys: in their tray, or under the lab with no tray round
-/// them, dark in either theme, so a shortcut reads as keys at a glance. The
+/// them, in the other theme's keys, so a shortcut reads as keys at a glance. The
 /// button they sit in shows its hover fill where the tray was, so its edge
 /// appears only under the pointer.
 pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
@@ -279,10 +279,7 @@ pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
         let keys = keys.map(|(index, cap)| keycap(p, index, cap, KeySize::Small, false));
         return key_tray(p, "keys", KeySize::Small, keys);
     }
-    let dark = Paint {
-        k: rune_theme_opencode::kit(true),
-        ..p
-    };
+    let keys_paint = crate::rune_ui::controls::key_paint(p);
     row()
         .key("keys")
         .padding(TRAY_PADDING)
@@ -291,7 +288,7 @@ pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
         .children(
             caps.iter()
                 .enumerate()
-                .map(|(index, cap)| keycap(dark, index, cap, KeySize::Small, false)),
+                .map(|(index, cap)| keycap(keys_paint, index, cap, KeySize::Small, false)),
         )
 }
 

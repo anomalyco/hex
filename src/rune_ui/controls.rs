@@ -9,7 +9,7 @@ mod rows_v2;
 
 pub(super) use keycaps::*;
 pub(super) use modal::*;
-pub(super) use rows_v2::{VIEW_TITLE, page_edge, panel_surface, settings_paint};
+pub(super) use rows_v2::{VIEW_TITLE, key_paint, page_edge, panel_surface, settings_paint};
 use rows_v2::{label_gap, section_gap};
 
 use rune::{
