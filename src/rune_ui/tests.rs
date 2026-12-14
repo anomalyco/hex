@@ -1004,6 +1004,19 @@ fn the_modes_editor_lab_brings_modes_back_to_the_sidebar() {
     assert!(rt.find("nav-modes").is_none());
 }
 
+#[test]
+fn translate_controls_change_only_translation_preferences() {
+    let mut rt = runtime("mac-labs-translate", false, PANE_SIZE);
+    let dictation = rt.state.settings.dictation_hotkey.clone();
+    tap(&mut rt, "translate-speak");
+    assert!(!rt.state.settings.translate_speak);
+    tap(&mut rt, "translate-target");
+    tap(&mut rt, "option1");
+    assert_eq!(rt.state.settings.translate_target, "en");
+    assert_eq!(rt.state.settings.dictation_hotkey, dictation);
+    assert!(rt.state.settings.labs.translate);
+}
+
 /// Labs › Neutral voice's Modes row follows the saved switch, not the
 /// process-wide gate, and toggles the selected mode.
 #[cfg(target_os = "macos")]
@@ -4641,6 +4654,8 @@ fn goldens() {
             "mac-labs",
             "mac-labs-link",
             "mac-labs-yolo-mode",
+            "mac-labs-translate",
+            "mac-translate-result",
             // Labs › Cancel in any mode: Hold's cancel row (issue 3399).
             "hold-cancel",
             "output",

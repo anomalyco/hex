@@ -1124,6 +1124,33 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.screenshots = true;
         ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
     }),
+    ("mac-translate-missing", |ui| {
+        *ui = mac_fixture();
+        ui.translation_preview = Some(crate::translate::ResultView {
+            source: "English".into(),
+            target: "Japanese".into(),
+            original: "Where is the train station?".into(),
+            message: "Download both languages in System Settings → General → Language & Region → Translation Languages.".into(),
+            ..Default::default()
+        });
+    }),
+    ("mac-translate-result", |ui| {
+        *ui = mac_fixture();
+        ui.translation_preview = Some(crate::translate::ResultView {
+            source: "English".into(),
+            target: "Spanish".into(),
+            original: "Where is the train station?".into(),
+            translation: "¿Dónde está la estación de tren?".into(),
+            ..Default::default()
+        });
+    }),
+    // Labs › Translate's card while on: its shortcut, target language, and
+    // spoken translation.
+    ("mac-labs-translate", |ui| {
+        labs_with_some_on(ui);
+        ui.settings.labs.translate = true;
+        ui.lab_store.search = rune::TextEdit::new("Translate".to_owned());
+    }),
     // Labs › YOLO mode's card while on, limited to two apps.
     ("mac-labs-yolo-mode", |ui| {
         labs_with_some_on(ui);

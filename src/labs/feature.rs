@@ -282,6 +282,7 @@ define_features! {
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
     SettingsRows => labs(settings_rows), "settings-rows", Dictation, Everyone, EVERY, 20261214, extra: ["labs.settings_rows_icons", "labs.settings_rows_agents_done"];
     SidebarSearch => labs(sidebar_search), "sidebar-search", Dictation, Everyone, EVERY, 20261214;
+    Translate => labs(translate), "translate", Output, Everyone, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
 }
 
 impl Feature {
@@ -340,6 +341,7 @@ impl Feature {
     pub fn on_this_os(self) -> bool {
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
+            Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -391,6 +393,7 @@ impl Feature {
             Self::StandaloneSpecialKeys => settings.repair_special_keys(),
             Self::SectionKeyAlone => settings.repair_section_key(),
             Self::MicrophoneKeyAlone => settings.repair_microphone_key(),
+            Self::Translate => settings.repair_translate_hotkey(),
             _ => {}
         }
     }

@@ -428,6 +428,7 @@ impl CaptureOverlays {
         #[cfg(target_os = "macos")]
         {
             crate::rune_ui::paste_picker::show_in_recordings(shown);
+            crate::rune_ui::translate::show_in_recordings(shown);
             crate::rune_ui::screenshot_thumbnail::show_in_recordings(shown);
             crate::rune_ui::screenshot_thumbnail::editor::show_in_recordings(shown);
             crate::rune_ui::capture_capsule::toolbar::show_in_recordings(shown);

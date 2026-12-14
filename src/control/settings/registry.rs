@@ -225,6 +225,22 @@ pub(super) const KEYS: &[Key] = &[
          (the default) turns it off",
     ),
     optional(
+        "translate_hotkey",
+        Kind::Shortcut(HotkeySlot::Translate),
+        "Labs: hold to speak and translate into translate_target (macOS, with labs.translate); \
+         none (the default) turns it off",
+    ),
+    key(
+        "translate_target",
+        Kind::Choice(crate::app_settings::TRANSLATE_TARGETS),
+        "Labs: the language Translate writes and speaks in; ja by default",
+    ),
+    key(
+        "translate_speak",
+        Kind::Bool,
+        "Labs: speak each finished translation aloud; on by default",
+    ),
+    optional(
         "terminal_paste_hotkey",
         Kind::Shortcut(HotkeySlot::TerminalPaste),
         "Labs: another shortcut that dictates like dictation_hotkey and always pastes with \
@@ -1124,6 +1140,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.speaker_diarization",
         Kind::Bool,
         "Labs: tell remote speakers apart by voice in any meeting or imported recording as Speaker 1, Speaker 2, and so on, using ephemeral in-memory voice embeddings that never touch disk",
+    ),
+    key(
+        "labs.translate",
+        Kind::Bool,
+        "Labs: hold translate_hotkey to speak and translate into translate_target, then show and speak the result (macOS 26+)",
     ),
     key(
         "meetings.enabled",

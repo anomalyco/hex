@@ -132,6 +132,7 @@ impl Feature {
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
             Self::SidebarSearch => "Inline settings search in sidebar",
+            Self::Translate => "Translate",
         }
     }
 
@@ -503,6 +504,7 @@ impl Feature {
             Self::SidebarSearch => {
                 "Type in the sidebar to search every setting. Results replace the sidebar until you clear them"
             }
+            Self::Translate => "Translate your speech into another language.",
         }
     }
 }

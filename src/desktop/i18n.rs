@@ -77,6 +77,7 @@ mod style;
 mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
+mod translate_lab;
 mod turkish;
 mod unified_capture;
 mod vocabulary_spellings;
@@ -393,6 +394,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(settings::TRANSLATIONS)
         .chain(settings_search::TRANSLATIONS)
         .chain(sound_server::TRANSLATIONS)
+        .chain(translate_lab::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -716,6 +718,10 @@ mod tests {
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
         include_str!("../rune_ui/labs/stop_phrase.rs"),
+        include_str!("../rune_ui/labs/translate.rs"),
+        include_str!("../rune_ui/translate.rs"),
+        include_str!("../rune_ui/translate/view.rs"),
+        include_str!("../translate/session.rs"),
         include_str!("../rune_ui/labs/voice_prompt.rs"),
         include_str!("../rune_ui/linux_host.rs"),
         include_str!("../rune_ui/list_detail.rs"),

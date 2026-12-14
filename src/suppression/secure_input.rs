@@ -108,6 +108,8 @@ enum Target {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Translate's hold shortcut.
+    Translate,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     Screenshot,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
@@ -122,6 +124,7 @@ impl Target {
             Self::PasteLast => "paste-last",
             Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
+            Self::Translate => "translate",
             Self::Screenshot => "screenshot",
             Self::ScreenshotRecord => "screenshot-record",
         }
@@ -171,6 +174,7 @@ fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 2]) -> V
         (Target::PasteLast, hotkeys.paste_last),
         (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
+        (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshot),
         (Target::ScreenshotRecord, screenshot_record),
     ];
@@ -738,6 +742,16 @@ mod tests {
             chords(RuntimeHotkeys::default(), [None, None])
                 .iter()
                 .all(|chord| chord.target != Target::Capture)
+        );
+        let translating = RuntimeHotkeys {
+            translate: Some(option_shift_s()),
+            ..RuntimeHotkeys::default()
+        };
+        assert!(
+            chords(translating, [None, None])
+                .iter()
+                .any(|chord| chord.target == Target::Translate),
+            "Translate's hold shortcut arrives through secure input too"
         );
     }
 

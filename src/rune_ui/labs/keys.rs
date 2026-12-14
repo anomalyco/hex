@@ -135,5 +135,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::OnlyMyLanguages => "lab-only-my-languages",
         Feature::SettingsRows => "lab-settings-rows",
         Feature::SidebarSearch => "lab-sidebar-search",
+        Feature::Translate => "lab-translate",
     }
 }

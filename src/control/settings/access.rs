@@ -67,7 +67,14 @@ fn unsupported(name: &str, env: &Environment<'_>) -> Option<ControlError> {
         "belongs to a Labs feature that only dev builds have".to_owned()
     } else if let Some(feature) = Feature::for_settings_key(name)
         && (name.starts_with("labs.")
-            || matches!(name, "capture.replay_hotkey" | "meetings.hotkey"))
+            || matches!(
+                name,
+                "capture.replay_hotkey"
+                    | "meetings.hotkey"
+                    | "translate_hotkey"
+                    | "translate_target"
+                    | "translate_speak"
+            ))
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
@@ -173,7 +180,14 @@ mod tests {
                         }
                         for key in keys().filter(|key| {
                             key.key.starts_with("labs.")
-                                || matches!(key.key, "capture.replay_hotkey" | "meetings.hotkey")
+                                || matches!(
+                                    key.key,
+                                    "capture.replay_hotkey"
+                                        | "meetings.hotkey"
+                                        | "translate_hotkey"
+                                        | "translate_target"
+                                        | "translate_speak"
+                                )
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))

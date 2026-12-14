@@ -375,6 +375,7 @@ impl Feature {
             Self::SidebarSearch => {
                 "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-F (Ctrl+F) focuses the field. Command-K (Ctrl+K) still opens the search pop-up"
             }
+            Self::Translate => "Translate your speech into another language.",
         }
     }
 }
