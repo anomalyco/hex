@@ -39,7 +39,7 @@ pub(crate) fn paint(dark: bool, scale: f32) -> Paint {
     if on() {
         Paint {
             k: kit(),
-            hair: 1.0 / scale,
+            ..Paint::new(true, scale)
         }
     } else {
         Paint::new(dark, scale)

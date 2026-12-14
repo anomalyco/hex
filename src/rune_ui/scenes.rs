@@ -478,6 +478,36 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
     }),
+    // Labs › New settings layout: the same settings grouped by job.
+    ("mac-settings-rows", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    ("mac-settings-rows-no-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    // Labs › New settings layout's agent setup, installed and then finished.
+    ("mac-settings-rows-agents-installed", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-agents-done", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_agents_done = true;
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-limited-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::Limited;
+        crate::labs::apply(&ui.settings.labs);
+    }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
     ("mac-settings-reset", |ui| {

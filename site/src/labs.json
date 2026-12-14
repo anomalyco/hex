@@ -1289,6 +1289,19 @@
       ],
       "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
       "title": "Only my languages"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "settings-rows",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Flat groups, plainer names and one-click controls in every settings view",
+      "title": "New settings layout"
     }
   ]
 }

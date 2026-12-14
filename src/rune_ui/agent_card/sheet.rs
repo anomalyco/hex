@@ -52,7 +52,7 @@ static MCP_MARK: Icon = Icon::svg(
 );
 
 /// An agent's own mark, drawn in the text colour like every other icon.
-const fn mark(agent: Agent) -> &'static Icon {
+pub(super) const fn mark(agent: Agent) -> &'static Icon {
     match agent {
         Agent::OpenCode => &OPENCODE_MARK,
         Agent::ClaudeCode => &CLAUDE_MARK,
