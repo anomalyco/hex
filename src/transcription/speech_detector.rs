@@ -271,12 +271,16 @@ fn lock_state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// The loaded session for recovery, loading an installed detector only and
-/// never starting a download.
-#[cfg(all(not(test), any(target_os = "linux", target_os = "windows")))]
-fn installed_session(state: &mut State) -> Option<&mut VadSession> {
+/// The loaded session, loading an installed detector on first use. A missing
+/// detector starts a background download when `download_if_absent` is set and
+/// stays unloaded so it loads once the file lands; otherwise it stays unloaded
+/// without downloading.
+fn session(state: &mut State, download_if_absent: bool) -> Option<&mut VadSession> {
     if matches!(state, State::Unloaded) {
         if !transcription_models::speech_detector_installed() {
+            if download_if_absent {
+                start_download();
+            }
             return None;
         }
         *state = match transcription_models::speech_detector_path().and_then(|path| load(&path)) {
@@ -293,27 +297,18 @@ fn installed_session(state: &mut State) -> Option<&mut VadSession> {
     }
 }
 
+/// The loaded session for recovery, loading an installed detector only and
+/// never starting a download.
+#[cfg(all(not(test), any(target_os = "linux", target_os = "windows")))]
+fn installed_session(state: &mut State) -> Option<&mut VadSession> {
+    session(state, false)
+}
+
 /// The loaded session, loading it on first use. A missing detector starts a
 /// background download and stays unloaded, so it loads once the file lands.
 #[cfg_attr(test, allow(dead_code))]
 fn loaded_session(state: &mut State) -> Option<&mut VadSession> {
-    if matches!(state, State::Unloaded) {
-        if !transcription_models::speech_detector_installed() {
-            start_download();
-            return None;
-        }
-        *state = match transcription_models::speech_detector_path().and_then(|path| load(&path)) {
-            Ok(session) => State::Loaded(session),
-            Err(error) => {
-                tracing::warn!(%error, "could not load the speech detector");
-                State::Failed
-            }
-        };
-    }
-    match state {
-        State::Loaded(session) => Some(session),
-        State::Unloaded | State::Failed => None,
-    }
+    session(state, true)
 }
 
 /// Starts a background download of the detector unless one is running.
