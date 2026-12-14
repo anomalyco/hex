@@ -372,6 +372,9 @@ impl Feature {
             Self::SettingsRows => {
                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off"
             }
+            Self::MeetingTranscriptLinks => {
+                "In a meeting's detail, a Markdown link written into a transcript turn or the summary, such as [ticket 317](https://example.com/317), shows as its label in the link colour. Clicking it, or Tab to it and Enter, opens web and mail links in your browser or mail app; other kinds of link are never opened. Lists, headings and other Markdown stay as written, the copied, exported and MCP transcript keep the Markdown source, and selection mode shows the label without opening it. Off, the transcript shows the Markdown as written"
+            }
         }
     }
 }

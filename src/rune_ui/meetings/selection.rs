@@ -10,7 +10,7 @@ use rune::{Drag, El, Icon, Phase, Tx, col, row, text};
 use super::super::Ui;
 use super::super::controls::{ButtonKind, DESCRIPTION, Paint, button};
 use super::super::list_detail as ld;
-use super::{Meeting, Turn, ask};
+use super::{Links, Meeting, Turn, ask};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::TranscriptEntryKey;
 use crate::rune_ui::platform::MeetingRequest;
@@ -243,7 +243,19 @@ fn confirm(ui: &mut Ui, id: &str) {
 
 /// One turn in selection mode: a check column and the turn itself, pressed
 /// as a whole. Adjacent entries under the turn go together.
-pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, selected: bool) -> El {
+/// Its links show as their label but don't open: pressing the row selects.
+pub(super) fn turn_row(
+    p: Paint,
+    index: usize,
+    turn: &Turn,
+    imported: bool,
+    selected: bool,
+    links: Links,
+) -> El {
+    let links = match links {
+        Links::Source => Links::Source,
+        Links::Shown | Links::Pressable => Links::Shown,
+    };
     let box_icon = rune::icon(if selected { &CHECKED_BOX } else { &EMPTY_BOX }, 14.0)
         .key("check")
         .color(if selected { p.accent() } else { p.faint() })
@@ -254,13 +266,13 @@ pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, sele
         .gap(0.0)
         .grow(1.0)
         .shrink()
-        .children(super::turn_line(p, index, turn, imported));
+        .children(super::turn_line(p, index, turn, imported, links));
     let mut line = row()
         .key(format!("select-turn{index}"))
         .role("checkbox")
         // This row has always been named by track, an import's included.
         .label(turn.speaker(false).as_ref())
-        .description(turn.text.clone())
+        .description(links.display(&turn.text))
         .checked(selected)
         .gap(8.0)
         .px(12.0)

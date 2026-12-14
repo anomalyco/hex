@@ -1106,6 +1106,12 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a finished meeting's saved audio can be transcribed again in another language, keeping the old transcript to restore (hex meetings retranscribe)",
     ),
     key(
+        "labs.meeting_transcript_links",
+        Kind::Bool,
+        "Labs: Markdown links in a meeting's transcript and summary show as their label and open \
+         in the browser; the saved Markdown is unchanged",
+    ),
+    key(
         "labs.meeting_lifecycle_events",
         Kind::Bool,
         "Labs: hex status and /control also name a transcribing meeting's id, and GET /meetings/events?events=lifecycle also streams meeting.starting, started, stopping, transcribing, discarded, and failed (ids only)",
@@ -1410,6 +1416,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.meeting_tags", "meetings"),
     ("labs.meeting_retranscribe", "meetings"),
+    ("labs.meeting_transcript_links", "meetings"),
     ("labs.speaker_diarization", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),

@@ -652,6 +652,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingLifecycleEvents, None));
         rows.push(row(Feature::MeetingTags, None));
         rows.push(row(Feature::MeetingRetranscribe, None));
+        // Every OS's Meetings detail draws the transcript the same way.
+        rows.push(row(Feature::MeetingTranscriptLinks, None));
         rows.push(row(Feature::SpeakerDiarization, None));
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));

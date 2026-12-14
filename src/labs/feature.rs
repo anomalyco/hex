@@ -281,6 +281,7 @@ define_features! {
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
     SettingsRows => labs(settings_rows), "settings-rows", Dictation, Everyone, EVERY, 20261214, extra: ["labs.settings_rows_icons", "labs.settings_rows_agents_done"];
+    MeetingTranscriptLinks => labs(meeting_transcript_links), "meeting-transcript-links", Meetings, Everyone, EVERY, 20261214;
 }
 
 impl Feature {

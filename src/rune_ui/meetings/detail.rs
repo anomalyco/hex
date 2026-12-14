@@ -201,10 +201,10 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
         if let Some(summary) = &meeting.summary {
             let summary = summary.trim();
             notes = notes.child(
-                text(if summary.is_empty() {
-                    tr("Nothing to summarize")
+                (if summary.is_empty() {
+                    text(tr("Nothing to summarize"))
                 } else {
-                    summary
+                    Links::for_ui(ui).text(p, summary)
                 })
                 .key("summary")
                 .font(p.k.ty.body)
@@ -478,7 +478,7 @@ pub(super) fn transcript(
             Status::Interrupted | Status::Failed => tr("No recoverable transcript is available."),
         });
     }
-    let _ = ui;
+    let links = Links::for_ui(ui);
     let listening = meeting.status == Status::Recording && !stop_pending;
     let turn_count = turns.len();
     let row_count = turn_count + usize::from(listening);
@@ -518,20 +518,21 @@ pub(super) fn transcript(
                         turn,
                         imported,
                         ui.meetings.selection.contains(turn),
+                        links,
                     )
                 } else if turn.pause_before_ms.is_some() {
                     col()
                         .key(format!("turn-row{index}"))
                         .gap(16.0)
-                        .children(turn_line(p, index, turn, imported))
+                        .children(turn_line(p, index, turn, imported, links))
                 } else {
-                    turn_line(p, index, turn, imported)
+                    turn_line(p, index, turn, imported, links)
                         .pop()
                         .unwrap_or_else(rune::el)
                 }
             },
         )
-        .virtual_rows_version((&meeting.id, selecting, listening))
+        .virtual_rows_version((&meeting.id, selecting, listening, links))
 }
 
 /// A section of the detail's body (Summary, Chapters, Transcript): a muted
@@ -578,8 +579,15 @@ impl Turn {
 }
 
 /// One turn of a transcript: the pause before it, if any, then the speaker,
-/// the time, and the words. An imported meeting has one track: Speaker.
-pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> Vec<El> {
+/// the time, and the words, their Markdown links drawn as `links` says. An
+/// imported meeting has one track: Speaker.
+pub(super) fn turn_line(
+    p: Paint,
+    index: usize,
+    turn: &Turn,
+    imported: bool,
+    links: Links,
+) -> Vec<El> {
     let mut els = Vec::new();
     if let Some(pause) = turn.pause_before_ms {
         els.push(
@@ -611,7 +619,8 @@ pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> 
                     ),
             )
             .child(
-                text(turn.text.clone())
+                links
+                    .text(p, &turn.text)
                     .key("text")
                     .font(p.k.ty.body)
                     .color(p.text())

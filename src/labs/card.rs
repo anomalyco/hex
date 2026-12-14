@@ -131,6 +131,7 @@ impl Feature {
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
+            Self::MeetingTranscriptLinks => "Links in meeting transcripts",
         }
     }
 
@@ -498,6 +499,9 @@ impl Feature {
             }
             Self::SettingsRows => {
                 "Flat groups, plainer names and one-click controls in every settings view"
+            }
+            Self::MeetingTranscriptLinks => {
+                "Show Markdown links in a meeting's transcript and summary as links you can click"
             }
         }
     }

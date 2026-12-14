@@ -30,12 +30,14 @@ mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
+mod links;
 pub(in crate::rune_ui) mod radar_terms;
 mod selection;
 mod setup;
 mod tags;
 
 use detail::*;
+use links::Links;
 
 pub(super) static MORE_ICON: rune::Icon = rune::Icon {
     name: "hex-more",

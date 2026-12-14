@@ -1302,6 +1302,19 @@
       ],
       "summary": "Flat groups, plainer names and one-click controls in every settings view",
       "title": "New settings layout"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-transcript-links",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Show Markdown links in a meeting's transcript and summary as links you can click",
+      "title": "Links in meeting transcripts"
     }
   ]
 }

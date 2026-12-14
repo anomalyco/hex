@@ -76,6 +76,7 @@ mod style;
 mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
+mod transcript_links;
 mod turkish;
 mod unified_capture;
 mod vocabulary_spellings;
@@ -383,6 +384,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(sound_alike_vocabulary::TRANSLATIONS)
         .chain(only_my_languages::TRANSLATIONS)
         .chain(settings_rows::TRANSLATIONS)
+        .chain(transcript_links::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)

@@ -710,6 +710,18 @@ mod tests {
     }
 
     #[test]
+    fn meeting_transcript_links_is_a_meetings_lab_for_everyone_off_by_default() {
+        let feature = Feature::MeetingTranscriptLinks;
+        assert_eq!(feature.name(), "meeting-transcript-links");
+        assert_eq!(feature.settings_key(), "labs.meeting_transcript_links");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.title(), "Links in meeting transcripts");
+    }
+
+    #[test]
     fn speaker_diarization_is_a_meetings_lab_for_everyone_on_every_os_off_by_default() {
         let feature = Feature::SpeakerDiarization;
         assert_eq!(feature.name(), "speaker-diarization");
