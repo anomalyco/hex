@@ -1309,6 +1309,7 @@ mod tests {
         for key in [
             "screenshots.hotkey",
             "screenshots.record_hotkey",
+            "screenshots.text_hotkey",
             "screenshots.folder",
             "screenshots.format",
             "screenshots.jpeg_quality",

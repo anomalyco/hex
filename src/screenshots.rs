@@ -195,6 +195,32 @@ pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bo
 }
 
 fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool) -> bool {
+    let purpose = if record {
+        picker::Purpose::Record
+    } else {
+        picker::Purpose::Shot
+    };
+    open_picker(purpose, mode, verified)
+}
+
+pub(crate) fn open_text() -> bool {
+    if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
+        return false;
+    }
+    timer::cancel();
+    open_picker(
+        picker::Purpose::Text,
+        crate::app_settings::RecordKind::Area,
+        false,
+    )
+}
+
+fn open_picker(
+    purpose: picker::Purpose,
+    mode: crate::app_settings::RecordKind,
+    verified: bool,
+) -> bool {
+    let record = purpose == picker::Purpose::Record;
     if !crate::labs::screenshots()
         || (record && !crate::app_settings::capture_on())
         || OVERLAYS.get().is_none()
@@ -202,11 +228,6 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
         return false;
     }
     let opened = std::time::Instant::now();
-    let purpose = if record {
-        picker::Purpose::Record
-    } else {
-        picker::Purpose::Shot
-    };
     let Some(id) = front().begin_picker(purpose, mode) else {
         return false;
     };
@@ -218,10 +239,14 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
                 tracing::info!("screenshot needs Screen Recording");
                 // The helper returns here, to the picker, once it's granted:
                 // never to Annotate's whole-screen recording.
-                crate::capture_host::report_screenshot_permission(
-                    CaptureNeed::ScreenRecording,
-                    record,
-                );
+                if purpose == picker::Purpose::Text {
+                    crate::capture_host::report_text_permission();
+                } else {
+                    crate::capture_host::report_screenshot_permission(
+                        CaptureNeed::ScreenRecording,
+                        record,
+                    );
+                }
             }
             return;
         }
@@ -408,7 +433,7 @@ fn picked(action: Action) {
         if was_unified {
             unified::dock(None);
         }
-        let frozen = if purpose == picker::Purpose::Shot {
+        let frozen = if purpose != picker::Purpose::Record {
             freeze::take(id, target)
         } else {
             None
@@ -420,6 +445,10 @@ fn picked(action: Action) {
 }
 
 fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<freeze::Frozen>) {
+    if purpose == picker::Purpose::Text {
+        take::copy_text(target, frozen);
+        return;
+    }
     if purpose == picker::Purpose::Record {
         if !unified::can_capture() {
             crate::feedback::play(crate::feedback::Tone::Error);
@@ -549,6 +578,7 @@ pub(crate) enum Take {
 enum Effect {
     None,
     Begin,
+    Text,
     /// The record shortcut: opens the picker to record, or stops.
     Record,
     /// Labs › Unified capture, its picker open: the shortcut is the bar's
@@ -578,6 +608,7 @@ enum Effect {
 #[derive(Clone, Copy, Debug, Default)]
 struct Shortcuts {
     shot: Option<RuntimeHotkey>,
+    text: Option<RuntimeHotkey>,
     record: Option<RuntimeHotkey>,
     annotate: Option<RuntimeHotkey>,
     unified: bool,
@@ -646,18 +677,22 @@ impl Taken {
         };
         let (shot, record) = (pressed(shortcuts.shot), pressed(shortcuts.record));
         let annotate = pressed(shortcuts.annotate);
+        let text = pressed(shortcuts.text);
         let alone = key.flags & MODIFIERS == 0;
         let effect = match key.code {
             ESCAPE if alone && shortcuts.countdown && open == Open::Nothing => Effect::CancelTimer,
             // The unified bar's modes are these shortcuts: each switches the
             // open picker to its own, rather than being swallowed.
+            _ if text && shortcuts.unified && matches!(open, Open::PickerAsking | Open::Picker) => {
+                Effect::Purpose(picker::Purpose::Text)
+            }
             _ if (shot || record || annotate)
                 && shortcuts.unified
                 && matches!(open, Open::PickerAsking | Open::Picker) =>
             {
                 unified::shortcut_effect(shot, record)
             }
-            _ if (shot || record || annotate)
+            _ if (shot || record || annotate || text)
                 && matches!(open, Open::PickerAsking | Open::Picker | Open::PickerMenu) =>
             {
                 Effect::None
@@ -670,7 +705,7 @@ impl Taken {
             {
                 Effect::CloseToolbar
             }
-            _ if (shot || annotate)
+            _ if (shot || annotate || text)
                 && matches!(
                     open,
                     Open::ToolbarLoading | Open::Toolbar | Open::ToolbarMenu
@@ -679,6 +714,7 @@ impl Taken {
                 Effect::None
             }
             _ if shot => Effect::Begin,
+            _ if text => Effect::Text,
             _ if record => Effect::Record,
             _ if annotate => Effect::Annotate,
             ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) && alone => Effect::Cancel,
@@ -751,6 +787,7 @@ pub(crate) fn key(key: Key) -> Take {
     }
     let shortcuts = Shortcuts {
         shot: crate::app_settings::screenshot_hotkey(),
+        text: crate::app_settings::screenshot_text_hotkey(),
         record: crate::app_settings::screenshot_record_hotkey(),
         annotate: crate::app_settings::screenshot_annotate_hotkey(),
         unified,
@@ -769,6 +806,9 @@ pub(crate) fn key(key: Key) -> Take {
         Effect::None => {}
         Effect::Begin => {
             begin();
+        }
+        Effect::Text => {
+            open_text();
         }
         Effect::Record => {
             record();
@@ -799,11 +839,12 @@ pub(crate) fn key(key: Key) -> Take {
 /// since Settings draws it each frame.
 pub(crate) fn system_takes_shortcut() -> bool {
     use std::time::{Duration, Instant};
-    type Hotkeys = [Option<RuntimeHotkey>; 2];
+    type Hotkeys = [Option<RuntimeHotkey>; 3];
     static LAST: std::sync::Mutex<Option<(Instant, Hotkeys, bool)>> = std::sync::Mutex::new(None);
     let hotkeys = [
         crate::app_settings::screenshot_hotkey(),
         crate::app_settings::screenshot_record_hotkey(),
+        crate::app_settings::screenshot_text_hotkey(),
     ];
     let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((at, read_for, takes)) = *last
@@ -867,6 +908,7 @@ mod tests {
             shot: Some(HotkeyBinding::screenshot_default().runtime()),
             record: Some(HotkeyBinding::screenshot_record_default().runtime()),
             annotate: Some(six.runtime()),
+            text: None,
             unified: true,
             dragging: false,
             countdown: false,
@@ -876,6 +918,35 @@ mod tests {
     /// What ⌘⇧`code` does with `open` in front.
     fn chord(shortcuts: Shortcuts, code: u16, open: Open) -> (Take, Effect) {
         Taken::default().decide(press(code, COMMAND_SHIFT), shortcuts, open, false, false)
+    }
+
+    #[test]
+    fn text_shortcut_opens_or_switches_the_picker_without_starting_a_shot() {
+        let two = HotkeyBinding {
+            key: Some(crate::app_settings::HotkeyKey {
+                code: 19,
+                label: "2".into(),
+            }),
+            ..HotkeyBinding::screenshot_default()
+        };
+        let shortcuts = Shortcuts {
+            text: Some(two.runtime()),
+            ..unified()
+        };
+        assert_eq!(
+            chord(shortcuts, 19, Open::Nothing),
+            (Take::AfterListener, Effect::Text)
+        );
+        for open in [Open::PickerAsking, Open::Picker] {
+            assert_eq!(
+                chord(shortcuts, 19, open),
+                (Take::AfterListener, Effect::Purpose(picker::Purpose::Text))
+            );
+        }
+        assert_eq!(
+            chord(unified(), 19, Open::Nothing),
+            (Take::No, Effect::None)
+        );
     }
 
     #[test]

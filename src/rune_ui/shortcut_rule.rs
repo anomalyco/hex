@@ -51,6 +51,8 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         ShortcutTarget::Screenshot => HotkeySlot::Screenshot,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotRecord => HotkeySlot::ScreenshotRecord,
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotText => HotkeySlot::ScreenshotText,
     }
 }
 
@@ -86,6 +88,8 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         HotkeySlot::Screenshot => ShortcutTarget::Screenshot,
         #[cfg(target_os = "macos")]
         HotkeySlot::ScreenshotRecord => ShortcutTarget::ScreenshotRecord,
+        #[cfg(target_os = "macos")]
+        HotkeySlot::ScreenshotText => ShortcutTarget::ScreenshotText,
         // Transform typed text is Linux-only. A saved binding meets the
         // dictation shortcut's rules everywhere else, including macOS, where
         // it is never registered.
@@ -93,7 +97,9 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // Screenshots are macOS-only; elsewhere a saved one meets the
         // dictation shortcut's rules.
         #[cfg(not(target_os = "macos"))]
-        HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord => ShortcutTarget::Dictation,
+        HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord | HotkeySlot::ScreenshotText => {
+            ShortcutTarget::Dictation
+        }
         // Labs › Terminal paste shortcut: its own hook rules where it exists,
         // and the dictation shortcut's everywhere else, where it never runs.
         #[cfg(target_os = "macos")]

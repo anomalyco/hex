@@ -43,6 +43,9 @@ pub struct ScreenshotSettings {
     pub hotkey: HotkeyBinding,
     /// Opens the recording toolbar: Command-Shift-5 by default.
     pub record_hotkey: Option<HotkeyBinding>,
+    /// Copies the text on screen as text with OCR: Command-Shift-2 by
+    /// default, dev builds of macOS with the Lab on. `None` turns it off.
+    pub text_hotkey: Option<HotkeyBinding>,
     /// Where screenshots are saved; `None` is `<Pictures>/Hex`
     /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
@@ -90,6 +93,7 @@ impl Default for ScreenshotSettings {
         Self {
             hotkey: HotkeyBinding::screenshot_default(),
             record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
+            text_hotkey: Some(HotkeyBinding::screenshot_text_default()),
             folder: None,
             format: ScreenshotFormat::Png,
             jpeg_quality: 90,
@@ -488,6 +492,22 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
     }
 
+    /// The text shortcut while it takes effect: macOS, a dev build, the Lab
+    /// on, bound, and sharing no key with another active shortcut. Annotate
+    /// isn't needed: reading text needs no capture. A saved binding of
+    /// another shortcut keeps its key, so the text shortcut waits for a
+    /// free one.
+    pub fn active_screenshot_text_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !cfg!(target_os = "macos") || !crate::dev_build::is_dev_build() || !self.labs.screenshots
+        {
+            return None;
+        }
+        self.screenshots
+            .text_hotkey
+            .as_ref()
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotText, binding))
+    }
+
     /// Labs › Unified capture's Annotate shortcut while it takes effect:
     /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with Annotate on and a dev build's
     /// Screenshots or a stable build's saved switch. It's never saved or
@@ -599,6 +619,16 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The text (OCR) shortcut the session tap takes, while it takes effect;
+/// Labs › Screenshots' tap reads it beside the screenshot and record
+/// shortcuts.
+pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
@@ -612,6 +642,12 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .write()
         .unwrap_or_else(|error| error.into_inner()) = settings
         .active_screenshot_record_hotkey()
+        .map(HotkeyBinding::runtime);
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_text_hotkey()
         .map(HotkeyBinding::runtime);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -628,6 +664,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
@@ -680,6 +717,101 @@ mod tests {
         // The user's own shortcut on that chord keeps it.
         settings.screenshots.record_hotkey = Some(six);
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+    }
+
+    #[test]
+    fn the_text_shortcut_defaults_to_command_shift_2_and_saved_files_keep_their_choice() {
+        let defaults = ScreenshotSettings::default();
+        let text = defaults
+            .text_hotkey
+            .clone()
+            .expect("the text shortcut is on by default");
+        assert_eq!(text, HotkeyBinding::screenshot_text_default());
+        if cfg!(target_os = "macos") {
+            assert_eq!(text.key.as_ref().map(|key| key.code), Some(19));
+            assert!(text.modifiers.command.is_some());
+            assert!(text.modifiers.shift.is_some());
+        }
+        // The three Screenshots shortcuts never share a key by default.
+        assert!(!text.overlaps(&defaults.hotkey));
+        assert!(!text.overlaps(defaults.record_hotkey.as_ref().unwrap()));
+
+        // A file saved before the text shortcut existed takes the default;
+        // one that turned it off stays off.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(
+            saved.text_hotkey,
+            Some(HotkeyBinding::screenshot_text_default())
+        );
+        let off = ScreenshotSettings {
+            text_hotkey: None,
+            ..ScreenshotSettings::default()
+        };
+        let json = serde_json::to_value(&off).unwrap();
+        assert_eq!(json["text_hotkey"], serde_json::Value::Null);
+        let reloaded: ScreenshotSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(reloaded.text_hotkey, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_text_shortcut_needs_a_dev_build_and_the_lab_and_reads_text_without_annotate() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.active_screenshot_text_hotkey(),
+            None,
+            "the Lab is off"
+        );
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // Turned off, nothing matches it.
+        settings.screenshots.text_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        settings.screenshots.text_hotkey = Some(text.clone());
+
+        // A stable build keeps the saved shortcut but never runs it.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        }
+
+        // With the Lab off, the saved shortcut waits.
+        settings.labs.screenshots = false;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_existing_saved_shortcut_keeps_its_key_over_the_text_shortcut() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The user's own shortcut on the text chord wins, and the text
+        // shortcut stays saved for when the key frees up.
+        settings.raw_dictation_hotkey = Some(text.clone());
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text.clone()));
+
+        settings.raw_dictation_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The text shortcut is the lower priority: it never makes another
+        // shortcut's chord in use.
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &text));
+        assert!(!settings.hotkey_in_use(HotkeySlot::Dictation, &text));
     }
 
     #[test]
@@ -814,6 +946,7 @@ mod tests {
             assert_eq!(still.record_codec, saved.record_codec);
             assert_eq!(still.hotkey, saved.hotkey);
             assert_eq!(still.record_hotkey, saved.record_hotkey);
+            assert_eq!(still.text_hotkey, saved.text_hotkey);
             assert_eq!(still.record_microphone, saved.record_microphone);
             assert_eq!(still.record_system_audio, saved.record_system_audio);
         }

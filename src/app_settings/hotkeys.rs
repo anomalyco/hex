@@ -838,6 +838,34 @@ impl HotkeyBinding {
         binding
     }
 
+    /// Command-Shift-2, the key before macOS's own screenshot shortcuts
+    /// (Labs › Screenshots reads the text on screen instead): the "2" key's
+    /// ANSI position. Elsewhere Control-Shift-2, though nothing reads there.
+    pub fn screenshot_text_default() -> Self {
+        #[cfg(target_os = "macos")]
+        let binding = Self {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            key: Some(HotkeyKey {
+                code: 19,
+                label: "2".into(),
+            }),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let binding = Self::chord(
+            HotkeyModifiers {
+                control: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            "2",
+        );
+        binding
+    }
+
     /// Escape, with no modifier.
     pub fn cancel_default() -> Self {
         #[cfg(target_os = "macos")]

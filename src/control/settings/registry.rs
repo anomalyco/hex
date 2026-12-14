@@ -258,6 +258,14 @@ pub(super) const KEYS: &[Key] = &[
          screen, and its audio), and press it again to stop; command+shift+5 by default, \
          none turns it off (macOS, with labs.screenshots and capture.enabled)",
     ),
+    Key {
+        key: "screenshots.text_hotkey",
+        kind: Kind::Shortcut(HotkeySlot::ScreenshotText),
+        optional: true,
+        read_only: None,
+        dev_build: true,
+        about: "Dev: copies on-screen text with OCR, command+shift+2 by default; none turns it off",
+    },
     optional(
         "screenshots.folder",
         Kind::Path,

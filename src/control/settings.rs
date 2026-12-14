@@ -1092,6 +1092,26 @@ mod tests {
             assert_eq!(saved.pointer(&path), Some(&Value::Bool(true)), "{name}");
         }
 
+        // The text shortcut records command+shift+2, and `none` turns it off.
+        let text = apply(
+            &settings,
+            "screenshots.text_hotkey",
+            "command+shift+2",
+            &rules(),
+        )
+        .unwrap()
+        .settings
+        .screenshots
+        .text_hotkey;
+        assert_eq!(
+            text.as_ref()
+                .and_then(|binding| binding.key.as_ref())
+                .map(|key| key.label.as_str()),
+            Some("2")
+        );
+        let cleared = apply(&settings, "screenshots.text_hotkey", "none", &rules()).unwrap();
+        assert_eq!(cleared.settings.screenshots.text_hotkey, None);
+
         // Stable keeps these keys and their saved values but never writes
         // them; the options Screenshots always had stay writable.
         #[cfg(target_os = "macos")]
@@ -1105,6 +1125,7 @@ mod tests {
                 "screenshots.window_wallpaper",
                 "screenshots.window_padding",
                 "screenshots.window_shadow",
+                "screenshots.text_hotkey",
             ] {
                 let error = unavailable(name).expect(name);
                 assert_eq!(error.code, "unsupported", "{name}");

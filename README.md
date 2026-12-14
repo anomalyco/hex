@@ -42,6 +42,10 @@ it pastes.
   With a timer, Hex captures the live screen after the delay instead.
   Press Escape to cancel the countdown. On stable, Unified capture and
   Auto-close screenshot cards remain separate Labs.
+  To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
+  the picker, then drag across the text. Apple Vision recognizes it on
+  your Mac without a separate installation. Hex copies the text without
+  saving an image or adding it to History.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)

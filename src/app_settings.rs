@@ -57,6 +57,7 @@ pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
     RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotFormat, ScreenshotSettings,
     screenshot_annotate_hotkey, screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
+    screenshot_text_hotkey,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{

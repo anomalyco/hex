@@ -201,6 +201,7 @@ define_features! {
     Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
         "screenshots.hotkey",
         "screenshots.record_hotkey",
+        "screenshots.text_hotkey",
         "screenshots.folder",
         "screenshots.format",
         "screenshots.jpeg_quality",

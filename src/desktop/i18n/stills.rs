@@ -5,6 +5,10 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Reading text…", ["Odczytywanie tekstu…", "正在识别文本…", "テキストを認識中…", "Text wird erkannt…", "Reconociendo texto…", "Розпізнавання тексту…"]),
+    ("Copy text", ["Kopiuj tekst", "复制文本", "テキストをコピー", "Text kopieren", "Copiar texto", "Копіювати текст"]),
+    ("Select an area to copy its text", ["Zaznacz obszar, aby skopiować tekst", "选择区域以复制文本", "範囲を選択してテキストをコピー", "Bereich auswählen und Text kopieren", "Selecciona un área para copiar el texto", "Виділіть область, щоб скопіювати текст"]),
+    ("No text found", ["Nie znaleziono tekstu", "未找到文本", "テキストが見つかりません", "Kein Text gefunden", "No se encontró texto", "Текст не знайдено"]),
     ("Image", ["Obraz", "图像", "画像", "Bild", "Imagen", "Зображення"]),
     ("Window screenshots", ["Zrzuty okien", "窗口截图", "ウインドウのスクリーンショット", "Fensteraufnahmen", "Capturas de ventanas", "Знімки вікон"]),
     ("Format", ["Format", "格式", "フォーマット", "Format", "Formato", "Формат"]),
@@ -25,6 +29,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 /// French, for the strings above.
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Reading text…", "Reconnaissance du texte…"),
+    ("Copy text", "Copier le texte"),
+    ("Select an area to copy its text", "Sélectionnez une zone pour copier son texte"),
+    ("No text found", "Aucun texte trouvé"),
     ("Image", "Image"),
     ("Window screenshots", "Captures de fenêtres"),
     ("Format", "Format"),
@@ -45,6 +53,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 /// Brazilian Portuguese, for the strings above.
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Reading text…", "Reconhecendo texto…"),
+    ("Copy text", "Copiar texto"),
+    ("Select an area to copy its text", "Selecione uma área para copiar o texto"),
+    ("No text found", "Nenhum texto encontrado"),
     ("Image", "Imagem"),
     ("Window screenshots", "Capturas de janelas"),
     ("Format", "Formato"),
@@ -65,6 +77,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 /// Russian, for the strings above.
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Reading text…", "Распознавание текста…"),
+    ("Copy text", "Скопировать текст"),
+    ("Select an area to copy its text", "Выделите область, чтобы скопировать текст"),
+    ("No text found", "Текст не найден"),
     ("Image", "Изображение"),
     ("Window screenshots", "Снимки окон"),
     ("Format", "Формат"),
@@ -85,6 +101,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Reading text…", "Szövegfelismerés…"),
+    ("Copy text", "Szöveg másolása"),
+    ("Select an area to copy its text", "Jelöljön ki egy területet a szöveg másolásához"),
+    ("No text found", "Nem található szöveg"),
     ("Image", "Kép"),
     ("Window screenshots", "Ablakképernyőképek"),
     ("Format", "Formátum"),
@@ -105,6 +125,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 /// Turkish, for the strings above.
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Reading text…", "Metin okunuyor…"),
+    ("Copy text", "Metni kopyala"),
+    ("Select an area to copy its text", "Metni kopyalamak için bir alan seçin"),
+    ("No text found", "Metin bulunamadı"),
     ("Image", "Görüntü"),
     ("Window screenshots", "Pencere ekran görüntüleri"),
     ("Format", "Biçim"),

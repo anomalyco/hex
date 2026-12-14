@@ -325,6 +325,8 @@ pub(crate) enum Action {
     OpenScreenshots {
         record: bool,
     },
+    #[cfg(target_os = "macos")]
+    OpenScreenshotText,
     /// The permission helper's Allow: macOS's prompt, or System Settings
     /// with the guide beside it.
     Allow(CaptureNeed),

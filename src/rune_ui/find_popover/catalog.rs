@@ -473,6 +473,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         for (key, label) in [
             ("screenshot-shortcut", "Shortcut"),
             ("screenshot-record-shortcut", "Record screen"),
+            ("screenshot-text-shortcut", "Copy text"),
             ("screenshot-folder", "Saves to"),
             ("screenshot-timer", "Timer"),
             ("screenshot-freeze-screen", "Freeze screen"),

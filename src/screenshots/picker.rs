@@ -299,7 +299,9 @@ impl Front {
         };
         intent.purpose = match intent.purpose {
             Purpose::Shot if *annotate => Purpose::Record,
+            Purpose::Shot | Purpose::Record if crate::dev_build::is_dev_build() => Purpose::Text,
             Purpose::Shot => return None,
+            Purpose::Text => Purpose::Shot,
             Purpose::Record => Purpose::Shot,
         };
         Some((*id, intent.purpose))
@@ -318,11 +320,11 @@ impl Front {
         else {
             return None;
         };
-        if *annotate == available && (available || intent.purpose == Purpose::Shot) {
+        if *annotate == available && (available || intent.purpose != Purpose::Record) {
             return None;
         }
         *annotate = available;
-        if !available {
+        if !available && intent.purpose == Purpose::Record {
             intent.purpose = Purpose::Shot;
         }
         Some(*id)
@@ -599,13 +601,17 @@ mod tests {
         assert!(front.takes_bar_keys(false));
 
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
         // When annotate becomes unavailable (recording starts), flip to Record is blocked,
         // and once recording ends (`reconcile_unified_annotate(true)`), flip works again.
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
-        assert_eq!(front.picker_flip(), None);
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
+        assert_eq!(front.reconcile_unified_annotate(false), None);
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
         assert_eq!(front.reconcile_unified_annotate(true), Some(id));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
         front.set_picker_menu(true);
         assert_eq!(front.picker_flip(), None);

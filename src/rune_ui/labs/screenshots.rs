@@ -88,6 +88,7 @@ fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) ->
     // stable build's card.
     let show_stills = standalone && crate::dev_build::is_dev_build();
     if show_stills {
+        rows.insert(2, text_shortcut(ui, p));
         rows.extend(stills::capture_rows(ui, p));
     }
     // Dev folds the auto-close setting into this card instead of a card of
@@ -181,6 +182,39 @@ fn group(p: Paint, key: &str, title: &str, rows: Vec<El>) -> El {
                 .padding(METRICS.row_px)
                 .child(options(p, rows)),
         )
+}
+
+fn text_shortcut(ui: &Ui, p: Paint) -> El {
+    let mut control = row().key("control").gap(4.0).center_y().child(keys_button(
+        ui,
+        p,
+        ShortcutTarget::ScreenshotText,
+    ));
+    if ui.settings.screenshots.text_hotkey.is_some() {
+        control = control.child(icon_button(
+            p,
+            "clear-screenshot-text-shortcut",
+            &rune_theme_opencode::icons::TRASH,
+            tr("Clear shortcut"),
+            |ui: &mut Ui| {
+                ui.update(|settings| settings.screenshots.text_hotkey = None);
+            },
+        ));
+    }
+    let description = if ui.settings.screenshots.text_hotkey.is_some()
+        && ui.settings.active_screenshot_text_hotkey().is_none()
+    {
+        tr("Already in use")
+    } else {
+        tr("Select an area to copy its text")
+    };
+    setting_row(
+        p,
+        "screenshot-text-shortcut",
+        tr("Copy text"),
+        Some(description),
+        control,
+    )
 }
 
 fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {

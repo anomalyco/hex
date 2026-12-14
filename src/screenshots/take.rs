@@ -11,18 +11,13 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-pub(super) fn take(
+fn pixels(
     target: CaptureTarget,
-    started: Instant,
+    shot: &Shot,
     frozen: Option<super::freeze::Frozen>,
-) -> anyhow::Result<std::path::PathBuf> {
-    let at = Instant::now();
-    let shot = source(target)?;
-    let settings = crate::app_settings::screenshot_settings().for_still();
-    let source_ms = ms(at);
-    let at = Instant::now();
+) -> anyhow::Result<(capture_core::Image, f64)> {
     let frozen = frozen.filter(|frame| frame.display_id == shot.display_id);
-    let (image, scale) = match target {
+    Ok(match target {
         // Direct region capture fits a fractional selection into an even-sized
         // video frame. Copy native pixels instead so text edges never resample.
         CaptureTarget::Area { rect } if crate::dev_build::is_dev_build() => {
@@ -55,7 +50,93 @@ pub(super) fn take(
             };
             (image, scale)
         }
-    };
+    })
+}
+
+/// Text selections never enter the file, card, or history paths. A later copy
+/// (including another screenshot) wins if recognition is still running.
+pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Frozen>) {
+    use crate::desktop::i18n::tr;
+    use crate::rune_ui::live_text::show_notice;
+    use objc2_app_kit::NSPasteboard;
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
+        return;
+    }
+    let generation = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
+    let notice = |message: &str| show_notice(tr(message).to_owned(), Duration::from_secs(2));
+    let spawned = std::thread::Builder::new()
+        .name("hex-screenshot-text".into())
+        .spawn(move || {
+            objc2::rc::autoreleasepool(|_| {
+                let clipboard = NSPasteboard::generalPasteboard();
+                let before = clipboard.changeCount();
+                let result = (|| -> anyhow::Result<String> {
+                    let (image, scale) = pixels(target, &source(target)?, frozen)?;
+                    let png = save::encode(image.width, image.height, &image.rgba, scale)?;
+                    // The first Vision request can take seconds. Only show progress
+                    // after capture, and let a newer clipboard action supersede it.
+                    std::thread::scope(|scope| {
+                        let (send, receive) = std::sync::mpsc::sync_channel(1);
+                        scope.spawn(move || {
+                            let _ = send.send(crate::screenshot_ocr::recognize(&png));
+                        });
+                        let mut wait = Duration::from_millis(500);
+                        loop {
+                            match receive.recv_timeout(wait) {
+                                Ok(result) => return result,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                    anyhow::bail!("text recognition stopped")
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    if LATEST.load(Ordering::Acquire) == generation
+                                        && crate::labs::screenshots()
+                                        && clipboard.changeCount() == before
+                                    {
+                                        notice("Reading text…");
+                                    }
+                                    wait = Duration::from_millis(1800);
+                                }
+                            }
+                        }
+                    })
+                })();
+                if LATEST.load(Ordering::Acquire) != generation
+                    || !crate::labs::screenshots()
+                    || clipboard.changeCount() != before
+                {
+                    return;
+                }
+                match result {
+                    Ok(text) if text.trim().is_empty() => notice("No text found"),
+                    Ok(text)
+                        if scrawl_capture::handoff::copy_string_to_clipboard(&text).is_ok() =>
+                    {
+                        notice("Copied")
+                    }
+                    _ => notice("Couldn't copy"),
+                }
+            })
+        });
+    if spawned.is_err() {
+        notice("Couldn't copy");
+    }
+}
+
+pub(super) fn take(
+    target: CaptureTarget,
+    started: Instant,
+    frozen: Option<super::freeze::Frozen>,
+) -> anyhow::Result<std::path::PathBuf> {
+    let at = Instant::now();
+    let shot = source(target)?;
+    let settings = crate::app_settings::screenshot_settings().for_still();
+    let source_ms = ms(at);
+    let at = Instant::now();
+    let (image, scale) = pixels(target, &shot, frozen)?;
     let image =
         if crate::dev_build::is_dev_build() && matches!(target, CaptureTarget::Window { .. }) {
             super::window::style(image, shot.display_id, scale, &settings)?

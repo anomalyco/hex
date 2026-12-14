@@ -58,7 +58,7 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
-                        purpose: if annotate {
+                        purpose: if annotate || intent.purpose == Purpose::Text {
                             intent.purpose
                         } else {
                             Purpose::Shot
@@ -82,11 +82,15 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         Purpose::Record => {
                             crate::desktop::i18n::tr("Full screen · Click to record")
                         }
-                        Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
+                        Purpose::Shot | Purpose::Text => {
+                            crate::desktop::i18n::tr("Full screen · Click to capture")
+                        }
                     },
                 )
             };
-            let freeze = bar.as_ref().is_some_and(|bar| bar.purpose == Purpose::Shot);
+            let freeze = bar
+                .as_ref()
+                .is_some_and(|bar| bar.purpose != Purpose::Record);
             if freeze {
                 start_freeze(id);
             }
@@ -146,7 +150,7 @@ pub(super) fn set_annotate_available(id: u64, available: bool) {
             move || super::front().picker_current(id),
             move |bar| {
                 bar.annotate = available;
-                if !available {
+                if !available && bar.purpose == Purpose::Record {
                     bar.purpose = Purpose::Shot;
                 }
             },
@@ -168,7 +172,7 @@ fn show_purpose(id: u64, purpose: Purpose) {
             .picker
             .set_bar_purpose_if(id, purpose, move || super::front().picker_current(id));
     }
-    if purpose == Purpose::Shot {
+    if purpose != Purpose::Record {
         // A picker opened for a recording starts its freeze only when it
         // turns to stills, from the screen it is aiming at now.
         start_freeze(id);
@@ -325,7 +329,7 @@ pub(super) fn capture_full_screen() {
                 at: scrawl_capture::screens::pointer().unwrap_or_default(),
             });
         // Take the frame before `close_session` cancels the session.
-        let frozen = (purpose == Purpose::Shot)
+        let frozen = (purpose != Purpose::Record)
             .then(|| super::freeze::take(id, target))
             .flatten();
         super::close_session(id);

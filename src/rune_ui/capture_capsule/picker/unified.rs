@@ -35,12 +35,23 @@ pub(crate) enum AnnotateAim {
     Window(u32),
 }
 
-/// Whether the picker / unified bar is aiming a screenshot or a recording.
+/// Whether the picker / unified bar is aiming a screenshot, a recording, or
+/// (developer builds) a read of its text.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Shot,
     Record,
+    /// Read the text in a still area or the whole screen instead of saving the
+    /// picture: macOS developer builds only, offered between Record and Annotate.
+    Text,
+}
+
+/// Whether the bar offers [`Purpose::Text`]: developer builds only, as the
+/// Text shortcut is. The bar is macOS's, so a stable build keeps its Screenshot
+/// and Record bar exactly as it was.
+pub(crate) fn text_enabled() -> bool {
+    crate::dev_build::is_dev_build()
 }
 
 /// A choice or lifecycle signal emitted by the unified capture bar.
@@ -157,6 +168,20 @@ pub(crate) struct Bar {
     pub act: fn(BarAction),
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Bar {
+    /// The purpose the bar shows, its pointer draws, and its Options respect:
+    /// Record only while Annotate is available (a recording needs its controls),
+    /// and Text only in developer builds.
+    pub(super) fn shown_purpose(&self) -> Purpose {
+        match self.purpose {
+            Purpose::Record if !self.annotate => Purpose::Shot,
+            Purpose::Text if !text_enabled() => Purpose::Shot,
+            purpose => purpose,
+        }
+    }
+}
+
 pub(super) const MOVE: Spring = Spring::new(0.065, 0.0);
 const VEIL_AREA: f32 = 0.18;
 const VEIL_WINDOW: f32 = 0.07;
@@ -262,9 +287,10 @@ impl PickerState {
     /// Whether the bar's Options show: opened, on a bar that's up and aiming a recording.
     pub(super) fn options_open(&self) -> bool {
         self.bar_visible()
-            && self.unified.as_ref().is_some_and(|bar| {
-                bar.options_open && bar.annotate && bar.purpose == Purpose::Record
-            })
+            && self
+                .unified
+                .as_ref()
+                .is_some_and(|bar| bar.options_open && bar.shown_purpose() == Purpose::Record)
     }
 
     /// Opens or closes the bar's Options, and tells the controller.
@@ -282,7 +308,7 @@ impl PickerState {
         if self
             .unified
             .as_ref()
-            .is_some_and(|bar| !(bar.annotate && bar.purpose == Purpose::Record))
+            .is_some_and(|bar| bar.shown_purpose() != Purpose::Record)
         {
             self.set_options_open(false);
         }
@@ -663,6 +689,20 @@ fn window_pointer(p: Paint, purpose: Purpose) -> El {
                 .radius(3.5)
                 .fill(p.danger()),
         ),
+        Purpose::Text => {
+            // Three ruled lines, the shortest last, as text reads in a list.
+            let ink = p.text();
+            let mut lines = disc;
+            for (i, w) in [8.0f32, 10.0, 6.0].into_iter().enumerate() {
+                lines = lines.child(
+                    el().absolute(9.0 - w * 0.5, 5.5 + i as f32 * 2.75)
+                        .size(w, 1.5)
+                        .radius(0.75)
+                        .fill(ink),
+                );
+            }
+            lines
+        }
     }
 }
 
@@ -690,7 +730,7 @@ pub(super) fn finish_view(
             })
             .opacity_motion(FADE)
     } else {
-        window_pointer(p, bar_state.purpose)
+        window_pointer(p, bar_state.shown_purpose())
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
             .opacity_motion(FADE)

@@ -130,6 +130,7 @@ mod tests {
                 "screenshots.window_wallpaper",
                 "screenshots.window_padding",
                 "screenshots.window_shadow",
+                "screenshots.text_hotkey",
             ] {
                 let key = keys().find(|key| key.key == name).expect(name);
                 assert!(key.dev_build, "{name} is dev only");
