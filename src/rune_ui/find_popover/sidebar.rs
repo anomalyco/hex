@@ -1,4 +1,4 @@
-//! Labs › Search in the sidebar: the find field sits at the top of the
+//! Labs › Inline settings search in sidebar: the find field sits at the top of the
 //! sidebar, and its results take the navigation's place, grouped by sidebar
 //! item, until the field is cleared. A result opens its row and the results
 //! stay, so the next one is a click away. ⌘K (Ctrl+K) focuses the field.
@@ -256,16 +256,10 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         );
     }
     // As OpenCode's Settings search: no box at rest, a fill once hovered,
-    // focused or typed in, and the focus ring while it has focus. At rest it
-    // sits back behind the sidebar's items, and comes forward on hover.
+    // focused or typed in, and the focus ring while it has focus.
     let c = &p.k.c;
     let lit = find.field.focused || !find.field.text.is_empty();
     let input = input.build(p.k).key("input-shell").grow(1.0);
-    let input = if lit {
-        input
-    } else {
-        input.group_opacity(REST_OPACITY, 1.0)
-    };
     let shell = row()
         .key(FIELD)
         .w_full()
@@ -282,9 +276,6 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         shell
     }
 }
-
-/// How far the field at rest sits back from the sidebar's items.
-const REST_OPACITY: f32 = 0.7;
 
 /// The gap between the field and the results: tighter than the field's gap
 /// to the navigation, so the results read as the field's.
