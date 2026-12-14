@@ -119,13 +119,13 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
-#[cfg(target_os = "linux")]
-pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
     DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
     own_windows_recorded, pixels_per_point, record_own_windows, set_capsule_pill,
 };
+#[cfg(target_os = "linux")]
+pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
 

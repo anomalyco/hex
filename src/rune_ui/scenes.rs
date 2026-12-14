@@ -779,10 +779,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.build_preview = Some(BuildKind::Test);
     }),
     ("mac-update-ready", |ui| {
-        *ui = mac_fixture();
-        if let Some(view) = &mut ui.view {
-            view.update_status = DesktopUpdateStatus::ReadyToRestart;
-        }
+        *ui = staged_update(None);
+    }),
+    ("mac-update-recording", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Recording));
+    }),
+    ("mac-update-finishing", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
+        ui.settings.labs.settings_rows = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -1333,6 +1337,30 @@ fn calls_fixture(ui: &mut Ui, open: bool) {
         CALLS_NOW_MS,
         open,
     );
+}
+
+pub(super) fn staged_update(hold: Option<sidebar_update::MeetingHold>) -> Ui {
+    let mut ui = mac_fixture();
+    ui.restart_hold = hold;
+    if hold.is_some() {
+        ui.settings.labs.modes_editor = true;
+        #[cfg(hex_capture)]
+        {
+            ui.platform.scrawl = Some(platform::ScrawlView::preview());
+        }
+    }
+    if let Some(view) = &mut ui.view {
+        view.update_status = DesktopUpdateStatus::ReadyToRestart;
+        view.update_notes = hold.map(|_| crate::desktop::host::UpdateNotes {
+            items: vec![
+                "Improve keyboard navigation".into(),
+                "Fix shortcut labels".into(),
+                "Update translations".into(),
+            ],
+            url: "https://anoma.ly/hex/dev".into(),
+        });
+    }
+    ui
 }
 
 pub(super) fn mac_fixture() -> Ui {
