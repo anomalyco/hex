@@ -96,6 +96,7 @@ extension AutocorrectEngine {
         previous: String?,
         next: String,
         startsSentence: Bool,
+        trustsYou: Bool = false,
         model: TypingDecoderModel
     ) -> Double? {
         let cl = candidate.lowercased()
@@ -125,7 +126,7 @@ extension AutocorrectEngine {
                 let rightOK = model.hasPair(u2, next)
                     || (!Self.contextRichFollowers.contains(u2)
                         && Self.calibratedPairCost(of: next, after: u2, model: model) < Self.calibratedPairCost(of: next, after: literalLower, model: model))
-                guard leftOK, rightOK else { continue }
+                guard (leftOK && rightOK) || trustsYou else { continue }
                 if literalLower == "well" || literalLower == "hell" {
                     let rightGain = Self.calibratedPairCost(of: next, after: literalLower, model: model)
                         - Self.calibratedPairCost(of: next, after: u2, model: model)
@@ -151,15 +152,23 @@ extension AutocorrectEngine {
         return matchedAny ? best : nil
     }
 
+    /// Your own fixes' lean (Learn how I type) at or above which the words around an apostrophe
+    /// word need no attested pair: the words' costs and your lean decide alone.
+    private static let trustedApostropheLean = 1.0
+
     /// The word of `word`'s group (`contextGroups`) that the words around it make clearly
     /// likelier, cased as `word` is, or nil to keep it. English only, with the layout's
-    /// model, and never a word you kept or Hex learned not to change.
+    /// model, and never a word you kept or Hex learned not to change. Your own fixes between
+    /// a word and its apostrophe spelling ("its" and "it's") lean the choice their way
+    /// (`TypingLearning.apostropheLean`); one keep there no longer blocks the word for good.
     func contextChoice(for word: String, previous: String?, next: String?, startsSentence: Bool = false) -> String? {
         guard isEnabled, language.usesEnglishFixes, let model = contextModel ?? decoder?.model,
               model.language == language.rawValue,
               let group = Self.contextGroupOf[word.lowercased()] else { return nil }
         let lower = word.lowercased()
-        guard !suppressedInSession.contains(lower), !learning.rejected.contains(lower), !learnedWords.contains(lower),
+        let leansByHistory = TypingLearning.apostropheKey(lower) != nil
+        guard !suppressedInSession.contains(lower), !learning.rejected.contains(lower),
+              leansByHistory || !learnedWords.contains(lower),
               !lexiconTerms.contains(where: { $0.lowercased() == lower }), vocabularyTerm(for: word) == nil else { return nil }
 
         if let next {
@@ -167,14 +176,16 @@ extension AutocorrectEngine {
             for other in group where other.lowercased() != lower {
                 let sameLetters = other.replacingOccurrences(of: "'", with: "").lowercased()
                     == lower.replacingOccurrences(of: "'", with: "")
+                let lean = learning.apostropheLean(from: lower, to: other.lowercased())
                 guard let own = retroactiveContextCost(
                     candidate: word, literalLower: lower, isLiteral: true, sameLetters: sameLetters,
                     previous: previous, next: next, startsSentence: startsSentence, model: model
                 ), let cand = retroactiveContextCost(
                     candidate: other, literalLower: lower, isLiteral: false, sameLetters: sameLetters,
-                    previous: previous, next: next, startsSentence: startsSentence, model: model
+                    previous: previous, next: next, startsSentence: startsSentence,
+                    trustsYou: lean >= Self.trustedApostropheLean, model: model
                 ) else { continue }
-                let gain = own - cand
+                let gain = own - cand + lean
                 let undoingContraction = sameLetters && Self.contractionWords[lower] != nil && Self.contractionWords[other.lowercased()] == nil
                 let margin = undoingContraction ? 1.5 : (sameLetters ? Self.contextMargin.retroactive : Self.contextLetterMargin.retroactive)
                 if gain >= margin, gain > (bestChoice?.gain ?? -.infinity) {
@@ -196,10 +207,11 @@ extension AutocorrectEngine {
         let own = forwardContextCost(word, previous: previous, startsSentence: startsSentence, model: model)
         var best: (word: String, cost: Double)?
         for other in group where other.lowercased() != lower {
-            if let expanded = Self.contractionWords[other.lowercased()], let previous {
+            let lean = learning.apostropheLean(from: lower, to: other.lowercased())
+            if let expanded = Self.contractionWords[other.lowercased()], let previous, lean < Self.trustedApostropheLean {
                 guard expanded.contains(where: { model.hasPair(previous, $0[0]) }) else { continue }
             }
-            let cost = forwardContextCost(other, previous: previous, startsSentence: startsSentence, model: model)
+            let cost = forwardContextCost(other, previous: previous, startsSentence: startsSentence, model: model) - lean
             if cost < best?.cost ?? .infinity { best = (other, cost) }
         }
         guard let best else { return nil }

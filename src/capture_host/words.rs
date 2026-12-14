@@ -416,7 +416,7 @@ fn transcribe_words(
             .map_err(|error| format!("{error:#}"))?;
         let text = result.text.clone();
         let _ = send.send((model_id, result));
-        Ok(text)
+        Ok(text.into())
     });
     engine
         .upgrade()

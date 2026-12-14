@@ -806,25 +806,18 @@ impl Drop for MonitorSource {
     }
 }
 
-/// Opens the folder holding the meeting file `path`.
+/// Reveals `path` selected in the session file manager, falling back to
+/// opening its parent folder when `FileManager1` is unavailable.
 pub(crate) fn reveal(path: &Path) {
-    open(path.parent().unwrap_or(path));
+    if let Err(error) = rune::reveal_path(path) {
+        tracing::error!(%error, "could not reveal the file");
+    }
 }
 
 /// Opens the folder `path` itself.
 pub(crate) fn open_folder(path: &Path) {
-    open(path);
-}
-
-fn open(folder: &Path) {
-    if let Err(error) = Command::new("xdg-open")
-        .arg(folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        tracing::error!(%error, "could not open meeting path");
+    if let Err(error) = rune::open_path(path) {
+        tracing::error!(%error, "could not open meeting folder");
     }
 }
 

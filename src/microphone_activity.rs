@@ -41,6 +41,9 @@ use catalog::is_helper_bundle_id;
 pub(crate) use catalog::{canonical_application_name, canonical_bundle_id_for, is_browser_id};
 
 #[cfg(target_os = "linux")]
+#[path = "microphone_activity/linux_web_app.rs"]
+mod linux_web_app;
+#[cfg(target_os = "linux")]
 #[path = "microphone_activity/linux.rs"]
 mod os;
 #[cfg(target_os = "windows")]
@@ -84,6 +87,17 @@ impl ActiveMicrophoneApplication {
 
     pub fn canonical_bundle_id(&self) -> Option<&'static str> {
         canonical_bundle_id_for(&self.bundle_id, Some(&self.name))
+    }
+
+    /// On Linux, the call service (Microsoft Teams for a Teams PWA) whose web
+    /// app a browser on the microphone was started as. It only labels the
+    /// call: the same browser process runs every other window too (#3872).
+    pub fn call_web_app_name(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if self.is_browser() {
+            return linux_web_app::call_web_app_name(self.pid);
+        }
+        None
     }
 
     fn dedup_key(&self) -> &str {

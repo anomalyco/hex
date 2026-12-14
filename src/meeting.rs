@@ -344,10 +344,12 @@ impl MeetingManifest {
         self.title_source.unwrap_or_else(|| {
             let app = self.app.as_deref();
             let time = transcript::LocalTime::from_ms(self.created_at_ms);
-            // A default from before meeting times followed the language was
-            // named with English's 12-hour clock.
+            // Default titles may have been written under either a 12-hour or
+            // 24-hour clock before or after the OS hour-cycle preference
+            // changed.
             if self.title == titled(app, &time.clock())
                 || self.title == titled(app, &time.twelve_hour_clock())
+                || self.title == titled(app, &time.twenty_four_hour_clock())
             {
                 TitleSource::Default
             } else {
@@ -416,6 +418,11 @@ struct AudioPacket {
     position: u64,
     sample_rate: u32,
     samples: Vec<f32>,
+    /// The first packet of a stream that just opened, reopened, switched
+    /// input, or swapped its tap: the writer pads any real gap before it,
+    /// not only one of a second or more, so a short break at a restart does
+    /// not leave this source's later audio early against the other track.
+    resumed: bool,
 }
 
 #[derive(Default)]
@@ -1134,10 +1141,22 @@ fn recovered_status(
     }
 }
 
-/// The local clock time of a timestamp: `2:30 PM` in English, `14:30` in
-/// every other language.
+/// The local clock time of a timestamp, following the OS 12-hour or 24-hour
+/// clock preference (`2:30 PM` or `14:30`).
 pub fn clock(milliseconds: u64) -> String {
     transcript::LocalTime::from_ms(milliseconds).clock()
+}
+
+/// The local 12-hour clock time of a timestamp (`2:30 PM`), for matching
+/// default titles written under a 12-hour clock preference.
+pub fn twelve_hour_clock(milliseconds: u64) -> String {
+    transcript::LocalTime::from_ms(milliseconds).twelve_hour_clock()
+}
+
+/// The local 24-hour clock time of a timestamp (`14:30`), for matching
+/// default titles written under a 24-hour clock preference.
+pub fn twenty_four_hour_clock(milliseconds: u64) -> String {
+    transcript::LocalTime::from_ms(milliseconds).twenty_four_hour_clock()
 }
 
 /// `Today`, `Yesterday`, or a date such as `Thursday, October 15, 2026`.
@@ -1199,34 +1218,6 @@ impl RevealTarget {
     pub fn is_markdown(&self) -> bool {
         matches!(self, Self::Markdown(_))
     }
-}
-
-/// Explorer's argument that selects `path`: `/select,"C:\…\file.md"`.
-///
-/// The path is quoted on its own because Explorer reads the switch only while
-/// the comma is outside the quotes. `Command` would quote the whole argument
-/// once a folder name has a space, which Explorer ignores. Its bytes are kept
-/// as they are: the path is already absolute by the time the Windows caller
-/// passes it, so `GetFullPathNameW` has normalized any forward slashes.
-#[cfg(any(windows, test))]
-fn explorer_select(path: &Path) -> std::ffi::OsString {
-    let mut select = std::ffi::OsString::from("/select,\"");
-    select.push(path.as_os_str());
-    select.push("\"");
-    select
-}
-
-/// Explorer's argument that opens `path` itself: the quoted path alone, with
-/// no select switch, so a folder opens rather than its parent selecting it.
-///
-/// The path is quoted on its own because Explorer splits its command line on
-/// commas, and `Command` quotes only the paths that contain a space.
-#[cfg(any(windows, test))]
-fn explorer_open(path: &Path) -> std::ffi::OsString {
-    let mut open = std::ffi::OsString::from("\"");
-    open.push(path.as_os_str());
-    open.push("\"");
-    open
 }
 
 /// The lowercase hex SHA-256 of a file, `None` when it can't be read.

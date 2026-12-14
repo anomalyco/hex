@@ -15,7 +15,7 @@ class LocalCurrencyTest {
     @Test fun offThePagesDrawGboardsRowsAndTheSameHolds() {
         assertEquals(listOf("1234567890", "@#\$_&-+()/", "*\"':;!?"), page().lines)
         assertEquals(listOf("~`|•√π÷×§Δ", "£¢€¥^°={}\\", "%©®™✓[]"), page(more = true).lines)
-        assertEquals(listOf("¢", "€", "£", "₹", "¥", "₱"), LetterFeedback.symbolHolds('$'))
+        assertEquals(listOf("¢", "€", "£", "₹", "¥", "₱", "₺"), LetterFeedback.symbolHolds('$'))
     }
 
     @Test fun britainPutsPoundsOnThe123Page() {
@@ -24,7 +24,7 @@ class LocalCurrencyTest {
         // Held, the key offers the $ it took the place of first, then $'s own options without a second £.
         val holds = LetterFeedback.symbolHolds('£', '£')
         assertEquals("$", holds.first())
-        assertEquals(listOf("$", "¢", "€", "₹", "¥", "₱"), holds)
+        assertEquals(listOf("$", "¢", "€", "₹", "¥", "₱", "₺"), holds)
         assertEquals(listOf("№"), LetterFeedback.symbolHolds('#', '£'))
     }
 
@@ -33,16 +33,16 @@ class LocalCurrencyTest {
         assertEquals("\$¢€¥^°={}\\", symbols)
         assertEquals(10, symbols.length)
         // The $ it shows there holds the rest too, without another £.
-        assertEquals(listOf("¢", "€", "₹", "¥", "₱"), LetterFeedback.symbolHolds('$', '£'))
+        assertEquals(listOf("¢", "€", "₹", "¥", "₱", "₺"), LetterFeedback.symbolHolds('$', '£'))
         // A currency it never drew gives only ¥'s slot to $, so £, ¢ and € stay and the row keeps ten keys.
         assertEquals("£¢€\$^°={}\\", page('₹', more = true).lines[1])
         assertEquals("£¢€\$^°={}\\", page('₩', more = true).lines[1])
         // That $ keeps ¥ reachable, offers every other symbol, and never a second copy of the local one.
-        assertEquals(listOf("¢", "€", "£", "₹", "¥", "₱"), LetterFeedback.symbolHolds('$', '₩'))
+        assertEquals(listOf("¢", "€", "£", "₹", "¥", "₱", "₺"), LetterFeedback.symbolHolds('$', '₩'))
     }
 
     @Test fun everyCurrencyKeepsTenKeysOnTheFirstTwoRowsOfBothPages() {
-        for (code in listOf("GBP", "EUR", "JPY", "CNY", "INR", "PHP", "KRW", "RUB", "UAH", "USD", "CHF")) {
+        for (code in listOf("GBP", "EUR", "JPY", "CNY", "INR", "PHP", "KRW", "RUB", "UAH", "TRY", "USD", "CHF")) {
             val currency = LocalCurrency.symbol(code)
             for (more in listOf(false, true)) {
                 val lines = page(currency, more).lines
@@ -57,7 +57,15 @@ class LocalCurrencyTest {
         assertEquals('€', LocalCurrency.symbol(locales("fr-FR")))
         assertEquals("@#€_&-+()/", page('€').lines[1])
         assertEquals("£¢\$¥^°={}\\", page('€', more = true).lines[1])
-        assertEquals(listOf("$", "¢", "£", "₹", "¥", "₱"), LetterFeedback.symbolHolds('€', '€'))
+        assertEquals(listOf("$", "¢", "£", "₹", "¥", "₱", "₺"), LetterFeedback.symbolHolds('€', '€'))
+    }
+
+    @Test fun turkeyPutsLiraOnThe123Page() {
+        assertEquals('₺', LocalCurrency.symbol(locales("tr-TR")))
+        assertEquals("@#₺_&-+()/", page('₺').lines[1])
+        // ₺ was never drawn on the second page, so $ takes only ¥'s slot there.
+        assertEquals("£¢€\$^°={}\\", page('₺', more = true).lines[1])
+        assertEquals(listOf("$", "¢", "€", "£", "₹", "¥", "₱"), LetterFeedback.symbolHolds('₺', '₺'))
     }
 
     @Test fun americaAndUnknownCurrenciesKeepDollars() {

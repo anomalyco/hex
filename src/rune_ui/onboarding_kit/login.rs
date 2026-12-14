@@ -188,10 +188,10 @@ pub(crate) fn login_ask<S: 'static>(
         ),
         Login::Approve => (
             copy.home.ask_question(),
-            Button::new(tr("Allow in Login Items"))
+            Button::new(copy.home.ask_approve_button())
                 .rolling("login-label")
                 .variant(ButtonVariant::Neutral),
-            tr("macOS wants your OK first. It's very protective."),
+            copy.home.ask_approve_line(),
         ),
     };
     let on = ask.login == Login::On;

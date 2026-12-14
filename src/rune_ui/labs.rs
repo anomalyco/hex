@@ -27,10 +27,10 @@ use rune::{El, Icon, TextEdit, Tx, row, text};
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
-    BOOK, CAMERA, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL,
-    TIMER, VOLUME, WAVE,
+    BOOK, CAMERA, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, LANGUAGES, MIC, MOUSE, PANEL, SPARKLES,
+    TERMINAL, TIMER, VOLUME, WAVE,
 };
-use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
+use super::sidebar::VOICE_FILTER_ICON;
 use super::{Pane, Ui};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 use crate::labs::{Feature, Group};
@@ -62,81 +62,6 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 /// Every pane the sidebar can open, in its order, for Command-1 through 9.
 pub(super) fn order(ui: &Ui) -> Vec<Pane> {
     main_panes(ui)
-}
-
-/// A sidebar item that isn't a pane (Labs). Its slot
-/// takes presses in the gaps around it too; assistive technology sees the
-/// item alone, selected while `on`. A focusable item joins the navigation
-/// list's arrows.
-fn nav_row(
-    p: Paint,
-    key: &'static str,
-    icon: &'static Icon,
-    label: &'static str,
-    on: bool,
-    focusable: bool,
-    press: impl Fn(&mut Ui, &mut Tx) + 'static,
-) -> El {
-    let c = &p.k.c;
-    let press = std::rc::Rc::new(press);
-    let in_slot = press.clone();
-    let mut item = row()
-        .key(key)
-        .role("listitem")
-        .label(label)
-        .focus_selected(on)
-        .h(NAV_ROW_HEIGHT)
-        .px(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(p.k.radius.sm)
-        .hover(c.hover)
-        .press(c.pressed)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| press(ui, tx))
-        .child(
-            rune::icon(icon, 16.0)
-                .key("icon")
-                .color(if on { c.icon_base } else { c.icon_muted })
-                .a11y_hidden(),
-        )
-        .child(
-            text(label)
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(if on { c.text_base } else { c.text_muted })
-                .a11y_hidden(),
-        );
-    if focusable {
-        item = item.focusable(true);
-    }
-    if on {
-        item = item.fill(c.layer_02);
-    }
-    row()
-        .key(format!("{key}-slot"))
-        .role("none")
-        .pt(NAV_ROW_GAP / 2.0)
-        .pb(NAV_ROW_GAP / 2.0)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
-        .child(item.grow(1.0))
-}
-
-/// The Labs item: opens the Labs page.
-pub(super) fn nav(ui: &Ui, p: Paint) -> El {
-    let on = ui.labs_open;
-    nav_row(
-        p,
-        "nav-labs",
-        &LABS_ICON,
-        tr("Labs"),
-        on,
-        true,
-        |ui: &mut Ui, tx: &mut Tx| {
-            if !ui.labs_open {
-                open(ui, tx);
-            }
-        },
-    )
 }
 
 /// One lab: a Labs feature, or Annotate in capture builds.
@@ -243,10 +168,6 @@ pub(super) struct LabDrafts {
 pub(super) const FLASH: std::time::Duration = std::time::Duration::from_millis(1500);
 
 impl Store {
-    fn query(&self) -> String {
-        self.search.text.trim().to_lowercase()
-    }
-
     /// Starts the phrase field at `saved` when Labs opens or its lab turns on.
     pub(super) fn sync_phrase(&mut self, saved: &str) {
         self.phrase = TextEdit::new(saved.to_owned());
@@ -542,8 +463,9 @@ pub(super) fn reveal(ui: &mut Ui, link: &LabsLink, tx: &mut Tx) {
     }
 }
 
-fn open(ui: &mut Ui, tx: &mut Tx) {
-    ui.select_pane(Pane::General, tx);
+pub(super) fn open(ui: &mut Ui, tx: &mut Tx) {
+    ui.leave_pane();
+    ui.pane = Pane::General;
     ui.labs_open = true;
     ui.lab_store = Store::default();
     ui.lab_store
@@ -745,6 +667,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // One key swaps the dictation model with the other saved one, and back.
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
+    // Every OS's dictation runs limit Auto to the languages General lists.
+    rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -765,6 +689,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // macOS's paster can bring the app a capture started in back to the front.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::ReturnToApp, Some(&PANEL)));
+        // macOS's paster offers dictation audio alongside text for OpenCode Desktop.
+        rows.push(row(Feature::PasteDictationAudio, None));
         // macOS's paster types into Omnissa Horizon instead of pasting, so
         // Linux renders of macOS scenes leave it out.
         if cfg!(target_os = "macos") {
@@ -1346,7 +1272,13 @@ fn unload_after(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let selected = UNLOAD_IDLE_MINUTES
         .iter()
         .position(|minutes| *minutes == ui.settings.labs.unload_idle_minutes)
-        .unwrap_or(1);
+        .or_else(|| {
+            let default = crate::app_settings::LabsSettings::default().unload_idle_minutes;
+            UNLOAD_IDLE_MINUTES
+                .iter()
+                .position(|minutes| *minutes == default)
+        })
+        .unwrap_or(0);
     super::general::quiet_select(
         ui,
         p,

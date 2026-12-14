@@ -779,7 +779,6 @@ pub(super) fn drive_stream(
             }
             Command::IgnoreHead { .. } => {}
             // A running stream keeps the model warm.
-            #[cfg(not(target_os = "macos"))]
             Command::Prewarm => {}
             // Background work never interrupts a capture.
             Command::Background { work, .. } => work(None),
@@ -1114,7 +1113,7 @@ mod tests {
                 .finish_with(
                     Some(stream),
                     vec![0.1; 160],
-                    Box::new(|_, _| Ok(String::new())),
+                    Box::new(|_, _| Ok(String::new().into())),
                 )
                 .expect("finish queued");
             let id = match commands.try_recv() {

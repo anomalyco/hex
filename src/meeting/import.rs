@@ -199,7 +199,65 @@ fn wav_samples(path: &Path) -> Result<u64> {
     Ok(u64::from(reader.duration()))
 }
 
+/// Decodes through the native bridge and, when it stops partway (Core Audio
+/// can refuse a block mid-file in an AAC `.m4a` that `hex transcribe` reads
+/// whole), decodes the same file again through the pieces reader `hex
+/// transcribe` uses. A file neither reads keeps the native error.
 fn decode(input: &Path, output: &Path) -> Result<()> {
+    let native = match decode_natively(input, output) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    if crate::desktop::process_exit::quitting() {
+        return Err(native);
+    }
+    tracing::warn!(
+        error = %native,
+        "the native decoder could not read the imported audio; decoding it again"
+    );
+    let _ = fs::remove_file(output);
+    match decode_in_pieces(input, output) {
+        Ok(()) => Ok(()),
+        Err(fallback) => {
+            let _ = fs::remove_file(output);
+            tracing::warn!(error = %fallback, "the imported audio could not be decoded again");
+            Err(native)
+        }
+    }
+}
+
+/// Writes `input` as a 16 kHz mono float WAV at `output` one piece at a
+/// time, as `hex transcribe` reads it, so a long file never loads whole.
+fn decode_in_pieces(input: &Path, output: &Path) -> Result<()> {
+    use crate::transcription::pieces::Pieces;
+
+    let mut pieces = Pieces::open(input).map_err(|error| eyre!("{error:?}"))?;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(output, spec)
+        .wrap_err_with(|| format!("could not write {}", output.display()))?;
+    let mut wrote = false;
+    while let Some(piece) = pieces.next().map_err(|error| eyre!("{error:?}"))? {
+        if crate::desktop::process_exit::quitting() {
+            return Err(eyre!("Hex is quitting; the audio was not imported"));
+        }
+        for sample in &piece {
+            writer.write_sample(*sample)?;
+        }
+        wrote |= !piece.is_empty();
+    }
+    writer.finalize()?;
+    if !wrote {
+        return Err(eyre!("The audio file has no sound."));
+    }
+    Ok(())
+}
+
+fn decode_natively(input: &Path, output: &Path) -> Result<()> {
     let input = CString::new(input.as_os_str().as_bytes())?;
     let output = CString::new(output.as_os_str().as_bytes())?;
     let mut error = ptr::null_mut();
@@ -310,7 +368,12 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     fn assert_decoded(input: &Path, output: &Path) {
-        decode(input, output).expect("decoding a stereo test WAV");
+        assert_decoded_by(decode, input, output);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_decoded_by(decoder: fn(&Path, &Path) -> Result<()>, input: &Path, output: &Path) {
+        decoder(input, output).expect("decoding a stereo test WAV");
         let mut reader = hound::WavReader::open(output).unwrap();
         let spec = reader.spec();
         assert_eq!(spec.channels, 1, "mono output");
@@ -354,6 +417,19 @@ mod tests {
         let output = directory.join("output.wav");
         write_stereo_wav(&input, 16, hound::SampleFormat::Int);
         assert_decoded(&input, &output);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The fallback a mid-file native read error turns to writes the same
+    /// 16 kHz mono float WAV the native bridge does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_fallback_decodes_a_stereo_wav_to_mono_16_khz() {
+        let directory = test_directory("pieces");
+        let input = directory.join("input.wav");
+        let output = directory.join("output.wav");
+        write_stereo_wav(&input, 16, hound::SampleFormat::Int);
+        assert_decoded_by(decode_in_pieces, &input, &output);
         fs::remove_dir_all(directory).unwrap();
     }
 }

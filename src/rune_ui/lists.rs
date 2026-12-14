@@ -13,12 +13,8 @@ use super::Ui;
 use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
 use crate::desktop::i18n::tr;
 
-const LIST_WIDTH: f32 = METRICS.list_w;
 /// A [`list_row`]'s text inset.
 const LIST_ROW_PX: f32 = 10.0;
-/// A list column's leading padding, which puts its rows' text on the pane
-/// title's edge.
-pub(super) const LIST_COLUMN_PL: f32 = METRICS.gutter - LIST_ROW_PX;
 static CLOSE: &rune::Icon = &rune_theme_opencode::icons::CLOSE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,15 +46,12 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
-    /// A row icon's centre (its 4 pt top margin and half its 16 pt) and a
-    /// point more, so a 20 pt badge reads level with the title beside it.
-    const LEAD_MARK_H: f32 = 26.0;
-    // Centred where a row's icon is: on the title's line, a little low.
+    // Match the 20 pt first line, including on a two-line step.
     row()
         .key("mark")
         .w(METRICS.icon_lead)
         .min_w(METRICS.icon_lead)
-        .h(LEAD_MARK_H)
+        .h(STEP_BADGE)
         .self_start()
         .center_y()
         .child(mark)
@@ -89,26 +82,22 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
 /// A [`status_pill`]'s height.
 pub(super) const PILL_H: f32 = 20.0;
 /// A [`status_pill`]'s dot.
-const PILL_DOT: f32 = 5.5;
+const PILL_DOT: f32 = 6.0;
 
-/// A soft status pill, never pressable: a borderless capsule washed in the
-/// tone's ink, a small dot, and the label in that ink. It reports a live
-/// state (Recording) where a [`tone_tag`] would name a kind.
+/// A status pill reports a live state (Recording). Its dot carries the
+/// colour; the label stays readable against each tone's background.
 pub(super) fn status_pill(p: Paint, key: &str, label: &str, tone: Tone) -> El {
-    let (_, _, ink) = tone.colors(p);
-    let wash = if p.k.dark { 0.16 } else { 0.12 };
-    let mut font = p.k.ty.small_medium.lh(12.0);
-    font.size = 11.5;
+    let (fill, _, ink) = tone.colors(p);
     row()
         .key(key)
         .role("status")
         .label(label)
         .h(PILL_H)
         .px(8.0)
-        .gap(5.0)
+        .gap(4.0)
         .center_y()
-        .radius(999.0)
-        .fill(ink.alpha(wash))
+        .radius(PILL_H / 2.0)
+        .fill(fill)
         .child(
             el().key("dot")
                 .size(PILL_DOT, PILL_DOT)
@@ -116,7 +105,12 @@ pub(super) fn status_pill(p: Paint, key: &str, label: &str, tone: Tone) -> El {
                 .fill(ink)
                 .a11y_hidden(),
         )
-        .child(text(label).key("label").font(font).color(ink))
+        .child(
+            text(label)
+                .key("label")
+                .font(p.k.ty.small_medium)
+                .color(p.text()),
+        )
 }
 
 /// A list's group heading (a task, a day).
@@ -126,7 +120,7 @@ pub(super) fn group_label(p: Paint, key: &str, label: &str, first: bool) -> El {
         .role("heading")
         .level(3)
         .font(p.k.ty.small_medium)
-        .color(p.faint())
+        .color(p.muted())
         .px(LIST_ROW_PX)
         .pt(group_label_top(first))
         .pb(GROUP_LABEL_BOTTOM)
@@ -151,26 +145,19 @@ pub(super) fn source_item(item: El, selected: bool) -> El {
     item.focusable(true).focus_selected(selected)
 }
 
-/// Selects a list row as fast as it can: on the pointer's press, as the
-/// sidebar does, with nothing animated. The selected fill and the detail
-/// beside the list swap in that frame. The keyboard (Space, and the arrows
-/// in a [`source_list`]) selects through `on_press`, which leaves a selected
-/// row alone, so a click's release doesn't select it again.
+/// Selects a list row as fast as it can: on mouse-down, as the sidebar does,
+/// with nothing animated. `press_on_down` fires `on_press` once on pointer
+/// down (suppressing release activation while letting touch scrolls cancel a
+/// tap), and keyboard activation (Space, Enter, and the arrows in a
+/// [`source_list`]) runs through the same `on_press`.
 pub(super) fn select_at_once(row: El, selected: bool, select: impl Fn(&mut Ui) + 'static) -> El {
-    let select = std::rc::Rc::new(select);
-    let on_down = select.clone();
-    row.on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
-        if d.phase == rune::Phase::Down {
-            tx.instant();
-            on_down(ui);
-        }
-    })
-    .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
-        if !selected {
-            tx.instant();
-            select(ui);
-        }
-    })
+    row.press_on_down()
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
+            if !selected {
+                tx.instant();
+                select(ui);
+            }
+        })
 }
 
 /// A selectable list row: title (with trailing pieces) over a meta line,
@@ -197,7 +184,7 @@ pub(super) fn list_row(
                 .child(
                     text(title)
                         .key("title")
-                        .font(p.k.ty.ui_medium)
+                        .font(p.item_title(selected))
                         .color(p.text())
                         .grow(1.0)
                         .shrink()
@@ -229,12 +216,13 @@ pub(super) fn list_row(
         .role("listitem")
         .label(title)
         .description(meta)
+        .min_h(METRICS.item_h)
         .px(LIST_ROW_PX)
         .py(8.0)
         .radius(p.k.radius.md)
         .hover(c.hover);
     if selected {
-        item = item.fill(c.layer_02);
+        item = item.fill(p.selection());
     }
     source_item(select_at_once(item, selected, select), selected)
 }
@@ -329,7 +317,7 @@ pub(super) fn dismissible_error_panel(
 }
 
 /// The list column and the detail beside it, split by a hairline.
-pub(super) fn split(p: Paint, key: &str, list: El, detail: El) -> El {
+pub(super) fn split(p: Paint, key: &str, width: f32, list: El, detail: El) -> El {
     row()
         .key(key)
         .grow(1.0)
@@ -337,10 +325,9 @@ pub(super) fn split(p: Paint, key: &str, list: El, detail: El) -> El {
         .child(
             col()
                 .key("list-column")
-                .w(LIST_WIDTH)
+                .w(width)
                 .h_full()
-                .pl(LIST_COLUMN_PL)
-                .pr(8.0)
+                .px(METRICS.edge())
                 .child(list),
         )
         .child(
@@ -395,7 +382,7 @@ pub(super) fn detail_title(p: Paint, title: &str) -> El {
 }
 
 pub(super) fn section_label(p: Paint, key: &str, label: &str) -> El {
-    text(label).key(key).font(p.k.ty.small).color(p.faint())
+    text(label).key(key).font(p.k.ty.small).color(p.muted())
 }
 
 /// A label and its value, side by side.
@@ -712,7 +699,7 @@ pub(super) fn row_button(
     };
     rune_kit::Button::new(label)
         .variant(variant)
-        .on_press_tx(press)
+        .on_press(press)
         .build_small_push(p.k)
         .key(key)
 }
@@ -745,12 +732,12 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
         .child(
             rune::el()
                 .key("badge")
-                .size(40.0, 40.0)
+                .size(48.0, 48.0)
                 .mb(METRICS.row_px)
                 .radius(p.k.radius.lg)
                 .fill(p.k.c.layer_01)
                 .center()
-                .child(rune::icon(glyph, 20.0).key("icon").color(p.k.c.icon_faint))
+                .child(rune::icon(glyph, 24.0).key("icon").color(p.k.c.icon_accent))
                 .a11y_hidden(),
         )
         .child(
@@ -836,7 +823,7 @@ fn slider_in<S: 'static>(
                     text(display.clone())
                         .key("value")
                         .font(p.tabular(p.description()))
-                        .color(p.faint()),
+                        .color(p.muted()),
                 )
                 // The slider reads its name and value.
                 .a11y_hidden(),
@@ -869,7 +856,7 @@ pub(super) fn inline_slider(
                 .child(
                     text(display)
                         .font(p.tabular(p.description()))
-                        .color(p.faint()),
+                        .color(p.muted()),
                 ),
         )
 }
@@ -933,4 +920,98 @@ fn slider_track<S: 'static>(
                 .border(p.hair.max(0.5), c.border_strong)
                 .a11y_hidden(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use rune::text::TextSystem;
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime};
+
+    use super::*;
+    use crate::app_settings::AppSettings;
+    use crate::rune_ui::{Service, offscreen};
+
+    thread_local! {
+        static SELECTED: Cell<usize> = const { Cell::new(0) };
+        static HITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn test_view(_: &Ui, _: &mut Cx<Ui>) -> El {
+        let current = SELECTED.with(Cell::get);
+        let mut list = col()
+            .key("list")
+            .role("list")
+            .focus_group()
+            .size(240.0, 120.0);
+        for i in 0..2 {
+            let item = el()
+                .key(format!("row-{i}"))
+                .role("listitem")
+                .size(200.0, 40.0);
+            list = list.child(source_item(
+                select_at_once(item, current == i, move |_| {
+                    SELECTED.with(|cell| cell.set(i));
+                    HITS.with(|cell| cell.set(cell.get() + 1));
+                }),
+                current == i,
+            ));
+        }
+        list
+    }
+
+    fn row_runtime() -> Runtime<Ui> {
+        SELECTED.with(|cell| cell.set(0));
+        HITS.with(|cell| cell.set(0));
+        let state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt =
+            offscreen::runtime(state, test_view, (240.0, 120.0), Env::new(true, 1.0), text);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn select_at_once_fires_once_on_same_frame_press_and_release() {
+        let mut rt = row_runtime();
+        let (x, y) = rt.find("row-1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert_eq!(SELECTED.with(Cell::get), 1);
+        assert_eq!(HITS.with(Cell::get), 1);
+    }
+
+    #[test]
+    fn select_at_once_keeps_keyboard_space_and_enter_activation() {
+        let mut rt = row_runtime();
+
+        rt.update(|_, tx| tx.focus("row-1", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(SELECTED.with(Cell::get), 1);
+        assert_eq!(HITS.with(Cell::get), 1);
+
+        rt.update(|_, tx| tx.focus("row-0", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(SELECTED.with(Cell::get), 0);
+        assert_eq!(HITS.with(Cell::get), 2);
+    }
 }

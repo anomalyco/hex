@@ -224,7 +224,7 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
             }
             tx.live_only();
         })
-        .on_press_tx(move |c: &mut Capsule, tx| {
+        .on_press(move |c: &mut Capsule, tx: &mut Tx| {
             if !std::mem::take(&mut c.live.row_swiped) {
                 press(c, tx);
             }
@@ -964,10 +964,10 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         // In a left corner the words end at the inset; in a right corner
         // they start on the rows' text rail.
         let (lane, words) = if right {
-            (lane.clip_fade(0., 0., wipe, 0.), words.pl(FIELD_TUCK))
+            (lane.clip_fade_x_edges(0.0, wipe), words.pl(FIELD_TUCK))
         } else {
             (
-                lane.justify_end().clip_fade(wipe, 0., 0., 0.),
+                lane.justify_end().clip_fade_x_edges(wipe, 0.0),
                 words.align(rune::Align::End),
             )
         };

@@ -23,6 +23,7 @@ impl Feature {
             Self::UnloadIdle => "Free memory when idle",
             Self::KeepMicrophoneOpen => "Keep mic open after dictating",
             Self::KeepOnClipboard => "Keep dictation on clipboard",
+            Self::PasteDictationAudio => "Paste dictation audio",
             Self::CopyOnly => "Copy dictation only",
             Self::ReturnToApp => "Return to app",
             Self::SpokenFormatting => "Spoken formatting",
@@ -128,6 +129,7 @@ impl Feature {
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
+            Self::OnlyMyLanguages => "Only my languages",
         }
     }
 
@@ -172,6 +174,9 @@ impl Feature {
             }
             Self::KeepOnClipboard => {
                 "Leave the dictation on the clipboard after pasting instead of restoring what was there"
+            }
+            Self::PasteDictationAudio => {
+                "When you dictate into the OpenCode desktop app, Hex pastes the recording along with the words. OpenCode uses the audio when its model can listen, and the words otherwise. Nothing is saved."
             }
             Self::CopyOnly => "Put the dictation on the clipboard instead of pasting it",
             Self::ReturnToApp => {
@@ -486,6 +491,9 @@ impl Feature {
             }
             Self::ShortcutPicksMode => {
                 "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
+            }
+            Self::OnlyMyLanguages => {
+                "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
         }
     }

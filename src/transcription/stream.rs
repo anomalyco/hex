@@ -248,6 +248,7 @@ impl Engine for SharedEngine {
                     let transcriber = crate::transcription::engine::held(model, &selection)
                         .ok_or_else(|| MODEL_CHANGED.to_string())?;
                     crate::transcription::engine::transcribe_clip(transcriber, samples)
+                        .map(crate::transcription::Heard::from)
                         .map_err(|error| format!("{error:#}"))
                 }),
             )

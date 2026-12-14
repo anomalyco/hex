@@ -384,7 +384,7 @@ extension FullKeyboardEngine {
         if retroactiveRepair.isSuppressed(wrong: lower) { return true }
         if autocorrect.suppressedInSession.contains(lower)
             || autocorrect.learning.rejected.contains(lower)
-            || autocorrect.learnedWords.contains(lower)
+            || (autocorrect.learnedWords.contains(lower) && TypingLearning.apostropheKey(lower) == nil)
             || AutocorrectEngine.shorthandAllowlist.contains(lower) {
             return true
         }

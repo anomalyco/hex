@@ -115,6 +115,25 @@ pub fn saved(directory: &Path, entry: &HistoryEntry) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Writes 16 kHz mono 16-bit PCM WAV bytes for `samples` into `writer`.
+pub(crate) fn write_pcm16_wav<W: io::Write + io::Seek>(
+    writer: W,
+    samples: &[f32],
+) -> io::Result<()> {
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut wav = WavWriter::new(writer, spec).map_err(io::Error::other)?;
+    for sample in samples {
+        let sample = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+        wav.write_sample(sample).map_err(io::Error::other)?;
+    }
+    wav.finalize().map_err(io::Error::other)
+}
+
 /// Writes entry `id`'s audio atomically and owner-only; returns its size.
 pub(super) fn write(directory: &Path, id: u64, recording: &Recording) -> io::Result<u64> {
     fs::create_dir_all(directory)?;
@@ -124,18 +143,7 @@ pub(super) fn write(directory: &Path, id: u64, recording: &Recording) -> io::Res
     let written = (|| {
         let file = fs::File::create(&temporary)?;
         super::restrict_to_owner(&file)?;
-        let spec = WavSpec {
-            channels: 1,
-            sample_rate: SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        };
-        let mut writer = WavWriter::new(BufWriter::new(&file), spec).map_err(io::Error::other)?;
-        for sample in &recording.0 {
-            let sample = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-            writer.write_sample(sample).map_err(io::Error::other)?;
-        }
-        writer.finalize().map_err(io::Error::other)?;
+        write_pcm16_wav(BufWriter::new(&file), &recording.0)?;
         file.sync_all()?;
         drop(file);
         crate::durable::rename_atomic(&temporary, &target)?;

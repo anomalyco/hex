@@ -1057,7 +1057,7 @@ internal class KeyboardEngine(
         endComposing()
         if (value == " ") { space(); return }
         if (value == SmartQuotes.CLOSING_DOUBLE.toString() && closeQuote(SmartQuotes.CLOSING_DOUBLE)) return
-        val b = before()
+        val b = SmartQuotes.decade(value, before()) { old, new -> smartQuotesHere() && replace(old, new) } // "anni ‘" + "8"
         val mark = value.length == 1 && TypingWord.endsWord(value[0])
         // A clause-ending mark takes the space a picked suggestion, an autocorrection or a text replacement typed
         // ("Hello,", or "Hello, " with Space after punctuation); in a URL field, so does any mark that joins a word

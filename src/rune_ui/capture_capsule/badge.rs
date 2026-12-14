@@ -48,7 +48,7 @@ pub(super) fn chip(p: Paint, base: El, shown: &Shown) -> El {
     .checked(lit)
     .help(tr("Draw"))
     .hit()
-    .on_press_tx(press(Id::Pen))
+    .on_press(press(Id::Pen))
 }
 
 #[cfg(test)]

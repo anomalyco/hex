@@ -750,30 +750,27 @@ pub(crate) struct Thumbnail {
 impl Thumbnail {
     /// Adds the overlay, hidden, made the first time it shows.
     pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> Self {
-        let spec = OverlaySpec {
-            name: "Hex screenshot",
-            size: NOMINAL,
-            edge: ScreenEdge::Bottom,
-            margin: 0.0,
-            align: rune::Align::End,
-            inset: 0.0,
-            interactive: true,
-            view: card::view,
-        }
-        .options(rune::OverlayOptions {
-            display: rune::DisplayTarget::UnderPointer,
-            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-            input: rune::OverlayInput::Regions,
-            ..Default::default()
-        })
-        .release_gpu_when_hidden()
-        .poll(poll)
-        .on_created(|created| {
-            #[cfg(target_os = "macos")]
-            trash_drop::attach(created.window_number);
-            #[cfg(not(target_os = "macos"))]
-            let _ = created;
-        });
+        let spec = OverlaySpec::new("Hex screenshot", NOMINAL, card::view)
+            .edge(ScreenEdge::Bottom)
+            .margin(0.0)
+            .align(rune::Align::End)
+            .inset(0.0)
+            .interactive(true)
+            .options(rune::OverlayOptions {
+                display: rune::DisplayTarget::UnderPointer,
+                exclude_from_capture: !crate::capture_host::own_windows_recorded(),
+                input: rune::OverlayInput::Regions,
+                ..Default::default()
+            })
+            .frame_latency(1)
+            .release_gpu_when_hidden()
+            .poll(poll)
+            .on_created(|created| {
+                #[cfg(target_os = "macos")]
+                trash_drop::attach(created.window_number);
+                #[cfg(not(target_os = "macos"))]
+                let _ = created;
+            });
         let overlay = app.overlay(spec, Cards::default());
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));

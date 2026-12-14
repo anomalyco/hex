@@ -20,6 +20,59 @@ pub struct Transcript {
     pub words: Vec<TranscriptSegment>,
 }
 
+/// A clip's text and the language the model said it heard.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Heard {
+    pub text: String,
+    /// The model's detected language (a BCP 47 or ISO code), when it reports
+    /// one: Whisper, Qwen3-ASR, Cohere Transcribe 2, and SenseVoice do when
+    /// no language was asked for; Parakeet, Granite, and Apple Speech never
+    /// do ([`crate::transcription::definitions::ModelDefinition::reports_language`]).
+    pub language: Option<String>,
+}
+
+impl Heard {
+    pub fn new(text: String, language: Option<String>) -> Self {
+        Self {
+            text,
+            language: language.filter(|language| !language.trim().is_empty()),
+        }
+    }
+}
+
+impl From<String> for Heard {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            language: None,
+        }
+    }
+}
+
+impl From<&str> for Heard {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// The one language every piece of a clip was heard in, or `None` when a
+/// piece reported none, two disagree, or there are no pieces.
+pub fn agreed_language<'a>(languages: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    let mut agreed: Option<&str> = None;
+    for language in languages {
+        let language = language?.trim();
+        if language.is_empty() {
+            return None;
+        }
+        match agreed {
+            Some(previous) if !previous.eq_ignore_ascii_case(language) => return None,
+            Some(_) => {}
+            None => agreed = Some(language),
+        }
+    }
+    agreed.map(str::to_owned)
+}
+
 /// The timing level a caller asked a model for. It is always native: nothing
 /// estimates one from text length, chunk boundaries, or the other level.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -58,6 +111,18 @@ impl TimestampLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_agree_on_a_language_only_when_every_one_reports_the_same() {
+        assert_eq!(agreed_language([Some("en")]), Some("en".into()));
+        assert_eq!(agreed_language([Some("en"), Some("EN")]), Some("en".into()));
+        assert_eq!(agreed_language([Some("en"), Some("es")]), None);
+        assert_eq!(agreed_language([Some("en"), None]), None);
+        assert_eq!(agreed_language([None, Some("en")]), None);
+        assert_eq!(agreed_language([Some("en"), Some(" ")]), None);
+        assert_eq!(agreed_language(std::iter::empty()), None);
+        assert_eq!(Heard::new("hi".into(), Some(String::new())).language, None);
+    }
 
     #[test]
     fn a_request_is_answered_only_at_its_own_level_or_coarser() {

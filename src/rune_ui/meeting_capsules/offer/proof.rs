@@ -247,7 +247,7 @@ fn detected_offer_sheet() {
                 let (mut rt, commands, chosen) =
                     runtime(offer(candidate.clone()), false, dark, PANEL);
                 let size = rt.state.presentation.window();
-                rt.transparent = true;
+                rt.set_transparent(true);
                 rt.set_viewport(size, 2.0);
                 let native =
                     offer_surface::local_bundle(&candidate).and_then(offer_surface::native_icon);

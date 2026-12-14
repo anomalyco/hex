@@ -421,29 +421,35 @@ fn visible_strokes(
 
 /// The recording keeps every stroke for export; the overlay needs only
 /// those still visible. Filter while borrowed, before cloning their points.
+/// Each lock is taken and released in its own statement: the input thread
+/// locks `live_ink` before `strokes`, so holding both here would deadlock.
 fn visible_snapshot(
     telemetry: &scrawl_capture::capture::SharedCaptureTelemetry,
     now_ms: u64,
 ) -> InkSnapshot {
+    let target = *telemetry
+        .target_frame
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let strokes = visible_strokes(
+        &telemetry.strokes.lock().unwrap_or_else(|e| e.into_inner()),
+        now_ms,
+    );
+    let live = telemetry
+        .live_ink
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let laser = telemetry
+        .active_laser
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     InkSnapshot {
-        target: *telemetry
-            .target_frame
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()),
-        strokes: visible_strokes(
-            &telemetry.strokes.lock().unwrap_or_else(|e| e.into_inner()),
-            now_ms,
-        ),
-        live: telemetry
-            .live_ink
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
-        laser: telemetry
-            .active_laser
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
+        target,
+        strokes,
+        live,
+        laser,
         glow: telemetry.start_glow.load(Ordering::Acquire),
     }
 }

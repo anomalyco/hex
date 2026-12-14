@@ -20,12 +20,20 @@ fn focus(rt: &Runtime<Ui>) -> Option<String> {
 
 #[test]
 fn indexed_settings_focus_their_own_control_without_saving() {
-    for scene in ["mac-settings", "windows-settings", "portal", "commands"] {
+    for scene in [
+        "mac-settings",
+        "windows-settings",
+        "portal",
+        "commands",
+        "meetings-settings",
+        #[cfg(hex_capture)]
+        "mac-annotate",
+    ] {
         let mut rt = runtime(scene);
         let before = rt.state.settings.clone();
         let writes = rt.state.saved;
         for entry in entries(&rt.state) {
-            let Link::Setting(_, row, _) = entry.link else {
+            let Link::Setting(_, row) = entry.link else {
                 continue;
             };
             rt.update(move |ui, tx| reveal(ui, tx, entry.link));
@@ -104,7 +112,7 @@ fn recorder_and_modal_keep_their_keys() {
 #[test]
 fn an_unavailable_shortcut_is_not_a_setting_hit() {
     let rt = runtime("mac-settings");
-    let second = Link::Setting(Pane::General, "second-dictation-shortcut", false);
+    let second = Link::Setting(Pane::General, "second-dictation-shortcut");
     assert!(!entries(&rt.state).iter().any(|e| e.link == second));
     // People can still find the lab that offers it, without enabling it.
     assert!(entries(&rt.state).iter().any(|e| e.link

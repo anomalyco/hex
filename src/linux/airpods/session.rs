@@ -1,7 +1,9 @@
 //! Pure clock-driven AirPods DoAP session state machine: warm-armed idle
 //! (`DOAP_MODE` OFF), `90 ms` mode settle, `500 ms` start/stop deadlines, 1×
 //! refusal/cancel retry, `[750, 1500, 3000] ms -> Parked` multipoint backoff,
-//! `Unsupported` isolation, and suspend/resume teardown.
+//! `Unsupported` isolation, suspend/resume teardown, and a `REFUSED_HOLD`
+//! during which a start the AirPods keep refusing publishes `armed: false`, so
+//! dictation reopens on the regular PipeWire input instead of DoAP.
 
 #![deny(unsafe_code)]
 
@@ -17,6 +19,9 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_millis(500);
 pub(super) const STOP_TIMEOUT: Duration = Duration::from_millis(500);
 pub(super) const UNSOLICITED_COOLDOWN: Duration = Duration::from_millis(500);
 pub(super) const RESUME_SETTLE: Duration = Duration::from_millis(2_000);
+/// How long a start the AirPods refused on every retry keeps the link
+/// published as not armed. A reconnect or re-arm ends it early.
+pub(super) const REFUSED_HOLD: Duration = Duration::from_secs(120);
 const BACKOFF_MS: [u64; 3] = [750, 1_500, 3_000];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,6 +80,9 @@ pub(super) struct Session {
     known_target: Option<TargetDevice>,
     handles: Option<DoapHandles>,
     want_stream: bool,
+    /// Set after the AirPods refused every start retry; until then dictation
+    /// routes to the regular input rather than failing on DoAP again.
+    refused_until: Option<Instant>,
 }
 
 impl Session {
@@ -84,6 +92,7 @@ impl Session {
             known_target: None,
             handles: None,
             want_stream: false,
+            refused_until: None,
         }
     }
 
@@ -92,14 +101,15 @@ impl Session {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        match self.state {
+        let state = match self.state {
             State::Backoff(_, t)
             | State::Settling(t, _)
             | State::Starting(t, _)
             | State::Stopping(t) => Some(t),
             State::Sleeping(t) => t,
             _ => None,
-        }
+        };
+        state.into_iter().chain(self.refused_until).min()
     }
 
     pub fn is_streaming_or_starting(&self) -> bool {
@@ -127,7 +137,7 @@ impl Session {
             },
             _ => ServiceSnapshot {
                 connected: self.known_target.clone(),
-                armed: self.is_armed(),
+                armed: self.is_armed() && self.refused_until.is_none(),
                 parked: false,
             },
         }
@@ -199,6 +209,7 @@ impl Session {
     fn on_bluez_target(&mut self, next: Option<TargetDevice>, out: &mut Vec<SessionAction>) {
         let Some(dev) = next else {
             self.known_target = None;
+            self.refused_until = None;
             if !matches!(self.state, State::Offline) {
                 self.reset_channels(out);
                 if std::mem::take(&mut self.want_stream) {
@@ -219,6 +230,7 @@ impl Session {
             return;
         }
         if addr_changed || redial {
+            self.refused_until = None;
             if !redial && !matches!(self.state, State::Unsupported) {
                 self.reset_channels(out);
             }
@@ -274,6 +286,8 @@ impl Session {
         aap_ready |= aap_done;
         self.handles = att_h.or(self.handles);
         if aap_ready && self.handles.is_some() {
+            // A fresh link gets a fresh chance at DoAP.
+            self.refused_until = None;
             self.finish_stopping(now, out);
             out.push(SessionAction::PublishState(self.snapshot()));
         } else {
@@ -298,6 +312,7 @@ impl Session {
             _ => 0,
         };
         self.handles = None;
+        self.refused_until = None;
         out.extend([SessionAction::CloseChannels, SessionAction::ResetDecoderAll]);
         if std::mem::take(&mut self.want_stream) {
             out.push(SessionAction::FailActiveStream(reason));
@@ -333,8 +348,17 @@ impl Session {
             out.push(SessionAction::BeginDecoderBurst);
             self.enter_settling(now, tries + 1, out);
         } else {
+            tracing::info!(
+                reason = msg,
+                hold_secs = REFUSED_HOLD.as_secs(),
+                "AirPods direct microphone start failed after retries; using the regular input"
+            );
             self.want_stream = false;
             self.enter_armed(out);
+            // Published before the stream fails, so the reopen that failure
+            // triggers already routes to the regular input.
+            self.refused_until = Some(now + REFUSED_HOLD);
+            out.push(SessionAction::PublishState(self.snapshot()));
             out.push(SessionAction::FailActiveStream(msg));
         }
     }
@@ -355,6 +379,10 @@ impl Session {
     }
 
     fn on_tick(&mut self, now: Instant, out: &mut Vec<SessionAction>) {
+        if self.refused_until.is_some_and(|at| now >= at) {
+            self.refused_until = None;
+            out.push(SessionAction::PublishState(self.snapshot()));
+        }
         match self.state {
             State::Backoff(a, at) if now >= at => self.dial_known(a, out),
             State::Settling(at, tries) if now >= at => {
@@ -425,6 +453,7 @@ impl Session {
 
     fn teardown(&mut self, sleeping: bool, out: &mut Vec<SessionAction>) {
         self.reset_channels(out);
+        self.refused_until = None;
         if std::mem::take(&mut self.want_stream) {
             let why = if sleeping {
                 "system suspending"
@@ -647,5 +676,55 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn refused_start_publishes_not_armed_before_failing_until_hold_or_rearm() {
+        let t0 = Instant::now();
+        let mut s = Session::new();
+        s.step(t0, SessionEvent::BluezTarget(Some(dev())));
+        s.step(t0, SessionEvent::DialSucceeded);
+        s.step(t0, SessionEvent::AapArmed);
+        s.step(t0, SessionEvent::AttArmed(HANDLES));
+
+        s.step(t0, SessionEvent::OpenStream);
+        let mut now = t0;
+        let mut last = Vec::new();
+        for _ in 0..2 {
+            now += MODE_SETTLE;
+            s.step(now, SessionEvent::Tick);
+            last = s.step(now, SessionEvent::StartRefused);
+        }
+        let not_armed = SessionAction::PublishState(ServiceSnapshot {
+            connected: Some(dev()),
+            armed: false,
+            parked: false,
+        });
+        let publish = last.iter().position(|a| *a == not_armed);
+        let fail = last
+            .iter()
+            .position(|a| matches!(a, SessionAction::FailActiveStream(_)));
+        assert!(publish.is_some() && publish < fail, "{last:?}");
+        assert_eq!(s.next_deadline(), Some(now + REFUSED_HOLD));
+
+        let held = s.step(now + REFUSED_HOLD, SessionEvent::Tick);
+        assert!(s.snapshot().armed, "{held:?}");
+        assert_eq!(s.next_deadline(), None);
+
+        // A re-arm after a lost link clears the hold early.
+        s.step(now, SessionEvent::OpenStream);
+        for _ in 0..2 {
+            now += MODE_SETTLE;
+            s.step(now, SessionEvent::Tick);
+            s.step(now, SessionEvent::StartRefused);
+        }
+        assert!(!s.snapshot().armed);
+        s.step(now, SessionEvent::ChannelClosed);
+        now += Duration::from_millis(750);
+        s.step(now, SessionEvent::Tick);
+        s.step(now, SessionEvent::DialSucceeded);
+        s.step(now, SessionEvent::AapArmed);
+        s.step(now, SessionEvent::AttArmed(HANDLES));
+        assert!(s.snapshot().armed);
     }
 }

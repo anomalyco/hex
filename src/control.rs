@@ -1036,6 +1036,64 @@ pub fn model_selection(
     model_selection_where(settings, model, language, labs)
 }
 
+/// The selection `hex model use` or `install` asks for, as
+/// [`model_selection`], and with a comma list for `language` (`en,es`) Auto
+/// plus the languages Labs › Only my languages limits it to, for the host to
+/// save as `labs.auto_languages`. Each listed language must be one the
+/// model's Auto can be limited to.
+pub fn model_request(
+    settings: &crate::app_settings::AppSettings,
+    model: &str,
+    language: Option<&str>,
+) -> Result<
+    (
+        crate::transcription::models::TranscriptionSelection,
+        Option<Vec<String>>,
+    ),
+    ControlError,
+> {
+    use crate::transcription::models::{self, AUTO_LANGUAGE};
+    let Some(list) = language.filter(|language| language.contains(',')) else {
+        return model_selection(settings, model, language).map(|selection| (selection, None));
+    };
+    let languages = crate::transcription::auto_languages::parse_list(list)
+        .map_err(|why| ControlError::new("invalid-value", why))?;
+    if !crate::labs::Feature::OnlyMyLanguages
+        .enabled_under(settings, crate::policy::Policy::current())
+    {
+        return Err(ControlError::new(
+            "disabled",
+            "a list of languages needs Labs › Only my languages: hex labs on only-my-languages",
+        ));
+    }
+    let selection = model_selection(settings, model, Some(AUTO_LANGUAGE))?;
+    let definition = models::definition(selection.model);
+    let offered = definition.auto_language_choices();
+    if offered.is_empty() {
+        return Err(ControlError::new(
+            "invalid-value",
+            format!(
+                "{} can't limit Auto to your languages; give it one language",
+                definition.name
+            ),
+        ));
+    }
+    if let Some(unknown) = languages
+        .iter()
+        .find(|code| !offered.contains(&code.as_str()))
+    {
+        return Err(ControlError::new(
+            "invalid-value",
+            format!(
+                "{} doesn't support {}",
+                definition.name,
+                models::language_name(unknown)
+            ),
+        ));
+    }
+    Ok((selection, Some(languages)))
+}
+
 /// [`model_selection`] against the Labs `settings` turn on rather than this
 /// process's switches, so `hex settings apply` can turn a model's lab on and
 /// choose the model in one payload.
@@ -1280,6 +1338,50 @@ pub fn memory_footprint() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `hex model use whisper --language en,es` selects Auto and the list
+    /// Labs › Only my languages limits it to; one language is as before.
+    #[test]
+    fn a_language_list_selects_auto_limited_to_it() {
+        use crate::transcription::models::TranscriptionModelId;
+        let mut settings = crate::app_settings::AppSettings::default();
+        let whisper = TranscriptionModelId::WhisperLargeV3Turbo.as_str();
+        let error = model_request(&settings, whisper, Some("en,es")).unwrap_err();
+        assert_eq!(error.code, "disabled");
+        assert!(error.message.contains("hex labs on only-my-languages"));
+
+        settings.labs.only_my_languages = true;
+        let (selection, languages) = model_request(&settings, whisper, Some("en, es")).unwrap();
+        assert_eq!(selection.model, TranscriptionModelId::WhisperLargeV3Turbo);
+        assert_eq!(selection.language, "auto");
+        assert_eq!(languages, Some(vec!["en".to_owned(), "es".to_owned()]));
+        let (selection, languages) = model_request(&settings, whisper, Some("de")).unwrap();
+        assert_eq!((selection.language.as_str(), languages), ("de", None));
+
+        let refused = |model: TranscriptionModelId, list: &str| {
+            model_request(&settings, model.as_str(), Some(list))
+                .unwrap_err()
+                .code
+        };
+        // Nemotron 3.5 blocks other alphabets on Auto, so it takes a list.
+        let nemotron = TranscriptionModelId::Nemotron35Asr.as_str();
+        let (selection, _) = model_request(&settings, nemotron, Some("en,de")).unwrap();
+        assert_eq!(selection.language, "auto");
+        // No Auto, a language the model lacks, and Auto in the list are all
+        // refused.
+        assert_eq!(
+            refused(TranscriptionModelId::ParakeetV2, "en,es"),
+            "invalid-value"
+        );
+        assert_eq!(
+            refused(TranscriptionModelId::ParakeetV3, "en,ja"),
+            "invalid-value"
+        );
+        assert_eq!(
+            refused(TranscriptionModelId::WhisperLargeV3Turbo, "en,auto"),
+            "invalid-value"
+        );
+    }
 
     /// A listing says what the language setting does, how fast the model is
     /// and its family, under the CLI's snake_case names.

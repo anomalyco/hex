@@ -208,7 +208,7 @@ export function renderLab(lab: Lab, channel: Channel, origin: string): string {
 <p class="note">${first} Or run <code>hex labs on ${escape(lab.id)}</code>.</p>
 <section class="about">
 <p>Labs are features we're trying out, each off until you turn it on in Settings › Labs.</p>
-<p><a href="${INDEX_PATH}">Every lab</a></p>
+<p><a href="${INDEX_PATH}">Browse Labs</a></p>
 </section>`
   return shell(
     origin,
@@ -232,6 +232,7 @@ export function renderIndex(labs: Lab[], origin: string): string {
     .join("\n")
   const body = `<h1>Hex Labs</h1>
 <p class="index-intro">Features we're trying out, newest first. Each is off until you turn it on in Settings › Labs.</p>
+<p class="index-intro">This is a selection. For the full list on your device, open Settings › Labs.</p>
 <ol>
 ${items}
 </ol>`

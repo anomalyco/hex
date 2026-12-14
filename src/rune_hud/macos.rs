@@ -29,14 +29,10 @@ use crate::rune_ui::live_text::Spot;
 /// `NSStatusWindowLevel`: over other apps' windows, under the menu bar.
 const STATUS_LEVEL: isize = 25;
 
-/// The screen under the pointer (else the main one) as `hud_placement`
-/// reads it, the primary screen's top, which Rune's global space hangs
-/// from, the screen's backing scale, and its `NSScreenNumber`, which Rune's
-/// `NativeDisplayId::MacOS` pins an overlay to.
-pub(crate) fn pointer_screen(
+fn pointer_screen_at(
     mtm: MainThreadMarker,
+    pointer: (f64, f64),
 ) -> Option<(hud_placement::Screen, f64, f64, Option<u32>)> {
-    let pointer = NSEvent::mouseLocation();
     let screens = NSScreen::screens(mtm);
     let primary = screens.iter().next()?;
     // The half-open rule Rune resolves `UnderPointer` with (closed at a
@@ -48,10 +44,10 @@ pub(crate) fn pointer_screen(
         .iter()
         .find(|screen| {
             let frame = screen.frame();
-            pointer.x >= frame.origin.x
-                && pointer.x < frame.origin.x + frame.size.width
-                && pointer.y > frame.origin.y
-                && pointer.y <= frame.origin.y + frame.size.height
+            pointer.0 >= frame.origin.x
+                && pointer.0 < frame.origin.x + frame.size.width
+                && pointer.1 > frame.origin.y
+                && pointer.1 <= frame.origin.y + frame.size.height
         })
         .or_else(|| NSScreen::mainScreen(mtm))?;
     Some((
@@ -60,6 +56,17 @@ pub(crate) fn pointer_screen(
         screen.backingScaleFactor(),
         screen_number(&screen),
     ))
+}
+
+/// The screen under the pointer (else the main one) as `hud_placement`
+/// reads it, the primary screen's top, which Rune's global space hangs
+/// from, the screen's backing scale, and its `NSScreenNumber`, which Rune's
+/// `NativeDisplayId::MacOS` pins an overlay to.
+pub(crate) fn pointer_screen(
+    mtm: MainThreadMarker,
+) -> Option<(hud_placement::Screen, f64, f64, Option<u32>)> {
+    let pointer = NSEvent::mouseLocation();
+    pointer_screen_at(mtm, (pointer.x, pointer.y))
 }
 
 fn screen_metrics(screen: &NSScreen) -> hud_placement::Screen {
@@ -264,14 +271,9 @@ impl DictationIndicatorUi {
         if !animating {
             return;
         }
-        let pointer =
-            (crate::labs::liquid_glass_hud() && !crate::labs::classic_indicator()).then(|| {
-                let p = NSEvent::mouseLocation();
-                (p.x, p.y)
-            });
-        self.hud.overlay.update_if(move |hud, _| {
+        self.hud.overlay.update_if(|hud, _| {
             hud.sync_placement();
-            hud.sync_pointer_hover(pointer)
+            false
         });
     }
 
@@ -439,51 +441,6 @@ impl Hud {
         }
     }
 
-    /// Keeps `OverlayInput::None` on every normal press while Labs › Liquid Glass
-    /// HUD is off or the pointer is outside the pill, flipping to
-    /// `OverlayInput::Regions` and requesting one `view()` update only while
-    /// recording with the lab on and the pointer inside the ~8 pt halo.
-    pub(super) fn sync_pointer_hover(&mut self, pointer: Option<(f64, f64)>) -> bool {
-        let Some(pointer) = pointer.filter(|_| self.can_hover_lock()) else {
-            let changed = self.hover.hovered || self.hover.input_mode != rune::OverlayInput::None;
-            self.hover.disarm(self.this.as_ref());
-            if changed {
-                self.animating.store(true, Ordering::Release);
-            }
-            return changed;
-        };
-        let inside = self.pointer_in_hover_halo(pointer);
-        let was_hovered = self.hover.hovered;
-        let want_input = if inside {
-            rune::OverlayInput::Regions
-        } else {
-            rune::OverlayInput::None
-        };
-        let input_changed = self.hover.set_input(want_input, self.this.as_ref());
-        self.hover.hovered = inside;
-        super::hover_lock::set_pointer_over_hud(inside);
-        if inside != was_hovered || input_changed {
-            self.animating.store(true, Ordering::Release);
-            return true;
-        }
-        false
-    }
-
-    fn pointer_in_hover_halo(&self, pointer: (f64, f64)) -> bool {
-        let (Some(placed), Some(drawn)) = (self.placed(), self.drawn.as_ref()) else {
-            return false;
-        };
-        let (wx, wy) = super::hover_lock::screen_to_window(placed.top_left, pointer);
-        let geom = super::hover_lock::WingGeom::compute(
-            drawn,
-            self.layout,
-            true,
-            self.hover.progress(),
-            self.hover.hovered,
-        );
-        super::hover_lock::rect_contains(geom.hover_sensor, wx, wy)
-    }
-
     /// With the HUD hidden, the live text starts where its plate would sit
     /// under the menu bar.
     pub(super) fn place_live_text_without_hud(&self) {
@@ -508,9 +465,12 @@ impl Hud {
     }
 
     pub(super) fn place_on_pointer_screen(&mut self, overlay: &OverlayHandle<Hud>) {
-        let Some((mut metrics, primary_top, _, display)) =
-            MainThreadMarker::new().and_then(pointer_screen)
-        else {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let location = NSEvent::mouseLocation();
+        let pointer = (location.x, location.y);
+        let Some((mut metrics, primary_top, _, display)) = pointer_screen_at(mtm, pointer) else {
             return;
         };
         let classic = crate::labs::classic_indicator();
@@ -535,10 +495,8 @@ impl Hud {
         // Labs › Indicator follows mouse takes any shown position, the notch
         // included; Hidden never reaches here. The pump places a shown HUD on
         // every frame, so it follows the pointer while it moves.
-        let follow = crate::labs::indicator_follows_mouse().then(|| {
-            let pointer = NSEvent::mouseLocation();
-            hud_placement::near_pointer(&metrics, content, (pointer.x, pointer.y))
-        });
+        let follow = crate::labs::indicator_follows_mouse()
+            .then(|| hud_placement::near_pointer(&metrics, content, pointer));
         let bottom = self.position == IndicatorPosition::Bottom;
         let gap = crate::labs::hud_bottom_gap();
         // Beside the pointer it isn't on an edge; on one, the overlay dock

@@ -33,6 +33,7 @@ fn test_tap_context(takes_escape: bool) -> (EventTapContext, mpsc::Receiver<Obse
         dictation_key_tap: AtomicPtr::new(ptr::null_mut()),
         microphone_key: Mutex::new(crate::app_settings::MicrophoneKey::default()),
         shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
+        function_held: AtomicBool::new(false),
     };
     (context, receiver)
 }
@@ -57,6 +58,12 @@ fn callback_input_with(
                 InputEvent::Flags(flags) => {
                     CGEventSetType(event, EVENT_FLAGS_CHANGED);
                     CGEventSetFlags(event, flags);
+                    // A modifier key made the change, as on real hardware.
+                    CGEventSetIntegerValueField(
+                        event,
+                        KEYBOARD_EVENT_KEYCODE,
+                        i64::from(FUNCTION_KEY_CODE),
+                    );
                     EVENT_FLAGS_CHANGED
                 }
                 InputEvent::Key { code, down, flags } => {
@@ -84,6 +91,64 @@ fn callback_input_with(
         }
     }
     receiver.try_iter().collect()
+}
+
+/// `kVK_Function`: the key code of the Globe key's own flags change.
+const FUNCTION_KEY_CODE: u16 = 63;
+
+/// The flags the session tap delivers for flags changes with these key codes.
+fn callback_flags(changes: &[(u16, u64)]) -> Vec<u64> {
+    let (mut context, receiver) = test_tap_context(false);
+    for &(code, flags) in changes {
+        // SAFETY: This locally owned event and context live through the callback.
+        unsafe {
+            let event = CGEventCreate(ptr::null_mut());
+            assert!(!event.is_null());
+            CGEventSetTimestamp(event, capture_time().as_nanos());
+            CGEventSetType(event, EVENT_FLAGS_CHANGED);
+            CGEventSetFlags(event, flags);
+            CGEventSetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE, i64::from(code));
+            event_callback(
+                ptr::null_mut(),
+                EVENT_FLAGS_CHANGED,
+                event,
+                (&mut context as *mut EventTapContext).cast(),
+            );
+            CFRelease(event.cast_const());
+        }
+    }
+    receiver
+        .try_iter()
+        .map(|observed| match observed.event {
+            InputEvent::Flags(flags) => flags & HOTKEY_MODIFIERS_MASK,
+            event => panic!("expected flags, got {event:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_keyless_flags_change_never_presses_or_releases_fn() {
+    // Mission Control (F3) during a trackpad gesture: macOS sends a flags
+    // change with no key and the Fn flag set (#3960).
+    assert_eq!(
+        callback_flags(&[(NO_KEY_CODE, FUNCTION_KEY_MASK), (NO_KEY_CODE, 0)]),
+        [0, 0]
+    );
+    // A real Globe press still reads as Fn, and a keyless change while it
+    // is held does not release it.
+    assert_eq!(
+        callback_flags(&[
+            (FUNCTION_KEY_CODE, FUNCTION_KEY_MASK),
+            (NO_KEY_CODE, 0),
+            (FUNCTION_KEY_CODE, 0),
+        ]),
+        [FUNCTION_KEY_MASK, FUNCTION_KEY_MASK, 0]
+    );
+    // Other modifiers on a keyless change pass through.
+    assert_eq!(
+        callback_flags(&[(NO_KEY_CODE, OPTION_KEY_MASK | FUNCTION_KEY_MASK)]),
+        [OPTION_KEY_MASK]
+    );
 }
 
 #[cfg(hex_capture)]

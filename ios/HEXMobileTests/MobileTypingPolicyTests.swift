@@ -354,12 +354,16 @@ final class MobileTypingPolicyTests: XCTestCase {
         // Known two-letter words and 3+ letter words still persist on the first keep.
         let (_, e4) = makeEngine()
         e4.autocorrect.suppressAndKeep("jo")
-        e4.autocorrect.suppressAndKeep("id")
+        e4.autocorrect.suppressAndKeep("go")
         e4.autocorrect.suppressAndKeep("teh")
+        // "id" kept over "I'd" only leans that choice (`TypingLearning.apostropheLean`).
+        e4.autocorrect.suppressAndKeep("id")
         let store = LearnedWordsStore(defaults: defaults)
         XCTAssertTrue(store.contains("jo"))
-        XCTAssertTrue(store.contains("id"))
+        XCTAssertTrue(store.contains("go"))
         XCTAssertTrue(store.contains("teh"))
+        XCTAssertFalse(store.contains("id"))
+        XCTAssertTrue(e4.autocorrect.suppressedInSession.contains("id"))
 
         // Legacy Pending JSON without `keeps` still decodes cleanly.
         let legacy = Data(#"{"moonquill":{"sessions":2,"day":20795}}"#.utf8)

@@ -30,6 +30,10 @@ use objc2_app_kit::NSWorkspace;
 pub struct ContextSnapshot {
     /// The model that actually transcribed this clip; never read from mutable settings.
     pub transcription_model: Option<crate::transcription::models::TranscriptionModelId>,
+    /// The language that model reported hearing in this clip, when it
+    /// reports one, so an Auto dictation heard as English is cleaned; never
+    /// read from settings.
+    pub heard_language: Option<String>,
     pub application: Option<String>,
     pub browser_url: Option<Url>,
     pub window_title: Option<String>,
@@ -316,6 +320,7 @@ impl ContextMonitor {
 fn snapshot_of(front: &Frontmost, page: Option<Url>) -> ContextSnapshot {
     ContextSnapshot {
         transcription_model: None,
+        heard_language: None,
         application: front.application.clone(),
         browser_url: page.or_else(|| front.page.clone()),
         window_title: front.window_title.clone(),
@@ -387,6 +392,7 @@ impl ContextSnapshot {
                     crate::meeting::detection::front_tab_or_call_page(front, pages);
                 return Ok(Self {
                     transcription_model: None,
+                    heard_language: None,
                     application: Some(browser.name.into()),
                     browser_url,
                     window_title,
@@ -413,6 +419,7 @@ impl ContextSnapshot {
                 let (url, title) = crate::meeting::detection::call_page(&pages);
                 return Ok(Self {
                     transcription_model: None,
+                    heard_language: None,
                     application: Some(browser.name.into()),
                     browser_url: url,
                     window_title: title,

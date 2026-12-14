@@ -14,6 +14,7 @@ use rune_kit::ScrollBar;
 use crate::desktop::i18n::{event_age_at, tr};
 use crate::paste::recent::{Entry, Id};
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
+use crate::rune_ui::glass;
 use crate::rune_ui::list_detail::{scroll_gutter, scroll_style};
 use crate::rune_ui::lists::{Tone, tone_tag};
 
@@ -89,7 +90,7 @@ pub(in crate::rune_ui::paste_picker) fn follow(tx: &mut Tx, reveal: Reveal) {
 }
 
 /// How long ago a row was made, by the local calendar.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::rune_ui::paste_picker) enum Day {
     Today,
     Yesterday,
@@ -147,9 +148,19 @@ pub(super) fn list<S: 'static>(
 ) -> El {
     let view = shown.view;
     let rows = view.rows.clone();
+    let entry_count = rows.len();
     let lines: Arc<[Line]> = lines(&rows, shown.now).into();
     let (cursor, now, numbered) = (view.cursor, shown.now, view.query.is_empty());
     let count = lines.len();
+    let day_headers: Vec<(usize, Day)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| match line {
+            Line::Day(day) => Some((i, *day)),
+            Line::Row(_) => None,
+        })
+        .collect();
+    let day_indices: Vec<usize> = day_headers.iter().map(|&(i, _)| i).collect();
     let keys = lines.clone();
     let heights = lines.clone();
     let list = col()
@@ -171,7 +182,7 @@ pub(super) fn list<S: 'static>(
                 }
             },
             move |s: &S, i| match lines[i] {
-                Line::Day(day) => day_label(p, day),
+                Line::Day(day) => day_label::<S>(p, day),
                 Line::Row(at) => {
                     let digit = (numbered && at < 9).then_some(at + 1);
                     let line = line(
@@ -182,13 +193,21 @@ pub(super) fn list<S: 'static>(
                         p,
                         &|path, size| pixels(s, path, size),
                         act,
-                    );
+                    )
+                    .position_in_set(at + 1, entry_count);
                     // The gap below each row, inside it, so every row stands
-                    // one step below the one before.
-                    col().w_full().pb(CAPSULE.row_gap).child(line)
+                    // one step below the one before. `role("none")` keeps the
+                    // keyed spacing wrapper out of the accessibility tree so
+                    // `paste-rows` directly owns its `listitem`s and `setSize`.
+                    col().role("none").w_full().pb(CAPSULE.row_gap).child(line)
                 }
             },
         )
+        // Row keys depend only on the day-header slots and row count (not
+        // cursor or `view.revision`), so cursor movement and hover commits skip
+        // O(N) re-keying across the full list.
+        .virtual_rows_version((view.epoch, count, day_headers, numbered))
+        .virtual_sticky_headers(day_indices)
         .virtual_row_heights(move |_: &S, i| match heights[i] {
             Line::Day(_) => DAY_H,
             Line::Row(_) => STEP,
@@ -210,7 +229,12 @@ pub(super) fn list<S: 'static>(
         .min_h(0.0)
 }
 
-fn day_label(p: Paint, day: Day) -> El {
+fn day_label<S: 'static>(p: Paint, day: Day) -> El {
+    let surface = if glass::on() {
+        glass::GLASS.body()
+    } else {
+        p.k.c.bg_base
+    };
     row()
         .key("day")
         .role("heading")
@@ -218,7 +242,14 @@ fn day_label(p: Paint, day: Day) -> El {
         .w_full()
         .h(DAY_H)
         .px(CAPSULE.row_px)
+        .fill(surface)
+        .sticky_top(0.0)
         .center_y()
+        // Intercept primary clicks over a pinned header so they do not pass
+        // through to hidden rows scrolled underneath it.
+        .hit()
+        .focusable(false)
+        .on_press(|_: &mut S| {})
         .child(
             text(day.label())
                 .font(p.k.ty.small_medium)
@@ -324,7 +355,7 @@ fn line<S: 'static>(
         .press(c.pressed)
         .hit()
         .focusable(false)
-        .on_press_tx(move |s: &mut S, tx| act(s, Act::Select(id.clone()), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Select(id.clone()), tx))
 }
 
 /// The row's digit, level with its first line, in a key's outline; an
@@ -402,7 +433,76 @@ fn lead(p: Paint, entry: &Entry, pixels: &dyn Fn(&Path, Size) -> Option<rune::Pi
 mod tests {
     use super::*;
     use crate::history::paste_source;
+    use crate::paste::browse::View;
     use crate::paste::recent::Row;
+    use crate::rune_ui::offscreen;
+    use rune::{Cx, Env, Runtime, WheelEvent, text::TextSystem};
+    use serde_json::Value;
+
+    const NOW: u64 = 1_795_262_400_000;
+
+    struct Doc {
+        view: View,
+        picked: Vec<Id>,
+    }
+
+    fn doc_view(doc: &Doc, cx: &mut Cx<Doc>) -> El {
+        let p = Paint::new(cx.system_dark(), cx.env().scale);
+        col().w_full().h_full().center().child(super::super::card(
+            &Shown {
+                view: &doc.view,
+                now: NOW,
+                trigger: &[],
+            },
+            doc,
+            p,
+            |_: &Doc, _: &Path, _| None,
+            |doc: &mut Doc, act, _| {
+                if let Act::Select(id) = act {
+                    doc.picked.push(id);
+                }
+            },
+        ))
+    }
+
+    fn settle(rt: &mut Runtime<Doc>) {
+        for _ in 0..4 {
+            rt.settle_all();
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn runtime_with(rows: Vec<Entry>) -> Runtime<Doc> {
+        let rows: Arc<[Entry]> = rows.into();
+        let doc = Doc {
+            view: View {
+                open: true,
+                total: rows.len(),
+                rows,
+                ..View::default()
+            },
+            picked: Vec::new(),
+        };
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = offscreen::runtime(doc, doc_view, (760.0, 600.0), env, text);
+        settle(&mut rt);
+        rt
+    }
+
+    fn find_a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|child| find_a11y_node(child, key))
+    }
 
     /// Rows fall under Today, Yesterday, and Earlier by the local
     /// calendar, each label once, over its rows.
@@ -434,5 +534,149 @@ mod tests {
                 Line::Row(3),
             ]
         );
+    }
+
+    /// Clicking a pinned sticky day header must not pass through to a scrolled
+    /// row hidden behind it, while clicks on visible rows below still select.
+    #[test]
+    fn pinned_day_header_blocks_clicks_to_hidden_rows() {
+        let rows: Vec<Entry> = (0..20)
+            .map(|i| {
+                Entry::from(Row {
+                    cancelled: false,
+                    id: Id::Dictation(paste_source::Id::Retained(20 - i)),
+                    preview: format!("Note number {i}"),
+                    ready_at: NOW - i * 60_000,
+                })
+            })
+            .collect();
+        let mut rt = runtime_with(rows);
+        let (rx, ry) = rt.find(RAIL).expect("the rail");
+        rt.pointer_move(rx, ry);
+        rt.wheel_event(WheelEvent::new(0.0, -120.0).at(rx, ry).precise(true));
+        settle(&mut rt);
+
+        let elements = rt.elements();
+        let rail = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(RAIL))
+            .expect("the rail");
+        let header = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("paste-day-Today"))
+            .expect("pinned Today header");
+        assert!(
+            (header.rect[1] - rail.rect[1]).abs() < 1.0,
+            "Today header should pin at the top of the rail (header={:?}, rail={:?})",
+            header.rect,
+            rail.rect
+        );
+        let hx = header.rect[0] + header.rect[2] * 0.5;
+        let hy = header.rect[1] + header.rect[3] * 0.5;
+        let overlaps_row = elements.iter().any(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("paste-row-"))
+                && e.rect[0] <= hx
+                && hx <= e.rect[0] + e.rect[2]
+                && e.rect[1] <= hy
+                && hy <= e.rect[1] + e.rect[3]
+        });
+        assert!(
+            overlaps_row,
+            "a scrolled row should sit underneath the pinned day header"
+        );
+
+        rt.pointer_move(hx, hy);
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        settle(&mut rt);
+        assert!(
+            rt.state.picked.is_empty(),
+            "clicking a pinned day header must not select a row underneath it"
+        );
+
+        let header_bottom = header.rect[1] + header.rect[3];
+        let rail_bottom = rail.rect[1] + rail.rect[3];
+        let (row_index, row_rect) = (0..20)
+            .find_map(|i| {
+                let key = row_name(i);
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key.as_str()))
+                    .filter(|e| {
+                        e.rect[1] >= header_bottom + 1.0 && e.rect[1] + e.rect[3] <= rail_bottom
+                    })
+                    .map(|e| (i, e.rect))
+            })
+            .expect("visible unobstructed row below the pinned header");
+        let cx = row_rect[0] + row_rect[2] * 0.5;
+        let cy = row_rect[1] + row_rect[3] * 0.5;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.picked,
+            [rt.state.view.rows[row_index].row.id.clone()]
+        );
+    }
+
+    /// Accessibility set positions count only paste entries (1..=entry_count),
+    /// with setSize on the list container and no set position on day headings.
+    #[test]
+    fn accessibility_tree_reports_entry_positions_excluding_day_headers() {
+        let day = 86_400_000;
+        let rows: Vec<Entry> = [0, 60_000, day, 3 * day]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ago)| {
+                Entry::from(Row {
+                    cancelled: false,
+                    id: Id::Dictation(paste_source::Id::Retained(i as u64)),
+                    preview: format!("Entry {i}"),
+                    ready_at: NOW - ago,
+                })
+            })
+            .collect();
+        let rt = runtime_with(rows);
+        let tree = rt.accessibility_json();
+        let list = find_a11y_node(&tree, "paste-rows").expect("paste-rows list node");
+        assert_eq!(list["role"].as_str(), Some("list"));
+        assert_eq!(
+            list["setSize"].as_u64(),
+            Some(4),
+            "list setSize must count only entries, excluding day headers"
+        );
+        let children = list["children"].as_array().expect("list children");
+        let item_positions: Vec<Option<u64>> = children
+            .iter()
+            .filter(|c| c["role"].as_str() == Some("list-item"))
+            .map(|c| c["position"].as_u64())
+            .collect();
+        assert_eq!(
+            item_positions,
+            [Some(1), Some(2), Some(3), Some(4)],
+            "each list-item must expose its 1-based entry position"
+        );
+        let headings: Vec<&Value> = children
+            .iter()
+            .filter(|c| c["role"].as_str() == Some("heading"))
+            .collect();
+        assert_eq!(
+            headings.len(),
+            3,
+            "expected Today, Yesterday, Earlier headings"
+        );
+        for heading in headings {
+            assert!(
+                heading["position"].is_null(),
+                "day heading must not carry position_in_set: {heading}"
+            );
+            assert!(
+                heading["setSize"].is_null(),
+                "day heading must not carry size_of_set: {heading}"
+            );
+        }
     }
 }

@@ -128,7 +128,7 @@ pub(super) fn dismiss_button(p: Paint, side: f32) -> El {
         .cursor(Cursor::Pointer)
         .no_window_drag()
         .hit()
-        .on_press_tx(|c: &mut Capsule, tx| {
+        .on_press(|c: &mut Capsule, tx: &mut rune::Tx| {
             c.close();
             c.stir(tx);
         })

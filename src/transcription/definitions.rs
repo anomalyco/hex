@@ -69,6 +69,21 @@ impl Deref for ModelRef {
     }
 }
 
+/// How Labs › Only my languages limits Auto on a model, decided from its
+/// definition so Settings needn't load it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoLanguages {
+    /// Auto can't be limited: the model has no Auto, or transcribe.cpp
+    /// ignores the list for its family.
+    None,
+    /// The model guesses the language, then transcribes in it: the guess
+    /// picks only among the chosen languages, and the model reports it.
+    Pick,
+    /// The model takes no language: the engine keeps out writing systems
+    /// none of the chosen languages use, and reports no language.
+    Script,
+}
+
 /// How a model's transcription takes the vocabulary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VocabularyUse {
@@ -85,6 +100,16 @@ pub enum ModelRuntime {
     /// A GGUF file: the catalog's pinned artifact, or an import's own.
     Gguf(Cow<'static, GgufArtifact>),
     AppleSpeech,
+}
+
+impl From<transcribe_cpp::AllowedLanguages> for AutoLanguages {
+    fn from(engine: transcribe_cpp::AllowedLanguages) -> Self {
+        match engine {
+            transcribe_cpp::AllowedLanguages::Pick => Self::Pick,
+            transcribe_cpp::AllowedLanguages::Script => Self::Script,
+            transcribe_cpp::AllowedLanguages::None => Self::None,
+        }
+    }
 }
 
 impl ModelRuntime {
@@ -239,6 +264,37 @@ impl ModelDefinition {
             .collect()
     }
 
+    /// How Labs › Only my languages limits this model's Auto, as Settings
+    /// shows it before the model loads: Whisper, Qwen3-ASR, and Cohere
+    /// Transcribe 2 pick among the chosen languages; everything transcribe.cpp
+    /// decodes through Parakeet (v3 and its kin, Nemotron 3.5) and Granite's
+    /// CTC head block other writing systems. Imports follow their
+    /// architecture. A loaded model's own capability decides each run
+    /// (`auto_languages::ModelLanguages`).
+    pub fn auto_languages(&self) -> AutoLanguages {
+        if !self.supports_language_detection {
+            return AutoLanguages::None;
+        }
+        match self.architecture() {
+            Some("whisper" | "qwen3_asr" | "cohere_v2") => AutoLanguages::Pick,
+            Some("parakeet" | "granite_speech5_ctc") => AutoLanguages::Script,
+            _ => AutoLanguages::None,
+        }
+    }
+
+    /// The languages Labs › Only my languages offers for this model: every
+    /// language it supports, without Auto.
+    pub fn auto_language_choices(&self) -> Vec<&'static str> {
+        match self.auto_languages() {
+            AutoLanguages::None => Vec::new(),
+            _ => self
+                .language_choices()
+                .into_iter()
+                .filter(|code| *code != AUTO_LANGUAGE)
+                .collect(),
+        }
+    }
+
     pub fn size_label(&self) -> String {
         match &self.runtime {
             ModelRuntime::AppleSpeech => "Managed".into(),
@@ -302,6 +358,17 @@ impl ModelDefinition {
             }
             _ => None,
         }
+    }
+
+    /// Whether a run with no language asked for reports the language the
+    /// model heard, so Clean up what I say can run on its Auto dictations
+    /// heard as English. Whisper, Qwen3-ASR, Cohere Transcribe 2, and
+    /// SenseVoice do; Parakeet (with the models built on it), Cohere
+    /// Transcribe 1, GigaAM, Granite, and Apple Speech detect the language
+    /// without saying which.
+    pub fn reports_language(&self) -> bool {
+        self.architecture()
+            .is_some_and(super::readiness::reports_language_for_architecture)
     }
 
     pub fn download_bytes(&self) -> Option<u64> {

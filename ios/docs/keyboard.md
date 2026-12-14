@@ -139,6 +139,18 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+  Words the same letters spell with and without an apostrophe ("its" and "it's", "id" and
+  "I'd", "were" and "we're", "well" and "we'll") are the exception: you mean each in some
+  sentence, so a fix, undo or keep between them only leans the choice the words around
+  them make, by ln((times you ended with the apostrophe + 1) / (times without + 1)) nats,
+  at most 4 (`TypingLearning.apostropheLean`), and a keep holds for the session but never
+  joins your own words. Twenty "its" to "it's" fixes lean about 3 nats: "Its fine" and
+  "what its learned" become "it's" while "wagged its tail" and "on its way" stay. Dax's
+  Typing insights listed "its → it's 20×" while "its" never changed, as a real word only
+  ever got the fix as a suggestion and one undo blocked it everywhere. A lean of 1 nat or
+  more also lets the words' costs decide without a word pair the typing model knows. Only
+  "its" is leaned toward "it's": an "it's" autocorrect made is taken back on the next word
+  alone ("it's tail").
   Typing insights lists the words you fix most so any pair can be edited or
   removed on its own without erasing everything.
 - **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**

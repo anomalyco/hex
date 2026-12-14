@@ -21,6 +21,7 @@ mod calls;
 mod chinese_output;
 mod classic_indicator;
 mod cleanup;
+mod cleanup_language;
 mod clipboard_phrase;
 mod clock;
 mod cohere_v2;
@@ -52,16 +53,20 @@ mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod only_my_languages;
+mod paste_dictation_audio;
 mod paste_inspector;
 mod portuguese;
 mod rise_and_fall;
 mod routing;
 mod russian;
 mod screenshots;
+mod settings;
 mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
+mod sound_server;
 mod speaker_diarization;
 mod speaker_names;
 mod start_in_menu_bar;
@@ -77,7 +82,9 @@ mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
 
-pub(crate) use clock::{clock_time, twelve_hour_clock};
+#[cfg(test)]
+pub(crate) use clock::set_test_hour_cycle;
+pub(crate) use clock::{clock_time, twelve_hour_clock, twenty_four_hour_clock};
 
 /// A persisted interface-language code (`None` follows the system) and its
 /// native name.
@@ -219,141 +226,25 @@ fn is_traditional_chinese(tag: &str) -> bool {
     false
 }
 
-pub(crate) fn system_language() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        windows_user_language()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        language_from_env(
-            std::env::var("LC_ALL").ok().as_deref(),
-            std::env::var("LC_MESSAGES").ok().as_deref(),
-            std::env::var("LANG").ok().as_deref(),
-        )
-    }
-}
-
-/// The system locale with its script and region, for the interface
-/// language: the Windows user locale or the POSIX locale variables.
-fn system_locale() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        windows_user_locale()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        locale_from_env(
-            std::env::var("LC_ALL").ok().as_deref(),
-            std::env::var("LC_MESSAGES").ok().as_deref(),
-            std::env::var("LANG").ok().as_deref(),
-        )
-    }
-}
-
-/// The person's first preferred locale in full (`zh-Hant-TW`), for the
-/// interface language; on macOS the system's language list.
+/// The person's first preferred OS UI language tag in full (such as
+/// `zh-Hant-TW` or `en-US`), or empty when the OS reports none.
 fn preferred_locale() -> String {
-    #[cfg(target_os = "macos")]
-    if let Some(locale) = macos_preferred_locale() {
-        return locale;
-    }
-    system_locale()
+    rune::system_languages()
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
-/// The person's first preferred language, for choosing a speech model. On
-/// macOS this is the system's language list, which apps opened from Finder
-/// see without `LANG`.
+/// The person's first preferred OS UI language as its primary subtag (such as
+/// `pl` or `zh`), for choosing a speech model; falls back to `en`.
 pub(crate) fn preferred_language() -> String {
-    #[cfg(target_os = "macos")]
-    if let Some(language) = macos_preferred_language() {
-        return language;
-    }
-    system_language()
-}
-
-#[cfg(target_os = "macos")]
-fn macos_preferred_language() -> Option<String> {
-    primary_subtag(&macos_preferred_locale()?)
-}
-
-/// The first entry of `NSLocale.preferredLanguages`, such as `zh-Hant-TW`.
-#[cfg(target_os = "macos")]
-fn macos_preferred_locale() -> Option<String> {
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyClass;
-    use objc2_foundation::{NSArray, NSString};
-
-    let class = AnyClass::get(c"NSLocale")?;
-    let languages: Option<Retained<NSArray<NSString>>> =
-        unsafe { msg_send![class, preferredLanguages] };
-    Some(languages?.firstObject()?.to_string())
+    primary_subtag(&preferred_locale()).unwrap_or_else(|| "en".into())
 }
 
 /// `pt-BR` and `zh-Hans-CN` yield `pt` and `zh`.
 fn primary_subtag(tag: &str) -> Option<String> {
     let subtag = tag.split(['-', '_']).next()?.trim().to_ascii_lowercase();
     (!subtag.is_empty()).then_some(subtag)
-}
-
-/// The primary subtag of the Windows user locale: `pl-PL` yields `pl`.
-#[cfg(target_os = "windows")]
-fn windows_user_language() -> String {
-    windows_user_locale()
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("en")
-        .to_ascii_lowercase()
-}
-
-/// The Windows user locale name in full, such as `zh-TW`; `en` if unread.
-#[cfg(target_os = "windows")]
-fn windows_user_locale() -> String {
-    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-    const LOCALE_NAME_CAPACITY: usize = 85;
-    let mut buffer = [0_u16; LOCALE_NAME_CAPACITY];
-    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
-    if length <= 1 {
-        return "en".into();
-    }
-    String::from_utf16_lossy(&buffer[..length as usize - 1])
-}
-
-/// The primary language subtag from POSIX locale variables, in their
-/// standard precedence: `pl_PL.UTF-8` yields `pl`.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
-fn language_from_env(
-    lc_all: Option<&str>,
-    lc_messages: Option<&str>,
-    lang: Option<&str>,
-) -> String {
-    [lc_all, lc_messages, lang]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|value| !value.is_empty() && *value != "C" && *value != "POSIX")
-        .map(|value| {
-            value
-                .chars()
-                .take_while(|character| character.is_ascii_alphabetic())
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .unwrap_or_default()
-}
-
-/// The first set POSIX locale variable in full, in the same precedence as
-/// [`language_from_env`]: `zh_TW.UTF-8` stays `zh_TW.UTF-8`.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
-fn locale_from_env(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
-    [lc_all, lc_messages, lang]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|value| !value.is_empty() && *value != "C" && *value != "POSIX")
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// Translate one UI string. Returns the input unchanged for English or for
@@ -486,19 +377,24 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
         .chain(horizon_typing::TRANSLATIONS)
+        .chain(paste_dictation_audio::TRANSLATIONS)
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
+        .chain(only_my_languages::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)
+        .chain(cleanup_language::TRANSLATIONS)
+        .chain(settings::TRANSLATIONS)
+        .chain(sound_server::TRANSLATIONS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::all_translations;
-    use super::{language_from_env, primary_subtag};
+    use super::primary_subtag;
 
     #[test]
     fn system_language_tags_choose_their_interface_column() {
@@ -564,7 +460,6 @@ mod tests {
     fn traditional_chinese_locales_choose_traditional_and_others_simplified() {
         use super::{
             LANGUAGE_CHOICES, TRADITIONAL_CHINESE_COLUMN, column_for_code, column_for_language_tag,
-            locale_from_env,
         };
         for tag in [
             "zh-Hant-TW",
@@ -593,10 +488,6 @@ mod tests {
         assert_eq!(column_for_code("zh-Hant"), TRADITIONAL_CHINESE_COLUMN);
         assert!(LANGUAGE_CHOICES.contains(&(Some("zh"), "简体中文")));
         assert!(LANGUAGE_CHOICES.contains(&(Some("zh-Hant"), "繁體中文")));
-        let locale = locale_from_env(None, Some("zh_TW.UTF-8"), Some("en_US.UTF-8"));
-        assert_eq!(locale, "zh_TW.UTF-8");
-        assert_eq!(column_for_language_tag(&locale), TRADITIONAL_CHINESE_COLUMN);
-        assert_eq!(locale_from_env(Some("C"), None, None), "");
     }
 
     #[test]
@@ -657,12 +548,14 @@ mod tests {
 
     #[test]
     fn clock_times_are_twelve_hour_in_english_and_twenty_four_hour_elsewhere() {
+        super::set_test_hour_cycle(None);
         super::apply(Some("en"));
         assert_eq!(super::clock_time(13, 5), "1:05 PM");
         assert_eq!(super::clock_time(1, 5), "1:05 AM");
         assert_eq!(super::clock_time(0, 5), "12:05 AM");
         assert_eq!(super::clock_time(12, 0), "12:00 PM");
         assert_eq!(super::twelve_hour_clock(14, 30), "2:30 PM");
+        assert_eq!(super::twenty_four_hour_clock(14, 30), "14:30");
         super::apply(Some("de"));
         assert_eq!(super::clock_time(13, 5), "13:05");
         assert_eq!(super::clock_time(1, 5), "01:05");
@@ -674,24 +567,29 @@ mod tests {
     }
 
     #[test]
+    fn clock_times_follow_explicit_os_hour_cycle_independent_of_language() {
+        super::apply(Some("en"));
+        super::set_test_hour_cycle(Some(rune::HourCycle::H24));
+        assert_eq!(super::clock_time(13, 5), "13:05");
+        assert_eq!(super::clock_time(0, 5), "00:05");
+        assert_eq!(super::clock_time(12, 0), "12:00");
+
+        super::apply(Some("de"));
+        super::set_test_hour_cycle(Some(rune::HourCycle::H12));
+        assert_eq!(super::clock_time(13, 5), "1:05 PM");
+        assert_eq!(super::clock_time(0, 5), "12:05 AM");
+        assert_eq!(super::clock_time(12, 0), "12:00 PM");
+
+        super::set_test_hour_cycle(None);
+        super::apply(Some("en"));
+    }
+
+    #[test]
     fn preferred_language_tags_reduce_to_their_primary_subtag() {
         assert_eq!(primary_subtag("pt-BR").as_deref(), Some("pt"));
         assert_eq!(primary_subtag("zh-Hans-CN").as_deref(), Some("zh"));
         assert_eq!(primary_subtag("en").as_deref(), Some("en"));
         assert_eq!(primary_subtag(""), None);
-    }
-
-    #[test]
-    fn posix_locale_variables_resolve_in_precedence_order() {
-        assert_eq!(language_from_env(Some("pl_PL.UTF-8"), None, None), "pl");
-        assert_eq!(
-            language_from_env(None, Some("de_DE"), Some("es_ES.UTF-8")),
-            "de"
-        );
-        assert_eq!(language_from_env(None, None, Some("ja_JP.UTF-8")), "ja");
-        assert_eq!(language_from_env(Some("C"), None, Some("pl_PL")), "pl");
-        assert_eq!(language_from_env(None, None, Some("POSIX")), "");
-        assert_eq!(language_from_env(None, None, None), "");
     }
 
     fn extra_language_tables() -> [(

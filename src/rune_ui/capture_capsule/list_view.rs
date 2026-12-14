@@ -105,7 +105,7 @@ pub(super) fn list_view(
                 .role("button")
                 .label(dest.name.clone())
                 .hit()
-                .on_press_tx(press(Id::Row(n)))
+                .on_press(press(Id::Row(n)))
                 .on_pointer_move_local(move |s: &mut CapsuleState, _, tx| s.point(n, true, tx))
                 .on_hover_change(move |s: &mut CapsuleState, on, tx| {
                     if on {
@@ -254,7 +254,7 @@ fn footer_action(p: Paint, key: &str, text_label: &'static str, id: Id) -> El {
         .role("button")
         .label(text_label)
         .hit()
-        .on_press_tx(press(id))
+        .on_press(press(id))
         .child(label(text_label, small(), p.muted()))
 }
 

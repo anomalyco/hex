@@ -125,7 +125,7 @@ pub struct LabsSettings {
     /// in Toggle: a held Hold capture and a double-tap lock take it too
     /// (every OS; Labs › Cancel in any mode).
     pub cancel_any_mode: bool,
-    /// The engine unloads the speech model after `unload_idle_minutes` (5, 15 default, 30, 60) unused (issue 442).
+    /// The engine unloads the speech model after `unload_idle_minutes` (1, 5, 15 default, 30, 60) unused (issue 442).
     pub unload_idle: bool,
     pub unload_idle_minutes: u32,
     /// With Release microphone while idle on, the microphone stays open for
@@ -163,6 +163,10 @@ pub struct LabsSettings {
     pub airpods_stereo: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
+    /// When dictating into the OpenCode desktop app, paste the dictation's
+    /// audio alongside the words without saving anything to disk (macOS;
+    /// Labs › Paste dictation audio).
+    pub paste_dictation_audio: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
     pub copy_only: bool,
     /// A dictation pastes into the app its capture started in, bringing it
@@ -414,6 +418,13 @@ pub struct LabsSettings {
     /// another way take their Vocabulary spelling (Labs › Sound-alike
     /// vocabulary).
     pub sound_alike_vocabulary: bool,
+    /// Auto picks only among `auto_languages` on a model that can be
+    /// limited (Labs › Only my languages).
+    pub only_my_languages: bool,
+    /// The languages Labs › Only my languages limits Auto to, as language
+    /// codes, for every model; each model reads the ones it supports, and
+    /// none of them leaves Auto as it was.
+    pub auto_languages: Vec<String>,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -542,7 +553,7 @@ pub struct LabsSettings {
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
-pub const UNLOAD_IDLE_MINUTES: [u32; 4] = [5, 15, 30, 60];
+pub const UNLOAD_IDLE_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 
 /// The gap above the Dock or the screen's bottom edge the dictation HUD
 /// keeps while Labs › HUD height is off, in points.
@@ -660,6 +671,7 @@ impl Default for LabsSettings {
             airpods_direct_capture: false,
             airpods_stereo: false,
             keep_on_clipboard: false,
+            paste_dictation_audio: false,
             copy_only: false,
             return_to_app: false,
             horizon_typing: false,
@@ -725,6 +737,8 @@ impl Default for LabsSettings {
             vocabulary_menu: false,
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
+            only_my_languages: false,
+            auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

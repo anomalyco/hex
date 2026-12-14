@@ -481,7 +481,7 @@ pub(super) fn refresh_microphones(ui: &mut Ui) {
     if matches!(ui.service, Service::Fixture(_)) || ui.microphones_listing.is_some() {
         return;
     }
-    ui.microphones_route = Some(crate::audio::input_route_generation());
+    ui.microphones_route = Some(crate::audio::input_listing_generation());
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("hex-microphones".into())
@@ -492,6 +492,12 @@ pub(super) fn refresh_microphones(ui: &mut Ui) {
         Ok(_) => ui.microphones_listing = Some(receiver),
         Err(error) => ui.microphones = Err(error.to_string()),
     }
+}
+
+/// Whether the inputs, or what Settings says about them, changed since
+/// `microphones` was listed.
+pub(super) fn microphones_outdated(ui: &Ui) -> bool {
+    ui.microphones_route != Some(crate::audio::input_listing_generation())
 }
 
 /// Adopts a finished listing. Returns whether the microphones changed.
@@ -1114,7 +1120,7 @@ pub(super) fn recorder_face(p: Paint, face: Face, live: bool) -> El {
                             .shrink()
                             .py(HELD_SHADOW_ROOM)
                             .pr(HELD_FADE)
-                            .clip_fade(0.0, 0.0, HELD_FADE, 0.0)
+                            .clip_fade_x_edges(0.0, HELD_FADE)
                             .child(row().key("keys").gap(KEY_GAP).children(
                                 held.iter().enumerate().map(|(index, cap)| {
                                     keycap(p, index, cap, KeySize::Small, true)

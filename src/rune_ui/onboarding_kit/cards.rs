@@ -3,8 +3,8 @@
 //! theme tokens.
 
 use rune::{
-    Anim, Color, El, LineCap, MotionIntent, Path, Shape, Spring, SpringPair, TextStyle, Transition,
-    canvas, col, el, row, text,
+    Anim, BackdropBlur, Color, El, LineCap, MotionIntent, Path, Shape, Spring, SpringPair,
+    TextStyle, Transition, canvas, col, el, row, text,
 };
 
 use super::super::controls::{KeySize, Paint, key_tray, keycap};
@@ -195,7 +195,7 @@ pub(crate) fn notice(p: Paint, n: &Notice, reply: Reply<'_>, example: bool) -> E
         .radius(RADIUS)
         .continuous_corners()
         .fill(fill)
-        .backdrop_blur(24.0)
+        .backdrop_blur(BackdropBlur::new(24.0).saturate(1.8).contrast(1.05))
         .border(p.hair, rim)
         .motion(Spring::new(0.24, 0.0))
         .child(
@@ -394,7 +394,7 @@ pub(crate) fn chat_surface(p: Paint, el: El) -> El {
         .radius(RADIUS)
         .continuous_corners()
         .fill(fill)
-        .backdrop_blur(24.0)
+        .backdrop_blur(BackdropBlur::new(24.0).saturate(1.8).contrast(1.05))
         .border(p.hair, rim);
     p.k.elevate(el, &p.k.elevation.floating)
 }

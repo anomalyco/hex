@@ -66,13 +66,18 @@ pub(super) fn entries(
             super::rise_and_fall::FRENCH,
             super::window_refresh::FRENCH,
             super::horizon_typing::FRENCH,
+            super::paste_dictation_audio::FRENCH,
             super::vocabulary_spellings::FRENCH,
             super::sound_alike_vocabulary::FRENCH,
+            super::only_my_languages::FRENCH,
             super::shortcut_picks_mode::FRENCH,
             super::compositor_shortcuts::FRENCH,
             super::history_actions::FRENCH,
             super::start_in_menu_bar::FRENCH,
             super::speaker_diarization::FRENCH,
+            super::cleanup_language::FRENCH,
+            super::settings::FRENCH,
+            super::sound_server::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -117,13 +122,18 @@ pub(super) fn entries(
             super::rise_and_fall::PORTUGUESE,
             super::window_refresh::PORTUGUESE,
             super::horizon_typing::PORTUGUESE,
+            super::paste_dictation_audio::PORTUGUESE,
             super::vocabulary_spellings::PORTUGUESE,
             super::sound_alike_vocabulary::PORTUGUESE,
+            super::only_my_languages::PORTUGUESE,
             super::shortcut_picks_mode::PORTUGUESE,
             super::compositor_shortcuts::PORTUGUESE,
             super::history_actions::PORTUGUESE,
             super::start_in_menu_bar::PORTUGUESE,
             super::speaker_diarization::PORTUGUESE,
+            super::cleanup_language::PORTUGUESE,
+            super::settings::PORTUGUESE,
+            super::sound_server::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -168,13 +178,18 @@ pub(super) fn entries(
             super::rise_and_fall::RUSSIAN,
             super::window_refresh::RUSSIAN,
             super::horizon_typing::RUSSIAN,
+            super::paste_dictation_audio::RUSSIAN,
             super::vocabulary_spellings::RUSSIAN,
             super::sound_alike_vocabulary::RUSSIAN,
+            super::only_my_languages::RUSSIAN,
             super::shortcut_picks_mode::RUSSIAN,
             super::compositor_shortcuts::RUSSIAN,
             super::history_actions::RUSSIAN,
             super::start_in_menu_bar::RUSSIAN,
             super::speaker_diarization::RUSSIAN,
+            super::cleanup_language::RUSSIAN,
+            super::settings::RUSSIAN,
+            super::sound_server::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -219,13 +234,18 @@ pub(super) fn entries(
             super::rise_and_fall::HUNGARIAN,
             super::window_refresh::HUNGARIAN,
             super::horizon_typing::HUNGARIAN,
+            super::paste_dictation_audio::HUNGARIAN,
             super::vocabulary_spellings::HUNGARIAN,
             super::sound_alike_vocabulary::HUNGARIAN,
+            super::only_my_languages::HUNGARIAN,
             super::shortcut_picks_mode::HUNGARIAN,
             super::compositor_shortcuts::HUNGARIAN,
             super::history_actions::HUNGARIAN,
             super::start_in_menu_bar::HUNGARIAN,
             super::speaker_diarization::HUNGARIAN,
+            super::cleanup_language::HUNGARIAN,
+            super::settings::HUNGARIAN,
+            super::sound_server::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -270,13 +290,18 @@ pub(super) fn entries(
             super::rise_and_fall::TURKISH,
             super::window_refresh::TURKISH,
             super::horizon_typing::TURKISH,
+            super::paste_dictation_audio::TURKISH,
             super::vocabulary_spellings::TURKISH,
             super::sound_alike_vocabulary::TURKISH,
+            super::only_my_languages::TURKISH,
             super::shortcut_picks_mode::TURKISH,
             super::compositor_shortcuts::TURKISH,
             super::history_actions::TURKISH,
             super::start_in_menu_bar::TURKISH,
             super::speaker_diarization::TURKISH,
+            super::cleanup_language::TURKISH,
+            super::settings::TURKISH,
+            super::sound_server::TURKISH,
         ],
     };
 
@@ -361,6 +386,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Couldn't paste image", "Impossible de coller l’image"),
     ("Auto-close screenshot cards", "Fermer automatiquement les vignettes de capture"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Ferme chaque vignette de capture dans le coin au bout de cinq secondes, sauf si le pointeur est dessus"),
+    ("Windows wants your OK in Startup Apps first.", "Windows veut d'abord votre accord dans Applications au démarrage."),
 ];
 
 #[rustfmt::skip]
@@ -395,6 +421,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Couldn't paste image", "Não foi possível colar a imagem"),
     ("Auto-close screenshot cards", "Fechar cartões de captura automaticamente"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Fecha cada cartão de captura no canto após cinco segundos, a menos que o ponteiro esteja sobre ele"),
+    ("Windows wants your OK in Startup Apps first.", "O Windows quer seu OK primeiro em Aplicativos de inicialização."),
 ];
 
 #[rustfmt::skip]
@@ -429,6 +456,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Couldn't paste image", "Не удалось вставить изображение"),
     ("Auto-close screenshot cards", "Автоматически закрывать карточки снимков"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Закрывает каждую карточку снимка в углу через пять секунд, если на ней нет указателя"),
+    ("Windows wants your OK in Startup Apps first.", "Windows сначала хочет вашего согласия в Приложениях автозагрузки."),
 ];
 
 /// Hungarian, for the strings above.
@@ -464,6 +492,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't paste image", "Nem sikerült beilleszteni a képet"),
     ("Auto-close screenshot cards", "Képernyőkép-kártyák automatikus bezárása"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Öt másodperc után bezárja a sarokban lévő képernyőkép-kártyákat, hacsak nincs rajtuk a mutató"),
+    ("Windows wants your OK in Startup Apps first.", "A Windows előbb az Ön jóváhagyását kéri az Indítópult alkalmazásoknál."),
 ];
 
 #[rustfmt::skip]
@@ -498,4 +527,5 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Couldn't paste image", "Görüntü yapıştırılamadı"),
     ("Auto-close screenshot cards", "Ekran görüntüsü kartlarını otomatik kapat"),
     ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Köşedeki her ekran görüntüsü kartını, işaretçi üzerinde değilse beş saniye sonra kendiliğinden kapatır"),
+    ("Windows wants your OK in Startup Apps first.", "Windows önce Başlangıç Uygulamaları'nda onayınızı istiyor."),
 ];

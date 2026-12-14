@@ -40,7 +40,7 @@ pub(super) fn body(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             }
         })
         .build(p.k, layer)
-        .on_press_tx(controls::revealing_press(
+        .on_press(controls::revealing_press(
             open,
             format!("{KEY}-content"),
             Some(format!("option{selected}")),

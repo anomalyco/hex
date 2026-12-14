@@ -334,7 +334,8 @@ fn macos_bytes_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Fallback macOS pasteboard image reader for formats outside Rune's PNG/TIFF fast path.
+/// Fallback macOS pasteboard image reader when Rune's clipboard image path
+/// returns `None` (for example WebP or PNGs over Rune's size limit).
 #[cfg(target_os = "macos")]
 pub(super) fn read_macos_clipboard_image() -> Option<DecodedImage> {
     use objc2::rc::autoreleasepool;
@@ -376,9 +377,6 @@ pub(super) fn build_image_mark(
     image
         .wait()
         .map_err(|_| anyhow::anyhow!("could not upload image layer"))?;
-    while image.pixels().size() == (0, 0) {
-        std::thread::yield_now();
-    }
     Ok(ImageMark {
         id,
         rect,

@@ -16,7 +16,18 @@ const MAX_SAMPLES: u64 = (u32::MAX as u64 - (HEADER_BYTES - 8)) / 4;
 const FLUSH_AFTER: Duration = Duration::from_secs(30);
 const ZEROES: [u8; 4096] = [0; 4096];
 
+/// The shortest gap padded before a stream's first packet: one 20 ms echo
+/// frame, as a fraction of a second.
+const RESUMED_MIN_GAP_DIVISOR: u32 = 50;
+
 /// Compare adjacent packet clocks, never a crystal's accumulated drift.
+///
+/// Within one stream, packets arrive in bursts, so only a second or more
+/// unexplained by the samples counts as an outage. A stream that just
+/// restarted ([`AudioPacket::resumed`]) really did lose the time since the
+/// last packet, and an unpadded break shifts every later sample of this
+/// source earlier against the other track, out of echo suppression's reach
+/// (#3926), so any gap of a frame or more is padded there.
 pub(super) fn missing_samples(previous_us: Option<u64>, packet: &AudioPacket) -> u64 {
     let Some(previous) = previous_us else {
         return 0;
@@ -24,7 +35,12 @@ pub(super) fn missing_samples(previous_us: Option<u64>, packet: &AudioPacket) ->
     let elapsed = packet.arrival_us.saturating_sub(previous);
     let expected = (u128::from(elapsed) * u128::from(packet.sample_rate) / 1_000_000) as u64;
     let missing = expected.saturating_sub(packet.samples.len() as u64);
-    if missing >= u64::from(packet.sample_rate) {
+    let threshold = if packet.resumed {
+        (packet.sample_rate / RESUMED_MIN_GAP_DIVISOR).max(1)
+    } else {
+        packet.sample_rate
+    };
+    if missing >= u64::from(threshold) {
         missing
     } else {
         0

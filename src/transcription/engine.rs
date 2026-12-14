@@ -56,8 +56,9 @@ fn model_id(model: &Model) -> Option<crate::transcription::models::Transcription
     }
 }
 
-/// Transcribes a complete 16 kHz clip offline on the engine thread.
-pub(crate) type Offline = Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<String, String> + Send>;
+/// Transcribes a complete 16 kHz clip offline, with any language the model heard.
+pub(crate) type Offline =
+    Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<crate::transcription::Heard, String> + Send>;
 
 /// Low-priority work on the model, such as a meeting chunk. It receives
 /// `None` instead of the model when dictation claimed the engine first.
@@ -181,7 +182,6 @@ pub(crate) enum Command {
     /// silence, so its weights are back on the device before the clip
     /// arrives (#3718). A parked model stays parked, and a model that ran
     /// recently skips it.
-    #[cfg(not(target_os = "macos"))]
     Prewarm,
     /// Work that needs the model itself, such as loading or switching it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -281,6 +281,8 @@ enum Reply {
 pub struct Transcribed {
     pub model: Option<crate::transcription::models::TranscriptionModelId>,
     pub text: String,
+    /// The language every piece of the clip was heard in; none for a stream.
+    pub language: Option<String>,
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
@@ -352,7 +354,6 @@ pub struct TranscriptionEngine {
     live_text: fn() -> bool,
     /// Whether a dictation's start warms an idle model; tests that read the
     /// commands leave it off.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     prewarms: bool,
     held: Held,
     /// Whether the worker is running a dictation stream or finish.
@@ -585,7 +586,7 @@ impl TranscriptionEngine {
     }
 
     /// Sends [`Command::Prewarm`] as a running engine does.
-    #[cfg(all(test, not(target_os = "macos")))]
+    #[cfg(test)]
     pub(crate) fn with_prewarm(mut self) -> Self {
         self.prewarms = true;
         self
@@ -727,7 +728,7 @@ impl TranscriptionEngine {
                 let clip =
                     padded_whole_clip(clip, crate::labs::skip_pauses(), Some(model.model_id()));
                 model
-                    .transcribe(&clip)
+                    .transcribe_with_language(&clip)
                     .map_err(|error| format!("{error:#}"))
             }),
         )
@@ -832,7 +833,6 @@ impl TranscriptionEngine {
 
     /// Warms an idle loaded model before a dictation's audio reaches it; see
     /// [`Command::Prewarm`]. Commands sent after it run once it is done.
-    #[cfg(not(target_os = "macos"))]
     pub fn prewarm(&self) {
         if self.prewarms {
             let _ = self.commands.send(Command::Prewarm);
@@ -1227,7 +1227,6 @@ impl Worker {
                         }
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
                 Command::Prewarm => {
                     if let Some(model) = self.slot.model_mut()
                         && let Err(error) = model.prewarm()
@@ -1466,6 +1465,7 @@ impl Worker {
                     Ok(text) => job.finish(Ok(Transcribed {
                         model: model_id(model),
                         text,
+                        language: None,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
                     })),
@@ -1545,9 +1545,10 @@ impl Worker {
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, clip)
         })
-        .map(|text| Transcribed {
+        .map(|heard| Transcribed {
             model: model_id(model),
-            text: text.trim().to_string(),
+            text: heard.text.trim().to_string(),
+            language: heard.language,
             source,
             finish_ms: started.elapsed().as_millis() as u64,
         });
@@ -1603,7 +1604,7 @@ mod tests {
             .finish_with(
                 Some(finished),
                 vec![0.0; 7],
-                Box::new(|_, _| Ok(String::new())),
+                Box::new(|_, _| Ok(String::new().into())),
             )
             .unwrap();
         assert!(pending.stream_cancel.is_some());
@@ -1708,6 +1709,7 @@ mod tests {
         assert_eq!(fake.fed.len(), 8);
         job.finish(Ok(Transcribed {
             text: "streamed 8".into(),
+            language: None,
             source: Source::Stream,
             finish_ms: 0,
             model: None,
@@ -2342,7 +2344,7 @@ mod tests {
             .finish_with(
                 Some(stream),
                 clip.clone(),
-                Box::new(|_, _| Ok(String::new())),
+                Box::new(|_, _| Ok(String::new().into())),
             )
             .unwrap();
         let mut queued = commands.try_iter().collect::<Vec<_>>();
@@ -2366,7 +2368,7 @@ mod tests {
             .finish_with(
                 Some(stream),
                 clip.clone(),
-                Box::new(|_, _| Ok(String::new())),
+                Box::new(|_, _| Ok(String::new().into())),
             )
             .unwrap();
         let mut queued = commands.try_iter().collect::<Vec<_>>();
@@ -2914,7 +2916,7 @@ mod tests {
     };
 
     fn silent() -> Offline {
-        Box::new(|_, _| Ok(String::new()))
+        Box::new(|_, _| Ok(String::new().into()))
     }
 
     /// Takes the next finish the test engine would have run.
@@ -2959,6 +2961,7 @@ mod tests {
             job.start();
             job.finish(Ok(Transcribed {
                 text: "late but fine".into(),
+                language: None,
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,
@@ -3091,7 +3094,7 @@ mod tests {
         use super::*;
 
         fn offline_text(text: &'static str) -> Offline {
-            Box::new(move |_, clip| Ok(format!("  {text} {} ", clip.len())))
+            Box::new(move |_, clip| Ok(format!("  {text} {} ", clip.len()).into()))
         }
 
         #[test]
@@ -3383,7 +3386,11 @@ mod tests {
         let (engine, commands) = TranscriptionEngine::for_test_without_streaming();
         assert!(engine.begin().is_none());
         let pending = engine
-            .finish_with(None, vec![0.0; 7], Box::new(|_, _| Ok(String::new())))
+            .finish_with(
+                None,
+                vec![0.0; 7],
+                Box::new(|_, _| Ok(String::new().into())),
+            )
             .unwrap();
         assert!(pending.stream_cancel.is_none());
         assert!(matches!(
@@ -3419,7 +3426,11 @@ mod tests {
         );
         assert!(engine.begin().is_none());
         engine
-            .finish_with(None, vec![0.0; 7], Box::new(|_, _| Ok(String::new())))
+            .finish_with(
+                None,
+                vec![0.0; 7],
+                Box::new(|_, _| Ok(String::new().into())),
+            )
             .unwrap();
         assert!(matches!(
             commands.try_iter().collect::<Vec<_>>().as_slice(),

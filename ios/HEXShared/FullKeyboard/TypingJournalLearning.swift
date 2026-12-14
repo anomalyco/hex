@@ -186,6 +186,34 @@ nonisolated struct TypingLearning: Equatable, Sendable {
     var rejected: Set<String> = []
     /// Single-word spellings proven across dictations, carried over to typing.
     var dictationWords: [String] = []
+    /// How far your own fixes lean a word the same letters spell with and without an
+    /// apostrophe (`apostropheWords`) toward the apostrophe, in nats: ln((times you ended
+    /// with the apostrophe + 1) / (times you ended without + 1)), keyed by its plain letters
+    /// ("its"). Read through `apostropheLean(from:to:)`.
+    var apostropheLeans: [String: Double] = [:]
+
+    /// The plain letters of `AutocorrectEngine.contextGroups`' apostrophe pairs ("its" for
+    /// its and it's). Their fixes and undos lean the choice (`apostropheLeans`) instead of
+    /// blocking the word: you mean "its" in some sentences and "it's" in others.
+    static let apostropheWords: Set<String> = ["id", "ill", "hell", "shell", "wed", "lets", "well", "were", "its"]
+    static let maximumApostropheLean = 4.0
+
+    /// `word` lowercased without its apostrophes when it is one of `apostropheWords`.
+    static func apostropheKey(_ word: String) -> String? {
+        let key = word.lowercased().filter { $0 != "'" && $0 != "’" }
+        return apostropheWords.contains(key) ? key : nil
+    }
+
+    /// Your lean from `from`, the plain spelling of one of `apostropheWords` ("its"), toward
+    /// `to`, its apostrophe spelling ("it's"): positive when you usually end with the
+    /// apostrophe, negative when you usually keep it plain, 0 without history. Only that way
+    /// round: an "it's" autocorrect made from your "its" was already leaned once, so the next
+    /// word alone may take it back ("it's tail" to "its tail").
+    func apostropheLean(from: String, to: String) -> Double {
+        guard let key = Self.apostropheKey(to), Self.apostropheKey(from) == key,
+              !from.contains("'"), !from.contains("’"), to.contains("'") || to.contains("’") else { return 0 }
+        return apostropheLeans[key] ?? 0
+    }
 
     static func singleWords(from fixes: [DictationCorrection]) -> [String] {
         var seen = Set<String>()
@@ -200,9 +228,23 @@ nonisolated struct TypingLearning: Equatable, Sendable {
     }
 
     static func derive(from corrections: [TypingJournalCorrection]) -> TypingLearning {
+        // A fix, an undo or a keep between "its" and "it's" counts toward the one you ended with.
+        var endings: [String: (apostrophe: Int, plain: Int)] = [:]
+        for correction in corrections where correction.kind != .autocorrected && correction.teaches {
+            let typed = correction.typed.lowercased().replacingOccurrences(of: "’", with: "'")
+            let final = correction.final.lowercased().replacingOccurrences(of: "’", with: "'")
+            guard typed != final, let key = apostropheKey(final), apostropheKey(typed) == key else { continue }
+            if final.contains("'") { endings[key, default: (0, 0)].apostrophe += 1 } else { endings[key, default: (0, 0)].plain += 1 }
+        }
+        let leans = endings.mapValues { counts in
+            min(maximumApostropheLean, max(-maximumApostropheLean, log(Double(counts.apostrophe + 1) / Double(counts.plain + 1))))
+        }
+
         var rejections: [String: Int] = [:]
         for correction in corrections where correction.kind == .undone || correction.kind == .keptTyped {
-            rejections[correction.final.lowercased(), default: 0] += 1
+            let final = correction.final.lowercased()
+            if let key = apostropheKey(final), apostropheKey(correction.typed) == key { continue }
+            rejections[final, default: 0] += 1
         }
         let rejected = Set(rejections.filter { $0.key.count >= 3 || $0.value >= minimumCount }.keys)
 
@@ -228,7 +270,7 @@ nonisolated struct TypingLearning: Equatable, Sendable {
             else { continue }
             typos[typo] = only.value.spelling
         }
-        return TypingLearning(typos: typos, rejected: rejected)
+        return TypingLearning(typos: typos, rejected: rejected, apostropheLeans: leans)
     }
 
     /// Whether a word you erased (`typed`) is plausibly a slip of the one you typed in its place

@@ -136,46 +136,68 @@ fn settings_rows_follow_each_os() {
     assert!(!out.state.settings.clean_up_what_i_say);
 }
 
-/// The cleanup tagger reads only English, and a multilingual model left on
-/// Detect skips it: the row says it is paused instead of reading on over
-/// words it leaves as heard. Another language keeps the section's own
-/// "English only".
+/// The cleanup tagger reads only English. When it can't run, its switch
+/// shows off and disabled (the saved value stays), and a note under
+/// the card says why. Auto runs it on a model that reports
+/// the language it heard.
 #[test]
-fn clean_up_says_it_is_paused_while_the_language_is_detect() {
+fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
+    use crate::transcription::models::TranscriptionModelId;
     let mut rt = runtime("output", true, TALL_SIZE);
     let description = "Removes ums and repeats, and writes numbers, emails, and links as text";
-    assert!(
-        texts_under(&rt, "clean-up-output")
-            .iter()
-            .any(|text| text == description)
-    );
-
-    rt.state.settings.transcription.language = "auto".into();
-    refresh(&mut rt);
+    let note = |rt: &Runtime<Ui>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains("clean-up-blocked") && e.text.is_some())
+            .and_then(|e| e.text)
+    };
     let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == description), "{copy:?}");
     assert!(
-        copy.iter()
-            .any(|text| text == "Paused: dictation language is Detect"),
-        "{copy:?}"
+        !copy.iter().any(|text| text == "English only"),
+        "the section has no English-only label: {copy:?}"
     );
-    assert!(!copy.iter().any(|text| text == description), "{copy:?}");
+    assert!(
+        !rt.elements()
+            .into_iter()
+            .any(|e| e.path.contains("clean-up-output") && e.path.ends_with("/hint"))
+    );
+    assert_eq!(note(&rt), None);
 
+    // Blocked: the row keeps its description, the note says why, and
+    // pressing the disabled row keeps the saved value.
+    let blocked = |rt: &mut Runtime<Ui>, reason: &str| {
+        refresh(rt);
+        assert_eq!(note(rt).as_deref(), Some(reason));
+        let copy = texts_under(rt, "clean-up-output");
+        assert!(copy.iter().any(|text| text == description), "{copy:?}");
+        assert!(rt.state.settings.clean_up_what_i_say);
+        tap(rt, "clean-up-what-i-say");
+        assert!(rt.state.settings.clean_up_what_i_say, "{reason}");
+        let switch = crate::rune_ui::accessibility_tests::node(rt, "clean-up-what-i-say");
+        assert_eq!(
+            switch["description"].as_str(),
+            Some(format!("{description}. {reason}").as_str())
+        );
+    };
+
+    rt.state.settings.transcription.model = TranscriptionModelId::WhisperLargeV3Turbo;
     rt.state.settings.transcription.language = "es".into();
-    refresh(&mut rt);
-    let copy = texts_under(&rt, "clean-up-output");
-    assert!(copy.iter().any(|text| text == "English only"), "{copy:?}");
-    assert!(
-        !copy
-            .iter()
-            .any(|text| text == "Paused: dictation language is Detect")
+    blocked(&mut rt, "Only works in English. Your language is Spanish");
+
+    rt.state.settings.transcription.model = TranscriptionModelId::ParakeetV3;
+    rt.state.settings.transcription.language = "auto".into();
+    blocked(
+        &mut rt,
+        "Your model doesn't say which language it heard. Set Language to English to use it",
     );
 
-    // English, with a keyboard layout on Detect: that layout's dictations
-    // are skipped, and the row says when (#3767).
-    let skipped = "Skipped when the dictation language is Detect";
-    rt.state.settings.transcription.language = "en".into();
+    // Russian, with a keyboard layout on Auto: a model that reports its
+    // language lets that layout's dictations be cleaned, so nothing is said
+    // while switching is on (#3767).
+    rt.state.settings.transcription.language = "ru".into();
     let layout = crate::app_settings::KeyboardModelChoice {
-        model: crate::transcription::models::TranscriptionModelId::Qwen3Asr17B,
+        model: TranscriptionModelId::Qwen3Asr17B,
         language: "auto".into(),
     };
     let switching = &mut rt.state.settings.keyboard_model_switching;
@@ -184,37 +206,40 @@ fn clean_up_says_it_is_paused_while_the_language_is_detect() {
         .insert("com.apple.keylayout.ABC".into(), layout);
     switching.enabled = true;
     refresh(&mut rt);
-    let copy = texts_under(&rt, "clean-up-output");
-    assert!(copy.iter().any(|text| text == skipped), "{copy:?}");
+    assert_eq!(note(&rt), None);
     rt.state.settings.keyboard_model_switching.enabled = false;
-    refresh(&mut rt);
-    let copy = texts_under(&rt, "clean-up-output");
-    assert!(copy.iter().any(|text| text == description), "{copy:?}");
-
-    // Russian, with a layout on Detect and nothing English: paused, though
-    // the dictation's own language is not Detect.
-    rt.state.settings.transcription.language = "ru".into();
-    rt.state.settings.keyboard_model_switching.enabled = true;
-    refresh(&mut rt);
-    let copy = texts_under(&rt, "clean-up-output");
-    assert!(
-        copy.iter()
-            .any(|text| text == "Paused: dictation language is Detect"),
-        "{copy:?}"
-    );
-    rt.state.settings.keyboard_model_switching.enabled = false;
-
-    // Off, it makes no claim either way.
+    blocked(&mut rt, "Only works in English. Your language is Russian");
     rt.state.settings.transcription.language = "auto".into();
+
+    // A person trying to turn it on needs the same explanation.
     rt.state.settings.clean_up_what_i_say = false;
     refresh(&mut rt);
-    let copy = texts_under(&rt, "clean-up-output");
-    assert!(
-        !copy
-            .iter()
-            .any(|text| text == "Paused: dictation language is Detect")
+    assert_eq!(
+        note(&rt).as_deref(),
+        Some("Your model doesn't say which language it heard. Set Language to English to use it")
     );
-    assert!(copy.iter().any(|text| text == description), "{copy:?}");
+    tap(&mut rt, "clean-up-what-i-say");
+    assert!(!rt.state.settings.clean_up_what_i_say);
+    rt.state.settings.clean_up_what_i_say = true;
+
+    // A model that reports its language runs it on Auto, and the switch works.
+    rt.state.settings.transcription.model = TranscriptionModelId::WhisperLargeV3Turbo;
+    refresh(&mut rt);
+    assert_eq!(note(&rt), None);
+    tap(&mut rt, "clean-up-what-i-say");
+    assert!(!rt.state.settings.clean_up_what_i_say);
+    tap(&mut rt, "clean-up-what-i-say");
+    assert!(rt.state.settings.clean_up_what_i_say);
+
+    // An English mode keeps it running whatever the dictation language is.
+    rt.state.settings.transcription.model = TranscriptionModelId::ParakeetV3;
+    rt.state.settings.dictation_processing.default_mode.speech =
+        Some(crate::app_settings::KeyboardModelChoice {
+            model: TranscriptionModelId::WhisperLargeV3Turbo,
+            language: "en".into(),
+        });
+    refresh(&mut rt);
+    assert_eq!(note(&rt), None);
 }
 
 #[test]
@@ -3376,6 +3401,23 @@ fn unload_when_idle_shows_its_minutes_on_its_card_while_on() {
     assert!(rt.find("unload-idle-minutes-trigger").is_some());
 }
 
+/// A saved minute count outside the menu's choices shows the 15 min default,
+/// not whichever choice happens to sit at a fixed position.
+#[test]
+fn unload_after_shows_the_default_for_an_unlisted_minute_count() {
+    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
+    rt.update(|ui, _| {
+        ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
+        ui.settings.labs.unload_idle = true;
+        ui.settings.labs.unload_idle_minutes = 10;
+    });
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "unload-idle-minutes-trigger").as_deref(),
+        Some("15 min")
+    );
+}
+
 /// At the window's smallest size, in a longer language, the minutes stay
 /// inside their card and the last choice is still reachable.
 #[test]
@@ -3396,10 +3438,11 @@ fn unload_after_fits_its_card_in_a_small_translated_window() {
         "the minutes' control stays inside its card: {control:?} in {card:?}"
     );
     tap(&mut rt, "unload-idle-minutes-trigger");
-    tap(&mut rt, "option3");
+    let last = crate::app_settings::UNLOAD_IDLE_MINUTES.len() - 1;
+    tap(&mut rt, &format!("option{last}"));
     assert_eq!(
         rt.state.settings.labs.unload_idle_minutes,
-        crate::app_settings::UNLOAD_IDLE_MINUTES[3]
+        crate::app_settings::UNLOAD_IDLE_MINUTES[last]
     );
 }
 
@@ -3635,7 +3678,7 @@ fn the_labs_search_clear_button_empties_the_field_and_brings_every_card_back() {
 }
 
 #[test]
-fn a_lone_lab_card_keeps_half_the_row() {
+fn filtering_labs_keeps_the_full_reading_width() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let mut width = None;
@@ -3678,14 +3721,19 @@ fn a_lone_lab_card_keeps_half_the_row() {
         .map(|e| e.rect[2])
         .collect();
     assert_eq!(lone.len(), 1, "the search matches one card: {lone:?}");
+    let pane = element(&rt, "panel").rect;
+    assert!(
+        lone[0] > pane[2] * 0.9,
+        "use the full column for the description"
+    );
     assert!(
         (lone[0] - width.expect("a chip shows cards")).abs() < 0.5,
-        "a card alone in its row keeps half the width: {lone:?}"
+        "the remaining setting stays as wide as its group: {lone:?}"
     );
 }
 
 #[test]
-fn new_in_labs_isnt_repeated_in_the_grid() {
+fn new_in_labs_isnt_repeated_in_the_groups() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let featured: Vec<String> = rt
@@ -4006,7 +4054,7 @@ fn command_f_searches_labs() {
 
 #[test]
 fn labs_run_setup_again_opens_the_first_run() {
-    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     assert!(rt.state.first_run.is_none());
     tap(&mut rt, "restart-onboarding");
     assert!(rt.state.error.is_none(), "{:?}", rt.state.error);
@@ -4030,11 +4078,9 @@ fn activity_lists_events_and_shows_the_raw_one() {
     assert!(texts(&rt).iter().any(|t| t == "Context changed to Slack"));
     tap(&mut rt, "activity-event4");
     assert_eq!(rt.state.activity.selected, Some(4));
-    assert!(
-        texts(&rt)
-            .iter()
-            .any(|t| t.contains("\"application\":\"Slack\""))
-    );
+    let raw = element(&rt, "raw").text.unwrap();
+    let event: serde_json::Value = serde_json::from_str(&raw).expect("the event stays valid JSON");
+    assert_eq!(event["application"], "Slack");
 }
 
 #[test]

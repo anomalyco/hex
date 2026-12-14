@@ -397,14 +397,15 @@ impl Compositor<Capsule> for Ink {
             return;
         };
         let dev = f.device_key();
-        let scale = f.rt.env.scale;
+        let scale = f.rt.env().scale;
+        let reduced = f.rt.reduced_motion();
         fit(&mut f.rt.state);
         let Some(wave) = f.rt.state.waveform.as_mut() else {
             self.painter = None;
             return;
         };
         self.moving = wave.presence.x > 0.0 || wave.cooling.is_some();
-        wave.reduced = f.rt.reduced_motion;
+        wave.reduced = reduced;
         let Some(drawn) = wave.drawn.as_mut() else {
             return;
         };

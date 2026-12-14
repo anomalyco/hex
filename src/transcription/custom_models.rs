@@ -36,7 +36,7 @@ const DIGITS: usize = 16;
 const MAX_NAME_CHARS: usize = 64;
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 7] = [
+const ARCHITECTURES: [(&str, &str); 8] = [
     ("parakeet", "Parakeet"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
@@ -44,17 +44,26 @@ const ARCHITECTURES: [(&str, &str); 7] = [
     ("cohere_v2", "Cohere Transcribe 2"),
     ("sensevoice", "SenseVoice"),
     ("gigaam", "GigaAM"),
+    ("granite_speech5_ctc", "Granite Speech"),
 ];
 
 /// The header key a Parakeet with a language prompt (`target_lang`) carries:
 /// the locales its prompt dictionary resolves.
 const PROMPT_LOCALES: &str = "stt.parakeet.prompt.dictionary.locales";
 
-/// Whether a family takes a language prompt: Parakeet and GigaAM heads
-/// don't (their catalog entries are the same) unless the file declares a
-/// language prompt; the other families do.
+/// Whether a family takes a language prompt: Parakeet, GigaAM, and Granite
+/// Speech's CTC heads don't (their catalog entries are the same) unless the
+/// file declares a language prompt; the other families do.
 fn takes_language_hint(architecture: &str, language_prompt: bool) -> bool {
-    language_prompt || !matches!(architecture, "parakeet" | "gigaam")
+    language_prompt || !matches!(architecture, "parakeet" | "gigaam" | "granite_speech5_ctc")
+}
+
+/// Whether an import offers Auto: the header's lang_detect decides, except
+/// that Granite Speech's CTC head transcribes whichever of its languages it
+/// hears, so it offers Auto as its catalog entry does even though the pinned
+/// file leaves lang_detect off.
+fn detects_language(architecture: &str, declared: bool) -> bool {
+    declared || architecture == "granite_speech5_ctc"
 }
 
 /// An imported model's stable ID: `custom-` and the first 16 hex digits of
@@ -367,10 +376,10 @@ fn build(id: CustomModelId, manifest: &Manifest) -> ModelDefinition {
         runtime: ModelRuntime::Gguf(Cow::Owned(artifact)),
         languages,
         accepts_language_hint: takes_language_hint(architecture, manifest.language_prompt),
-        // The header's lang_detect decides Auto. A no-hint family (Parakeet,
-        // GigaAM) hears the language itself without a hint, the way the
-        // catalog's v3-type entries do.
-        supports_language_detection: manifest.detects_language,
+        // The header's lang_detect decides Auto (Granite always offers it). A
+        // no-hint family (Parakeet, GigaAM) hears the language itself without
+        // a hint, the way the catalog's v3-type entries do.
+        supports_language_detection: detects_language(architecture, manifest.detects_language),
     }
 }
 
@@ -621,8 +630,8 @@ fn profile(header: &GgufHeader, file_name: &str, types: TensorTypes) -> Result<P
         bail!(
             "its architecture is {architecture}, so it was made for another program. Hex runs \
              only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, \
-             Cohere Transcribe, SenseVoice, or GigaAM); for a model in Hex's list, download \
-             it from the list instead"
+             Cohere Transcribe, SenseVoice, GigaAM, or Granite Speech); for a model in \
+             Hex's list, download it from the list instead"
         );
     }
     let Some(variant) = header.string("stt.variant") else {
@@ -1650,6 +1659,69 @@ mod tests {
         );
         assert!(whisper.accepts_language_hint);
         assert!(!whisper.supports_language_detection);
+    }
+
+    #[test]
+    fn every_catalog_family_can_be_imported_from_its_file() {
+        // Someone whose in-app download fails can add the catalog's own file
+        // instead (#3859), so no catalog family is refused as foreign.
+        for model in super::super::models::MODELS {
+            if let ModelRuntime::Gguf(artifact) = &model.runtime {
+                let known = ARCHITECTURES
+                    .iter()
+                    .any(|(name, _)| *name == artifact.architecture);
+                assert!(known, "{} can't be imported", artifact.architecture);
+                // A Parakeet takes one only when its header declares a prompt.
+                if artifact.architecture != "parakeet" {
+                    assert_eq!(
+                        takes_language_hint(artifact.architecture, false),
+                        model.accepts_language_hint,
+                        "{}: an import takes a hint as its catalog entry does",
+                        model.name
+                    );
+                }
+            }
+        }
+        let header = gguf_header::tests::read_header(gguf(
+            &[
+                ("general.architecture", "granite_speech5_ctc"),
+                ("general.name", "Granite Speech 5.0"),
+                ("stt.variant", "granite-speech-5.0-470m-turboctc"),
+            ],
+            &[("general.languages", &["en", "fr", "ja"])],
+            &[],
+            &[("a", 8, 64)],
+        ));
+        let granite = profile(&header, "file", TensorTypes::STANDARD).unwrap();
+        assert_eq!(family(&granite.architecture), "Granite Speech");
+        assert!(
+            !granite.detects_language,
+            "the pinned file leaves lang_detect off"
+        );
+        let manifest = Manifest {
+            name: granite.name.clone(),
+            metadata_name: granite.name,
+            architecture: granite.architecture,
+            variant: granite.variant,
+            languages: granite.languages,
+            detects_language: granite.detects_language,
+            bytes: 1,
+            sha256: "3c".repeat(32),
+            source: "file".into(),
+            license: None,
+            repository: None,
+            imported_at: 0,
+            path: None,
+            origin: None,
+            k_quants: false,
+            language_prompt: false,
+        };
+        let definition = build(CustomModelId::from_sha256(&manifest.sha256), &manifest);
+        assert!(!definition.accepts_language_hint);
+        assert!(
+            definition.supports_language(super::super::models::AUTO_LANGUAGE),
+            "an imported Granite offers Auto as its catalog entry does"
+        );
     }
 
     #[test]

@@ -81,6 +81,7 @@ fn recover(
                     .active()
                     .ok_or("no local speech model")?
                     .transcribe(clip)
+                    .map(crate::transcription::Heard::from)
                     .map_err(|e| e.to_string())
             }),
         )?

@@ -318,7 +318,7 @@ fn recording(ui: &Ui, p: Paint) -> El {
         &rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL,
         |_: &mut Ui| {},
     )
-    .on_press_tx(move |_: &mut Ui, tx| {
+    .on_press(move |_: &mut Ui, tx: &mut rune::Tx| {
         let menu = rune::PopupMenu::picker(sizes.clone(), chosen.id());
         tx.popup_menu(menu, "max-resolution-control", |ui: &mut Ui, picked, _| {
             if let Some(size) = MaxResolution::ALL

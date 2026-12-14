@@ -65,6 +65,36 @@ class ElisionSuggestionTest {
         assertFalse("the longest elision wins", "d'ellanno" in w.slots())
     }
 
+    // "un", "nessun" and "buon" are truncated before a masculine word ("un anno", "buon anno"), with no
+    // apostrophe; only the model's own elided spellings ("un'ora", "un'idea") are joined up.
+    @Test fun italianTruncationsTakeNoApostropheBeforeAMasculineWord() {
+        val keys = layout("it")
+        val w = word("it")
+        for ((typed, fake) in listOf("unanno" to "un'anno", "unamico" to "un'amico", "unaltro" to "un'altro",
+                "nessunaltro" to "nessun'altro", "buonanno" to "buon'anno")) {
+            w.type(keys, typed)
+            assertFalse(typed + " -> " + w.slots(), fake in w.slots())
+        }
+        w.type(keys, "unanno")
+        assertTrue("unanno -> " + w.slots(), "un anno" in w.slots())
+        // A word of either gender keeps its elided spelling: joined up from a token with no apostrophe, and
+        // completed from one typed with it.
+        w.type(keys, "unulteriore")
+        assertTrue("unulteriore -> " + w.slots(), "un'ulteriore" in w.slots())
+        w.type(keys, "un")
+        w.apostrophe("'")
+        for (c in "imp") { val p = keys.centres.getValue(c); w.letter(c.toString(), p.x, p.y, keys) }
+        assertTrue("un'imp -> " + w.slots(), "un'importante" in w.slots())
+        // Your own word is yours to offer.
+        w.decoder.personal = PersonalWords(w.decoder.model, listOf("un'amico"), emptyMap())
+        w.type(keys, "unamico")
+        assertTrue("unamico -> " + w.slots(), "un'amico" in w.slots())
+        for ((typed, offered) in listOf("unora" to "un'ora", "unidea" to "un'idea", "unaltra" to "un'altra")) {
+            w.type(keys, typed)
+            assertTrue(typed + " -> " + w.slots(), offered in w.slots())
+        }
+    }
+
     @Test fun aFrenchElisionTypedWithoutItsApostropheIsOffered() {
         val keys = layout("fr")
         val w = word("fr")

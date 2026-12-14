@@ -7,7 +7,14 @@
 //! silence). A microphone picked in Settings is one of the sound server's
 //! sources, and Hex moves its streams to it the same way. The streams are
 //! marked so WirePlumber never remembers the move for the next launch.
+//!
+//! Without an ALSA plugin for the sound server (`pipewire-alsa`), ALSA's
+//! default device is a sound card instead (the first one, unless ALSA's own
+//! configuration names another), so Hex's stream never reaches the sound
+//! server and none of this can move it (#3970). Hex notices when the sound
+//! server lists microphones but never its stream, and Settings says so.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -16,6 +23,9 @@ use serde::Deserialize;
 /// target, so a move lasts only for that stream, and Hex's PID to find it.
 const STREAM_PROPERTIES: &str = "PIPEWIRE_ALSA";
 const PID_PROPERTY: &str = "hex.process.id";
+/// The PID every sound server stream carries, which streams through
+/// PulseAudio's ALSA plugin have without [`STREAM_PROPERTIES`].
+const APPLICATION_PID_PROPERTY: &str = "application.process.id";
 /// How long a new stream has to appear in the sound server.
 const STREAM_DEADLINE: Duration = Duration::from_secs(2);
 const STREAM_POLL: Duration = Duration::from_millis(50);
@@ -112,6 +122,44 @@ pub(crate) struct StandIn {
     bluetooth_index: u32,
 }
 
+/// Whether the last capture stream Hex opened through ALSA's default device
+/// never reached the sound server that lists the microphones.
+static DEFAULT_BYPASSES_SOUND_SERVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether ALSA's default device records from a sound card directly rather
+/// than through the sound server, as found by the last open.
+pub(crate) fn default_bypasses_sound_server() -> bool {
+    DEFAULT_BYPASSES_SOUND_SERVER.load(Ordering::Acquire)
+}
+
+/// Records whether ALSA's default device skips the sound server. A change
+/// lists the inputs again, so Settings shows or clears its note without
+/// reopening the microphone.
+fn set_default_bypasses_sound_server(bypasses: bool) {
+    if DEFAULT_BYPASSES_SOUND_SERVER.swap(bypasses, Ordering::AcqRel) == bypasses {
+        return;
+    }
+    crate::audio::notify_input_listing_changed();
+    if bypasses {
+        tracing::warn!(
+            "ALSA's default device skips the sound server (is pipewire-alsa installed?), \
+             so Hex records from another sound card"
+        );
+    }
+}
+
+/// Where this process's capture streams record after [`route_streams_to`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Routed {
+    /// Every stream records from the saved microphone.
+    Pinned,
+    /// A stream records from another source and would not move yet.
+    Elsewhere,
+    /// The sound server lists none of this process's streams: ALSA's
+    /// default device bypasses it.
+    Bypassed,
+}
+
 /// The stand-in when the default source is Bluetooth and another hardware
 /// input exists; `None` otherwise, or without a sound server to ask.
 pub(crate) fn bluetooth_stand_in() -> Option<StandIn> {
@@ -176,45 +224,108 @@ fn pinned_in(selected: &str, sources: &[Source]) -> Option<PinnedSource> {
 
 /// Moves this process's capture streams to `pinned` from whichever source
 /// they are on, waiting up to two seconds for a just-opened stream to appear
-/// when `wait_for_stream`, else looking once. Returns whether
-/// every one of them records from `pinned`: ALSA's default device is the
-/// only one that records through the sound server, so until then Hex records
-/// from another source. Called from the open, which never runs on the
-/// capture callback.
-pub(crate) fn route_streams_to(pinned: &PinnedSource, wait_for_stream: bool) -> bool {
-    let pid = std::process::id().to_string();
-    let routed = || {
-        let (to_move, on_pinned) = streams_to_move(&own_streams(&pid), pinned.index);
-        (to_move.is_empty() && on_pinned, to_move)
-    };
+/// when `wait_for_stream`, else looking once. Reports whether every one of
+/// them records from `pinned`: ALSA's default device is the only one that
+/// records through the sound server, so until then Hex records from another
+/// source. Called from the open, which never runs on the capture callback.
+pub(crate) fn route_streams_to(pinned: &PinnedSource, wait_for_stream: bool) -> Routed {
+    let pid = std::process::id();
     let deadline = if wait_for_stream {
         STREAM_DEADLINE
     } else {
         Duration::ZERO
     };
     let started = Instant::now();
+    let on_pinned_now = || {
+        own_streams(pid).is_some_and(|own| {
+            let (to_move, on_pinned) = streams_to_move(&own, pinned.index);
+            to_move.is_empty() && on_pinned
+        })
+    };
     loop {
-        let (done, to_move) = routed();
-        if done {
-            return true;
+        let own = own_streams(pid);
+        if own.as_ref().is_some_and(|own| !own.is_empty()) {
+            set_default_bypasses_sound_server(false);
+        }
+        let (to_move, on_pinned) =
+            streams_to_move(own.as_deref().unwrap_or_default(), pinned.index);
+        if to_move.is_empty() && on_pinned {
+            return Routed::Pinned;
         }
         for index in &to_move {
             pactl(&["move-source-output", &index.to_string(), &pinned.name]);
         }
         if started.elapsed() >= deadline {
-            return !to_move.is_empty() && routed().0;
+            if !to_move.is_empty() {
+                return if on_pinned_now() {
+                    Routed::Pinned
+                } else {
+                    Routed::Elsewhere
+                };
+            }
+            // Only a sound server that answered, and listed no stream of
+            // Hex's even after the wait for a new one, shows the bypass.
+            return match own {
+                Some(own) if own.is_empty() && wait_for_stream => {
+                    set_default_bypasses_sound_server(true);
+                    Routed::Bypassed
+                }
+                Some(own) if own.is_empty() && default_bypasses_sound_server() => Routed::Bypassed,
+                _ => Routed::Elsewhere,
+            };
         }
         std::thread::sleep(STREAM_POLL);
     }
 }
 
-/// This process's capture streams.
-fn own_streams(pid: &str) -> Vec<SourceOutput> {
-    pactl(&["-f", "json", "list", "source-outputs"])
-        .and_then(|json| serde_json::from_str::<Vec<SourceOutput>>(&json).ok())
-        .unwrap_or_default()
+/// After a stream opens on ALSA's default device, notes in the background
+/// whether it reached the sound server, when one lists microphones, so
+/// Settings can say System default records from another card.
+pub(crate) fn check_default_reaches_sound_server() {
+    let spawned = std::thread::Builder::new()
+        .name("input-route-check".into())
+        .spawn(|| {
+            if !sources().is_some_and(|sources| sources.iter().any(is_pinnable)) {
+                return;
+            }
+            let pid = std::process::id();
+            let started = Instant::now();
+            loop {
+                match own_streams(pid) {
+                    None => return,
+                    Some(own) if !own.is_empty() => {
+                        set_default_bypasses_sound_server(false);
+                        return;
+                    }
+                    Some(_) if started.elapsed() >= STREAM_DEADLINE => {
+                        set_default_bypasses_sound_server(true);
+                        return;
+                    }
+                    Some(_) => std::thread::sleep(STREAM_POLL),
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::debug!(%error, "could not start checking the microphone's route");
+    }
+}
+
+/// This process's capture streams, or `None` without a sound server to ask.
+fn own_streams(pid: u32) -> Option<Vec<SourceOutput>> {
+    let json = pactl(&["-f", "json", "list", "source-outputs"])?;
+    let outputs = serde_json::from_str::<Vec<SourceOutput>>(&json).ok()?;
+    Some(own_in(outputs, pid))
+}
+
+fn own_in(outputs: Vec<SourceOutput>, pid: u32) -> Vec<SourceOutput> {
+    let pid = pid.to_string();
+    outputs
         .into_iter()
-        .filter(|output| output.properties.get(PID_PROPERTY).map(String::as_str) == Some(pid))
+        .filter(|output| {
+            [PID_PROPERTY, APPLICATION_PID_PROPERTY]
+                .iter()
+                .any(|key| output.properties.get(*key) == Some(&pid))
+        })
         .collect()
 }
 
@@ -290,7 +401,8 @@ pub(crate) fn move_streams_off_bluetooth() {
 }
 
 fn own_streams_on(source: u32) -> Vec<u32> {
-    own_streams(&std::process::id().to_string())
+    own_streams(std::process::id())
+        .unwrap_or_default()
         .into_iter()
         .filter(|output| output.source == source)
         .map(|output| output.index)
@@ -366,6 +478,43 @@ mod tests {
         assert_eq!(streams_to_move(&own[..2], 2), (vec![10, 11], false));
         assert_eq!(streams_to_move(&own[2..], 2), (vec![], true));
         assert_eq!(streams_to_move(&[], 2), (vec![], false));
+    }
+
+    #[test]
+    fn a_bypass_change_lists_the_inputs_again_without_reopening() {
+        let listing = crate::audio::input_listing_generation;
+        let route = crate::audio::input_route_generation();
+        let before = listing();
+        set_default_bypasses_sound_server(true);
+        assert!(default_bypasses_sound_server());
+        assert_eq!(listing(), before.wrapping_add(1));
+        set_default_bypasses_sound_server(true);
+        assert_eq!(
+            listing(),
+            before.wrapping_add(1),
+            "only a change lists again"
+        );
+        set_default_bypasses_sound_server(false);
+        assert_eq!(listing(), before.wrapping_add(2));
+        assert_eq!(crate::audio::input_route_generation(), route);
+    }
+
+    #[test]
+    fn own_streams_are_found_by_either_process_id() {
+        let outputs: Vec<SourceOutput> = serde_json::from_str(
+            r#"[
+              {"index": 10, "source": 3, "properties": {"hex.process.id": "42"}},
+              {"index": 11, "source": 3, "properties": {"application.process.id": "42"}},
+              {"index": 12, "source": 3, "properties": {"application.process.id": "7"}},
+              {"index": 13, "source": 3}
+            ]"#,
+        )
+        .unwrap();
+        let own = own_in(outputs, 42);
+        assert_eq!(
+            own.iter().map(|output| output.index).collect::<Vec<_>>(),
+            [10, 11]
+        );
     }
 
     #[test]

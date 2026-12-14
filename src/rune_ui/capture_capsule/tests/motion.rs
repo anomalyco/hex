@@ -247,7 +247,7 @@ fn play(
         crate::rune_ui::offscreen::runtime(state, view, (PANEL_W, PANEL_H), env(dark), text());
     rt.poll = Some(poll);
     rt.set_system_reduced_motion(variant == Variant::Reduced);
-    rt.scene.set_trace(trace);
+    rt.set_trace(trace);
     rt.frame(0.0);
     let mut next = 0;
     let mut samples = Vec::new();
@@ -291,7 +291,7 @@ fn play(
         });
         frame(&mut rt, index);
     }
-    if let Some(mut trace) = rt.scene.take_trace() {
+    if let Some(mut trace) = rt.take_trace() {
         trace.flush().unwrap();
     }
     let actions = actions.lock().unwrap().clone();
@@ -1111,7 +1111,7 @@ fn play_picker(
     );
     rt.poll = Some(picker::poll);
     rt.set_system_reduced_motion(variant == Variant::Reduced);
-    rt.scene.set_trace(trace);
+    rt.set_trace(trace);
     rt.frame(0.0);
     let mut pointer = script.start.pointer.unwrap_or([0.0, 0.0]);
     let mut glide: Option<Glide> = None;
@@ -1179,7 +1179,7 @@ fn play_picker(
         });
         frame(&mut rt, index);
     }
-    if let Some(mut trace) = rt.scene.take_trace() {
+    if let Some(mut trace) = rt.take_trace() {
         trace.flush().unwrap();
     }
     let actions = actions.lock().unwrap().clone();

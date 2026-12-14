@@ -194,7 +194,7 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
                     .child(
                         text(notes_running_label(ui))
                             .font(DESCRIPTION)
-                            .color(p.faint()),
+                            .color(p.muted()),
                     ),
             );
         }
@@ -209,7 +209,7 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
                 .key("summary")
                 .font(p.k.ty.body)
                 .color(if summary.is_empty() {
-                    p.faint()
+                    p.muted()
                 } else {
                     p.text()
                 })
@@ -290,7 +290,7 @@ pub(super) fn chapters(p: Paint, meeting: &Meeting, copied: &dyn Fn(&str) -> boo
                     text(crate::meeting::format_duration(chapter.start_ms))
                         .key("clock")
                         .font(p.tabular(p.description()))
-                        .color(p.faint())
+                        .color(p.muted())
                         .pt(1.0),
                 )
                 .child(words)
@@ -450,7 +450,7 @@ pub(super) fn transcript(
         text(copy)
             .key("transcript-empty")
             .font(DESCRIPTION)
-            .color(p.faint())
+            .color(p.muted())
             .wrap()
     };
     let turns = match &meeting.transcript {
@@ -508,7 +508,7 @@ pub(super) fn transcript(
                     return text(tr("Listening…"))
                         .key("listening")
                         .font(p.k.ty.small)
-                        .color(p.faint());
+                        .color(p.muted());
                 }
                 let turn = &turns[index];
                 if selecting {
@@ -586,7 +586,7 @@ pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> 
             text(tr_fill("{} pause", &length(pause)))
                 .key(format!("pause{index}"))
                 .font(p.k.ty.small)
-                .color(p.faint()),
+                .color(p.muted()),
         );
     }
     els.push(
@@ -607,7 +607,7 @@ pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> 
                         text(crate::meeting::format_duration(turn.start_ms))
                             .key("clock")
                             .font(p.tabular(p.meta()))
-                            .color(p.faint()),
+                            .color(p.muted()),
                     ),
             )
             .child(

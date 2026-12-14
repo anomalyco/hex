@@ -21,10 +21,10 @@ const html = `<!doctype html>
   }
   img { width: 340px; height: 340px; margin-left: -24px; }
   h1 { margin: 0; font-size: 112px; font-weight: 560; letter-spacing: -0.05em; line-height: 1; }
-  p { margin: 22px 0 0; color: #9b9da3; font-size: 32px; font-weight: 450; letter-spacing: -0.015em; line-height: 1.3; max-width: 15em; }
+  p { margin: 22px 0 0; color: #9b9da3; font-size: 32px; font-weight: 450; letter-spacing: -0.015em; line-height: 1.3; max-width: 18em; text-wrap: balance; }
 </style>
 <img src="data:image/png;base64,${icon}" alt="">
-<div><h1>Hex</h1><p>Local voice dictation for Mac, Windows, and Linux.</p></div>`
+<div><h1>Hex</h1><p>Local voice dictation for Mac, Windows, Linux, iOS, and Android.</p></div>`
 
 const browser = await chromium.launch({ headless: true })
 try {

@@ -58,7 +58,7 @@ hex
 │   └── apply <file|->              a JSON object of key: value, all or none
 ├── model
 │   ├── list                       every model, its languages and size, installed or not
-│   ├── use <id> [--language L]    installed models only; never downloads or repairs
+│   ├── use <id> [--language L]    installed models only; never downloads or repairs (L may be en,es: Auto among those, Labs)
 │   ├── switch <id> [--language L] switch to an installed model, or download it first
 │   ├── install [id] [--language L] download, then switch to it (default: the selected model)
 │   ├── cancel                     stop a download or load in progress
@@ -285,6 +285,16 @@ without them.
 downloads or repairs one (`model install` does). It keeps that model's own
 remembered language, as the menu bar does; `--language`
 overrides only the language, and must be one the model supports.
+With Labs › Only my languages on, `--language` also takes a comma list such
+as `en,es`: the model is set to Auto and `labs.auto_languages` to that list, so
+a dictation is transcribed only in those languages. Every listed language must
+be one the model supports, and the model's Auto must be one the lab can limit
+(Whisper, Qwen3-ASR, and Cohere Transcribe 2 pick among the languages;
+Parakeet v3, its kin, Nemotron 3.5, and Granite block alphabets none of them
+use);
+otherwise it answers `invalid-value`, and with the lab off `disabled`. The
+list is shared by every model, and `hex settings set labs.auto_languages
+en,es` (or a JSON list; `[]` clears it) sets it alone.
 
 `model switch` asks the running Hex to swap the dictation model and
 language with the other choice Labs › Model switch shortcut saved
@@ -379,7 +389,8 @@ prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the
 [--span secs] [--frames N] [--full] [--json]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
 12 frames: #1 0:09.500, …`, and `Said: “…”` when anything was said over the
-window; for a mark it prints the mark's line first. `frames [<capture>]
+window; for a mark it prints the mark's line first. `--frames 1` shows the moment itself
+(a mark's start) rather than the window's start. `frames [<capture>]
 --from <M:SS|secs> --to <M:SS|secs> [--fps 4] [--json]` writes one PNG per frame into
 `<bundle>/zoom/range-*/`, clamped to the recording's length and at most 240
 frames a call, and prints each path. With `--json`, `zoom` prints one object

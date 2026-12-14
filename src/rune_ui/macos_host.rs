@@ -39,7 +39,9 @@ use crate::app_settings::{
 use crate::calendar::{AccessAnswer, CalendarAccess, CalendarSnapshot};
 use crate::desktop::host::DesktopAction;
 use crate::desktop::i18n::tr;
-use crate::desktop::login_item::{LoginItemFailure, LoginItemRequest, LoginItemWorker};
+use crate::desktop::login_item::{
+    LoginItemFailure, LoginItemRequest, LoginItemStatus, LoginItemWorker,
+};
 use crate::desktop::onboarding::{
     Input, PermissionAction, PermissionKind, PermissionState, ReturnFromSettings,
     StalePermissionTracker,
@@ -479,11 +481,11 @@ pub(super) fn focused_application_known() -> bool {
 }
 
 /// The native host reports the login item (`PlatformState::login_item`).
-pub(super) fn launch_at_login() -> Option<Result<bool, String>> {
+pub(super) fn launch_at_login() -> Option<Result<LoginItemStatus, String>> {
     None
 }
 
-pub(super) fn set_launch_at_login(_: bool) -> Result<bool, String> {
+pub(super) fn set_launch_at_login(_: bool) -> Result<LoginItemStatus, String> {
     Err("Launch at login goes through the macOS host".into())
 }
 
@@ -747,6 +749,9 @@ impl NativeHost for MacHost {
             }
             PlatformRequest::OpenLoginItemSettings => {
                 let _ = self.request_login(LoginItemRequest::OpenSettings);
+            }
+            PlatformRequest::RefreshLoginItem => {
+                let _ = self.request_login(LoginItemRequest::Status);
             }
             PlatformRequest::InstallHexMicrophone
             | PlatformRequest::UninstallHexMicrophone

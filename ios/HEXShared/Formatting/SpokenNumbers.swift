@@ -57,24 +57,90 @@ nonisolated struct DictationNumberSettings {
 /// number words that could be read two ways ("one thirty", "seven fifteen"). Other languages are
 /// left as they are.
 nonisolated enum SpokenNumbers {
-    /// `protectedTerms` (custom vocabulary and learned words) stay as said wherever they match,
-    /// whatever their case: someone who adds "Five Guys" or "Seven Eleven" keeps it.
-    static func digits(in text: String, language: String?, protectedTerms: [String] = []) -> String {
+    /// `protectedTerms` (custom vocabulary, learned words, and word replacements) stay as said
+    /// wherever they match, whatever their case: someone who adds "Five Guys" or "£30" keeps it.
+    /// `locale` is the iPhone's region (`Locale.current`), whose currency decides whether
+    /// engine-written pound amounts ("£30") become words ("30 pounds").
+    static func digits(
+        in text: String,
+        language: String?,
+        protectedTerms: [String] = [],
+        locale: Locale = .current
+    ) -> String {
         guard SpeechLanguagePicker.isEnglish(language), !text.isEmpty else { return text }
+        let converted: String
         let tokens = protect(tokenize(text), terms: protectedTerms)
-        guard tokens.contains(where: { isNumberish($0) || isOrdinal($0.word) }) else { return text }
+        if tokens.contains(where: { isNumberish($0) || isOrdinal($0.word) }) {
+            var edits: [(range: Range<String.Index>, text: String)] = []
+            var index = 0
+            while index < tokens.count {
+                switch match(tokens, at: index) {
+                case let .edit(first, last, written):
+                    edits.append((tokens[first].range.lowerBound..<tokens[last].range.upperBound, written))
+                    index = last + 1
+                case let .skip(last):
+                    index = max(last, index) + 1
+                case .none:
+                    index += 1
+                }
+            }
+            if edits.isEmpty {
+                converted = text
+            } else {
+                var result = ""
+                var cursor = text.startIndex
+                for edit in edits {
+                    result += text[cursor..<edit.range.lowerBound] + edit.text
+                    cursor = edit.range.upperBound
+                }
+                converted = result + text[cursor...]
+            }
+        } else {
+            converted = text
+        }
+        return pounds(in: converted, language: language, protectedTerms: protectedTerms, locale: locale)
+    }
+
+    /// Rewrites engine-written pound amounts ("£30" -> "30 pounds", "£1" -> "1 pound",
+    /// "£2.50" -> "2.50 pounds", "£1,200" -> "1,200 pounds", "£30 million" -> "30 million pounds")
+    /// when the iPhone's region does not use GBP, or in GBP regions right after a weight word.
+    static func pounds(
+        in text: String,
+        language: String?,
+        protectedTerms: [String] = [],
+        locale: Locale = .current
+    ) -> String {
+        guard SpeechLanguagePicker.isEnglish(language), text.contains("£") else { return text }
+        let tokens = protectPounds(tokenize(text), terms: protectedTerms)
+        let usesGBP = locale.currency?.identifier.uppercased() == "GBP"
         var edits: [(range: Range<String.Index>, text: String)] = []
+        var converted = Set<Int>()
         var index = 0
         while index < tokens.count {
-            switch match(tokens, at: index) {
-            case let .edit(first, last, written):
-                edits.append((tokens[first].range.lowerBound..<tokens[last].range.upperBound, written))
-                index = last + 1
-            case let .skip(last):
-                index = max(last, index) + 1
-            case .none:
+            guard let prefix = poundPrefix(of: tokens[index]),
+                  !usesGBP || followsWeightWord(tokens, at: index, converted: converted) else {
                 index += 1
+                continue
             }
+            var last = index
+            var amount = tokens[index].core
+            var singular = tokens[index].core == "1"
+            if tokens[index].open, index + 1 < tokens.count, !tokens[index + 1].protected,
+               tokens[index + 1].lead.isEmpty, bigWords[tokens[index + 1].word] != nil {
+                last = index + 1
+                amount += " " + tokens[last].core
+                singular = false
+            }
+            let alreadyUnit = tokens[last].open && last + 1 < tokens.count
+                && tokens[last + 1].lead.isEmpty
+                && ["pound", "pounds"].contains(tokens[last + 1].word)
+            let written = alreadyUnit
+                ? prefix + amount + tokens[last].trail
+                : prefix + amount + (singular ? " pound" : " pounds") + tokens[last].trail
+            edits.append((tokens[index].range.lowerBound..<tokens[last].range.upperBound, written))
+            converted.insert(index)
+            converted.insert(last)
+            index = last + 1
         }
         guard !edits.isEmpty else { return text }
         var result = ""
@@ -842,5 +908,113 @@ nonisolated enum SpokenNumbers {
         guard word.count >= 3, word.hasSuffix("s"), !notPlural.contains(word), !fractions.contains(word),
               !decades.contains(word) else { return false }
         return !["ss", "us", "is"].contains { word.hasSuffix($0) }
+    }
+
+    // MARK: Engine-written pounds
+
+    /// Verbs right before a weight in pounds: in GBP regions, "£30" after one becomes "30 pounds".
+    private static let weightVerbs: Set<String> = [
+        "lost", "lose", "loses", "losing",
+        "gained", "gain", "gains", "gaining",
+        "weigh", "weighs", "weighed", "weighing",
+    ]
+    private static let putVerbs: Set<String> = ["put", "puts", "putting"]
+    /// Modifiers allowed (one or two) between a weight word and an engine-written pound amount.
+    private static let weightModifiers: Set<String> = [
+        "about", "around", "over", "under", "nearly", "almost", "roughly", "approximately",
+        "exactly", "just", "only", "maybe", "probably", "easily", "another", "back", "like",
+        "well", "right",
+    ]
+    /// Two-word approximators allowed between a weight word and an engine-written pound amount.
+    private static let weightModifierPairs: [(String, String)] = [
+        ("up", "to"), ("close", "to"), ("at", "least"), ("at", "most"), ("more", "than"), ("less", "than"),
+    ]
+
+    /// Marks tokens matching any protected term that contains "£" ("£30", "£100 Club", "£30 million").
+    private static func protectPounds(_ tokens: [Token], terms: [String]) -> [Token] {
+        guard !terms.isEmpty else { return tokens }
+        func normalized(_ chunk: Substring) -> String {
+            let trimmedLead = chunk.drop { !$0.isLetter && !$0.isNumber && $0 != "£" }
+            let trimmed = trimmedLead.reversed().drop { !$0.isLetter && !$0.isNumber }.reversed()
+            return String(trimmed).lowercased()
+        }
+        let tokenWords = tokens.map { token in
+            (token.lead.last == "£" ? "£" : "") + token.core.lowercased()
+        }
+        var result = tokens
+        for term in terms where term.contains("£") {
+            let wanted = term.split(whereSeparator: \.isWhitespace).map(normalized).filter { !$0.isEmpty }
+            guard !wanted.isEmpty, wanted.count <= tokenWords.count else { continue }
+            for start in 0...(tokenWords.count - wanted.count)
+            where (0..<wanted.count).allSatisfy({ tokenWords[start + $0] == wanted[$0] }) {
+                for offset in 0..<wanted.count { result[start + offset].protected = true }
+            }
+        }
+        return result
+    }
+
+    /// Leading punctuation before "£" (such as "(" or "-") when `token` is an engine-written
+    /// pound amount ("£30", "£2.50", "£1,200"); nil otherwise.
+    private static func poundPrefix(of token: Token) -> String? {
+        guard !token.protected, token.lead.last == "£", isNumericAmount(token.core) else { return nil }
+        let prefix = String(token.lead.dropLast())
+        if let last = prefix.last, "£$€¥".contains(last) { return nil }
+        return prefix
+    }
+
+    /// Plain integer, comma-grouped integer, or decimal digits ("30", "1,200", "2.50", "1,200.50").
+    private static func isNumericAmount(_ core: String) -> Bool {
+        guard !core.isEmpty else { return false }
+        let isDigit: (Character) -> Bool = { $0.isASCII && $0.isNumber }
+        let parts = core.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return false }
+        let whole = parts[0]
+        guard !whole.isEmpty else { return false }
+        if whole.contains(",") {
+            let groups = whole.split(separator: ",", omittingEmptySubsequences: false)
+            guard groups.count >= 2,
+                  (1...3).contains(groups[0].count),
+                  groups[0].allSatisfy(isDigit),
+                  groups.dropFirst().allSatisfy({ $0.count == 3 && $0.allSatisfy(isDigit) }) else {
+                return false
+            }
+        } else if !whole.allSatisfy(isDigit) {
+            return false
+        }
+        if parts.count == 2 {
+            let fraction = parts[1]
+            guard !fraction.isEmpty, fraction.allSatisfy(isDigit) else { return false }
+        }
+        return true
+    }
+
+    /// Whether token `i` follows a weight word (or "put/puts/putting on") on the same clause,
+    /// allowing one or two modifiers or a two-word approximator between, or chains a range right
+    /// after a weight amount already rewritten ("lost £20 to £30").
+    private static func followsWeightWord(_ t: [Token], at i: Int, converted: Set<Int>) -> Bool {
+        guard i > 0, !t[i].startsSentence else { return false }
+        if i >= 2, t[i - 2].open, t[i - 1].open, !t[i - 1].startsSentence,
+           ["to", "or"].contains(t[i - 1].word), converted.contains(i - 2) {
+            return true
+        }
+        func isAnchor(_ k: Int) -> Bool {
+            guard k >= 0, t[k].open else { return false }
+            if weightVerbs.contains(t[k].word) { return true }
+            return t[k].word == "on" && k > 0 && t[k - 1].open && !t[k].startsSentence
+                && putVerbs.contains(t[k - 1].word)
+        }
+        if isAnchor(i - 1) { return true }
+        if i >= 2, t[i - 1].open, !t[i - 1].startsSentence, weightModifiers.contains(t[i - 1].word),
+           isAnchor(i - 2) {
+            return true
+        }
+        if i >= 3, t[i - 1].open, t[i - 2].open, !t[i - 1].startsSentence, !t[i - 2].startsSentence {
+            let first = t[i - 2].word
+            let second = t[i - 1].word
+            let validBridge = (weightModifiers.contains(first) && weightModifiers.contains(second))
+                || weightModifierPairs.contains { $0.0 == first && $0.1 == second }
+            if validBridge, isAnchor(i - 3) { return true }
+        }
+        return false
     }
 }

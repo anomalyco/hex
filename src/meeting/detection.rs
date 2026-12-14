@@ -87,6 +87,12 @@ pub struct MeetingCandidate {
     /// code), so two calls in one app are told apart (#1113).
     #[serde(default)]
     pub call: Option<String>,
+    /// The call service web app the browser on the microphone was started as
+    /// (a Teams PWA on Linux, #3872). It only labels the call: the browser's
+    /// other windows share that process, so the key, answer, and wait stay
+    /// the browser's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_app: Option<String>,
 }
 
 /// A website or app whose calls share one answer (Ask each time, Record
@@ -126,6 +132,7 @@ impl MeetingCandidate {
             site: None,
             application_name: None,
             call: None,
+            web_app: None,
         }
     }
 
@@ -159,9 +166,11 @@ impl MeetingCandidate {
     fn app_label(&self) -> Option<String> {
         match self.source {
             MeetingSource::Manual => None,
-            MeetingSource::BrowserCall => {
-                self.site.clone().or_else(|| self.application_name.clone())
-            }
+            MeetingSource::BrowserCall => self
+                .site
+                .clone()
+                .or_else(|| self.web_app.clone())
+                .or_else(|| self.application_name.clone()),
             source => Some(source.label().into()),
         }
     }
@@ -172,7 +181,10 @@ impl MeetingCandidate {
             return self.title.clone();
         }
         match self.source {
-            MeetingSource::BrowserCall => match (&self.site, &self.application_name) {
+            MeetingSource::BrowserCall => match (
+                &self.site,
+                self.web_app.as_ref().or(self.application_name.as_ref()),
+            ) {
                 (Some(site), _) => format!("{site} call detected"),
                 (None, Some(application)) => format!("{application} call detected"),
                 (None, None) => "Call detected".into(),
@@ -571,6 +583,9 @@ pub fn candidate_from_microphone(
         candidate.application = Some(canonical_bundle.into());
         candidate.application_name = Some(application_name);
         candidate.site = site;
+        if candidate.site.is_none() {
+            name_after_web_app(&mut candidate, application.call_web_app_name());
+        }
         return Some(candidate);
     }
     let (source, title) = desktop_call_app(canonical_bundle)?;
@@ -578,6 +593,15 @@ pub fn candidate_from_microphone(
     candidate.application = Some(canonical_bundle.into());
     candidate.application_name = Some(application_name);
     Some(candidate)
+}
+
+/// Labels a browser call with no page after the call service web app its
+/// browser was started as (a Teams PWA on Linux, #3872). Only the offer
+/// headline and the app label change, never the title: the browser's other
+/// windows share that process, so the hint may be wrong, and the call keeps
+/// the browser's key, answer, and 20 s wait, and never records automatically.
+fn name_after_web_app(candidate: &mut MeetingCandidate, web_app: Option<String>) {
+    candidate.web_app = web_app.filter(|name| !name.trim().is_empty());
 }
 
 /// The last page a browser showed while it held the microphone. The call's
@@ -687,6 +711,7 @@ fn candidate(source: MeetingSource, identity: &str, title: &str) -> MeetingCandi
         site: None,
         application_name: None,
         call: None,
+        web_app: None,
     }
 }
 
@@ -881,6 +906,7 @@ mod tests {
         ContextSnapshot {
             mode: None,
             transcription_model: None,
+            heard_language: None,
             application: Some(application.into()),
             browser_url: url.map(|url| Url::parse(url).unwrap()),
             window_title: Some(title.into()),
@@ -1546,8 +1572,13 @@ mod tests {
         let first = watch.detector.open_offer().unwrap();
         watch.detector.offer_timed_out(first);
         assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
+        // A microphone that drops a check or two (a device switch, a
+        // Bluetooth link settling) is the same call: not offered again (#3873).
+        assert!(watch.run(None, &[], 2_000).is_empty());
+        assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
+        assert_eq!(watch.detector.open_offer(), None);
         // Joining releases and retakes the microphone: offered again.
-        assert!(watch.run(None, &[], 500).is_empty());
+        assert!(watch.run(None, &[], 3_500).is_empty());
         assert_eq!(
             watch.stable(&meet, &[]),
             Some(Detection::Offer(meet.clone()))
@@ -1557,7 +1588,7 @@ mod tests {
         // cannot shorten this offer's snooze.
         assert_ne!(watch.detector.open_offer(), Some(first));
         watch.detector.offer_timed_out(first);
-        assert!(watch.run(None, &[], 500).is_empty());
+        assert!(watch.run(None, &[], 3_500).is_empty());
         assert!(watch.run(Some(&meet), &[], 10_000).is_empty());
     }
 
@@ -2593,6 +2624,48 @@ mod tests {
         );
     }
 
+    /// A Chrome process started as the Teams web app also runs every Chrome
+    /// window opened later, so a call it holds may be a Meet tab: the web
+    /// app only labels the call, which stays Chrome's and keeps no title of
+    /// its own (#3872).
+    #[test]
+    fn a_web_app_labels_a_browser_call_but_never_makes_it_the_service_s() {
+        let mut call = candidate_from_microphone(&brave(), &ContextSnapshot::default()).unwrap();
+        name_after_web_app(&mut call, Some("Microsoft Teams".into()));
+        assert_eq!(call.offer_title(), "Microsoft Teams call detected");
+        let start = call.recording_start();
+        assert_eq!(
+            start.title, None,
+            "a calendar or notes title may still name it"
+        );
+        assert_eq!(start.title_source, crate::meeting::TitleSource::Call);
+        assert!(!call.named);
+        assert_eq!(start.app.as_deref(), Some("Microsoft Teams"));
+        assert_eq!(call.source, MeetingSource::BrowserCall);
+        let provider = call.provider().unwrap();
+        assert_eq!(
+            (provider.key.as_str(), provider.label.as_str()),
+            ("com.brave.Browser", "Brave Browser"),
+            "the browser's answer, not Teams'"
+        );
+        assert!(!call.can_always_record());
+        assert_eq!(call.required_stability(), BROWSER_STABLE_FOR);
+        let always_teams = [choice("com.microsoft.teams2", MeetingPolicy::AlwaysRecord)];
+        assert_eq!(
+            call.policy(&always_teams, MeetingPolicy::Ask),
+            MeetingPolicy::Ask
+        );
+
+        let mut unnamed = candidate_from_microphone(&brave(), &ContextSnapshot::default()).unwrap();
+        name_after_web_app(&mut unnamed, None);
+        assert_eq!(unnamed.web_app, None);
+        assert_eq!(unnamed.offer_title(), "Brave Browser call detected");
+        assert_eq!(
+            unnamed.recording_start().app.as_deref(),
+            Some("Brave Browser")
+        );
+    }
+
     fn choice(key: &str, policy: MeetingPolicy) -> MeetingProviderChoice {
         MeetingProviderChoice {
             key: key.into(),
@@ -3325,8 +3398,7 @@ mod tests {
         assert_eq!(watch.detector.open_offer(), None);
         assert_eq!(watch.detector.take_withdrawn_offers(), vec![offer_id]);
 
-        // A stale timeout for that offer must not replace Stopped's 3 s grace
-        // with TimedOut's immediate reset on absence.
+        // A stale timeout for that offer must not replace Stopped's snooze.
         watch.detector.offer_timed_out(offer_id);
         assert!(watch.detector.take_withdrawn_offers().is_empty());
         assert!(watch.run(None, &[], 2_000).is_empty());

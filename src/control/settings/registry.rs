@@ -436,6 +436,18 @@ pub(super) const KEYS: &[Key] = &[
          that sounds the same take their Vocabulary spelling",
     ),
     key(
+        "labs.only_my_languages",
+        Kind::Bool,
+        "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+         labs.auto_languages lists that the model knows",
+    ),
+    key(
+        "labs.auto_languages",
+        Kind::Json,
+        "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
+         of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \
@@ -458,7 +470,7 @@ pub(super) const KEYS: &[Key] = &[
     ),
     key(
         "labs.unload_idle_minutes",
-        Kind::NumberChoice(&["5", "15", "30", "60"]),
+        Kind::NumberChoice(&["1", "5", "15", "30", "60"]),
         "Minutes unused before Labs › Free memory when idle unloads the model",
     ),
     key(
@@ -508,6 +520,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.keep_on_clipboard",
         Kind::Bool,
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",
+    ),
+    key(
+        "labs.paste_dictation_audio",
+        Kind::Bool,
+        "Labs: paste the dictation's audio alongside the words when dictating into the OpenCode desktop app, without saving anything to disk (macOS)",
     ),
     key(
         "labs.copy_only",

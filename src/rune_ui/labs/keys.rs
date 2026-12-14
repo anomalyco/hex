@@ -25,6 +25,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::ShareShortcut => "lab-share-shortcut",
         Feature::UnloadIdle => "lab-unload-idle",
         Feature::KeepOnClipboard => "lab-keep-on-clipboard",
+        Feature::PasteDictationAudio => "lab-paste-dictation-audio",
         Feature::CopyOnly => "lab-copy-only",
         Feature::ReturnToApp => "lab-return-to-app",
         Feature::SpokenFormatting => "lab-spoken-formatting",
@@ -131,5 +132,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::HorizonTyping => "lab-horizon-typing",
         Feature::VocabularySpellings => "lab-vocabulary-spellings",
         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",
+        Feature::OnlyMyLanguages => "lab-only-my-languages",
     }
 }

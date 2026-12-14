@@ -254,39 +254,31 @@ fn fit(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     )
 }
 
+/// The frame on screen at `ms`: the last one that starts at or before it, the final frame held
+/// past its end. A plain `-ss` seek returns the first frame starting at or after `ms` instead, so
+/// a request between two frames showed the next one and a request after the last frame's start
+/// decoded nothing. Seeking to the keyframe before `ms` keeps earlier frames (shifted to negative
+/// times), `tpad` holds the final frame, and a 1 ms `fps` grid starting at 0 emits whichever
+/// frame covers `ms`.
 fn frame_at(movie: &Path, ms: u64, size: (u32, u32)) -> Result<Option<RgbaFrame>> {
     let expected = size.0 as usize * size.1 as usize * 4;
-    let mut rgba = output(
+    let rgba = output(
         ffmpeg()
+            .arg("-noaccurate_seek")
             .args(["-ss", &format!("{:.3}", ms as f64 / 1000.0), "-i"])
             .arg(movie)
             .args([
                 "-frames:v",
                 "1",
                 "-vf",
-                &format!("scale={}:{}", size.0, size.1),
+                &format!(
+                    "tpad=stop=-1:stop_mode=clone,fps=1000:start_time=0:round=up,scale={}:{}",
+                    size.0, size.1
+                ),
             ])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]),
         Duration::from_secs(60),
     )?;
-    // `format.duration` can sit past the last video packet's PTS; step back from EOF before
-    // treating a trailing timestamp as empty so a single EOF request never aborts all keyframes.
-    if rgba.is_empty() && ms > 0 {
-        rgba = output(
-            ffmpeg()
-                .args(["-sseof", "-0.1", "-i"])
-                .arg(movie)
-                .args([
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    &format!("scale={}:{}", size.0, size.1),
-                ])
-                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]),
-            Duration::from_secs(60),
-        )
-        .unwrap_or_default();
-    }
     if rgba.is_empty() {
         return Ok(None);
     }
@@ -350,4 +342,45 @@ pub fn export_audio(movie: &Path, wav: &Path) -> Result<()> {
         Duration::from_secs(120),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_request_gets_the_frame_on_screen_at_that_moment() {
+        // Red, green, blue and white frames start at 0, 250, 500 and 750 ms of a 1 s movie.
+        let movie =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/media/rgbw.mp4");
+        let times = [0, 249, 250, 500, 501, 749, 750, 800, 999];
+        let decoded = frames(&movie, FrameTimes::At(&times), 0).unwrap();
+        let colors: Vec<_> = decoded
+            .iter()
+            .map(|f| {
+                let [r, g, b] = [0usize, 1, 2].map(|i| f.rgba[i] > 128);
+                (f.t_ms, (r, g, b))
+            })
+            .collect();
+        let (red, green, blue, white) = (
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        );
+        assert_eq!(
+            colors,
+            [
+                (0, red),
+                (249, red),
+                (250, green),
+                (500, blue),
+                (501, blue),
+                (749, blue),
+                (750, white),
+                (800, white),
+                (999, white),
+            ]
+        );
+    }
 }

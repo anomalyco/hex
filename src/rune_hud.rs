@@ -176,19 +176,24 @@ impl HudSender {
             }
             if matches!(&event, HudEvent::Holding(_)) {
                 self.overlay.update_if(move |hud, _| {
+                    let was_can_hover = hud.can_hover_lock();
                     let had_hover =
                         hud.hover.hovered || hud.hover.input_mode != rune::OverlayInput::None;
                     hud.handle(event);
-                    if !had_hover {
-                        false
-                    } else {
-                        // Locked hands-free, the hover stays and Lock becomes
-                        // Submit; a released hold drops it.
-                        if !hud.can_hover_lock() {
-                            hud.hover.disarm(hud.this.as_ref());
-                        }
+                    let now_can_hover = hud.can_hover_lock();
+                    // Locked hands-free, hover stays armed and Lock becomes
+                    // Submit; leaving recording disarms OverlayInput::Regions.
+                    if now_can_hover {
+                        hud.hover
+                            .set_input(rune::OverlayInput::Regions, hud.this.as_ref());
+                    } else if had_hover {
+                        hud.hover.disarm(hud.this.as_ref());
+                    }
+                    if hud.hover.hovered || was_can_hover != now_can_hover {
                         hud.animating.store(true, Ordering::Release);
                         true
+                    } else {
+                        false
                     }
                 });
                 return;
@@ -440,33 +445,6 @@ fn blocked_show_hides(fresh_start: bool, shown: bool) -> bool {
 impl Hud {
     pub(super) fn is_shown(&self) -> bool {
         matches!(self.presence, HudPresence::Shown { .. })
-    }
-
-    /// Hover controls show only while Labs › Liquid Glass HUD is on and the
-    /// HUD is recording on a non-island pill: Lock while holding, Submit once
-    /// hands-free (never while transcribing, processing, or hidden).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(super) fn can_hover_lock(&self) -> bool {
-        crate::labs::liquid_glass_hud()
-            && !crate::labs::classic_indicator()
-            && self.is_shown()
-            && (self.model.is_holding() || self.model.is_hands_free())
-            && self.layout.island.is_none()
-            && self.drawn.as_ref().is_some_and(|d| d.pose.opacity > 0.15)
-    }
-
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(super) fn set_hovered(&mut self, inside: bool) {
-        let next = inside && self.can_hover_lock();
-        if self.hover.hovered != next {
-            self.hover.hovered = next;
-            hover_lock::set_pointer_over_hud(next);
-            if !next {
-                self.hover
-                    .set_input(rune::OverlayInput::None, self.this.as_ref());
-            }
-            self.animating.store(true, Ordering::Release);
-        }
     }
 
     fn set_presence(&mut self, presence: HudPresence) {
@@ -807,7 +785,7 @@ pub(crate) fn prepare_gpu(device: &wgpu::Device) {
     if lock().as_ref().is_some_and(|(made, _)| made == device) {
         return;
     }
-    let painter = Painter::new(device, HUD_FORMAT);
+    let painter = Painter::with_color_space(device, HUD_FORMAT, false);
     *lock() = Some((device.clone(), painter));
     let device = device.clone();
     let _ = std::thread::Builder::new()
@@ -821,11 +799,13 @@ pub(crate) fn prepare_gpu(device: &wgpu::Device) {
         });
 }
 
-/// `prepare_gpu`'s painter, when it was made on `device` for `format`.
-fn prebuilt(device: &wgpu::Device, format: wgpu::TextureFormat) -> Option<Painter> {
+/// `prepare_gpu`'s painter, when it was made on `device` for `format` and `linear`.
+fn prebuilt(device: &wgpu::Device, format: wgpu::TextureFormat, linear: bool) -> Option<Painter> {
     let mut slot = PREBUILT.lock().unwrap_or_else(|error| error.into_inner());
     slot.as_ref()
-        .is_some_and(|(made, painter)| made == device && painter.format == format)
+        .is_some_and(|(made, painter)| {
+            made == device && painter.format == format && painter.linear == linear
+        })
         .then(|| slot.take().map(|(_, painter)| painter))
         .flatten()
 }
@@ -846,30 +826,26 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
     // tags it, and the sender polls it from the runtime thread (#1793).
     #[cfg(target_os = "windows")]
     let watch: Arc<Mutex<Watch>> = Arc::default();
-    let configured = OverlaySpec {
-        name: "hex-hud",
-        size: WINDOW,
-        edge: ScreenEdge::Top,
-        margin: 0.0,
-        align: rune::Align::Center,
-        inset: 0.0,
-        interactive: false,
-        view: hover_lock::view,
-    }
-    .options(OverlayOptions {
-        // The first press never waits on the window: macOS keeps the
-        // panel drawn at alpha zero; elsewhere only the window waits,
-        // and its GPU surface comes with the show (`release_gpu_after`).
-        prewarm: true,
-        #[cfg(not(target_os = "macos"))]
-        display: display(),
-        ..OverlayOptions::default()
-    })
-    // The shaders write display (sRGB-encoded) values.
-    .srgb_blend(true)
-    // On Linux a burst of dictations keeps the GPU surface, so each HUD
-    // shows at once; a Hex at rest gives the GPU device back.
-    .release_gpu_after(GPU_IDLE);
+    let configured = OverlaySpec::new("hex-hud", WINDOW, hover_lock::view)
+        .edge(ScreenEdge::Top)
+        .margin(0.0)
+        .align(rune::Align::Center)
+        .inset(0.0)
+        .interactive(false)
+        .options(OverlayOptions {
+            // The first press never waits on the window: macOS keeps the
+            // panel drawn at alpha zero; elsewhere only the window waits,
+            // and its GPU surface comes with the show (`release_gpu_after`).
+            prewarm: true,
+            #[cfg(not(target_os = "macos"))]
+            display: display(),
+            ..OverlayOptions::default()
+        })
+        // The shaders write display (sRGB-encoded) values.
+        .srgb_blend(true)
+        // On Linux a burst of dictations keeps the GPU surface, so each HUD
+        // shows at once; a Hex at rest gives the GPU device back.
+        .release_gpu_after(GPU_IDLE);
     // Windows' overlay has no display link: Hex caps the HUD at ~60 Hz on top
     // of Rune's swap-chain slot wait (`windows_pacing`).
     #[cfg(target_os = "windows")]
@@ -1210,19 +1186,19 @@ struct GpuSlot {
     releasing: Option<u64>,
 }
 
-/// The painter that draws `f`, made on its device and format when `gpu` has
-/// none for them.
+/// The painter that draws `f`, made on its device, format, and blend space
+/// when `gpu` has none for them.
 fn painter<'a>(
     gpu: &'a mut Option<(rune::compose::DeviceKey, Painter)>,
     f: &Frame<'_, Hud>,
 ) -> &'a Painter {
-    if gpu
-        .as_ref()
-        .is_none_or(|(device, painter)| *device != f.device_key() || painter.format != f.format)
-    {
+    let linear = !f.srgb_blend();
+    if gpu.as_ref().is_none_or(|(device, painter)| {
+        *device != f.device_key() || painter.format != f.format || painter.linear != linear
+    }) {
         tracing::info!(gpu = %rune::describe_gpu(f.device), "HUD draws");
-        let painter =
-            prebuilt(f.device, f.format).unwrap_or_else(|| Painter::new(f.device, f.format));
+        let painter = prebuilt(f.device, f.format, linear)
+            .unwrap_or_else(|| Painter::with_color_space(f.device, f.format, linear));
         *gpu = Some((f.device_key(), painter));
     }
     &gpu.as_ref().expect("created above").1
@@ -1304,9 +1280,17 @@ impl Compositor<Hud> for HudCompositor {
     }
 
     fn render(&mut self, f: &mut Frame<'_, Hud>) {
-        let reduce = f.rt.reduced_motion;
-        let target = Target::whole(f.size, f.rt.env.scale);
+        let reduce = f.rt.reduced_motion();
+        let target = Target::whole(f.size, f.rt.env().scale);
         if crate::labs::classic_indicator() {
+            #[cfg(target_os = "macos")]
+            if f.rt.state.hover.zone_mounted()
+                || f.rt.state.hover.input_mode != rune::OverlayInput::None
+            {
+                let hud = &mut f.rt.state;
+                hud.hover.reset(hud.this.as_ref());
+                f.rt.invalidate();
+            }
             classic::render(self, f, target);
             return;
         }
@@ -1318,7 +1302,12 @@ impl Compositor<Hud> for HudCompositor {
         #[cfg(target_os = "macos")]
         {
             let glass_hud = crate::labs::liquid_glass_hud();
-            if !glass_hud && !f.rt.state.hover.ui_visible() && !f.rt.state.hover.ui_built() {
+            if !glass_hud
+                && !f.rt.state.hover.ui_visible()
+                && !f.rt.state.hover.ui_built()
+                && !f.rt.state.hover.zone_mounted()
+                && f.rt.state.hover.input_mode == rune::OverlayInput::None
+            {
                 // Exact stock macOS path while Labs › Liquid Glass HUD is off.
                 let hud = &mut f.rt.state;
                 hud.reduce = reduce;
@@ -1350,6 +1339,7 @@ impl Compositor<Hud> for HudCompositor {
                 hud.drawn = Some(hud.model.step_with_start(now, dt, reduce, glass_hud));
             }
             let can_hover = hud.can_hover_lock();
+            let was_hovered = hud.hover.hovered;
             let hover_was_active = hud.hover.ui_visible();
             let hover_step_changed =
                 hud.hover
@@ -1358,7 +1348,7 @@ impl Compositor<Hud> for HudCompositor {
             let active = hud.model.active() || hud.hover.animating();
             hud.animating.store(active, Ordering::Release);
             if !active {
-                let stale_ui = hud.hover.ui_built();
+                let stale_ui = hud.hover.ui_built() || hud.hover.zone_mounted();
                 hud.fade_out();
                 if stale_ui {
                     f.rt.invalidate();
@@ -1366,19 +1356,27 @@ impl Compositor<Hud> for HudCompositor {
                 drop(clear_pass(f.encoder, f.target));
                 return;
             }
-            let (Some(drawn), layout, hover_progress, hovered, ui_built) = (
+            let (Some(drawn), layout, hover_progress, hovered, ui_built, zone_mounted) = (
                 hud.drawn.take(),
                 hud.layout,
                 hud.hover.progress(),
                 hud.hover.hovered,
                 hud.hover.ui_built(),
+                hud.hover.zone_mounted(),
             ) else {
+                let stale = hud.hover.ui_built() || hud.hover.zone_mounted();
+                if stale {
+                    f.rt.invalidate();
+                }
                 drop(clear_pass(f.encoder, f.target));
                 return;
             };
             let submit_stale = hud.hover.view_submit_stale(hud.model.is_hands_free());
             let geom =
                 hover_lock::WingGeom::compute(&drawn, layout, glass_hud, hover_progress, hovered);
+            let want_zone = glass_hud && can_hover && drawn.pose.opacity > 0.005;
+            let sensor_moved =
+                want_zone && zone_mounted && hud.hover.sensor_moved(geom.hover_sensor);
             let uniforms = {
                 let p = painter(&mut self.gpu, f);
                 p.write_with_hud(
@@ -1418,6 +1416,9 @@ impl Compositor<Hud> for HudCompositor {
             }
             let view_dirty = hover_step_changed
                 || hover_was_active != hover_is_active
+                || was_hovered != hovered
+                || zone_mounted != want_zone
+                || sensor_moved
                 || submit_stale
                 || (!glass_hud && ui_built);
             f.rt.state.drawn = Some(drawn);

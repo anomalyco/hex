@@ -189,6 +189,13 @@ impl CaptureWindow {
     }
 }
 
+/// Whether the window that got a paste is still the one in front, so a
+/// keystroke meant for it cannot reach another. Unknown on either side
+/// counts as moved.
+fn still_in_front(pasted_into: Option<CaptureWindow>, now: Option<CaptureWindow>) -> bool {
+    pasted_into.is_some() && pasted_into == now
+}
+
 /// The window's class name, empty when Windows has none to give.
 fn window_class(window: HWND) -> String {
     let mut buffer = [0_u16; 256];
@@ -390,12 +397,22 @@ impl WindowsPaster {
 
     /// Labs › YOLO mode: one press of Return after a paste, once
     /// the paste has had [`crate::dictation::yolo_mode::SETTLE`] to land.
-    pub fn press_return(&mut self) -> Result<()> {
+    /// Returns whether Return went: when another window came to the front
+    /// during the wait, the text stays unsent rather than Return reaching
+    /// that window.
+    pub fn press_return(&mut self) -> Result<bool> {
+        let pasted_into = CaptureWindow::read();
         // Return sends the message, so the next dictation starts a new one,
         // as macOS's Send mode ends its continuation.
         self.continuation.clear();
         thread::sleep(crate::dictation::yolo_mode::SETTLE);
         wait_for_conflicting_modifiers();
+        if !still_in_front(pasted_into, CaptureWindow::read()) {
+            tracing::info!(
+                "YOLO mode skipped Return: the window that got the paste left the front"
+            );
+            return Ok(false);
+        }
         let scan = foreground_scan_code(VK_RETURN);
         let inputs = [
             keyboard_input(VK_RETURN, scan, 0),
@@ -411,7 +428,7 @@ impl WindowsPaster {
             );
             return Err(eyre!("Windows blocked Hex's Return key"));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Labs › Copy dictation only: leaves `text` on the clipboard for the
@@ -663,6 +680,19 @@ fn keyboard_input(key: u16, scan: u16, flags: u32) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_goes_only_to_the_window_that_got_the_paste() {
+        let a = Some(CaptureWindow::for_test(1, 10));
+        assert!(still_in_front(a, a));
+        // Another window, even in the same process.
+        assert!(!still_in_front(a, Some(CaptureWindow::for_test(2, 10))));
+        // A reused handle now owned by another process.
+        assert!(!still_in_front(a, Some(CaptureWindow::for_test(1, 11))));
+        // Nothing in front, before or after.
+        assert!(!still_in_front(a, None));
+        assert!(!still_in_front(None, None));
+    }
 
     #[test]
     fn a_modifier_that_never_reads_up_stops_holding_the_paste() {

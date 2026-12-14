@@ -425,7 +425,7 @@ pub(super) fn row_choose_button(p: Paint, entry: &Entry) -> El {
     if !downloads(entry) {
         return Button::new(tr("Use"))
             .variant(ButtonVariant::Neutral)
-            .on_press_tx(move |ui: &mut Ui, _| choose(ui, &def))
+            .on_press(move |ui: &mut Ui| choose(ui, &def))
             .build_small_push(p.k)
             .key("choose-model");
     }
@@ -444,7 +444,7 @@ pub(super) fn row_choose_button(p: Paint, entry: &Entry) -> El {
                 )
                 .child(text(size).key("label").font(tnum(font)).color(ink))
         })
-        .on_press_tx(move |ui: &mut Ui, _| choose(ui, &def))
+        .on_press(move |ui: &mut Ui| choose(ui, &def))
         .build_small_push(p.k)
         .key("choose-model")
         // A ghost's label lines up with the row's other right edges.

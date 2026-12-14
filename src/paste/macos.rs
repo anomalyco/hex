@@ -20,8 +20,13 @@ use super::settle::PasteSettleGate;
 use crate::continuation::{Continuation, InputActivity};
 use crate::keyboard;
 
+mod audio;
 mod chromium;
 mod promise;
+
+pub(crate) fn audio_fits_wav_cap(sample_count: usize) -> bool {
+    audio::fits_wav_cap(sample_count)
+}
 
 /// Every paste into another app since this process started, bumped before
 /// the app is touched. A watch that outlives its paste compares it to tell a
@@ -249,12 +254,24 @@ impl Paster {
     /// spacing, are part of what the app holds and so of what a watch
     /// compares. Copy-only returns an empty string, as nothing was inserted.
     pub fn paste(&mut self, text: &str, mode: PasteMode) -> Result<String> {
+        self.paste_with_audio(text, mode, None)
+    }
+
+    /// Like [`Self::paste`], optionally attaching 16 kHz mono dictation audio
+    /// when pasting through the clipboard into the OpenCode desktop app
+    /// (Labs › Paste dictation audio). Every other mode and target ignores it.
+    pub fn paste_with_audio(
+        &mut self,
+        text: &str,
+        mode: PasteMode,
+        audio: Option<&[f32]>,
+    ) -> Result<String> {
         if matches!(mode, PasteMode::CopyOnly) {
             self.copy_only(text)?;
             return Ok(String::new());
         }
         if matches!(mode, PasteMode::Send) {
-            let inserted = self.paste(text, PasteMode::Continue)?;
+            let inserted = self.paste_with_audio(text, PasteMode::Continue, audio)?;
             self.continuation.clear();
             return Ok(inserted);
         }
@@ -265,15 +282,20 @@ impl Paster {
             keyboard::post_return_paced(super::pacing::return_gap(bundle_id.as_deref()))?;
             return Ok(String::new());
         }
-        self.insert_text(text, mode, None)
+        self.insert_text(text, mode, None, audio)
     }
 
     /// A selected dictation is text only. The picker has no route, Return,
     /// or copy-only mode, and it never activates another app.
     #[cfg(hex_capture)]
     pub(super) fn insert_recent_text(&mut self, text: &str, target: &recent::Target) -> Result<()> {
-        self.insert_text(text, PasteMode::Continue, Some(&|| target.unchanged()))
-            .map(drop)
+        self.insert_text(
+            text,
+            PasteMode::Continue,
+            Some(&|| target.unchanged()),
+            None,
+        )
+        .map(drop)
     }
 
     fn insert_text(
@@ -281,6 +303,7 @@ impl Paster {
         text: &str,
         mode: PasteMode,
         target: Option<&dyn Fn() -> bool>,
+        audio: Option<&[f32]>,
     ) -> Result<String> {
         // Before the clipboard is touched: macOS 27.3 drops ⌘V silently for a
         // process without the posting grant, which would otherwise look like
@@ -318,7 +341,9 @@ impl Paster {
                 self.type_into_frontmost(&text, joinable, typing, focused)?
             }
             Some(_) => return Err(eyre!("paste target changed")),
-            None => self.paste_through_clipboard(&text, joinable, bundle_id.as_deref(), focused)?,
+            None => {
+                self.paste_through_clipboard(&text, joinable, bundle_id.as_deref(), audio, focused)?
+            }
         }
         self.continuation.record(revision, joinable, text.clone());
         Ok(text)
@@ -393,6 +418,7 @@ impl Paster {
         text: &str,
         joinable: bool,
         bundle_id: Option<&str>,
+        audio: Option<&[f32]>,
         focused: impl Fn() -> bool,
     ) -> Result<()> {
         let generation = {
@@ -438,9 +464,13 @@ impl Paster {
             }
             // Read as the paste commits, so the toggle applies at once.
             let keep = crate::labs::keep_on_clipboard();
+            let audio_wav = audio::prepare_for_paste(bundle_id, audio);
             // A restored paste is offered lazily whenever AppKit can serve the
             // read, so its restore can wait for the target to ask for it.
-            let written = if !keep && promise::reads_can_be_served() {
+            // Audio+text pastes are always written eagerly.
+            let written = if let Some(wav) = &audio_wav {
+                audio::write_clipboard_audio_and_text(&self.clipboard, text, wav).map(|()| None)
+            } else if !keep && promise::reads_can_be_served() {
                 promise::offer_lazily(&self.clipboard, text).map(Some)
             } else {
                 write_clipboard_text(&self.clipboard, text, !keep).map(|()| None)
@@ -461,7 +491,20 @@ impl Paster {
             };
             if keep {
                 restore.keep();
-                None
+                if audio_wav.is_some() {
+                    let inserted_change_count = self.clipboard.changeCount();
+                    let text_only = audio::text_only_snapshot(text);
+                    Some((
+                        restore.register(
+                            Some(text_only),
+                            previous_change_count,
+                            inserted_change_count,
+                        ),
+                        None,
+                    ))
+                } else {
+                    None
+                }
             } else {
                 let inserted_change_count = self.clipboard.changeCount();
                 // A lazy paste nobody reads is written out as the text itself,

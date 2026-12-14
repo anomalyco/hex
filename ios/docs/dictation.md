@@ -224,10 +224,23 @@ six" 5 foot 6, "oh four seven two" 0472 mid-sentence); arithmetic stays as said 
 minus five is five"), as do "two to three hundred" and "one or two hundred". A number the
 engine capitalised as a name stays: mid-sentence or with a capital inside, before another
 capitalised word ("I love Twenty One Pilots", "Ten Thousand Villages", "Fifty Shades"), but
-"Area fifty one", "Forever Twenty One" and "Twenty people came" convert. Custom vocabulary
+"Area fifty one", "Forever Twenty One" and "Twenty people came" convert. Engine-written pound amounts (`£30`, `£1`, `£2.50`, `£1,200`, `£30 million`) are written
+back in words with the number kept in digits (`30 pounds`, `1 pound`, `2.50 pounds`,
+`1,200 pounds`, `30 million pounds`) whenever the iPhone's region does not use the pound
+sterling (`Locale.current.currency` is not `GBP`). In a `GBP` region, `£30` stays as money
+except right after a weight word (`lose`/`loses`/`lost`/`losing`,
+`gain`/`gains`/`gained`/`gaining`, `weigh`/`weighs`/`weighed`/`weighing`, and
+`put on`/`puts on`/`putting on`, case-insensitive, with up to two modifiers — `about`,
+`around`, `over`, `under`, `nearly`, `almost`, `roughly`, `approximately`, `exactly`,
+`just`, `only`, `maybe`, `probably`, `easily`, `another`, `back`, `like`, `well`, `right`,
+or `up to`, `close to`, `at least`, `at most`, `more than`, `less than` — between, plus a
+chained `to`/`or` range right after a rewritten weight). It runs under the same English,
+non-Verbatim, and Numbers as digits rules (and again if English cleanup tagging writes
+`£`), and leaves alone any `£` amount matched by Custom vocabulary or Word replacements.
+Custom vocabulary
 and learned words are never converted (`protectedTerms`, matched word by word without
-case): adding "Five Guys" or "Twenty One Pilots" keeps them, the fix for brands the engine
-writes in lower case, which no rule can tell from a count. Not yet: "one" alone ("one of them", "no one", "one more"), times and prices
+case): adding "Five Guys", "Twenty One Pilots" or "£30" keeps them, the fix for brands or
+amounts no rule can tell apart. Not yet: "one" alone ("one of them", "no one", "one more"), times and prices
 without a marker ("three thirty", "four ninety nine", "twelve fifty"), ranges and scores
 without a unit ("eight to twelve", "three to one"), fractions, ordinals outside dates
 ("finished first", "twenty first floor", "a second"), small numbers before anything else

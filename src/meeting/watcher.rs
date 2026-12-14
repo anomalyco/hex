@@ -2501,6 +2501,7 @@ mod tests {
             site: None,
             application_name: None,
             call: None,
+            web_app: None,
         }
     }
 
@@ -2602,6 +2603,36 @@ mod tests {
         assert_eq!(start.title, "Roadmap room");
         assert_eq!(start.meeting.title_source, meeting::TitleSource::Call);
         assert_eq!(start.meeting.calendar.unwrap().title, "design sync");
+    }
+
+    /// A browser call labelled after the Teams web app that started its
+    /// browser still takes the calendar meeting's title (#3872).
+    #[test]
+    fn a_web_app_labelled_browser_call_takes_the_calendar_title() {
+        let mut teams = happening_now("design sync");
+        teams.link = Some(crate::calendar::CallLink {
+            provider: CallProvider::Teams,
+            url: "https://teams.microsoft.com/l/meetup-join/1".into(),
+        });
+        let reminders = Reminders {
+            meetings: vec![teams],
+            ..Reminders::default()
+        };
+        let candidate = MeetingCandidate {
+            key: "meeting-chrome".into(),
+            title: MeetingSource::BrowserCall.label().into(),
+            source: MeetingSource::BrowserCall,
+            application: Some("com.google.Chrome".into()),
+            named: false,
+            site: None,
+            application_name: Some("Google Chrome".into()),
+            call: None,
+            web_app: Some("Microsoft Teams".into()),
+        };
+        let start = reminders.start_for(&candidate);
+        assert_eq!(start.title, "design sync");
+        assert_eq!(start.meeting.title.as_deref(), Some("design sync"));
+        assert_eq!(start.meeting.title_source, meeting::TitleSource::Calendar);
     }
 
     #[test]

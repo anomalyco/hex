@@ -100,11 +100,7 @@ pub(super) fn ensure_system_audio() -> Result<()> {
 }
 
 pub(crate) fn reveal(path: &Path) {
-    if let Err(error) = std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
-        .spawn()
-    {
+    if let Err(error) = rune::reveal_path(path) {
         tracing::error!(%error, "could not reveal the file");
     }
 }
@@ -112,10 +108,7 @@ pub(crate) fn reveal(path: &Path) {
 /// Opens the folder `path` itself in Finder, rather than selecting it in its
 /// parent.
 pub(crate) fn open_folder(path: &Path) {
-    if let Err(error) = std::process::Command::new("/usr/bin/open")
-        .arg(path)
-        .spawn()
-    {
+    if let Err(error) = rune::open_path(path) {
         tracing::error!(%error, "could not open meeting folder");
     }
 }

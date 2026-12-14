@@ -85,6 +85,23 @@ impl PacketSink {
         self.deliver(sample_rate, samples, pts_us, muted, true);
     }
 
+    /// [`Self::send`] for a source that knows when its stream restarted:
+    /// `resumed` marks the first packet after the source opened or swapped,
+    /// so the writer pads the break before it however short.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn send_stream(&self, sample_rate: u32, samples: Vec<f32>, resumed: bool) {
+        let arrival_us = self.elapsed_us();
+        self.deliver_at(
+            sample_rate,
+            samples,
+            None,
+            microphone_muted(),
+            true,
+            arrival_us,
+            resumed,
+        );
+    }
+
     /// [`Self::send`] for a chunk the input stream timed: placed on the
     /// shared clock by when it was captured, so chunks that queued while the
     /// source's loop was busy are not mistaken for an outage.
@@ -96,6 +113,9 @@ impl PacketSink {
         clock: &mut CaptureClock,
     ) {
         let arrival_us = clock.arrival_us(captured, self.elapsed_us());
+        // An empty push (the resampler still filling) delivers nothing, so it
+        // leaves the stream's first packet to the next chunk.
+        let resumed = !samples.is_empty() && clock.starts_stream();
         self.deliver_at(
             sample_rate,
             samples,
@@ -103,6 +123,7 @@ impl PacketSink {
             microphone_muted(),
             true,
             arrival_us,
+            resumed,
         );
     }
 
@@ -121,9 +142,18 @@ impl PacketSink {
         observe: bool,
     ) {
         let arrival_us = self.elapsed_us();
-        self.deliver_at(sample_rate, samples, pts_us, muted, observe, arrival_us);
+        self.deliver_at(
+            sample_rate,
+            samples,
+            pts_us,
+            muted,
+            observe,
+            arrival_us,
+            false,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn deliver_at(
         &self,
         sample_rate: u32,
@@ -132,6 +162,7 @@ impl PacketSink {
         muted: bool,
         observe: bool,
         arrival_us: u64,
+        resumed: bool,
     ) {
         if samples.is_empty() {
             return;
@@ -160,6 +191,7 @@ impl PacketSink {
             position: 0,
             sample_rate,
             samples,
+            resumed,
         };
         if matches!(self.sender.try_send(packet), Err(TrySendError::Full(_))) {
             self.drops.fetch_add(1, Ordering::Relaxed);

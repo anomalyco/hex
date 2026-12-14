@@ -513,8 +513,7 @@ pub(crate) fn run(
     );
     server.serve(published.clone(), control.clone());
     let tray =
-        crate::linux::tray::start(host.clone(), published.clone(), control.clone(), shutdown)
-            .map(Arc::new);
+        crate::linux::tray::start(host.clone(), published.clone(), control.clone(), shutdown);
     linux_service::notify("READY=1");
     tracing::info!(pid = std::process::id(), "Hex instance ready");
 

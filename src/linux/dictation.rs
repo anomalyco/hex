@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,7 @@ use crate::transcription::local_transcriber::LocalTranscriber;
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(20);
 
+mod finish;
 mod gap;
 mod output;
 mod shortcuts;
@@ -45,6 +46,7 @@ use super::dictation_helpers::{
     microphone_input, readiness_message, reconcile_idle_microphone, released_label, start_capture,
     start_service_capture, start_service_capture_after_burst, stream_when_due,
 };
+use finish::{Salvaged, salvage_capture, submit_capture};
 use gap::{ChunkStep, StreamClock, chunk_step};
 pub(crate) use output::DictationOutput;
 use shortcuts::{reregister, shortcuts};
@@ -72,6 +74,10 @@ struct Job {
     /// Labs › Stop phrase: the words its capture ended with, read when the
     /// phrase was heard and removed from the transcript before processing.
     stop_phrase: Option<String>,
+    /// The microphone stopped mid-dictation: the audio heard before the loss
+    /// is copied, never pasted, since whatever stopped it may have taken
+    /// focus (#3939).
+    salvaged: bool,
 }
 
 enum OutputJob {
@@ -266,7 +272,12 @@ pub(crate) fn run(
                     EMPTY_TRANSCRIPT_ERROR, InsertPlan, InsertResult, OutputTarget,
                     PreparedTranscript, prepare_transcript,
                 };
-                let target = OutputTarget::from_flavour(job.flavour, kind == OutputKind::Printed);
+                let target =
+                    match OutputTarget::from_flavour(job.flavour, kind == OutputKind::Printed) {
+                        OutputTarget::Paste if job.salvaged => OutputTarget::CopyOnlyPaste,
+                        OutputTarget::RawPaste if job.salvaged => OutputTarget::RawCopyOnlyPaste,
+                        target => target,
+                    };
                 let text = match prepare_transcript(
                     transcribed.text,
                     job.stop_phrase.as_deref(),
@@ -322,6 +333,7 @@ pub(crate) fn run(
                 };
                 let mut context = job.context.finish();
                 context.transcription_model = transcribed.model;
+                context.heard_language = transcribed.language;
                 output_settings.deliver(
                     text,
                     target,
@@ -1232,7 +1244,8 @@ pub(crate) fn run(
             RecoveringAudioInputEvent::Interrupted => {
                 timeline.restart();
                 clock.reset();
-                last_captured_through = None;
+                // The end of the audio a recording heard before the loss.
+                let captured_through = last_captured_through.take();
                 // A release still in its tail finishes with the audio it has.
                 if let Some(finish) = &mut finishing {
                     finish.release.stop_waiting();
@@ -1265,7 +1278,6 @@ pub(crate) fn run(
                     lost = true;
                 } else if capture.is_recording() && finishing.is_none() {
                     let tentative = capture.tentative_start().is_some();
-                    capture.cancel();
                     typing::cancel(&mut active_typing);
                     feedback::retract_start();
                     suppressor.restore();
@@ -1273,10 +1285,35 @@ pub(crate) fn run(
                         // A capture that has not passed the hold threshold
                         // would be discarded as a short tap anyway: reopen for
                         // the same press.
+                        capture.cancel();
                         start_pending = true;
                     } else {
-                        events.dictation(DictationPhase::Cancelled, "")?;
-                        lost = true;
+                        // The audio heard before the loss is kept (#3939):
+                        // transcribed, kept in History and Paste last
+                        // dictation, and copied instead of pasted. Only a
+                        // capture with nothing worth keeping fails.
+                        let reads_page =
+                            crate::dictation::modes::uses_page(&settings.dictation_processing)
+                                || settings.labs.voice_prompt;
+                        let salvaged = match captured_through {
+                            Some(through) => salvage_capture(
+                                &mut capture,
+                                through,
+                                &engine,
+                                &jobs,
+                                &mut events,
+                                &mut pending,
+                                recording_flavour,
+                                recording_by_shortcut,
+                                reads_page,
+                            )?,
+                            None => Salvaged::Nothing,
+                        };
+                        if salvaged == Salvaged::Nothing {
+                            capture.cancel();
+                            events.dictation(DictationPhase::Cancelled, "")?;
+                            lost = true;
+                        }
                     }
                 }
                 if discard_pending {
@@ -1369,89 +1406,6 @@ pub(crate) fn run(
     }
     println!("Stopped.");
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn submit_capture(
-    capture: &mut DictationCapture,
-    ended_at: CaptureInstant,
-    tail: Duration,
-    engine: &TranscriptionEngine,
-    jobs: &SyncSender<OutputJob>,
-    events: &mut EventLog,
-    pending: &mut usize,
-    print: Option<PrintReply>,
-    flavour: crate::dictation::DictationFlavour,
-    by_shortcut: bool,
-    typing: &mut Option<CaptureTyping>,
-    context: crate::linux::context::PendingContext,
-    stop_phrase: Option<String>,
-) -> Result<bool> {
-    // A discarded capture drops this guard without starting or ending a
-    // session; a transcribed one moves it into the job.
-    let typing = typing.take();
-    let no_speech = |print: Option<PrintReply>| {
-        if let Some(print) = print {
-            print.send(PrintedTranscript::NoSpeech);
-        }
-    };
-    match capture.finish_with_tail(ended_at, tail) {
-        Finish::Discard => {
-            // A short tap or chord withdraws the start tone of its press.
-            feedback::retract_start();
-            no_speech(print);
-            events.dictation(DictationPhase::Discarded, "")?
-        }
-        Finish::Transcribe(clip) if clip.is_near_silent() => {
-            let silent = clip.is_digital_silence();
-            no_speech(print);
-            events.dictation(DictationPhase::Discarded, "")?;
-            return Ok(silent);
-        }
-        Finish::Transcribe(mut clip) => {
-            let audio_ms = clip.duration_ms();
-            let mut stream = clip.take_stream();
-            let pause_chunks = clip.take_pause_chunks();
-            let samples = clip.into_transcription_samples();
-            let language = engine
-                .held_selection()
-                .unwrap_or_else(|| crate::app_settings::transcription_selection().1)
-                .language;
-            if let Some(stream) = &mut stream {
-                stream.set_punctuates_downstream(crate::dictation::cleanup::will_punctuate(
-                    !flavour.raw(),
-                    &language,
-                ));
-            }
-            let recording = crate::history::Recording::keep(&samples);
-            let job = OutputJob::Dictation(Box::new(Job {
-                transcript: engine.finish(stream, pause_chunks, samples)?,
-                context,
-                audio_ms,
-                language,
-                recording,
-                print,
-                flavour,
-                typing: typing.map(|CaptureTyping { session, .. }| session),
-                by_shortcut,
-                stop_phrase,
-            }));
-            match jobs.try_send(job) {
-                Ok(()) => {
-                    *pending += 1;
-                    events.dictation(DictationPhase::Transcribing, "")?;
-                }
-                Err(TrySendError::Full(_)) => {
-                    // The dropped job's session guard cancels its preedit.
-                    fail(events, "dictation queue is full")?;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    return Err(eyre!("dictation worker is unavailable"));
-                }
-            }
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]
@@ -1800,6 +1754,53 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, Command::Cancel { .. }))
         );
+        drop(events);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_microphone_lost_mid_hold_keeps_the_audio_heard_before_it() {
+        let (engine, _commands) = TranscriptionEngine::for_test();
+        let (mut events, path) = event_log();
+        let (jobs, queued) = mpsc::sync_channel(2);
+        let mut pending = 0;
+        let mut salvage = |capture: &mut DictationCapture, through| {
+            salvage_capture(
+                capture,
+                through,
+                &engine,
+                &jobs,
+                &mut events,
+                &mut pending,
+                crate::dictation::DictationFlavour::Normal,
+                true,
+                false,
+            )
+            .unwrap()
+        };
+
+        // Two seconds of speech become one copy-only job (#3939).
+        let mut capture = DictationCapture::new(16_000);
+        let through = record(&mut capture, &engine, false, 2);
+        assert_eq!(salvage(&mut capture, through), Salvaged::Job);
+        assert!(!capture.is_recording());
+        let Ok(OutputJob::Dictation(job)) = queued.try_recv() else {
+            panic!("a salvaged dictation job");
+        };
+        assert_eq!(job.audio_ms, 2_000);
+        assert!(job.salvaged && job.by_shortcut && job.print.is_none());
+        assert!(job.typing.is_none());
+
+        // A silent capture has nothing worth keeping.
+        let mut silent = DictationCapture::new(16_000);
+        let start = capture_time();
+        start_capture(&mut silent, start, PRE_ROLL, || {});
+        let through = start + Duration::from_secs(2);
+        silent.ingest(&[0.0; 32_000], through);
+        silent.become_intentional(through);
+        assert_eq!(salvage(&mut silent, through), Salvaged::Nothing);
+        assert!(queued.try_recv().is_err());
+        assert_eq!(pending, 1);
         drop(events);
         let _ = std::fs::remove_file(path);
     }

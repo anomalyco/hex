@@ -70,8 +70,10 @@ enum Snooze {
     /// The call's recording stopped (#1113): snoozed until absent for
     /// [`CALL_ENDED_AFTER`].
     Stopped(SnoozedCall),
-    /// The Ask capsule closed unanswered on timeout (#1267): snooze ends as
-    /// soon as the call leaves the microphone.
+    /// The Ask capsule closed unanswered on timeout (#1267): snooze ends once
+    /// the call has left the microphone for [`CALL_ENDED_AFTER`], so joining
+    /// after a pre-join screen offers again but a microphone that drops one
+    /// check (a device switch) cannot re-offer the same call (#3873).
     TimedOut(SnoozedCall),
 }
 
@@ -107,8 +109,7 @@ impl Snooze {
         match self {
             Self::Clear => None,
             Self::Offered { .. } | Self::Kept(_) => Some(ABSENT_FOR_RESET),
-            Self::Stopped(_) => Some(CALL_ENDED_AFTER),
-            Self::TimedOut(_) => Some(Duration::ZERO),
+            Self::Stopped(_) | Self::TimedOut(_) => Some(CALL_ENDED_AFTER),
         }
     }
 }

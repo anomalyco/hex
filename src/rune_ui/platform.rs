@@ -512,15 +512,11 @@ impl PlatformState {
     /// Adopts what the window host's login item reported: `None` where the
     /// host has no such row (it stays unavailable), an error beside the last
     /// known state.
-    pub(super) fn set_login_item(&mut self, result: Option<Result<bool, String>>) {
+    pub(super) fn set_login_item(&mut self, result: Option<Result<LoginItemStatus, String>>) {
         match result {
             None => {}
-            Some(Ok(enabled)) => {
-                self.login_item = Some(if enabled {
-                    LoginItemStatus::Enabled
-                } else {
-                    LoginItemStatus::Disabled
-                });
+            Some(Ok(status)) => {
+                self.login_item = Some(status);
                 self.login_item_error = None;
             }
             Some(Err(error)) => {
@@ -710,6 +706,7 @@ pub(super) enum PlatformRequest {
     SystemAudio,
     SetLaunchAtLogin(bool),
     OpenLoginItemSettings,
+    RefreshLoginItem,
     InstallHexMicrophone,
     UninstallHexMicrophone,
     Meeting(MeetingRequest),
@@ -846,6 +843,10 @@ impl PlatformHost {
                     )
                     .map_err(|error| format!("{error:#}"))?;
                 }
+                if request == PlatformRequest::OpenLoginItemSettings {
+                    crate::desktop::opencode_catalog::open_url("ms-settings:startupapps")
+                        .map_err(|error| format!("{error:#}"))?;
+                }
                 if let PlatformRequest::Scrawl(request) = request {
                     scrawl_request(request);
                 }
@@ -891,6 +892,20 @@ impl PlatformHost {
 
     pub(super) fn is_fixture(&self) -> bool {
         matches!(self, Self::Fixture(_))
+    }
+
+    /// Re-reads Launch at login from the OS (non-blocking worker refresh on
+    /// macOS, direct registry/autostart read on Windows and Linux). Fixtures
+    /// keep their scripted state untouched.
+    pub(super) fn refresh_login_item(&mut self, state: &mut PlatformState) {
+        match self {
+            Self::Local(_) => state.set_login_item(super::host::launch_at_login()),
+            Self::Native(host) => {
+                state.login_item_checking = true;
+                let _ = host.send(PlatformRequest::RefreshLoginItem);
+            }
+            Self::Fixture(_) => {}
+        }
     }
 }
 

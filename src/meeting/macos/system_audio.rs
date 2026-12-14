@@ -100,6 +100,9 @@ pub(super) struct ProcessTapSource {
     route_checked: Instant,
     resample: Option<To16k>,
     tap_failures: Arc<AtomicU32>,
+    /// Set when a tap opens or swaps in: its first packet follows a break,
+    /// which the track writer pads however short (#3926).
+    resumed: bool,
 }
 
 // SAFETY: The Core Audio object IDs, IOProc handle, and listener blocks are
@@ -147,6 +150,7 @@ impl ProcessTapSource {
             route_checked: now,
             resample: None,
             tap_failures,
+            resumed: false,
         };
         match source.list() {
             Listing::Present(recorded) => source.open(recorded)?,
@@ -224,6 +228,7 @@ impl ProcessTapSource {
         self.watchdog.reset_for_new_tap(now);
         self.playback_checked = None;
         self.listeners.watch_device(self.target_device_id());
+        self.resumed = true;
         tracing::info!(scope = ?self.scope, rate, "system audio tap started");
         Ok(())
     }
@@ -247,7 +252,15 @@ impl ProcessTapSource {
         let Some(resample) = self.resample.as_mut() else {
             return;
         };
-        sink.send(SAMPLE_RATE, resample.push(&self.drain_buf), None);
+        let samples = resample.push(&self.drain_buf);
+        self.send(sink, samples);
+    }
+
+    /// Delivers drained audio, marking the first packet after a tap opened or
+    /// swapped in. An empty push delivers nothing and keeps the mark.
+    fn send(&mut self, sink: &PacketSink, samples: Vec<f32>) {
+        let resumed = !samples.is_empty() && std::mem::take(&mut self.resumed);
+        sink.send_stream(SAMPLE_RATE, samples, resumed);
     }
 
     fn rebuild(&mut self, recorded: Recorded, sink: &PacketSink) -> Result<()> {
@@ -291,6 +304,9 @@ impl ProcessTapSource {
         self.watchdog.reset_for_new_tap(now);
         self.playback_checked = None;
         self.listeners.watch_device(target_device);
+        // The old tap's audio was flushed above; what the new ring held was
+        // discarded, so its first packet follows a break.
+        self.resumed = true;
         tracing::info!(scope = ?self.scope, rate, "system audio tap refreshed");
         Ok(())
     }
@@ -478,10 +494,11 @@ impl LiveSource for ProcessTapSource {
                 let Some(resample) = self.resample.as_mut() else {
                     return Err("system audio tap has no resampler".into());
                 };
+                let samples = resample.push(&self.drain_buf);
                 if self.drain_buf.iter().any(|sample| *sample != 0.0) {
                     self.tap_failures.store(0, Ordering::Relaxed);
                 }
-                sink.send(SAMPLE_RATE, resample.push(&self.drain_buf), None);
+                self.send(sink, samples);
             }
         }
         if self.format_error.load(Ordering::Relaxed) {

@@ -230,7 +230,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .role("button")
                 .label(mode.label())
                 .hit()
-                .on_press_tx(press(id))
+                .on_press(press(id))
         }
         // Labs › Unified capture: the pen names the mode it draws in.
         Id::Pen if surface.badge => badge::chip(p, base, shown),
@@ -248,7 +248,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                     .checked(lit)
                     .help(tr("Draw"))
                     .hit()
-                    .on_press_tx(press(id)),
+                    .on_press(press(id)),
             )
         }
         // Beside the pen: Area, Window, Screen and iPhone on demand, so
@@ -259,7 +259,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .label(tr("Source"))
                 .help(tr("Source"))
                 .hit()
-                .on_press_tx(press(id)),
+                .on_press(press(id)),
         ),
         // Stop: a filled square, Finish's icon.
         Id::Finish => {
@@ -273,7 +273,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                     .label(tr("Stop"))
                     .help(tr("Stop"))
                     .hit()
-                    .on_press_tx(press(id)),
+                    .on_press(press(id)),
             )
         }
         // Cancel: ✕, which asks before discarding.
@@ -283,7 +283,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .label(tr("Discard"))
                 .help(tr("Discard"))
                 .hit()
-                .on_press_tx(press(id)),
+                .on_press(press(id)),
         ),
         Id::Record => {
             let name = tr("Record");
@@ -297,7 +297,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .role("button")
             .label(name)
             .hit()
-            .on_press_tx(press(id))
+            .on_press(press(id))
         }
         Id::Keep => {
             let name = surface::keep_label();
@@ -305,7 +305,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .role("button")
                 .label(name)
                 .hit()
-                .on_press_tx(press(id))
+                .on_press(press(id))
         }
         // Destructive, so the danger ink on the neutral chip, never the
         // accent.
@@ -318,14 +318,14 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .role("button")
             .label(surface::discard_label())
             .hit()
-            .on_press_tx(press(id)),
+            .on_press(press(id)),
         Id::Close => base.child(
             button_box(p, BUTTON_H)
                 .child(close_glyph(p))
                 .role("button")
                 .label(tr("Close"))
                 .hit()
-                .on_press_tx(press(id)),
+                .on_press(press(id)),
         ),
         Id::Lead => {
             let lead = placed(el(), shown)
@@ -373,7 +373,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                     .label(format!("{} · {}", shown.ident, tr("Inspect")))
                     .help(tr("Open the annotation"))
                     .hit()
-                    .on_press_tx(press(Id::Inspect));
+                    .on_press(press(Id::Inspect));
             }
             done.role("text").label(shown.ident.clone())
         }
@@ -395,7 +395,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .role("button")
             .label(surface::undo_label())
             .hit()
-            .on_press_tx(press(id))
+            .on_press(press(id))
         }
         // The destination: two buttons side by side, 4 pt apart, with no
         // rule between them. Quick-send is the filled one; ⌄ is a quieter
@@ -431,7 +431,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                     tr_fill("Send to {}", &shown.ident)
                 })
                 .hit()
-                .on_press_tx(press(if queued { Id::More } else { Id::QuickSend }))
+                .on_press(press(if queued { Id::More } else { Id::QuickSend }))
                 .child(rune::icon(glyph, surface::SEND_ICON).color(p.muted()))
                 .child(label(&shown.ident, medium(), p.text()));
             if let Some(tip) = help {
@@ -453,7 +453,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .label(tr("Send to…"))
                 .help(tr("Choose another session"))
                 .hit()
-                .on_press_tx(press(Id::More))
+                .on_press(press(Id::More))
                 .child(
                     rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0).color(p.muted()),
                 );
@@ -483,7 +483,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .label(shown.ident.clone())
             .checked(lit)
             .hit()
-            .on_press_tx(press(id))
+            .on_press(press(id))
         }
         Id::Search => {
             let keys = chord(&surface::shortcut_keycaps());
@@ -499,7 +499,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .label(help.clone())
             .help(help)
             .hit()
-            .on_press_tx(press(id))
+            .on_press(press(id))
         }
         // A permission helper's Annotate action: a filled button, as Allow
         // is, its keycaps inside it.
@@ -521,7 +521,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .role("button")
             .label(shown.ident.clone())
             .hit()
-            .on_press_tx(press(id))
+            .on_press(press(id))
         }
         Id::Ask if shown.active => base
             .child(
@@ -532,8 +532,8 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .role("button")
             .label(shown.ident.clone())
             .hit()
-            .on_press_tx(press(id)),
-        Id::Ask => keyed(p, base, boxed(shown), &[], &shown.ident, medium()).on_press_tx(press(id)),
+            .on_press(press(id)),
+        Id::Ask => keyed(p, base, boxed(shown), &[], &shown.ident, medium()).on_press(press(id)),
         // The line's one worded action: a filled button the height of the
         // icon buttons beside it, so the three are one row of boxes 6 pt
         // apart and 6 pt in from the walls. The chip around it is its target.
@@ -547,7 +547,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
             .label(shown.ident.clone())
             .help(tr("Paste into the current field"))
             .hit()
-            .on_press_tx(press(id)),
+            .on_press(press(id)),
         Id::Inspect => base.child(
             button_box(p, BUTTON_H)
                 .child(mark(id, 16.0, p.muted()))
@@ -555,7 +555,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
                 .label(tr("Inspect"))
                 .help(tr("Open the annotation"))
                 .hit()
-                .on_press_tx(press(id)),
+                .on_press(press(id)),
         ),
         // Rows and popover actions live outside the capsule bar.
         Id::Row(_)
