@@ -38,15 +38,25 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
     let folder = ui.settings.screenshots.folder();
     let label = folder_label(&folder);
     let open_at = folder;
+    let mut shortcut = keys_button(ui, p, ShortcutTarget::Screenshot);
+    // Another Hex action may have claimed the chord while the Lab was off.
+    if ui.settings.labs.screenshots && ui.settings.active_screenshot_hotkey().is_none() {
+        shortcut = row()
+            .key("control")
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(tr("Already in use"))
+                    .key("screenshot-shortcut-conflict")
+                    .font(DESCRIPTION)
+                    .color(p.danger()),
+            )
+            .child(shortcut);
+    }
     let mut body = col()
         .key("screenshots")
         .gap(12.0)
-        .child(fact(
-            p,
-            "screenshot-shortcut",
-            tr("Shortcut"),
-            keys_button(ui, p, ShortcutTarget::Screenshot),
-        ))
+        .child(fact(p, "screenshot-shortcut", tr("Shortcut"), shortcut))
         .child(fact(
             p,
             "screenshot-record-shortcut",
@@ -408,4 +418,32 @@ fn fact(p: Paint, key: &str, label: &str, value: El) -> El {
 
 fn open_keyboard_settings() {
     crate::screenshots::system_shortcut::open_settings();
+}
+
+#[test]
+fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
+    use crate::rune_ui::{SCENES, mac_fixture, offscreen, view};
+
+    let mut ui = mac_fixture();
+    SCENES
+        .iter()
+        .find(|(name, _)| *name == "mac-labs-screenshots")
+        .unwrap()
+        .1(&mut ui);
+    ui.settings.capture.enabled = true;
+    let original = ui.settings.capture.hotkey.clone();
+    ui.settings.capture.hotkey = ui.settings.screenshots.hotkey.clone();
+    let fonts =
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(ui, view, (980.0, 2000.0), rune::Env::new(true, 2.0), fonts);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("screenshot-shortcut-conflict").is_some());
+
+    rt.update(|ui, _| ui.settings.capture.hotkey = original);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("screenshot-shortcut-conflict").is_none());
+    assert!(rt.find("screenshot-shortcut").is_some());
 }
