@@ -675,6 +675,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // calendar read.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::CalendarMenu, Some(&CLOCK)));
+            // macOS's calendar read leaves the user's unanswered invitations out.
+            rows.push(row(Feature::HideUnansweredInvites, None));
         }
         // Windows' UI Automation reader finds the Google Meet app's window.
         if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {

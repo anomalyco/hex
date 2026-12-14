@@ -699,6 +699,17 @@
       "title": "Upcoming meetings in menu bar"
     },
     {
+      "added": "2026-12-14",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "hide-unanswered-invites",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
+      "title": "Hide unanswered invitations"
+    },
+    {
       "added": "2026-11-09",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",

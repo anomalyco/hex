@@ -518,6 +518,9 @@ pub struct LabsSettings {
     /// end time and title; choosing one with a call link opens it (macOS,
     /// with Meetings on and a calendar connected).
     pub calendar_menu: bool,
+    /// Calendar invitations the user hasn't answered stay out of upcoming
+    /// meetings, reminders, and call matching (macOS, issue 4026).
+    pub hide_unanswered_invites: bool,
     /// The menu bar offers Pause Hex, which makes every capture shortcut
     /// inert until Resume (macOS).
     pub pause_menu: bool,
@@ -801,6 +804,7 @@ impl Default for LabsSettings {
             app_model_switching: false,
             model_switch_shortcut: false,
             calendar_menu: false,
+            hide_unanswered_invites: false,
             pause_menu: false,
             dictation_menu: false,
             voice_prompt: false,

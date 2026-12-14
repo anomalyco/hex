@@ -110,6 +110,9 @@ pub struct CalendarEvent {
     pub cancelled: bool,
     /// The user declined the invitation.
     pub declined: bool,
+    /// The user was invited and hasn't answered yet.
+    #[serde(default)]
+    pub pending: bool,
     /// Everyone else invited, by name.
     pub attendees: Vec<String>,
     pub location: Option<String>,
@@ -267,11 +270,18 @@ pub fn is_meeting(event: &CalendarEvent) -> bool {
     event.attendees.iter().any(|name| !name.trim().is_empty()) || call_link(event).is_some()
 }
 
-/// The included meetings among `events`, soonest first.
-pub fn meetings(events: &[CalendarEvent], includes: impl Fn(&str) -> bool) -> Vec<CalendarMeeting> {
+/// The included meetings among `events`, soonest first. `skip_unanswered`
+/// also leaves out invitations the user hasn't answered (Labs › Hide
+/// unanswered invitations).
+pub fn meetings(
+    events: &[CalendarEvent],
+    skip_unanswered: bool,
+    includes: impl Fn(&str) -> bool,
+) -> Vec<CalendarMeeting> {
     let mut meetings = events
         .iter()
         .filter(|event| includes(&event.calendar) && is_meeting(event))
+        .filter(|event| !(skip_unanswered && event.pending))
         .map(CalendarMeeting::from_event)
         .collect::<Vec<_>>();
     meetings.sort_by_key(|meeting| meeting.start_ms);
@@ -656,7 +666,8 @@ mod native {
     /// one bounded EventKit read. Call it off the main and audio threads.
     pub fn read_meetings(settings: &CalendarSettings, now_ms: i64) -> Result<Vec<CalendarMeeting>> {
         let events = events(now_ms - LATE_GRACE_MS, now_ms + LOOKAHEAD_MS)?;
-        Ok(super::meetings(&events, |calendar| {
+        let skip_unanswered = crate::labs::hide_unanswered_invites();
+        Ok(super::meetings(&events, skip_unanswered, |calendar| {
             settings.includes(calendar)
         }))
     }
@@ -844,13 +855,37 @@ mod tests {
     }
 
     #[test]
+    fn unanswered_invitations_are_skipped_only_when_asked() {
+        let mut unanswered = event("Invite");
+        unanswered.pending = true;
+        let answered = event("Sync");
+        let ids = |skip| {
+            meetings(&[unanswered.clone(), answered.clone()], skip, |_| true)
+                .into_iter()
+                .map(|meeting| meeting.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false), ["Invite", "Sync"]);
+        assert_eq!(ids(true), ["Sync"]);
+    }
+
+    #[test]
+    fn events_without_a_pending_field_still_decode() {
+        let event: CalendarEvent = serde_json::from_str(
+            r#"{"id":"a","calendar":"c","title":"t","startMs":0,"endMs":1,"allDay":false,"free":false,"cancelled":false,"declined":false,"attendees":[]}"#,
+        )
+        .unwrap();
+        assert!(!event.pending);
+    }
+
+    #[test]
     fn excluded_calendars_are_left_out_and_meetings_sort_by_start() {
         let mut later = event("Later");
         later.start_ms += (60 * MINUTE) as f64;
         later.end_ms += (60 * MINUTE) as f64;
         let mut personal = event("Dentist");
         personal.calendar = "personal".into();
-        let found = meetings(&[later, event("Sooner"), personal], |calendar| {
+        let found = meetings(&[later, event("Sooner"), personal], false, |calendar| {
             calendar != "personal"
         });
         let titles = found
@@ -1366,7 +1401,7 @@ mod tests {
         let mut personal = event("Personal sync");
         personal.calendar = "personal".into();
         personal.url = Some("https://zoom.us/j/81234567890".into());
-        let included = meetings(&[personal], |calendar| calendar != "personal");
+        let included = meetings(&[personal], false, |calendar| calendar != "personal");
         assert!(included.is_empty());
         assert_eq!(
             matched(&included, 101 * MINUTE, Some(CallProvider::Zoom)),
