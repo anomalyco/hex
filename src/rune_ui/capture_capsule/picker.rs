@@ -18,6 +18,7 @@
 mod badge_layout;
 pub(crate) mod bar_place;
 mod canvas;
+mod frozen;
 #[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
 mod presentation;
@@ -41,6 +42,7 @@ pub(super) use self::canvas::desk;
 pub(super) use self::canvas::dim;
 pub(crate) use self::canvas::view;
 pub(super) use self::canvas::{DimStyle, badge_pill};
+pub(crate) use self::frozen::FrozenDisplay;
 use super::flow::{Action, Mode};
 use crate::capture_host::CaptureTarget;
 
@@ -273,6 +275,9 @@ pub(crate) struct Aim {
     pub(crate) mode: Mode,
     /// The display, in global points.
     pub(crate) display: [f32; 4],
+    /// The display's id, so a frame frozen at open matches only its own
+    /// display.
+    pub(crate) display_id: Option<u32>,
     /// Front to back, in global points; `None` while they load.
     pub(crate) windows: Option<Vec<Window>>,
     /// The pointer and a drag's start, in the display's points.
@@ -492,6 +497,9 @@ pub(crate) struct PickerState {
     /// What the capsule picks; `None` closes the picker.
     want: Option<Mode>,
     aim: Option<Aim>,
+    /// The display a still shot froze at open, drawn behind Area and Full
+    /// screen picks.
+    frozen: Option<frozen::FrozenDisplay>,
     scene: Scene,
     /// Where an empty target closes onto, and grows from.
     rest: [f32; 2],
@@ -533,6 +541,7 @@ impl PickerState {
         Self {
             want: None,
             aim: None,
+            frozen: None,
             scene: Scene::default(),
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
@@ -597,6 +606,15 @@ impl PickerState {
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn aim(&self) -> Option<&Aim> {
         self.aim.as_ref()
+    }
+
+    /// The frozen display to draw behind the picker now: a still shot of an
+    /// area or the whole screen, on the display that froze.
+    pub(super) fn frozen_display(&self) -> Option<&frozen::FrozenDisplay> {
+        let aim = self.aim.as_ref()?;
+        let bar = self.unified.as_ref()?;
+        let frozen = self.frozen.as_ref()?;
+        frozen::shown(aim.mode, bar.purpose, aim.display_id, frozen.display_id).then_some(frozen)
     }
 
     /// Moves the scene to the aim. True when it changed.
@@ -784,10 +802,9 @@ impl PickerState {
         pointer: [f32; 2],
         tx: &mut Tx,
     ) -> bool {
-        let fresh = self
-            .aim
-            .as_ref()
-            .is_none_or(|aim| aim.display != display || aim.scale != space.scale);
+        let fresh = self.aim.as_ref().is_none_or(|aim| {
+            aim.display_id != display_id || aim.display != display || aim.scale != space.scale
+        });
         if !fresh {
             return false;
         }
@@ -803,6 +820,7 @@ impl PickerState {
         self.aim = Some(Aim {
             mode,
             display,
+            display_id,
             windows,
             pointer: Some(pointer),
             drag: None,
@@ -899,6 +917,7 @@ impl PickerState {
                 if let Some(overlay) = &self.overlay {
                     overlay.set_input(OverlayInput::None);
                 }
+                self.frozen = None;
                 self.clear_shared();
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));
@@ -1309,6 +1328,7 @@ pub(crate) mod tests {
         Aim {
             mode,
             display: [0.0, 0.0, 960.0, 600.0],
+            display_id: Some(1),
             windows: Some(windows()),
             pointer: Some(pointer),
             drag: None,

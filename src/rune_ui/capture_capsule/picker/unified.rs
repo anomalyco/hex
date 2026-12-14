@@ -187,6 +187,7 @@ impl PickerState {
     ) {
         self.session_id = id;
         self.menu_open = false;
+        self.frozen = None;
         self.shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -311,6 +312,19 @@ impl super::PickerOverlay {
             tracing::info!(target: "hex::screenshots",
                 open_ms = opened.elapsed().as_secs_f64() * 1000.0,
                 fast_path, placed = s.aim.is_some(), "screenshot picker staged");
+        });
+    }
+
+    /// Shows the display frozen for session `id` behind the picker if that
+    /// session is still open, replacing an older display's frame.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn set_frozen_if(&self, id: u64, frozen: super::FrozenDisplay) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id != id || s.want.is_none() {
+                return;
+            }
+            s.frozen = Some(frozen);
+            tx.instant();
         });
     }
 

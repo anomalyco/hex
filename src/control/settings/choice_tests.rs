@@ -11,7 +11,8 @@ use crate::app_settings::{
     DictationStyle, ExportSize, HotkeyKey, HotkeySlot, IndicatorPosition,
     KEEP_MICROPHONE_OPEN_SECONDS, MaxResolution, MeetingIndicatorCorner, MeetingPolicy,
     MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingCodec, RecordingQuality,
-    SCREENSHOT_FRAME_RATES, TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
+    SCREENSHOT_FRAME_RATES, ScreenshotFormat, TranscriptionDevice, UNLOAD_IDLE_MINUTES,
+    UpdateChannel,
 };
 
 fn test_rules() -> ShortcutRules {
@@ -111,6 +112,7 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "recording_audio_behavior" => serde_names(&RecordingAudioBehavior::ALL),
             "shortcut_mode" => serde_names(&crate::dictation::ShortcutMode::ALL),
             "screenshots.max_resolution" => serde_names(&MaxResolution::ALL),
+            "screenshots.format" => serde_names(&ScreenshotFormat::ALL),
             "screenshots.quality" => serde_names(&RecordingQuality::ALL),
             "screenshots.record_codec" => serde_names(&RecordingCodec::ALL),
             "screenshots.export_size" => serde_names(&ExportSize::ALL),

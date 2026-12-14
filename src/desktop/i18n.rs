@@ -71,6 +71,7 @@ mod sound_server;
 mod speaker_diarization;
 mod speaker_names;
 mod start_in_menu_bar;
+mod stills;
 mod strings;
 mod style;
 mod text_language;
@@ -360,6 +361,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(menu::TRANSLATIONS)
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
+        .chain(stills::TRANSLATIONS)
         .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
@@ -709,6 +711,7 @@ mod tests {
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
+        include_str!("../rune_ui/labs/screenshots/stills.rs"),
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
         include_str!("../rune_ui/labs/stop_phrase.rs"),

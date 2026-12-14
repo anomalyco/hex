@@ -25,6 +25,7 @@ pub(super) fn entries(
     let sections: &'static [&'static [(&'static str, &'static str)]] = match language {
         Language::French => &[
             FRENCH,
+            super::stills::FRENCH,
             super::agents::FRENCH,
             super::agent_card::FRENCH,
             super::signature::FRENCH,
@@ -82,6 +83,7 @@ pub(super) fn entries(
         ],
         Language::Portuguese => &[
             PORTUGUESE,
+            super::stills::PORTUGUESE,
             super::agents::PORTUGUESE,
             super::agent_card::PORTUGUESE,
             super::signature::PORTUGUESE,
@@ -139,6 +141,7 @@ pub(super) fn entries(
         ],
         Language::Russian => &[
             RUSSIAN,
+            super::stills::RUSSIAN,
             super::agents::RUSSIAN,
             super::agent_card::RUSSIAN,
             super::signature::RUSSIAN,
@@ -196,6 +199,7 @@ pub(super) fn entries(
         ],
         Language::Hungarian => &[
             HUNGARIAN,
+            super::stills::HUNGARIAN,
             super::agents::HUNGARIAN,
             super::agent_card::HUNGARIAN,
             super::signature::HUNGARIAN,
@@ -253,6 +257,7 @@ pub(super) fn entries(
         ],
         Language::Turkish => &[
             TURKISH,
+            super::stills::TURKISH,
             super::agents::TURKISH,
             super::agent_card::TURKISH,
             super::signature::TURKISH,

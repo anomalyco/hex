@@ -1,7 +1,7 @@
 //! The `hex settings` key registry: every key, its kind, the retired names,
 //! and the capability each key needs.
 
-use crate::app_settings::HotkeySlot;
+use crate::app_settings::{HotkeySlot, ScreenshotFormat};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Kind {
@@ -46,6 +46,9 @@ pub(super) struct Key {
     pub(super) optional: bool,
     /// Why it can't be set here, if it can't.
     pub(super) read_only: Option<&'static str>,
+    /// Takes effect only in dev builds: stable keeps the value but reports
+    /// it unavailable and refuses writes.
+    pub(super) dev_build: bool,
     pub(super) about: &'static str,
 }
 
@@ -55,6 +58,7 @@ const fn key(key: &'static str, kind: Kind, about: &'static str) -> Key {
         kind,
         optional: false,
         read_only: None,
+        dev_build: false,
         about,
     }
 }
@@ -65,6 +69,7 @@ const fn optional(key: &'static str, kind: Kind, about: &'static str) -> Key {
         kind,
         optional: true,
         read_only: None,
+        dev_build: false,
         about,
     }
 }
@@ -75,7 +80,16 @@ const fn read_only(key: &'static str, kind: Kind, about: &'static str, why: &'st
         kind,
         optional: false,
         read_only: Some(why),
+        dev_build: false,
         about,
+    }
+}
+
+/// A setting only dev builds offer; stable keeps it but never writes it.
+const fn dev(name: &'static str, kind: Kind, about: &'static str) -> Key {
+    Key {
+        dev_build: true,
+        ..key(name, kind, about)
     }
 }
 
@@ -308,6 +322,46 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: a screen recording also keeps what the computer plays, through the Screen \
          Recording grant it already has; off by default (macOS)",
+    ),
+    dev(
+        "screenshots.format",
+        Kind::Choice(&[ScreenshotFormat::Png.id(), ScreenshotFormat::Jpeg.id()]),
+        "Dev: what a still screenshot is saved as: png (the default) or jpeg at \
+         screenshots.jpeg_quality (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.jpeg_quality",
+        Kind::Integer { min: 1, max: 100 },
+        "Dev: a JPEG screenshot's quality from 1 to 100; 90 by default (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.freeze_screen",
+        Kind::Bool,
+        "Freeze the display while choosing an area or full screen without a timer (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.timer_seconds",
+        Kind::Integer { min: 0, max: 60 },
+        "Dev: seconds before a still screenshot is taken, from 0 to 60; 0 takes it at once \
+         (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.window_wallpaper",
+        Kind::Bool,
+        "Dev: a window screenshot keeps the desktop wallpaper behind it; off by default \
+         (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.window_padding",
+        Kind::Integer { min: 0, max: 128 },
+        "Dev: points of desktop kept around a window screenshot, from 0 to 128; 0 hugs the \
+         window (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.window_shadow",
+        Kind::Bool,
+        "Dev: a window screenshot keeps the window's shadow; off by default (macOS, dev \
+         builds)",
     ),
     key(
         "show_dock_icon",
@@ -829,7 +883,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.screenshots",
         Kind::Bool,
-        "Labs: screenshots.hotkey (command+shift+4) drags out an area or, after space, picks a window; the PNG is copied and saved to screenshots.folder (macOS)",
+        "Labs: screenshots.hotkey (command+shift+4) drags out an area or, after space, picks a window; the image is copied and saved to screenshots.folder (macOS)",
     ),
     key(
         "labs.annotate_replay",

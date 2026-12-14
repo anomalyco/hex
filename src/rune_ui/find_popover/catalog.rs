@@ -474,9 +474,34 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             ("screenshot-shortcut", "Shortcut"),
             ("screenshot-record-shortcut", "Record screen"),
             ("screenshot-folder", "Saves to"),
+            ("screenshot-timer", "Timer"),
+            ("screenshot-freeze-screen", "Freeze screen"),
             ("screenshot-auto-close", "Auto-close screenshot cards"),
         ] {
             add(pane, key, Some(tr("Capture")), tr(label), "");
+        }
+        add(
+            pane,
+            "screenshot-format",
+            Some(tr("Image")),
+            tr("Format"),
+            "PNG, JPEG",
+        );
+        if ui.settings.screenshots.format == crate::app_settings::ScreenshotFormat::Jpeg {
+            add(
+                pane,
+                "screenshot-jpeg-quality",
+                Some(tr("Image")),
+                tr("Quality"),
+                "JPEG",
+            );
+        }
+        for (key, label) in [
+            ("screenshot-window-background", "Background"),
+            ("screenshot-window-padding", "Padding"),
+            ("screenshot-window-shadow", "Window shadow"),
+        ] {
+            add(pane, key, Some(tr("Window screenshots")), tr(label), "");
         }
         if ui.settings.capture_on() {
             for (key, label) in [

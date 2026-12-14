@@ -155,6 +155,10 @@ pub(super) struct Store {
     /// before release saves it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) hud_gap: Option<u16>,
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(super) jpeg_quality_drag: Option<u32>,
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(super) window_padding_drag: Option<u32>,
     /// The lab a `hex://labs/<feature>` link named and when, so its card
     /// shows a focus border for [`FLASH`].
     pub(super) flash: Option<(&'static str, std::time::Instant)>,

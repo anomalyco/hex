@@ -38,7 +38,7 @@ staging from placement there.
 `capture_ms` (ScreenCaptureKit content lookup, capture and RGBA copy), `encode_ms`,
 `write_ms`, `copy_ms`, `thumb_ms` (both box averages, overlapping encode/I/O),
 `show_ms` (Rune image preparation and card enqueue), `total_ms`, `width`, `height`,
-and `png_bytes`. The total includes the screenshot worker's scheduling delay.
+`format`, and `image_bytes`. The total includes the screenshot worker's scheduling delay.
 No paths, image content, window names, or dictated text are included.
 
 The card and clipboard see a completed PNG, atomically published without

@@ -1,5 +1,8 @@
 //! Labs › Screenshots' card while on: its shortcut, where shots go, and a note
-//! while macOS's own screenshot shortcut takes the same keys first.
+//! while macOS's own screenshot shortcut takes the same keys first. On dev's
+//! standalone pane it adds the still-image choices in `stills`.
+
+mod stills;
 
 use std::path::{Path, PathBuf};
 
@@ -81,6 +84,12 @@ fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) ->
         ),
         folder_row(p, &label, open_at),
     ];
+    // The still-image choices belong to the pane, never the Labs card or a
+    // stable build's card.
+    let show_stills = standalone && crate::dev_build::is_dev_build();
+    if show_stills {
+        rows.extend(stills::capture_rows(ui, p));
+    }
     // Dev folds the auto-close setting into this card instead of a card of
     // its own; stable keeps the standalone card and this one as it was.
     if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
@@ -91,6 +100,16 @@ fn settings(ui: &Ui, p: Paint, system_takes_shortcut: bool, standalone: bool) ->
     } else {
         col().key("screenshots").gap(12.0).child(options(p, rows))
     };
+    if show_stills {
+        body = body
+            .child(group(p, "image", tr("Image"), stills::image_rows(ui, p)))
+            .child(group(
+                p,
+                "window-screenshots",
+                tr("Window screenshots"),
+                stills::window_rows(ui, p),
+            ));
+    }
     if let Some(error) = &ui.screenshot_folder.error {
         body = body.child(note("screenshot-folder-error", error, p.danger()));
     } else if let Some((failed, error)) = crate::screenshots::save_error() {
@@ -505,20 +524,35 @@ fn open_keyboard_settings() {
 
 #[cfg(test)]
 fn screenshots_runtime() -> rune::Runtime<Ui> {
+    screenshots_scene("mac-labs-screenshots")
+}
+
+#[cfg(test)]
+fn screenshots_pane_runtime() -> rune::Runtime<Ui> {
+    screenshots_scene("mac-screenshots")
+}
+
+#[cfg(test)]
+fn screenshots_scene(name: &str) -> rune::Runtime<Ui> {
     use crate::rune_ui::{SCENES, mac_fixture, offscreen, view};
 
     let mut ui = mac_fixture();
-    SCENES
-        .iter()
-        .find(|(name, _)| *name == "mac-labs-screenshots")
-        .unwrap()
-        .1(&mut ui);
+    SCENES.iter().find(|(scene, _)| *scene == name).unwrap().1(&mut ui);
     let fonts =
         rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
     let mut rt = offscreen::runtime(ui, view, (980.0, 2000.0), rune::Env::new(true, 2.0), fonts);
     rt.settle_all();
     rt.frame(0.0);
     rt
+}
+
+#[cfg(test)]
+fn tap(rt: &mut rune::Runtime<Ui>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.settle_all();
+    rt.frame(0.0);
 }
 
 #[test]
@@ -546,6 +580,60 @@ fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
     assert_eq!(rt.state.pane, Pane::General);
     let _stable = crate::dev_build::pretend_stable();
     assert!(screenshots_runtime().find("nav-screenshots").is_none());
+}
+
+/// The still-image options live on the standalone pane in dev builds only:
+/// the Labs card keeps its rows, and a stable build keeps the pane's old
+/// settings. Their controls write the saved choices.
+#[test]
+fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
+    use crate::app_settings::ScreenshotFormat;
+
+    let labs = screenshots_runtime();
+    assert!(
+        labs.find("screenshot-format").is_none(),
+        "the Labs card keeps its own rows"
+    );
+
+    let mut rt = screenshots_pane_runtime();
+    for key in [
+        "screenshot-format",
+        "screenshot-timer",
+        "screenshot-freeze-screen",
+        "screenshot-window-background",
+        "screenshot-window-padding",
+        "screenshot-window-shadow",
+    ] {
+        assert!(rt.find(key).is_some(), "{key} on the pane");
+    }
+    assert!(
+        rt.find("screenshot-jpeg-quality").is_none(),
+        "quality waits for JPEG"
+    );
+
+    tap(&mut rt, "screenshot-format-control/segment1");
+    assert_eq!(rt.state.settings.screenshots.format, ScreenshotFormat::Jpeg);
+    assert!(rt.find("screenshot-jpeg-quality").is_some());
+    tap(&mut rt, "screenshot-format-control/segment0");
+    assert_eq!(rt.state.settings.screenshots.format, ScreenshotFormat::Png);
+    assert!(rt.find("screenshot-jpeg-quality").is_none());
+
+    tap(&mut rt, "screenshot-window-wallpaper");
+    assert!(rt.state.settings.screenshots.window_wallpaper);
+    tap(&mut rt, "screenshot-window-transparent");
+    assert!(!rt.state.settings.screenshots.window_wallpaper);
+
+    tap(&mut rt, "screenshot-freeze-screen");
+    assert!(rt.state.settings.screenshots.freeze_screen);
+    tap(&mut rt, "screenshot-window-shadow");
+    assert!(rt.state.settings.screenshots.window_shadow);
+
+    let _stable = crate::dev_build::pretend_stable();
+    let stable = screenshots_pane_runtime();
+    assert!(
+        stable.find("screenshot-format").is_none(),
+        "a stable build keeps the pane's old settings"
+    );
 }
 
 #[test]

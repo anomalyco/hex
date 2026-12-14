@@ -125,14 +125,14 @@ pub(crate) fn hovered() -> bool {
 
 /// The shot a card shows.
 pub(crate) struct Shot {
-    /// The PNG, or a recording's movie, both in the screenshots folder.
+    /// The screenshot or movie in the screenshots folder.
     pub(crate) path: PathBuf,
     pub(crate) image: rune::Image,
     /// Its thumbnail size in pixels (aspect ratio matches the full shot).
     pub(crate) size: [u32; 2],
     /// The full-resolution shot's pixel dimensions and pixels-per-point scale,
     /// so clicking a card opens the editor at its exact final layout without
-    /// waiting for disk PNG decode.
+    /// waiting for the full image to decode.
     pub(crate) full_size: Option<[u32; 2]>,
     pub(crate) scale: f32,
     pub(crate) recording: Option<Recording>,
@@ -162,7 +162,7 @@ struct Entry {
     /// than its own picture; dropped once it lands.
     sharp: Option<rune::Image>,
     /// A recording's first frame, as sharp, kept for the editor to open on:
-    /// a shot's editor reads its PNG at once, but a recording's takes a
+    /// a shot's editor reads its image at once, but a recording's takes a
     /// second to read its movie, and would show the thumbnail until then.
     poster: Option<rune::Image>,
     /// A short note on it and the animation seconds it appeared.
@@ -198,7 +198,7 @@ enum Lent {
 
 /// A shot or recording just taken, for its card.
 pub(crate) struct Taken {
-    /// The PNG, or a recording's movie.
+    /// The screenshot or movie.
     pub(crate) path: PathBuf,
     /// Its picture, already small, `width` × `height` pixels.
     pub(crate) width: u32,

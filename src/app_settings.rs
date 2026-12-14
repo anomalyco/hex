@@ -55,7 +55,7 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings,
+    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotFormat, ScreenshotSettings,
     screenshot_annotate_hotkey, screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
 };
 #[cfg(target_os = "macos")]

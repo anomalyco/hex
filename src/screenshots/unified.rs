@@ -7,6 +7,7 @@ use super::picker::{Chord, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
+use crate::rune_ui::capture_capsule::picker::FrozenDisplay;
 use crate::rune_ui::capture_capsule::picker::unified::{
     AnnotateAim, Bar, BarAction, RecordOptions, resolve_window_under_pointer,
 };
@@ -85,12 +86,34 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                     },
                 )
             };
+            let freeze = bar.as_ref().is_some_and(|bar| bar.purpose == Purpose::Shot);
+            if freeze {
+                start_freeze(id);
+            }
             drop(state);
             if is_unified && annotate {
                 spawn_microphone_load(id);
             }
             Some((intent.mode.into_mode(), screen_label, bar))
         });
+}
+
+/// Freezes the display under the pointer for still shot `id`, so the picker
+/// shows the pixels the shot will save. A timer shoots live later, and a
+/// recording never freezes.
+fn start_freeze(id: u64) {
+    let still = crate::app_settings::screenshot_settings().for_still();
+    if !still.freeze_screen || still.timer_seconds != 0 {
+        return;
+    }
+    let Some(overlays) = super::OVERLAYS.get() else {
+        return;
+    };
+    let picker = overlays.picker.clone();
+    let at = scrawl_capture::screens::pointer().unwrap_or_default();
+    super::freeze::start(id, at, move |display_id, pixels| {
+        picker.set_frozen_if(id, FrozenDisplay::new(display_id, pixels));
+    });
 }
 
 pub(super) fn spawn_microphone_load(id: u64) {
@@ -144,6 +167,11 @@ fn show_purpose(id: u64, purpose: Purpose) {
         overlays
             .picker
             .set_bar_purpose_if(id, purpose, move || super::front().picker_current(id));
+    }
+    if purpose == Purpose::Shot {
+        // A picker opened for a recording starts its freeze only when it
+        // turns to stills, from the screen it is aiming at now.
+        start_freeze(id);
     }
 }
 
@@ -283,7 +311,7 @@ pub(super) fn capture_full_screen() {
     if super::shift::is_dragging() {
         return;
     }
-    let (purpose, target) = {
+    let (purpose, target, frozen) = {
         let mut state = super::front();
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
@@ -292,14 +320,18 @@ pub(super) fn capture_full_screen() {
         dock(None);
         let target = super::OVERLAYS
             .get()
-            .and_then(|o| o.picker.display_target());
+            .and_then(|o| o.picker.display_target())
+            .unwrap_or_else(|| CaptureTarget::Display {
+                at: scrawl_capture::screens::pointer().unwrap_or_default(),
+            });
+        // Take the frame before `close_session` cancels the session.
+        let frozen = (purpose == Purpose::Shot)
+            .then(|| super::freeze::take(id, target))
+            .flatten();
         super::close_session(id);
-        (purpose, target)
+        (purpose, target, frozen)
     };
-    let target = target.unwrap_or_else(|| CaptureTarget::Display {
-        at: scrawl_capture::screens::pointer().unwrap_or_default(),
-    });
-    super::finish_pick(purpose, target);
+    super::finish_pick(purpose, target, frozen);
 }
 
 /// ⌘⇧6: Annotate. With the unified picker open it hands off on what the picker
@@ -351,7 +383,7 @@ pub(super) fn annotate(from_shift: bool) {
         super::shift::set_dragging(false);
         dock(None);
         let aim = overlays.picker.annotate_aim();
-        overlays.picker.close_session(id);
+        super::close_session(id);
         aim
     };
     match aim {

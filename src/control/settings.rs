@@ -1048,6 +1048,73 @@ mod tests {
     }
 
     #[test]
+    fn the_new_screenshot_options_parse_in_range_and_stay_dev_only() {
+        let settings = AppSettings::default();
+
+        let change = apply(&settings, "screenshots.format", "JPEG", &rules()).unwrap();
+        assert_eq!(
+            change.settings.screenshots.format,
+            crate::app_settings::ScreenshotFormat::Jpeg
+        );
+        assert_eq!(
+            apply(&settings, "screenshots.format", "webp", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+
+        for (name, accepted, refused) in [
+            ("screenshots.jpeg_quality", ["1", "100"], ["0", "101"]),
+            ("screenshots.timer_seconds", ["0", "60"], ["61", "-1"]),
+            ("screenshots.window_padding", ["0", "128"], ["129", "-1"]),
+        ] {
+            for raw in accepted {
+                apply(&settings, name, raw, &rules())
+                    .unwrap_or_else(|error| panic!("`{name}` refused {raw}: {}", error.message));
+            }
+            for raw in refused {
+                assert_eq!(
+                    apply(&settings, name, raw, &rules()).unwrap_err().code,
+                    "invalid-value",
+                    "`{name} {raw}`"
+                );
+            }
+        }
+
+        for name in [
+            "screenshots.freeze_screen",
+            "screenshots.window_wallpaper",
+            "screenshots.window_shadow",
+        ] {
+            let change = apply(&settings, name, "on", &rules()).unwrap();
+            let saved = serde_json::to_value(&change.settings).unwrap();
+            let path = format!("/{}", name.replace('.', "/"));
+            assert_eq!(saved.pointer(&path), Some(&Value::Bool(true)), "{name}");
+        }
+
+        // Stable keeps these keys and their saved values but never writes
+        // them; the options Screenshots always had stay writable.
+        #[cfg(target_os = "macos")]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            for name in [
+                "screenshots.format",
+                "screenshots.jpeg_quality",
+                "screenshots.freeze_screen",
+                "screenshots.timer_seconds",
+                "screenshots.window_wallpaper",
+                "screenshots.window_padding",
+                "screenshots.window_shadow",
+            ] {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+                assert!(error.message.contains("dev builds"), "{}", error.message);
+            }
+            assert!(unavailable("screenshots.hotkey").is_none());
+        }
+    }
+
+    #[test]
     fn a_microphone_linger_window_is_seconds_in_settings_json() {
         let settings = apply(
             &AppSettings::default(),

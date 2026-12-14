@@ -1,7 +1,38 @@
-//! Labs › Screenshots' settings (macOS): its shortcut and folder, and how
-//! a recording is encoded.
+//! Labs › Screenshots' settings (macOS): its shortcut and folder, how a
+//! still is saved, and how a recording is encoded.
 
 use super::*;
+
+/// What a still screenshot is saved as.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+impl ScreenshotFormat {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::Png, Self::Jpeg];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    /// The `hex settings` value, and the serde name saved in
+    /// `settings.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+}
 
 /// Where Labs › Screenshots saves, and the shortcut that starts one. The
 /// Lab's switch is `labs.screenshots`.
@@ -15,6 +46,21 @@ pub struct ScreenshotSettings {
     /// Where screenshots are saved; `None` is `<Pictures>/Hex`
     /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
+    /// What a still screenshot is saved as: PNG by default.
+    pub format: ScreenshotFormat,
+    /// A JPEG screenshot's quality, 1 to 100; 90 by default.
+    pub jpeg_quality: u32,
+    /// The screen holds still while a still screenshot is chosen, so moving
+    /// windows and video don't change it.
+    pub freeze_screen: bool,
+    /// Seconds before a still screenshot is taken; 0 takes it at once.
+    pub timer_seconds: u32,
+    /// A window screenshot keeps the desktop wallpaper behind it.
+    pub window_wallpaper: bool,
+    /// Points of desktop kept around a window screenshot; 0 hugs the window.
+    pub window_padding: u32,
+    /// A window screenshot keeps the window's shadow.
+    pub window_shadow: bool,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
     pub scale_to_1x: bool,
@@ -45,6 +91,13 @@ impl Default for ScreenshotSettings {
             hotkey: HotkeyBinding::screenshot_default(),
             record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
             folder: None,
+            format: ScreenshotFormat::Png,
+            jpeg_quality: 90,
+            freeze_screen: false,
+            timer_seconds: 0,
+            window_wallpaper: false,
+            window_padding: 0,
+            window_shadow: false,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
             frame_rate: 60,
@@ -324,6 +377,27 @@ impl ExportSize {
 pub const SCREENSHOT_FRAME_RATES: [u32; 2] = [30, 60];
 
 impl ScreenshotSettings {
+    /// Apply dev-only choices at capture time without changing saved preferences.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn for_still(&self) -> Self {
+        let mut still = self.clone();
+        if crate::dev_build::is_dev_build() {
+            still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
+            still.timer_seconds = still.timer_seconds.min(60);
+            still.window_padding = still.window_padding.min(128);
+        } else {
+            let defaults = Self::default();
+            still.format = defaults.format;
+            still.jpeg_quality = defaults.jpeg_quality;
+            still.freeze_screen = defaults.freeze_screen;
+            still.timer_seconds = defaults.timer_seconds;
+            still.window_wallpaper = defaults.window_wallpaper;
+            still.window_padding = defaults.window_padding;
+            still.window_shadow = defaults.window_shadow;
+        }
+        still
+    }
+
     /// The folder screenshots go to: the chosen folder, else
     /// `<Pictures>/Hex` (`~/Pictures/Hex` on macOS).
     pub fn folder(&self) -> PathBuf {
@@ -645,6 +719,104 @@ mod tests {
             ["h264", "hevc"],
             "the values `hex settings` takes are the saved names"
         );
+    }
+
+    #[test]
+    fn a_still_screenshot_defaults_to_png_and_saved_files_without_the_options_still_load() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.format, ScreenshotFormat::Png);
+        assert_eq!(defaults.jpeg_quality, 90);
+        assert!(!defaults.freeze_screen);
+        assert_eq!(defaults.timer_seconds, 0);
+        assert!(!defaults.window_wallpaper);
+        assert_eq!(defaults.window_padding, 0);
+        assert!(!defaults.window_shadow);
+
+        // A file saved before these options could be chosen loads their
+        // defaults and keeps what it had.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(saved.timer_seconds, 0);
+        assert_eq!(saved.quality, RecordingQuality::Low);
+        assert_eq!(saved.format, ScreenshotFormat::Png);
+        assert_eq!(saved.jpeg_quality, 90);
+        assert!(!saved.freeze_screen);
+        assert!(!saved.window_wallpaper);
+        assert_eq!(saved.window_padding, 0);
+        assert!(!saved.window_shadow);
+
+        let jpeg = ScreenshotSettings {
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 72,
+            ..defaults
+        };
+        let json = serde_json::to_value(&jpeg).unwrap();
+        assert_eq!(json["format"], "jpeg");
+        assert_eq!(json["jpeg_quality"], 72);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            jpeg
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(|format| serde_json::to_value(format).unwrap()),
+            ["png", "jpeg"],
+            "the values `hex settings` takes are the saved names"
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::id),
+            ["png", "jpeg"]
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::name),
+            ["PNG", "JPEG"]
+        );
+    }
+
+    #[test]
+    fn for_still_keeps_the_new_options_in_a_dev_build_and_defaults_only_them_in_a_stable_one() {
+        let saved = ScreenshotSettings {
+            folder: Some(std::env::temp_dir().join("for-still")),
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 55,
+            freeze_screen: true,
+            timer_seconds: 10,
+            window_wallpaper: true,
+            window_padding: 24,
+            window_shadow: true,
+            scale_to_1x: true,
+            frame_rate: 30,
+            quality: RecordingQuality::Low,
+            record_codec: RecordingCodec::Hevc,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            saved.for_still(),
+            saved,
+            "a dev build takes the new options as saved"
+        );
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert_eq!(still.format, ScreenshotFormat::Png);
+            assert_eq!(still.jpeg_quality, 90);
+            assert!(!still.freeze_screen);
+            assert_eq!(still.timer_seconds, 0);
+            assert!(!still.window_wallpaper);
+            assert_eq!(still.window_padding, 0);
+            assert!(!still.window_shadow);
+
+            // Every preference stable had before these options is kept.
+            assert_eq!(still.folder, saved.folder);
+            assert_eq!(still.scale_to_1x, saved.scale_to_1x);
+            assert_eq!(still.frame_rate, saved.frame_rate);
+            assert_eq!(still.quality, saved.quality);
+            assert_eq!(still.record_codec, saved.record_codec);
+            assert_eq!(still.hotkey, saved.hotkey);
+            assert_eq!(still.record_hotkey, saved.record_hotkey);
+            assert_eq!(still.record_microphone, saved.record_microphone);
+            assert_eq!(still.record_system_audio, saved.record_system_audio);
+        }
     }
 
     #[test]

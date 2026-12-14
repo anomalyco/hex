@@ -15,6 +15,7 @@
 //! ([`recording`]).
 
 mod dim;
+mod freeze;
 mod history;
 pub(crate) mod narration;
 mod permission;
@@ -24,9 +25,11 @@ pub(crate) mod save;
 mod shift;
 pub(crate) mod system_shortcut;
 mod take;
+mod timer;
 mod toolbar;
 mod toolbar_level;
 pub(crate) mod unified;
+mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -113,6 +116,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     toolbar::install(app);
     crate::rune_ui::screenshot_thumbnail::editor::install(app);
     dim::install(app);
+    timer::install(app);
     let _ = OVERLAYS.set(Overlays { picker, thumbnail });
     crate::capture_host::on_clip_written(recording::written);
 }
@@ -162,6 +166,9 @@ pub(crate) fn record() -> bool {
 /// (or the unified picker when Labs › Unified capture is on).
 /// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
+    if timer::active() {
+        timer::cancel();
+    }
     if record {
         if !crate::labs::screenshots() || !crate::app_settings::capture_on() {
             false
@@ -260,6 +267,7 @@ pub(crate) fn can_restore() -> bool {
 
 /// Closes the picker without a shot.
 pub(crate) fn cancel() {
+    timer::cancel();
     let _ = cancel_active();
 }
 
@@ -378,6 +386,7 @@ pub(super) fn show_mode(id: u64, mode: Mode) {
 }
 
 pub(super) fn close_session(id: u64) {
+    freeze::cancel(id);
     if let Some(overlays) = OVERLAYS.get() {
         overlays.picker.close_session(id);
     }
@@ -389,7 +398,7 @@ fn picked(action: Action) {
     let Action::Start(target) = action else {
         return;
     };
-    let purpose = {
+    let (purpose, frozen) = {
         let mut state = front();
         let was_unified = state.is_unified();
         let Some((id, purpose)) = state.picker_take() else {
@@ -399,13 +408,18 @@ fn picked(action: Action) {
         if was_unified {
             unified::dock(None);
         }
+        let frozen = if purpose == picker::Purpose::Shot {
+            freeze::take(id, target)
+        } else {
+            None
+        };
         close_session(id);
-        purpose
+        (purpose, frozen)
     };
-    finish_pick(purpose, target);
+    finish_pick(purpose, target, frozen);
 }
 
-fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
+fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<freeze::Frozen>) {
     if purpose == picker::Purpose::Record {
         if !unified::can_capture() {
             crate::feedback::play(crate::feedback::Tone::Error);
@@ -422,10 +436,17 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
         }
         return;
     }
+    let delay = crate::app_settings::screenshot_settings()
+        .for_still()
+        .timer_seconds;
+    if delay > 0 {
+        timer::start(target, delay);
+        return;
+    }
     let started = std::time::Instant::now();
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot".into())
-        .spawn(move || shoot(target, started));
+        .spawn(move || shoot_frame(target, started, frozen));
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start a screenshot");
     }
@@ -435,11 +456,19 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
 pub(crate) fn shoot_display() -> anyhow::Result<std::path::PathBuf> {
     anyhow::ensure!(crate::labs::screenshots(), "Labs › Screenshots is off");
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
-    take::take(CaptureTarget::Display { at }, std::time::Instant::now())
+    take::take(
+        CaptureTarget::Display { at },
+        std::time::Instant::now(),
+        None,
+    )
 }
 
 fn shoot(target: CaptureTarget, started: std::time::Instant) {
-    match take::take(target, started) {
+    shoot_frame(target, started, None);
+}
+
+fn shoot_frame(target: CaptureTarget, started: std::time::Instant, frozen: Option<freeze::Frozen>) {
+    match take::take(target, started, frozen) {
         Ok(_) => {}
         Err(error) => {
             tracing::warn!(%error, "screenshot failed");
@@ -533,6 +562,7 @@ enum Effect {
     /// from nothing.
     Annotate,
     Cancel,
+    CancelTimer,
     Toggle,
     /// Escape, or the record shortcut, while the recording toolbar shows.
     CloseToolbar,
@@ -552,6 +582,7 @@ struct Shortcuts {
     annotate: Option<RuntimeHotkey>,
     unified: bool,
     dragging: bool,
+    countdown: bool,
 }
 
 const ESCAPE: u16 = 53;
@@ -617,6 +648,7 @@ impl Taken {
         let annotate = pressed(shortcuts.annotate);
         let alone = key.flags & MODIFIERS == 0;
         let effect = match key.code {
+            ESCAPE if alone && shortcuts.countdown && open == Open::Nothing => Effect::CancelTimer,
             // The unified bar's modes are these shortcuts: each switches the
             // open picker to its own, rather than being swallowed.
             _ if (shot || record || annotate)
@@ -723,6 +755,7 @@ pub(crate) fn key(key: Key) -> Take {
         annotate: crate::app_settings::screenshot_annotate_hotkey(),
         unified,
         dragging: shift::is_dragging(),
+        countdown: key.code == ESCAPE && timer::active(),
     };
     let (take, effect) = taken.decide(
         key,
@@ -745,6 +778,9 @@ pub(crate) fn key(key: Key) -> Take {
         Effect::FullScreen => unified::capture_full_screen(),
         Effect::Annotate => unified::annotate_shortcut(),
         Effect::Cancel => unified::escape(),
+        Effect::CancelTimer => {
+            timer::cancel();
+        }
         Effect::Toggle => toggle(),
         Effect::CloseToolbar => toolbar::close(),
         Effect::RecordNow => toolbar::record(),
@@ -833,6 +869,7 @@ mod tests {
             annotate: Some(six.runtime()),
             unified: true,
             dragging: false,
+            countdown: false,
         }
     }
 
@@ -959,6 +996,33 @@ mod tests {
         assert_eq!(
             taken.decide(repeat, hotkey(), Open::Picker, false, false),
             (Take::AfterListener, Effect::None)
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_countdown_before_dismissing_a_hovered_card() {
+        let shortcuts = Shortcuts {
+            countdown: true,
+            ..hotkey()
+        };
+        let mut taken = Taken::default();
+        assert_eq!(
+            taken.decide(press(ESCAPE, 0), shortcuts, Open::Nothing, true, false),
+            (Take::Only, Effect::CancelTimer)
+        );
+        assert_eq!(
+            taken.decide(release(ESCAPE), hotkey(), Open::Nothing, false, false),
+            (Take::Only, Effect::None)
+        );
+        assert_eq!(
+            taken.decide(
+                press(ESCAPE, COMMAND),
+                shortcuts,
+                Open::Nothing,
+                false,
+                false
+            ),
+            (Take::No, Effect::None)
         );
     }
 

@@ -11,15 +11,59 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<std::path::PathBuf> {
+pub(super) fn take(
+    target: CaptureTarget,
+    started: Instant,
+    frozen: Option<super::freeze::Frozen>,
+) -> anyhow::Result<std::path::PathBuf> {
     let at = Instant::now();
     let shot = source(target)?;
-    let exclude = exclusions();
+    let settings = crate::app_settings::screenshot_settings().for_still();
     let source_ms = ms(at);
     let at = Instant::now();
-    let image = capture_core::screenshot_with(&shot.source, &exclude, None, false)?;
+    let frozen = frozen.filter(|frame| frame.display_id == shot.display_id);
+    let (image, scale) = match target {
+        // Direct region capture fits a fractional selection into an even-sized
+        // video frame. Copy native pixels instead so text edges never resample.
+        CaptureTarget::Area { rect } if crate::dev_build::is_dev_build() => {
+            let (frame, bounds) = match frozen {
+                Some(frozen) => (frozen.image, frozen.frame),
+                None => (
+                    capture_core::screenshot_with(
+                        &capture_core::Source::Display(shot.display_id),
+                        &exclusions(),
+                        None,
+                        false,
+                    )?,
+                    shot.display_frame,
+                ),
+            };
+            let scale = f64::from(frame.width) / bounds[2];
+            let image = super::freeze::crop(&frame, bounds, rect)
+                .ok_or_else(|| anyhow::anyhow!("selected area is outside the screen"))?;
+            (image, scale)
+        }
+        _ => {
+            let image = match frozen {
+                Some(frozen) => frozen.image,
+                None => capture_core::screenshot_with(&shot.source, &exclusions(), None, false)?,
+            };
+            let scale = if shot.points_wide > 0.0 {
+                f64::from(image.width) / shot.points_wide
+            } else {
+                1.0
+            };
+            (image, scale)
+        }
+    };
+    let image =
+        if crate::dev_build::is_dev_build() && matches!(target, CaptureTarget::Window { .. }) {
+            super::window::style(image, shot.display_id, scale, &settings)?
+        } else {
+            image
+        };
     let capture_ms = ms(at);
-    let folder = crate::app_settings::screenshot_settings().folder();
+    let folder = settings.folder();
     // Never flash before capture: even when own overlays are recorded, the
     // screenshot cannot include its shutter. Keep the existing failed-folder guard.
     let mut flashed = false;
@@ -30,7 +74,7 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
     {
         overlays
             .thumbnail
-            .flash(Some(shot.display_id), shot.screen, rect);
+            .flash(Some(shot.display_id), shot.screen(), rect);
         flashed = true;
     }
     let dismiss_flash_on_err = || {
@@ -38,7 +82,6 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
             overlays.thumbnail.cancel_flash();
         }
     };
-    let scale = f64::from(image.width) / shot.points_wide.max(1.0);
     let result = std::thread::scope(|scope| -> anyhow::Result<_> {
         // Both box averages read the full Retina frame. Overlap that work
         // with encoding and clipboard I/O, keeping the exact existing pixels.
@@ -53,10 +96,10 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
             .spawn_scoped(scope, thumbnail)
             .ok();
         let at = Instant::now();
-        let png = save::encode(image.width, image.height, &image.rgba, scale)?;
+        let bytes = save::encode_still(&image, scale, &settings)?;
         let encode_ms = ms(at);
         let at = Instant::now();
-        let path = save::write(&folder, &png);
+        let path = save::write(&folder, &bytes);
         let write_ms = ms(at);
         match &path {
             Ok(_) => super::clear_save_error(),
@@ -67,8 +110,8 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
         }
         let at = Instant::now();
         // File URLs and every card action see only a fully published file.
-        // A failed save can still put the PNG bytes alone on the clipboard.
-        save::copy(&png, path.as_deref().ok())?;
+        // A failed save can still put the image alone on the clipboard.
+        save::copy(&bytes, path.as_deref().ok())?;
         let copy_ms = ms(at);
         let path = path?;
         let ((width, height, small), sharp, thumb_ms) = match thumb {
@@ -102,7 +145,7 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
                             full_size: Some([image.width, image.height]),
                             scale: (scale as f32).round().max(1.0),
                             display_id: Some(shot.display_id),
-                            screen: shot.screen,
+                            screen: shot.screen(),
                             capture: shot.capture,
                         });
                 }
@@ -110,7 +153,7 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
         );
         tracing::info!(target: "hex::screenshots", source_ms, capture_ms, encode_ms,
             write_ms, copy_ms, thumb_ms, show_ms = ms(at), total_ms = ms(started),
-            width = image.width, height = image.height, png_bytes = png.len(),
+            width = image.width, height = image.height, image_bytes = bytes.len(), format = settings.format.id(),
             "screenshot saved");
         Ok(path)
     });
@@ -124,8 +167,14 @@ struct Shot {
     source: capture_core::Source,
     display_id: u32,
     points_wide: f64,
-    screen: (f32, f32),
+    display_frame: [f64; 4],
     capture: Option<[f32; 4]>,
+}
+
+impl Shot {
+    fn screen(&self) -> (f32, f32) {
+        (self.display_frame[2] as f32, self.display_frame[3] as f32)
+    }
 }
 
 fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
@@ -136,11 +185,8 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
             .map(|i| &displays[i])
             .ok_or_else(|| anyhow::anyhow!("no display there"))
     };
-    let screen = |display: &screens::Screen| (display.frame[2] as f32, display.frame[3] as f32);
-    let whole = |display: &screens::Screen| {
-        let (w, h) = screen(display);
-        [0.0, 0.0, w, h]
-    };
+    let whole =
+        |display: &screens::Screen| [0.0, 0.0, display.frame[2] as f32, display.frame[3] as f32];
     Ok(match target {
         CaptureTarget::Window { id } => {
             let bounds = scrawl_capture::windows::raw_windows()
@@ -154,7 +200,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
                 source: capture_core::Source::Window(id),
                 display_id: display.id,
                 points_wide: bounds.map_or(0.0, |b| b[2]),
-                screen: screen(display),
+                display_frame: display.frame,
                 capture: bounds
                     .map(|[x, y, w, h]| [(x - dx) as f32, (y - dy) as f32, w as f32, h as f32]),
             }
@@ -166,7 +212,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
                 source: capture_core::Source::Display(display.id),
                 display_id: display.id,
                 points_wide: display.frame[2],
-                screen: screen(display),
+                display_frame: display.frame,
                 capture: Some(whole(display)),
             }
         }
@@ -177,7 +223,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
                 source: capture_core::Source::Display(display.id),
                 display_id: display.id,
                 points_wide: display.frame[2],
-                screen: screen(display),
+                display_frame: display.frame,
                 capture: Some(whole(display)),
             }
         }
@@ -197,7 +243,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
                 },
                 display_id: display.id,
                 points_wide: w,
-                screen: screen(display),
+                display_frame: display.frame,
                 capture: Some([(x - dx) as f32, (y - dy) as f32, w as f32, h as f32]),
             }
         }
@@ -206,7 +252,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
 
 /// Hex's own overlays (every window of Hex's above the normal layer) and
 /// the picker, left out of the shot. Hex's settings window stays in.
-fn exclusions() -> capture_core::Exclusions {
+pub(super) fn exclusions() -> capture_core::Exclusions {
     let pid = std::process::id() as i32;
     let mut windows: Vec<u32> = scrawl_capture::windows::raw_windows()
         .into_iter()
