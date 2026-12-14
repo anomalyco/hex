@@ -2725,7 +2725,7 @@ fn platform_goldens() {
     check_golden("meetings-calls-empty", true, PANE_SIZE);
 }
 
-/// Search in both places: the ⌘K settings popover, and Labs › Search in the
+/// Search in both places: the ⌘K settings popover, and Labs › Inline settings search in
 /// sidebar, in the appearance each scene needs.
 #[test]
 fn settings_search_goldens() {

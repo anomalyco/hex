@@ -371,7 +371,7 @@ fn annotate_only_lists_when_the_store_has_its_card() {
     assert!(!entries(&rt.state).iter().any(|e| e.link == lab));
 }
 
-/// The sidebar's field, with Labs › Search in the sidebar on.
+/// The sidebar's field, with Labs › Inline settings search in sidebar on.
 fn sidebar_runtime() -> Runtime<Ui> {
     let mut rt = runtime("mac-sidebar-search-idle");
     rt.frame(0.0);

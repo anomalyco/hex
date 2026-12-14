@@ -131,7 +131,7 @@ impl Feature {
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
-            Self::SidebarSearch => "Search in the sidebar",
+            Self::SidebarSearch => "Inline settings search in sidebar",
         }
     }
 

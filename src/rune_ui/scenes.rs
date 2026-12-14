@@ -478,7 +478,7 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         find_popover::fixture(ui, "microphone");
     }),
-    // Labs › Search in the sidebar (`find_popover::sidebar::scene`).
+    // Labs › Inline settings search in sidebar (`find_popover::sidebar::scene`).
     ("mac-sidebar-search-idle", |ui| sidebar_search(ui, "idle")),
     ("mac-sidebar-search", |ui| sidebar_search(ui, "results")),
     ("mac-sidebar-search-letter", |ui| {

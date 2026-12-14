@@ -308,7 +308,7 @@ pub struct LabsSettings {
     /// Which appearance the window shows while `appearance` is on.
     pub appearance_theme: AppearanceTheme,
     /// Settings' sidebar grows a search field at its top, whose results
-    /// replace the sidebar's items until it's cleared (Labs › Search in the
+    /// replace the sidebar's items until it's cleared (Labs › Inline settings search in
     /// sidebar).
     pub sidebar_search: bool,
     /// A paste restores the clipboard through a running XWayland on Wayland desktops without data-control, such as GNOME (Linux, issue 1111).

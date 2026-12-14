@@ -31,7 +31,7 @@ its title in the interface language, its English source, English keywords
 (former titles included), and the heading the row sits under.
 `scripts/check find_popover` renders every scene and fails when a row has no
 entry or its title or section drifts; a row of a feature that is off says so
-("Meetings is off") and leads to where it turns on. Labs › Search in the
+("Meetings is off") and leads to where it turns on. Labs › Inline settings search in
 sidebar (off by default, `labs.sidebar_search`) turns the button into a
 field with no box at rest, as OpenCode's Settings search: typing replaces the
 navigation with results grouped by sidebar item, and labs stop at three before
