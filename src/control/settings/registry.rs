@@ -667,6 +667,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: in Toggle mode, a press held past the hold threshold dictates until it lifts; a short tap still starts and stops (macOS)",
     ),
     key(
+        "labs.toggle_stop_immediately",
+        Kind::Bool,
+        "Labs: in Toggle mode, the press that stops dictation keeps audio only up to that press, so text appears sooner but a press made too early can cut off the last word (macOS)",
+    ),
+    key(
         "labs.double_tap_modifiers",
         Kind::Bool,
         "Labs: Double-tap shortcut mode accepts a shortcut without a key, one or more \
@@ -1004,6 +1009,13 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: the menu bar lists the next calendar meetings, each a local start and end time and \
          title; choosing one that has a call link opens it, and that click doesn't start a \
          recording (macOS, with Meetings on and a calendar connected)",
+    ),
+    key(
+        "labs.hide_unanswered_invites",
+        Kind::Bool,
+        "Labs: calendar invitations you haven't accepted, declined, or marked maybe stay out of \
+         upcoming meetings, reminders, and call matching (macOS, with Meetings on and a calendar \
+         connected)",
     ),
     key(
         "labs.pause_menu",

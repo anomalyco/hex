@@ -31,6 +31,7 @@ mod dictation_menu;
 mod dictation_mic;
 mod failures;
 mod french;
+mod hide_unanswered_invites;
 mod history;
 mod history_actions;
 mod horizon_typing;
@@ -75,6 +76,7 @@ mod start_in_menu_bar;
 mod strings;
 mod style;
 mod text_language;
+mod toggle_stop_immediately;
 mod traditional_chinese;
 mod transcript_edits;
 mod turkish;
@@ -393,6 +395,8 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(settings::TRANSLATIONS)
         .chain(settings_search::TRANSLATIONS)
         .chain(sound_server::TRANSLATIONS)
+        .chain(toggle_stop_immediately::TRANSLATIONS)
+        .chain(hide_unanswered_invites::TRANSLATIONS)
 }
 
 #[cfg(test)]

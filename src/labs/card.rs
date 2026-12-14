@@ -74,6 +74,7 @@ impl Feature {
             Self::MoreDictationShortcuts => "More dictation shortcuts",
             Self::PauseMenu => "Pause from menu bar",
             Self::CalendarMenu => "Upcoming meetings in menu bar",
+            Self::HideUnansweredInvites => "Hide unanswered invitations",
             Self::VoicePrompt => "Rewrite by voice",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
@@ -132,6 +133,7 @@ impl Feature {
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
             Self::SidebarSearch => "Inline settings search in sidebar",
+            Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
         }
     }
 
@@ -327,6 +329,9 @@ impl Feature {
             Self::CalendarMenu => {
                 "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it. That click doesn't start a recording."
             }
+            Self::HideUnansweredInvites => {
+                "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching."
+            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
@@ -502,6 +507,9 @@ impl Feature {
             }
             Self::SidebarSearch => {
                 "Type in the sidebar to search every setting. Results replace the sidebar until you clear them"
+            }
+            Self::ToggleStopImmediately => {
+                "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
             }
         }
     }

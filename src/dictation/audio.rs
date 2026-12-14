@@ -13,7 +13,6 @@ use crate::audio::{CaptureInstant, RecoveringAudioInput, RecoveringAudioInputEve
 use crate::dictation::listener_wake::ListenerWake;
 use crate::dictation::{
     CHUNK_GAP_TOLERANCE, ClipSource, DictationCapture, DictationClip, Finish, MAX_PADDED_GAP,
-    POST_RELEASE_TAIL, ReleaseTail, TAIL_DELIVERY_GRACE,
 };
 use crate::suppression::PendingInputEvents;
 use crate::transcription::engine::TranscriptionEngine;
@@ -21,10 +20,12 @@ use crate::transcription::engine::TranscriptionEngine;
 mod bluetooth_policy;
 mod first_audio;
 mod recognition_queue;
+mod tail;
 use bluetooth_policy::BluetoothPolicy;
 use first_audio::FirstAudio;
 pub use recognition_queue::RecognitionAudio;
 use recognition_queue::{RECOGNITION_QUEUE_CAPACITY, RingOnDrop};
+pub use tail::FinishTail;
 
 static POLICY_LISTENERS: Mutex<Vec<Sender<Command>>> = Mutex::new(Vec::new());
 
@@ -144,6 +145,10 @@ enum Command {
     Finish {
         at: CaptureInstant,
         tail: Duration,
+        reply: SyncSender<Finish>,
+    },
+    FinishImmediately {
+        at: CaptureInstant,
         reply: SyncSender<Finish>,
     },
     Cancel {
@@ -456,13 +461,16 @@ impl DictationAudio {
     }
 
     pub fn finish(&self, at: CaptureInstant) -> Result<Finish> {
-        self.finish_with_tail(at, Duration::ZERO)
+        self.finish_with_tail(at, FinishTail::After(Duration::ZERO))
     }
 
     /// Finishes at the exact `at` boundary, first waiting a bounded time for
     /// audio through `at + tail` when the capture would be transcribed.
-    pub fn finish_with_tail(&self, at: CaptureInstant, tail: Duration) -> Result<Finish> {
-        self.call(|reply| Command::Finish { at, tail, reply })
+    pub fn finish_with_tail(&self, at: CaptureInstant, tail: FinishTail) -> Result<Finish> {
+        match tail {
+            FinishTail::After(tail) => self.call(|reply| Command::Finish { at, tail, reply }),
+            FinishTail::Immediate => self.call(|reply| Command::FinishImmediately { at, reply }),
+        }
     }
 
     pub fn cancel(&self) -> Result<()> {
@@ -804,7 +812,10 @@ impl Owner {
                 let _ = reply.send(became_intentional);
             }
             Command::Finish { at, tail, reply } => {
-                self.finish_capture(at, tail, reply);
+                self.finish_capture(at, FinishTail::After(tail), reply);
+            }
+            Command::FinishImmediately { at, reply } => {
+                self.finish_capture(at, FinishTail::Immediate, reply);
             }
             #[cfg(hex_capture)]
             Command::CancelSpoken { at, reply } => {
@@ -933,59 +944,6 @@ impl Owner {
             let event = self
                 .input
                 .recv_timeout(remaining.min(Duration::from_millis(10)), capture_idle);
-            self.handle_input(event);
-        }
-    }
-
-    /// Waits a bounded time for the release tail
-    /// ([`DictationCapture::release_tail`]): the base tail plus
-    /// [`TAIL_DELIVERY_GRACE`], or the longest tail plus the grace once
-    /// speech grows it. Returns the tail to keep. A stream failure or
-    /// discontinuity inside the tail must not discard the finishing capture,
-    /// so the first such event is returned for handling afterwards.
-    fn drain_tail(
-        &mut self,
-        ended_at: CaptureInstant,
-        tone: Duration,
-    ) -> (Duration, Option<RecoveringAudioInputEvent>) {
-        let started = Instant::now();
-        loop {
-            let state = self.capture.release_tail(ended_at, tone);
-            if let ReleaseTail::Through(tail) = state {
-                if tail > POST_RELEASE_TAIL {
-                    tracing::debug!(
-                        tail_ms = tail.as_millis() as u64,
-                        "speech carried past the release; kept a longer tail"
-                    );
-                }
-                return (tail, None);
-            }
-            let deadline = started + state.bound() + TAIL_DELIVERY_GRACE;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || !self.input.is_open() {
-                tracing::debug!("finished before the post-release tail arrived");
-                return (state.bound(), None);
-            }
-            let capture_idle = self.input_idle();
-            let event = self
-                .input
-                .recv_timeout(remaining.min(Duration::from_millis(10)), capture_idle);
-            let continuous = match &event {
-                RecoveringAudioInputEvent::Chunk {
-                    samples,
-                    captured_through,
-                } => self
-                    .chunk_gap(samples.len(), *captured_through)
-                    .is_none_or(|gap| gap <= MAX_PADDED_GAP),
-                RecoveringAudioInputEvent::Timeout => true,
-                _ => false,
-            };
-            if !continuous {
-                tracing::warn!(
-                    "microphone stream changed during the post-release tail; finishing with the audio already captured"
-                );
-                return (state.bound(), Some(event));
-            }
             self.handle_input(event);
         }
     }
@@ -2165,6 +2123,55 @@ pub(crate) mod tests {
         let clip = clip.into_transcription_samples();
         assert!((clip[clip.len() - 400] - 0.5).abs() < 0.05);
         assert!(clip.iter().all(|sample| *sample < 0.6));
+    }
+
+    /// Labs › Stop immediately in Toggle mode: a buffer straddling the press
+    /// still lands its audio up to the press, and nothing after it is kept or
+    /// waited for. Off, the same press keeps its adaptive tail.
+    #[test]
+    fn an_immediate_stop_keeps_a_straddling_buffer_through_the_press_only() {
+        for immediate in [true, false] {
+            let (mut owner, input, samples) = owner_for_test(true);
+            let released = intentional_capture(&mut owner, capture_time());
+            let pressed = released + Duration::from_millis(50);
+            // 100 ms delivered late: 50 ms said before the press, 50 ms after.
+            let mut straddling = vec![0.5; 2_400];
+            straddling.extend([0.75; 2_400]);
+            samples
+                .send((straddling, released + Duration::from_millis(100)))
+                .unwrap();
+            for through_ms in [200, 300, 400] {
+                let through = released + Duration::from_millis(through_ms);
+                samples.send((vec![0.75; 4_800], through)).unwrap();
+            }
+            let started = Instant::now();
+            let finish = if immediate {
+                control(&mut owner, |reply| Command::FinishImmediately {
+                    at: pressed,
+                    reply,
+                })
+            } else {
+                finish_after(&mut owner, pressed, POST_RELEASE_TAIL)
+            };
+            let waited = started.elapsed();
+            let Finish::Transcribe(clip) = finish else {
+                panic!("immediate={immediate}: expected transcription");
+            };
+            assert!(!input.is_recording());
+            let duration = clip.duration_ms();
+            let clip = clip.into_transcription_samples();
+            if immediate {
+                // 10 ms pre-roll, 400 ms held, and the 50 ms before the press.
+                assert_eq!(duration, 460);
+                assert!((clip[clip.len() - 400] - 0.5).abs() < 0.05);
+                assert!(clip.iter().all(|sample| *sample < 0.6));
+                assert!(waited < POST_RELEASE_TAIL, "{waited:?}");
+            } else {
+                // The 200 ms tail past the press, which holds what came after it.
+                assert!(duration >= 660, "{duration}");
+                assert!(clip.iter().any(|sample| *sample > 0.7));
+            }
+        }
     }
 
     #[test]

@@ -204,6 +204,9 @@ impl Feature {
             Self::CalendarMenu => {
                 "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording (macOS, with Meetings on and a calendar connected)"
             }
+            Self::HideUnansweredInvites => {
+                "Calendar invitations you were sent but haven't accepted, declined, or marked maybe no longer count as meetings: they leave the upcoming list, the menu bar, reminders, and call matching. Meetings you organize, ones you accepted or marked maybe, and ones whose calendar doesn't report an answer either way are unchanged (macOS, with Meetings on and a calendar connected)"
+            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
@@ -374,6 +377,9 @@ impl Feature {
             }
             Self::SidebarSearch => {
                 "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-F (Ctrl+F) focuses the field. Command-K (Ctrl+K) still opens the search pop-up"
+            }
+            Self::ToggleStopImmediately => {
+                "In Toggle mode, the press that stops a dictation keeps the audio up to that press and starts transcribing at once, instead of listening a moment longer (up to 0.6 s while speech continues) for a last word. Text can appear sooner, but a press made while still speaking cuts off the end. Holding the shortcut under Tap or hold, Hold mode, the stop phrase, and meetings are unchanged (macOS)"
             }
         }
     }

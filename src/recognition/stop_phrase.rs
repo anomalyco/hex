@@ -13,7 +13,8 @@ use color_eyre::Result;
 use super::capture_actions::finish_hotkey_dictation;
 use super::{ContextWatch, DictationSink, Hotkeys};
 use crate::desktop::events::EventLog;
-use crate::dictation::audio::DictationAudio;
+use crate::dictation::POST_RELEASE_TAIL;
+use crate::dictation::audio::{DictationAudio, FinishTail};
 use crate::parakeet::DictationWorker;
 
 /// The capture heard `phrase` and ends now, exactly as a press would:
@@ -103,6 +104,7 @@ fn finish_hands_free(
         print,
         raw,
         phrase,
+        FinishTail::After(POST_RELEASE_TAIL),
     )
     .map(drop)
 }
