@@ -448,7 +448,12 @@ pub(super) fn reveal(ui: &mut Ui, link: &LabsLink, tx: &mut Tx) {
     if let Some(search) = &link.search {
         store.search = TextEdit::new(search.clone());
     }
-    let Some(id) = &link.lab else { return };
+    let Some(named) = &link.lab else { return };
+    // Dev's Screenshots card owns the companion settings it replaced, so its
+    // old links land there; an id that names no feature (Annotate) stands as
+    // it is.
+    let id =
+        Feature::from_name(named).map_or(named.as_str(), |feature| feature.card_owner().name());
     match shown(ui).into_iter().find(|row| row.lab.id() == id) {
         Some(row) => {
             if link.category.is_none() {
@@ -549,6 +554,13 @@ pub(super) fn reveal_card(ui: &mut Ui, lab: Lab, tx: &mut Tx) {
         },
         tx,
     );
+    // Reveal lands on the card that owns `lab` (dev folds the screenshot
+    // companions into Screenshots), so focus its switch.
+    let lab = match lab {
+        Lab::Feature(feature) => Lab::Feature(feature.card_owner()),
+        #[cfg(hex_capture)]
+        Lab::Annotate => Lab::Annotate,
+    };
     tx.focus(row_key(lab), true);
 }
 
@@ -562,7 +574,13 @@ fn rows(ui: &Ui) -> Vec<Row> {
             lab,
             icon: icon.unwrap_or_else(|| group::icon(group)),
             title: tr(feature.title()),
-            about: tr(feature.summary()).into(),
+            about: if feature == Feature::Screenshots
+                && Feature::UnifiedCapture.card_owner() == feature
+            {
+                tr("Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.").into()
+            } else {
+                tr(feature.summary()).into()
+            },
             note: None,
             on: feature.on(settings),
             locked: false,
@@ -748,12 +766,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
-            // The screenshot cards' own poll closes a card left alone.
+            // Dev gathers the screenshot companions under the Screenshots
+            // card; stable keeps a card for each.
             #[cfg(hex_capture)]
-            rows.push(row(Feature::ScreenshotAutoClose, Some(&CAMERA)));
-            // One capture bar in the picker, Shift to annotate, and a Trash target for cards.
-            #[cfg(hex_capture)]
-            rows.push(row(Feature::UnifiedCapture, Some(&CAMERA)));
+            for feature in [Feature::ScreenshotAutoClose, Feature::UnifiedCapture] {
+                if feature.card_owner() == feature {
+                    rows.push(row(feature, Some(&CAMERA)));
+                }
+            }
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {

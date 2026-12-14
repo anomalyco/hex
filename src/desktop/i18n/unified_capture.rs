@@ -6,6 +6,7 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.", ["Zunifikowane przechwytywanie obsługuje zrzuty i nagrania. Możesz automatycznie zamykać karty zrzutów ekranu po pięciu sekundach.", "使用统一捕获来截屏和录屏。可选择在五秒后自动关闭截图卡片。", "統合キャプチャでスクリーンショットと画面収録を行えます。スクリーンショットのカードは5秒後に自動で閉じるように設定できます。", "Einheitliche Aufnahme für Screenshots und Aufzeichnungen. Auf Wunsch schließen sich die Screenshot-Karten nach fünf Sekunden.", "Usa la captura unificada para capturas de pantalla y grabaciones. Puedes cerrar automáticamente las tarjetas tras cinco segundos.", "Об’єднане захоплення для знімків і записів екрана. За бажанням картки знімків автоматично закриватимуться через п’ять секунд."]),
     ("Unified capture", ["Zunifikowane przechwytywanie", "统一捕获", "統合キャプチャ", "Einheitliche Aufnahme", "Captura unificada", "Єдине захоплення"]),
     ("One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards", ["Jeden pasek przechwytywania dla zrzutów i nagrań, precyzyjniejszy celownik, Shift do adnotacji i cel Kosza dla kart", "用于截图和录屏的统一捕获栏、更精细的十字准星、按住 Shift 标注以及卡片的废纸篓目标", "スクリーンショットと録画をまとめたキャプチャバー、細いクロスヘア、Shift で注釈、カードのゴミ箱ターゲット", "Eine Aufnahmeleiste für Bildschirmfotos und Aufnahmen, ein feineres Fadenkreuz, Umschalttaste zum Kommentieren und ein Papierkorbziel für Karten", "Una barra de captura para capturas y grabaciones, una mira más fina, Mayús para anotar y un destino de Papelera para las tarjetas", "Єдина панель захоплення для знімків і записів, тонший приціл, Shift для коментування та Кошик для карток"]),
     ("Hold Shift to annotate", ["Przytrzymaj Shift, aby dodać adnotację", "按住 Shift 进行标注", "Shift キーを押したまま注釈を開始", "Umschalttaste zum Kommentieren gedrückt halten", "Mantén pulsado Mayús para anotar", "Утримуйте Shift для коментування"]),
@@ -19,6 +20,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    (
+        "Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.",
+        "Utilisez la capture unifiée pour les captures et les enregistrements d’écran. Vous pouvez fermer automatiquement les vignettes après cinq secondes.",
+    ),
     ("Unified capture", "Capture unifiée"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -35,6 +40,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    (
+        "Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.",
+        "Use a captura unificada para capturas e gravações de tela. Se quiser, feche os cartões de captura automaticamente após cinco segundos.",
+    ),
     ("Unified capture", "Captura unificada"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -51,6 +60,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    (
+        "Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.",
+        "Единый захват для снимков и записей экрана. Карточки снимков можно автоматически закрывать через пять секунд.",
+    ),
     ("Unified capture", "Единый захват"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -67,6 +80,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    (
+        "Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.",
+        "Egységes rögzítés képernyőképekhez és felvételekhez. A képernyőképek kártyái igény szerint öt másodperc után automatikusan bezáródnak.",
+    ),
     ("Unified capture", "Egységes rögzítés"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -86,6 +103,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    (
+        "Use unified capture for screenshots and recordings. Auto-close screenshot cards after five seconds if you like.",
+        "Ekran görüntüleri ve kayıtları için birleşik yakalamayı kullanın. İsterseniz ekran görüntüsü kartlarını beş saniye sonra otomatik olarak kapatın.",
+    ),
     ("Unified capture", "Birleşik yakalama"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",

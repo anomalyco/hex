@@ -415,11 +415,14 @@ impl AppSettings {
     }
 
     /// Labs › Unified capture's Annotate shortcut while it takes effect:
-    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
-    /// saved or chosen, so any shortcut of the user's on that chord keeps
-    /// it, in use or not.
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with Annotate on and a dev build's
+    /// Screenshots or a stable build's saved switch. It's never saved or
+    /// chosen, so any shortcut of the user's on that chord keeps it, in use
+    /// or not.
     pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
-        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+        if !self.screenshot_recording_available()
+            || !crate::labs::unified_picker(self.labs.unified_capture)
+        {
             return None;
         }
         let binding = annotate_binding();
@@ -559,20 +562,41 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "macos", hex_capture))]
-    fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
+    fn unified_captures_annotate_shortcut_follows_screenshots_on_dev_and_its_switch_on_stable() {
         let mut settings = AppSettings::default();
         settings.labs.screenshots = true;
         settings.capture.enabled = true;
-        // Only with Labs › Unified capture.
-        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
-        settings.labs.unified_capture = true;
+        // A dev build carries ⌘⇧6 with Screenshots, without writing its switch.
+        assert!(!settings.labs.unified_capture);
         let six = settings
             .active_screenshot_annotate_hotkey()
-            .expect("⌘⇧6 while the Lab and Annotate are on");
+            .expect("⌘⇧6 while Screenshots and Annotate are on");
         assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
         assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
         assert!(!six.overlaps(&settings.screenshots.hotkey));
         assert!(!six.overlaps(settings.screenshots.record_hotkey.as_ref().unwrap()));
+        assert!(
+            !settings.labs.unified_capture,
+            "the saved switch is untouched"
+        );
+
+        // A stable build keeps Labs › Unified capture's own switch.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+            let mut stable_on = AppSettings::default();
+            stable_on.labs.screenshots = true;
+            stable_on.labs.unified_capture = true;
+            stable_on.capture.enabled = true;
+            assert_eq!(
+                stable_on.active_screenshot_annotate_hotkey(),
+                Some(six.clone())
+            );
+            assert!(
+                stable_on.labs.unified_capture,
+                "the saved switch is untouched"
+            );
+        }
 
         // A recording is an Annotate capture, and so is this.
         settings.capture.enabled = false;
@@ -580,7 +604,7 @@ mod tests {
         settings.capture.enabled = true;
 
         // The user's own shortcut on that chord keeps it.
-        settings.screenshots.record_hotkey = Some(six.clone());
+        settings.screenshots.record_hotkey = Some(six);
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
     }
 

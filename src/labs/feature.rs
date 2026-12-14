@@ -293,6 +293,18 @@ impl Feature {
         self.descriptor().group
     }
 
+    /// Dev groups the screenshot controls without rewriting stable preferences.
+    pub(crate) fn card_owner(self) -> Self {
+        match self {
+            Self::UnifiedCapture | Self::ScreenshotAutoClose
+                if crate::dev_build::is_dev_build() =>
+            {
+                Self::Screenshots
+            }
+            _ => self,
+        }
+    }
+
     /// The day it joined Labs, as `yyyymmdd`. Labs marks the newest as New.
     pub const fn added(self) -> u32 {
         self.descriptor().added

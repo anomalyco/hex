@@ -34,6 +34,9 @@ it pastes.
   select **Redact** and drag over them, then use
   **Copy**, **Save** or **Send to…** in the editor. The original file and
   the initial clipboard copy still contain those details.
+  In dev builds, Screenshots includes the unified picker and the
+  auto-close setting. On stable, Unified capture and Auto-close screenshot
+  cards remain separate Labs.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)

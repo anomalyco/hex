@@ -14,6 +14,7 @@ use super::super::general::keys_button;
 use super::super::{ShortcutTarget, Ui};
 use crate::desktop::file_dialog::{Choice, Dialog, Pending, Target};
 use crate::desktop::i18n::{tr, tr_named};
+use crate::labs::Feature;
 
 /// The saves-folder chooser's answer and the last save's, polled from the
 /// window: a picked folder is saved as `screenshots.folder` and applied
@@ -64,6 +65,11 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
             record_control(ui, p),
         ))
         .child(folder_row(p, &label, open_at));
+    // Dev folds the auto-close setting into this card instead of a card of
+    // its own; stable keeps the standalone card and this one as it was.
+    if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
+        body = body.child(auto_close(ui, p));
+    }
     // How a recording is made, only while one can be.
     if ui.settings.capture_on() {
         body = body.child(recording(ui, p));
@@ -152,6 +158,29 @@ fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
                 .child(chooser)
                 .child(open),
         )
+}
+
+/// Labs › Screenshot auto-close, on this card in dev builds: a screenshot
+/// card left alone closes by itself, as macOS's own thumbnail does. It reads
+/// and writes the same saved preference the standalone stable card did.
+fn auto_close(ui: &Ui, p: Paint) -> El {
+    let switch = Switch::new(ui.settings.labs.screenshot_auto_close)
+        .control_size(ControlSize::Mini)
+        .label(tr("Auto-close screenshot cards"))
+        .hide_label()
+        .on_toggle(|ui: &mut Ui| {
+            ui.update(|settings| {
+                settings.labs.screenshot_auto_close = !settings.labs.screenshot_auto_close;
+            });
+        })
+        .build(p.k)
+        .key("switch");
+    fact(
+        p,
+        "screenshot-auto-close",
+        tr("Auto-close screenshot cards"),
+        switch,
+    )
 }
 
 /// The saves-folder chooser, one at a time, starting where shots go now (or
@@ -420,8 +449,8 @@ fn open_keyboard_settings() {
     crate::screenshots::system_shortcut::open_settings();
 }
 
-#[test]
-fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
+#[cfg(test)]
+fn screenshots_runtime() -> rune::Runtime<Ui> {
     use crate::rune_ui::{SCENES, mac_fixture, offscreen, view};
 
     let mut ui = mac_fixture();
@@ -430,12 +459,23 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
         .find(|(name, _)| *name == "mac-labs-screenshots")
         .unwrap()
         .1(&mut ui);
-    ui.settings.capture.enabled = true;
-    let original = ui.settings.capture.hotkey.clone();
-    ui.settings.capture.hotkey = ui.settings.screenshots.hotkey.clone();
     let fonts =
         rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
     let mut rt = offscreen::runtime(ui, view, (980.0, 2000.0), rune::Env::new(true, 2.0), fonts);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
+    let mut rt = screenshots_runtime();
+    let original = rt.state.settings.capture.hotkey.clone();
+    rt.update(|ui, _| {
+        ui.settings.capture.enabled = true;
+        ui.settings.capture.hotkey = ui.settings.screenshots.hotkey.clone();
+    });
+    rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.find("screenshot-shortcut-conflict").is_some());
@@ -446,4 +486,60 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
     rt.frame(0.0);
     assert!(rt.find("screenshot-shortcut-conflict").is_none());
     assert!(rt.find("screenshot-shortcut").is_some());
+}
+
+/// Dev folds the screenshot companions into one Screenshots card, whose
+/// auto-close switch writes the same saved preference, and the old links land
+/// there; stable keeps its three cards and the setting on its own card.
+#[test]
+fn dev_folds_auto_close_into_screenshots_and_stable_keeps_the_three_cards() {
+    use crate::labs::Group;
+    use crate::rune_ui::deep_link;
+
+    let mut dev = screenshots_runtime();
+    assert!(dev.find("lab-card-screenshots").is_some());
+    assert!(
+        dev.find("lab-card-screenshot-auto-close").is_none(),
+        "auto-close is on the Screenshots card in dev"
+    );
+    assert!(
+        dev.find("lab-card-unified-capture").is_none(),
+        "unified capture is on the Screenshots card in dev"
+    );
+    assert!(!dev.state.settings.labs.screenshot_auto_close);
+    let (x, y) = dev
+        .find("screenshot-auto-close/switch")
+        .expect("the auto-close switch on the Screenshots card");
+    dev.pointer_down(x, y);
+    dev.pointer_up(x, y);
+    dev.settle_all();
+    dev.frame(0.0);
+    assert!(
+        dev.state.settings.labs.screenshot_auto_close,
+        "the switch writes the existing preference"
+    );
+
+    // A link made before the cards were folded still lands on their owner.
+    for name in ["screenshot-auto-close", "unified-capture"] {
+        let link = deep_link::parse(&format!("hex://labs/{name}"), "hex")
+            .unwrap()
+            .unwrap();
+        dev.update(|ui, tx| deep_link::open(ui, link, tx));
+        assert_eq!(
+            dev.state.lab_store.flash.map(|(id, _)| id),
+            Some("screenshots"),
+            "the old {name} link lands on the Screenshots card"
+        );
+    }
+    assert_eq!(dev.state.lab_store.group, Some(Group::Annotate));
+
+    let _stable = crate::dev_build::pretend_stable();
+    let stable = screenshots_runtime();
+    assert!(stable.find("lab-card-screenshots").is_some());
+    assert!(stable.find("lab-card-screenshot-auto-close").is_some());
+    assert!(stable.find("lab-card-unified-capture").is_some());
+    assert!(
+        stable.find("screenshot-auto-close").is_none(),
+        "stable keeps the auto-close setting on its own card"
+    );
 }
