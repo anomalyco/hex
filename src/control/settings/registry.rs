@@ -439,19 +439,19 @@ pub(super) const KEYS: &[Key] = &[
         "labs.settings_rows",
         Kind::Bool,
         "Labs: every settings view in flat groups, with General grouped by job, plainer names \
-         and one-click controls (developer builds)",
+         and one-click controls",
     ),
     key(
         "labs.settings_rows_icons",
         Kind::Choice(&["all", "limited", "none"]),
         "Labs: which rows lead with an icon in New settings layout: all, limited (only General's \
-         Transcription, App and Agents) or none (developer builds)",
+         Transcription, App and Agents) or none",
     ),
     key(
         "labs.settings_rows_agents_done",
         Kind::Bool,
         "Labs: New settings layout's agent setup on General is finished, so its steps fold \
-         away (developer builds)",
+         away",
     ),
     key(
         "labs.only_my_languages",

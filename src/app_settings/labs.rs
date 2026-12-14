@@ -450,8 +450,7 @@ pub struct LabsSettings {
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
     /// Every settings view in flat groups, with General grouped by job, plainer
-    /// names and one-click controls (developer builds, Labs › New settings
-    /// layout).
+    /// names and one-click controls (Labs › New settings layout).
     pub settings_rows: bool,
     /// Labs › New settings layout: which rows lead with an icon.
     pub settings_rows_icons: SettingsRowsIcons,
