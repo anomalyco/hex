@@ -103,7 +103,7 @@ pub(super) fn feed(ui: &Ui, p: Paint) -> El {
         .map(|(feature, icon)| (Highlight::Lab(feature), icon))
         .chain([(Highlight::Sounds, &icons::VOLUME)])
         .map(|(entry, symbol)| entry.row(p, symbol));
-    let feed = controls::page("whats-new-feed").children(sections(p, today, highlights));
+    let feed = controls::page(p, "whats-new-feed").children(sections(p, today, highlights));
     super::scroll_body(p.k, "whats-new-scroll", feed)
 }
 

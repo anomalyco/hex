@@ -258,7 +258,7 @@ pub(super) fn driver_installed(ui: &Ui) -> bool {
 }
 
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
-    let mut content = page("content");
+    let mut content = page(p, "content");
     if uninstall_only() {
         content = content.child(card(p, "fun-hex-microphone", vec![uninstall_row(ui, p)]));
     } else {

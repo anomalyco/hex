@@ -516,7 +516,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         if !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings) {
             return (Vec::new(), setup::setup(ui, p, layer));
         }
-        let content = page("content").child(card(
+        let content = page(p, "content").child(card(
             p,
             "enable",
             vec![super::platform_settings::meetings_toggle(ui, p)],
@@ -529,7 +529,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let action = recording_action(ui, p);
     if ui.meetings.view == View::Settings {
         let content =
-            page("content").children(super::platform_settings::meetings_settings(ui, p, layer));
+            page(p, "content").children(super::platform_settings::meetings_settings(ui, p, layer));
         return (
             vec![action],
             super::scroll_body(p.k, "settings-scroll", content),

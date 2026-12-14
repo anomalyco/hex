@@ -846,7 +846,7 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let Some(current) = mode(&ui.settings, selection) else {
         return el();
     };
-    let mut content = page("mode-detail-content");
+    let mut content = page(p, "mode-detail-content");
     content = content.child(basics(ui, p, selection, current, layer));
     content = content.child(corrections(ui, p));
     content = content.child(processing(ui, p, selection, current, layer));

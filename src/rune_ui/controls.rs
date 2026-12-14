@@ -5,9 +5,12 @@
 
 mod keycaps;
 mod modal;
+mod rows_v2;
 
 pub(super) use keycaps::*;
 pub(super) use modal::*;
+pub(super) use rows_v2::{VIEW_TITLE, key_paint, page_edge, panel_surface, settings_paint};
+use rows_v2::{label_gap, section_gap};
 
 use rune::{
     Color, Cursor, El, LoopSpec, SpringPair, TextStyle, Transition, Tx, col, el, row, text,
@@ -223,8 +226,8 @@ impl Metrics {
 }
 
 /// A page of cards. Section labels and their controls sit `row_px` in.
-pub(super) fn page(key: &str) -> El {
-    col().key(key).px(METRICS.edge()).gap(METRICS.section_gap)
+pub(super) fn page(p: Paint, key: &str) -> El {
+    col().key(key).px(page_edge(p)).gap(section_gap(p))
 }
 
 /// A page of free-standing content with no cards, on the page's edge as
@@ -238,6 +241,15 @@ pub(super) fn bare_page(key: &str) -> El {
 pub(crate) struct Paint {
     pub(super) k: &'static Kit,
     pub(super) hair: f32,
+    /// Labs › New settings layout: rows on the Figma rows-v2 rhythm (14 pt
+    /// above and below, 4 pt between title and subtitle) on flat groups.
+    pub(super) rows_v2: bool,
+    /// Whether rows lead with their icon (Labs › New settings layout can hide
+    /// them).
+    pub(super) icons: bool,
+    /// Which rows keep their icon, by row key, when only some do (Labs › New
+    /// settings layout's Limited icons, on General).
+    pub(super) icon_rows: Option<fn(&str) -> bool>,
 }
 
 impl Paint {
@@ -245,6 +257,9 @@ impl Paint {
         Self {
             k: rune_theme_opencode::kit(dark),
             hair: 1.0 / scale,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -271,6 +286,9 @@ impl Paint {
         Self {
             k: if dark { &DARK } else { &LIGHT },
             hair: 1.0 / scale,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
         }
     }
 
@@ -281,15 +299,16 @@ impl Paint {
             .key("header")
             .role("heading")
             .level(2)
-            .font(self.title().lh(self.row_title().line_px()))
+            .font(rows_v2::heading_font(self))
             .color(self.muted())
     }
     /// Let the taller of the label and its actions set the height. The gap to the
     /// card belongs below both, including when a translated title wraps.
     pub(super) fn section_header(self, title: &str, accessory: El) -> El {
+        // Labs › New settings layout: the heading starts on its group's edge.
         row()
             .key("header-row")
-            .mx(METRICS.row_px)
+            .mx(if self.rows_v2 { 0.0 } else { METRICS.row_px })
             .gap(8.0)
             .center_y()
             .child(self.section_label(title).grow(1.0).shrink().wrap())
@@ -417,8 +436,11 @@ pub(super) fn folding<R: Into<CardRow>>(
 pub(super) fn section(p: Paint, key: &str, title: &str, rows: Vec<impl Into<CardRow>>) -> El {
     col()
         .key(key)
-        .gap(METRICS.label_gap)
-        .child(p.section_label(title).mx(METRICS.row_px))
+        .gap(label_gap(p))
+        .child(
+            p.section_label(title)
+                .mx(if p.rows_v2 { 0.0 } else { METRICS.row_px }),
+        )
         .child(card(p, "card", rows))
 }
 
@@ -432,7 +454,7 @@ pub(super) fn section_with(
 ) -> El {
     col()
         .key(key)
-        .gap(METRICS.label_gap)
+        .gap(label_gap(p))
         .child(p.section_header(title, accessory))
         .child(card(p, "card", rows))
 }
@@ -444,6 +466,9 @@ pub(super) fn card(p: Paint, key: &str, rows: Vec<impl Into<CardRow>>) -> El {
 
 /// Group related settings by tone. Elevation belongs to controls and overlays.
 pub(super) fn card_surface(p: Paint, key: &str) -> El {
+    if p.rows_v2 {
+        return rows_v2::group_surface(p, key);
+    }
     col()
         .key(key)
         .fill(p.k.c.surface_base)
@@ -490,8 +515,11 @@ pub(super) fn folds() -> Transition {
 }
 
 fn separator(p: Paint, key: String) -> El {
+    // Labs › New settings layout: dividers stop on the rows' text rail.
+    let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
     el().key(key)
         .h(p.hair)
+        .mx(inset)
         .fill(p.k.c.border_muted)
         .a11y_hidden()
 }
@@ -752,10 +780,20 @@ pub(super) fn copy_row_tagged(
 ) -> El {
     let m = METRICS;
     let described = description.is_some() && !compact;
-    let height = if described {
+    let glyph = glyph.filter(|_| p.icons && p.icon_rows.is_none_or(|keeps| keeps(key)));
+    let height = if p.rows_v2 {
+        0.0
+    } else if described {
         m.row_h_described
     } else {
         m.row_h
+    };
+    let (py, copy_py, copy_gap, tail) = match (p.rows_v2, compact) {
+        (_, true) => (4.0, 0.0, 0.0, 0.0),
+        (true, false) => rows_v2::ROW_SPACING,
+        // The shortcut's 32 pt hit target fits the same 44 pt line as a select.
+        (false, false) if described => (8.0, 0.0, 2.0, m.copy_tail),
+        (false, false) => (4.0, 0.0, 2.0, 0.0),
     };
     // The row is named by its title, so the title's text stays out of the
     // accessibility tree.
@@ -774,8 +812,9 @@ pub(super) fn copy_row_tagged(
         .w(COPY_MIN_WIDTH)
         .min_w(COPY_MIN_WIDTH)
         .grow(1.0)
-        .gap(if compact { 0.0 } else { 2.0 })
-        .pb(if described { m.copy_tail } else { 0.0 })
+        .py(copy_py)
+        .gap(copy_gap)
+        .pb(copy_py + tail)
         .child(match tag {
             None => title_text(),
             Some(tag) => row()
@@ -790,8 +829,7 @@ pub(super) fn copy_row_tagged(
         .key(key)
         .min_h(height)
         .px(m.row_px)
-        // The shortcut's 32 pt hit target fits the same 44 pt line as a select.
-        .py(if described { 8.0 } else { 4.0 })
+        .py(py)
         .gaps(8.0, 24.0)
         .center_y()
         .justify_between()
@@ -807,7 +845,13 @@ pub(super) fn copy_row_tagged(
                     .min_w(COPY_MIN_WIDTH + METRICS.icon_lead)
                     .grow(1.0)
                     .gap(METRICS.icon_lead - METRICS.icon);
-                lead.items_start().child(p.row_icon(glyph)).child(copy)
+                if p.rows_v2 {
+                    lead.items_start()
+                        .child(rows_v2::row_icon(p, glyph))
+                        .child(copy)
+                } else {
+                    lead.items_start().child(p.row_icon(glyph)).child(copy)
+                }
             }
         })
         .child(control)

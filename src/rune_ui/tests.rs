@@ -463,6 +463,26 @@ fn backspace_in_an_optional_recorder_turns_the_shortcut_off() {
     ));
 }
 
+/// Labs › New settings layout: no hint under the title; an optional
+/// shortcut's recorder has a ⌫ key that turns it off, and the dictation
+/// shortcut's has none.
+#[test]
+fn the_new_layout_turns_a_shortcut_off_from_its_recorder_key() {
+    let hint = "Press Backspace to turn it off";
+    let mut rt = runtime("portal", true, TALL_SIZE);
+    rt.state.settings.labs.settings_rows = true;
+    open_advanced(&mut rt, Pane::General);
+    assert!(rt.state.settings.paste_last_hotkey.is_some());
+    tap(&mut rt, "paste-last-hotkey");
+    assert!(!texts(&rt).iter().any(|text| text == hint));
+    tap(&mut rt, "erase");
+    assert_eq!(rt.state.settings.paste_last_hotkey, None);
+    assert!(!matches!(rt.state.capture, Capture::Listening { .. }));
+
+    tap(&mut rt, "dictation-hotkey");
+    assert!(rt.find("erase").is_none());
+}
+
 #[test]
 fn choosing_an_update_channel_saves_it_and_checks_now() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);

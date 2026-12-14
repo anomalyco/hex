@@ -130,6 +130,7 @@ impl Feature {
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
+            Self::SettingsRows => "New settings layout",
         }
     }
 
@@ -494,6 +495,9 @@ impl Feature {
             }
             Self::OnlyMyLanguages => {
                 "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
+            }
+            Self::SettingsRows => {
+                "Flat groups, plainer names and one-click controls in every settings view"
             }
         }
     }
