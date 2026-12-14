@@ -155,6 +155,27 @@ pub fn capsule_pill() -> Option<[f32; 4]> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// Points from the screen's top to the capsule's panel, as last placed: its
+/// margin under the menu bar plus any drop below a meeting capsule.
+#[cfg(target_os = "linux")]
+static CAPSULE_MARGIN: Mutex<Option<f32>> = Mutex::new(None);
+
+/// Where the capsule's panel was placed, in points from the screen's top.
+#[cfg(target_os = "linux")]
+pub fn set_capsule_margin(margin: f32) {
+    *CAPSULE_MARGIN
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(margin);
+}
+
+/// The capsule panel's placed margin from the screen's top, once placed.
+#[cfg(target_os = "linux")]
+pub fn capsule_margin() -> Option<f32> {
+    *CAPSULE_MARGIN
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// The engine's units per overlay point on the primary display: Windows'
 /// targets, windows, and pointer are physical pixels; elsewhere both are points.
 pub fn pixels_per_point() -> f64 {
