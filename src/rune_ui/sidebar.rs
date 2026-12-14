@@ -279,7 +279,13 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .pt(SIDEBAR_TOP)
         .pb(SIDEBAR_PAD)
         .px(SIDEBAR_PAD)
-        .child(find_popover::trigger(ui, p).mb(SIDEBAR_PAD))
+        .child(
+            find_popover::trigger(ui, p).mb(if find_popover::sidebar::active(ui) {
+                find_popover::sidebar::RESULTS_GAP
+            } else {
+                SIDEBAR_PAD
+            }),
+        )
         .child(if find_popover::sidebar::active(ui) {
             find_popover::sidebar::results(ui, p)
         } else {

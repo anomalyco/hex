@@ -220,6 +220,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         None
     };
     let mut input = TextInput::new(&find.field)
+        .plain()
         .placeholder(tr("Search settings"))
         .label(tr("Search settings"))
         .leading_icon(p.k.glyph.search)
@@ -250,8 +251,29 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
                 .a11y_hidden(),
         );
     }
-    input.build(p.k).key(FIELD)
+    // As OpenCode's Settings search: no box at rest, a fill once hovered,
+    // focused or typed in, and the focus ring while it has focus.
+    let c = &p.k.c;
+    let lit = find.field.focused || !find.field.text.is_empty();
+    let shell = row()
+        .key(FIELD)
+        .w_full()
+        .h(METRICS.nav_h)
+        .center_y()
+        .radius(p.k.radius.md)
+        .hover(c.hover)
+        .child(input.build(p.k).key("input-shell").grow(1.0));
+    let shell = if lit { shell.fill(c.hover) } else { shell };
+    if find.field.focused {
+        shell.border(p.hair.max(1.0), c.border_focus)
+    } else {
+        shell
+    }
 }
+
+/// The gap between the field and the results: tighter than the field's gap
+/// to the navigation, so the results read as the field's.
+pub(in crate::rune_ui) const RESULTS_GAP: f32 = 4.0;
 
 /// The results, in place of the navigation while the field has a query.
 pub(in crate::rune_ui) fn results(ui: &Ui, p: Paint) -> El {
@@ -300,7 +322,7 @@ pub(in crate::rune_ui) fn results(ui: &Ui, p: Paint) -> El {
                     .font(p.k.ty.small_medium)
                     .color(p.muted())
                     .px(SIDEBAR_PAD)
-                    .pt(if n == 0 { 4.0 } else { 12.0 })
+                    .pt(if n == 0 { 0.0 } else { 12.0 })
                     .pb(2.0)
                     .truncate()
                     .a11y_hidden(),
@@ -330,7 +352,12 @@ pub(in crate::rune_ui) fn results(ui: &Ui, p: Paint) -> El {
         }
         list = list.child(group);
     }
-    scroll_body(p.k, "sidebar-results-scroll", list)
+    crate::rune_ui::faded_body(
+        p.k,
+        "sidebar-results-scroll",
+        list,
+        (RESULTS_GAP, crate::rune_ui::SCROLL_FADE.1),
+    )
 }
 
 fn result_row(p: Paint, lit: bool, picked: bool) -> El {
