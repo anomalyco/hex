@@ -459,6 +459,66 @@ fn labs_stop_at_three_and_show_all_opens_labs_with_the_query() {
     assert_eq!(rt.state.lab_store.search.text, "paste");
 }
 
+#[test]
+fn show_all_labs_waits_for_unsaved_drafts() {
+    let mut rt = sidebar_runtime();
+    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Text("paste".into()));
+    rt.update(|ui, _| make_draft(ui));
+    let all = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.label
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Show all "))
+        })
+        .unwrap();
+
+    let (x, y) = (
+        all.rect[0] + all.rect[2] / 2.0,
+        all.rect[1] + all.rect[3] / 2.0,
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(!rt.state.labs_open);
+    assert!(rt.state.find.blocked);
+    assert_eq!(rt.state.saved, 0);
+}
+
+#[test]
+fn expanding_labs_keeps_the_sidebar_matches_in_every_language() {
+    let _restore = RestoreLanguage;
+    for language in ["en", "de"] {
+        let mut rt = sidebar_runtime();
+        crate::desktop::i18n::apply(Some(language));
+        let hits: Vec<labs::Lab> = rank(&entries(&rt.state), "mic")
+            .into_iter()
+            .filter_map(|entry| match entry.link {
+                Link::Lab(lab) => Some(lab),
+                _ => None,
+            })
+            .collect();
+        assert!(hits.len() > 3);
+        rt.update(|ui, tx| {
+            labs::reveal(
+                ui,
+                &labs::LabsLink {
+                    search: Some("mic".into()),
+                    ..Default::default()
+                },
+                tx,
+            )
+        });
+        rt.frame(0.0);
+        for lab in hits {
+            let key = format!("lab-{}", lab.id());
+            assert!(rt.find(&key).is_some(), "{language}: {key} disappeared");
+        }
+    }
+}
+
 /// What one letter finds, in English and German, for deciding whether
 /// search starts at the first letter: `scripts/check one_letter -- --ignored --nocapture`.
 #[test]

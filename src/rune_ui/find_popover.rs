@@ -53,6 +53,24 @@ struct Entry {
     off: Option<&'static str>,
 }
 
+impl From<labs::SearchEntry> for Entry {
+    fn from(lab: labs::SearchEntry) -> Self {
+        Self {
+            link: Link::Lab(lab.lab),
+            title: lab.title,
+            english: lab.english,
+            keywords: lab.english_about,
+            about: lab.about,
+            section: Some(lab.group),
+            off: None,
+        }
+    }
+}
+
+pub(super) fn matches_lab(lab: labs::SearchEntry, query: &str) -> bool {
+    rank::hit(&Entry::from(lab), query).is_some()
+}
+
 impl Entry {
     fn about(&mut self, about: impl Into<Cow<'static, str>>) -> &mut Self {
         self.about = about.into();

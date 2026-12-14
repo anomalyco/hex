@@ -181,6 +181,11 @@ fn changed(ui: &mut Ui, tx: &mut Tx) {
 
 /// Opens the result at `index`, keeping the results.
 fn activate(ui: &mut Ui, tx: &mut Tx, index: usize) {
+    if ui.drafted() != ui.settings {
+        ui.find.blocked = true;
+        return;
+    }
+    ui.find.blocked = false;
     let typed = query(ui).to_owned();
     ui.find.sidebar.highlight = Some((typed.clone(), index));
     match flat(shown(ui)).get(index) {

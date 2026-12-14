@@ -546,7 +546,11 @@ pub(super) struct SearchEntry {
 }
 
 pub(super) fn search_entries(ui: &Ui) -> impl Iterator<Item = SearchEntry> {
-    find_cards(ui).map(|row| {
+    find_cards(ui).map(|row| SearchEntry::from(&row))
+}
+
+impl From<&Row> for SearchEntry {
+    fn from(row: &Row) -> Self {
         let (english, english_about) = match row.lab {
             Lab::Feature(feature) => (feature.title(), feature.summary()),
             #[cfg(hex_capture)]
@@ -560,10 +564,10 @@ pub(super) fn search_entries(ui: &Ui) -> impl Iterator<Item = SearchEntry> {
             title: row.title,
             english,
             english_about,
-            about: row.about,
+            about: row.about.clone(),
             group: group::name(row.group),
         }
-    })
+    }
 }
 
 pub(super) fn reveal_card(ui: &mut Ui, lab: Lab, tx: &mut Tx) {

@@ -97,15 +97,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         );
     }
     c.pane(Pane::WhatsNew, "changelog release notes updates new");
-    c.all.extend(labs::search_entries(ui).map(|lab| Entry {
-        link: Link::Lab(lab.lab),
-        title: lab.title,
-        english: lab.english,
-        keywords: lab.english_about,
-        about: lab.about,
-        section: Some(lab.group),
-        off: None,
-    }));
+    c.all.extend(labs::search_entries(ui).map(Entry::from));
     c.all
 }
 

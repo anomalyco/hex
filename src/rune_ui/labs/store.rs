@@ -160,9 +160,8 @@ fn search_fold() -> rune_kit::search::Fold {
 fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
-        || [row.title, row.about.as_ref(), note, group::name(row.group)]
-            .iter()
-            .any(|copy| fold.contains(copy, query))
+        || super::super::find_popover::matches_lab(super::SearchEntry::from(row), query)
+        || fold.contains(note, query)
 }
 
 /// A heading over its cards, as far apart as a settings section's label
