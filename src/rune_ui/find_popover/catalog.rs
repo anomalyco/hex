@@ -125,6 +125,11 @@ fn general(ui: &Ui, c: &mut Catalog) {
             tr_both("Dictate without processing"),
         )
         .keywords("shortcut hotkey keybind command raw plain");
+        #[cfg(hex_capture)]
+        if ui.platform.scrawl.is_some() && ui.settings.capture.enabled {
+            c.add(g, "annotate", commands, tr_both("Annotate"))
+                .keywords("annotate shortcut hotkey keybind command capture screen");
+        }
     }
     if ui.records_shortcuts() {
         c.add(g, "dictation-shortcut", None, tr_both("Dictation shortcut"))
@@ -173,6 +178,12 @@ fn general(ui: &Ui, c: &mut Catalog) {
                 tr_both("Terminal paste shortcut"),
             )
             .keywords("hotkey keybind ctrl shift v console");
+        }
+        // Linux lists Annotate's shortcut beside dictation's.
+        #[cfg(all(target_os = "linux", hex_capture))]
+        if ui.platform.scrawl.is_some() && ui.settings.capture.enabled {
+            c.add(g, "annotate-shortcut", None, tr_both("Annotate"))
+                .keywords("annotate shortcut hotkey keybind capture screen f9");
         }
         let pasting = Some(tr("Pasting"));
         c.add(g, "paste-last", pasting, tr_both("Paste last dictation"))
@@ -387,6 +398,17 @@ fn output(ui: &Ui, c: &mut Catalog) {
         )
         .about(tr("After the rewrite"))
         .keywords("dictation style tone casual formal rewrite");
+    }
+    #[cfg(target_os = "linux")]
+    if ui.settings.labs.typed_text {
+        c.add(
+            o,
+            "typed-text",
+            Some(tr("Typed text")),
+            tr_both("Transform typed text"),
+        )
+        .about(tr("Replaces what you typed where it is"))
+        .keywords("typed text transform shortcut hotkey keybind rewrite selection");
     }
 }
 
@@ -603,6 +625,11 @@ fn annotate(ui: &Ui, c: &mut Catalog) {
         c.add(a, "capture-shortcut", None, tr_both("Shortcut"))
             .about(tr("Hold while recording to draw"))
             .keywords("annotate hotkey keybind capture");
+    } else if on {
+        // Without a shortcuts portal, the command to bind in the desktop.
+        c.add(a, "capture-command", None, tr_both("Annotate"))
+            .about(tr("Start and stop an annotation"))
+            .keywords("annotate shortcut hotkey keybind command desktop");
     }
     // macOS asks for Screen Recording while Annotate is on and can't see
     // the screen.
