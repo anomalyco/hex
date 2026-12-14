@@ -12,6 +12,7 @@ use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, TimestampKind};
 
 use crate::continuation::InputActivity;
 use crate::dictation::context::ContextSnapshot;
+use crate::dictation::listener_wake::{ListenerWake, WakingSender};
 use crate::dictation::paste_last::LastDictation;
 use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::{DictationClip, correction_watch, pad_for_parakeet};
@@ -236,7 +237,7 @@ pub struct DictationWorker {
     inference_jobs: Option<SyncSender<InferenceJob>>,
     output_jobs: Option<SyncSender<OutputJob>>,
     events: Receiver<WorkerEvent>,
-    event_sender: mpsc::Sender<WorkerEvent>,
+    event_sender: WakingSender<WorkerEvent>,
     state: Arc<Mutex<WorkerState>>,
     inference_worker: Option<thread::JoinHandle<()>>,
     processor_workers: Vec<thread::JoinHandle<()>>,
@@ -275,6 +276,7 @@ impl DictationWorker {
         activity: InputActivity,
         transformations: Arc<crate::personal_commands::TransformationClient>,
         history: Option<History>,
+        wake: ListenerWake,
     ) -> Self {
         const PROCESSOR_WORKERS: usize = 2;
         // Admission caps accepted jobs, so a submitted job always has a slot.
@@ -282,7 +284,10 @@ impl DictationWorker {
             mpsc::sync_channel::<InferenceJob>(MAX_PENDING_OUTPUTS);
         let (processor_jobs, processor_receiver) = mpsc::sync_channel::<ProcessorJob>(4);
         let (output_jobs, output_receiver) = mpsc::sync_channel::<OutputJob>(8);
+        // Every event wakes the listener's idle wait, so a finished job's
+        // paste reaches the HUD without waiting out that sleep (#4021).
         let (event_sender, events) = mpsc::channel();
+        let event_sender = WakingSender::new(event_sender, wake);
         let state = Arc::new(Mutex::new(WorkerState::default()));
 
         let (_, selection) = crate::app_settings::transcription_selection();
@@ -721,7 +726,7 @@ fn run_output_worker(
     activity: InputActivity,
     history: Option<History>,
     state: &Mutex<WorkerState>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
 ) {
     let mut paster = Paster::new(activity);
     let mut last_transcript = None;
@@ -806,7 +811,7 @@ fn run_output_worker(
 fn run_processor_worker(
     jobs: &Mutex<Receiver<ProcessorJob>>,
     output: &SyncSender<OutputJob>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
     transformations: &crate::personal_commands::TransformationClient,
 ) {
     loop {
@@ -914,7 +919,7 @@ fn run_inference_worker(
     jobs: Receiver<InferenceJob>,
     processor_jobs: &SyncSender<ProcessorJob>,
     output: &SyncSender<OutputJob>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
 ) {
     while let Ok(mut job) = jobs.recv() {
         let _busy = DictationInference::begin();
@@ -1922,6 +1927,7 @@ mod tests {
     fn ordered_waiting_outputs_remain_bounded_after_channel_drain() {
         let (output_sender, output_receiver) = mpsc::sync_channel(1);
         let (event_sender, events) = mpsc::channel();
+        let event_sender = WakingSender::new(event_sender, ListenerWake::default());
         let worker = DictationWorker {
             engine: None,
             inference_jobs: None,

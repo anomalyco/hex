@@ -27,6 +27,8 @@ mod environment;
 pub(crate) mod filler_words;
 pub(crate) mod indicator;
 pub(crate) mod italian_cleanup;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod listener_wake;
 pub(crate) mod live_text;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod modes;

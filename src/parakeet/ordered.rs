@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::{self, SyncSender};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
+
+use crate::dictation::listener_wake::WakingSender;
 
 use super::{DictationJobId, OutputJob, PasteKind, TranscriptionTarget, WorkerEvent, WorkerState};
 
@@ -72,7 +76,7 @@ pub(super) struct OutputTicket {
     kind: TicketKind,
     state: Arc<Mutex<WorkerState>>,
     output: SyncSender<OutputJob>,
-    events: mpsc::Sender<WorkerEvent>,
+    events: WakingSender<WorkerEvent>,
     settled: bool,
 }
 
@@ -82,7 +86,7 @@ impl OutputTicket {
         kind: TicketKind,
         state: Arc<Mutex<WorkerState>>,
         output: SyncSender<OutputJob>,
-        events: mpsc::Sender<WorkerEvent>,
+        events: WakingSender<WorkerEvent>,
     ) -> Self {
         Self {
             sequence,
@@ -98,6 +102,7 @@ impl OutputTicket {
     pub(super) fn for_test(sequence: u64) -> Self {
         let (output, _rx) = mpsc::sync_channel(1);
         let (events, _erx) = mpsc::channel();
+        let events = WakingSender::new(events, Default::default());
         Self {
             sequence,
             kind: TicketKind::Paste(PasteKind::LastTranscript),
@@ -190,6 +195,7 @@ mod tests {
         }));
         let (output_tx, output_rx) = mpsc::sync_channel(4);
         let (event_tx, event_rx) = mpsc::channel();
+        let event_tx = WakingSender::new(event_tx, Default::default());
 
         let ticket0 = OutputTicket::new(
             0,
@@ -268,6 +274,7 @@ mod tests {
         }));
         let (output_tx, output_rx) = mpsc::sync_channel(1);
         let (event_tx, _event_rx) = mpsc::channel();
+        let event_tx = WakingSender::new(event_tx, Default::default());
         let ticket0 = OutputTicket::new(
             0,
             TicketKind::Dictation {

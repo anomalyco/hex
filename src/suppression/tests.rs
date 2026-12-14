@@ -17,7 +17,11 @@ unsafe extern "C" {
 fn test_tap_context(takes_escape: bool) -> (EventTapContext, mpsc::Receiver<ObservedInputEvent>) {
     let (sender, receiver) = mpsc::channel();
     let context = EventTapContext {
-        sink: Arc::new(InputSink::new(sender, PendingInputEvents::default())),
+        sink: Arc::new(InputSink::new(
+            sender,
+            PendingInputEvents::default(),
+            ListenerWake::default(),
+        )),
         activity: InputActivity::default(),
         policy: Arc::new(Mutex::new(TapPolicy::for_listener(
             false,

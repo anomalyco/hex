@@ -203,8 +203,9 @@ pub(super) fn run_event_tap(
     pending: PendingInputEvents,
     run_loop: Arc<AtomicPtr<c_void>>,
     ready: SyncSender<Result<()>>,
+    wake: ListenerWake,
 ) {
-    let sink = Arc::new(InputSink::new(sender, pending));
+    let sink = Arc::new(InputSink::new(sender, pending, wake));
     super::secure_input::attach(&sink);
     let mut context = Box::new(EventTapContext {
         sink,
