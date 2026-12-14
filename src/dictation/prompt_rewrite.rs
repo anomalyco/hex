@@ -154,7 +154,7 @@ fn rewrite(text: &str) -> Outcome {
     };
     match outcome {
         Ok(answer) => {
-            let prompt = tidy(&answer, text);
+            let prompt = tidy(&without_empty_sections(&answer), text);
             if let Some(reason) = rejection(text, &prompt) {
                 return refused(reason);
             }
@@ -174,6 +174,75 @@ fn rewrite(text: &str) -> Outcome {
 #[cfg(not(target_os = "macos"))]
 fn rewrite(text: &str) -> Outcome {
     Outcome::unchanged(text)
+}
+
+/// What the model writes under a heading the speaker gave nothing for,
+/// compared lowercase with one trailing period removed.
+const PLACEHOLDERS: &[&str] = &[
+    "none",
+    "n/a",
+    "nothing",
+    "nothing else",
+    "no open questions",
+    "not specified",
+    "unspecified",
+];
+
+/// `answer` without any section whose every item is a placeholder such as
+/// "- None.", with the blank line that separated it. The instructions ask
+/// the model to leave such a section out, but it often fills it in anyway;
+/// the placeholder is layout the speaker never said, and "none" would
+/// otherwise count as an added negation. An answer with no such section
+/// comes back unchanged.
+pub(crate) fn without_empty_sections(answer: &str) -> String {
+    let lines: Vec<&str> = answer.lines().collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut dropped = false;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if is_heading(line) {
+            let items = lines[index + 1..]
+                .iter()
+                .take_while(|item| item.trim_start().starts_with("- "))
+                .count();
+            let all_placeholders = items > 0
+                && lines[index + 1..=index + items]
+                    .iter()
+                    .copied()
+                    .all(is_placeholder);
+            if all_placeholders {
+                dropped = true;
+                if kept.last().is_some_and(|last| last.trim().is_empty()) {
+                    kept.pop();
+                }
+                index += items + 1;
+                continue;
+            }
+        }
+        kept.push(line);
+        index += 1;
+    }
+    if !dropped {
+        return answer.to_owned();
+    }
+    while kept.first().is_some_and(|line| line.trim().is_empty()) {
+        kept.remove(0);
+    }
+    kept.join("\n")
+}
+
+/// A section heading: a line of its own ending in a colon, not a list item.
+fn is_heading(line: &str) -> bool {
+    let line = line.trim();
+    line.len() > 1 && line.ends_with(':') && !line.starts_with("- ")
+}
+
+/// A list item that only says the section is empty.
+fn is_placeholder(item: &str) -> bool {
+    let text = item.trim().trim_start_matches("- ").trim();
+    let text = text.strip_suffix('.').unwrap_or(text).trim().to_lowercase();
+    PLACEHOLDERS.contains(&text.as_str())
 }
 
 /// Why a prompt may not replace the transcript, or `None` when it may. On
@@ -245,6 +314,39 @@ mod tests {
         let prompt = "Rename `load_settings` to `read_settings` everywhere.\n\nDone when:\n- \
             The build still passes.";
         assert_eq!(rejection(dictated, prompt), None);
+    }
+
+    /// The on-device model fills a section the speaker gave nothing for with
+    /// "- None.", which would read as an added negation (#4016).
+    #[test]
+    fn a_placeholder_section_is_dropped_before_the_guard() {
+        let dictated = "in the settings page the save button stays grey after I change the \
+            language, fix that, don't touch the theme code, and add a test";
+        let answer = "Goal: Fix the Save button in the settings page after a language \
+            change and add a test.\n\nConstraints:\n- Do not touch the theme code.\n\nDone \
+            when:\n- The Save button works.\n\nOpen questions:\n- None.";
+        assert!(rejection(dictated, answer).is_some());
+        let prompt = without_empty_sections(answer);
+        assert_eq!(
+            prompt,
+            "Goal: Fix the Save button in the settings page after a language change and add \
+            a test.\n\nConstraints:\n- Do not touch the theme code.\n\nDone when:\n- The Save \
+            button works."
+        );
+        assert_eq!(rejection(dictated, &prompt), None);
+    }
+
+    #[test]
+    fn a_section_with_real_items_is_kept_whole() {
+        let answer = "Fix the Save button.\n\nConstraints:\n- Do not touch the theme code.\n\
+            - None of the tests may be skipped.\n\nOpen questions:\n- N/A\n- nothing else.";
+        assert_eq!(
+            without_empty_sections(answer),
+            "Fix the Save button.\n\nConstraints:\n- Do not touch the theme code.\n\
+            - None of the tests may be skipped."
+        );
+        let plain = "Fix the Save button.\n\nConstraints:\n- None.\n- Keep the theme.\n";
+        assert_eq!(without_empty_sections(plain), plain);
     }
 
     #[test]
