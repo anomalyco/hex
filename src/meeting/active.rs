@@ -18,6 +18,20 @@ pub(crate) fn state() -> MeetingMenuState {
         .clone()
 }
 
+/// Whether capture is starting or running, without cloning chapters on
+/// every window poll. A stop, final transcription or recovery can still
+/// hold `meeting::recording()` after capture ends.
+pub(crate) fn capturing() -> bool {
+    matches!(
+        *STATE.lock().unwrap_or_else(|error| error.into_inner()),
+        MeetingMenuState::Starting { stopping: false }
+            | MeetingMenuState::Recording {
+                stopping: false,
+                ..
+            }
+    )
+}
+
 /// Mirrors one controller event into [`state`].
 pub(crate) fn mirror_event(event: &ControllerEvent) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
