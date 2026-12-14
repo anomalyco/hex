@@ -137,5 +137,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::SettingsRows => "lab-settings-rows",
         Feature::SidebarSearch => "lab-sidebar-search",
         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+        Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
     }
 }

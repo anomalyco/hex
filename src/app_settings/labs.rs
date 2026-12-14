@@ -375,6 +375,10 @@ pub struct LabsSettings {
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
+    /// While a meeting records, a dictation's capture leaves the microphone
+    /// out of the meeting's track; the call's audio keeps recording (macOS;
+    /// Labs › Leave dictation out of meetings, issue 4036).
+    pub meeting_exclude_dictation: bool,
     /// Hide the elapsed-time timer beside Hex's icon in the menu bar while a
     /// meeting records; the recording icon and the timer inside the menu stay
     /// (macOS; Labs › Hide meeting timer in menu bar).
@@ -828,6 +832,7 @@ impl Default for LabsSettings {
             stop_any_call_recording: false,
             meeting_api_status: false,
             meeting_microphone_mute: false,
+            meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
             meeting_lifecycle_events: false,

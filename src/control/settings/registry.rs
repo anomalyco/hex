@@ -917,6 +917,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: on Wayland, a screen capture records the monitor under the pointer, and each monitor keeps its own screen-cast choice (Linux)",
     ),
     key(
+        "labs.meeting_exclude_dictation",
+        Kind::Bool,
+        "Labs: while a meeting records, Hex's microphone goes silent in the recording while you dictate and comes back when the dictation ends; a microphone muted by hand stays muted, and the call's own audio keeps recording (macOS)",
+    ),
+    key(
         "labs.meeting_microphone_mute",
         Kind::Bool,
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
@@ -1431,6 +1436,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
+    ("labs.meeting_exclude_dictation", "meetings"),
     ("labs.meeting_radar", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
     ("experimental.hex_microphone", "fun"),

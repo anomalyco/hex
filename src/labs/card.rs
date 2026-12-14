@@ -134,6 +134,7 @@ impl Feature {
             Self::SettingsRows => "New settings layout",
             Self::SidebarSearch => "Inline settings search in sidebar",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+            Self::MeetingExcludeDictation => "Leave dictation out of meetings",
         }
     }
 
@@ -510,6 +511,9 @@ impl Feature {
             }
             Self::ToggleStopImmediately => {
                 "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
+            }
+            Self::MeetingExcludeDictation => {
+                "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
             }
         }
     }

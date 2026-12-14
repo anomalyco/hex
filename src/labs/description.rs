@@ -378,6 +378,9 @@ impl Feature {
             Self::SidebarSearch => {
                 "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-F (Ctrl+F) focuses the field. Command-K (Ctrl+K) still opens the search pop-up"
             }
+            Self::MeetingExcludeDictation => {
+                "While a meeting records, the microphone's packets go silent in place from a dictation's press until its clip is submitted or cancelled, so dictated words stay out of the meeting's transcript; the call's audio keeps recording, the timeline stays aligned, and a microphone muted by hand stays muted after the dictation (macOS)"
+            }
             Self::ToggleStopImmediately => {
                 "In Toggle mode, the press that stops a dictation keeps the audio up to that press and starts transcribing at once, instead of listening a moment longer (up to 0.6 s while speech continues) for a last word. Text can appear sooner, but a press made while still speaking cuts off the end. Holding the shortcut under Tap or hold, Hold mode, the stop phrase, and meetings are unchanged (macOS)"
             }
