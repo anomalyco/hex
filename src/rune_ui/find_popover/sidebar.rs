@@ -41,20 +41,21 @@ pub(super) fn focus(ui: &mut Ui) {
     field.set_selection(0, end);
 }
 
-/// The sidebar search's snapshot scenes, by name: results in place of the
+/// The sidebar search's snapshot scenes, by the name after
+/// `mac-sidebar-search-` ("results" for `mac-sidebar-search` itself): results in place of the
 /// navigation, one letter, none found, a result opened, Meetings off, and a
 /// long German query.
 pub(in crate::rune_ui) fn scene(ui: &mut Ui, name: &str) {
     *ui = crate::rune_ui::scenes::mac_fixture();
     let typed = match name {
-        "mac-sidebar-search-idle" => "",
-        "mac-sidebar-search-letter" => "s",
-        "mac-sidebar-search-empty" => "xylophone",
-        "mac-sidebar-search-meetings-off" => {
+        "idle" => "",
+        "letter" => "s",
+        "empty" => "xylophone",
+        "meetings-off" => {
             ui.settings.meetings.enabled = false;
             "summar"
         }
-        "mac-sidebar-search-german" => {
+        "german" => {
             ui.settings.ui_language = Some("de".into());
             crate::desktop::i18n::apply(Some("de"));
             "Aufnahmeanzeige"
@@ -63,7 +64,7 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui, name: &str) {
     };
     ui.settings.labs.sidebar_search = true;
     ui.find.sidebar.field = TextEdit::new(typed.to_owned());
-    if name == "mac-sidebar-search-picked" {
+    if name == "picked" {
         let entry = entries(ui)
             .into_iter()
             .find(|entry| entry.title == "Microphone")
@@ -221,7 +222,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
     };
     let mut input = TextInput::new(&find.field)
         .plain()
-        .placeholder(tr("Search"))
+        .placeholder(tr("Search settings"))
         .label(tr("Search settings"))
         .leading_icon(p.k.glyph.search)
         .width(None)

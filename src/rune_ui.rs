@@ -1495,7 +1495,8 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = Paint::window(dark, cx.env().scale).landing(find_popover::landing(ui));
+    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
+        .landing(find_popover::landing(ui));
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1545,12 +1546,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .mt(8.0)
         .mr(8.0)
         .mb(8.0)
-        .radius(p.k.radius.lg)
         .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_weak)
-        // Children sit inside the border, so their fills never paint over it.
-        .padding(p.hair)
         .clip_soft(0.0);
+    panel = controls::panel_surface(p, panel);
     if !setup {
         panel = panel
             .child(pane_header(
@@ -1573,7 +1571,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
                 },
                 actions,
             ))
-            .child(pane_header_rule(p));
+            .children((!p.rows_v2).then(|| pane_header_rule(p)));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {
@@ -1687,6 +1685,9 @@ mod snap_isolation;
 
 #[cfg(test)]
 mod keyboard_model_tests;
+
+#[cfg(test)]
+mod settings_rows_tests;
 
 #[cfg(test)]
 mod dmg_keycap;

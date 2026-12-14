@@ -1294,6 +1294,19 @@
       "added": "2026-12-14",
       "group": "dictation",
       "groupTitle": "Dictation",
+      "id": "settings-rows",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Flat groups, plainer names and one-click controls in every settings view",
+      "title": "New settings layout"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "dictation",
+      "groupTitle": "Dictation",
       "id": "sidebar-search",
       "oses": [
         "macos",

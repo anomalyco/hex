@@ -98,7 +98,17 @@ fn every_settings_row_can_be_found_by_its_title_and_section() {
                     .iter()
                     .filter(|e| matches!(e.link, Link::Setting(_, k) if k == key))
                     .collect();
-                let title = row.label.as_deref().unwrap_or_default();
+                // Search takes a key's name where the row shows its symbol:
+                // nobody types ⌥ into a search field.
+                let title = row
+                    .label
+                    .as_deref()
+                    .unwrap_or_default()
+                    .replace('⌃', "Control")
+                    .replace('⌥', "Option")
+                    .replace('⇧', "Shift")
+                    .replace('⌘', "Command");
+                let title = title.as_str();
                 if found.is_empty() {
                     problems.insert(format!(
                         "{pane:?} › {key} ({title:?}) has no entry ({scene})"

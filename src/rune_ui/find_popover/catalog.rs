@@ -97,6 +97,29 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         );
     }
     c.pane(Pane::WhatsNew, "changelog release notes updates new");
+    // Labs › New settings layout: General's rows by the lab's names and
+    // groups, so a result reads as the row it lands on. The old title stays
+    // as the English words it's found by.
+    if general::rows_v2(ui) {
+        for entry in &mut c.all {
+            let Link::Setting(Pane::General, key) = entry.link else {
+                continue;
+            };
+            if entry.off.is_some() {
+                continue;
+            }
+            if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
+                entry.link = Link::Setting(Pane::General, key);
+                entry.title = title.unwrap_or(entry.title);
+                if let Some(about) = about {
+                    entry.about = about.into();
+                }
+            }
+            if let Link::Setting(_, key) = entry.link {
+                entry.section = Some(general::search_group(key));
+            }
+        }
+    }
     c.all.extend(labs::search_entries(ui).map(Entry::from));
     c.all
 }

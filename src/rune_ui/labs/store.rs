@@ -59,7 +59,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let fold = search_fold();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    let mut content = controls::page("content");
+    let mut content = controls::page(p, "content");
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // A featured lab only appears once.
     let mut featured_labs = Vec::new();

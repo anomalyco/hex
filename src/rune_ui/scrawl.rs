@@ -443,13 +443,12 @@ fn more_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 },
             ));
         }
-        use super::lists::{Tone, tone_tag};
         rows.push(super::controls::icon_row_tagged(
             p,
             "capture-replay-shortcut",
             &super::icons::REFRESH,
             tr("Replay last 15 s"),
-            Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
+            Some(super::lists::lab_tag(p)),
             Some(tr("Press to save. Hold to narrate.")),
             control,
         ));
@@ -913,7 +912,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !enabled && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate) {
         return setup::setup(ui, p, &view);
     }
-    let mut content = page("content").child(card(p, "enable", top_rows(ui, p, &view)));
+    let mut content = page(p, "content").child(card(p, "enable", top_rows(ui, p, &view)));
     if !enabled {
         return super::scroll_body(p.k, "annotate-settings-scroll", content);
     }

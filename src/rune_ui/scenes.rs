@@ -2,6 +2,10 @@
 //! opens.
 
 use super::*;
+
+mod lab_fixtures;
+use find_popover::sidebar::scene as sidebar_search;
+use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
 /// A named starting state for `--scene`.
@@ -475,30 +479,54 @@ pub(super) const SCENES: &[Scene] = &[
         find_popover::fixture(ui, "microphone");
     }),
     // Labs › Search in the sidebar (`find_popover::sidebar::scene`).
-    ("mac-sidebar-search-idle", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-idle")
-    }),
-    ("mac-sidebar-search", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search")
-    }),
+    ("mac-sidebar-search-idle", |ui| sidebar_search(ui, "idle")),
+    ("mac-sidebar-search", |ui| sidebar_search(ui, "results")),
     ("mac-sidebar-search-letter", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-letter")
+        sidebar_search(ui, "letter")
     }),
-    ("mac-sidebar-search-empty", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-empty")
-    }),
+    ("mac-sidebar-search-empty", |ui| sidebar_search(ui, "empty")),
     ("mac-sidebar-search-picked", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-picked")
+        sidebar_search(ui, "picked")
     }),
     ("mac-sidebar-search-meetings-off", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-meetings-off")
+        sidebar_search(ui, "meetings-off")
     }),
     ("mac-sidebar-search-german", |ui| {
-        find_popover::sidebar::scene(ui, "mac-sidebar-search-german")
+        sidebar_search(ui, "german")
     }),
     ("mac-whats-new", |ui| {
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
+    }),
+    // Labs › New settings layout: the same settings grouped by job.
+    ("mac-settings-rows", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    ("mac-settings-rows-no-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    // Labs › New settings layout's agent setup, installed and then finished.
+    ("mac-settings-rows-agents-installed", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-agents-done", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_agents_done = true;
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-limited-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::Limited;
+        crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
@@ -1437,52 +1465,4 @@ pub(super) fn fixture(shortcuts: DesktopShortcuts) -> Ui {
         editing: false,
     });
     ui
-}
-
-/// Labs with a few labs on: every store scene's fixture, so a lab reads
-/// the same in each.
-fn backup_microphone_lab(ui: &mut Ui) {
-    labs_with_some_on(ui);
-    ui.settings.labs.backup_microphone = true;
-    ui.settings.labs.backup_microphone_device = Some("RODE NT-USB".into());
-    ui.settings.microphone = Some("Wireless Mic Rx".into());
-    ui.microphones = Ok(crate::audio::InputDevices {
-        names: vec![
-            "MacBook Pro Microphone".into(),
-            "RODE NT-USB".into(),
-            "Wireless Mic Rx".into(),
-        ],
-        system_default: Some("MacBook Pro Microphone".into()),
-        ..Default::default()
-    });
-    ui.lab_store.search = rune::TextEdit::new("Backup".to_owned());
-}
-
-fn labs_with_some_on(ui: &mut Ui) {
-    *ui = mac_fixture();
-    for feature in [
-        crate::labs::Feature::LiveText,
-        crate::labs::Feature::SmartSpacing,
-        crate::labs::Feature::TapOrHold,
-    ] {
-        feature.set(&mut ui.settings, true);
-    }
-    #[cfg(hex_capture)]
-    {
-        ui.platform.scrawl = Some(platform::ScrawlView::preview());
-    }
-    ui.labs_open = true;
-}
-
-/// General with Labs › Only my languages on, `model` on Auto, and English
-/// and Spanish chosen.
-fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
-    *ui = portal_fixture();
-    ui.settings.labs.only_my_languages = true;
-    ui.settings.labs.auto_languages = vec!["en".into(), "es".into()];
-    ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
-        model,
-        language: crate::transcription::models::AUTO_LANGUAGE.into(),
-    };
-    ui.picker.installed = Some(vec![model]);
 }
