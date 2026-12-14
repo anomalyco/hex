@@ -221,7 +221,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
     };
     let mut input = TextInput::new(&find.field)
         .plain()
-        .placeholder(tr("Search settings"))
+        .placeholder(tr("Search"))
         .label(tr("Search settings"))
         .leading_icon(p.k.glyph.search)
         .width(None)
@@ -244,17 +244,27 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
             ui.find.sidebar.field.focused = true;
         });
     } else if !find.field.focused {
+        // The shortcut shows only while the pointer is over the field.
         input = input.trailing(
             text(find_hint())
+                .key("hint")
                 .font(p.meta())
                 .color(p.muted())
+                .group_opacity(0.0, 1.0)
                 .a11y_hidden(),
         );
     }
     // As OpenCode's Settings search: no box at rest, a fill once hovered,
-    // focused or typed in, and the focus ring while it has focus.
+    // focused or typed in, and the focus ring while it has focus. At rest it
+    // sits back behind the sidebar's items, and comes forward on hover.
     let c = &p.k.c;
     let lit = find.field.focused || !find.field.text.is_empty();
+    let input = input.build(p.k).key("input-shell").grow(1.0);
+    let input = if lit {
+        input
+    } else {
+        input.group_opacity(REST_OPACITY, 1.0)
+    };
     let shell = row()
         .key(FIELD)
         .w_full()
@@ -262,7 +272,8 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         .center_y()
         .radius(p.k.radius.md)
         .hover(c.hover)
-        .child(input.build(p.k).key("input-shell").grow(1.0));
+        .hover_group()
+        .child(input);
     let shell = if lit { shell.fill(c.hover) } else { shell };
     if find.field.focused {
         shell.border(p.hair.max(1.0), c.border_focus)
@@ -270,6 +281,9 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         shell
     }
 }
+
+/// How far the field at rest sits back from the sidebar's items.
+const REST_OPACITY: f32 = 0.7;
 
 /// The gap between the field and the results: tighter than the field's gap
 /// to the navigation, so the results read as the field's.

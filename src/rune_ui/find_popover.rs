@@ -5,7 +5,7 @@
 use super::*;
 
 use rune::KeyEvent;
-use rune_kit::{Placement, TextInput, popover};
+use rune_kit::{TextInput, popover};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -119,6 +119,7 @@ fn tr_both(english: &'static str) -> Words {
 }
 
 mod catalog;
+mod palette;
 mod rank;
 pub(super) mod sidebar;
 use catalog::entries;
@@ -315,146 +316,13 @@ fn row_key(i: usize) -> String {
     format!("find-result-{i}")
 }
 
-pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
+/// The ⌘K palette over the window: see [`palette`].
+pub(super) fn layer(ui: &Ui, p: Paint, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
     // Includes the pane's menus, model/app pickers, sheets and onboarding. Do
     // not keep a second (incomplete) list of which overlay is active.
     ui.find.clear_layer.set(layer.is_empty());
     if !ui.find.open || !layer.is_empty() {
         return;
     }
-    let field = TextInput::new(&ui.find.field)
-        .placeholder(tr("Find a setting or lab"))
-        .leading_icon(p.k.glyph.search)
-        .width(None)
-        .on_edit(|ui: &mut Ui| &mut ui.find.field)
-        .on_change(|ui: &mut Ui, tx: &mut Tx| {
-            ui.find.blocked = false;
-            tx.scroll_into_view(row_key(0));
-        })
-        .on_key(|ui: &mut Ui, e: &KeyEvent, tx: &mut Tx| {
-            let n = results(&ui.find).len();
-            let q = &ui.find.field.text;
-            if !ui.find.highlight.key(&e.key, q, n) {
-                return false;
-            }
-            if let Some(i) = ui.find.highlight.index(q, n) {
-                tx.scroll_into_view(row_key(i));
-            }
-            true
-        })
-        .on_submit(|ui: &mut Ui, tx: &mut Tx| {
-            let hits = results(&ui.find);
-            if let Some(i) = ui.find.highlight.index(&ui.find.field.text, hits.len()) {
-                let link = hits[i].link;
-                reveal(ui, tx, link);
-            }
-        })
-        .build(p.k)
-        .key("find-field");
-    let hits = results(&ui.find);
-    let selected = ui.find.highlight.index(&ui.find.field.text, hits.len());
-    let mut rows = col().key("find-results").padding(4.0);
-    let querying = !ui.find.field.text.trim().is_empty();
-    if querying && hits.is_empty() {
-        rows = rows.child(
-            text(tr("No matching settings or labs"))
-                .padding(12.0)
-                .font(p.k.ty.ui)
-                .color(p.muted()),
-        );
-    }
-    for (i, hit) in hits.into_iter().enumerate() {
-        let link = hit.link;
-        let glyph = match link {
-            Link::Lab(_) => &labs::LABS_ICON,
-            Link::Setting(pane, ..) | Link::Pane(pane) => pane.icon(),
-        };
-        let path = hit.path();
-        let mut item = row()
-            .key(row_key(i))
-            .role("button")
-            .label(format!("{}, {}", hit.title, path))
-            .min_h(METRICS.row_h)
-            .px(12.0)
-            .py(8.0)
-            .gap(12.0)
-            .center_y()
-            .radius(p.k.radius.sm)
-            .hover(p.k.c.hover)
-            .press(p.k.c.pressed)
-            .on_press(move |ui: &mut Ui, tx: &mut Tx| {
-                reveal(ui, tx, link);
-            });
-        if selected == Some(i) {
-            item = item.fill(p.selection());
-        }
-        let about = match hit.off {
-            Some(off) => Cow::Borrowed(off),
-            None => hit.about.clone(),
-        };
-        rows = rows.child(
-            item.child(
-                icon(glyph, METRICS.icon)
-                    .color(if selected == Some(i) {
-                        p.k.c.icon_accent
-                    } else {
-                        p.muted()
-                    })
-                    .a11y_hidden(),
-            )
-            .child(
-                col()
-                    .grow(1.0)
-                    .shrink()
-                    .gap(2.0)
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                text(hit.title)
-                                    .font(p.item_title(selected == Some(i)))
-                                    .color(p.text())
-                                    .grow(1.0)
-                                    .shrink()
-                                    .truncate(),
-                            )
-                            .child(text(path).font(p.k.ty.small).color(p.muted())),
-                    )
-                    .children(
-                        (!about.is_empty())
-                            .then(|| text(about).font(p.k.ty.small).color(p.muted()).truncate()),
-                    ),
-            ),
-        );
-    }
-    let panel = col()
-        .key("find-popover")
-        .role("dialog")
-        .label(tr("Find a setting or lab"))
-        .modal(true, close)
-        .w(448.0)
-        .min_h(0.0)
-        .shrink()
-        .child(
-            col()
-                .padding(8.0)
-                .gap(8.0)
-                .child(field)
-                .children(ui.find.blocked.then(|| blocked_note(p).px(4.0))),
-        )
-        .children(querying.then(|| rune::rule(p.hair, p.k.c.border_weak)))
-        .children(querying.then(|| popover::fit_scroll(rows).max_h(202.0)));
-    layer.push(popover::anchored(
-        p.k,
-        popover::raised(p.k, panel, p.k.radius.lg),
-        // The sidebar's field takes the button's place while its lab is on.
-        if sidebar::on(ui) {
-            sidebar::FIELD
-        } else {
-            TRIGGER
-        },
-        Placement::BottomStart,
-        4.0,
-    ));
+    layer.extend(palette::view(ui, p, window));
 }
