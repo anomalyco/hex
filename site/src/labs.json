@@ -1337,6 +1337,17 @@
       ],
       "summary": "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word.",
       "title": "Stop immediately in Toggle mode"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-exclude-dictation",
+      "oses": [
+        "macos"
+      ],
+      "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
+      "title": "Leave dictation out of meetings"
     }
   ]
 }
