@@ -436,6 +436,17 @@ pub(super) const KEYS: &[Key] = &[
          that sounds the same take their Vocabulary spelling",
     ),
     key(
+        "labs.settings_rows",
+        Kind::Bool,
+        "Labs: every settings view in flat groups, with General grouped by job, plainer names \
+         and one-click controls (developer builds)",
+    ),
+    key(
+        "labs.settings_rows_hide_icons",
+        Kind::Bool,
+        "Labs: New settings layout's rows without their leading icons (developer builds)",
+    ),
+    key(
         "labs.only_my_languages",
         Kind::Bool,
         "Labs: with Language on Auto, a dictation is transcribed only in the languages \

@@ -280,6 +280,7 @@ define_features! {
     SpeakerDiarization => labs(speaker_diarization), "speaker-diarization", Meetings, Everyone, EVERY, 20261210;
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
+    SettingsRows => labs(settings_rows), "settings-rows", Dictation, Dev, EVERY, 20261211, extra: ["labs.settings_rows_hide_icons"];
 }
 
 impl Feature {

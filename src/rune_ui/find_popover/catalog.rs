@@ -467,6 +467,23 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             }
         }
     }
+    // Labs › New settings layout: General's rows by the lab's names and
+    // groups, so a result reads as the row it lands on.
+    if general::rows_v2(ui) {
+        for entry in &mut all {
+            let Link::Setting(Pane::General, key) = entry.link else {
+                continue;
+            };
+            if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
+                entry.link = Link::Setting(Pane::General, key);
+                entry.title = title.unwrap_or(entry.title);
+                if let Some(about) = about {
+                    entry.about = about.into();
+                }
+            }
+            entry.path = format!("{} › {}", Pane::General.title(), general::search_group(key));
+        }
+    }
     all.extend(
         labs::search_entries(ui).map(|(lab, title, about, group)| Entry {
             link: Link::Lab(lab),

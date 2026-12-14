@@ -198,10 +198,18 @@ pub(super) fn title_bar(element: El) -> El {
 /// beside it, and the pane's actions on the right, between the edges the
 /// cards and fields under it share. The title is the pane's level 1 heading.
 pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
+    // Labs › New settings layout: the title and its controls stay where they
+    // are, and the 8 pt under them goes, so the first group starts closer.
+    let (h, top) = if p.rows_v2 {
+        (METRICS.header_h - 8.0, 8.0)
+    } else {
+        (METRICS.header_h, 0.0)
+    };
     title_bar(row())
         .key("pane-header")
-        .h(METRICS.header_h)
-        .px(METRICS.edge())
+        .h(h)
+        .pt(top)
+        .px(controls::page_edge(p))
         .gap(8.0)
         .center_y()
         .child(
@@ -209,7 +217,11 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
                 .key("pane-title")
                 .role("heading")
                 .level(1)
-                .font(p.display().tracking(-0.3))
+                .font(if p.rows_v2 {
+                    controls::VIEW_TITLE
+                } else {
+                    p.display().tracking(-0.3)
+                })
                 .color(p.text())
                 .shrink()
                 .truncate(),

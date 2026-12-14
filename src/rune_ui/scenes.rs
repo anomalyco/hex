@@ -478,6 +478,18 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
     }),
+    // Labs › New settings layout: the same settings grouped by job.
+    ("mac-settings-rows", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    ("mac-settings-rows-no-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.settings_rows_hide_icons = true;
+        crate::labs::apply(&ui.settings.labs);
+    }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
     ("mac-settings-reset", |ui| {

@@ -4,7 +4,10 @@ use crate::rune_ui::controls::section;
 use crate::rune_ui::{platform_settings as os, scroll_body};
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let mut content = controls::page("content")
+    if rows_v2(ui) {
+        return super::page_v2::pane(ui, p, layer);
+    }
+    let mut content = controls::page(p, "content")
         .children(os::permissions_section(ui, p))
         .children(os::error_section(ui, p));
     if ui.platform.caps.listener_control {
@@ -41,38 +44,46 @@ pub(in crate::rune_ui) fn shows_keep_audio() -> bool {
 /// History's settings: how long dictations are kept, Labs › Keep recordings
 /// where that lab shows, and Clear all, which asks before it clears.
 fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    section(p, "history", tr("History"), history_rows(ui, p, layer))
+}
+
+/// [`history_section`]'s rows, which Labs › New settings layout places itself.
+pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use crate::history::HistoryRetention;
     use crate::rune_ui::history;
-    use crate::rune_ui::lists::{Tone, tone_tag};
+    let v2 = rows_v2(ui);
     let saved = ui.settings.history_retention;
     let selected = HistoryRetention::ALL
         .iter()
         .position(|retention| *retention == saved)
         .unwrap_or(0);
-    let mut rows = vec![icon_row(
-        p,
-        "history-retention-row",
-        &CLOCK,
-        tr("Retention"),
-        Some(if saved.is_off() {
-            tr("Keeps no new dictations")
-        } else {
-            tr("Shortening this period immediately removes older dictations")
-        }),
-        pick_select(
-            ui,
+    let mut rows: Vec<CardRow> = vec![
+        icon_row(
             p,
-            "history-retention",
-            tr("History retention"),
-            HistoryRetention::ALL
-                .iter()
-                .map(|retention| tr(retention.label()))
-                .collect(),
-            selected,
-            |ui: &mut Ui, index| history::set_retention(ui, HistoryRetention::ALL[index]),
-            layer,
-        ),
-    )];
+            "history-retention-row",
+            &CLOCK,
+            v2_copy(v2, tr("Keep history for"), tr("Retention")),
+            Some(if saved.is_off() {
+                tr("Keeps no new dictations")
+            } else {
+                tr("Shortening this period immediately removes older dictations")
+            }),
+            pick_select(
+                ui,
+                p,
+                "history-retention",
+                tr("History retention"),
+                HistoryRetention::ALL
+                    .iter()
+                    .map(|retention| tr(retention.label()))
+                    .collect(),
+                selected,
+                |ui: &mut Ui, index| history::set_retention(ui, HistoryRetention::ALL[index]),
+                layer,
+            ),
+        )
+        .into(),
+    ];
     if shows_keep_audio() {
         let keep_audio = crate::labs::Feature::KeepRecordings;
         let on = ui.settings.labs.keep_recordings;
@@ -83,18 +94,28 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                     "history-keep-audio",
                     &crate::rune_ui::icons::SPEAKER,
                     tr("Keep recordings"),
-                    Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
-                    Some(tr("Lets you transcribe a dictation again")),
+                    Some(crate::rune_ui::lists::lab_tag(p)),
+                    Some(v2_copy(
+                        v2,
+                        tr("Saves the audio so you can transcribe a dictation again"),
+                        tr("Lets you transcribe a dictation again"),
+                    )),
                     controls::row_switch(p, on),
                 ),
                 on,
             )
             .on_press(move |ui: &mut Ui| {
                 ui.update(|settings| keep_audio.set(settings, !on));
-            }),
+            })
+            .into(),
         );
     }
     let (title, confirm) = history::clear_labels(ui);
+    let title = if v2 && !ui.history.clear_armed {
+        tr("Delete all history")
+    } else {
+        title
+    };
     let control = if ui.history.clear_armed {
         row()
             .key("history-clear-asking")
@@ -120,7 +141,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         row_button(
             p,
             "history-clear",
-            tr("Clear…"),
+            v2_copy(v2, tr("Delete…"), tr("Clear…")),
             ButtonKind::Secondary,
             |ui: &mut Ui, tx| {
                 history::clear(ui);
@@ -128,15 +149,18 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             },
         )
     };
-    rows.push(icon_row(
-        p,
-        "history-clear-row",
-        &rune_theme_opencode::icons::TRASH,
-        title,
-        None,
-        control,
-    ));
-    section(p, "history", tr("History"), rows)
+    rows.push(
+        icon_row(
+            p,
+            "history-clear-row",
+            &rune_theme_opencode::icons::TRASH,
+            title,
+            None,
+            control,
+        )
+        .into(),
+    );
+    rows
 }
 
 /// A cancel shortcut. In Toggle it discards the recording; Labs › Cancel in

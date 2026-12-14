@@ -669,6 +669,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
+    // Every OS's settings views can draw their rows in the new groups.
+    rows.push(row(Feature::SettingsRows, Some(&PANEL)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -1166,6 +1168,29 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                         .color(p.muted()),
                 )
                 .child(appearance_theme(ui, p)),
+        ),
+        Lab::Feature(Feature::SettingsRows) => Some(
+            row()
+                .key("settings-rows-icons-row")
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(tr("Icons"))
+                        .key("label")
+                        .font(controls::DESCRIPTION)
+                        .color(p.muted()),
+                )
+                .child(controls::segmented(
+                    p,
+                    "settings-rows-icons",
+                    &[tr("Show"), tr("Hide")],
+                    usize::from(ui.settings.labs.settings_rows_hide_icons),
+                    |ui, index| {
+                        let hide = index == 1;
+                        ui.update(|settings| settings.labs.settings_rows_hide_icons = hide);
+                    },
+                )),
         ),
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),
