@@ -19,7 +19,7 @@ pub(in crate::rune_ui) struct SidebarFind {
 /// Labs show at most this many before "Show all N labs".
 const LAB_CAP: usize = 3;
 
-const FIELD: &str = "sidebar-search";
+pub(super) const FIELD: &str = "sidebar-search";
 
 pub(in crate::rune_ui) fn on(ui: &Ui) -> bool {
     Feature::SidebarSearch.on(&ui.settings)
@@ -245,7 +245,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
         });
     } else if !find.field.focused {
         input = input.trailing(
-            text(shortcut_hint())
+            text(find_hint())
                 .font(p.meta())
                 .color(p.muted())
                 .a11y_hidden(),

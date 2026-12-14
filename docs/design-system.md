@@ -33,9 +33,10 @@ its title in the interface language, its English source, English keywords
 entry or its title or section drifts; a row of a feature that is off says so
 ("Meetings is off") and leads to where it turns on. Labs › Search in the
 sidebar (off by default, `labs.sidebar_search`) turns the button into a
-field: typing replaces the navigation with results grouped by sidebar item,
-labs stop at three before "Show all N labs", and the shortcut focuses the
-field instead of opening the popover. Results stay after a pick, the first
+field with no box at rest, as OpenCode's Settings search: typing replaces the
+navigation with results grouped by sidebar item, and labs stop at three before
+"Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
+its own search; ⌘K still opens the popover. Results stay after a pick, the first
 Escape clears them, the next leaves the field. Pane search stays local: Labs
 and Annotations search from the header, while a list with a detail view
 keeps search over the list. Scroll bars rest hidden, whatever the system

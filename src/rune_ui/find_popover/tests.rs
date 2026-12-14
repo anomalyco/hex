@@ -369,11 +369,11 @@ fn sidebar_runtime() -> Runtime<Ui> {
 }
 
 #[test]
-fn the_sidebar_field_takes_command_k_and_its_results_replace_the_navigation() {
+fn the_sidebar_field_takes_command_f_and_its_results_replace_the_navigation() {
     let mut rt = sidebar_runtime();
     assert!(rt.find("find-settings").is_none());
     assert!(rt.find("nav").is_some());
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     assert!(!rt.state.find.open, "the popover stays closed");
     assert!(rt.state.find.sidebar.field.focused);
     send(&mut rt, Key::Text("mic".into()));
@@ -396,10 +396,28 @@ fn the_sidebar_field_takes_command_k_and_its_results_replace_the_navigation() {
 }
 
 #[test]
+fn command_k_keeps_the_popover_beside_the_sidebar_field() {
+    let mut rt = sidebar_runtime();
+    send(&mut rt, Key::Command('k'));
+    assert!(rt.state.find.open);
+    assert!(!rt.state.find.sidebar.field.focused);
+    assert!(rt.find("find-popover").is_some());
+    assert!(rt.find("nav").is_some(), "the navigation stays");
+    send(&mut rt, Key::Escape);
+    assert!(!rt.state.find.open);
+    // In Labs, ⌘F keeps searching labs.
+    rt.update(|ui, tx| labs::reveal(ui, &Default::default(), tx));
+    rt.frame(0.0);
+    send(&mut rt, Key::Command('f'));
+    assert!(rt.state.lab_store.search.focused);
+    assert!(!rt.state.find.sidebar.field.focused);
+}
+
+#[test]
 fn a_sidebar_result_opens_its_row_and_the_results_stay() {
     let mut rt = sidebar_runtime();
     let before = rt.state.settings.clone();
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     send(&mut rt, Key::Text("vocab".into()));
     send(&mut rt, Key::Enter);
     assert!(
@@ -421,7 +439,7 @@ fn a_sidebar_result_opens_its_row_and_the_results_stay() {
 #[test]
 fn arrows_wrap_through_the_sidebar_results() {
     let mut rt = sidebar_runtime();
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     send(&mut rt, Key::Text("mic".into()));
     let count = sidebar::tests_count(&rt.state);
     assert!(count > 1);
@@ -434,7 +452,7 @@ fn arrows_wrap_through_the_sidebar_results() {
 #[test]
 fn labs_stop_at_three_and_show_all_opens_labs_with_the_query() {
     let mut rt = sidebar_runtime();
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     send(&mut rt, Key::Text("paste".into()));
     let labs = rank(&entries(&rt.state), "paste")
         .iter()
@@ -462,7 +480,7 @@ fn labs_stop_at_three_and_show_all_opens_labs_with_the_query() {
 #[test]
 fn show_all_labs_waits_for_unsaved_drafts() {
     let mut rt = sidebar_runtime();
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     send(&mut rt, Key::Text("paste".into()));
     rt.update(|ui, _| make_draft(ui));
     let all = rt

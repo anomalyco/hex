@@ -370,7 +370,7 @@ impl Feature {
                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
             }
             Self::SidebarSearch => {
-                "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-K (Ctrl+K) focuses the field"
+                "Search settings from a field at the top of the sidebar: results replace the sidebar's items, grouped by pane, opening one shows its row, and Command-F (Ctrl+F) focuses the field. Command-K (Ctrl+K) still opens the search pop-up"
             }
         }
     }

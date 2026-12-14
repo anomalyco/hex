@@ -134,8 +134,13 @@ impl Find {
 }
 
 pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
-    let general_find = ui.pane == Pane::General && !ui.labs_open && ui.find.local_find_allowed(e);
-    if !(e.is_command('k') || general_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
+    // ⌘K opens the pop-up. ⌘F finds where Labs has no search of its own:
+    // the sidebar's field while Labs › Search in the sidebar is on, else
+    // the pop-up from General.
+    let local_find = !ui.labs_open && ui.find.local_find_allowed(e);
+    let sidebar_find = local_find && sidebar::on(ui);
+    let general_find = local_find && ui.pane == Pane::General;
+    if !(e.is_command('k') || sidebar_find || general_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
         || !ui.find.clear_layer.get() || ui.tour.is_some() || ui.open.is_some()
         // Rune Kit's TextInput and TextArea focus their inner `input` element.
         || matches!(ui.capture, settings::Capture::Listening { .. } | settings::Capture::Saving { .. })
@@ -143,7 +148,7 @@ pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    if sidebar::on(ui) {
+    if sidebar_find {
         sidebar::focus(ui);
     } else {
         open(ui);
@@ -158,6 +163,15 @@ fn shortcut_hint() -> &'static str {
         "⌘K"
     } else {
         "Ctrl+K"
+    }
+}
+
+/// The sidebar field's shortcut, as OpenCode's Settings search uses.
+fn find_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘F"
+    } else {
+        "Ctrl+F"
     }
 }
 
@@ -434,7 +448,12 @@ pub(super) fn layer(ui: &Ui, p: Paint, layer: &mut Vec<El>) {
     layer.push(popover::anchored(
         p.k,
         popover::raised(p.k, panel, p.k.radius.lg),
-        TRIGGER,
+        // The sidebar's field takes the button's place while its lab is on.
+        if sidebar::on(ui) {
+            sidebar::FIELD
+        } else {
+            TRIGGER
+        },
         Placement::BottomStart,
         4.0,
     ));
