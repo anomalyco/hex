@@ -129,8 +129,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture_selection();
         ui.pane = Pane::History;
     }),
-    // Annotate's Captures tab with Labs › Screenshots on: a shot, a recording
-    // with its words, and an older shot; and before any.
+    // Shared screen captures and annotations, with and without history.
     #[cfg(hex_capture)]
     ("captures", |ui| {
         *ui = portal_fixture();
@@ -1099,8 +1098,8 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-screenshots", labs::screenshots::scene),
-    // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
-    // no row).
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-capture-annotate", labs::screenshots::annotate_scene),
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
         ui.settings.labs.screenshots = true;

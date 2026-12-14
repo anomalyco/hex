@@ -15,6 +15,22 @@ pub(super) struct Intent {
     pub(super) mode: RecordKind,
 }
 
+/// The picker snapshots its preferences at open. Arming is session-local,
+/// never a change to the saved delay.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Options {
+    delay: u32,
+    armed: bool,
+    freeze: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Timing {
+    Live,
+    Frozen,
+    Delayed(u32),
+}
+
 /// What ⌘⇧4 or ⌘⇧5 did to the unified picker `id`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Chord {
@@ -76,6 +92,7 @@ enum State {
     PickerReady {
         id: u64,
         intent: Intent,
+        options: Options,
         unified: bool,
         annotate: bool,
         menu_open: bool,
@@ -168,11 +185,52 @@ impl Front {
         self.state = State::PickerReady {
             id,
             intent,
+            options: Options::default(),
             unified,
             annotate: unified && annotate,
             menu_open: false,
         };
         PermissionOutcome::Allowed(intent)
+    }
+
+    pub(super) fn configure_still(&mut self, delay: u32, freeze: bool) {
+        if let State::PickerReady {
+            unified: true,
+            options,
+            ..
+        } = &mut self.state
+        {
+            *options = Options {
+                delay,
+                freeze,
+                armed: false,
+            };
+        }
+    }
+
+    pub(super) fn arm_timer(&mut self, armed: bool) {
+        if let State::PickerReady {
+            unified: true,
+            options,
+            ..
+        } = &mut self.state
+        {
+            options.armed = armed && options.delay != 0;
+        }
+    }
+
+    pub(super) fn timing(&self) -> Timing {
+        let State::PickerReady {
+            intent, options, ..
+        } = self.state
+        else {
+            return Timing::Live;
+        };
+        match intent.purpose {
+            Purpose::Shot if options.armed => Timing::Delayed(options.delay),
+            Purpose::Shot | Purpose::Text if options.freeze => Timing::Frozen,
+            _ => Timing::Live,
+        }
     }
 
     pub(super) fn is_unified(&self) -> bool {
@@ -268,6 +326,7 @@ impl Front {
                 unified: true,
                 annotate,
                 menu_open: false,
+                ..
             } => {
                 if purpose == Purpose::Record && !*annotate {
                     return None;
@@ -293,6 +352,7 @@ impl Front {
             unified: true,
             annotate,
             menu_open: false,
+            ..
         } = &mut self.state
         else {
             return None;
@@ -521,6 +581,54 @@ mod tests {
         assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
         assert_eq!(front.picker_set_purpose(Purpose::Shot), None);
+    }
+
+    #[test]
+    fn a_timer_preference_never_delays_a_normal_pick_or_survives_cancel() {
+        let mut front = Front::new();
+        let first = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        front.picker_permission(first, true, true, false);
+        front.configure_still(2, false);
+        assert_eq!(front.timing(), Timing::Live);
+        front.arm_timer(true);
+        assert_eq!(front.timing(), Timing::Delayed(2));
+        assert_eq!(front.cancel_picker(), Some(first));
+        let second = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        front.picker_permission(second, true, true, false);
+        front.configure_still(2, false);
+        assert_eq!(front.timing(), Timing::Live);
+        assert_eq!(front.picker_take(), Some((second, Purpose::Shot)));
+    }
+
+    #[test]
+    fn timer_is_opt_in_for_one_shot_and_never_delays_text_or_record() {
+        let mut front = Front::new();
+        for seconds in [2, 3, 5, 10, 0] {
+            let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+            front.picker_permission(id, true, true, true);
+            front.configure_still(seconds, true);
+            assert_eq!(front.timing(), Timing::Frozen);
+            front.arm_timer(true);
+            let expected = if seconds == 0 {
+                Timing::Frozen
+            } else {
+                Timing::Delayed(seconds)
+            };
+            assert_eq!(front.timing(), expected);
+            front.picker_set_mode(RecordKind::Window);
+            assert_eq!(front.timing(), expected);
+            front.picker_set_purpose(Purpose::Record);
+            assert_eq!(front.timing(), Timing::Live);
+            front.picker_set_purpose(Purpose::Text);
+            assert_eq!(front.timing(), Timing::Frozen);
+            front.picker_set_purpose(Purpose::Shot);
+            assert_eq!(front.timing(), expected);
+            front.arm_timer(false);
+            assert_eq!(front.timing(), Timing::Frozen);
+            front.arm_timer(true);
+            assert_eq!(front.picker_take_unified(), Some((id, Purpose::Shot)));
+            assert_eq!(front.timing(), Timing::Live);
+        }
     }
 
     #[test]

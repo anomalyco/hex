@@ -34,7 +34,9 @@ it pastes.
   select **Redact** and drag over them, then use
   **Copy**, **Save** or **Send to…** in the editor. The original file and
   the initial clipboard copy still contain those details.
-  In dev builds, enabling the Lab adds **Screenshots** to the sidebar.
+  In macOS dev builds, the Lab brings screenshots and Annotate together
+  under **Capture** in the sidebar. **History** lists both. Use the
+  **Screenshots** and **Annotate** tabs to configure each separately.
   Choose lossless PNG or set the quality for JPEG. Both default to native
   pixels. **Scale Retina to 1x** under Image saves one pixel per point
   without changing recording resolution. **Copy only** skips the file,
@@ -42,8 +44,11 @@ it pastes.
   opening it in the editor. For window shots, choose a wallpaper or transparent
   background, padding and shadow. Use PNG to keep transparency.
   Freeze the screen to select an area or full display from a still frame.
-  With a timer, Hex captures the live screen after the delay instead.
-  Press Escape to cancel the countdown. On stable, Unified capture and
+  Shots are instant unless you click the timer in the picker. It counts
+  down after selection, then captures the live screen. Press Escape to
+  cancel. Under **Capture → Screenshots**, set **Timer delay** to 2s
+  (default), 3s, 5s, or 10s. **Off** hides the timer button.
+  On stable, Unified capture and
   Auto-close screenshot cards remain separate Labs.
   To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
   the picker, then drag across the text. Apple Vision recognizes it on

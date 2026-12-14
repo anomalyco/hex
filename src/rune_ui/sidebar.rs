@@ -72,8 +72,7 @@ pub(super) enum Pane {
     /// when Labs › Screenshots is on) and its settings, switched in the header.
     #[cfg(hex_capture)]
     Annotate,
-    /// Screenshots' own pane (macOS, dev builds, while unified capture folds
-    /// into Labs › Screenshots), below Annotate.
+    /// An internal destination for the Screenshots tab of Capture.
     #[cfg(all(target_os = "macos", hex_capture))]
     Screenshots,
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
@@ -129,6 +128,15 @@ impl Pane {
             }
             _ => true,
         }
+    }
+
+    pub(super) fn header_title(self, ui: &Ui) -> &'static str {
+        #[cfg(all(target_os = "macos", hex_capture))]
+        if matches!(self, Pane::Annotate | Pane::Screenshots) && Pane::Screenshots.shown(ui) {
+            return tr("Capture");
+        }
+        let _ = ui;
+        self.title()
     }
 
     pub(super) fn title(self) -> &'static str {
@@ -300,6 +308,22 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
 }
 
 fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if pane == Pane::Annotate && Pane::Screenshots.shown(ui) {
+        let selected = matches!(ui.pane, Pane::Annotate | Pane::Screenshots) && !ui.labs_open;
+        return nav_slot(
+            p,
+            "nav-capture",
+            &icons::CAMERA,
+            tr("Capture"),
+            selected,
+            move |ui, tx| {
+                if !selected {
+                    ui.select_pane(Pane::Annotate, tx);
+                }
+            },
+        );
+    }
     nav_slot(
         p,
         pane.key(),

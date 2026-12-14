@@ -55,9 +55,9 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotFormat, ScreenshotSettings,
-    screenshot_annotate_hotkey, screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
-    screenshot_text_hotkey,
+    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, SCREENSHOT_TIMER_SECONDS,
+    ScreenshotFormat, ScreenshotSettings, screenshot_annotate_hotkey, screenshot_hotkey,
+    screenshot_record_hotkey, screenshot_settings, screenshot_text_hotkey,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
@@ -435,30 +435,25 @@ const STREAMING_ENGLISH_MIGRATION: &str = "streaming-english-model";
 /// Annotate became a default feature: on for everyone once.
 #[cfg(hex_capture)]
 const ANNOTATE_DEFAULT_MIGRATION: &str = "annotate-on-by-default";
+/// Labs › Screenshots' still timer used to default to 0 (Off). On macOS dev
+/// builds it now defaults to 2 seconds; the old automatic 0 becomes 2 once.
+const SCREENSHOT_TIMER_DEFAULT_MIGRATION: &str = "screenshot-timer-default";
 /// Settings saved by an `anomaly.hex` build. Up to 2.3.1 Hex was
 /// `com.kitlangton.hex2` and used the same folder, so a file without this
 /// ID may carry onboarding finished under grants macOS no longer gives the
 /// new identity; the macOS launch checks setup once
 /// (`onboarding::recheck_after_identity_change`).
 const ANOMALY_IDENTITY_MIGRATION: &str = "anomaly-hex-identity";
-#[cfg(hex_capture)]
 const MIGRATIONS: &[&str] = &[
     STREAMING_ENGLISH_MIGRATION,
+    #[cfg(hex_capture)]
     ANNOTATE_DEFAULT_MIGRATION,
     ANOMALY_IDENTITY_MIGRATION,
     MEETING_RETENTION_DEFAULT_MIGRATION,
     MEETING_SUMMARIES_MIGRATION,
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
-];
-#[cfg(not(hex_capture))]
-const MIGRATIONS: &[&str] = &[
-    STREAMING_ENGLISH_MIGRATION,
-    ANOMALY_IDENTITY_MIGRATION,
-    MEETING_RETENTION_DEFAULT_MIGRATION,
-    MEETING_SUMMARIES_MIGRATION,
-    MEETING_LABS_SETTINGS_MIGRATION,
-    labs::YEARLY_STATS_MERGE_MIGRATION,
+    SCREENSHOT_TIMER_DEFAULT_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -1040,6 +1035,7 @@ impl AppSettings {
             self.capture.enabled = true;
             self.migrations.push(ANNOTATE_DEFAULT_MIGRATION.into());
         }
+        self.migrate_screenshot_timer();
     }
 
     /// The two retired summary switches become `meetings.summaries` once.
@@ -1588,6 +1584,61 @@ mod tests {
         settings.capture.enabled = false;
         settings.apply_one_time_migrations_with(|_| true);
         assert!(!settings.capture.enabled, "only once");
+    }
+
+    /// The old dev default `screenshots.timer_seconds` 0 becomes the new
+    /// 2-second default once on macOS dev builds; valid nonzero delays stay,
+    /// and Off chosen under the new version survives later loads.
+    #[test]
+    fn the_old_screenshot_timer_default_becomes_two_once_on_macos_dev_builds() {
+        let old_migrations = || {
+            let mut settings = AppSettings::default();
+            settings
+                .migrations
+                .retain(|id| id != SCREENSHOT_TIMER_DEFAULT_MIGRATION);
+            settings
+        };
+
+        let mut zero = old_migrations();
+        zero.screenshots.timer_seconds = 0;
+        zero.apply_one_time_migrations_with(|_| true);
+        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
+            assert_eq!(zero.screenshots.timer_seconds, 2);
+            assert!(zero.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
+        } else {
+            assert_eq!(zero.screenshots.timer_seconds, 0);
+            assert!(!zero.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
+        }
+
+        for seconds in [2, 3, 5, 10] {
+            let mut nonzero = old_migrations();
+            nonzero.screenshots.timer_seconds = seconds;
+            nonzero.apply_one_time_migrations_with(|_| true);
+            assert_eq!(nonzero.screenshots.timer_seconds, seconds);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let mut stable = old_migrations();
+            stable.screenshots.timer_seconds = 0;
+            stable.apply_one_time_migrations_with(|_| true);
+            assert_eq!(
+                stable.screenshots.timer_seconds, 0,
+                "stable keeps its old immediate default"
+            );
+            assert!(!stable.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
+        }
+
+        // Off chosen under the new version survives a restart: the saved
+        // migration ID keeps the old-default migration from running again.
+        let dir = TestSettingsDir::new("screenshot-timer-off");
+        let mut off = AppSettings::default();
+        off.screenshots.timer_seconds = 0;
+        off.write_to(&dir.path).unwrap();
+        let reloaded = AppSettings::load_from(&dir.path).unwrap();
+        assert_eq!(reloaded.screenshots.timer_seconds, 0);
+        assert_eq!(reloaded.screenshots.for_still().timer_seconds, 0);
     }
 
     /// The two retired summary switches become one choice once; On this Mac

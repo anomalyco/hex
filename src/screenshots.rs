@@ -433,9 +433,10 @@ fn picked(action: Action) {
     let Action::Start(target) = action else {
         return;
     };
-    let (purpose, frozen) = {
+    let (purpose, timing, frozen) = {
         let mut state = front();
         let was_unified = state.is_unified();
+        let timing = state.timing();
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
@@ -443,22 +444,24 @@ fn picked(action: Action) {
         if was_unified {
             unified::dock(None);
         }
-        let frozen = if purpose != picker::Purpose::Record {
+        let frozen = if timing == picker::Timing::Frozen {
             freeze::take(id, target)
         } else {
             None
         };
         close_session(id);
-        (purpose, frozen)
+        (purpose, timing, frozen)
     };
-    finish_pick(purpose, target, frozen);
+    finish_pick(purpose, target, timing, frozen);
 }
 
-fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<freeze::Pending>) {
-    let still = crate::app_settings::screenshot_settings().for_still();
-    if purpose != picker::Purpose::Record
-        && still.freeze_screen
-        && still.timer_seconds == 0
+fn finish_pick(
+    purpose: picker::Purpose,
+    target: CaptureTarget,
+    timing: picker::Timing,
+    frozen: Option<freeze::Pending>,
+) {
+    if timing == picker::Timing::Frozen
         && matches!(
             target,
             CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
@@ -490,8 +493,7 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget, frozen: Option<f
         }
         return;
     }
-    let delay = still.timer_seconds;
-    if delay > 0 {
+    if let picker::Timing::Delayed(delay) = timing {
         timer::start(target, delay);
         return;
     }

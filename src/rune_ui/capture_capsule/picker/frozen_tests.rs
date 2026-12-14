@@ -141,3 +141,84 @@ fn display_switches_request_a_fresh_freeze_and_reject_stale_or_mismatched_frames
         FrozenDisplay::new(3, [0.0, 900.0, 1440.0, 900.0], pixels())
     ));
 }
+
+#[test]
+fn timer_arm_hides_the_frozen_preview_but_keeps_and_restores_the_cache() {
+    FREEZE_REQUESTS.with(|requests| requests.borrow_mut().clear());
+    FREEZE_TOKEN.with(|token| token.set(0));
+    let mut bar = sample_bar(Purpose::Shot, true);
+    bar.timer_seconds = 5;
+    bar.freeze_display = Some(record_freeze);
+    let mut state = unified_state(classic::aim(super::Mode::Area, [200.0, 200.0]), bar);
+    let id = state.session_id;
+    let pixels = || rune::Pixels::from_rgba(1, 1, vec![10, 20, 30, 255]);
+    let display = [0.0, 0.0, 960.0, 600.0];
+    state.freeze_token = 3;
+    assert!(state.accept_frozen(
+        id,
+        3,
+        FrozenDisplay::new(1, display.map(f64::from), pixels())
+    ));
+    assert!(state.frozen_display().is_some());
+
+    state.unified.as_mut().unwrap().timer_armed = true;
+    assert!(
+        state.frozen_display().is_none(),
+        "an armed Shot shows the live screen"
+    );
+    assert!(
+        state.frozen.is_some(),
+        "the cached frame is kept while armed"
+    );
+    assert_eq!(state.freeze_token, 3);
+
+    state.unified.as_mut().unwrap().purpose = Purpose::Text;
+    assert!(
+        state.frozen_display().is_some(),
+        "Text always keeps its frozen frame"
+    );
+    state.unified.as_mut().unwrap().purpose = Purpose::Record;
+    assert!(state.frozen_display().is_none());
+    state.unified.as_mut().unwrap().purpose = Purpose::Shot;
+    assert!(state.frozen_display().is_none());
+
+    // A late frame arriving while armed is cached for disarming.
+    assert!(state.accept_frozen(
+        id,
+        3,
+        FrozenDisplay::new(1, display.map(f64::from), pixels())
+    ));
+    assert!(state.frozen_display().is_none());
+
+    FREEZE_REQUESTS.with(|requests| requests.borrow_mut().clear());
+    state.unified.as_mut().unwrap().timer_armed = false;
+    assert!(state.frozen_display().is_some());
+    assert!(
+        FREEZE_REQUESTS.with(|requests| requests.borrow().is_empty()),
+        "disarming shows the cached frame without requesting another"
+    );
+
+    state.unified.as_mut().unwrap().timer_armed = true;
+    let mut tx = rune::Tx::default();
+    let space = DisplaySpace::default();
+    let moved = [1440.0, 0.0, 1440.0, 900.0];
+    assert!(state.place_on_display(
+        Some(2),
+        &space,
+        super::Mode::Area,
+        moved,
+        [1600.0, 300.0],
+        &mut tx
+    ));
+    assert!(state.frozen_display().is_none());
+    let token = state.freeze_token;
+    assert!(token > 0);
+    assert!(state.accept_frozen(
+        id,
+        token,
+        FrozenDisplay::new(2, moved.map(f64::from), pixels())
+    ));
+    assert!(state.frozen_display().is_none());
+    state.unified.as_mut().unwrap().timer_armed = false;
+    assert!(state.frozen_display().is_some());
+}

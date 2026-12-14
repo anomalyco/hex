@@ -45,7 +45,9 @@ impl FrozenDisplay {
 
 impl PickerState {
     /// Asks the controller to freeze the current display for a unified still
-    /// session. Records, timers, and disabled freezes do not ask.
+    /// session. Records and disabled freezes do not ask; an armed still keeps
+    /// caching its frame while the preview is hidden, so disarming shows it at
+    /// once.
     pub(super) fn request_freeze(&mut self) {
         if self.want.is_none() {
             return;
@@ -90,10 +92,19 @@ impl PickerState {
 /// Whether `frozen` belongs behind the picker now: a still shot or Text read of
 /// an area or the whole screen, on the display it froze. A window pick stays
 /// live, as a recording does, so the wallpaper and window shadows move as they
-/// are. Text is only offered in developer builds, where it shows the frozen
-/// frame exactly as a still shot does.
-pub(super) fn shown(mode: Mode, purpose: Purpose, live: Option<u32>, frozen: u32) -> bool {
+/// are. A Shot with its timer armed shoots the live screen, hiding the cached
+/// frame; Text keeps its frozen frame even while the Shot toggle remembers its
+/// armed state. Text is only offered in developer builds, where it shows the
+/// frozen frame exactly as a still shot does.
+pub(super) fn shown(
+    mode: Mode,
+    purpose: Purpose,
+    timer_armed: bool,
+    live: Option<u32>,
+    frozen: u32,
+) -> bool {
     matches!(purpose, Purpose::Shot | Purpose::Text)
+        && !(purpose == Purpose::Shot && timer_armed)
         && matches!(mode, Mode::Area | Mode::Screen)
         && live == Some(frozen)
 }
@@ -116,16 +127,20 @@ mod tests {
 
     #[test]
     fn only_a_still_area_or_full_screen_on_the_frozen_display_shows_it() {
-        assert!(shown(Mode::Area, Purpose::Shot, Some(2), 2));
-        assert!(shown(Mode::Screen, Purpose::Shot, Some(2), 2));
-        assert!(shown(Mode::Area, Purpose::Text, Some(2), 2));
-        assert!(shown(Mode::Screen, Purpose::Text, Some(2), 2));
-        assert!(!shown(Mode::Window, Purpose::Shot, Some(2), 2));
-        assert!(!shown(Mode::Window, Purpose::Text, Some(2), 2));
-        assert!(!shown(Mode::Area, Purpose::Record, Some(2), 2));
-        assert!(!shown(Mode::Area, Purpose::Shot, Some(1), 2));
-        assert!(!shown(Mode::Area, Purpose::Text, Some(1), 2));
-        assert!(!shown(Mode::Area, Purpose::Shot, None, 2));
-        assert!(!shown(Mode::Area, Purpose::Text, None, 2));
+        assert!(shown(Mode::Area, Purpose::Shot, false, Some(2), 2));
+        assert!(shown(Mode::Screen, Purpose::Shot, false, Some(2), 2));
+        assert!(shown(Mode::Area, Purpose::Text, false, Some(2), 2));
+        assert!(shown(Mode::Screen, Purpose::Text, false, Some(2), 2));
+        assert!(shown(Mode::Area, Purpose::Text, true, Some(2), 2));
+        assert!(shown(Mode::Screen, Purpose::Text, true, Some(2), 2));
+        assert!(!shown(Mode::Area, Purpose::Shot, true, Some(2), 2));
+        assert!(!shown(Mode::Screen, Purpose::Shot, true, Some(2), 2));
+        assert!(!shown(Mode::Window, Purpose::Shot, false, Some(2), 2));
+        assert!(!shown(Mode::Window, Purpose::Text, false, Some(2), 2));
+        assert!(!shown(Mode::Area, Purpose::Record, false, Some(2), 2));
+        assert!(!shown(Mode::Area, Purpose::Shot, false, Some(1), 2));
+        assert!(!shown(Mode::Area, Purpose::Text, false, Some(1), 2));
+        assert!(!shown(Mode::Area, Purpose::Shot, false, None, 2));
+        assert!(!shown(Mode::Area, Purpose::Text, false, None, 2));
     }
 }

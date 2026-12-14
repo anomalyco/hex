@@ -34,6 +34,13 @@ impl ScreenshotFormat {
     }
 }
 
+/// The delays a still screenshot's timer offers, in seconds: Off (0), 2, 3,
+/// 5, or 10.
+pub const SCREENSHOT_TIMER_SECONDS: [u32; 5] = [0, 2, 3, 5, 10];
+
+/// The timer delay new dev screenshots start with, in seconds.
+pub const DEFAULT_SCREENSHOT_TIMER_SECONDS: u32 = 2;
+
 /// Where Labs › Screenshots saves, and the shortcut that starts one. The
 /// Lab's switch is `labs.screenshots`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,7 +63,8 @@ pub struct ScreenshotSettings {
     /// The screen holds still while a still screenshot is chosen, so moving
     /// windows and video don't change it.
     pub freeze_screen: bool,
-    /// Seconds before a still screenshot is taken; 0 takes it at once.
+    /// Delay when the picker timer is armed. Zero hides the timer control.
+    #[serde(deserialize_with = "deserialize_timer_seconds")]
     pub timer_seconds: u32,
     /// A window screenshot keeps the desktop wallpaper behind it.
     pub window_wallpaper: bool,
@@ -95,6 +103,26 @@ pub struct ScreenshotSettings {
     pub record_system_audio: bool,
 }
 
+/// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
+/// value saved by an older build falls back to the 2-second default. An
+/// explicit 0 is Off and stays Off.
+fn deserialize_timer_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = u32::deserialize(deserializer)?;
+    Ok(normalize_timer_seconds(seconds))
+}
+
+/// `seconds` when it is an offered timer delay, else the 2-second default.
+fn normalize_timer_seconds(seconds: u32) -> u32 {
+    if SCREENSHOT_TIMER_SECONDS.contains(&seconds) {
+        seconds
+    } else {
+        DEFAULT_SCREENSHOT_TIMER_SECONDS
+    }
+}
+
 impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
@@ -105,7 +133,7 @@ impl Default for ScreenshotSettings {
             format: ScreenshotFormat::Png,
             jpeg_quality: 90,
             freeze_screen: false,
-            timer_seconds: 0,
+            timer_seconds: DEFAULT_SCREENSHOT_TIMER_SECONDS,
             window_wallpaper: false,
             window_padding: 0,
             window_shadow: false,
@@ -396,14 +424,14 @@ impl ScreenshotSettings {
         let mut still = self.clone();
         if crate::dev_build::is_dev_build() {
             still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
-            still.timer_seconds = still.timer_seconds.min(60);
+            still.timer_seconds = normalize_timer_seconds(still.timer_seconds);
             still.window_padding = still.window_padding.min(128);
         } else {
             let defaults = Self::default();
             still.format = defaults.format;
             still.jpeg_quality = defaults.jpeg_quality;
             still.freeze_screen = defaults.freeze_screen;
-            still.timer_seconds = defaults.timer_seconds;
+            still.timer_seconds = 0;
             still.window_wallpaper = defaults.window_wallpaper;
             still.window_padding = defaults.window_padding;
             still.window_shadow = defaults.window_shadow;
@@ -455,6 +483,21 @@ impl ScreenshotSettings {
 }
 
 impl AppSettings {
+    /// The old zero meant instant capture. Keep shots instant but offer the
+    /// timer button once on upgrade. A later explicit Off remains Off.
+    pub(super) fn migrate_screenshot_timer(&mut self) {
+        if cfg!(target_os = "macos")
+            && crate::dev_build::is_dev_build()
+            && !self.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION)
+        {
+            if self.screenshots.timer_seconds == 0 {
+                self.screenshots.timer_seconds = DEFAULT_SCREENSHOT_TIMER_SECONDS;
+            }
+            self.migrations
+                .push(SCREENSHOT_TIMER_DEFAULT_MIGRATION.into());
+        }
+    }
+
     /// A record shortcut that shares Annotate's capture or replay shortcut is
     /// cleared: Annotate's shortcuts aren't filtered at runtime the way the
     /// record one is, so the chord would still start a whole-screen recording,
@@ -870,7 +913,7 @@ mod tests {
         assert_eq!(defaults.format, ScreenshotFormat::Png);
         assert_eq!(defaults.jpeg_quality, 90);
         assert!(!defaults.freeze_screen);
-        assert_eq!(defaults.timer_seconds, 0);
+        assert_eq!(defaults.timer_seconds, 2);
         assert!(!defaults.window_wallpaper);
         assert_eq!(defaults.window_padding, 0);
         assert!(!defaults.window_shadow);
@@ -880,7 +923,7 @@ mod tests {
         // A file saved before these options could be chosen loads their
         // defaults and keeps what it had.
         let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
-        assert_eq!(saved.timer_seconds, 0);
+        assert_eq!(saved.timer_seconds, 2);
         assert_eq!(saved.quality, RecordingQuality::Low);
         assert_eq!(saved.format, ScreenshotFormat::Png);
         assert_eq!(saved.jpeg_quality, 90);
@@ -919,6 +962,24 @@ mod tests {
     }
 
     #[test]
+    fn saved_timer_delays_keep_off_and_supported_values_and_normalize_stale_ones() {
+        for seconds in SCREENSHOT_TIMER_SECONDS {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{seconds}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, seconds);
+        }
+        // Stale delays from an older build fall back to the 2-second default,
+        // and a file without the field takes the new default too.
+        for stale in [1, 4, 6, 7, 20, 30, 60, 61] {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{stale}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, 2, "{stale}");
+        }
+        let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.timer_seconds, 2);
+    }
+
+    #[test]
     fn for_still_keeps_the_new_options_in_a_dev_build_and_defaults_only_them_in_a_stable_one() {
         let saved = ScreenshotSettings {
             folder: Some(std::env::temp_dir().join("for-still")),
@@ -941,6 +1002,24 @@ mod tests {
             saved.for_still(),
             saved,
             "a dev build takes the new options as saved"
+        );
+        let off = ScreenshotSettings {
+            timer_seconds: 0,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            off.for_still().timer_seconds,
+            0,
+            "an explicit Off stays off in a dev build"
+        );
+        let stale = ScreenshotSettings {
+            timer_seconds: 60,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            stale.for_still().timer_seconds,
+            2,
+            "a stale delay takes the new default"
         );
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]

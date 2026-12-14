@@ -336,12 +336,12 @@ pub(super) const KEYS: &[Key] = &[
     dev(
         "screenshots.freeze_screen",
         Kind::Bool,
-        "Freeze the display while choosing an area or full screen without a timer (macOS, dev builds)",
+        "Freeze the display while choosing an area or full screen (macOS, dev builds)",
     ),
     dev(
         "screenshots.timer_seconds",
-        Kind::Integer { min: 0, max: 60 },
-        "Delay in seconds after selection; 0 captures immediately (macOS, dev builds)",
+        Kind::NumberChoice(&["0", "2", "3", "5", "10"]),
+        "Picker timer delay in seconds; 0 hides the button, default 2 (macOS, dev builds)",
     ),
     dev(
         "screenshots.window_wallpaper",

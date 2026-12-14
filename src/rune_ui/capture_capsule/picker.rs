@@ -32,6 +32,8 @@ mod unified_options;
 mod unified_options_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod unified_timer_tests;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -619,8 +621,13 @@ impl PickerState {
         let aim = self.aim.as_ref()?;
         let bar = self.unified.as_ref()?;
         let frozen = self.frozen.as_ref()?;
-        (frozen::shown(aim.mode, bar.purpose, aim.display_id, frozen.display_id)
-            && frozen.matches(aim.display))
+        (frozen::shown(
+            aim.mode,
+            bar.purpose,
+            bar.timer_armed,
+            aim.display_id,
+            frozen.display_id,
+        ) && frozen.matches(aim.display))
         .then_some(frozen)
     }
 

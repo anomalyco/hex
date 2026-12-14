@@ -1482,6 +1482,8 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
         return false;
     }
     ui.pane = match ui.pane {
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Pane::Screenshots if Pane::Annotate.shown(ui) => Pane::Annotate,
         Pane::Modes => Pane::Output,
         _ => Pane::General,
     };
@@ -1557,7 +1559,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
                 if ui.labs_open {
                     tr("Labs")
                 } else {
-                    ui.pane.title()
+                    ui.pane.header_title(ui)
                 },
                 // A pane's views switch beside its title, in every pane.
                 if ui.labs_open {
@@ -1567,6 +1569,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
                         Pane::Meetings => meetings::view_switch(ui, p),
                         #[cfg(hex_capture)]
                         Pane::Annotate => scrawl::view_switch(ui, p),
+                        #[cfg(all(target_os = "macos", hex_capture))]
+                        Pane::Screenshots => scrawl::view_switch(ui, p),
                         _ => None,
                     }
                 },

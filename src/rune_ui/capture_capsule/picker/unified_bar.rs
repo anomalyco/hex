@@ -21,7 +21,7 @@ use super::{
     unified::{BarAction, Purpose, text_enabled},
 };
 #[cfg(target_os = "macos")]
-use crate::desktop::i18n::tr;
+use crate::desktop::i18n::{tr, tr_fill};
 #[cfg(target_os = "macos")]
 use crate::rune_ui::controls::CAPSULE;
 use crate::rune_ui::controls::Paint;
@@ -33,6 +33,13 @@ const KEYCAP: f32 = 20.0;
 const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
 #[cfg(target_os = "macos")]
 const PURPOSE_PX: f32 = 12.0;
+/// The compact timer toggle: its padding, icon, and the gap to its duration.
+#[cfg(target_os = "macos")]
+const TIMER_PX: f32 = 8.0;
+#[cfg(target_os = "macos")]
+const TIMER_GAP: f32 = 4.0;
+#[cfg(target_os = "macos")]
+const TIMER_ICON: f32 = toolbar::KIND_ICON;
 
 /// These four labels change only with the UI language, and Text only exists in
 /// developer builds. In particular the 10 Hz dock poll must not reshape them to
@@ -98,6 +105,46 @@ fn purpose_width(purpose: Purpose, widths: [f32; 4]) -> f32 {
     label + 2.0 * PURPOSE_PX
 }
 
+/// Whether the bar's opt-in timer control shows: developer builds only, in
+/// Screenshot mode, and only when a delay is configured (zero is Off).
+#[cfg(target_os = "macos")]
+fn shows_timer(bar: &Bar) -> bool {
+    crate::dev_build::is_dev_build() && bar.purpose == Purpose::Shot && bar.timer_seconds > 0
+}
+
+#[cfg(target_os = "macos")]
+fn timer_label(seconds: u32) -> String {
+    tr_fill("{}s", &seconds.to_string())
+}
+
+/// The duration label's width, measured once per text so the 10 Hz dock poll
+/// never reshapes it.
+#[cfg(target_os = "macos")]
+fn timer_label_width(label: &str) -> f32 {
+    type Cached = Option<(String, f32)>;
+    thread_local! {
+        static WIDTH: std::cell::RefCell<Cached> = const { std::cell::RefCell::new(None) };
+    }
+    WIDTH.with_borrow_mut(|cached| {
+        if let Some((saved, width)) = cached
+            && saved == label
+        {
+            return *width;
+        }
+        let width = surface::measure(label, Paint::new(true, 2.0).clock()).ceil();
+        *cached = Some((label.to_owned(), width));
+        width
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn timer_width(bar: &Bar) -> f32 {
+    if !shows_timer(bar) {
+        return 0.0;
+    }
+    2.0 * TIMER_PX + TIMER_ICON + TIMER_GAP + timer_label_width(&timer_label(bar.timer_seconds))
+}
+
 #[cfg(target_os = "macos")]
 fn purpose_name(purpose: Purpose) -> &'static str {
     match purpose {
@@ -138,6 +185,9 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
         w += group_step + track_w;
     }
     w += group_step + target_w;
+    if shows_timer(bar) {
+        w += group_step + timer_width(bar);
+    }
     if bar.shown_purpose() == Purpose::Record {
         let wave_w = if bar.system_audio {
             4.0 + toolbar::WAVEFORM
@@ -170,6 +220,9 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
             island.child(purpose_track(p, purpose, bar.annotate, visible).ml(toolbar::GROUP_GAP));
     }
     island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
+    if shows_timer(bar) {
+        island = island.child(timer_button(p, bar, visible).ml(toolbar::GROUP_GAP));
+    }
     if purpose == Purpose::Record {
         island = island
             .child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP))
@@ -374,6 +427,62 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
         };
         s.bar_act(action);
     });
+}
+
+/// The compact timer toggle: its icon and duration, lit while armed for this
+/// picker session. Its size never changes with the armed state, so toggling it
+/// moves nothing on the bar.
+#[cfg(target_os = "macos")]
+fn timer_button(p: Paint, bar: &Bar, visible: bool) -> El {
+    let k = p.k;
+    let duration = timer_label(bar.timer_seconds);
+    let name = format!("{} {}", tr("Timer"), duration);
+    let armed = bar.timer_armed;
+    let fg = if armed { p.accent() } else { p.muted() };
+    let mut button = row()
+        .key("timer")
+        .h(toolbar::TOOL_H)
+        .px(TIMER_PX)
+        .gap(TIMER_GAP)
+        .center_y()
+        .radius(toolbar::TOOL_RADIUS)
+        .child(
+            rune::icon(&crate::rune_ui::icons::TIMER, TIMER_ICON)
+                .color(fg)
+                .a11y_hidden(),
+        )
+        .child(text(duration).font(p.clock()).color(fg).a11y_hidden())
+        .role("button")
+        .label(name.clone())
+        .help(name)
+        .checked(armed);
+    if armed {
+        button = button.fill(k.alpha(k.c.text_accent, 0.14));
+    }
+    if visible {
+        button = button
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .hit()
+            .on_press(toggle_timer);
+    }
+    button
+}
+
+#[cfg(target_os = "macos")]
+fn toggle_timer(s: &mut PickerState, tx: &mut Tx) {
+    let armed = {
+        let Some(bar) = &mut s.unified else {
+            return;
+        };
+        if !shows_timer(bar) {
+            return;
+        }
+        bar.timer_armed = !bar.timer_armed;
+        bar.timer_armed
+    };
+    s.bar_act(BarAction::Timer(armed));
+    tx.instant();
 }
 
 #[cfg(target_os = "macos")]

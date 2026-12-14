@@ -478,7 +478,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             add(pane, key, Some(tr("Shortcuts")), tr(label), "");
         }
         for (key, label) in [
-            ("screenshot-timer", "Timer"),
+            ("screenshot-timer", "Timer delay"),
             ("screenshot-freeze-screen", "Freeze screen"),
         ] {
             add(pane, key, Some(tr("Capture")), tr(label), "");

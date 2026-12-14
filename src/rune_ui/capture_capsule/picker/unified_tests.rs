@@ -85,6 +85,8 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         options_open: false,
         over: false,
         act: noop,
+        timer_seconds: 0,
+        timer_armed: false,
         freeze_display: None,
     }
 }
@@ -898,7 +900,8 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
 }
 
 /// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light & dark overlay stills for
-/// visual review (Area idle, Area dragged, Window, Screen, Record bar, Text bar).
+/// visual review (Area idle, Area dragged, Window, Screen, timer off/armed,
+/// Record bar, Text bar).
 #[test]
 #[ignore = "writes stills only when HEX_UNIFIED_PICKER_SNAPS is set"]
 fn renders_unified_picker_stills() {
@@ -920,6 +923,23 @@ fn renders_unified_picker_stills() {
             sample_bar(Purpose::Shot, true),
         ),
         ("area-drag", dragged, sample_bar(Purpose::Shot, true)),
+        (
+            "timer-off",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            Bar {
+                timer_seconds: 5,
+                ..sample_bar(Purpose::Shot, true)
+            },
+        ),
+        (
+            "timer-armed",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            Bar {
+                timer_seconds: 5,
+                timer_armed: true,
+                ..sample_bar(Purpose::Shot, true)
+            },
+        ),
         (
             "window",
             classic::aim(Mode::Window, [500.0, 300.0]),

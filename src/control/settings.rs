@@ -1065,7 +1065,6 @@ mod tests {
 
         for (name, accepted, refused) in [
             ("screenshots.jpeg_quality", ["1", "100"], ["0", "101"]),
-            ("screenshots.timer_seconds", ["0", "60"], ["61", "-1"]),
             ("screenshots.window_padding", ["0", "128"], ["129", "-1"]),
         ] {
             for raw in accepted {
@@ -1079,6 +1078,25 @@ mod tests {
                     "`{name} {raw}`"
                 );
             }
+        }
+        for raw in ["0", "2", "3", "5", "10"] {
+            let change = apply(&settings, "screenshots.timer_seconds", raw, &rules()).unwrap();
+            let seconds = raw.parse::<u32>().unwrap();
+            assert_eq!(change.settings.screenshots.timer_seconds, seconds);
+            assert_eq!(
+                get(&change.settings, "screenshots.timer_seconds").unwrap()[0].value,
+                Value::String(raw.into()),
+                "timer seconds are a number choice"
+            );
+        }
+        for raw in ["1", "4", "20", "60", "-1"] {
+            assert_eq!(
+                apply(&settings, "screenshots.timer_seconds", raw, &rules())
+                    .unwrap_err()
+                    .code,
+                "invalid-value",
+                "`screenshots.timer_seconds {raw}`"
+            );
         }
 
         for name in [
@@ -1928,6 +1946,10 @@ mod tests {
         assert_eq!(
             choices("labs.keep_microphone_open_seconds"),
             crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS
+        );
+        assert_eq!(
+            choices("screenshots.timer_seconds"),
+            crate::app_settings::SCREENSHOT_TIMER_SECONDS
         );
     }
 

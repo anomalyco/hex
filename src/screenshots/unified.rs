@@ -56,6 +56,7 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
                 let still = settings.for_still();
+                state.configure_still(still.timer_seconds, still.freeze_screen);
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
@@ -73,8 +74,9 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         system_audio: settings.record_system_audio,
                         over: false,
                         act,
-                        freeze_display: (still.freeze_screen && still.timer_seconds == 0)
-                            .then_some(freeze_display),
+                        timer_seconds: still.timer_seconds,
+                        timer_armed: false,
+                        freeze_display: still.freeze_screen.then_some(freeze_display),
                     }),
                     crate::desktop::i18n::tr("Full screen"),
                 )
@@ -100,8 +102,7 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
 }
 
 /// Freezes `display_id` for picker session `id`, so the picker shows the
-/// pixels the shot will save and a pick resolves that same capture. A timer
-/// shoots live later, and a recording never asks for a freeze.
+/// pixels the shot will save. Arming the timer switches back to a live shot.
 fn freeze_display(id: u64, display_id: u32, frame: [f64; 4]) -> u64 {
     let Some(overlays) = super::OVERLAYS.get() else {
         return 0;
@@ -190,6 +191,7 @@ fn show_scope(id: u64, pick: RecordKind) {
 /// the unified capture bar.
 pub(crate) fn act(action: BarAction) {
     match action {
+        BarAction::Timer(armed) => super::front().arm_timer(armed),
         BarAction::Purpose(purpose) => {
             if purpose == Purpose::Record && !can_capture() {
                 return;
@@ -313,8 +315,9 @@ pub(super) fn capture_full_screen() {
     if super::shift::is_dragging() {
         return;
     }
-    let (purpose, target, frozen) = {
+    let (purpose, target, timing, frozen) = {
         let mut state = super::front();
+        let timing = state.timing();
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };
@@ -327,13 +330,13 @@ pub(super) fn capture_full_screen() {
                 at: scrawl_capture::screens::pointer().unwrap_or_default(),
             });
         // Take the frame before `close_session` cancels the session.
-        let frozen = (purpose != Purpose::Record)
+        let frozen = (timing == super::picker::Timing::Frozen)
             .then(|| super::freeze::take(id, target))
             .flatten();
         super::close_session(id);
-        (purpose, target, frozen)
+        (purpose, target, timing, frozen)
     };
-    super::finish_pick(purpose, target, frozen);
+    super::finish_pick(purpose, target, timing, frozen);
 }
 
 /// ⌘⇧6: Annotate. With the unified picker open it hands off on what the picker

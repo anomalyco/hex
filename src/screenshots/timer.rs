@@ -21,9 +21,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 use crate::capture_host::CaptureTarget;
 use crate::desktop::i18n::{tr, tr_fill};
 
-/// The settings' range, and the range `start` keeps whatever it is asked.
-const MIN_SECONDS: u32 = 1;
-const MAX_SECONDS: u32 = 60;
+/// The display counts down to one, even though the shortest preset is two.
+const MAX_SECONDS: u32 = 10;
 
 /// The overlay's window, with room for the shell's shadow all round.
 const SIZE: (f32, f32) = (304.0, 64.0);
@@ -91,7 +90,7 @@ impl Session {
 
     /// Starts a countdown from `now`, clamped to the settings' range.
     fn begin(&mut self, now: Instant, seconds: u32) -> Countdown {
-        let seconds = seconds.clamp(MIN_SECONDS, MAX_SECONDS);
+        let seconds = seconds.clamp(2, MAX_SECONDS);
         let epoch = self.next;
         self.next = self.next.wrapping_add(1);
         let countdown = Countdown {
@@ -376,7 +375,7 @@ fn seconds_left(left: Duration) -> u32 {
     let millis = left.as_millis().max(1);
     u32::try_from(millis.div_ceil(1000))
         .unwrap_or(u32::MAX)
-        .clamp(MIN_SECONDS, MAX_SECONDS)
+        .clamp(1, MAX_SECONDS)
 }
 
 /// How long until the displayed number falls, at the next whole second.
@@ -570,9 +569,9 @@ mod tests {
     }
 
     #[test]
-    fn the_countdown_stays_between_one_and_sixty_seconds() {
+    fn the_countdown_stays_between_two_and_ten_seconds() {
         let now = Instant::now();
-        for (asked, shown) in [(0, 1), (1, 1), (5, 5), (60, 60), (61, 60), (600, 60)] {
+        for (asked, shown) in [(0, 2), (2, 2), (3, 3), (5, 5), (10, 10), (60, 10)] {
             let countdown = Session::new().begin(now, asked);
             assert_eq!(countdown.seconds, shown, "asked for {asked}");
             assert_eq!(

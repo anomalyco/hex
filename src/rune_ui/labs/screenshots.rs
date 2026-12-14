@@ -47,6 +47,12 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     ui.pane = crate::rune_ui::Pane::Screenshots;
 }
 
+pub(in crate::rune_ui) fn annotate_scene(ui: &mut Ui) {
+    scene(ui);
+    ui.pane = Pane::Annotate;
+    ui.captures.view = crate::rune_ui::scrawl::View::Settings;
+}
+
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
     crate::rune_ui::scroll_body(p.k, "screenshots-scroll", dev_page(ui, p))
 }
@@ -725,16 +731,28 @@ fn tap(rt: &mut rune::Runtime<Ui>, key: &str) {
 fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
     use crate::rune_ui::Pane;
     let mut rt = screenshots_runtime();
-    let (x, y) = rt.find("nav-screenshots").expect("Screenshots in sidebar");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(0.0);
-    rt.settle_all();
-    rt.frame(0.0);
+    assert!(rt.find("nav-history").is_some());
+    assert!(rt.find("nav-screenshots").is_none());
+    assert!(rt.find("nav-annotate").is_none());
+    tap(&mut rt, "nav-capture");
+    assert_eq!(rt.state.pane, Pane::Annotate);
+    tap(&mut rt, "capture-view/segment1");
     assert_eq!(rt.state.pane, Pane::Screenshots);
     assert!(!rt.state.labs_open);
     assert!(rt.find("choose-screenshot-folder").is_some());
     assert!(rt.find("screenshot-shortcut").is_some());
+    tap(&mut rt, "capture-view/segment2");
+    assert_eq!(
+        rt.state.captures.view,
+        crate::rune_ui::scrawl::View::Settings
+    );
+    assert!(rt.find("annotate-settings-scroll").is_some());
+    tap(&mut rt, "capture-view/segment0");
+    assert_eq!(
+        rt.state.captures.view,
+        crate::rune_ui::scrawl::View::Annotations
+    );
+    tap(&mut rt, "capture-view/segment1");
     rt.update(|ui, _| {
         ui.settings.capture.enabled = false;
         assert!(Pane::Screenshots.shown(ui));
@@ -743,9 +761,13 @@ fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
     });
     rt.frame(0.0);
     assert!(rt.find("nav-screenshots").is_none());
-    assert_eq!(rt.state.pane, Pane::General);
+    assert!(rt.find("nav-capture").is_none());
+    assert!(rt.find("nav-annotate").is_some());
+    assert_eq!(rt.state.pane, Pane::Annotate);
     let _stable = crate::dev_build::pretend_stable();
-    assert!(screenshots_runtime().find("nav-screenshots").is_none());
+    let stable = screenshots_runtime();
+    assert!(stable.find("nav-annotate").is_some());
+    assert!(stable.find("nav-capture").is_none());
 }
 
 /// The still-image options and grouped pane live in dev builds only: the

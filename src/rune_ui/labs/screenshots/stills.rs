@@ -6,7 +6,7 @@
 use rune::{Cursor, El, col, el, icon, row, text};
 use rune_theme_opencode::icons::{CHECK, CHEVRON_GRABBER_VERTICAL};
 
-use crate::app_settings::ScreenshotFormat;
+use crate::app_settings::{SCREENSHOT_TIMER_SECONDS, ScreenshotFormat};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::Ui;
 use crate::rune_ui::controls::{Paint, segmented, setting_row, toggle_row, value_button};
@@ -22,8 +22,6 @@ const WINDOW_X: f32 = (PREVIEW_W - WINDOW_W) / 2.0;
 const WINDOW_Y: f32 = (PREVIEW_H - WINDOW_H) / 2.0;
 /// The slider's width beside its value, as recording's loudness slider is.
 const SLIDER_W: f32 = 160.0;
-/// A timer's presets, in seconds; a saved value between them is offered too.
-const TIMERS: [u32; 7] = [0, 2, 5, 10, 20, 30, 60];
 
 /// A still screenshot's timing and freeze, for the Capture group.
 pub(super) fn capture_rows(ui: &Ui, p: Paint) -> Vec<El> {
@@ -97,14 +95,8 @@ pub(super) fn window_rows(ui: &Ui, p: Paint) -> Vec<El> {
     ]
 }
 
-fn timer_row(p: Paint, saved: u32) -> El {
-    let current = saved.min(60);
-    let mut seconds = TIMERS.to_vec();
-    if !seconds.contains(&current) {
-        seconds.push(current);
-        seconds.sort_unstable();
-    }
-    let options: Vec<(String, String)> = seconds
+fn timer_row(p: Paint, current: u32) -> El {
+    let options: Vec<(String, String)> = SCREENSHOT_TIMER_SECONDS
         .iter()
         .map(|&seconds| (seconds.to_string(), timer_label(seconds)))
         .collect();
@@ -112,7 +104,7 @@ fn timer_row(p: Paint, saved: u32) -> El {
     let control = value_button(
         p,
         "screenshot-timer-control",
-        tr("Timer"),
+        tr("Timer delay"),
         &timer_label(current),
         &CHEVRON_GRABBER_VERTICAL,
         |_: &mut Ui| {},
@@ -123,16 +115,25 @@ fn timer_row(p: Paint, saved: u32) -> El {
             menu,
             "screenshot-timer-control",
             |ui: &mut Ui, picked, _| {
-                let Some(seconds) = picked.and_then(|id| id.parse::<u32>().ok()) else {
+                let Some(seconds) = picked
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .filter(|seconds| SCREENSHOT_TIMER_SECONDS.contains(seconds))
+                else {
                     return;
                 };
                 if ui.settings.screenshots.timer_seconds != seconds {
-                    ui.update(|settings| settings.screenshots.timer_seconds = seconds.min(60));
+                    ui.update(|settings| settings.screenshots.timer_seconds = seconds);
                 }
             },
         );
     });
-    setting_row(p, "screenshot-timer", tr("Timer"), None, control)
+    setting_row(
+        p,
+        "screenshot-timer",
+        tr("Timer delay"),
+        Some(tr("Optional in the capture picker; Off hides the button")),
+        control,
+    )
 }
 
 fn timer_label(seconds: u32) -> String {
@@ -144,15 +145,12 @@ fn timer_label(seconds: u32) -> String {
 }
 
 fn freeze_row(ui: &Ui, p: Paint) -> El {
-    let still = &ui.settings.screenshots;
-    let description = (still.timer_seconds != 0)
-        .then(|| tr("Not used while a timer is set; delayed shots take the live screen"));
     toggle_row(
         p,
         "screenshot-freeze-screen",
         tr("Freeze screen"),
-        description,
-        still.freeze_screen,
+        None,
+        ui.settings.screenshots.freeze_screen,
         |ui| {
             ui.update(|settings| {
                 settings.screenshots.freeze_screen = !settings.screenshots.freeze_screen;

@@ -64,6 +64,8 @@ pub(crate) enum BarAction {
     Close,
     Microphone(String),
     SystemAudio(bool),
+    /// The bar's timer toggle changed; `true` when armed for this session.
+    Timer(bool),
     /// One of the bar's Options, chosen.
     Option(RecordOption),
     /// The bar's Options opened or closed, so Escape closes them before the picker.
@@ -170,8 +172,14 @@ pub(crate) struct Bar {
     pub options_open: bool,
     pub over: bool,
     pub act: fn(BarAction),
+    /// The configured delay in seconds for the bar's opt-in timer. Zero hides
+    /// the timer control; presets are 2, 3, 5, or 10.
+    pub timer_seconds: u32,
+    /// Whether this session's timer is armed. Session-local, starts false, and
+    /// stays as set while the bar switches purpose.
+    pub timer_armed: bool,
     /// Requests a frozen still for session `id` on `display_id`; `None` when
-    /// screen freeze is off or a timer shoots live.
+    /// screen freeze is off.
     pub freeze_display: Option<FreezeDisplay>,
 }
 
@@ -226,6 +234,10 @@ impl PickerState {
             .unwrap_or_else(|e| e.into_inner())
             .annotate = AnnotateAim::Unresolved;
         self.screen_label = screen_label;
+        let mut bar = bar;
+        if let Some(bar) = &mut bar {
+            bar.timer_armed = false;
+        }
         self.unified = bar;
         self.want = Some(mode);
         // Poll includes placement AND the overlay's show transition. Calling
