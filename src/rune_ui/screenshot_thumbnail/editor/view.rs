@@ -22,7 +22,9 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::ink::{ink_red, layer};
 use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, CHIP_PX, SHELL_RADIUS, medium};
 use crate::rune_ui::controls::{PAUSE, PLAY, Paint};
-use crate::rune_ui::icons::{ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDO, TEXT_TOOL, UNDO};
+use crate::rune_ui::icons::{
+    ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDACT_TOOL, REDO, TEXT_TOOL, UNDO,
+};
 
 /// The panel's corner, the capsule's and the thumbnail's.
 const RADIUS: f32 = SHELL_RADIUS;
@@ -39,6 +41,9 @@ const REDUCED: Spring =
     crate::rune_ui::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE);
 /// How small it grows from when opened directly (without a card zoom).
 const ENTER_SCALE: f32 = 0.96;
+/// Toolbar icon buttons at Regular (24 points) leave the 560-point panel
+/// room for six tools, undo and redo, Copy, Save, Send to…, Annotate, and ✕.
+const TOOLBAR_ICON: ControlSize = ControlSize::Regular;
 
 /// The type of a text mark, `size` points.
 pub(super) fn text_style(size: f32) -> TextStyle {
@@ -55,6 +60,14 @@ pub(super) fn text_style(size: f32) -> TextStyle {
 pub(super) fn mark_el(mark: &Mark, fit: f32, scale: f32) -> Option<El> {
     if let Mark::Image(img) = mark {
         return Some(layers::image_mark_el(img, fit));
+    }
+    if let Some([left, top, right, bottom]) = mark.redaction() {
+        // Match the opaque pixels in the exported PNG in either theme.
+        return Some(
+            el().absolute(left * fit, top * fit)
+                .size((right - left) * fit, (bottom - top) * fit)
+                .fill(rune::Color::BLACK),
+        );
     }
     if let Mark::Text { at, text: typed } = mark {
         return Some(
@@ -289,7 +302,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
         bar = bar.child(
             IconButton::new(icon(tool))
                 .variant(IconButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
+                .control_size(TOOLBAR_ICON)
                 .label(tr(tool.name()))
                 .help(tr(tool.name()))
                 .expanded(s.tool == tool)
@@ -380,7 +393,7 @@ fn history_button(p: Paint, s: &Editor, redo: bool) -> El {
     let stack = if redo { &s.redo_stack } else { &s.undo_stack };
     IconButton::new(if redo { &REDO } else { &UNDO })
         .variant(IconButtonVariant::Ghost)
-        .control_size(ControlSize::Large)
+        .control_size(TOOLBAR_ICON)
         .label(label)
         .help(label)
         .shortcut(if redo { "⇧⌘Z" } else { "⌘Z" })
@@ -720,6 +733,7 @@ fn icon(tool: Tool) -> &'static rune::Icon {
         Tool::Arrow => &ARROW_TOOL,
         Tool::Box => &BOX_TOOL,
         Tool::Text => &TEXT_TOOL,
+        Tool::Redact => &REDACT_TOOL,
         Tool::Crop => &CROP_TOOL,
     }
 }

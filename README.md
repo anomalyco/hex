@@ -27,6 +27,11 @@ it pastes.
   on, and the OpenCode rewrite uses it
 - Annotate records the screen while you draw and talk, on macOS, Linux and
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
+- Labs › Screenshots on macOS saves and copies a still image. Press ⌘⇧4
+  and drag to select an area, or press Space and click a window. Click the
+  thumbnail to edit. To hide details, drag **Redact** over them, then use
+  **Copy**, **Save** or **Send to…** in the editor. The original file and
+  the initial clipboard copy still contain those details.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)

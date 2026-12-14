@@ -336,6 +336,11 @@ line_icon!(
 );
 line_icon!(BOX_TOOL, "hex-row-box", ["M4 5h16v14H4z"]);
 line_icon!(TEXT_TOOL, "hex-row-text-tool", ["M5 5h14", "M12 5v15"]);
+pub(super) static REDACT_TOOL: Icon = Icon {
+    name: "hex-row-redact",
+    view: 24.0,
+    body: r#"<path d="M3 4h18v2H3zM2 9h20v6H2zM3 18h12v2H3z" fill="currentColor"/>"#,
+};
 line_icon!(
     CROP_TOOL,
     "hex-row-crop",

@@ -322,6 +322,7 @@ pub(super) fn merged(
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Redact", ["Zaczernij", "遮盖", "黒塗り", "Schwärzen", "Censurar", "Зачорнити"]),
     ("Scale Retina to 1x", ["Skaluj Retina do 1x", "将 Retina 缩放到 1x", "Retina を 1x に縮小", "Retina auf 1x skalieren", "Escalar Retina a 1x", "Масштабувати Retina до 1x"]),
     ("Max resolution", ["Maks. rozdzielczość", "最大分辨率", "最大解像度", "Max. Auflösung", "Resolución máxima", "Макс. роздільність"]),
     ("Frame rate", ["Liczba klatek", "帧率", "フレームレート", "Bildrate", "Fotogramas por segundo", "Частота кадрів"]),
@@ -356,6 +357,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Redact", "Caviarder"),
     ("Scale Retina to 1x", "Ramener Retina à 1x"),
     ("Max resolution", "Résolution max."),
     ("Frame rate", "Fréquence d’images"),
@@ -391,6 +393,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Redact", "Ocultar"),
     ("Scale Retina to 1x", "Reduzir Retina para 1x"),
     ("Max resolution", "Resolução máxima"),
     ("Frame rate", "Taxa de quadros"),
@@ -426,6 +429,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Redact", "Закрасить"),
     ("Scale Retina to 1x", "Масштабировать Retina до 1x"),
     ("Max resolution", "Макс. разрешение"),
     ("Frame rate", "Частота кадров"),
@@ -462,6 +466,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Redact", "Kitakarás"),
     ("Scale Retina to 1x", "Retina méretezése 1x-re"),
     ("Max resolution", "Max. felbontás"),
     ("Frame rate", "Képsebesség"),
@@ -497,6 +502,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Redact", "Karart"),
     ("Scale Retina to 1x", "Retina'yı 1x'e ölçekle"),
     ("Max resolution", "En yüksek çözünürlük"),
     ("Frame rate", "Kare hızı"),

@@ -103,14 +103,30 @@ impl Export {
     /// without them.
     pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
         let rect = marks::pixel_rect(self.crop, self.size);
-        let rgba = if self.marks.is_empty() {
-            marks::crop(&self.rgba, self.size[0], rect)
+        let rgba = if self.marks.iter().all(|m| matches!(m, Mark::Redact { .. })) {
+            let mut pixels = marks::crop(&self.rgba, self.size[0], rect);
+            self.redact(&mut pixels, rect);
+            pixels
         } else if self.marks.iter().all(|m| matches!(m, Mark::Image(_))) {
             super::image_layer::composite_all_images(&self.rgba, self.size, rect, &self.marks)
         } else {
             self.render(rect).map_err(MarksNotDrawn)?
         };
         encode(rect[2], rect[3], &rgba, self.scale)
+    }
+
+    /// Replace pixels rather than blend a shape over potentially sensitive content.
+    /// Coordinates are in the original shot; the buffer may already be cropped.
+    fn redact(&self, pixels: &mut [u8], [x, y, w, h]: [u32; 4]) {
+        for [left, top, right, bottom] in self.marks.iter().filter_map(Mark::redaction) {
+            let col = |v: f32| (v as u32).saturating_sub(x).min(w) as usize;
+            let row = |v: f32| (v as u32).saturating_sub(y).min(h) as usize;
+            for i in row(top)..row(bottom) {
+                let offset = i * w as usize;
+                pixels.as_chunks_mut::<4>().0[offset + col(left)..offset + col(right)]
+                    .fill([0, 0, 0, 255]);
+            }
+        }
     }
 
     /// The shot inside `rect` with the marks over it, drawn on the GPU.
@@ -122,7 +138,21 @@ impl Export {
             self.size[0].max(self.size[1]) <= max,
             "the shot is larger than the GPU draws ({max} px)"
         );
-        while self.image.pixels().size() == (0, 0) {
+        // Mask the source before GPU sampling. The normal mark pass also covers
+        // any pasted images below a redaction, preserving layer order.
+        let image = if self.marks.iter().any(|m| matches!(m, Mark::Redact { .. })) {
+            let [w, h] = self.size;
+            let mut pixels = self.rgba.as_ref().clone();
+            self.redact(&mut pixels, [0, 0, w, h]);
+            let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, pixels);
+            image
+                .wait()
+                .map_err(|_| anyhow::anyhow!("could not upload the redacted shot"))?;
+            image
+        } else {
+            self.image.clone()
+        };
+        while image.pixels().size() == (0, 0) {
             std::thread::yield_now();
         }
         for mark in &self.marks {
@@ -134,7 +164,7 @@ impl Export {
         }
         let [x, y, w, h] = rect;
         let state = ExportView {
-            image: self.image.clone(),
+            image,
             size: self.size,
             scale: self.scale,
             marks: self.marks.clone(),
@@ -368,4 +398,46 @@ fn export_view(s: &ExportView, _: &mut Cx<ExportView>) -> El {
         }
     }
     el().w_full().h_full().child(shot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cropped_png_replaces_every_pixel_touched_by_a_redaction() {
+        let size = [40, 30];
+        let rgba = Arc::new([40, 120, 200, 255].repeat(40 * 30));
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+        image.wait().unwrap();
+        let export = Export {
+            image,
+            rgba,
+            size,
+            scale: 1.0,
+            marks: vec![Mark::Redact {
+                from: [29.2, 21.7],
+                to: [10.8, 8.5],
+            }],
+            crop: Some([5.0, 4.0, 30.0, 24.0]),
+        };
+        let png = export.png().unwrap();
+        let back = super::super::image_layer::decode_png_bytes(&png).unwrap();
+        assert_eq!([back.width, back.height], [30, 24]);
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let start = ((y * back.width + x) * 4) as usize;
+            back.rgba[start..start + 4].try_into().unwrap()
+        };
+        // The crop's redaction is shot [10..30) x [8..22) at crop [5..25) x [4..18).
+        for y in 0..24 {
+            for x in 0..30 {
+                let expected = if (5..25).contains(&x) && (4..18).contains(&y) {
+                    [0, 0, 0, 255]
+                } else {
+                    [40, 120, 200, 255]
+                };
+                assert_eq!(at(x, y), expected, "({x}, {y})");
+            }
+        }
+    }
 }

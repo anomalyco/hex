@@ -1,9 +1,10 @@
 //! Labs › Screenshots: the editor a click on the thumbnail opens, a panel
 //! floating over the display under the pointer, as CleanShot's is. It
-//! shows the shot with a pen, an arrow, a box, text, and a crop, and the
-//! edited shot goes to the clipboard, a new file beside the first, or an
-//! OpenCode session. Nothing changes the shot already saved. Escape or ✕
-//! closes it; until then it stays, and the panel moves by its edges.
+//! shows the shot with a pen, an arrow, a box, text, a redaction, and a
+//! crop, and the edited shot goes to the clipboard, a new file beside the
+//! first, or an OpenCode session. Nothing changes the shot already saved.
+//! Escape or ✕ closes it; until then it stays, and the panel moves by its
+//! edges.
 //!
 //! The words said over a shot show under it and go with it to a session
 //! (`screenshots::narration`).
@@ -476,15 +477,21 @@ impl Editor {
                 self.draft = Some(match tool {
                     Tool::Arrow => Mark::Arrow { from: at, to: at },
                     Tool::Box => Mark::Box { from: at, to: at },
+                    Tool::Redact => Mark::Redact { from: at, to: at },
                     _ => Mark::Pen(vec![at]),
                 });
             }
             (_, Phase::Move) => match &mut self.draft {
                 Some(Mark::Pen(points)) => points.push(at),
-                Some(Mark::Arrow { to, .. } | Mark::Box { to, .. }) => *to = at,
+                Some(Mark::Arrow { to, .. } | Mark::Box { to, .. } | Mark::Redact { to, .. }) => {
+                    *to = at;
+                }
                 _ => {}
             },
             (_, Phase::Up) => {
+                if let Some(Mark::Redact { to, .. }) = &mut self.draft {
+                    *to = at;
+                }
                 if let Some(mark) = self.draft.take().and_then(|mark| mark.finished(scale)) {
                     let before = self.snapshot();
                     self.marks.push(mark);
@@ -676,6 +683,15 @@ impl Editor {
         }
     }
 
+    /// A copy or deferred send mid-drag must include the visible mask.
+    fn export_marks(&self) -> Vec<Mark> {
+        let mut marks = self.marks.clone();
+        if let Some(redaction @ Mark::Redact { .. }) = &self.draft {
+            marks.push(redaction.clone());
+        }
+        marks
+    }
+
     /// The edited shot, to `out`, on its own thread. A send waits for a
     /// dictation still going.
     fn deliver(&mut self, out: Out, tx: &mut Tx) {
@@ -706,7 +722,7 @@ impl Editor {
             rgba: shot.rgba.clone(),
             size: shot.size,
             scale: shot.scale,
-            marks: self.marks.clone(),
+            marks: self.export_marks(),
             crop: self.crop,
         };
         let source_file = self.file.clone();
