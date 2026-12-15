@@ -30,6 +30,9 @@ pub(super) fn is_open() -> bool {
 /// returns to the picker once it's granted). Safe from any thread; true when
 /// opening starts.
 pub(super) fn open() -> bool {
+    if !crate::app_settings::screen_recording_on() {
+        return false;
+    }
     let Some(overlay) = OVERLAY.get() else {
         return false;
     };

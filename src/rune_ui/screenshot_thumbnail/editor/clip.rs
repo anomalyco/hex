@@ -86,6 +86,8 @@ pub(crate) struct Clip {
     /// unknown), for the export's estimate.
     pub(crate) bytes: u64,
     pub(crate) pixels: [u32; 2],
+    /// Keep temporary media alive until after the player drops.
+    pub(super) guard: Option<std::sync::Arc<dyn Send + Sync>>,
 }
 
 impl Clip {
@@ -112,7 +114,19 @@ impl Clip {
             moved: false,
             bytes: 0,
             pixels: [0, 0],
+            guard: None,
         }
+    }
+
+    /// Hold the source even while the decoder is probing it. On failure
+    /// there is no clip to inherit the lease, so it drops here.
+    pub(super) fn decode_with_guard(
+        guard: Option<std::sync::Arc<dyn Send + Sync>>,
+        decode: impl FnOnce() -> anyhow::Result<Self>,
+    ) -> anyhow::Result<Self> {
+        let mut clip = decode()?;
+        clip.guard = guard;
+        Ok(clip)
     }
 
     /// The frame above the filmstrip. Prefers the full-resolution `poster`
@@ -159,6 +173,7 @@ impl Clip {
         }
         loaded.poster = poster;
         loaded.player = self.player.take();
+        loaded.guard = self.guard.take().or(loaded.guard);
         loaded.live = self.live;
         loaded.moved = self.moved;
         loaded.playing = self.playing;

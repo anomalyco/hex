@@ -569,12 +569,32 @@ impl From<&Row> for SearchEntry {
                 "Record your screen, draw on it, and talk over it with a shortcut",
             ),
         };
+        let about = row.about.clone();
+        #[cfg(all(target_os = "macos", hex_capture))]
+        let about = match row.lab {
+            Lab::Feature(Feature::ScreenRecording) => {
+                screenshots::recording_terms(about.into_owned()).into()
+            }
+            Lab::Feature(Feature::Screenshots) if !row.on && crate::dev_build::is_dev_build() => {
+                format!(
+                    "{} {} {} {} {} {} ocr pin markup desktop icons toolbar cursor shortcut",
+                    about,
+                    tr("Capture window"),
+                    tr("Capture full screen"),
+                    tr("Keep screenshot history"),
+                    tr("Quick access"),
+                    tr("Toolbar position")
+                )
+                .into()
+            }
+            _ => about,
+        };
         SearchEntry {
             lab: row.lab,
             title: row.title,
             english,
             english_about,
-            about: row.about.clone(),
+            about,
             group: group::name(row.group),
         }
     }
@@ -612,8 +632,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
             about: if feature == Feature::Screenshots
                 && Feature::UnifiedCapture.card_owner() == feature
             {
-                tr("Use unified capture to take screenshots, record your screen or copy text")
-                    .into()
+                tr("Use unified capture to take screenshots or copy text").into()
             } else {
                 tr(feature.summary()).into()
             },
@@ -817,6 +836,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::ScreenRecording, Some(&CAMERA)));
             // Dev gathers the screenshot companions under the Screenshots
             // card; stable keeps a card for each.
             #[cfg(hex_capture)]
@@ -1291,6 +1312,8 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         Lab::Feature(Feature::DropTranscribe) => Some(super::drop_transcribe::card(p)),
         #[cfg(all(target_os = "macos", hex_capture))]
         Lab::Feature(Feature::Screenshots) => Some(screenshots::body(ui, p)),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Lab::Feature(Feature::ScreenRecording) => Some(screenshots::recording_card(ui, p)),
         _ => None,
     }
 }

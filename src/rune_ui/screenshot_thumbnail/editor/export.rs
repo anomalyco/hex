@@ -28,16 +28,19 @@ pub(super) fn screen_under_pointer() -> [f32; 2] {
 
 /// The PNG or JPEG at `path`, as a shot: its pixels and its pixels per point.
 pub(super) fn decode(path: &std::path::Path) -> anyhow::Result<Shot> {
-    let bytes = std::fs::read(path)?;
-    let (size, rgba, scale) = if super::image_layer::is_jpeg(&bytes) {
-        let decoded = super::image_layer::decode_jpeg_bytes(&bytes)?;
+    decode_bytes(&std::fs::read(path)?)
+}
+
+pub(super) fn decode_bytes(bytes: &[u8]) -> anyhow::Result<Shot> {
+    let (size, rgba, scale) = if super::image_layer::is_jpeg(bytes) {
+        let decoded = super::image_layer::decode_jpeg_bytes(bytes)?;
         (
             [decoded.width, decoded.height],
             decoded.rgba,
-            super::image_layer::jpeg_scale(&bytes),
+            super::image_layer::jpeg_scale(bytes),
         )
     } else {
-        decode_png(&bytes)?
+        decode_png(bytes)?
     };
     let rgba = Arc::new(rgba);
     let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
@@ -297,6 +300,9 @@ pub(super) fn deliver(out: &Out, bytes: &[u8], _: &str) -> anyhow::Result<()> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) struct ClipExport {
     pub(super) movie: std::path::PathBuf,
+    /// An export can outlive its panel. Copy holds this through the
+    /// clipboard's own handoff in save::copy_saved.
+    _guard: Option<Arc<dyn Send + Sync>>,
     /// The span kept, when it's less than the whole recording.
     pub(super) trim: Option<[u64; 2]>,
     /// How it's made smaller; none keeps it as recorded.
@@ -308,6 +314,18 @@ pub(super) struct ClipExport {
 }
 
 impl ClipExport {
+    pub(super) fn new(clip: &super::Clip, shrink: Option<super::clip::Shrink>) -> Self {
+        Self {
+            movie: clip.movie.clone(),
+            _guard: clip.guard.clone(),
+            trim: clip.trimmed().then_some(clip.trim),
+            shrink,
+            length_ms: clip.trim[1] - clip.trim[0],
+            sheet: super::clip::sheet(&clip.sheet_frames()),
+            words: clip.words_in_trim(),
+        }
+    }
+
     /// The span kept, as a movie: copied as a file, saved in the
     /// screenshots folder, or sent as its contact sheet with its words and
     /// the movie's path. `progress` hears how far a shrink is.

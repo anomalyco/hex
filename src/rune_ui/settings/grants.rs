@@ -75,6 +75,9 @@ pub(in crate::rune_ui) fn portal_grant(
         ShortcutTarget::Meeting => return None,
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot
+        | ShortcutTarget::ScreenshotWindow
+        | ShortcutTarget::ScreenshotScreen
+        | ShortcutTarget::ScreenshotHistory
         | ShortcutTarget::ScreenshotRecord
         | ShortcutTarget::ScreenshotText
         | ShortcutTarget::Translate

@@ -9,7 +9,7 @@ use rune::{Anim, Color, El, Spring, SpringPair, Transition, col, el, icon, text}
 
 use super::flight::mix;
 use super::trash_motion::Look;
-use super::trash_zone::{self, ICON, ICON_GAP, PAD};
+use super::trash_zone::{ICON, ICON_GAP, PAD};
 use super::{CARD_MAX, Cards, FADE, LEAVE, RADIUS, REDUCED};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::tuning;
@@ -143,7 +143,7 @@ pub(super) fn view_labelled(p: Paint, s: &Cards, reduced: bool, label: &str) -> 
     let presence = if reduced {
         Transition::opacity().springs(SpringPair::new(REDUCED, REDUCED))
     } else {
-        Transition::offset(0.0, RISE)
+        Transition::offset(0.0, if s.layout.top() { -RISE } else { RISE })
             .combined(Transition::scale(0.94))
             .combined(Transition::opacity())
             .springs(SpringPair::new(ENTER, LEAVE))
@@ -157,7 +157,7 @@ pub(super) fn view_labelled(p: Paint, s: &Cards, reduced: bool, label: &str) -> 
         .child(tile)
         .transition(presence);
     if s.dragging.is_some() {
-        let [fx, fy, fw, fh] = trash_zone::field(zone, s.screen);
+        let [fx, fy, fw, fh] = s.field();
         layer = layer.child(
             el().key("trash-field")
                 .absolute(fx, fy)

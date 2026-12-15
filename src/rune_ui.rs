@@ -99,6 +99,10 @@ mod practice;
 mod scenes;
 #[cfg(hex_capture)]
 mod scrawl;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) mod screenshot_history;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) mod screenshot_pin;
 #[cfg(hex_capture)]
 pub(crate) mod screenshot_thumbnail;
 mod settings;

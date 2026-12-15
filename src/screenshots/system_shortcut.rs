@@ -64,11 +64,22 @@ fn flags(hotkey: RuntimeHotkey) -> u64 {
     .fold(0, |all, (_, bit)| all | bit)
 }
 
-/// Whether a macOS screenshot shortcut is on with `hotkey`'s chord, read
-/// from the saved preferences now.
-pub(crate) fn takes(hotkey: RuntimeHotkey) -> bool {
+/// The ID of the first of `hotkeys` macOS takes, reading each saved entry
+/// through `entry`.
+fn taken_by_any(
+    hotkeys: impl IntoIterator<Item = RuntimeHotkey>,
+    entry: impl Fn(u32) -> Option<Entry> + Copy,
+) -> Option<u32> {
+    hotkeys
+        .into_iter()
+        .find_map(|hotkey| taken_by(hotkey, entry))
+}
+
+/// Whether any of `hotkeys` has the chord of a macOS screenshot shortcut
+/// that is on now, read from the saved preferences once.
+pub(crate) fn any_takes(hotkeys: impl IntoIterator<Item = RuntimeHotkey>) -> bool {
     let saved = read();
-    taken_by(hotkey, |id| {
+    taken_by_any(hotkeys, |id| {
         saved.iter().find(|(i, _)| *i == id).map(|(_, e)| *e)
     })
     .is_some()
@@ -179,5 +190,28 @@ mod tests {
         let mut hotkey = command_shift_4();
         hotkey.modifiers.option = hotkey.modifiers.command;
         assert_eq!(taken_by(hotkey, |_| None), None);
+    }
+
+    #[test]
+    fn every_screenshot_binding_is_checked_against_macos_chords() {
+        let with_code = |code: u16| RuntimeHotkey {
+            key_code: Some(code),
+            ..command_shift_4()
+        };
+        assert_eq!(
+            taken_by_any([with_code(20), with_code(21)], |_| None),
+            Some(28),
+            "⌘⇧3 is macOS's screenshot shortcut"
+        );
+        let three_off = |id| {
+            (id == 28).then_some(Entry {
+                enabled: false,
+                chord: None,
+            })
+        };
+        assert_eq!(
+            taken_by_any([with_code(20), with_code(21)], three_off),
+            Some(30)
+        );
     }
 }

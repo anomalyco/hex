@@ -370,6 +370,25 @@ pub(crate) enum Action {
     Pen,
 }
 
+/// The permission helper's finished line, with recording's own action and
+/// restart wording rather than Annotate's.
+fn permission_done_for(need: CaptureNeed, grant: Grant, asked_by: AskedBy) -> Done {
+    let mut done = permission_done(need, grant);
+    if matches!(asked_by, AskedBy::Screenshots { record: true }) {
+        match grant {
+            Grant::Ready => {
+                done.ask = Some(tr("Record").into());
+                done.ask_keys = true;
+            }
+            Grant::Restart => {
+                done.why = Some(tr("restart Hex to start recording").into());
+            }
+            Grant::Off | Grant::Asked => {}
+        }
+    }
+    done
+}
+
 /// The glyph before the finished capsule's label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lead {
@@ -1351,7 +1370,12 @@ impl Flow {
                     },
                 )
             }),
-            Phase::Permission { need, grant, .. } => Pres::Done(permission_done(*need, *grant)),
+            Phase::Permission {
+                need,
+                grant,
+                asked_by,
+                ..
+            } => Pres::Done(permission_done_for(*need, *grant, *asked_by)),
             Phase::TakenBack { .. } => Pres::Done(Done::plain(Lead::Check, tr("Taken back"))),
             Phase::Kept { .. } => Pres::Done(Done::plain(Lead::Check, tr("Kept"))),
             Phase::TooLate { to, .. } => Pres::Done(Done {
@@ -4101,6 +4125,40 @@ mod tests {
         flow.input(Input::NeedsPermission(screen, AskedBy::Capture), 302.0);
         flow.input(Input::Stage(Stage::Recording), 303.0);
         assert!(matches!(flow.pres(303.0), Pres::Recording { .. }));
+    }
+
+    /// Screen recording's permission helper says Record and restart for
+    /// recording, not Annotate's action or wording, while Annotate keeps its
+    /// own helper copy.
+    #[test]
+    fn recording_permission_helper_uses_recording_messaging() {
+        use super::super::surface::Id;
+        let screen = CaptureNeed::ScreenRecording;
+        let mut flow = Flow::new();
+        flow.input(
+            Input::NeedsPermission(screen, AskedBy::Screenshots { record: true }),
+            1.0,
+        );
+        assert_eq!(done(&flow, 1.0).text, "Hex needs Screen Recording");
+        flow.input(Input::Permission(screen, Grant::Restart), 2.0);
+        let restart = done(&flow, 2.0);
+        assert_eq!(
+            restart.why.as_deref(),
+            Some("restart Hex to start recording")
+        );
+        flow.input(Input::Permission(screen, Grant::Ready), 3.0);
+        let ready = done(&flow, 3.0);
+        assert_eq!(ready.ask.as_deref(), Some("Record"));
+        assert!(ready.ask_keys);
+        assert_eq!(
+            flow.click(Id::Ask, 4.0),
+            vec![Action::OpenScreenshots { record: true }]
+        );
+
+        let mut annotate = Flow::new();
+        annotate.input(Input::NeedsPermission(screen, AskedBy::Capture), 1.0);
+        annotate.input(Input::Permission(screen, Grant::Ready), 2.0);
+        assert_eq!(done(&annotate, 2.0).ask.as_deref(), Some("Annotate"));
     }
 
     /// Labs › Screenshots' permission helper returns to its picker in the

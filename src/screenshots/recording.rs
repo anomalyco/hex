@@ -1,117 +1,147 @@
-//! A Screenshots recording once written: its movie is saved to the
-//! screenshots folder as "Hex Recording … .mp4", as a shot's PNG is, and
-//! its card shows in the corner from its first frame, pointing at that
-//! file. The recording itself is an Annotate capture
-//! (`CaptureCommand::Clip`) that skips the clipboard and the router; its
-//! bundle keeps Annotate's own copy, which Annotate's retention may trash.
+//! A Screenshots recording once written: the recorded movie and its sound
+//! tracks live in Annotate's staging bundle, separate from the delivery
+//! pipeline's private owner-only backing. The pipeline muxes once into that
+//! backing, exports it as "Hex Recording … .mp4" when asked, copies the movie
+//! URL, shows a card from the first frame, and opens the video editor when
+//! selected. If muxing or a requested save fails, the staging bundle is kept
+//! as the only recoverable original with audio; when Save is off it is kept
+//! too if muxing failed, otherwise cleaned after a successful delivery.
 
 use std::path::{Path, PathBuf};
 
-use crate::history::captures::{CaptureKind, CaptureWord};
+use super::after_capture::{self, MoviePlan, MoviePoster, MovieWrite};
+use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
-use crate::rune_ui::screenshot_thumbnail::{Recording, Taken};
 
 /// The capture host's hook for each written recording, on its finishing
-/// thread: the movie is saved and the card read on a thread of its own.
+/// thread: the movie is delivered and the card read on a thread of its own.
 pub(super) fn written(bundle: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("hex-recording-card".into())
         .spawn(move || {
-            if let Err(error) = show(&bundle) {
-                tracing::warn!(%error, bundle = %bundle.display(), "could not show the recording");
+            if show(&bundle).is_err() {
+                tracing::warn!(
+                    code = "recording_delivery_failed",
+                    "could not deliver the recording"
+                );
                 crate::feedback::play(crate::feedback::Tone::Error);
             }
         });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not show the recording");
+    if spawned.is_err() {
+        tracing::warn!(
+            code = "recording_worker_failed",
+            "could not deliver the recording"
+        );
     }
 }
 
 fn show(bundle: &Path) -> anyhow::Result<()> {
     use scrawl_capture::helper::{self, FrameTimes};
     let (recorded, words) = clip::recorded(bundle)?;
-    let folder = crate::app_settings::screenshot_settings().folder();
+    let settings = crate::app_settings::screenshot_settings();
+    let folder = settings.folder();
+    let plan = MoviePlan::from_settings(&settings);
+    anyhow::ensure!(plan.any_action(), "no recording output is enabled");
+    let save_requested = plan.save;
+    let staging = is_clip_staging(bundle);
     let sound = sound(bundle);
-    // Read the recorded area before cleaning up the staging bundle.
+    // Read the recorded area before possibly cleaning up the staging bundle.
     let (display_id, screen, capture) = recorded_area(bundle);
-    // A failed save still shows the card, on the staged copy.
-    let (movie, saved_copy) = match save(&recorded, &sound, &folder) {
-        Ok((movie, mux_failed)) => {
-            tracing::info!(path = %movie.display(), "recording saved");
-            super::clear_save_error();
-            if mux_failed {
-                crate::feedback::play(crate::feedback::Tone::Error);
-            }
-            (movie, true)
-        }
-        Err(error) => {
-            tracing::warn!(%error, folder = %folder.display(), "could not save the recording");
-            super::record_save_error(&folder, &error);
-            crate::feedback::play(crate::feedback::Tone::Error);
-            (recorded, false)
-        }
-    };
-    if saved_copy
-        && bundle
-            .parent()
-            .and_then(|parent| parent.file_name())
-            .is_some_and(|name| name == ".clip-staging")
-    {
-        let _ = std::fs::remove_dir_all(bundle);
-    }
-    let probe = helper::probe(&movie)?;
-    let duration_ms = probe.duration_ms;
-    let frame = helper::frames(&movie, FrameTimes::At(&[0]), super::SHARP_PX)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("the recording has no frames"))?;
-    let sharp = super::sharp(frame.width, frame.height, &frame.rgba);
-    let (width, height, small) =
-        super::shrink(frame.width, frame.height, &frame.rgba, super::THUMB_PX);
-    let timed = words
-        .iter()
-        .map(|word| CaptureWord {
-            t0: word.t0,
-            t1: word.t1,
-            text: word.text.clone(),
-        })
-        .collect();
-    super::remember(
-        super::Remembered {
-            kind: CaptureKind::Recording,
-            file: &movie,
-            size: [probe.width, probe.height],
-            duration_ms,
-            timed,
+    let runtime = after_capture::system_runtime()?;
+    let report = after_capture::deliver_movie(
+        &runtime,
+        plan,
+        &folder,
+        words.clone(),
+        |path| write_movie(&recorded, &sound, path),
+        |path| {
+            let probe = helper::probe(path)?;
+            let duration_ms = probe.duration_ms;
+            let frame = helper::frames(path, FrameTimes::At(&[0]), super::SHARP_PX)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("the recording has no frames"))?;
+            let sharp = super::sharp(frame.width, frame.height, &frame.rgba);
+            let (width, height, small) =
+                super::shrink(frame.width, frame.height, &frame.rgba, super::THUMB_PX);
+            let display_scale = {
+                use scrawl_capture::screens;
+                let displays = screens::displays();
+                display_id
+                    .and_then(|id| displays.iter().find(|d| d.id == id))
+                    .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
+            };
+            let poster_scale = poster_scale([frame.width, frame.height], capture, display_scale);
+            Ok(MoviePoster {
+                taken: Taken {
+                    path: path.to_path_buf(),
+                    width,
+                    height,
+                    rgba: small,
+                    sharp,
+                    full_size: Some([frame.width, frame.height]),
+                    scale: poster_scale,
+                    display_id,
+                    screen,
+                    capture,
+                },
+                duration_ms,
+            })
         },
-        (width, height, &small),
-    );
-    let display_scale = {
-        use scrawl_capture::screens;
-        let displays = screens::displays();
-        display_id
-            .and_then(|id| displays.iter().find(|d| d.id == id))
-            .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
-    };
-    let poster_scale = poster_scale([frame.width, frame.height], capture, display_scale);
-    if let Some(overlays) = super::OVERLAYS.get() {
-        overlays.thumbnail.show_recording(
-            Taken {
-                path: movie,
-                width,
-                height,
-                rgba: small,
-                sharp,
-                full_size: Some([frame.width, frame.height]),
-                scale: poster_scale,
-                display_id,
-                screen,
-                capture,
-            },
-            Recording { duration_ms, words },
+    )?;
+    if report.all_failed() {
+        anyhow::bail!("recording was not delivered ({})", report.failed_actions());
+    }
+    for failure in &report.failures {
+        tracing::warn!(
+            artifact = %report.artifact_id,
+            action = failure.action.id(),
+            "recording action failed"
         );
     }
+    let remove_staging = staging_can_be_removed(
+        staging,
+        save_requested,
+        report.export.is_some(),
+        report.mux_failed,
+    );
+    if remove_staging && std::fs::remove_dir_all(bundle).is_err() {
+        tracing::warn!(
+            artifact = %report.artifact_id,
+            code = "staging_cleanup_failed",
+            "could not clean up recording staging"
+        );
+    }
+    tracing::info!(
+        artifact = %report.artifact_id,
+        saved = report.export.is_some(),
+        mux_failed = report.mux_failed,
+        staging_kept = staging && !remove_staging,
+        "recording delivered"
+    );
     Ok(())
+}
+
+/// Whether `bundle` is Annotate's staging package rather than a durable
+/// Annotate capture. Only staging is ever removed here.
+fn is_clip_staging(bundle: &Path) -> bool {
+    bundle
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| name == ".clip-staging")
+}
+
+/// The staging bundle holds the original movie and its separate audio tracks.
+/// It may be deleted only after delivery succeeded with the audio included and,
+/// when saving was requested, the export exists. Save off still cleans up a
+/// successful silent-free delivery; mux failure always keeps the audio source.
+fn staging_can_be_removed(
+    staging: bool,
+    save_requested: bool,
+    exported: bool,
+    mux_failed: bool,
+) -> bool {
+    staging && !mux_failed && (!save_requested || exported)
 }
 
 /// How many of the poster's pixels make a point, so the editor opens the
@@ -260,8 +290,11 @@ fn computer_audio_heard(file: &Path) -> bool {
     let exported = scrawl_capture::helper::export_audio(file, &wav);
     let heard = match &exported {
         Ok(()) => louder_than(&wav, COMPUTER_SILENCE),
-        Err(error) => {
-            tracing::warn!(%error, "could not measure the computer's audio; keeping it");
+        Err(_) => {
+            tracing::warn!(
+                code = "audio_level_failed",
+                "could not measure the computer's audio; keeping it"
+            );
             true
         }
     };
@@ -278,14 +311,11 @@ fn louder_than(wav: &Path, floor: u16) -> bool {
     })
 }
 
-/// `movie` saved as a fresh "Hex Recording … .mp4" in `folder`, making the
-/// folder if it's missing, with `sound` mixed in as one AAC track. Without
-/// sound it's a copy, which on one volume is a clone: instant, and taking no
-/// space until either changes. Returns `(path, mux_failed)`: a mix that fails
-/// saves the silent copy and flags `mux_failed` so the caller can alert the user.
-fn save(movie: &Path, sound: &[Sound], folder: &Path) -> anyhow::Result<(PathBuf, bool)> {
-    std::fs::create_dir_all(folder)?;
-    let path = super::save::recording_path(folder);
+/// Writes the movie into a reserved private path, mixing `sound` when it
+/// has audio. A mix that fails falls back to the silent copy and reports
+/// `mux_failed` so the delivery runner can sound the error tone while still
+/// delivering the silent movie.
+fn write_movie(movie: &Path, sound: &[Sound], path: &Path) -> anyhow::Result<MovieWrite> {
     let mut mux_failed = false;
     if !sound.is_empty() {
         let audio: Vec<_> = sound
@@ -295,17 +325,20 @@ fn save(movie: &Path, sound: &[Sound], folder: &Path) -> anyhow::Result<(PathBuf
                 offset_ms: sound.offset_ms,
             })
             .collect();
-        match scrawl_capture::helper::mux(movie, &audio, &path) {
-            Ok(()) => return Ok((path, false)),
-            Err(error) => {
-                tracing::warn!(%error, "could not mix the recording's sound in; saving it silent");
-                let _ = std::fs::remove_file(&path);
+        match scrawl_capture::helper::mux(movie, &audio, path) {
+            Ok(()) => return Ok(MovieWrite { mux_failed: false }),
+            Err(_) => {
+                tracing::warn!(
+                    code = "recording_mux_failed",
+                    "could not mix the recording's sound in; saving it silent"
+                );
+                let _ = std::fs::remove_file(path);
                 mux_failed = true;
             }
         }
     }
-    std::fs::copy(movie, &path)?;
-    Ok((path, mux_failed))
+    std::fs::copy(movie, path)?;
+    Ok(MovieWrite { mux_failed })
 }
 
 #[cfg(test)]
@@ -313,15 +346,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_recording_saves_beside_the_shots_and_never_over_one() {
-        let folder =
-            std::env::temp_dir().join(format!("hex-recording-save-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let source = std::env::temp_dir().join(format!("hex-recording-{}.mp4", std::process::id()));
+    fn staging_cleanup_respects_save_off_and_keeps_failed_mux_or_save_original() {
+        assert!(!staging_can_be_removed(true, true, true, true));
+        assert!(!staging_can_be_removed(true, true, false, false));
+        assert!(!staging_can_be_removed(true, false, false, true));
+        assert!(staging_can_be_removed(true, false, false, false));
+        assert!(staging_can_be_removed(true, true, true, false));
+        assert!(!staging_can_be_removed(false, true, true, false));
+    }
+
+    #[test]
+    fn only_a_clip_staging_parent_is_treated_as_staging() {
+        assert!(is_clip_staging(Path::new(
+            "annotations/.clip-staging/recording"
+        )));
+        assert!(!is_clip_staging(Path::new(
+            "annotations/125000.hexannotation"
+        )));
+        assert!(!is_clip_staging(Path::new("recording")));
+    }
+
+    #[test]
+    fn write_movie_copies_the_silent_source_and_exports_never_overwrite() {
+        let root = std::env::temp_dir().join(format!("hex-recording-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("exports");
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("recorded.mp4");
         std::fs::write(&source, b"movie").unwrap();
-        let (first, mux_failed_1) = save(&source, &[], &folder).unwrap();
-        let (second, mux_failed_2) = save(&source, &[], &folder).unwrap();
-        assert!(!mux_failed_1 && !mux_failed_2);
+        let private = root.join("private.mp4");
+        let write = write_movie(&source, &[], &private).unwrap();
+        assert!(!write.mux_failed);
+        assert_eq!(std::fs::read(&private).unwrap(), b"movie");
+        let first = crate::screenshots::save::copy_recording(&folder, &private).unwrap();
+        let second = crate::screenshots::save::copy_recording(&folder, &private).unwrap();
         let name = first.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
             name.starts_with("Hex Recording ") && name.ends_with(".mp4"),
@@ -329,8 +387,7 @@ mod tests {
         );
         assert_ne!(first, second);
         assert_eq!(std::fs::read(&second).unwrap(), b"movie");
-        std::fs::remove_dir_all(&folder).unwrap();
-        std::fs::remove_file(&source).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn wav(path: &Path, samples: &[i16]) {

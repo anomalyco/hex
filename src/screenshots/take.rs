@@ -1,18 +1,19 @@
-//! Capture → completed file → clipboard → card. History runs afterward.
+//! Capture → finalized still → the after-capture action runner.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::FrozenDisplay;
-use super::{OVERLAYS, PICKER_WINDOW, Remembered, THUMB_PX, history, save, sharp, shrink};
+#[cfg(test)]
+use super::save;
+use super::{OVERLAYS, PICKER_WINDOW, after_capture};
 use crate::capture_host::CaptureTarget;
-use crate::history::captures::CaptureKind;
 
 fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-fn pixels(
+pub(super) fn pixels(
     target: CaptureTarget,
     shot: &Shot,
     frozen: Option<FrozenDisplay>,
@@ -20,16 +21,21 @@ fn pixels(
     if let Some(frame) = frozen {
         return super::freeze::resolve(&frame, target);
     }
+    let options = capture_core::ScreenshotOptions::new(exclusions())
+        .with_cursor(false)
+        .with_hide_desktop_icons(
+            crate::app_settings::screenshot_settings()
+                .for_still()
+                .hide_desktop_icons,
+        );
     Ok(match target {
         // Direct region capture fits a fractional selection into an even-sized
         // video frame. Copy native pixels instead so text edges never resample.
         CaptureTarget::Area { rect } if crate::dev_build::is_dev_build() => {
             let bounds = shot.display_frame;
-            let frame = capture_core::screenshot_with(
+            let frame = capture_core::screenshot_with_options(
                 &capture_core::Source::Display(shot.display_id),
-                &exclusions(),
-                None,
-                false,
+                &options,
             )?;
             let scale = f64::from(frame.width) / bounds[2];
             let image = super::freeze::crop(&frame, bounds, rect)
@@ -37,7 +43,7 @@ fn pixels(
             (image, scale)
         }
         _ => {
-            let image = capture_core::screenshot_with(&shot.source, &exclusions(), None, false)?;
+            let image = capture_core::screenshot_with_options(&shot.source, &options)?;
             let scale = if shot.points_wide > 0.0 {
                 f64::from(image.width) / shot.points_wide
             } else {
@@ -46,79 +52,6 @@ fn pixels(
             (image, scale)
         }
     })
-}
-
-/// Text selections never enter the file, card, or history paths. A later copy
-/// (including another screenshot) wins if recognition is still running.
-pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
-    use crate::desktop::i18n::tr;
-    use crate::rune_ui::live_text::show_notice;
-    use objc2_app_kit::NSPasteboard;
-    use std::sync::atomic::AtomicU64;
-    use std::time::Duration;
-
-    static LATEST: AtomicU64 = AtomicU64::new(0);
-    if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
-        return;
-    }
-    let generation = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
-    let notice = |message: &str| show_notice(tr(message).to_owned(), Duration::from_secs(2));
-    let spawned = std::thread::Builder::new()
-        .name("hex-screenshot-text".into())
-        .spawn(move || {
-            objc2::rc::autoreleasepool(|_| {
-                let clipboard = NSPasteboard::generalPasteboard();
-                let before = clipboard.changeCount();
-                let result = (|| -> anyhow::Result<String> {
-                    let (image, scale) = pixels(target, &source(target, frozen.as_ref())?, frozen)?;
-                    let png = save::encode(image.width, image.height, &image.rgba, scale)?;
-                    // The first Vision request can take seconds. Only show progress
-                    // after capture, and let a newer clipboard action supersede it.
-                    std::thread::scope(|scope| {
-                        let (send, receive) = std::sync::mpsc::sync_channel(1);
-                        scope.spawn(move || {
-                            let _ = send.send(crate::screenshot_ocr::recognize(&png));
-                        });
-                        let mut wait = Duration::from_millis(500);
-                        loop {
-                            match receive.recv_timeout(wait) {
-                                Ok(result) => return result,
-                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                    anyhow::bail!("text recognition stopped")
-                                }
-                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if LATEST.load(Ordering::Acquire) == generation
-                                        && crate::labs::screenshots()
-                                        && clipboard.changeCount() == before
-                                    {
-                                        notice("Reading text…");
-                                    }
-                                    wait = Duration::from_millis(1800);
-                                }
-                            }
-                        }
-                    })
-                })();
-                if LATEST.load(Ordering::Acquire) != generation
-                    || !crate::labs::screenshots()
-                    || clipboard.changeCount() != before
-                {
-                    return;
-                }
-                match result {
-                    Ok(text) if text.trim().is_empty() => notice("No text found"),
-                    Ok(text)
-                        if scrawl_capture::handoff::copy_string_to_clipboard(&text).is_ok() =>
-                    {
-                        notice("Copied")
-                    }
-                    _ => notice("Couldn't copy"),
-                }
-            })
-        });
-    if spawned.is_err() {
-        notice("Couldn't copy");
-    }
 }
 
 pub(super) fn take(
@@ -162,27 +95,17 @@ fn deliver(
     let at = Instant::now();
     let (image, scale) = super::resolution::output(image, scale, settings.image_1x)?;
     let scale_ms = ms(at);
-    if settings.copy_only {
-        let bytes = save::encode_still(&image, scale, &settings)?;
-        save::copy_to(clipboard, &bytes, None)?;
-        super::clear_save_error();
-        crate::rune_ui::live_text::show_notice(
-            crate::desktop::i18n::tr("Copied").to_owned(),
-            std::time::Duration::from_millis(950),
-        );
-        tracing::info!(target: "hex::screenshots", source_ms, capture_ms, scale_ms,
-            total_ms = ms(started), width = image.width, height = image.height,
-            image_bytes = bytes.len(), format = settings.format.id(), "screenshot copied");
-        return Ok(None);
-    }
     let folder = settings.folder();
     // Never flash before capture: even when own overlays are recorded, the
-    // screenshot cannot include its shutter. Keep the existing failed-folder guard.
+    // screenshot cannot include its shutter. Keep the existing failed-folder
+    // guard when an export is requested; Save off does not need the folder.
     let mut flashed = false;
-    if crate::labs::unified_capture()
+    if !settings.copy_only
+        && settings.quick_access
+        && crate::labs::unified_capture()
         && let Some(overlays) = OVERLAYS.get()
         && let Some(rect) = shot.capture
-        && std::fs::create_dir_all(&folder).is_ok()
+        && (!settings.save_file || std::fs::create_dir_all(&folder).is_ok())
     {
         overlays
             .thumbnail
@@ -194,82 +117,54 @@ fn deliver(
             overlays.thumbnail.cancel_flash();
         }
     };
-    let result = std::thread::scope(|scope| -> anyhow::Result<_> {
-        // Both box averages read the full Retina frame. Overlap that work
-        // with encoding and clipboard I/O, keeping the exact existing pixels.
-        let thumbnail = || {
-            let at = Instant::now();
-            let small = shrink(image.width, image.height, &image.rgba, THUMB_PX);
-            let sharp = sharp(image.width, image.height, &image.rgba);
-            (small, sharp, ms(at))
-        };
-        let thumb = std::thread::Builder::new()
-            .name("hex-screenshot-thumb".into())
-            .spawn_scoped(scope, thumbnail)
-            .ok();
-        let at = Instant::now();
-        let bytes = save::encode_still(&image, scale, &settings)?;
-        let encode_ms = ms(at);
-        let at = Instant::now();
-        let path = save::write(&folder, &bytes);
-        let write_ms = ms(at);
-        match &path {
-            Ok(_) => super::clear_save_error(),
-            Err(error) => {
-                tracing::warn!(%error, "could not save the screenshot");
-                super::record_save_error(&folder, error);
-            }
+    let general = objc2_app_kit::NSPasteboard::generalPasteboard();
+    let is_general = std::ptr::eq(
+        clipboard as *const objc2_app_kit::NSPasteboard,
+        &*general as *const objc2_app_kit::NSPasteboard,
+    );
+    let report = match after_capture::deliver_still_to_board(
+        &image,
+        scale,
+        &settings,
+        after_capture::StillPlacement {
+            display_id: Some(shot.display_id),
+            screen: shot.screen(),
+            capture: shot.capture,
+        },
+        clipboard,
+        is_general,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            dismiss_flash_on_err();
+            return Err(error);
         }
-        let at = Instant::now();
-        // File URLs and every card action see only a fully published file.
-        // A failed save can still put the image alone on the clipboard.
-        save::copy_to(clipboard, &bytes, path.as_deref().ok())?;
-        let copy_ms = ms(at);
-        let path = path?;
-        let ((width, height, small), sharp, thumb_ms) = match thumb {
-            Some(thumb) => thumb
-                .join()
-                .map_err(|_| anyhow::anyhow!("screenshot thumbnail worker failed"))?,
-            None => thumbnail(),
-        };
-        let at = Instant::now();
-        // Reserve history FIFO order, then release its work after show so
-        // immediate editor narration cannot overtake this registration.
-        history::remember_after(
-            Remembered {
-                kind: CaptureKind::Shot,
-                file: &path,
-                size: [image.width, image.height],
-                duration_ms: 0,
-                timed: Vec::new(),
-            },
-            (width, height, &small),
-            || {
-                if let Some(overlays) = OVERLAYS.get() {
-                    overlays
-                        .thumbnail
-                        .show(crate::rune_ui::screenshot_thumbnail::Taken {
-                            path: path.clone(),
-                            width,
-                            height,
-                            rgba: small.clone(),
-                            sharp,
-                            full_size: Some([image.width, image.height]),
-                            scale: (scale as f32).round().max(1.0),
-                            display_id: Some(shot.display_id),
-                            screen: shot.screen(),
-                            capture: shot.capture,
-                        });
-                }
-            },
-        );
-        tracing::info!(target: "hex::screenshots", source_ms, capture_ms, scale_ms, encode_ms,
-            write_ms, copy_ms, thumb_ms, show_ms = ms(at), total_ms = ms(started),
-            width = image.width, height = image.height, image_bytes = bytes.len(), format = settings.format.id(),
-            "screenshot saved");
-        Ok(Some(path))
-    });
-    result.inspect_err(|_| dismiss_flash_on_err())
+    };
+    if report.all_failed() {
+        dismiss_flash_on_err();
+        anyhow::bail!("screenshot was not delivered ({})", report.failed_actions());
+    }
+    if flashed && !report.succeeded(after_capture::DeliveryAction::QuickAccess) {
+        dismiss_flash_on_err();
+    }
+    if !report.failures.is_empty() {
+        for failure in &report.failures {
+            tracing::warn!(target: "hex::screenshots", action = failure.action.id(), "screenshot action failed");
+        }
+        crate::feedback::play(crate::feedback::Tone::Error);
+    }
+    if settings.copy_only {
+        tracing::info!(target: "hex::screenshots", source_ms, capture_ms, scale_ms,
+            total_ms = ms(started), width = image.width, height = image.height,
+            format = settings.format.id(), "screenshot copied");
+    } else {
+        tracing::info!(target: "hex::screenshots", source_ms, capture_ms, scale_ms,
+            total_ms = ms(started), width = image.width, height = image.height,
+            artifact = %report.artifact_id, kind = report.kind.id(),
+            saved = report.export.is_some(), backed = report.backing.is_some(),
+            format = settings.format.id(), "screenshot delivered");
+    }
+    Ok(report.export)
 }
 
 #[test]
@@ -448,7 +343,7 @@ fn screenshot_hardware_round_trip() -> anyhow::Result<()> {
 /// What ScreenCaptureKit shoots for `target`: its source, its width in
 /// points, the display it lands on, and where on that display it was taken
 /// from when it was an area or a window.
-struct Shot {
+pub(super) struct Shot {
     source: capture_core::Source,
     display_id: u32,
     points_wide: f64,
@@ -462,7 +357,10 @@ impl Shot {
     }
 }
 
-fn source(target: CaptureTarget, frozen: Option<&FrozenDisplay>) -> anyhow::Result<Shot> {
+pub(super) fn source(
+    target: CaptureTarget,
+    frozen: Option<&FrozenDisplay>,
+) -> anyhow::Result<Shot> {
     source_on(target, frozen, &scrawl_capture::screens::displays())
 }
 

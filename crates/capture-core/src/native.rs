@@ -187,11 +187,37 @@ impl Target {
         plan: SourcePlan,
         exclude: &Exclusions,
     ) -> Result<Self, Error> {
+        Self::find_with(content, plan, |display| {
+            display_filter(content, display, exclude)
+        })
+    }
+
+    /// Finds a still target. Hiding desktop icons changes only display and region
+    /// filters; window isolation and recordings are untouched.
+    pub(crate) fn find_still(
+        content: &SCShareableContent,
+        plan: SourcePlan,
+        exclude: &Exclusions,
+        hide_desktop_icons: bool,
+    ) -> Result<Self, Error> {
+        if !hide_desktop_icons || matches!(plan.source, Source::Window(_)) {
+            return Self::find(content, plan, exclude);
+        }
+        Self::find_with(content, plan, |display| {
+            crate::desktop_icons::display_filter(content, display, exclude)
+        })
+    }
+
+    fn find_with(
+        content: &SCShareableContent,
+        plan: SourcePlan,
+        filter_for: impl Fn(&SCDisplay) -> Result<SCContentFilter, Error>,
+    ) -> Result<Self, Error> {
         let source = plan.source;
         let (filter, label, rect, source_rect) = match source {
             Source::Display(id) => {
                 let display = find_display(content, id).ok_or(Error::SourceUnavailable(source))?;
-                let filter = display_filter(content, &display, exclude)?;
+                let filter = filter_for(&display)?;
                 (filter, None, rect_of(display.frame()), None)
             }
             Source::Window(id) => {
@@ -218,7 +244,7 @@ impl Target {
                         height: frame.height,
                     })
                     .ok_or(Error::InvalidRegion(rect))?;
-                let filter = display_filter(content, &display, exclude)?;
+                let filter = filter_for(&display)?;
                 let global = Rect {
                     x: frame.x + local.x,
                     y: frame.y + local.y,

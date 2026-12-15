@@ -618,6 +618,8 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // will-terminate notification finishes there instead.
     DRAIN.set(move || {
         shutdown.store(true, Ordering::Relaxed);
+        #[cfg(hex_capture)]
+        crate::screenshots::shutdown();
         crate::meeting::watcher::wake();
         // The staged bundle swap is atomic and touches no meeting files, so
         // it goes first: it must never wait on a slow controller. A recording

@@ -1,6 +1,7 @@
-//! Where Labs › Unified capture's bar rests (macOS): centred under the menu
-//! bar, in the place Annotate's capsule takes, and below a meeting capsule
-//! or that capsule when one is already there (`desktop::overlay_dock`).
+//! Selection toolbar placement. Only the two edge positions claim dock space.
+
+#[cfg(target_os = "macos")]
+use crate::app_settings::ScreenshotToolbar;
 
 #[cfg(target_os = "macos")]
 use super::super::{PANEL_MARGIN, surface};
@@ -16,23 +17,33 @@ use crate::rune_ui::controls::CAPSULE;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct BarPlace {
-    /// The display it's on, and that display's width.
-    on: Option<(Option<u32>, f32)>,
-    /// From the display's top to the bar's, with nothing in its way.
-    natural: f32,
-    /// How much further down it sits, below a meeting capsule or Annotate's
-    /// capsule in its place.
-    drop: f32,
+    #[cfg(target_os = "macos")]
+    on: Option<Bounds>,
+    top: f32,
     /// Last claim sent to the overlay dock, so polling skips redundant writes.
     #[cfg(target_os = "macos")]
     claimed: Option<Claim>,
 }
 
 impl BarPlace {
+    pub(super) fn forget_claim(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.claimed = None;
+        }
+    }
+
     /// From the display's top to the bar's.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn top(&self) -> f32 {
-        self.natural + self.drop
+        self.top
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn bottom(&self) -> bool {
+        self.claimed
+            .as_ref()
+            .is_some_and(|c| c.edge == Edge::Bottom)
     }
 }
 
@@ -52,18 +63,40 @@ pub(super) fn bar_top(menu_bar: f32) -> f32 {
     BAR_TOP.max(menu_bar + UNDER_MENU_BAR)
 }
 
-/// The menu bar's height on display `id`, shown or hidden: the notch's on a
-/// display with one. 0 where it can't be read (off the main thread, or in
-/// headless tests), and [`BAR_TOP`] clears a plain menu bar by itself.
 #[cfg(target_os = "macos")]
-fn menu_bar(id: Option<u32>) -> f32 {
-    if let Some(id) = id
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds {
+    id: Option<u32>,
+    width: f32,
+    travel: f32,
+    min: f32,
+    max: f32,
+}
+
+#[cfg(target_os = "macos")]
+fn bounds(id: Option<u32>, width: f32, height: f32) -> Bounds {
+    let (menu, dock) = if let Some(id) = id
         && let Some(mtm) = objc2::MainThreadMarker::new()
         && let Some(screen) = crate::rune_hud::screen_by_id(mtm, id)
     {
-        return screen.bar_height() as f32;
+        // NSScreen's y axis points up, relative to the primary display.
+        (
+            screen.bar_height() as f32,
+            (screen.visible.y - screen.frame.y).max(0.0) as f32,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let travel = (height - CAPSULE.island_h).max(0.0);
+    let min = bar_top(menu).min(travel);
+    let max = (travel - dock - overlay_dock::GAP).max(min);
+    Bounds {
+        id,
+        width,
+        travel,
+        min,
+        max,
     }
-    0.0
 }
 
 /// The bar `top` points under the top of display `id`, `display_width` wide
@@ -83,44 +116,47 @@ pub(crate) fn bar_claim(id: Option<u32>, display_width: f32, bar_width: f32, top
 
 #[cfg(target_os = "macos")]
 impl PickerState {
-    /// The bar goes to display `id`, a global frame, under its menu bar.
+    /// Cache the display's usable vertical range on placement or a screen change.
     pub(super) fn place_bar(&mut self, id: Option<u32>, display: [f32; 4]) {
         if self.unified.is_none() {
             self.bar_place = BarPlace::default();
             return;
         }
-        self.bar_place = BarPlace {
-            on: Some((id, display[2])),
-            natural: bar_top(menu_bar(id)),
-            drop: 0.0,
-            claimed: None,
-        };
+        self.bar_place.on = Some(bounds(id, display[2], display[3]));
         self.dock_bar();
     }
 
-    /// Claims the bar's place in the overlay dock, below a meeting capsule
-    /// or Annotate's capsule that's in it. True when the bar moved for one,
-    /// or back once it went.
+    /// Keep an edge bar clear of other capsules. Center and None reserve no space.
     pub(super) fn dock_bar(&mut self) -> bool {
-        let (Some(bar), Some((id, display_width))) = (&self.unified, self.bar_place.on) else {
+        let (Some(bar), Some(b)) = (&self.unified, self.bar_place.on) else {
             return false;
         };
-        let bar_width = super::unified_bar::bar_width(bar);
-        let natural = bar_claim(id, display_width, bar_width, self.bar_place.natural);
-        let drop = overlay_dock::clearance(Surface::CaptureBar, &natural);
-        let placed = Claim {
-            margin: natural.margin + drop,
-            ..natural
+        let (top, claim) = if !bar.has_toolbar() {
+            self.reset_unified_over();
+            (0.0, None)
+        } else if bar.controls.position == ScreenshotToolbar::Center {
+            ((b.travel * 0.5).clamp(b.min, b.max), None)
+        } else {
+            let mut claim = bar_claim(b.id, b.width, super::unified_bar::bar_width(bar), b.min);
+            let bottom = bar.controls.position == ScreenshotToolbar::Bottom;
+            if bottom {
+                claim.edge = Edge::Bottom;
+                claim.margin = b.travel - b.max;
+            }
+            claim.margin += overlay_dock::clearance(Surface::CaptureBar, &claim).min(b.max - b.min);
+            let y = if bottom {
+                b.travel - claim.margin
+            } else {
+                claim.margin
+            };
+            (y, Some(claim))
         };
-        if self.bar_place.claimed.as_ref() != Some(&placed) {
-            self.bar_place.claimed = Some(placed.clone());
-            self.bar_act(BarAction::Dock(Some(placed)));
+        if self.bar_place.claimed != claim {
+            self.bar_place.claimed = claim.clone();
+            self.bar_act(BarAction::Dock(claim));
         }
-        // Half a point either way is the same place.
-        let moved = (drop - self.bar_place.drop).abs() >= 0.5;
-        if moved {
-            self.bar_place.drop = drop;
-        }
+        let moved = (top - self.bar_place.top).abs() >= 0.5;
+        self.bar_place.top = top;
         moved
     }
 }

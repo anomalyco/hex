@@ -63,6 +63,20 @@ pub(super) enum ToolbarClose {
     ClosedShown,
 }
 
+/// What the dedicated window shortcut did to the state machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WindowRequest {
+    /// The picker is still waiting for permission or its frozen frame; its
+    /// staged session will open in window mode when ready.
+    Asking,
+    /// The picker is ready on screen and now aims at windows.
+    Ready {
+        id: u64,
+        unified: bool,
+        purpose_changed: bool,
+    },
+}
+
 /// What's open that takes keys in the session tap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Open {
@@ -104,6 +118,12 @@ enum State {
         id: u64,
     },
     ToolbarShown,
+}
+
+/// Whether recording is available independently of stills and Annotate.
+fn recording_available() -> bool {
+    crate::app_settings::screen_recording_on()
+        && crate::capture_host::snapshot().recording.is_none()
 }
 
 /// The single owner of whether the picker or recording toolbar is open.
@@ -187,7 +207,7 @@ impl Front {
             Opening::Live => (unified, None),
             Opening::Frozen(desktop) => (unified, Some(desktop)),
             Opening::Failed => {
-                if !annotate
+                if !(annotate || recording_available())
                     || !matches!(
                         self.state,
                         State::PickerAsking {
@@ -237,7 +257,7 @@ impl Front {
             self.state = State::Closed;
             return PermissionOutcome::Denied;
         }
-        if intent.purpose == Purpose::Record && !annotate {
+        if intent.purpose == Purpose::Record && !annotate && !recording_available() {
             if unified {
                 intent.purpose = Purpose::Shot;
             } else {
@@ -291,10 +311,24 @@ impl Front {
         }
     }
 
+    /// The delay of a picker timer the person explicitly armed for a still
+    /// shot. A configured duration alone is never activation.
+    pub(super) fn armed_timer_delay(&self) -> Option<u32> {
+        let State::PickerReady {
+            intent, options, ..
+        } = self.state
+        else {
+            return None;
+        };
+        (intent.purpose == Purpose::Shot && options.armed && options.delay > 0)
+            .then_some(options.delay)
+    }
+
     pub(super) fn is_unified(&self) -> bool {
         matches!(self.state, State::PickerReady { unified: true, .. })
     }
 
+    #[cfg(test)]
     pub(super) fn unified_ready(&self) -> bool {
         matches!(
             self.state,
@@ -350,7 +384,7 @@ impl Front {
         else {
             return None;
         };
-        if purpose == Purpose::Record && !*annotate {
+        if purpose == Purpose::Record && !*annotate && !recording_available() {
             return None;
         }
         intent.purpose = purpose;
@@ -372,7 +406,7 @@ impl Front {
     pub(super) fn picker_chord(&mut self, purpose: Purpose, can_record: bool) -> Option<Chord> {
         match &mut self.state {
             State::PickerAsking { id, intent, .. } => {
-                if purpose == Purpose::Record && !can_record {
+                if purpose == Purpose::Record && !can_record && !recording_available() {
                     return None;
                 }
                 intent.purpose = purpose;
@@ -386,7 +420,7 @@ impl Front {
                 menu_open: false,
                 ..
             } => {
-                if purpose == Purpose::Record && !*annotate {
+                if purpose == Purpose::Record && !*annotate && !recording_available() {
                     return None;
                 }
                 if intent.purpose == purpose {
@@ -415,8 +449,9 @@ impl Front {
         else {
             return None;
         };
+        let record_allowed = *annotate || recording_available();
         intent.purpose = match intent.purpose {
-            Purpose::Shot if *annotate => Purpose::Record,
+            Purpose::Shot if record_allowed => Purpose::Record,
             Purpose::Shot | Purpose::Record if crate::dev_build::is_dev_build() => Purpose::Text,
             Purpose::Shot => return None,
             Purpose::Text => Purpose::Shot,
@@ -438,14 +473,74 @@ impl Front {
         else {
             return None;
         };
-        if *annotate == available && (available || intent.purpose != Purpose::Record) {
+        if *annotate == available
+            && (available || intent.purpose != Purpose::Record || recording_available())
+        {
             return None;
         }
         *annotate = available;
-        if !available && intent.purpose == Purpose::Record {
+        if !available && !recording_available() && intent.purpose == Purpose::Record {
             intent.purpose = Purpose::Shot;
         }
         Some(*id)
+    }
+
+    /// The dedicated window shortcut: switches a still picker (classic or
+    /// unified) to a window, or a unified recording picker when stills are
+    /// available, without discarding a pending permission or frozen frame.
+    pub(super) fn request_window(&mut self) -> Option<WindowRequest> {
+        match &mut self.state {
+            State::PickerAsking { intent, .. } => {
+                let still = intent.purpose == Purpose::Shot;
+                let unified_record = intent.purpose == Purpose::Record
+                    && crate::labs::unified_capture()
+                    && crate::labs::screenshots();
+                if !still && !unified_record {
+                    return None;
+                }
+                intent.purpose = Purpose::Shot;
+                intent.mode = RecordKind::Window;
+                Some(WindowRequest::Asking)
+            }
+            State::PickerReady {
+                id,
+                intent,
+                unified,
+                menu_open: false,
+                ..
+            } => {
+                let was_shot = intent.purpose == Purpose::Shot;
+                if !was_shot && (!*unified || !crate::labs::screenshots()) {
+                    return None;
+                }
+                intent.purpose = Purpose::Shot;
+                intent.mode = RecordKind::Window;
+                Some(WindowRequest::Ready {
+                    id: *id,
+                    unified: *unified,
+                    purpose_changed: !was_shot,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Cancels an open still picker (shot or text) without touching a
+    /// recording picker.
+    pub(super) fn cancel_still_picker(&mut self) -> Option<u64> {
+        match self.state {
+            State::PickerAsking { id, intent, .. } if intent.purpose != Purpose::Record => {
+                self.desktop = None;
+                self.state = State::Closed;
+                Some(id)
+            }
+            State::PickerReady { id, intent, .. } if intent.purpose != Purpose::Record => {
+                self.desktop = None;
+                self.state = State::Closed;
+                Some(id)
+            }
+            _ => None,
+        }
     }
 
     /// Cancels a classic picker session that was opened for `Purpose::Record`.
@@ -980,5 +1075,102 @@ mod tests {
         front.set_picker_menu(false);
         assert_eq!(front.picker_take_unified(), Some((uni, Purpose::Record)));
         assert_eq!(front.open(|| false), Open::Nothing);
+    }
+
+    #[test]
+    fn window_shortcut_switches_an_asking_and_ready_picker_without_a_second_session() {
+        let mut front = Front::new();
+        let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        // Still the same permission wait: no new session replaced it.
+        assert_eq!(front.open(|| false), Open::PickerAsking);
+        assert_eq!(
+            front.picker_permission(id, true, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(front.open(|| false), Open::Picker);
+        assert_eq!(
+            front.request_window(),
+            Some(WindowRequest::Ready {
+                id,
+                unified: true,
+                purpose_changed: false,
+            })
+        );
+        // An immediate click commits the ready window picker.
+        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
+        assert_eq!(front.open(|| false), Open::Nothing);
+    }
+
+    #[test]
+    fn window_shortcut_during_freeze_keeps_its_session_and_cancel_invalidates_it() {
+        let mut front = Front::new();
+        let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert!(front.begin_freeze(id));
+        assert_eq!(front.open(|| false), Open::Freezing);
+        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(front.open(|| false), Open::Freezing);
+        assert_eq!(
+            front.picker_permission(id, true, false, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(front.cancel_picker(), Some(id));
+        assert_eq!(
+            front.picker_permission(id, true, false, true),
+            PermissionOutcome::Stale,
+            "a frozen stage after cancel cannot open"
+        );
+        // A second shortcut while a permission is pending is a fresh session,
+        // and the old completion is stale.
+        let first = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert_eq!(front.cancel_picker(), Some(first));
+        let second = front
+            .begin_picker(Purpose::Shot, RecordKind::Window)
+            .unwrap();
+        assert_eq!(
+            front.picker_permission(first, true, true, true),
+            PermissionOutcome::Stale
+        );
+        assert_eq!(
+            front.picker_permission(second, true, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(front.picker_take(), Some((second, Purpose::Shot)));
+    }
+
+    #[test]
+    fn cancel_still_picker_leaves_a_recording_picker_alone() {
+        let mut front = Front::new();
+        let record = front
+            .begin_picker(Purpose::Record, RecordKind::Area)
+            .unwrap();
+        assert_eq!(front.cancel_still_picker(), None);
+        assert_eq!(
+            front.picker_permission(record, true, false, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Record,
+                mode: RecordKind::Area,
+            })
+        );
+        // The dedicated window shortcut never hijacks a classic recording picker.
+        assert_eq!(front.request_window(), None);
+        assert_eq!(front.cancel_still_picker(), None);
+        assert_eq!(front.picker_take(), Some((record, Purpose::Record)));
+        let shot = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert_eq!(front.cancel_still_picker(), Some(shot));
+        assert_eq!(front.open(|| false), Open::Nothing);
+        assert_eq!(
+            front.picker_permission(shot, true, true, true),
+            PermissionOutcome::Stale
+        );
     }
 }

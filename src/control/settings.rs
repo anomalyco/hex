@@ -14,12 +14,13 @@ mod access;
 #[cfg(test)]
 mod choice_tests;
 mod hotkeys;
+mod outputs;
 mod registry;
 mod tones;
 
 use hotkeys::check_shortcut;
 pub use hotkeys::{format_hotkey, parse_hotkey};
-use registry::{CAPTURE_KEYS, KEYS, Key, Kind, RETIRED};
+use registry::{CAPTURE_KEYS, KEYS, Key, Kind, RETIRED, SCREENSHOT_KEYS};
 
 /// One setting as `hex settings get` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -66,7 +67,7 @@ fn managed(name: &str, lock: crate::policy::Lock) -> ControlError {
 
 /// Every key, in registry order.
 fn keys() -> impl Iterator<Item = &'static Key> {
-    KEYS.iter().chain(CAPTURE_KEYS)
+    KEYS.iter().chain(CAPTURE_KEYS).chain(SCREENSHOT_KEYS)
 }
 
 /// Settings `hex settings` never shows: Hex's own bookkeeping.
@@ -445,6 +446,9 @@ pub fn apply(
                 return Err(invalid(name, why));
             }
         }
+        _ if name.starts_with("screenshots.") => {
+            outputs::check(name, &candidate.screenshots)?;
+        }
         "show_dock_icon" => effects.push(Effect::DockIcon),
         "updates.channel" => effects.push(Effect::CheckForUpdates),
         _ => {}
@@ -758,14 +762,12 @@ mod tests {
     }
 
     /// A saved record shortcut and Annotate's shortcut can't share a chord
-    /// with either off. The reported sequence: Annotate off with the Lab on
-    /// and a record shortcut saved. Setting Annotate's shortcut to the
-    /// record chord is refused, and so is setting the record shortcut to
-    /// Annotate's chord. The old code allowed both, and Annotate then won
-    /// the key at runtime, recording the whole screen.
+    /// while Screen recording could run, even with Annotate off. Setting
+    /// Annotate's shortcut to the record chord is refused, and so is setting
+    /// the record shortcut to Annotate's chord.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_screenshot_lab_and_annotate_never_share_a_shortcut() {
+    fn the_screen_recording_lab_and_annotate_never_share_a_shortcut() {
         let chord = |code: u16, label: &str, modifiers: crate::app_settings::HotkeyModifiers| {
             HotkeyBinding {
                 modifiers,
@@ -782,7 +784,7 @@ mod tests {
             },
             ..AppSettings::default()
         };
-        settings.labs.screenshots = true;
+        settings.labs.screen_recording = true;
         settings.capture.hotkey = chord(
             u16::from(b's'),
             "S",
@@ -1154,6 +1156,237 @@ mod tests {
                 assert!(error.message.contains("dev builds"), "{}", error.message);
             }
             assert!(unavailable("screenshots.hotkey").is_none());
+        }
+    }
+
+    #[test]
+    fn new_screenshot_options_parse_validate_and_stay_dev_only() {
+        use crate::app_settings::{ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar};
+
+        let mut settings = AppSettings::default();
+        // Recording must be independent of Annotate (on by default), so start
+        // with Annotate explicitly off before exercising the new Lab.
+        #[cfg(hex_capture)]
+        {
+            settings.capture.enabled = false;
+        }
+        for (name, raw, code) in [
+            ("screenshots.window_hotkey", "command+shift+7", 55),
+            ("screenshots.screen_hotkey", "command+shift+8", 56),
+            ("screenshots.history_hotkey", "command+shift+9", 57),
+        ] {
+            let change = apply(&settings, name, raw, &rules()).unwrap();
+            let binding = match name {
+                "screenshots.window_hotkey" => change.settings.screenshots.window_hotkey.as_ref(),
+                "screenshots.screen_hotkey" => change.settings.screenshots.screen_hotkey.as_ref(),
+                "screenshots.history_hotkey" => change.settings.screenshots.history_hotkey.as_ref(),
+                _ => unreachable!(),
+            }
+            .expect(name);
+            assert_eq!(binding.key.as_ref().map(|key| key.code), Some(code));
+            let cleared = apply(&settings, name, "none", &rules()).unwrap();
+            assert_eq!(get(&cleared.settings, name).unwrap()[0].value, Value::Null);
+        }
+
+        for (name, raw, expected) in [
+            ("screenshots.history_enabled", "on", true),
+            ("screenshots.cursor_info", "on", true),
+            ("screenshots.hide_desktop_icons", "on", true),
+            ("screenshots.save_file", "off", false),
+            ("screenshots.copy_file", "off", false),
+            ("screenshots.quick_access", "off", false),
+            ("screenshots.record_save_file", "off", false),
+            ("screenshots.record_quick_access", "off", false),
+            ("screenshots.record_copy_file", "on", true),
+            ("screenshots.record_open_editor", "on", true),
+        ] {
+            let change = apply(&settings, name, raw, &rules()).unwrap();
+            let saved = serde_json::to_value(&change.settings).unwrap();
+            assert_eq!(
+                saved.pointer(&format!("/{}", name.replace('.', "/"))),
+                Some(&Value::Bool(expected)),
+                "{name}"
+            );
+        }
+
+        for raw in ["1", "3", "7", "30"] {
+            let change = apply(&settings, "screenshots.history_days", raw, &rules()).unwrap();
+            assert_eq!(
+                change.settings.screenshots.history_days,
+                raw.parse::<u32>().unwrap()
+            );
+            assert_eq!(
+                get(&change.settings, "screenshots.history_days").unwrap()[0].value,
+                Value::String(raw.into())
+            );
+        }
+        for raw in ["0", "2", "5", "14", "31", "60", "-1"] {
+            assert_eq!(
+                apply(&settings, "screenshots.history_days", raw, &rules())
+                    .unwrap_err()
+                    .code,
+                "invalid-value",
+                "screenshots.history_days {raw}"
+            );
+        }
+
+        for raw in ["top", "bottom", "center", "none"] {
+            let change = apply(&settings, "screenshots.toolbar_position", raw, &rules()).unwrap();
+            assert_eq!(change.settings.screenshots.toolbar_position.id(), raw);
+            assert_eq!(
+                get(&change.settings, "screenshots.toolbar_position").unwrap()[0].value,
+                Value::String(raw.into())
+            );
+        }
+        assert_eq!(
+            apply(
+                &settings,
+                "screenshots.toolbar_position",
+                "middle",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
+        assert_eq!(
+            settings.screenshots.toolbar_position,
+            ScreenshotToolbar::Top
+        );
+
+        for raw in ["bottom_left", "bottom_right", "top_left", "top_right"] {
+            let change = apply(&settings, "screenshots.stack_corner", raw, &rules()).unwrap();
+            assert_eq!(change.settings.screenshots.stack_corner.id(), raw);
+            assert_eq!(
+                get(&change.settings, "screenshots.stack_corner").unwrap()[0].value,
+                Value::String(raw.into())
+            );
+        }
+        assert_eq!(
+            apply(&settings, "screenshots.stack_corner", "middle", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+        assert_eq!(
+            settings.screenshots.stack_corner,
+            ScreenshotCorner::BottomLeft
+        );
+
+        for raw in ["none", "markup", "pin"] {
+            let change = apply(&settings, "screenshots.destination", raw, &rules()).unwrap();
+            assert_eq!(change.settings.screenshots.destination.id(), raw);
+            assert_eq!(
+                get(&change.settings, "screenshots.destination").unwrap()[0].value,
+                Value::String(raw.into())
+            );
+        }
+        assert_eq!(
+            apply(&settings, "screenshots.destination", "editor", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+        assert_eq!(
+            settings.screenshots.destination,
+            ScreenshotDestination::None
+        );
+
+        let recording = apply(&settings, "labs.screen_recording", "on", &rules()).unwrap();
+        assert!(recording.settings.labs.screen_recording);
+        assert!(recording.settings.screenshots.record_hotkey.is_some());
+        assert!(!recording.settings.labs.screenshots);
+        #[cfg(hex_capture)]
+        assert!(!recording.settings.capture_on());
+
+        // A screenshot or recording may not be left with no usable output.
+        let mut no_still = settings.clone();
+        no_still.screenshots.save_file = false;
+        no_still.screenshots.copy_file = false;
+        no_still.screenshots.quick_access = true;
+        assert_eq!(
+            apply(&no_still, "screenshots.quick_access", "off", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+        let with_pin = apply(&no_still, "screenshots.destination", "pin", &rules()).unwrap();
+        assert!(
+            apply(
+                &with_pin.settings,
+                "screenshots.quick_access",
+                "off",
+                &rules()
+            )
+            .is_ok()
+        );
+        let mut no_movie = settings.clone();
+        no_movie.screenshots.record_save_file = false;
+        no_movie.screenshots.record_quick_access = true;
+        no_movie.screenshots.record_copy_file = false;
+        no_movie.screenshots.record_open_editor = false;
+        assert_eq!(
+            apply(
+                &no_movie,
+                "screenshots.record_quick_access",
+                "off",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
+        let copy_movie = apply(&no_movie, "screenshots.record_copy_file", "on", &rules()).unwrap();
+        assert!(
+            apply(
+                &copy_movie.settings,
+                "screenshots.record_quick_access",
+                "off",
+                &rules()
+            )
+            .is_ok()
+        );
+
+        // Stable keeps these keys and their saved values but never writes
+        // the new dev options; existing screenshot settings stay writable.
+        #[cfg(target_os = "macos")]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            for name in [
+                "screenshots.window_hotkey",
+                "screenshots.screen_hotkey",
+                "screenshots.history_hotkey",
+                "screenshots.history_enabled",
+                "screenshots.history_days",
+                "screenshots.cursor_info",
+                "screenshots.hide_desktop_icons",
+                "screenshots.toolbar_position",
+                "screenshots.stack_corner",
+                "screenshots.save_file",
+                "screenshots.copy_file",
+                "screenshots.quick_access",
+                "screenshots.destination",
+                "screenshots.record_save_file",
+                "screenshots.record_quick_access",
+                "screenshots.record_copy_file",
+                "screenshots.record_open_editor",
+            ] {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+                assert!(
+                    error.message.contains("dev builds"),
+                    "{name}: {}",
+                    error.message
+                );
+            }
+            for name in [
+                "screenshots.hotkey",
+                "screenshots.record_hotkey",
+                "labs.screenshots",
+                "labs.screen_recording",
+            ] {
+                assert!(unavailable(name).is_none(), "{name}");
+            }
         }
     }
 

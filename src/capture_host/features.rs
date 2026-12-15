@@ -1,0 +1,140 @@
+//! Feature gates and lifecycle services shared by Annotate and screen
+//! recording: which feature may start or steer a capture, Annotate's routing
+//! and retention workers, and recording's independent staging folder.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::audio::CaptureInstant;
+use crate::control::ControlReply;
+
+use super::routing;
+use super::{AudioTimeline, CaptureHost, End, RETENTION_GRACE, join_by};
+
+/// How long turning Annotate off waits for its routing worker to stop.
+const ROUTE_STOP_GRACE: Duration = Duration::from_millis(250);
+
+/// Which capture features the host may act for. Annotate and screen
+/// recording share the engine and host but authorize their own commands.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Features {
+    pub(super) annotate: bool,
+    pub(super) recording: bool,
+}
+
+impl Features {
+    pub(super) fn current() -> Self {
+        Self {
+            annotate: crate::app_settings::capture_on(),
+            recording: crate::app_settings::screen_recording_on(),
+        }
+    }
+
+    pub(super) fn any(self) -> bool {
+        self.annotate || self.recording
+    }
+}
+
+/// Where screen recordings stage while they are written, independent of
+/// Annotate's capture folder: `<support>/screen-recordings/.clip-staging`.
+pub(super) fn recording_staging_parent(support: PathBuf) -> PathBuf {
+    support.join("screen-recordings").join(".clip-staging")
+}
+
+impl CaptureHost {
+    /// Updates which features may steer the host. An active capture whose
+    /// feature was turned off is cancelled at once; the other feature's
+    /// capture keeps running.
+    pub(super) fn set_features(&mut self, features: Features, audio: &impl AudioTimeline) {
+        if self.features == features {
+            return;
+        }
+        self.features = features;
+        let authorized = self.active.as_ref().is_some_and(|active| {
+            if active.clip {
+                features.recording
+            } else {
+                features.annotate
+            }
+        });
+        if self.active.is_some() && !authorized {
+            let _ = self.end(CaptureInstant::now(), audio, End::Cancel);
+        }
+    }
+
+    /// Starts Annotate's routing worker if it is not running.
+    pub(super) fn start_routes(&mut self) -> color_eyre::Result<()> {
+        if self.routes.is_some() {
+            return Ok(());
+        }
+        let routes = routing::Routes::start(self.outcomes.clone())?;
+        *self
+            .route_jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(routes.jobs());
+        self.routes = Some(routes);
+        Ok(())
+    }
+
+    /// Stops Annotate's routing worker; recording-only hosts never start one.
+    pub(super) fn stop_routes(&mut self, deadline: Instant) {
+        let Some(routes) = self.routes.take() else {
+            return;
+        };
+        *self
+            .route_jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        routes.stop(deadline);
+    }
+
+    /// Starts routing and retention only for Annotate, and stops them when
+    /// Annotate turns off. Recording never runs either service.
+    pub(super) fn sync_annotate_services(&mut self) -> color_eyre::Result<()> {
+        if self.features.annotate {
+            self.start_routes()?;
+            if self.retention.is_none() {
+                self.start_retention()?;
+            }
+        } else {
+            self.stop_routes(Instant::now() + ROUTE_STOP_GRACE);
+            if let Some((nudge, retention)) = self.retention.take() {
+                drop(nudge);
+                let grace = Instant::now() + RETENTION_GRACE;
+                join_by(retention, grace, "capture-retention");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn feature_off(what: &'static str) -> ControlReply {
+        ControlReply::error("feature-off", format!("{what} is off"))
+    }
+
+    pub(super) fn require_annotate(&self) -> Result<(), ControlReply> {
+        if self.features.annotate {
+            Ok(())
+        } else {
+            Err(Self::feature_off("Annotate"))
+        }
+    }
+
+    pub(super) fn require_recording(&self) -> Result<(), ControlReply> {
+        if self.features.recording {
+            Ok(())
+        } else {
+            Err(Self::feature_off("Screen recording"))
+        }
+    }
+
+    /// A fresh owner-only staging parent for screen recordings, apart from
+    /// Annotate's captures folder; its `.clip-staging` leaf matches the
+    /// cleanup check in `screenshots::recording::show`.
+    pub(super) fn clip_staging_dir(&self) -> color_eyre::Result<PathBuf> {
+        if let Some(dir) = &self.captures_dir {
+            // Tests and dev replay isolate captures under their own temp dir.
+            return Ok(dir.join(".clip-staging"));
+        }
+        Ok(recording_staging_parent(crate::app_paths::support_dir()?))
+    }
+}

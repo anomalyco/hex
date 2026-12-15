@@ -1,11 +1,15 @@
-//! One bounded writer for capture registration and later editor words.
-//! No PNG encoding, store opening, or fsync runs on the card's critical path.
+//! One bounded writer for capture registration, opt-in private screenshot
+//! originals/previews, and later editor words. No PNG encoding, store opening,
+//! or fsync runs on the card's critical path.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 
-use crate::history::captures::{self, CaptureDraft, CaptureKind, CaptureWord};
+use crate::history::captures::{
+    self, ArchiveDraft, ArchiveEntry, CaptureDraft, CaptureKind, CaptureWord,
+};
 
 pub(super) struct Remembered<'a> {
     pub(super) kind: CaptureKind,
@@ -17,6 +21,7 @@ pub(super) struct Remembered<'a> {
 
 enum Job {
     Remember(CaptureDraft, (u32, u32, Vec<u8>)),
+    Archive(ArchiveDraft),
     Words(PathBuf, String),
 }
 
@@ -36,7 +41,16 @@ impl Job {
         )
     }
 
-    fn run(self, record: impl FnOnce(CaptureDraft), words: impl FnOnce(PathBuf, String)) {
+    fn archive(draft: ArchiveDraft) -> Self {
+        Self::Archive(draft)
+    }
+
+    fn run(
+        self,
+        record: impl FnOnce(CaptureDraft),
+        archive: impl FnOnce(ArchiveDraft) -> io::Result<Option<ArchiveEntry>>,
+        words: impl FnOnce(PathBuf, String),
+    ) {
         match self {
             Self::Remember(mut draft, (width, height, rgba)) => {
                 let (w, h, small) = super::shrink(width, height, &rgba, captures::THUMB_PX);
@@ -55,6 +69,11 @@ impl Job {
                     .collect::<Vec<_>>()
                     .join(" ");
                 record(draft);
+            }
+            Self::Archive(draft) => {
+                if let Err(error) = archive(draft) {
+                    tracing::warn!(%error, "could not archive the screenshot for history");
+                }
             }
             Self::Words(file, text) => words(file, text),
         }
@@ -99,6 +118,18 @@ impl Writer {
             Err(error) => tracing::warn!(%error, "could not queue capture history update"),
         }
     }
+
+    /// Queues work that has no card/show gate. Blocks only while the bounded
+    /// queue is full, so private originals are not dropped under bursts.
+    fn enqueue(&self, job: Job) -> io::Result<()> {
+        let (permit, wait) = channel::<()>();
+        permit.send(()).map_err(|_| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "capture history writer stopped")
+        })?;
+        self.0.send(Work { job, shown: wait }).map_err(|_| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "capture history writer stopped")
+        })
+    }
 }
 
 fn writer() -> Option<&'static Writer> {
@@ -106,7 +137,7 @@ fn writer() -> Option<&'static Writer> {
     WRITER
         .get_or_init(|| {
             Writer::start(|job| {
-                job.run(captures::record, |file, text| {
+                job.run(captures::record, captures::archive_put, |file, text| {
                     captures::append_words(&file, &text)
                 });
             })
@@ -143,6 +174,23 @@ pub(crate) fn append_words(file: PathBuf, words: String) {
     }
 }
 
+/// Queues encoded screenshot bytes for the opt-in private archive without
+/// waiting for a card or quick access to be shown. The opt-in policy is
+/// checked at enqueue and again by the worker; disabling stops collection
+/// immediately. Failures are logged and never block capture delivery.
+pub(crate) fn enqueue_private(draft: ArchiveDraft) {
+    if !captures::archive_enabled() {
+        return;
+    }
+    if let Some(writer) = writer() {
+        if let Err(error) = writer.enqueue(Job::archive(draft)) {
+            tracing::warn!(%error, "could not queue private screenshot history");
+        }
+    } else if let Err(error) = captures::archive_put(draft) {
+        tracing::warn!(%error, "could not archive the screenshot for history");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +220,7 @@ mod tests {
                     |draft| {
                         worker_store.lock().unwrap().record(draft, 1).unwrap();
                     },
+                    |_| Ok(None),
                     |file, words| {
                         assert!(
                             worker_store
@@ -220,5 +269,59 @@ mod tests {
         assert_eq!(entries[0].words, "first second");
         assert!(store.lock().unwrap().thumbnail(entries[0].id).exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn private_archive_jobs_run_without_a_card_gate_and_store_original_and_preview() {
+        let folder =
+            std::env::temp_dir().join(format!("hex-history-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let store = Arc::new(Mutex::new(captures::ArchiveStore::open(
+            folder.join("private"),
+        )));
+        let worker_store = store.clone();
+        let (finished, done) = channel();
+        let writer = Arc::new(
+            Writer::start(move |job| {
+                job.run(
+                    |_| panic!("no legacy capture job"),
+                    |draft| {
+                        worker_store
+                            .lock()
+                            .unwrap()
+                            .put(draft, 10, captures::ArchiveRetention::Week)
+                            .map(Some)
+                    },
+                    |_, _| panic!("no word job"),
+                );
+                finished.send(()).unwrap();
+            })
+            .unwrap(),
+        );
+        let draft = ArchiveDraft {
+            capture_id: "private-1".into(),
+            at_ms: 10,
+            format: captures::ArchiveFormat::Png,
+            original: b"original-png-bytes".to_vec(),
+            preview_png: b"preview-png-bytes".to_vec(),
+        };
+        // No remember_after/show gate: the archive job is released immediately.
+        writer.enqueue(Job::archive(draft)).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let entries = store
+            .lock()
+            .unwrap()
+            .list(10, captures::ArchiveRetention::Week);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            std::fs::read(&entries[0].original).unwrap(),
+            b"original-png-bytes"
+        );
+        assert_eq!(
+            std::fs::read(&entries[0].thumbnail).unwrap(),
+            b"preview-png-bytes"
+        );
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

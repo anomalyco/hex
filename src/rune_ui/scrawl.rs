@@ -1018,7 +1018,7 @@ mod tests {
         };
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
-        settings.labs.screenshots = true;
+        settings.labs.screen_recording = true;
         settings.screenshots.record_hotkey = Some(record.clone());
         settings.capture.hotkey = record;
         let before = serde_json::to_value(&settings).unwrap();
@@ -1031,10 +1031,10 @@ mod tests {
 
         // With the Lab off, every Mac's saved record shortcut doesn't hold
         // the key, and turning the Lab on lets the record shortcut go.
-        settings.labs.screenshots = false;
+        settings.labs.screen_recording = false;
         set_enabled(&mut settings, true).unwrap();
         assert!(settings.capture.enabled);
-        crate::labs::Feature::Screenshots.set(&mut settings, true);
+        crate::labs::Feature::ScreenRecording.set(&mut settings, true);
         assert_eq!(settings.screenshots.record_hotkey, None);
         assert!(settings.capture.enabled);
     }

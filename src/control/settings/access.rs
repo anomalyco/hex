@@ -140,6 +140,23 @@ mod tests {
                 "screenshots.copy_only",
                 "screenshots.image_1x",
                 "screenshots.text_hotkey",
+                "screenshots.window_hotkey",
+                "screenshots.screen_hotkey",
+                "screenshots.history_hotkey",
+                "screenshots.history_enabled",
+                "screenshots.history_days",
+                "screenshots.cursor_info",
+                "screenshots.hide_desktop_icons",
+                "screenshots.toolbar_position",
+                "screenshots.stack_corner",
+                "screenshots.save_file",
+                "screenshots.copy_file",
+                "screenshots.quick_access",
+                "screenshots.destination",
+                "screenshots.record_save_file",
+                "screenshots.record_quick_access",
+                "screenshots.record_copy_file",
+                "screenshots.record_open_editor",
             ] {
                 let key = keys().find(|key| key.key == name).expect(name);
                 assert!(key.dev_build, "{name} is dev only");
@@ -152,10 +169,15 @@ mod tests {
                 }
             }
             // The options Screenshots has always had stay in stable.
-            let key = keys()
-                .find(|key| key.key == "screenshots.hotkey")
-                .expect("screenshots.hotkey");
-            assert!(check_write(key, &env).is_ok());
+            for name in [
+                "screenshots.hotkey",
+                "screenshots.record_hotkey",
+                "labs.screenshots",
+                "labs.screen_recording",
+            ] {
+                let key = keys().find(|key| key.key == name).expect(name);
+                assert!(check_write(key, &env).is_ok(), "{name}");
+            }
         }
     }
 

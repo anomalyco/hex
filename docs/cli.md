@@ -86,7 +86,7 @@ hex
 │   ├── send <capture> [--to <session>] [--always]  send it to an OpenCode session
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
-├── screenshot [--pick]           Labs (macOS): capture the display under the pointer and print the path (or confirm the copy with screenshots.copy_only); --pick opens the picker, where the timer can be armed for one shot
+├── screenshot [--pick]           Labs (macOS): capture the display under the pointer using After capture actions; print the saved path or confirm capture if no file was exported. --pick opens the picker, where the timer can be armed for one shot
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now
@@ -910,6 +910,43 @@ support this lab.
   recordings, Hex's captures included, show its overlays). Capture shortcuts
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
+- Screenshots exposes `screenshots.*` keys (macOS; the grouped options and
+  new still behavior are dev-build features): `screenshots.hotkey`
+  (command+shift+4 by default), `screenshots.window_hotkey`,
+  `screenshots.screen_hotkey`, and `screenshots.history_hotkey` (unbound by
+  default), `screenshots.text_hotkey` (OCR, command+shift+2 by default in
+  dev builds), `screenshots.folder`, `screenshots.format` (`png` or
+  `jpeg`), `screenshots.jpeg_quality`, `screenshots.freeze_screen`,
+  `screenshots.timer_seconds` (0, 2, 3, 5, or 10),
+  `screenshots.window_wallpaper`, `screenshots.window_padding`,
+  `screenshots.window_shadow`, `screenshots.image_1x`,
+  `screenshots.toolbar_position` (`top` (default), `bottom`, `center`, or
+  `none`), `screenshots.cursor_info`, and `screenshots.hide_desktop_icons`.
+- Screenshots' still outputs are `screenshots.save_file` (on by default),
+  `screenshots.copy_file` (on by default), `screenshots.quick_access` (on by
+  default), and `screenshots.destination` (`none` (default), `markup`, or
+  `pin`); at least one action must stay usable. `screenshots.stack_corner`
+  places quick-access cards at `bottom_left` (default), `bottom_right`,
+  `top_left`, or `top_right`. Its opt-in private history is
+  `screenshots.history_enabled` (off by default) with
+  `screenshots.history_days` (`1`, `3`, `7` (default), or `30`); it keeps
+  stills only and never deletes saved exports. `screenshots.copy_only` (off
+  by default) copies a still as image bytes only without a file,
+  quick-access card, or history.
+- Labs › Screen recording (`labs.screen_recording`, macOS, off by default;
+  `hex labs on screen-recording`) is independent of `labs.screenshots` and
+  `capture.enabled`. Its shortcut is `screenshots.record_hotkey`
+  (command+shift+5 by default), and its dev-build outputs are
+  `screenshots.record_save_file` (on by default),
+  `screenshots.record_copy_file` (off by default),
+  `screenshots.record_quick_access` (on by default), and
+  `screenshots.record_open_editor` (off by default), with at least one
+  enabled; encoding choices stay `screenshots.scale_to_1x`,
+  `screenshots.max_resolution`, `screenshots.frame_rate` (`30` or `60`),
+  `screenshots.record_codec` (`h264` or `hevc`), `screenshots.quality`
+  (`high`, `medium`, or `low`), `screenshots.export_size`,
+  `screenshots.record_kind`, `screenshots.record_microphone`, and
+  `screenshots.record_system_audio`.
 - `meetings.retention` is `day`, `week`, `month`, `forever`, or `none` (the
   default: meetings recorded since the default began are kept 7 days, and
   older ones stay until you choose). Hex moves meetings that ended longer
