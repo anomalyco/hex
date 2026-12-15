@@ -1,0 +1,22 @@
+<resources>
+    <!-- Hex Preview only (German): its keyboard name, microphone hint, privacy note and updater. -->
+    <string name="setup_keyboard">Hex-Preview-Tastatur</string>
+    <string name="setup_keyboard_enabled">Wähle Hex Preview in der Liste</string>
+    <string name="setup_choose_hex">Hex-Preview-Tastatur wählen</string>
+    <string name="keyboard_hint_microphone">Erlaube Hex Preview das Mikrofon</string>
+    <string name="settings_privacy_updates">Um Updates zu finden, fragt Hex Preview bei GitHub nach seiner neuesten Version, wenn du es öffnest, und höchstens einmal am Tag über die Tastatur. Diese Anfrage enthält nichts über dich oder das, was du tippst, aber GitHub sieht deine Internetadresse, wie bei jeder Website. Schalte es mit „Automatisch nach Updates suchen“ aus.</string>
+    <string name="updates_available">Hex Preview %1$s (Build %2$d) ist verfügbar</string>
+    <string name="updates_update">Update herunterladen</string>
+    <string name="updates_browser_note">Dein Browser lädt es von GitHub herunter. Öffne den Download und tippe auf Aktualisieren, wenn Android fragt. Beim ersten Mal bittet Android dich, deinem Browser das Installieren von Apps zu erlauben. Erlaube es, geh zurück und tippe erneut auf den Download.</string>
+    <string name="updates_keyboard_note">Beim Aktualisieren schließt sich die Tastatur kurz. Tippe auf ein Textfeld, um sie zurückzuholen.</string>
+    <string name="updates_auto">Automatisch nach Updates suchen</string>
+    <string name="updates_auto_detail">Wenn du Hex Preview öffnest, und einmal am Tag über die Tastatur</string>
+    <string name="updates_check_now">Jetzt suchen</string>
+    <string name="updates_installed">Version %1$s, Build %2$d</string>
+    <string name="updates_checking">Wird gesucht…</string>
+    <string name="updates_current">Auf dem neuesten Stand</string>
+    <string name="updates_check_failed">Suche fehlgeschlagen</string>
+    <string name="updates_ready">Update verfügbar</string>
+    <string name="updates_strip">Update für Hex Preview verfügbar</string>
+    <string name="updates_strip_dismiss">Schließen</string>
+</resources>

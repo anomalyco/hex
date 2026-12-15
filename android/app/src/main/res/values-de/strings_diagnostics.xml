@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Labs › Diagnostics (German). The report itself stays in English for whoever reads it. -->
+    <string name="labs_troubleshooting">Fehlerbehebung</string>
+    <string name="diagnostics">Diagnose</string>
+    <string name="diagnostics_detail">Ein Bericht darüber, wie Hex auf diesem Telefon läuft</string>
+    <string name="diagnostics_contents">Der Bericht enthält Modell, Android-Version, Arbeitsspeicher, Prozessor und Vibrationsunterstützung dieses Telefons sowie Version, Einstellungen und Testzeiten von Hex und wie lange dein letztes Diktat gedauert hat. Nichts, was du getippt oder gesagt hast, und es wird nichts gesendet.</string>
+    <string name="diagnostics_check">Dieses Telefon prüfen</string>
+    <string name="diagnostics_none">Tippe auf „Dieses Telefon prüfen“ oder einen Test, um den Bericht zu erstellen.</string>
+    <string name="diagnostics_copy">Bericht kopieren</string>
+    <string name="diagnostics_speed">Geschwindigkeitstest</string>
+    <string name="diagnostics_speed_detail">Transkribiert einen mitgelieferten englischen Clip von 11 Sekunden zweimal auf jede Art, auf die Hex ihn ausführen kann. Das kann einige Minuten dauern.</string>
+    <string name="diagnostics_run_app">In der App ausführen</string>
+    <string name="diagnostics_run_keyboard">In der Tastatur ausführen</string>
+    <string name="diagnostics_run_keyboard_detail">Öffne dann ein Textfeld in einer anderen App</string>
+    <string name="diagnostics_waiting">Öffne ein Textfeld in einer anderen App, um ihn zu starten</string>
+    <string name="diagnostics_running">Läuft: %1$d von %2$d</string>
+    <string name="diagnostics_done">Fertig. Die Zeiten stehen im Bericht.</string>
+    <string name="diagnostics_failed">Das Sprachmodell wurde nicht geladen</string>
+    <string name="diagnostics_haptics">Haptik</string>
+    <string name="diagnostics_haptics_detail">Tippe ein paar Buchstaben in einer anderen App, etwa Nachrichten, und komm dann hierher zurück.</string>
+    <string name="diagnostics_tick">Über den Vibrationsmotor tippen</string>
+    <string name="diagnostics_tick_detail">Was ein Tastendruck abspielt, mit den Schaltern von Hex</string>
+    <string name="diagnostics_android_tap">Tippen wie Android bei Tastaturen</string>
+    <string name="diagnostics_android_tap_detail">Das eigene Tastatur-Tippen von Android, das seine Einstellungen steuern</string>
+    <string name="diagnostics_tap_press">Tastendruck</string>
+    <string name="diagnostics_tap_release">Gehaltene Taste loslassen</string>
+    <string name="diagnostics_tap_start">Diktatstart</string>
+    <string name="diagnostics_tap_end">Diktatende</string>
+    <string name="diagnostics_tap_word">Wort beim gehaltenen Löschen</string>
+    <string name="diagnostics_tap_heavy_click">starker Klick</string>
+    <string name="diagnostics_tap_click">Klick</string>
+    <string name="diagnostics_tap_tick">Tick</string>
+    <string name="diagnostics_tap_predefined" formatted="false">%1$s: %2$s von Android</string>
+    <string name="diagnostics_tap_pulse" formatted="false">%1$s: ein Impuls von %2$d ms %3$s, weil dieses Telefon %4$s von Android nicht anbietet</string>
+    <string name="diagnostics_tap_default_strength">mit der Standardstärke des Telefons</string>
+    <string name="diagnostics_tap_strength" formatted="false">mit %1$d%% Stärke</string>
+    <string name="diagnostics_pulse">Stärkerer Impuls</string>
+    <string name="diagnostics_pulse_detail">Ein langer Impuls mit voller Stärke, egal was die Schalter sagen</string>
+    <string name="diagnostics_strip_running">Geschwindigkeitstest von Hex läuft…</string>
+    <string name="diagnostics_strip_done">Geschwindigkeitstest fertig. Tippe, um ihn anzusehen</string>
+    <string name="diagnostics_dismiss">Schließen</string>
+</resources>
