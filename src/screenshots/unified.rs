@@ -40,9 +40,12 @@ pub(super) fn stage_session(
     opened: std::time::Instant,
     fast_path: bool,
     delay: u32,
-    desktop: Option<super::freeze::Desktop>,
+    opening: super::freeze::Opening,
 ) {
-    let frames = desktop.as_ref().map(|d| d.0.clone()).unwrap_or_default();
+    let frames = match &opening {
+        super::freeze::Opening::Frozen(desktop) => desktop.0.clone(),
+        _ => Vec::new(),
+    };
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
@@ -50,14 +53,24 @@ pub(super) fn stage_session(
         .picker
         .open_session_with(id, opened, fast_path, frames, move || {
             let mut state = super::front();
-            let is_unified = crate::labs::unified_capture();
             let annotate = can_capture();
-            let PermissionOutcome::Allowed(intent) =
-                state.picker_permission(id, true, is_unified, annotate)
-            else {
-                return None;
+            let intent = match state.stage_picker(
+                id,
+                crate::labs::unified_capture(),
+                annotate,
+                delay,
+                opening,
+            ) {
+                PermissionOutcome::Allowed(intent) => intent,
+                PermissionOutcome::Stale => return None,
+                PermissionOutcome::Denied => {
+                    drop(state);
+                    tracing::warn!("could not freeze the screenshot picker displays");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                    return None;
+                }
             };
-            state.configure_still(delay, desktop);
+            let is_unified = state.is_unified();
             super::shift::set_dragging(false);
             OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label) = if is_unified {

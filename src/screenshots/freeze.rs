@@ -42,11 +42,10 @@ pub(super) fn resolve(
 
 /// All displays must finish before even queuing the picker. Never substitute
 /// pixels from after the overlay appeared for a failed or missing frame.
-fn before_show(
+fn capture_displays(
     displays: &[Screen],
     capture: impl Fn(u32) -> anyhow::Result<capture_core::Image> + Sync,
-    show: impl FnOnce(Desktop),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Desktop> {
     anyhow::ensure!(!displays.is_empty(), "no displays to freeze");
     let frames = std::thread::scope(|scope| {
         let mut jobs = Vec::new();
@@ -65,50 +64,76 @@ fn before_show(
             })
             .collect::<anyhow::Result<Vec<_>>>()
     })?;
-    show(Desktop(frames));
-    Ok(())
+    Ok(Desktop(frames))
 }
 
-pub(super) fn open(id: u64, ready: impl FnOnce(Desktop) + Send + 'static) {
-    let failed = move || {
-        if super::front().picker_permission(id, false, false, false)
-            == super::picker::PermissionOutcome::Denied
-        {
-            tracing::warn!("could not freeze the screenshot picker displays");
-            crate::feedback::play(crate::feedback::Tone::Error);
-        }
-    };
+/// No freeze requested, a complete snapshot, or a failed/timed-out attempt.
+/// Failure must never be mistaken for the user's live-capture preference.
+pub(super) enum Opening {
+    Live,
+    Frozen(Desktop),
+    Failed,
+}
+
+// Bound the whole operation, including discovery. ScreenCaptureKit's own
+// synchronous waits can each take 30 seconds and cannot be interrupted.
+const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn bounded(
+    deadline: std::time::Instant,
+    capture: impl FnOnce() -> anyhow::Result<Desktop> + Send + 'static,
+) -> Opening {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::Builder::new()
+        .name("hex-screenshot-displays".into())
+        .spawn(move || {
+            let _ = send.send(capture());
+        });
+    if worker.is_err() {
+        return Opening::Failed;
+    }
+    // Only the receiver can stage the picker. Dropping it discards late
+    // completions, including after a recording-only fallback has opened.
+    match receive.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        Ok(Ok(desktop)) if std::time::Instant::now() <= deadline => Opening::Frozen(desktop),
+        _ => Opening::Failed,
+    }
+}
+
+pub(super) fn open(id: u64, ready: impl FnOnce(Opening) + Copy + Send + 'static) {
+    let deadline = std::time::Instant::now() + OPEN_BUDGET;
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-freeze".into())
         .spawn(move || {
             if !super::front().picker_waiting(id) {
                 return;
             }
-            let displays = scrawl_capture::screens::displays();
-            let exclusions = super::take::exclusions();
-            if before_show(
-                &displays,
-                |display| {
+            let opening = bounded(deadline, move || {
+                // Allow immediate re-entry without accumulating blocked native
+                // jobs if a display has stopped responding.
+                static SLOTS: [std::sync::Mutex<()>; 2] = [const { std::sync::Mutex::new(()) }; 2];
+                let _slot = SLOTS
+                    .iter()
+                    .find_map(|s| s.try_lock().ok())
+                    .ok_or_else(|| anyhow::anyhow!("display captures still pending"))?;
+                let displays = scrawl_capture::screens::displays();
+                let exclusions = super::take::exclusions();
+                capture_displays(&displays, |display| {
+                    anyhow::ensure!(super::front().picker_waiting(id), "picker closed");
                     Ok(capture_core::screenshot_with(
                         &capture_core::Source::Display(display),
                         &exclusions,
                         None,
                         false,
                     )?)
-                },
-                |desktop| {
-                    if super::front().picker_waiting(id) {
-                        ready(desktop);
-                    }
-                },
-            )
-            .is_err()
-            {
-                failed();
+                })
+            });
+            if super::front().picker_waiting(id) {
+                ready(opening);
             }
         });
     if spawned.is_err() {
-        failed();
+        ready(Opening::Failed);
     }
 }
 
@@ -195,25 +220,16 @@ mod tests {
         let displays = [screen(1, [0., 0., 4., 2.]), screen(2, [-4., -1., 4., 2.])];
         let hovering = AtomicBool::new(true);
         let done = AtomicU32::new(0);
-        let mut frozen = None;
-        before_show(
-            &displays,
-            |id| {
-                let mut frame = image(8, 4);
-                assert!(hovering.load(Ordering::Acquire));
-                frame.rgba[8] = 200 + id as u8;
-                done.fetch_or(id, Ordering::Release);
-                Ok(frame)
-            },
-            |desktop| {
-                assert_eq!(done.load(Ordering::Acquire), 3);
-                hovering.store(false, Ordering::Release);
-                frozen = Some(desktop);
-            },
-        )
+        let desktop = capture_displays(&displays, |id| {
+            let mut frame = image(8, 4);
+            assert!(hovering.load(Ordering::Acquire));
+            frame.rgba[8] = 200 + id as u8;
+            done.fetch_or(id, Ordering::Release);
+            Ok(frame)
+        })
         .unwrap();
-
-        let desktop = frozen.unwrap();
+        assert_eq!(done.load(Ordering::Acquire), 3);
+        hovering.store(false, Ordering::Release);
         for display in displays {
             let [x, y, ..] = display.frame;
             let area = CaptureTarget::Area {
@@ -248,16 +264,61 @@ mod tests {
         let displays = [screen(1, [0., 0., 4., 2.]), screen(2, [4., 0., 4., 2.])];
         for screens in [&displays[..], &displays[..0]] {
             assert!(
-                before_show(
-                    screens,
-                    |id| {
-                        anyhow::ensure!(id == 1, "capture failed");
-                        Ok(image(8, 4))
-                    },
-                    |_| panic!("presented without every display")
-                )
+                capture_displays(screens, |id| {
+                    anyhow::ensure!(id == 1, "capture failed");
+                    Ok(image(8, 4))
+                })
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_or_timed_out_freeze_can_only_stage_recording() {
+        use super::super::picker::{Front, Open, PermissionOutcome, Purpose};
+        use crate::app_settings::RecordKind;
+        use std::time::Instant;
+        for purpose in [Purpose::Record, Purpose::Shot, Purpose::Text] {
+            for timeout in [false, true] {
+                let mut front = Front::new();
+                let id = front
+                    .begin_picker(Purpose::Record, RecordKind::Screen)
+                    .unwrap();
+                assert!(front.begin_freeze(id));
+                front.picker_chord(purpose, true);
+                let opening = if timeout {
+                    let (release, blocked) = std::sync::mpsc::channel();
+                    let result = bounded(Instant::now(), move || {
+                        blocked.recv().unwrap();
+                        Ok(Desktop(Vec::new()))
+                    });
+                    release.send(()).unwrap();
+                    result
+                } else {
+                    bounded(Instant::now() + OPEN_BUDGET, || {
+                        capture_displays(
+                            &[screen(1, [0., 0., 4., 2.]), screen(2, [4., 0., 4., 2.])],
+                            |display| {
+                                anyhow::ensure!(display == 1, "secondary unavailable");
+                                Ok(image(8, 4))
+                            },
+                        )
+                    })
+                };
+                assert!(matches!(opening, Opening::Failed));
+                let outcome = front.stage_picker(id, true, true, 2, opening);
+                if purpose == Purpose::Record {
+                    assert!(matches!(outcome, PermissionOutcome::Allowed(_)));
+                    assert!(!front.is_unified());
+                    assert!(front.picker_set_purpose(Purpose::Shot).is_none());
+                    assert!(front.picker_chord(Purpose::Text, true).is_none());
+                    assert!(front.picker_flip().is_none());
+                    assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
+                } else {
+                    assert_eq!(outcome, PermissionOutcome::Denied);
+                }
+                assert_eq!(front.open(|| false), Open::Nothing);
+            }
         }
     }
 
@@ -273,28 +334,28 @@ mod tests {
             .unwrap()
             .begin_picker(Purpose::Shot, RecordKind::Area)
             .unwrap();
+        assert!(front.lock().unwrap().begin_freeze(old));
         let next = Mutex::new(None);
-        before_show(
-            &[screen(1, [0., 0., 4., 2.])],
-            |_| {
-                let mut picker = front.lock().unwrap();
-                assert_eq!(picker.open(|| false), Open::PickerAsking);
-                assert!(picker.picker_take_unified().is_none());
-                assert_eq!(picker.cancel_picker(), Some(old));
-                *next.lock().unwrap() = picker.begin_picker(Purpose::Shot, RecordKind::Area);
-                Ok(image(8, 4))
-            },
-            |_| {
-                let mut picker = front.lock().unwrap();
-                assert_eq!(
-                    picker.picker_permission(old, true, true, true),
-                    PermissionOutcome::Stale
-                );
-                assert_eq!(picker.open(|| false), Open::PickerAsking);
-                assert!(picker.picker_waiting(next.lock().unwrap().unwrap()));
-            },
-        )
+        let desktop = capture_displays(&[screen(1, [0., 0., 4., 2.])], |_| {
+            let mut picker = front.lock().unwrap();
+            assert_eq!(picker.open(|| false), Open::Freezing);
+            assert!(picker.picker_take_unified().is_none());
+            assert_eq!(picker.cancel_picker(), Some(old));
+            *next.lock().unwrap() = picker.begin_picker(Purpose::Shot, RecordKind::Area);
+            Ok(image(8, 4))
+        })
         .unwrap();
+        let mut picker = front.lock().unwrap();
+        assert_eq!(
+            picker.stage_picker(old, true, true, 0, Opening::Frozen(desktop)),
+            PermissionOutcome::Stale
+        );
+        assert_eq!(
+            picker.stage_picker(old, true, true, 0, Opening::Failed),
+            PermissionOutcome::Stale
+        );
+        assert_eq!(picker.open(|| false), Open::PickerAsking);
+        assert!(picker.picker_waiting(next.lock().unwrap().unwrap()));
     }
 
     /// `width` × `height` pixels whose red and green channels name their

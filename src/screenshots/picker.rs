@@ -67,8 +67,10 @@ pub(super) enum ToolbarClose {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Open {
     Nothing,
-    /// Waiting for permission or opening pixels; Escape cancels, Space passes.
+    /// Waiting for permission; Escape cancels, Space passes.
     PickerAsking,
+    /// Permission granted. Keep picker keys out of the underlying app.
+    Freezing,
     /// Picker is visible on screen.
     Picker,
     /// A menu on the unified picker bar is open; Escape and Space belong to it.
@@ -86,6 +88,7 @@ enum State {
     #[default]
     Closed,
     PickerAsking {
+        freezing: bool,
         id: u64,
         intent: Intent,
     },
@@ -123,6 +126,7 @@ impl Front {
     pub(super) fn open(&self, toolbar_menu_open: impl FnOnce() -> bool) -> Open {
         match self.state {
             State::Closed => Open::Nothing,
+            State::PickerAsking { freezing: true, .. } => Open::Freezing,
             State::PickerAsking { .. } => Open::PickerAsking,
             State::PickerReady { menu_open, .. } => {
                 if menu_open {
@@ -149,10 +153,62 @@ impl Front {
         self.next += 1;
         let id = self.next;
         self.state = State::PickerAsking {
+            freezing: false,
             id,
             intent: Intent { purpose, mode },
         };
         Some(id)
+    }
+
+    pub(super) fn begin_freeze(&mut self, id: u64) -> bool {
+        let State::PickerAsking {
+            id: current,
+            freezing,
+            ..
+        } = &mut self.state
+        else {
+            return false;
+        };
+        *current == id && !std::mem::replace(freezing, true)
+    }
+
+    /// A failed freeze can only open a recording-only picker. Decide from
+    /// the latest intent, including chords received while pixels were pending.
+    pub(super) fn stage_picker(
+        &mut self,
+        id: u64,
+        unified: bool,
+        annotate: bool,
+        delay: u32,
+        opening: super::freeze::Opening,
+    ) -> PermissionOutcome {
+        use super::freeze::Opening;
+        let (unified, desktop) = match opening {
+            Opening::Live => (unified, None),
+            Opening::Frozen(desktop) => (unified, Some(desktop)),
+            Opening::Failed => {
+                if !annotate
+                    || !matches!(
+                        self.state,
+                        State::PickerAsking {
+                            intent: Intent {
+                                purpose: Purpose::Record,
+                                ..
+                            },
+                            ..
+                        }
+                    )
+                {
+                    return self.picker_permission(id, false, false, false);
+                }
+                (false, None)
+            }
+        };
+        let outcome = self.picker_permission(id, true, unified, annotate);
+        if matches!(outcome, PermissionOutcome::Allowed(_)) {
+            self.configure_still(delay, desktop);
+        }
+        outcome
     }
 
     pub(super) fn picker_waiting(&self, id: u64) -> bool {
@@ -169,6 +225,7 @@ impl Front {
         let State::PickerAsking {
             id: current,
             mut intent,
+            ..
         } = self.state
         else {
             return PermissionOutcome::Stale;
@@ -314,7 +371,7 @@ impl Front {
     /// (`can_record` while still asking).
     pub(super) fn picker_chord(&mut self, purpose: Purpose, can_record: bool) -> Option<Chord> {
         match &mut self.state {
-            State::PickerAsking { id, intent } => {
+            State::PickerAsking { id, intent, .. } => {
                 if purpose == Purpose::Record && !can_record {
                     return None;
                 }
@@ -395,6 +452,7 @@ impl Front {
     pub(super) fn cancel_record_picker(&mut self) -> Option<u64> {
         match self.state {
             State::PickerAsking {
+                freezing: _,
                 id,
                 intent:
                     Intent {

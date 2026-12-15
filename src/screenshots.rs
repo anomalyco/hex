@@ -263,16 +263,17 @@ fn open_picker(
             return;
         }
         // A unified session can switch from Record to a still at any time.
-        // Keep FRONT in PickerAsking (Escape cancels) through the last frame.
         let still = crate::app_settings::screenshot_settings().for_still();
         let unified = crate::labs::unified_capture();
-        let stage = move |desktop| {
-            unified::stage_session(id, opened, fast_path, still.timer_seconds, desktop);
+        let stage = move |opening| {
+            unified::stage_session(id, opened, fast_path, still.timer_seconds, opening);
         };
         if still.freeze_screen && (unified || !record) {
-            freeze::open(id, move |desktop| stage(Some(desktop)));
+            if front().begin_freeze(id) {
+                freeze::open(id, stage);
+            }
         } else {
-            stage(None);
+            stage(freeze::Opening::Live);
         }
     };
     let opened = permission::open(
@@ -703,6 +704,9 @@ impl Taken {
             self.0 &= !bit;
             return (if ours { take } else { Take::No }, Effect::None);
         }
+        if key.repeat && self.0 & bit != 0 {
+            return (take, Effect::None);
+        }
         if suspended {
             return (Take::No, Effect::None);
         }
@@ -713,22 +717,19 @@ impl Taken {
         let annotate = pressed(shortcuts.annotate);
         let text = pressed(shortcuts.text);
         let alone = key.flags & MODIFIERS == 0;
+        let picking = matches!(open, Open::PickerAsking | Open::Freezing | Open::Picker);
         let effect = match key.code {
+            // A fast Return must not submit a form before the picker appears.
+            // The normal taken-key mask also consumes repeats and releases.
+            SPACE | RETURN | TAB if open == Open::Freezing && alone => Effect::None,
             ESCAPE if alone && shortcuts.countdown && open == Open::Nothing => Effect::CancelTimer,
             // The unified bar's modes are these shortcuts: each switches the
             // open picker to its own, rather than being swallowed.
-            _ if text && shortcuts.unified && matches!(open, Open::PickerAsking | Open::Picker) => {
-                Effect::Purpose(picker::Purpose::Text)
-            }
-            _ if (shot || record || annotate)
-                && shortcuts.unified
-                && matches!(open, Open::PickerAsking | Open::Picker) =>
-            {
+            _ if text && shortcuts.unified && picking => Effect::Purpose(picker::Purpose::Text),
+            _ if (shot || record || annotate) && shortcuts.unified && picking => {
                 unified::shortcut_effect(shot, record)
             }
-            _ if (shot || record || annotate || text)
-                && matches!(open, Open::PickerAsking | Open::Picker | Open::PickerMenu) =>
-            {
+            _ if (shot || record || annotate || text) && (picking || open == Open::PickerMenu) => {
                 Effect::None
             }
             _ if record
@@ -751,7 +752,7 @@ impl Taken {
             _ if text => Effect::Text,
             _ if record => Effect::Record,
             _ if annotate => Effect::Annotate,
-            ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) && alone => Effect::Cancel,
+            ESCAPE if picking && alone => Effect::Cancel,
             ESCAPE if matches!(open, Open::ToolbarLoading | Open::Toolbar) && alone => {
                 Effect::CloseToolbar
             }
@@ -1425,6 +1426,69 @@ mod tests {
             ),
             (Take::AfterListener, Effect::Record)
         );
+    }
+
+    #[test]
+    fn a_granted_freeze_owns_keys_until_release_even_after_escape() {
+        use crate::app_settings::RecordKind;
+        for shortcuts in [hotkey(), unified()] {
+            let mut front = picker::Front::new();
+            let id = front
+                .begin_picker(picker::Purpose::Shot, RecordKind::Area)
+                .unwrap();
+            let mut taken = Taken::default();
+            let commands = [SPACE, RETURN, TAB];
+            for code in commands {
+                assert_eq!(
+                    taken
+                        .decide(
+                            press(code, 0),
+                            shortcuts,
+                            front.open(|| false),
+                            false,
+                            false
+                        )
+                        .0,
+                    Take::No
+                );
+            }
+            assert!(front.begin_freeze(id));
+            let open = front.open(|| false);
+            assert_eq!(open, Open::Freezing);
+            for code in commands {
+                assert_eq!(
+                    taken.decide(press(code, 0), shortcuts, open, false, false),
+                    (Take::AfterListener, Effect::None)
+                );
+            }
+            assert_eq!(
+                taken.decide(press(ESCAPE, 0), shortcuts, open, false, false),
+                (Take::Only, Effect::Cancel)
+            );
+            assert_eq!(front.cancel_picker(), Some(id));
+            let closed = front.open(|| false);
+            for code in commands {
+                let mut held = press(code, 0);
+                held.repeat = true;
+                assert_eq!(
+                    taken.decide(held, shortcuts, closed, false, false),
+                    (Take::AfterListener, Effect::None)
+                );
+                assert_eq!(
+                    taken
+                        .decide(release(code), shortcuts, closed, false, false)
+                        .0,
+                    Take::AfterListener
+                );
+            }
+            assert_eq!(
+                taken
+                    .decide(release(ESCAPE), shortcuts, closed, false, false)
+                    .0,
+                Take::Only
+            );
+            assert_eq!(taken.0, 0);
+        }
     }
 
     #[test]
