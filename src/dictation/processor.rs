@@ -1282,7 +1282,7 @@ fn prepare_transcript(
     }
     let formatted;
     let transcript = if labs.spoken_formatting {
-        formatted = crate::dictation::spoken_formatting::apply(transcript);
+        formatted = crate::dictation::spoken_formatting::apply(transcript, language);
         formatted.as_str()
     } else if labs.clean_up_what_i_say
         && crate::dictation::cleanup::applies_to(language)
