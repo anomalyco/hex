@@ -407,9 +407,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
             p.danger(),
         ));
     }
-    col()
-        .key("agent-card")
-        .gap(METRICS.label_gap)
+    super::controls::section_stack("agent-card", tune!(p, label_gap, METRICS.label_gap))
         .child(p.section_header(tr("Control with an agent"), header(state, p)))
         .child(body)
 }

@@ -2525,6 +2525,7 @@ dependencies = [
  "rubato",
  "rune",
  "rune-kit",
+ "rune-knobs",
  "rune-motion",
  "rune-theme-opencode",
  "rustfft",
@@ -5842,6 +5843,14 @@ dependencies = [
  "rune-headless",
  "rune-motion",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rune-knobs"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune.git?rev=21b8b993dd96148fcda3d74081eb30c9cf01a5e6#21b8b993dd96148fcda3d74081eb30c9cf01a5e6"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

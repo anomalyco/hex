@@ -54,7 +54,7 @@ pub(in crate::rune_ui) fn annotate_scene(ui: &mut Ui) {
 }
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
-    crate::rune_ui::scroll_body(p.k, "screenshots-scroll", dev_page(ui, p))
+    crate::rune_ui::settings_body(p, "screenshots-scroll", dev_page(ui, p))
 }
 
 pub(super) fn body(ui: &Ui, p: Paint) -> El {

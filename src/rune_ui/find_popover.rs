@@ -191,12 +191,12 @@ pub(super) fn trigger(ui: &Ui, p: Paint) -> El {
         .expanded(ui.find.open)
         .focusable(true)
         .focus_ring(2.0, 0.0, c.border_focus)
-        .h(METRICS.nav_h)
+        .h(tune!(p, search_h, METRICS.nav_h))
         .px(METRICS.label_gap)
         .gap(8.0)
         .center_y()
-        .radius(p.k.radius.md)
-        .fill(c.bg_base)
+        .radius(tune!(p, search_radius, corner, p.k.radius.md))
+        .fill(tune!(p, search_fill, surface, c.bg_base))
         .border(
             p.hair,
             if ui.find.open {
