@@ -17,7 +17,11 @@ unsafe extern "C" {
 fn test_tap_context(takes_escape: bool) -> (EventTapContext, mpsc::Receiver<ObservedInputEvent>) {
     let (sender, receiver) = mpsc::channel();
     let context = EventTapContext {
-        sink: Arc::new(InputSink::new(sender, PendingInputEvents::default())),
+        sink: Arc::new(InputSink::new(
+            sender,
+            PendingInputEvents::default(),
+            ListenerWake::default(),
+        )),
         activity: InputActivity::default(),
         policy: Arc::new(Mutex::new(TapPolicy::for_listener(
             false,
@@ -1138,6 +1142,50 @@ fn tap_or_hold_still_discards_a_chord_and_off_keeps_plain_toggle() {
         hotkey.process(InputEvent::Flags(NO_FLAGS), ms(2_000)),
         Some(HotkeyAction::Finish)
     );
+}
+
+#[test]
+fn stop_immediately_marks_only_toggles_stopping_press() {
+    let now = capture_time();
+    let ms = |millis| now + Duration::from_millis(millis);
+    let press = InputEvent::Flags(OPTION_KEY_MASK);
+    let release = InputEvent::Flags(NO_FLAGS);
+    for on in [false, true] {
+        let finish = if on {
+            HotkeyAction::FinishNow
+        } else {
+            HotkeyAction::Finish
+        };
+        // Toggle's second press stops without a tail while the lab is on.
+        let mut hotkey = toggle_hotkey(now, true);
+        hotkey.toggle_stop_immediately = if on { || true } else { || false };
+        assert_eq!(hotkey.process(press, ms(0)), Some(HotkeyAction::Start));
+        assert_eq!(hotkey.process(release, ms(120)), None);
+        assert!(hotkey.is_locked());
+        assert_eq!(hotkey.process(press, ms(2_000)), Some(finish), "on={on}");
+        assert_eq!(hotkey.process(release, ms(2_080)), None);
+        assert!(!hotkey.is_recording());
+        // Tap or hold's push-to-talk still finishes on release with its tail.
+        assert_eq!(hotkey.process(press, ms(4_000)), Some(HotkeyAction::Start));
+        assert_eq!(
+            hotkey.process(release, ms(6_000)),
+            Some(HotkeyAction::Finish),
+            "on={on}"
+        );
+        // Hold mode's double-tap lock keeps its tail too.
+        let mut hotkey = test_hotkey(false, now);
+        hotkey.toggle_stop_immediately = if on { || true } else { || false };
+        assert_eq!(hotkey.process(press, ms(0)), Some(HotkeyAction::Start));
+        assert_eq!(hotkey.process(release, ms(80)), Some(HotkeyAction::Finish));
+        assert_eq!(hotkey.process(press, ms(150)), Some(HotkeyAction::Start));
+        assert_eq!(hotkey.process(release, ms(230)), None);
+        assert!(hotkey.is_locked());
+        assert_eq!(
+            hotkey.process(press, ms(1_000)),
+            Some(HotkeyAction::Finish),
+            "on={on}"
+        );
+    }
 }
 
 fn key_binding(code: u16) -> RuntimeHotkey {

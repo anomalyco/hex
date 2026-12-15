@@ -10,7 +10,9 @@ use crate::audio::CaptureInstant;
 use crate::audio::recording_environment::RecordingEnvironmentController;
 use crate::control::{CaptureAction, CaptureKind, CaptureSnapshot, ControlReply, PrintReply};
 use crate::desktop::events::{DictationPhase, EventLog, VoiceEvent, VoiceState, now_ms};
-use crate::dictation::audio::{DictationAudio, DictationAudioEvent, LostCapture};
+use crate::dictation::audio::{
+    DictationAudio, DictationAudioEvent, FinishTail, ListenerQueues, LostCapture,
+};
 use crate::dictation::context::ContextSnapshot;
 use crate::dictation::indicator::{DictationIndicatorEvent, DictationIndicatorSender};
 use crate::dictation::service::{
@@ -204,7 +206,10 @@ pub fn listen(
     // is back, but that capture still owes its start tone.
     let (mut warm_release, mut release) = WarmRelease::start();
     let mut events = events;
-    let input_monitor = InputMonitor::start()?;
+    // Shortcut presses, finished jobs, and recognition audio each ring this
+    // after queuing, so the pass's idle wait ends for whichever comes first.
+    let wake = crate::dictation::listener_wake::ListenerWake::default();
+    let input_monitor = InputMonitor::start(wake.clone())?;
     let mut context = ContextWatch::start(input_monitor.activity.clone());
     let mut hotkeys = Hotkeys::new(
         DictationHotkey::new(
@@ -235,6 +240,7 @@ pub fn listen(
         input_monitor.activity.clone(),
         transformations.clone(),
         history,
+        wake.clone(),
     );
     // The Paste Last picker; Labs › Keep cancelled words follows its switch
     // on every pass, so turning it on or off applies without a restart.
@@ -245,7 +251,10 @@ pub fn listen(
         microphone_revision,
         microphone.as_deref(),
         recording_environment,
-        input_monitor.pending_events(),
+        ListenerQueues {
+            pending_input: input_monitor.pending_events(),
+            wake,
+        },
         release.press,
         dictation_worker.engine(),
     )?;
@@ -1271,7 +1280,8 @@ pub fn listen(
 
         // Every chunk already queued, not one per pass: a pass can take
         // longer than a chunk lasts, and a backlog that overflows leaves the
-        // meter only stale audio.
+        // meter only stale audio. A press or a finished job ends the wait
+        // early, so a released microphone never delays either.
         for audio in input.recv_ready(Duration::from_millis(20))? {
             if let Some(active) = &mut programmatic {
                 if active.last_level.elapsed() >= Duration::from_millis(30) {
@@ -2365,7 +2375,7 @@ mod tests {
             let finished = finish_dictation_with(
                 &input,
                 released_at,
-                Duration::ZERO,
+                FinishTail::After(Duration::ZERO),
                 true,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));

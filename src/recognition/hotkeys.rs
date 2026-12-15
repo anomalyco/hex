@@ -572,7 +572,7 @@ impl Hotkeys {
             return (false, None);
         };
         match action {
-            HotkeyAction::Finish => (active.raw, active.print),
+            HotkeyAction::Finish | HotkeyAction::FinishNow => (active.raw, active.print),
             HotkeyAction::Discard(_) => {
                 if let Some(print) = active.print {
                     print.send(PrintedTranscript::NoSpeech);

@@ -48,6 +48,13 @@ pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
 }
 
+/// While a meeting records, a dictation's capture leaves the microphone out
+/// of the meeting's track (macOS; read as each microphone packet reaches the
+/// track, so turning the lab off restores audio at once).
+pub fn meeting_exclude_dictation() -> bool {
+    feature_on(Feature::MeetingExcludeDictation)
+}
+
 /// Labs › Meeting shortcut: start or stop recording a meeting with
 /// `meetings.hotkey` (every OS; read where the shortcut is activated and at
 /// the meeting controller).
@@ -327,6 +334,14 @@ pub fn sided_modifier_chords() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn tap_or_hold() -> bool {
     feature_on(Feature::TapOrHold)
+}
+
+/// In Toggle mode, the press that stops a capture keeps audio only through
+/// itself, without waiting for a release tail (macOS; read at each press
+/// that stops a locked capture).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn toggle_stop_immediately() -> bool {
+    feature_on(Feature::ToggleStopImmediately)
 }
 
 /// Double-tap shortcut mode accepts a shortcut without a key, such as
@@ -661,6 +676,13 @@ pub fn dictation_menu() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn calendar_menu() -> bool {
     feature_on(Feature::CalendarMenu)
+}
+
+/// Calendar invitations the user hasn't answered don't count as meetings
+/// (macOS; read at each calendar read).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hide_unanswered_invites() -> bool {
+    feature_on(Feature::HideUnansweredInvites)
 }
 
 /// A physical Caps Lock press starts and stops dictation, and its light

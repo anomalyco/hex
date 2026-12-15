@@ -666,6 +666,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
+            // macOS's dictation marks its captures for the meeting track.
+            rows.push(row(Feature::MeetingExcludeDictation, None));
             rows.push(row(Feature::MeetingRadar, None));
         }
         // macOS's status item shows the elapsed time beside the mark.
@@ -676,6 +678,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // calendar read.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::CalendarMenu, Some(&CLOCK)));
+            // macOS's calendar read leaves the user's unanswered invitations out.
+            rows.push(row(Feature::HideUnansweredInvites, None));
         }
         // Windows' UI Automation reader finds the Google Meet app's window.
         if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
@@ -761,6 +765,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::SidedChords, Some(&KEYBOARD)));
             // macOS's shortcut machine reads it at each Toggle release.
             rows.push(row(Feature::TapOrHold, Some(&KEYBOARD)));
+            // macOS's shortcut machine tells Toggle's stopping press apart,
+            // and its audio owner skips the release tail for it.
+            rows.push(row(Feature::ToggleStopImmediately, Some(&KEYBOARD)));
             // macOS's menu-bar menu lists them.
             rows.push(row(Feature::RecentDictations, None));
             // macOS's status item hides itself while nothing records.
