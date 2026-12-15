@@ -4,7 +4,22 @@
 //! the image and the file.
 
 use crate::app_settings::{ScreenshotFormat, ScreenshotSettings};
+use image::ImageEncoder;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// capture-core renders into sRGB before handing us pixels. Use the same
+/// profile for every display, including edited and clipboard-only shots.
+fn srgb_profile() -> &'static [u8] {
+    static PROFILE: OnceLock<Vec<u8>> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        objc2_app_kit::NSColorSpace::sRGBColorSpace()
+            .ICCProfileData()
+            .map(|data| data.to_vec())
+            .unwrap_or_default()
+    })
+}
 
 /// Local wall-clock time, to the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +99,12 @@ fn free_path_as(folder: &Path, at: Stamp, stem: &str, extension: &str) -> PathBu
 /// Retina display) so Preview opens it at its size on screen.
 pub(crate) fn encode(width: u32, height: u32, rgba: &[u8], scale: f64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    let mut info = png::Info::with_size(width, height);
+    let profile = srgb_profile();
+    if !profile.is_empty() {
+        info.icc_profile = Some(profile.into());
+    }
+    let mut encoder = png::Encoder::with_info(&mut bytes, info)?;
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     // Adaptive keeps text/UI screenshots compact; Fast avoids spending the
@@ -138,6 +158,7 @@ pub(crate) fn encode_jpeg(
         .round()
         .clamp(1.0, f64::from(u16::MAX)) as u16;
     encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi));
+    encoder.set_icc_profile(srgb_profile().to_vec())?;
     encoder.encode(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
     Ok(bytes)
 }
@@ -164,6 +185,43 @@ fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0xd8, 0xff])
 }
 
+const SCREEN_CAPTURE: &std::ffi::CStr = c"com.apple.metadata:kMDItemIsScreenCapture";
+
+/// Quick Look uses Spotlight's screenshot flag to honor Retina density.
+/// Set it before publication, but still save on volumes without xattrs.
+fn write_image(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use objc2_foundation::{NSNumber, NSPropertyListFormat, NSPropertyListSerialization};
+    use std::io::Write;
+    file.write_all(bytes)?;
+    static FLAG: OnceLock<Vec<u8>> = OnceLock::new();
+    let value = FLAG.get_or_init(|| {
+        // SAFETY: a boolean NSNumber is a valid property list.
+        unsafe {
+            NSPropertyListSerialization::dataWithPropertyList_format_options_error(
+                &NSNumber::numberWithBool(true),
+                NSPropertyListFormat::BinaryFormat_v1_0,
+                0,
+            )
+        }
+        .map(|data| data.to_vec())
+        .unwrap_or_default()
+    });
+    if !value.is_empty() {
+        // SAFETY: the file, NUL-terminated name and plist remain live for the call.
+        unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                SCREEN_CAPTURE.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Publish under a fresh name in the image's own format.
 pub(crate) fn write(folder: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
@@ -176,13 +234,13 @@ pub(crate) fn write(folder: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
 }
 
 fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::Result<PathBuf> {
-    use std::io::{ErrorKind, Write};
+    use std::io::ErrorKind;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     // A hidden sibling holds the bytes until complete. Publishing with an
     // exclusive rename is atomic and cannot replace another concurrent screenshot;
     // unlike exists() + write(), even shots in the same second are safe.
-    let (partial, mut file) = loop {
+    let (partial, file) = loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = folder.join(format!(".hex-shot-{}-{n}.partial", std::process::id()));
         match std::fs::OpenOptions::new()
@@ -196,8 +254,7 @@ fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::
         }
     };
     let written = (|| -> anyhow::Result<PathBuf> {
-        file.write_all(bytes)?;
-        drop(file);
+        write_image(file, bytes)?;
         // No fsync here: publication needs complete bytes, not a durability
         // barrier. The history writer owns its own durable index separately.
         for copy in 1.. {
@@ -239,7 +296,8 @@ pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("{} names no file", path.display()))?;
     let partial = path.with_file_name(format!(".partial-{}", name.to_string_lossy()));
-    let written = std::fs::write(&partial, bytes)
+    let written = std::fs::File::create(&partial)
+        .and_then(|file| write_image(file, bytes))
         .and_then(|()| std::fs::rename(&partial, path))
         .map_err(anyhow::Error::from);
     if written.is_err() {
@@ -330,6 +388,24 @@ pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn assert_screenshot(path: &Path) {
+        let file = std::fs::File::open(path).unwrap();
+        let mut value = [0u8; 64];
+        // SAFETY: the file is open and the output buffer has the stated capacity.
+        let len = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                SCREEN_CAPTURE.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        assert!(len > 9);
+        assert_eq!(&value[..9], b"bplist00\x09");
+    }
+
     const AT: Stamp = Stamp {
         year: 2026,
         month: 11,
@@ -372,6 +448,7 @@ mod tests {
         let path = folder.join(file_name(AT, 1));
         std::fs::write(&path, b"before").unwrap();
         write_to(&path, b"after").unwrap();
+        assert_screenshot(&path);
         assert_eq!(std::fs::read(&path).unwrap(), b"after");
         let left: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
         assert_eq!(left.len(), 1, "no partial file stays");
@@ -389,6 +466,8 @@ mod tests {
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let mut reader = decoder.read_info().unwrap();
         let dims = reader.info().pixel_dims.unwrap();
+        assert!(!srgb_profile().is_empty());
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(srgb_profile()));
         assert_eq!(dims.xppu, 5669);
         assert_eq!(dims.yppu, 5669);
         assert_eq!(dims.unit, png::Unit::Meter);
@@ -419,6 +498,10 @@ mod tests {
         };
         let bytes = encode_still(&image, 2.0, &settings).unwrap();
         let path = write(&folder, &bytes).unwrap();
+        assert_screenshot(&path);
+        use image::ImageDecoder;
+        let mut jpeg = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(jpeg.icc_profile().unwrap().as_deref(), Some(srgb_profile()));
         let name = path.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with("Hex Screenshot "), "{name}");
         assert!(name.ends_with(".jpg"), "{name}");
