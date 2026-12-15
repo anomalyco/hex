@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use super::FrozenDisplay;
 use super::{OVERLAYS, PICKER_WINDOW, Remembered, THUMB_PX, history, save, sharp, shrink};
 use crate::capture_host::CaptureTarget;
 use crate::history::captures::CaptureKind;
@@ -14,10 +15,10 @@ fn ms(start: Instant) -> f64 {
 fn pixels(
     target: CaptureTarget,
     shot: &Shot,
-    frozen: Option<super::freeze::Pending>,
+    frozen: Option<FrozenDisplay>,
 ) -> anyhow::Result<(capture_core::Image, f64)> {
-    if let Some(pending) = frozen {
-        return pending.resolve(shot.display_id, shot.display_frame, target);
+    if let Some(frame) = frozen {
+        return super::freeze::resolve(&frame, target);
     }
     Ok(match target {
         // Direct region capture fits a fractional selection into an even-sized
@@ -49,7 +50,7 @@ fn pixels(
 
 /// Text selections never enter the file, card, or history paths. A later copy
 /// (including another screenshot) wins if recognition is still running.
-pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Pending>) {
+pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
     use crate::desktop::i18n::tr;
     use crate::rune_ui::live_text::show_notice;
     use objc2_app_kit::NSPasteboard;
@@ -69,7 +70,7 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Pen
                 let clipboard = NSPasteboard::generalPasteboard();
                 let before = clipboard.changeCount();
                 let result = (|| -> anyhow::Result<String> {
-                    let (image, scale) = pixels(target, &source(target)?, frozen)?;
+                    let (image, scale) = pixels(target, &source(target, frozen.as_ref())?, frozen)?;
                     let png = save::encode(image.width, image.height, &image.rgba, scale)?;
                     // The first Vision request can take seconds. Only show progress
                     // after capture, and let a newer clipboard action supersede it.
@@ -123,10 +124,10 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Pen
 pub(super) fn take(
     target: CaptureTarget,
     started: Instant,
-    frozen: Option<super::freeze::Pending>,
+    frozen: Option<FrozenDisplay>,
 ) -> anyhow::Result<Option<std::path::PathBuf>> {
     let at = Instant::now();
-    let shot = source(target)?;
+    let shot = source(target, frozen.as_ref())?;
     let settings = crate::app_settings::screenshot_settings().for_still();
     let source_ms = ms(at);
     let at = Instant::now();
@@ -330,6 +331,75 @@ fn copy_only_delivers_a_native_crop_or_one_x_image_without_a_file() {
     }
 }
 
+#[cfg(test)]
+pub(super) fn fixture_png(
+    target: CaptureTarget,
+    selected: &FrozenDisplay,
+    displays: &[scrawl_capture::screens::Screen],
+) -> anyhow::Result<Vec<u8>> {
+    let shot = source_on(target, Some(selected), displays)?;
+    let (image, scale) = pixels(target, &shot, Some(selected.clone()))?;
+    save::encode(image.width, image.height, &image.rgba, scale)
+}
+
+#[test]
+fn removing_the_selected_monitor_never_exports_its_neighbour() {
+    use super::freeze::Desktop;
+    use crate::rune_ui::capture_capsule::picker::PickerDisplay;
+    use scrawl_capture::screens::Screen;
+    let screen = |id, x| {
+        let frame = [x, 0., 4., 3.];
+        Screen {
+            id,
+            frame,
+            visible: frame,
+            scale: 1.,
+            safe_top: 0.,
+        }
+    };
+    let a = screen(1, 0.);
+    let b = screen(2, -4.);
+    let desktop = Desktop(
+        [a, b]
+            .map(|s| {
+                FrozenDisplay::new(
+                    s.id,
+                    s.frame,
+                    rune::Pixels::from_rgba(4, 3, [s.id as u8, 0, 0, 255].repeat(12)),
+                )
+            })
+            .into(),
+    );
+    let full = CaptureTarget::Display { at: [-2., 1.] };
+    let selected = desktop
+        .select(PickerDisplay {
+            id: b.id,
+            bounds: b.frame.map(|v| v as f32),
+            target: full,
+        })
+        .unwrap();
+    for target in [
+        full,
+        CaptureTarget::Area {
+            rect: [-3., 1., 2., 1.],
+        },
+    ] {
+        let export = |displays: &[Screen]| fixture_png(target, &selected, displays);
+        // The live resolver would substitute A, even though the picker selected B.
+        assert_eq!(source_on(target, None, &[a]).unwrap().display_id, a.id);
+        assert!(export(&[a]).is_err());
+        assert!(export(&[screen(1, -4.)]).is_err());
+        assert!(export(&[a, screen(2, -5.)]).is_err());
+        let png = export(&[b, a]).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut decoded).unwrap();
+        assert!(decoded.chunks_exact(4).all(|pixel| pixel == [2, 0, 0, 255]));
+    }
+}
+
 /// Run explicitly from a terminal with Screen Recording access. Checks native
 /// capture → crop → PNG → private pasteboard, never the user's clipboard.
 #[test]
@@ -341,7 +411,7 @@ fn screenshot_hardware_round_trip() -> anyhow::Result<()> {
         "Screen Recording access required"
     );
     let board = NSPasteboard::pasteboardWithUniqueName();
-    let shot = source(CaptureTarget::Pointer)?;
+    let shot = source(CaptureTarget::Pointer, None)?;
     let [x, y, w, h] = shot.display_frame;
     let width = w.min(750.0);
     let height = h.min(360.0);
@@ -392,11 +462,29 @@ impl Shot {
     }
 }
 
-fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
+fn source(target: CaptureTarget, frozen: Option<&FrozenDisplay>) -> anyhow::Result<Shot> {
+    source_on(target, frozen, &scrawl_capture::screens::displays())
+}
+
+fn source_on(
+    target: CaptureTarget,
+    frozen: Option<&FrozenDisplay>,
+    displays: &[scrawl_capture::screens::Screen],
+) -> anyhow::Result<Shot> {
     use scrawl_capture::screens;
-    let displays = screens::displays();
     let display_at = |at: [f64; 2]| {
-        screens::index_at(&displays, at)
+        if let Some(frame) = frozen {
+            // Never let a disconnected monitor fall through to its neighbour.
+            return displays
+                .iter()
+                .find(|d| {
+                    d.id == frame.display_id
+                        && d.frame == frame.frame
+                        && screens::contains(d.frame, at)
+                })
+                .ok_or_else(|| anyhow::anyhow!("display changed during selection"));
+        }
+        screens::index_at(displays, at)
             .map(|i| &displays[i])
             .ok_or_else(|| anyhow::anyhow!("no display there"))
     };

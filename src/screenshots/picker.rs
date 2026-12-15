@@ -2,11 +2,12 @@
 //! toolbar) is asking for permission, loading, or shown on screen.
 //!
 //! Picker and toolbar are mutually exclusive, and every asynchronous
-//! permission or device-enumeration step carries a monotonic token so a
+//! permission, screenshot or device-enumeration step carries a monotonic token so a
 //! cancelled or superseded open can never show or accept Return/Space/clicks.
 
 use crate::app_settings::RecordKind;
 pub(super) use crate::rune_ui::capture_capsule::picker::unified::Purpose;
+use crate::rune_ui::capture_capsule::picker::{FrozenDisplay, PickerDisplay};
 
 /// What a picker opening is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,7 +22,6 @@ pub(super) struct Intent {
 struct Options {
     delay: u32,
     armed: bool,
-    freeze: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,8 +67,10 @@ pub(super) enum ToolbarClose {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Open {
     Nothing,
-    /// Picker permission check is in flight; Escape cancels, Space passes.
+    /// Waiting for permission; Escape cancels, Space passes.
     PickerAsking,
+    /// Permission granted. Keep picker keys out of the underlying app.
+    Freezing,
     /// Picker is visible on screen.
     Picker,
     /// A menu on the unified picker bar is open; Escape and Space belong to it.
@@ -86,6 +88,7 @@ enum State {
     #[default]
     Closed,
     PickerAsking {
+        freezing: bool,
         id: u64,
         intent: Intent,
     },
@@ -108,6 +111,7 @@ enum State {
 pub(super) struct Front {
     next: u64,
     state: State,
+    desktop: Option<super::freeze::Desktop>,
 }
 
 impl Front {
@@ -115,12 +119,14 @@ impl Front {
         Self {
             next: 0,
             state: State::Closed,
+            desktop: None,
         }
     }
 
     pub(super) fn open(&self, toolbar_menu_open: impl FnOnce() -> bool) -> Open {
         match self.state {
             State::Closed => Open::Nothing,
+            State::PickerAsking { freezing: true, .. } => Open::Freezing,
             State::PickerAsking { .. } => Open::PickerAsking,
             State::PickerReady { menu_open, .. } => {
                 if menu_open {
@@ -147,10 +153,66 @@ impl Front {
         self.next += 1;
         let id = self.next;
         self.state = State::PickerAsking {
+            freezing: false,
             id,
             intent: Intent { purpose, mode },
         };
         Some(id)
+    }
+
+    pub(super) fn begin_freeze(&mut self, id: u64) -> bool {
+        let State::PickerAsking {
+            id: current,
+            freezing,
+            ..
+        } = &mut self.state
+        else {
+            return false;
+        };
+        *current == id && !std::mem::replace(freezing, true)
+    }
+
+    /// A failed freeze can only open a recording-only picker. Decide from
+    /// the latest intent, including chords received while pixels were pending.
+    pub(super) fn stage_picker(
+        &mut self,
+        id: u64,
+        unified: bool,
+        annotate: bool,
+        delay: u32,
+        opening: super::freeze::Opening,
+    ) -> PermissionOutcome {
+        use super::freeze::Opening;
+        let (unified, desktop) = match opening {
+            Opening::Live => (unified, None),
+            Opening::Frozen(desktop) => (unified, Some(desktop)),
+            Opening::Failed => {
+                if !annotate
+                    || !matches!(
+                        self.state,
+                        State::PickerAsking {
+                            intent: Intent {
+                                purpose: Purpose::Record,
+                                ..
+                            },
+                            ..
+                        }
+                    )
+                {
+                    return self.picker_permission(id, false, false, false);
+                }
+                (false, None)
+            }
+        };
+        let outcome = self.picker_permission(id, true, unified, annotate);
+        if matches!(outcome, PermissionOutcome::Allowed(_)) {
+            self.configure_still(delay, desktop);
+        }
+        outcome
+    }
+
+    pub(super) fn picker_waiting(&self, id: u64) -> bool {
+        matches!(self.state, State::PickerAsking { id: current, .. } if current == id)
     }
 
     pub(super) fn picker_permission(
@@ -163,6 +225,7 @@ impl Front {
         let State::PickerAsking {
             id: current,
             mut intent,
+            ..
         } = self.state
         else {
             return PermissionOutcome::Stale;
@@ -193,18 +256,13 @@ impl Front {
         PermissionOutcome::Allowed(intent)
     }
 
-    pub(super) fn configure_still(&mut self, delay: u32, freeze: bool) {
-        if let State::PickerReady {
-            unified: true,
-            options,
-            ..
-        } = &mut self.state
-        {
+    pub(super) fn configure_still(&mut self, delay: u32, desktop: Option<super::freeze::Desktop>) {
+        if let State::PickerReady { options, .. } = &mut self.state {
             *options = Options {
                 delay,
-                freeze,
                 armed: false,
             };
+            self.desktop = desktop;
         }
     }
 
@@ -228,7 +286,7 @@ impl Front {
         };
         match intent.purpose {
             Purpose::Shot if options.armed => Timing::Delayed(options.delay),
-            Purpose::Shot | Purpose::Text if options.freeze => Timing::Frozen,
+            Purpose::Shot | Purpose::Text if self.desktop.is_some() => Timing::Frozen,
             _ => Timing::Live,
         }
     }
@@ -313,7 +371,7 @@ impl Front {
     /// (`can_record` while still asking).
     pub(super) fn picker_chord(&mut self, purpose: Purpose, can_record: bool) -> Option<Chord> {
         match &mut self.state {
-            State::PickerAsking { id, intent } => {
+            State::PickerAsking { id, intent, .. } => {
                 if purpose == Purpose::Record && !can_record {
                     return None;
                 }
@@ -394,6 +452,7 @@ impl Front {
     pub(super) fn cancel_record_picker(&mut self) -> Option<u64> {
         match self.state {
             State::PickerAsking {
+                freezing: _,
                 id,
                 intent:
                     Intent {
@@ -411,6 +470,7 @@ impl Front {
                 unified: false,
                 ..
             } => {
+                self.desktop = None;
                 self.state = State::Closed;
                 Some(id)
             }
@@ -418,10 +478,31 @@ impl Front {
         }
     }
 
+    pub(super) fn frozen_pick(
+        &self,
+        target: crate::capture_host::CaptureTarget,
+        display: Option<PickerDisplay>,
+    ) -> Option<FrozenDisplay> {
+        use crate::capture_host::CaptureTarget;
+        // A window is an isolated source. Cropping the desktop in its place
+        // could expose another app, including through transparent corners.
+        if self.timing() == Timing::Frozen
+            && matches!(
+                target,
+                CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
+            )
+        {
+            self.desktop.as_ref()?.select(display?)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn picker_take(&mut self) -> Option<(u64, Purpose)> {
         let State::PickerReady { id, intent, .. } = self.state else {
             return None;
         };
+        self.desktop = None;
         self.state = State::Closed;
         Some((id, intent.purpose))
     }
@@ -439,6 +520,7 @@ impl Front {
         else {
             return None;
         };
+        self.desktop = None;
         self.state = State::Closed;
         Some((id, intent.purpose))
     }
@@ -446,6 +528,7 @@ impl Front {
     pub(super) fn cancel_picker(&mut self) -> Option<u64> {
         match self.state {
             State::PickerAsking { id, .. } | State::PickerReady { id, .. } => {
+                self.desktop = None;
                 self.state = State::Closed;
                 Some(id)
             }
@@ -508,6 +591,7 @@ impl Front {
 
 #[cfg(test)]
 mod tests {
+    use super::super::freeze::Desktop;
     use super::*;
     use crate::rune_ui::capture_capsule::flow::Mode;
 
@@ -584,18 +668,68 @@ mod tests {
     }
 
     #[test]
+    fn classic_and_unified_stills_use_the_opening_frame_by_default() {
+        let still = crate::app_settings::ScreenshotSettings::default().for_still();
+        for unified in [false, true] {
+            let mut front = Front::new();
+            let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+            front.picker_permission(id, true, unified, true);
+            front.configure_still(
+                still.timer_seconds,
+                still.freeze_screen.then(|| Desktop(Vec::new())),
+            );
+            assert_eq!(front.timing(), Timing::Frozen, "unified={unified}");
+        }
+    }
+
+    #[test]
+    fn a_window_never_receives_another_apps_desktop_pixels() {
+        use crate::capture_host::CaptureTarget;
+        let mut front = Front::new();
+        let id = front
+            .begin_picker(Purpose::Shot, RecordKind::Window)
+            .unwrap();
+        front.picker_permission(id, true, true, true);
+        let fallback = CaptureTarget::Display { at: [10., 10.] };
+        let bounds = [0., 0., 20., 20.];
+        let display = Some(PickerDisplay {
+            id: 1,
+            bounds,
+            target: fallback,
+        });
+        let frame = FrozenDisplay::new(1, bounds.map(f64::from), rune::Pixels::default());
+        front.configure_still(2, Some(Desktop(vec![frame])));
+        assert!(
+            front
+                .frozen_pick(CaptureTarget::Window { id: 9 }, display)
+                .is_none()
+        );
+        assert!(front.frozen_pick(fallback, None).is_none());
+        assert!(front.frozen_pick(fallback, display).is_some());
+        front.arm_timer(true);
+        assert!(front.frozen_pick(fallback, display).is_none());
+        front.arm_timer(false);
+        front.picker_set_purpose(Purpose::Record);
+        assert!(front.frozen_pick(fallback, display).is_none());
+        front.picker_set_purpose(Purpose::Text);
+        assert!(front.frozen_pick(fallback, display).is_some());
+        front.cancel_picker();
+        assert!(front.desktop.is_none());
+    }
+
+    #[test]
     fn a_timer_preference_never_delays_a_normal_pick_or_survives_cancel() {
         let mut front = Front::new();
         let first = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         front.picker_permission(first, true, true, false);
-        front.configure_still(2, false);
+        front.configure_still(2, None);
         assert_eq!(front.timing(), Timing::Live);
         front.arm_timer(true);
         assert_eq!(front.timing(), Timing::Delayed(2));
         assert_eq!(front.cancel_picker(), Some(first));
         let second = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         front.picker_permission(second, true, true, false);
-        front.configure_still(2, false);
+        front.configure_still(2, None);
         assert_eq!(front.timing(), Timing::Live);
         assert_eq!(front.picker_take(), Some((second, Purpose::Shot)));
     }
@@ -606,7 +740,7 @@ mod tests {
         for seconds in [2, 3, 5, 10, 0] {
             let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
             front.picker_permission(id, true, true, true);
-            front.configure_still(seconds, true);
+            front.configure_still(seconds, Some(Desktop(Vec::new())));
             assert_eq!(front.timing(), Timing::Frozen);
             front.arm_timer(true);
             let expected = if seconds == 0 {

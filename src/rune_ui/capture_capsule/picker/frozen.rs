@@ -1,20 +1,20 @@
-//! The display frame a unified picker froze when it opened, drawn behind the
+//! The display frame a screenshot picker froze when it opened, drawn behind the
 //! picker so an Area or Full screen shot or Text read shows exactly what it
 //! will take.
 
 use rune::{El, Pixels, SurfaceFit, el};
 
 use super::super::flow::Mode;
-use super::PickerState;
 use super::unified::Purpose;
 
 /// A frozen display's pixels, the display they belong to, and the display's
 /// frame so a stale or moved display never draws behind the picker.
+#[derive(Clone)]
 pub(crate) struct FrozenDisplay {
     /// The display it froze, by `CGDirectDisplayID`.
     pub(crate) display_id: u32,
-    frame: [f32; 4],
-    pixels: Pixels,
+    pub(crate) frame: [f64; 4],
+    pub(crate) pixels: Pixels,
 }
 
 impl FrozenDisplay {
@@ -22,14 +22,14 @@ impl FrozenDisplay {
     pub(crate) fn new(display_id: u32, frame: [f64; 4], pixels: Pixels) -> Self {
         Self {
             display_id,
-            frame: frame.map(|value| value as f32),
+            frame,
             pixels,
         }
     }
 
     /// Whether this frame was frozen on the picker's current display geometry.
-    pub(super) fn matches(&self, display: [f32; 4]) -> bool {
-        self.frame == display
+    pub(crate) fn matches(&self, display: [f32; 4]) -> bool {
+        self.frame.map(|value| value as f32) == display
     }
 
     /// The frozen pixels across `size`, in the picker's points.
@@ -40,52 +40,6 @@ impl FrozenDisplay {
             .size(w, h)
             .pixels_fit(&self.pixels, SurfaceFit::Fill)
             .instant_changes()
-    }
-}
-
-impl PickerState {
-    /// Asks the controller to freeze the current display for a unified still
-    /// session. Records and disabled freezes do not ask; an armed still keeps
-    /// caching its frame while the preview is hidden, so disarming shows it at
-    /// once.
-    pub(super) fn request_freeze(&mut self) {
-        if self.want.is_none() {
-            return;
-        }
-        let Some(bar) = self.unified.as_ref() else {
-            return;
-        };
-        if !matches!(bar.shown_purpose(), Purpose::Shot | Purpose::Text) {
-            return;
-        }
-        let Some(request) = bar.freeze_display else {
-            return;
-        };
-        let Some(aim) = self.aim.as_ref() else {
-            return;
-        };
-        let Some(display_id) = aim.display_id else {
-            return;
-        };
-        let frame = aim.display.map(f64::from);
-        self.freeze_token = request(self.session_id, display_id, frame);
-    }
-
-    /// Accepts a frozen display for session `id` and capture `token` only if
-    /// it is the current request for the picker's live display and geometry.
-    pub(super) fn accept_frozen(&mut self, id: u64, token: u64, frozen: FrozenDisplay) -> bool {
-        if self.session_id != id || self.want.is_none() || token == 0 || token != self.freeze_token
-        {
-            return false;
-        }
-        let Some(aim) = self.aim.as_ref() else {
-            return false;
-        };
-        if aim.display_id != Some(frozen.display_id) || !frozen.matches(aim.display) {
-            return false;
-        }
-        self.frozen = Some(frozen);
-        true
     }
 }
 

@@ -132,7 +132,7 @@ impl Default for ScreenshotSettings {
             folder: None,
             format: ScreenshotFormat::Png,
             jpeg_quality: 90,
-            freeze_screen: false,
+            freeze_screen: true,
             timer_seconds: DEFAULT_SCREENSHOT_TIMER_SECONDS,
             window_wallpaper: false,
             window_padding: 0,
@@ -483,9 +483,14 @@ impl ScreenshotSettings {
 }
 
 impl AppSettings {
-    /// The old zero meant instant capture. Keep shots instant but offer the
-    /// timer button once on upgrade. A later explicit Off remains Off.
-    pub(super) fn migrate_screenshot_timer(&mut self) {
+    /// Apply the new still defaults once, keeping later choices on reload.
+    pub(super) fn migrate_screenshot_defaults(&mut self) {
+        // Earlier builds wrote false even when Freeze screen was never touched.
+        // Move that default once, then respect later opt-outs.
+        if cfg!(target_os = "macos") && !self.has_migration(SCREENSHOT_FREEZE_MIGRATION) {
+            self.screenshots.freeze_screen = true;
+            self.migrations.push(SCREENSHOT_FREEZE_MIGRATION.into());
+        }
         if cfg!(target_os = "macos")
             && crate::dev_build::is_dev_build()
             && !self.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION)
@@ -907,12 +912,27 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_freeze_migrates_the_old_default_only_once() {
+        let mut settings = AppSettings::default();
+        settings
+            .migrations
+            .retain(|id| id != SCREENSHOT_FREEZE_MIGRATION);
+        settings.screenshots.freeze_screen = false;
+        settings.migrate_screenshot_defaults();
+        assert!(settings.screenshots.freeze_screen);
+        settings.screenshots.freeze_screen = false;
+        settings.migrate_screenshot_defaults();
+        assert!(!settings.screenshots.freeze_screen);
+    }
+
     #[test]
     fn a_still_screenshot_defaults_to_png_and_saved_files_without_the_options_still_load() {
         let defaults = ScreenshotSettings::default();
         assert_eq!(defaults.format, ScreenshotFormat::Png);
         assert_eq!(defaults.jpeg_quality, 90);
-        assert!(!defaults.freeze_screen);
+        assert!(defaults.freeze_screen);
         assert_eq!(defaults.timer_seconds, 2);
         assert!(!defaults.window_wallpaper);
         assert_eq!(defaults.window_padding, 0);
@@ -927,7 +947,7 @@ mod tests {
         assert_eq!(saved.quality, RecordingQuality::Low);
         assert_eq!(saved.format, ScreenshotFormat::Png);
         assert_eq!(saved.jpeg_quality, 90);
-        assert!(!saved.freeze_screen);
+        assert!(saved.freeze_screen);
         assert!(!saved.window_wallpaper);
         assert_eq!(saved.window_padding, 0);
         assert!(!saved.window_shadow);
@@ -985,7 +1005,7 @@ mod tests {
             folder: Some(std::env::temp_dir().join("for-still")),
             format: ScreenshotFormat::Jpeg,
             jpeg_quality: 55,
-            freeze_screen: true,
+            freeze_screen: false,
             timer_seconds: 10,
             window_wallpaper: true,
             window_padding: 24,
@@ -1028,7 +1048,7 @@ mod tests {
             let still = saved.for_still();
             assert_eq!(still.format, ScreenshotFormat::Png);
             assert_eq!(still.jpeg_quality, 90);
-            assert!(!still.freeze_screen);
+            assert!(still.freeze_screen);
             assert_eq!(still.timer_seconds, 0);
             assert!(!still.window_wallpaper);
             assert_eq!(still.window_padding, 0);

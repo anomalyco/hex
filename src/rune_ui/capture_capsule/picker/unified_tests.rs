@@ -23,6 +23,7 @@ fn staging_places_and_opens_without_an_extra_follow_poll() {
             Mode::Area,
             "Full screen",
             unified.then(|| sample_bar(Purpose::Shot, true)),
+            Vec::new(),
             &mut tx,
         );
         assert_eq!(s.session_id, 7);
@@ -87,7 +88,6 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         act: noop,
         timer_seconds: 0,
         timer_armed: false,
-        freeze_display: None,
     }
 }
 
@@ -534,7 +534,9 @@ fn space_mid_drag_close_and_display_move_route_actions_and_dock_cleanly() {
     state.unified.as_mut().unwrap().over = true;
     assert!(crate::screenshots::picker_dragging_for_test());
     RECORDED.with(|r| r.borrow_mut().clear());
-    assert!(state.place_on(
+    assert!(state.place_on_display(
+        Some(2),
+        &crate::capture_host::DisplaySpace::default(),
         Mode::Area,
         [1440.0, 0.0, 1440.0, 900.0],
         [1600.0, 300.0],
@@ -543,7 +545,7 @@ fn space_mid_drag_close_and_display_move_route_actions_and_dock_cleanly() {
     assert!(!crate::screenshots::picker_dragging_for_test());
     assert!(!state.unified.as_ref().unwrap().over);
     assert_eq!(
-        state.shared.lock().unwrap().display,
+        state.shared.lock().unwrap().display.map(|d| d.target),
         Some(CaptureTarget::Display {
             at: [2160.0, 450.0],
         })

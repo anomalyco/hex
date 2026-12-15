@@ -463,6 +463,7 @@ const ANNOTATE_DEFAULT_MIGRATION: &str = "annotate-on-by-default";
 /// Labs › Screenshots' still timer used to default to 0 (Off). On macOS dev
 /// builds it now defaults to 2 seconds; the old automatic 0 becomes 2 once.
 const SCREENSHOT_TIMER_DEFAULT_MIGRATION: &str = "screenshot-timer-default";
+const SCREENSHOT_FREEZE_MIGRATION: &str = "screenshot-freeze-default";
 /// Settings saved by an `anomaly.hex` build. Up to 2.3.1 Hex was
 /// `com.kitlangton.hex2` and used the same folder, so a file without this
 /// ID may carry onboarding finished under grants macOS no longer gives the
@@ -479,6 +480,7 @@ const MIGRATIONS: &[&str] = &[
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
     SCREENSHOT_TIMER_DEFAULT_MIGRATION,
+    SCREENSHOT_FREEZE_MIGRATION,
     labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
@@ -1067,7 +1069,7 @@ impl AppSettings {
             self.capture.enabled = true;
             self.migrations.push(ANNOTATE_DEFAULT_MIGRATION.into());
         }
-        self.migrate_screenshot_timer();
+        self.migrate_screenshot_defaults();
     }
 
     /// The two retired summary switches become `meetings.summaries` once.

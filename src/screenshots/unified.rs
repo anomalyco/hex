@@ -7,7 +7,6 @@ use super::picker::{Chord, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
-use crate::rune_ui::capture_capsule::picker::FrozenDisplay;
 use crate::rune_ui::capture_capsule::picker::unified::{
     AnnotateAim, Bar, BarAction, RecordOptions, resolve_window_under_pointer,
 };
@@ -36,27 +35,43 @@ pub(super) fn open_record() -> bool {
 /// Stages picker session `id` on the main thread, transitioning `FRONT` from
 /// `PickerAsking` to `PickerReady` at the moment the session configures so keys
 /// and Shift cannot fire against an invisible picker.
-pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool) {
+pub(super) fn stage_session(
+    id: u64,
+    opened: std::time::Instant,
+    fast_path: bool,
+    delay: u32,
+    opening: super::freeze::Opening,
+) {
+    let frames = opening.frames();
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
     overlays
         .picker
-        .open_session_with(id, opened, fast_path, move || {
+        .open_session_with(id, opened, fast_path, frames, move || {
             let mut state = super::front();
-            let is_unified = crate::labs::unified_capture();
             let annotate = can_capture();
-            let PermissionOutcome::Allowed(intent) =
-                state.picker_permission(id, true, is_unified, annotate)
-            else {
-                return None;
+            let intent = match state.stage_picker(
+                id,
+                crate::labs::unified_capture(),
+                annotate,
+                delay,
+                opening,
+            ) {
+                PermissionOutcome::Allowed(intent) => intent,
+                PermissionOutcome::Stale => return None,
+                PermissionOutcome::Denied => {
+                    drop(state);
+                    tracing::warn!("could not freeze the screenshot picker displays");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                    return None;
+                }
             };
+            let is_unified = state.is_unified();
             super::shift::set_dragging(false);
             OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
-                let still = settings.for_still();
-                state.configure_still(still.timer_seconds, still.freeze_screen);
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
@@ -74,9 +89,8 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         system_audio: settings.record_system_audio,
                         over: false,
                         act,
-                        timer_seconds: still.timer_seconds,
+                        timer_seconds: delay,
                         timer_armed: false,
-                        freeze_display: still.freeze_screen.then_some(freeze_display),
                     }),
                     crate::desktop::i18n::tr("Full screen"),
                 )
@@ -99,29 +113,6 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             }
             Some((intent.mode.into_mode(), screen_label, bar))
         });
-}
-
-/// Freezes `display_id` for picker session `id`, so the picker shows the
-/// pixels the shot will save. Arming the timer switches back to a live shot.
-fn freeze_display(id: u64, display_id: u32, frame: [f64; 4]) -> u64 {
-    let Some(overlays) = super::OVERLAYS.get() else {
-        return 0;
-    };
-    // Serialize registration with picker_take/cancel. A late placement
-    // callback must never retain a screen after its session closed.
-    let front = super::front();
-    if !front.picker_current(id) {
-        return 0;
-    }
-    let picker = overlays.picker.clone();
-    super::freeze::start(
-        id,
-        display_id,
-        frame,
-        move |token, display_id, frame, pixels| {
-            picker.set_frozen_if(id, token, FrozenDisplay::new(display_id, frame, pixels));
-        },
-    )
 }
 
 pub(super) fn spawn_microphone_load(id: u64) {
@@ -318,21 +309,20 @@ pub(super) fn capture_full_screen() {
     let (purpose, target, timing, frozen) = {
         let mut state = super::front();
         let timing = state.timing();
+        let display = super::OVERLAYS
+            .get()
+            .and_then(|o| o.picker.display_target());
+        let target = display
+            .map(|d| d.target)
+            .unwrap_or_else(|| CaptureTarget::Display {
+                at: scrawl_capture::screens::pointer().unwrap_or_default(),
+            });
+        let frozen = state.frozen_pick(target, display);
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };
         super::shift::set_dragging(false);
         dock(None);
-        let target = super::OVERLAYS
-            .get()
-            .and_then(|o| o.picker.display_target())
-            .unwrap_or_else(|| CaptureTarget::Display {
-                at: scrawl_capture::screens::pointer().unwrap_or_default(),
-            });
-        // Take the frame before `close_session` cancels the session.
-        let frozen = (timing == super::picker::Timing::Frozen)
-            .then(|| super::freeze::take(id, target))
-            .flatten();
         super::close_session(id);
         (purpose, target, timing, frozen)
     };
