@@ -313,6 +313,9 @@
     <string name="key_vibration_detail">Vibriert bei Tastendrücken in der eingestellten Stärke statt der des Telefons. Folgt „Haptik“ in Hex und dem Berührungsfeedback von Android</string>
     <string name="key_vibration_unsupported">Auf diesem Telefon lässt sich die Vibrationsstärke nicht ändern, daher behalten die Tasten das Standard-Tippen</string>
     <string name="key_vibration_percent">%1$d%%</string>
+    <string name="custom_height">Eigene Höhe</string>
+    <string name="custom_height_detail" formatted="false">Stellt die Höhe der Tasten in 1-%-Schritten statt mit den Stufen von „Höhe“ ein, um eine andere Tastatur genau zu treffen</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <string name="key_colors">Tastenfarben</string>
     <string name="key_color">Farbe</string>
     <string name="key_color_black">Schwarz</string>

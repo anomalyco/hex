@@ -165,6 +165,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val languageList = automaticChoices.joinToString(stringResource(R.string.language_list_separator)) { it.label }
     val selectedLayout = remember(revision) { typing.layout?.takeIf { !it.labs || (it == Spoken.Arabic && typing.arabicLayout) } }
     val height = remember(revision) { typing.height }
+    // Labs › Keyboard › Custom height: its percent stands in for Height's step while it is on.
+    val customHeight = remember(revision) { if (typing.customHeight) typing.customHeightPercent else null }
     val style = remember(revision) { speech.style }
     val translate = remember(revision) { speech.translation }
     val translatable = remember(revision, LocalConfiguration.current) { speech.translatable }
@@ -446,7 +448,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Entry(stringResource(R.string.settings_keyboard_layout),
                                 if (selectedLayout == null) stringResource(R.string.settings_layout_follows, automatic.label) else null,
                                 selectedLayout?.label ?: stringResource(R.string.settings_automatic), { open(Page.Layout) })
-                            Rule(); Entry(stringResource(R.string.settings_keyboard_height), value = stringResource(height.label), action = { open(Page.Height) })
+                            Rule(); Entry(stringResource(R.string.settings_keyboard_height),
+                                value = if (customHeight != null) stringResource(R.string.custom_height_percent, customHeight) else stringResource(height.label),
+                                action = { open(Page.Height) })
                             Rule(); Toggle(stringResource(R.string.settings_auto_capitalisation), stringResource(R.string.settings_auto_capitalisation_detail),
                                 autoCapitalize) { typing.autoCapitalize = it }
                             Rule(); Toggle(stringResource(R.string.settings_autocorrect), stringResource(R.string.settings_autocorrect_detail), autocorrect) { typing.autocorrect = it }
@@ -813,6 +817,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // Labs › Keyboard › Keypress vibration strength: off, typing taps are the phone's usual tap.
                                 KeyVibrationRows(typing, revision)
                                 Rule()
+                                // Labs › Keyboard › Custom height: off, the keys are Settings › Keyboard › Height's step.
+                                CustomHeightRows(typing, revision)
+                                Rule()
                                 // Labs › Keyboard › Key colors: iPhone Hex's key themes, the keys only. Off, the keys are
                                 // Automatic's whatever Color says; the choice is kept for the next time it is on.
                                 Toggle(stringResource(R.string.key_colors), null, keyColors) { typing.keyColors = it }
@@ -836,11 +843,17 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                     }
-                    // Gboard's list of heights, Normal in the middle; the keyboard changes the next time it opens.
+                    // Gboard's list of heights, Normal in the middle; the keyboard changes the next time it opens. With Labs ›
+                    // Keyboard › Custom height on, a step moves its slider there, and the step at its percent is ticked.
                     Page.Height -> Card {
                         KeyboardHeight.entries.forEachIndexed { i, it ->
                             if (i != 0) Rule()
-                            Entry(stringResource(it.label), value = if (it == height) "✓" else "", action = { typing.height = it; open(Page.Keyboard) })
+                            val ticked = if (customHeight != null) it.percent == customHeight else it == height
+                            Entry(stringResource(it.label), value = if (ticked) "✓" else "", action = {
+                                typing.height = it
+                                if (customHeight != null) typing.customHeightPercent = it.percent
+                                open(Page.Keyboard)
+                            })
                         }
                     }
                     Page.KeyColors -> Card {

@@ -16,14 +16,33 @@ internal enum class KeyboardHeight(val key: String, val share: Float) {
     ExtraTall("extra_tall", 1.25f);
 
     /** [rows] at this height: the step scaled, the gap under the keys kept. */
-    fun of(rows: RowSize): RowSize {
-        val pitch = rows.pitch * share
-        return RowSize(pitch, pitch - rows.gap)
-    }
+    fun of(rows: RowSize): RowSize = scaled(rows, share)
+
+    /** This step on Labs › Keyboard › Custom height's slider. */
+    val percent: Int get() = Math.round(share * 100)
 
     companion object {
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Normal
+
+        /** [rows] with their step at [share] of the screen's, the gap under the keys kept. */
+        fun scaled(rows: RowSize, share: Float): RowSize {
+            val pitch = rows.pitch * share
+            return RowSize(pitch, pitch - rows.gap)
+        }
     }
+}
+
+/** Labs › Keyboard › Custom height (#4077): Settings › Keyboard › Height in steps of 1% instead of Gboard's old
+ * named steps, from Extra short's 75% to Extra tall's 125% of Normal, for a height between two of them (Gboard 18.6
+ * on a 384 dp Galaxy S23 Ultra measured 53 dp rows, 105% of Normal's 50.3). The rows change as at a named step:
+ * the gaps between them stay. */
+internal object CustomHeight {
+    const val MIN = 75
+    const val MAX = 125
+    const val STEP = 1
+
+    /** [percent] on the slider: kept inside its range. */
+    fun clamp(percent: Int) = percent.coerceIn(MIN, MAX)
 }
 
 /** Labs › Keyboard › Hold delay: how long a key is held before its accents or symbols show, and the space bar before
@@ -60,9 +79,10 @@ internal enum class HoldDelay(val key: String, val millis: kotlin.Long) {
     }
 }
 
-/** The rows one keyboard view was built with: this screen's ([KeyRows]) at [height]. */
-internal class KeySize private constructor(val height: KeyboardHeight, val rows: RowSize) {
+/** The rows one keyboard view was built with: this screen's ([KeyRows]) with their step at [share] of it (Settings ›
+ * Keyboard › Height's step, or Labs › Keyboard › Custom height's percent). */
+internal class KeySize private constructor(val share: Float, val rows: RowSize) {
     companion object {
-        fun of(resources: Resources, height: KeyboardHeight) = KeySize(height, height.of(KeyRows.of(resources)))
+        fun of(resources: Resources, share: Float) = KeySize(share, KeyboardHeight.scaled(KeyRows.of(resources), share))
     }
 }
