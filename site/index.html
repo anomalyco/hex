@@ -30,10 +30,10 @@
           if (click.target !== document.documentElement) return
           removeEventListener("click", pass, true)
           change.skipTransition()
-          change.finished.finally(() => document.elementFromPoint(click.clientX, click.clientY)?.click())
+          { const after = () => document.elementFromPoint(click.clientX, click.clientY)?.click(); change.finished.then(after, after) }
         }
         addEventListener("click", pass, true)
-        change.finished.finally(() => removeEventListener("click", pass, true))
+        { const done = () => removeEventListener("click", pass, true); change.finished.then(done, done) }
       })
     </script>
     <!-- Hold the first frame (and the transition's new snapshot) until the
@@ -74,10 +74,10 @@
     <meta name="twitter:image" content="__ORIGIN__/og.png?v=6" />
     <meta name="twitter:image:alt" content="The Hex app icon beside the words: Hex. Local voice dictation for Mac, Windows, Linux, iOS, and Android." />
     <link rel="canonical" href="__ORIGIN__/" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">
-    <link rel="icon" type="image/svg+xml" href="/favicon-dark.svg?v=20261208b" media="(prefers-color-scheme: dark)">
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=20261208b" media="(prefers-color-scheme: light)">
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261215concentric" media="(prefers-color-scheme: light)">
+    <link rel="icon" type="image/svg+xml" href="/favicon-dark.svg?v=20261215concentric" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=20261215concentric" media="(prefers-color-scheme: light)">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32-dark.png?v=20261215concentric" media="(prefers-color-scheme: dark)">
     <!-- The mono face (OpenMono, public/fonts/). Its Regular is asked for with the page: the install rows' commands
          are in the first screen. -->
     <link rel="preload" as="font" type="font/woff2" crossorigin href="%BASE_URL%fonts/openmono-400-basic.woff2" />

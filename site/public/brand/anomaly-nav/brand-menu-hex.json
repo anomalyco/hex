@@ -10,7 +10,7 @@
    "ink": "black",
    "label": "Logo · Light SVG",
    "says": "Copy the logo for light grounds as SVG",
-   "file": "hex-logo-1024-light.svg",
+   "file": "hex-logo-1024-light.svg?v=20261215concentric",
    "ratio": 0.8659
   },
   {
@@ -18,7 +18,7 @@
    "ink": "black",
    "label": "Lockup · Light SVG",
    "says": "Copy the lockup for light grounds as SVG",
-   "file": "hex-lockup-256-light.svg",
+   "file": "hex-lockup-256-light.svg?v=20261215concentric",
    "ratio": 2.5741
   },
   {
@@ -26,7 +26,7 @@
    "ink": "white",
    "label": "Logo · Dark SVG",
    "says": "Copy the logo for dark grounds as SVG",
-   "file": "hex-logo-1024-dark.svg",
+   "file": "hex-logo-1024-dark.svg?v=20261215concentric",
    "ratio": 0.8659
   },
   {
@@ -34,7 +34,7 @@
    "ink": "white",
    "label": "Lockup · Dark SVG",
    "says": "Copy the lockup for dark grounds as SVG",
-   "file": "hex-lockup-256-dark.svg",
+   "file": "hex-lockup-256-dark.svg?v=20261215concentric",
    "ratio": 2.5741
   }
  ]

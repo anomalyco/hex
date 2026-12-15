@@ -64,7 +64,7 @@ test("every generated page carries the shared header and footer exactly once", (
     expect({ path, privacy: html.split(`All rights reserved. · <a href="/hex/privacy"${path === PRIVACY_PATH ? ' aria-current="page"' : ""}>Privacy</a>`).length - 1 }).toEqual({ path, privacy: 1 })
     // No page keeps a row of links the footer repeats: the phone pages have none, a lab keeps its way to every lab.
     if (path === IPHONE_PATH || path === ANDROID_PATH || path === PRIVACY_PATH) expect({ path, row: html.includes('<section class="about">') }).toEqual({ path, row: false })
-    if (path.startsWith(`${INDEX_PATH}/`)) expect(html).toContain(`<a href="${INDEX_PATH}">Every lab</a></p>\n</section>`)
+    if (path.startsWith(`${INDEX_PATH}/`)) expect(html).toContain(`<p><a href="${INDEX_PATH}">Browse Labs</a></p>\n</section>`)
   }
   expect(HOME.split(ANOMALY_NAV).length - 1).toBe(1)
   expect(HOME.split(siteFooter()).length - 1).toBe(1)
@@ -134,6 +134,6 @@ test("the logo's menu: every page loads its script after the kit's, and the lock
   const manifest = JSON.parse(read("./public/brand/anomaly-nav/brand-menu-hex.json")) as { ink: boolean; rows: { kind: string; ink: string; file: string }[] }
   expect(manifest.ink).toBe(false)
   expect(manifest.rows.map((row) => `${row.ink} ${row.kind}`)).toEqual(["black logo", "black lockup", "white logo", "white lockup"])
-  for (const row of manifest.rows) expect(read(`./public/brand/${row.file}`)).toStartWith("<svg")
+  for (const row of manifest.rows) expect(read(`./public/brand/${row.file.split("?")[0]}`)).toStartWith("<svg")
   for (const file of ["anomaly-brand-menu.js", "anomaly-brand-menu.css"]) expect(read(`./public/brand/anomaly-nav/${file}`).length).toBeGreaterThan(0)
 })

@@ -29,9 +29,21 @@
    --hero-spare   about how much height is then left over what stands over the panel (the header, the head's room,
                   and the line and the paragraph with the least gaps: longer on a narrow window, where the key
                   stands over the words and the paragraph takes three lines).
-   --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of that. Both pages'
-                  heads start there, so they stand at one place across the switch. (src/styles.css shares out the
-                  rest of the spare height exactly, between the gaps under the head.)
+   --head-room    THE HEAD'S SIZE, one length for both pages' heads (the home page's row for its head is 0.625 of
+                  it and its head's ink 0.5625 of it; the Meetings head is drawn as tall). It is as large as both
+                  first screens have room for: 58 % of the window's width at most (15rem on a phone), and no
+                  more than leaves the clear space over the head, the home page's whole install panel and the
+                  Meetings page's button on the first screen (--head-fit, below). On a window too short for that
+                  it is what it was (46.5 % of the height) less what the clear space over it takes
+                  (--head-floor), so the panel shows as much as it did. Never under 13rem, never over 29rem.
+   --head-clear   the least clear space between the foot of the Dictation / Meetings switch and the head's ink:
+                  5 % of the window's height, 32 px at least (a window 640 px high and shorter), 48 px at most
+                  (960 px and taller). --switch-foot is where the switch ends, from the window's top (it is
+                  lower on a wide window than on a phone, where it is in the top row).
+   --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of the spare height,
+                  and never less than the clear space asks (--hero-top-least). Both pages' heads start there,
+                  so they stand at one place across the switch. (src/styles.css shares out the rest of the
+                  spare height exactly, between the gaps under the head.)
    --hero-air     the most the gap under the head may take (on the home page, with the gap between the key and the
                   words where the key stands over them): it stops growing there, and on a taller window what
                   follows comes directly. 36 px on a wide window (what a desktop has at 1304 x 871), more as the
@@ -41,13 +53,82 @@
   --hero-foot: clamp(2rem, 1rem + 4vw, 4.5rem);
   --peek-from: clamp(480px, 700px - 15vw, 640px);
   --peek: clamp(0px, (var(--screen) - var(--peek-from)) * 1.5, 10rem + var(--hero-foot));
-  --hero-spare: max(
-    0px,
-    var(--screen) - var(--peek) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - clamp(13rem, min(54vw, 46.5vh), 26rem) * 0.625 -
-      clamp(13rem, 20rem - 9vw, 18rem)
+  /* From the foot of the header to where the home page's panel is to start, and that less the rule's own reckoning
+     of what stands under the head (which --hero-top is three tenths of, once the head's row is off it). */
+  --hero-reach: calc(var(--screen) - var(--peek) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  --hero-rest: calc(var(--hero-reach) - clamp(13rem, 20rem - 9vw, 18rem));
+  /* The home page's headline (its size, and the key's unit) and the step from its paragraph to its panel; what
+     stands under the head there at its least (the hero's half rem, the key in the line, the line's foot, the
+     paragraph's two lines, the step), and on the Meetings page (a rem, the headline's two lines, the paragraph's
+     two, the button and its room, the foot). */
+  --line-f: clamp(2.65rem, 6.5vw, 5.5rem);
+  --line-k: clamp(0.75rem, calc(var(--line-f) / 5.5), 1rem);
+  --hero-step: clamp(2rem, 1.2rem + 2.1vw, 3rem);
+  --head-under: calc(
+    0.5rem + var(--line-k) * 6.875 + max(0.25rem, calc(var(--line-f) * 0.963 - var(--line-k) * 3.4375)) +
+      clamp(1rem, 1.45vw, 1.12rem) * 3.3 + var(--hero-step)
   );
-  --hero-top: calc(0.5rem + var(--hero-spare) * 0.3);
+  --head-under-meetings: calc(
+    1rem + clamp(2.3rem, 6.2vw, 4.6rem) * 1.96 + 1.15rem + clamp(1rem, 1.65vw, 1.18rem) * 2 * var(--meet-lines, 2) + 5.15rem +
+      max(3rem, var(--hero-foot))
+  );
+  /* The clear space over the head: the head's ink starts no nearer the switch's foot than --head-clear, so its
+     top is at least --hero-top-least under the header's foot. (The ink starts 2 px over the box's reckoned top.) */
+  --switch-foot: 58.5px;
+  --head-clear: clamp(2rem, 5vh, 3rem);
+  --hero-top-least: max(0.5rem, var(--switch-foot) + var(--head-clear) + 2px - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  /* The most the head's room can be with everything under it in its place: on the home page, the whole install
+     panel and the room under it on the first screen (--hero-whole: where the panel then starts); on the Meetings
+     page, the button and its foot in the stage. Under the header there is the head's top, the head's row, and
+     half a rem of air. The head's top goes up as the head grows (--hero-top), so each page gives two lines: one
+     where the top is at its least, one where there is spare height over the head. (The Meetings head's box, from
+     its ink's top to its foot, is 0.595 of the room.) */
+  --hero-whole: calc(var(--screen) - 10rem - var(--hero-foot) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  --head-fit: min(
+    (var(--hero-whole) - var(--head-under) - var(--hero-top-least) - 0.5rem) / 0.625,
+    (var(--hero-whole) - var(--head-under) - 1rem - var(--hero-rest) * 0.3) / 0.4375,
+    (max(34rem, var(--screen)) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-under-meetings) - var(--hero-top-least) - 0.5rem) / 0.595,
+    (max(34rem, var(--screen)) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-under-meetings) - 1rem - var(--hero-rest) * 0.3) / 0.4075
+  );
+  /* Where that is less than the head was (a window too short for the whole panel): the head as it was (--head-was:
+     46.5 % of the height, within the width's most), less what the clear space over it now takes from its row;
+     what is under it stays where it was. */
+  --head-wide: max(58vw, 15rem);
+  --head-was: min(var(--head-wide), 46.5vh);
+  --head-floor: calc(
+    var(--head-was) - max(0px, var(--hero-top-least) - 0.5rem - max(0px, var(--hero-rest) - var(--head-was) * 0.625) * 0.3) / 0.625
+  );
+  /* The size of the original Meetings head (the one on dev before this refresh): its box was clamp(9rem, min(30vw, 34vh), 19rem)
+     wide and its ink 0.9445 of that high: 280 px at 1304 x 871, 246 at 1366 x 768, 286 at 1440 x 900, 136 on a phone. Both heads
+     now match it. This head's ink is 0.5625 of the room, so its room is the box's 1.679. It is never smaller than the room above
+     (so a tablet or phone, where this page's head is already larger, keeps its size) and not held to what fits: what is under the
+     head moves down. */
+  --head-original: calc(clamp(9rem, min(30vw, 34vh), 19rem) * 1.679);
+  --head-room: max(clamp(13rem, max(var(--head-floor), min(var(--head-wide), var(--head-fit))), 29rem), var(--head-original));
+  --hero-spare: max(0px, var(--hero-rest) - var(--head-room) * 0.625);
+  --hero-top: max(var(--hero-top-least), 0.5rem + var(--hero-spare) * 0.3);
   --hero-air: clamp(2.25rem, 20rem - 40vw, 8rem);
+  /* The Dictation headline's line box in its inline-key layout (src/styles.css): where its copy starts, how much
+     height the first screen gives the copy, and how far the copy's flexible lead pushes the line down (up to
+     --hero-air). --line-content mirrors .hero__copy's --copy-content there (the line, its foot and a two-line
+     paragraph); where the paragraph takes three lines (39rem and narrower) --line-extra adds the third.
+     --hero-cap-top is the visible top of the Dictation headline's first-line capitals ("S" of "Speak."): the line
+     box's top, plus the key's 3.4375 units to the line's middle, less 0.373 em of the headline's type. The Meetings
+     headline puts its own first-line cap top there (0.115 of its type under its line box's top, in its 0.98 line),
+     so the two headlines sit on one cap line wherever the key is in the line. */
+  --hero-copy-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + var(--head-room) * 0.625 + 0.5rem);
+  --line-content: calc(
+    var(--line-k) * 6.875 + max(0.25rem, calc(var(--line-f) * 0.963 - var(--line-k) * 3.4375)) +
+      clamp(1rem, 1.45vw, 1.12rem) * 3.3
+  );
+  --line-extra: 0px;
+  --hero-line-top: calc(
+    var(--hero-copy-top) + max(0px, min(var(--screen) - var(--peek) - var(--hero-step) - var(--hero-copy-top),
+      var(--line-content) + var(--hero-air)) - var(--line-content) - var(--line-extra))
+  );
+  --hero-cap-top: calc(var(--hero-line-top) + var(--line-k) * 3.4375 - var(--line-f) * 0.373);
+  --meet-cap: calc(clamp(2.3rem, 6.2vw, 4.6rem) * 0.115);
+  --meet-h1-top: calc(var(--hero-cap-top) - var(--meet-cap));
 }
 
 @supports (height: 1svh) {
@@ -56,12 +137,58 @@
   }
 }
 
-/* The Meetings page (its stage is one window high): its head starts where the Dictation head starts, and the height
-   that is spare goes between its head and its headline, up to --hero-air; its headline, its paragraph and its
-   button keep their own steps, and what is spare beyond that is under the button, at the stage's foot. (Its own
-   style.css puts the headline by the Dictation headline's old place, which this replaces.) */
+/* (A short wide window: the home page's headline is smaller. A phone: its key stands over the words and its
+   paragraph takes three lines; the Meetings paragraph takes three too.) */
+@media (max-height: 46rem) and (min-width: 40rem) {
+  :root {
+    --line-f: clamp(2.65rem, 6.5vw, 3.4rem);
+  }
+}
+
+@media (max-width: 39rem) {
+  :root {
+    --line-extra: 1.35rem;
+  }
+}
+
+@media (max-width: 30rem) {
+  :root {
+    --head-under: calc(0.5rem + 0.9rem * 6.875 + 0.625rem + 2.65rem * 1.504 + 4.65rem + var(--hero-step));
+  }
+}
+
+@media (max-width: 25rem) {
+  :root {
+    --meet-lines: 3;
+  }
+}
+
+/* (Where the switch ends: in the top row at 640 px and narrower, and smaller at 430 px and narrower; its rules are
+   below.) */
+@media (max-width: 40rem) {
+  :root {
+    --switch-foot: 46.5px;
+  }
+}
+
+@media (max-width: 26.875rem) {
+  :root {
+    --switch-foot: 43px;
+  }
+}
+
+/* The Meetings page (its stage is one window high): its head is the Dictation head's size (--head-room) and starts
+   where the Dictation head starts. Where the Dictation key is in the line, the spacer before its headline puts the
+   first-line cap top on --hero-cap-top; on a phone the spacer takes the spare height between head and headline, up to
+   --hero-air. Its headline, its paragraph and its button keep their own steps, and what is spare beyond that is under
+   the button, at the stage's foot. (Its own style.css puts the headline by the Dictation headline's old place, which
+   this replaces.) */
 html main#page.page {
-  --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top));
+  --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + 1px);
+  /* (Its head's box is 0.664 of the Dictation head's box wide: then the two heads' ink is one height, to a
+     pixel or two; the pixel over this is its rim's glow.) */
+  --d-room: var(--head-room);
+  --bean: calc(var(--head-room) * 0.9 * 0.664);
 }
 
 html #page > .hero {
@@ -73,10 +200,23 @@ html #page > .hero > .hero__bean {
 }
 
 html #page > .hero::before {
-  flex: 1 0 1rem;
+  /* The Meetings headline's first-line cap top stands level with the Dictation headline's (--hero-cap-top): the
+     spacer takes the height that puts the h1 there, between the head and the headline. (On a phone, where the key
+     stands over the words, it keeps its flexible share, above.) */
+  flex: 0 0 auto;
+  height: calc(var(--meet-h1-top) - (var(--d-ink-top) + var(--bean) * 0.9825 - 0.55px));
   order: 1;
-  max-height: calc(1rem + var(--hero-air));
   content: "";
+}
+
+/* (A phone: the Dictation key stands over the words, so the two line layouts are not shared; the Meetings spacer
+   keeps its flexible share between the head and the headline.) */
+@media (max-width: 30rem) {
+  html #page > .hero::before {
+    flex: 1 0 2rem;
+    height: auto;
+    max-height: calc(1rem + var(--hero-air));
+  }
 }
 
 html #page > .hero > h1 {

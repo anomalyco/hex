@@ -1814,8 +1814,8 @@ button.download:hover {
 .page {
   /* The head's room is what the row under the header is sized by; the head is
      nine tenths of it, from the same top, so a tenth of the head's height is
-     air between it and the headline. */
-  --head-room: clamp(13rem, min(54vw, 46.5vh), 26rem);
+     air between it and the headline. (--head-room is public/switch.css's: one
+     size for this head and the Meetings head.) */
   --head-box: calc(var(--head-room) * 0.9);
   /* From the foot of the header (its padding and its 2rem row) to the head's ink. */
   --head-top: var(--hero-top, 0.5rem);
@@ -1861,10 +1861,6 @@ button.download:hover {
      phone, 96 px on a wide window). The panel keeps no room for a taller platform: what is under it moves when
      the platform changes, as the panel's height eases.
    The lengths under this are the least each gap can be. */
-.page {
-  --hero-step: clamp(2rem, 1.2rem + 2.1vw, 3rem);
-}
-
 .hero {
   gap: var(--hero-step);
   padding-top: 0.5rem;
@@ -1872,9 +1868,10 @@ button.download:hover {
 }
 
 .hero__copy {
-  /* The headline's size and the key's unit (the line's and the key's lengths are multiples of them). */
-  --f: clamp(2.65rem, 6.5vw, 5.5rem);
-  --k: clamp(0.75rem, calc(var(--f) / 5.5), 1rem);
+  /* The headline's size and the key's unit (the line's and the key's lengths are multiples of them; public/switch.css
+     has them, with --hero-step, because the head's size is reckoned from what stands under the head). */
+  --f: var(--line-f);
+  --k: var(--line-k);
   /* (What is in the copy: the key in the line, the line's foot and the paragraph's two lines.) */
   --copy-content: calc(
     var(--k) * 6.875 + max(0.25rem, calc(var(--f) * 0.963 - var(--k) * 3.4375)) + clamp(1rem, 1.45vw, 1.12rem) * 3.3
@@ -2008,12 +2005,6 @@ button.download:hover {
 .page[data-key-exploded] .hero__line .keycap,
 .hero__line .keycap[data-gone] {
   display: none;
-}
-
-@media (max-height: 46rem) and (min-width: 40rem) {
-  .hero__copy {
-    --f: clamp(2.65rem, 6.5vw, 3.4rem);
-  }
 }
 
 /* 480 px and narrower: the line with the key in it no longer fits in one row
