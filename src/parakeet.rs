@@ -1359,7 +1359,8 @@ impl Parakeet {
     /// them out, and the next run pays to bring them back. A prewarm pays that
     /// before the audio arrives, and is skipped right after another run.
     pub(crate) fn prewarm(&mut self) -> Result<()> {
-        if self.session.ran_recently() {
+        // Apple silicon has no discrete GPU to power down between runs.
+        if self.session.ran_recently(false) {
             return Ok(());
         }
         let started = Instant::now();
