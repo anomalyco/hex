@@ -698,8 +698,8 @@ struct Recording {
     /// This capture already logged why it has no live stream, so the retry
     /// on every audio chunk never repeats it.
     stream_refusal_logged: bool,
-    /// This capture already asked the engine to warm an idle model.
-    prewarm_sent: bool,
+    /// When this capture last asked the engine to warm an idle model.
+    prewarm_sent: Option<std::time::Instant>,
     pub(super) limit_reached: bool,
     limit_notified: bool,
     /// Whether this recording's stream should show the live text plate,
@@ -773,7 +773,7 @@ impl Recording {
             pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
-            prewarm_sent: false,
+            prewarm_sent: None,
             limit_reached: false,
             limit_notified: false,
             show_live_text: false,
@@ -1354,8 +1354,15 @@ impl DictationCapture {
         // since before a sleep or a long pause warms while the user speaks,
         // not after they stop (#3718). On macOS ggml lets Metal weights go
         // after about three minutes idle, so the first dictation after a
-        // break paid over a second to bring them back (#3961).
-        if !std::mem::replace(&mut recording.prewarm_sent, true) {
+        // break paid over a second to bring them back (#3961). The ask
+        // repeats every few seconds while recording: a discrete GPU can
+        // suspend itself after about 8 s idle and take 2 s to resume, so a
+        // long offline recording keeps it awake until release (#4045). The
+        // engine skips a repeat on a model that ran recently, and a live
+        // stream ignores it.
+        let now = std::time::Instant::now();
+        if crate::transcription::gguf_session::prewarm_due(recording.prewarm_sent, now) {
+            recording.prewarm_sent = Some(now);
             engine.prewarm();
         }
         if recording.pause_chunks.is_some()
