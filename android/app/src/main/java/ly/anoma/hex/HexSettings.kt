@@ -104,6 +104,7 @@ internal val HoldDelay.label get() = when (this) {
     HoldDelay.Short -> R.string.hold_delay_short
     HoldDelay.Default -> R.string.hold_delay_default
     HoldDelay.Long -> R.string.hold_delay_long
+    HoldDelay.Custom -> R.string.hold_delay_custom
 }
 
 /** A Labs › Keyboard › Hold space choice's name. */
@@ -683,7 +684,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 // Labs › Keyboard › Hold delay: Default is today's timing, so it is the lab off.
                                 Entry(stringResource(R.string.hold_delay), stringResource(R.string.hold_delay_detail),
-                                    value = stringResource(holdDelay.label), action = { open(Page.HoldDelays) })
+                                    value = if (holdDelay == HoldDelay.Custom) stringResource(R.string.hold_delay_millis, typing.holdKeysMillis)
+                                        else stringResource(holdDelay.label), action = { open(Page.HoldDelays) })
                                 Rule()
                                 // Labs › Keyboard › Hold space: Change language is what a hold has always done, so it is the lab off.
                                 Entry(stringResource(R.string.hold_space), stringResource(R.string.hold_space_detail),
@@ -847,13 +849,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Entry(stringResource(it.label), value = if (it == keyColor) "✓" else "", action = { typing.keyColor = it; open(Page.Labs) })
                         }
                     }
-                    Page.HoldDelays -> Card {
-                        HoldDelay.entries.forEachIndexed { i, it ->
-                            if (i != 0) Rule()
-                            Entry(stringResource(it.label), stringResource(R.string.hold_delay_millis, it.millis),
-                                value = if (it == holdDelay) "✓" else "", action = { typing.holdDelay = it; open(Page.Labs) })
-                        }
-                    }
+                    Page.HoldDelays -> HoldDelayPage(typing, revision, holdDelay) { open(Page.Labs) }
                     Page.Holds -> Card {
                         HoldSpace.entries.forEachIndexed { i, it ->
                             if (i != 0) Rule()

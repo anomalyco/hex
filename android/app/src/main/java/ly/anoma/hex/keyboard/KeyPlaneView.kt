@@ -286,7 +286,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     }
                     v.isPressed = true; cursorSlide = null; spaceGesture.down(x, y, e.eventTime)
                     spacePoint = KeyPoint((v.left + x).toDouble(), (bottom.top - rows.top + y).toDouble())
-                    if (!searching) postDelayed(holdSpace, ime.feedback.holdDelay.space(ViewConfiguration.getLongPressTimeout().toLong()))
+                    if (!searching) postDelayed(holdSpace, ime.feedback.holdSpaceMillis(ViewConfiguration.getLongPressTimeout().toLong()))
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val idx = e.findPointerIndex(spacePointer)
@@ -992,7 +992,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                             // Labs › Keyboard › Click when a hold opens: the press's click, felt as the options appear.
                             if (ime.feedback.holdClick && ime.feedback.haptics) tap(context, true, Tap.Press, ime.feedback.vibrationPercent)
                         }
-                        postDelayed(pendingAccents!!, ime.feedback.holdDelay.millis)
+                        postDelayed(pendingAccents!!, ime.feedback.holdKeysMillis)
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {

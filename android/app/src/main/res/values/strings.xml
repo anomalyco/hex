@@ -231,6 +231,7 @@
     <string name="hold_delay_short">Short</string>
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>
+    <string name="hold_delay_custom">Custom</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji search</string>
     <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
