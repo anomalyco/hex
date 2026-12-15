@@ -754,6 +754,21 @@ class InsertionTest {
         for (step in KeyboardHeight.entries) assertEquals(rows.gap, step.of(rows).gap, 0.001f)
         assertEquals(rows, KeyboardHeight.Normal.of(rows))
     }
+    @Test fun customHeightSpansTheNamedStepsInWholePercents() {
+        // Labs › Keyboard › Custom height (#4077): every named step is on the slider, at its ends Extra short and tall.
+        assertEquals(KeyboardHeight.ExtraShort.percent, CustomHeight.MIN)
+        assertEquals(KeyboardHeight.ExtraTall.percent, CustomHeight.MAX)
+        assertEquals(listOf(75, 83, 92, 100, 108, 117, 125), KeyboardHeight.entries.map { it.percent })
+        assertEquals(CustomHeight.MIN, CustomHeight.clamp(10))
+        assertEquals(CustomHeight.MAX, CustomHeight.clamp(400))
+        assertEquals(105, CustomHeight.clamp(105))
+        // Gboard 18.6 on a 384 dp phone: 53 dp rows over Normal's 50.3, the 10 dp gap kept.
+        val rows = KeyRows.of(384f, landscape = false)
+        val gboard = KeyboardHeight.scaled(rows, 1.05f)
+        assertEquals(52.8f, gboard.pitch, 0.1f)
+        assertEquals(rows.gap, gboard.gap, 0.001f)
+        for (step in KeyboardHeight.entries) assertEquals(step.of(rows), KeyboardHeight.scaled(rows, step.share))
+    }
     @Test fun heldKeysOfferGboardsOptions() {
         assertEquals(listOf("3", "e", "è", "é"), LetterFeedback.holds('e', "en", KeyboardLetters.digit(0, 2)).take(4))
         assertEquals(listOf("1"), LetterFeedback.holds('q', "en", KeyboardLetters.digit(0, 0)))
