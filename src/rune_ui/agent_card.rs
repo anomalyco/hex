@@ -129,7 +129,7 @@ pub(super) struct AgentCard {
     copied: Option<Copied>,
     /// Confirmation timer for `copied`.
     copy_timer: rune_kit::CopyButtonState,
-    /// Labs › New settings layout: the prompt the finished setup shows.
+    /// Labs › New settings window: the prompt the finished setup shows.
     pick: Option<Prompt>,
     error: Option<String>,
     cli_error: Option<String>,

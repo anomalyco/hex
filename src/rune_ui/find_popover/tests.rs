@@ -371,7 +371,7 @@ fn annotate_only_lists_when_the_store_has_its_card() {
     assert!(!entries(&rt.state).iter().any(|e| e.link == lab));
 }
 
-/// The sidebar's field, with Labs › Inline settings search in sidebar on.
+/// The sidebar's field, with Labs › New settings window on.
 fn sidebar_runtime() -> Runtime<Ui> {
     let mut rt = runtime("mac-sidebar-search-idle");
     rt.frame(0.0);
@@ -395,7 +395,7 @@ fn the_sidebar_field_takes_command_f_and_its_results_replace_the_navigation() {
             .find(|e| e.path.ends_with("/sidebar-result-0"))
             .and_then(|e| e.label.clone())
             .as_deref(),
-        Some("Microphone, Audio")
+        Some("Microphone, Microphone")
     );
     // The first Escape clears, the next leaves the field.
     send(&mut rt, Key::Escape);

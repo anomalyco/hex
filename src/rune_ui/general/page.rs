@@ -47,7 +47,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     section(p, "history", tr("History"), history_rows(ui, p, layer))
 }
 
-/// [`history_section`]'s rows, which Labs › New settings layout places itself.
+/// [`history_section`]'s rows, which Labs › New settings window places itself.
 pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use crate::history::HistoryRetention;
     use crate::rune_ui::history;

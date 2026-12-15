@@ -244,10 +244,10 @@ pub(super) fn bare_page(key: &str) -> El {
 pub(crate) struct Paint {
     pub(super) k: &'static Kit,
     pub(super) hair: f32,
-    /// Labs › New settings layout: rows on the Figma rows-v2 rhythm (14 pt
+    /// Labs › New settings window: rows on the Figma rows-v2 rhythm (14 pt
     /// above and below, 4 pt between title and subtitle) on flat groups.
     pub(super) rows_v2: bool,
-    /// Whether rows lead with their icon (Labs › New settings layout can hide
+    /// Whether rows lead with their icon (Labs › New settings window can hide
     /// them).
     pub(super) icons: bool,
     /// Which rows keep their icon, by row key, when only some do (Labs › New
@@ -320,7 +320,7 @@ impl Paint {
     /// Let the taller of the label and its actions set the height. The gap to the
     /// card belongs below both, including when a translated title wraps.
     pub(super) fn section_header(self, title: &str, accessory: El) -> El {
-        // Labs › New settings layout: the heading starts on its group's edge.
+        // Labs › New settings window: the heading starts on its group's edge.
         row()
             .key("header-row")
             .mx(if self.rows_v2 { 0.0 } else { METRICS.row_px })
@@ -530,7 +530,7 @@ pub(super) fn folds() -> Transition {
 }
 
 fn separator(p: Paint, key: String) -> El {
-    // Labs › New settings layout: dividers stop on the rows' text rail.
+    // Labs › New settings window: dividers stop on the rows' text rail.
     let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
     el().key(key)
         .h(p.hair)

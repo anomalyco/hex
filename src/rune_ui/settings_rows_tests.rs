@@ -1,4 +1,4 @@
-//! Labs › New settings layout: General's groups, the Figma rows-v2 spacing,
+//! Labs › New settings window: General's groups, the Figma rows-v2 spacing,
 //! settings search by the lab's names, and the one-press agent install.
 //! Runs on every OS, unlike `tests`, so the lab's layout is checked where
 //! it's built.
@@ -170,7 +170,9 @@ fn search_finds_general_rows_by_the_labs_names_and_groups() {
     ] {
         let mut rt = runtime("mac-settings-rows", PANE);
         let initial = rt.state.settings.clone();
-        tap(&mut rt, "find-settings");
+        // The ⌘K palette: the lab's sidebar field leaves it in place.
+        press(&mut rt, Key::Command('k'));
+        settle(&mut rt);
         press(&mut rt, Key::Text(query.into()));
         settle(&mut rt);
         // The palette groups results under their pane and puts the section
@@ -213,7 +215,7 @@ fn the_agent_setup_sits_high_until_a_copied_prompt_folds_it_to_the_end() {
     );
     assert!(rt.find("agent-ready").is_none());
     tap(&mut rt, "agent-copy-first");
-    assert!(rt.state.settings.labs.settings_rows_agents_done);
+    assert!(rt.state.settings.labs.new_settings_window_agents_done);
     assert!(rt.find("agent-step-ask").is_none(), "the steps fold away");
     assert!(
         top(&rt, "agent-card") > top(&rt, "app"),

@@ -1,4 +1,4 @@
-//! Labs › Inline settings search in sidebar: the find field sits at the top of the
+//! Labs › New settings window: the find field sits at the top of the
 //! sidebar, and its results take the navigation's place, grouped by sidebar
 //! item, until the field is cleared. A result opens its row and the results
 //! stay, so the next one is a click away. ⌘K (Ctrl+K) focuses the field.
@@ -22,7 +22,7 @@ const LAB_CAP: usize = 3;
 pub(super) const FIELD: &str = "sidebar-search";
 
 pub(in crate::rune_ui) fn on(ui: &Ui) -> bool {
-    Feature::SidebarSearch.on(&ui.settings)
+    Feature::NewSettingsWindow.on(&ui.settings)
 }
 
 /// Whether results show in place of the navigation.
@@ -62,7 +62,7 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui, name: &str) {
         }
         _ => "mic",
     };
-    ui.settings.labs.sidebar_search = true;
+    ui.settings.labs.new_settings_window = true;
     ui.find.sidebar.field = TextEdit::new(typed.to_owned());
     if name == "picked" {
         let entry = entries(ui)
@@ -222,11 +222,19 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
     };
     let mut input = TextInput::new(&find.field)
         .plain()
-        .placeholder(tr("Search settings"))
+        .placeholder(tr("Search"))
         .label(tr("Search settings"))
-        .leading_icon(p.k.glyph.search)
+        // The plain field sets its lead 8 pt in and the words 6 pt after it;
+        // the design's glyph sits 10 pt in and its word 12 pt after it.
+        .leading(
+            row()
+                .pl(2.0)
+                .pr(6.0)
+                .child(sidebar_v2::search_icon(p))
+                .a11y_hidden(),
+        )
         .width(None)
-        .height(METRICS.nav_h)
+        .height(sidebar_v2::ITEM_H)
         .auto_complete(rune::AutoComplete::List)
         .active_descendant(lit.map(row_key))
         .on_edit(|ui: &mut Ui| &mut ui.find.sidebar.field)
@@ -255,21 +263,20 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
                 .a11y_hidden(),
         );
     }
-    // As OpenCode's Settings search: no box at rest, a fill once hovered,
-    // focused or typed in, and the focus ring while it has focus.
+    // A filled field as tall as the items under it; dark mode takes the
+    // lower layer, so it sits quieter on the near-black sidebar.
     let c = &p.k.c;
-    let lit = find.field.focused || !find.field.text.is_empty();
     let input = input.build(p.k).key("input-shell").grow(1.0);
     let shell = row()
         .key(FIELD)
         .w_full()
-        .h(METRICS.nav_h)
+        .h(sidebar_v2::ITEM_H)
         .center_y()
-        .radius(p.k.radius.md)
+        .radius(sidebar_v2::RADIUS)
+        .fill(if p.k.dark { c.layer_01 } else { c.layer_02 })
         .hover(c.hover)
         .hover_group()
         .child(input);
-    let shell = if lit { shell.fill(c.hover) } else { shell };
     if find.field.focused {
         shell.border(p.hair.max(1.0), c.border_focus)
     } else {
@@ -375,11 +382,11 @@ fn result_row(p: Paint, lit: bool, picked: bool) -> El {
         .px(SIDEBAR_PAD)
         .py(4.0)
         .center_y()
-        .radius(p.k.radius.md)
+        .radius(sidebar_v2::RADIUS)
         .hover(c.hover)
         .press(c.pressed);
     if picked {
-        row.fill(p.selection())
+        row.fill(c.pressed)
     } else if lit {
         row.fill(c.hover)
     } else {

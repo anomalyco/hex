@@ -3,7 +3,9 @@
 
 use super::controls::PushSize;
 use super::sidebar::{FOOTER_LINE, SIDEBAR_PAD};
+use super::sidebar_v2::footer_pad;
 use super::*;
+use rune::{Color, TextStyle};
 
 const SHOWN: usize = 3;
 const NOTES_TOP: f32 = 4.0;
@@ -49,9 +51,11 @@ fn sync_hold(ui: &mut Ui, busy: bool) -> bool {
 }
 
 /// An available update, as a secondary button with a dot, as wide as the
-/// sidebar's items.
+/// sidebar's items. Labs › New settings window makes it a small button only
+/// as wide as its words, led by a glyph instead of the dot.
 pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
-    let offer = crate::updater::offer(&ui.view.as_ref()?.update_status)?;
+    let status = &ui.view.as_ref()?.update_status;
+    let offer = crate::updater::offer(status)?;
     let hold = ui.restart_hold;
     let action = offer.action;
     let label = if hold.is_some() {
@@ -64,17 +68,34 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
     let button = rune_kit::Button::new(label.clone())
         .variant(rune_kit::ButtonVariant::Neutral)
         .disabled(hold.is_some())
-        .label_with(move |font, color| {
-            row()
-                .key("sidebar-update-control")
-                .gap(8.0)
-                .center_y()
-                .child(controls::status_dot(dot))
-                .child(text(label).key("label").font(font).color(color))
-        })
-        .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())))
-        .build_push(p.k)
-        .key("sidebar-update");
+        .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())));
+    let button = if p.rows_v2 {
+        let glyph = match status {
+            DesktopUpdateStatus::ReadyToRestart => &sidebar_v2::UPDATE_RESTART,
+            DesktopUpdateStatus::SwitchAvailable { .. } => &sidebar_v2::UPDATE_SWITCH,
+            _ => &sidebar_v2::UPDATE_DOWNLOAD,
+        };
+        button
+            .leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden())
+            .build_small_push(p.k)
+            .key("sidebar-update")
+            .self_start()
+            .pl(sidebar_v2::INSET)
+            .ml(sidebar_v2::INSET)
+            .my(sidebar_v2::INSET)
+    } else {
+        button
+            .label_with(move |font, color| {
+                row()
+                    .key("sidebar-update-control")
+                    .gap(8.0)
+                    .center_y()
+                    .child(controls::status_dot(dot))
+                    .child(text(label).key("label").font(font).color(color))
+            })
+            .build_push(p.k)
+            .key("sidebar-update")
+    };
     let Some(hold) = hold else {
         return Some(button);
     };
@@ -90,7 +111,7 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
                     .font(p.description())
                     .color(p.muted())
                     .wrap()
-                    .px(SIDEBAR_PAD)
+                    .px(footer_pad(p))
                     .a11y_hidden(),
             ),
     )
@@ -110,7 +131,7 @@ pub(super) fn blocked(ui: &Ui, p: Paint) -> Option<El> {
             .color(p.faint())
             .wrap()
             .mt(4.0)
-            .px(SIDEBAR_PAD),
+            .px(footer_pad(p)),
     )
 }
 
@@ -125,7 +146,12 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
     // Keep the link before any preview rows, and only show whole rows.
     let mut shown = SHOWN;
     if ui.restart_hold.is_some() && !find_popover::sidebar::active(ui) {
-        let nav_end = cx.layout_with("nav-whats-new-slot", |r| r[1] + r[3])?;
+        let last = if p.rows_v2 {
+            "nav-labs-slot"
+        } else {
+            "nav-whats-new-slot"
+        };
+        let nav_end = cx.layout_with(last, |r| r[1] + r[3])?;
         let held = cx.layout_size("sidebar-update-held")?[1];
         let version = cx
             .layout_size("version-and-quit")
@@ -151,7 +177,7 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
     let link = row()
         .key("whats-new")
         .h(FOOTER_LINE)
-        .px(SIDEBAR_PAD)
+        .px(footer_pad(p))
         .center_y()
         .self_start()
         .radius(p.k.radius.sm)
@@ -186,7 +212,7 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
                 .font(p.k.ty.small)
                 .color(p.faint())
                 .truncate()
-                .px(SIDEBAR_PAD)
+                .px(footer_pad(p))
         });
     Some(
         col()
@@ -196,6 +222,19 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
             .child(link)
             .children(items),
     )
+}
+
+/// One of the footer's lines: small words in a hit area as tall as the
+/// others, inset like the items above.
+pub(super) fn styled_line(p: Paint, key: &str, words: &str, font: TextStyle, color: Color) -> El {
+    row()
+        .key(key)
+        .h(FOOTER_LINE)
+        .px(sidebar_v2::footer_pad(p))
+        .center_y()
+        .self_start()
+        .radius(p.k.radius.sm)
+        .child(text(words).key("label").font(font).color(color).truncate())
 }
 
 #[cfg(test)]
@@ -225,7 +264,7 @@ mod tests {
     fn restart_waits_for_capture_and_finalization_then_needs_a_fresh_press() {
         for rows in [false, true] {
             let mut rt = runtime("mac-update-ready");
-            rt.state.settings.labs.settings_rows = rows;
+            rt.state.settings.labs.new_settings_window = rows;
             assert!(!sync_hold(&mut rt.state, false));
             mirror_event(&ControllerEvent::RecordingStarted {
                 id: "1".into(),
@@ -308,13 +347,17 @@ mod tests {
                         .unwrap()
                         .rect
                 };
-                let nav = rect("nav-whats-new-slot");
-                let rule = rect("footer-rule");
+                let nav = rect(if general::rows_v2(&rt.state) {
+                    "nav-labs-slot"
+                } else {
+                    "nav-whats-new-slot"
+                });
+                let footer = rect("sidebar-update-held");
                 let credit = rect("built-with-opencode");
                 let reason = rect("sidebar-update-reason");
                 assert!(
-                    nav[1] + nav[3] <= rule[1],
-                    "{scene} {language}: {nav:?} {rule:?}"
+                    nav[1] + nav[3] <= footer[1],
+                    "{scene} {language}: {nav:?} {footer:?}"
                 );
                 assert!(reason[1] + reason[3] <= credit[1] - FOOTER_LINE);
                 assert!(

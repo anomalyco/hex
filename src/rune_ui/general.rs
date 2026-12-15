@@ -49,7 +49,7 @@ fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     card(p, "basics", basics_rows(ui, p, layer))
 }
 
-/// The basics card's rows, which Labs › New settings layout spreads over its
+/// The basics card's rows, which Labs › New settings window spreads over its
 /// groups.
 fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use super::platform_settings::{SIDES, picked_side, side_binding};

@@ -52,7 +52,7 @@ pub(in crate::rune_ui) fn shortcut_rows(
     // While an optional shortcut records, plain ⌫ turns it off.
     let listening =
         matches!(ui.capture, Capture::Listening { target: active, .. } if active == target);
-    // Labs › New settings layout puts a ⌫ key in the recorder instead.
+    // Labs › New settings window puts a ⌫ key in the recorder instead.
     let erase_hint = (listening && !p.rows_v2 && s::can_turn_off(target)).then(|| {
         let erase = if cfg!(target_os = "macos") {
             "⌫"
