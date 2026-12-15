@@ -257,7 +257,7 @@ fn model_row(p: Paint, index: usize, model: &ChoiceRow) -> El {
         .center_y()
         .radius(p.k.radius.md)
         .hover(p.k.c.hover)
-        .on_press_tx(move |ui: &mut super::super::Ui, tx: &mut rune::Tx| {
+        .on_press(move |ui: &mut super::super::Ui, tx: &mut rune::Tx| {
             tx.instant();
             live::pick_model(index)(ui);
         })

@@ -40,10 +40,16 @@ impl LocalTime {
         crate::desktop::i18n::clock_time(self.hour, self.minute)
     }
 
-    /// This time on English's 12-hour clock, `2:30 PM`, the form default
-    /// titles used before meeting times followed the interface language.
+    /// This time on the 12-hour clock, `2:30 PM`, for recognizing default
+    /// titles written under a 12-hour preference.
     pub(in crate::meeting) fn twelve_hour_clock(&self) -> String {
         crate::desktop::i18n::twelve_hour_clock(self.hour, self.minute)
+    }
+
+    /// This time on the 24-hour clock, `14:30`, for recognizing default titles
+    /// written under a 24-hour preference.
+    pub(in crate::meeting) fn twenty_four_hour_clock(&self) -> String {
+        crate::desktop::i18n::twenty_four_hour_clock(self.hour, self.minute)
     }
 
     /// `2026-10-30T14:05:00`, as the Trash records a deletion.

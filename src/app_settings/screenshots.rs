@@ -1,7 +1,45 @@
-//! Labs › Screenshots' settings (macOS): its shortcut and folder, and how
-//! a recording is encoded.
+//! Labs › Screenshots' settings (macOS): its shortcut and folder, how a
+//! still is saved, and how a recording is encoded.
 
 use super::*;
+
+/// What a still screenshot is saved as.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+impl ScreenshotFormat {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::Png, Self::Jpeg];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    /// The `hex settings` value, and the serde name saved in
+    /// `settings.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+}
+
+/// The delays a still screenshot's timer offers, in seconds: Off (0), 2, 3,
+/// 5, or 10.
+pub const SCREENSHOT_TIMER_SECONDS: [u32; 5] = [0, 2, 3, 5, 10];
+
+/// The timer delay new dev screenshots start with, in seconds.
+pub const DEFAULT_SCREENSHOT_TIMER_SECONDS: u32 = 2;
 
 /// Where Labs › Screenshots saves, and the shortcut that starts one. The
 /// Lab's switch is `labs.screenshots`.
@@ -12,9 +50,35 @@ pub struct ScreenshotSettings {
     pub hotkey: HotkeyBinding,
     /// Opens the recording toolbar: Command-Shift-5 by default.
     pub record_hotkey: Option<HotkeyBinding>,
+    /// Copies the text on screen as text with OCR: Command-Shift-2 by
+    /// default, dev builds of macOS with the Lab on. `None` turns it off.
+    pub text_hotkey: Option<HotkeyBinding>,
     /// Where screenshots are saved; `None` is `<Pictures>/Hex`
     /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
+    /// What a still screenshot is saved as: PNG by default.
+    pub format: ScreenshotFormat,
+    /// A JPEG screenshot's quality, 1 to 100; 90 by default.
+    pub jpeg_quality: u32,
+    /// The screen holds still while a still screenshot is chosen, so moving
+    /// windows and video don't change it.
+    pub freeze_screen: bool,
+    /// Delay when the picker timer is armed. Zero hides the timer control.
+    #[serde(deserialize_with = "deserialize_timer_seconds")]
+    pub timer_seconds: u32,
+    /// A window screenshot keeps the desktop wallpaper behind it.
+    pub window_wallpaper: bool,
+    /// Points of desktop kept around a window screenshot; 0 hugs the window.
+    pub window_padding: u32,
+    /// A window screenshot keeps the window's shadow.
+    pub window_shadow: bool,
+    /// Dev builds: a still screenshot goes only to the clipboard, without
+    /// saving a file in `folder`.
+    pub copy_only: bool,
+    /// Dev builds: a still screenshot keeps one pixel a point, so a Retina
+    /// display shoots at its size in points: a quarter of the pixels.
+    /// Independent of `scale_to_1x`, which is for recordings.
+    pub image_1x: bool,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
     pub scale_to_1x: bool,
@@ -39,12 +103,42 @@ pub struct ScreenshotSettings {
     pub record_system_audio: bool,
 }
 
+/// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
+/// value saved by an older build falls back to the 2-second default. An
+/// explicit 0 is Off and stays Off.
+fn deserialize_timer_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = u32::deserialize(deserializer)?;
+    Ok(normalize_timer_seconds(seconds))
+}
+
+/// `seconds` when it is an offered timer delay, else the 2-second default.
+fn normalize_timer_seconds(seconds: u32) -> u32 {
+    if SCREENSHOT_TIMER_SECONDS.contains(&seconds) {
+        seconds
+    } else {
+        DEFAULT_SCREENSHOT_TIMER_SECONDS
+    }
+}
+
 impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
             hotkey: HotkeyBinding::screenshot_default(),
             record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
+            text_hotkey: Some(HotkeyBinding::screenshot_text_default()),
             folder: None,
+            format: ScreenshotFormat::Png,
+            jpeg_quality: 90,
+            freeze_screen: false,
+            timer_seconds: DEFAULT_SCREENSHOT_TIMER_SECONDS,
+            window_wallpaper: false,
+            window_padding: 0,
+            window_shadow: false,
+            copy_only: false,
+            image_1x: false,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
             frame_rate: 60,
@@ -324,6 +418,29 @@ impl ExportSize {
 pub const SCREENSHOT_FRAME_RATES: [u32; 2] = [30, 60];
 
 impl ScreenshotSettings {
+    /// Apply dev-only choices at capture time without changing saved preferences.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn for_still(&self) -> Self {
+        let mut still = self.clone();
+        if crate::dev_build::is_dev_build() {
+            still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
+            still.timer_seconds = normalize_timer_seconds(still.timer_seconds);
+            still.window_padding = still.window_padding.min(128);
+        } else {
+            let defaults = Self::default();
+            still.format = defaults.format;
+            still.jpeg_quality = defaults.jpeg_quality;
+            still.freeze_screen = defaults.freeze_screen;
+            still.timer_seconds = 0;
+            still.window_wallpaper = defaults.window_wallpaper;
+            still.window_padding = defaults.window_padding;
+            still.window_shadow = defaults.window_shadow;
+            still.copy_only = defaults.copy_only;
+            still.image_1x = defaults.image_1x;
+        }
+        still
+    }
+
     /// The folder screenshots go to: the chosen folder, else
     /// `<Pictures>/Hex` (`~/Pictures/Hex` on macOS).
     pub fn folder(&self) -> PathBuf {
@@ -366,6 +483,21 @@ impl ScreenshotSettings {
 }
 
 impl AppSettings {
+    /// The old zero meant instant capture. Keep shots instant but offer the
+    /// timer button once on upgrade. A later explicit Off remains Off.
+    pub(super) fn migrate_screenshot_timer(&mut self) {
+        if cfg!(target_os = "macos")
+            && crate::dev_build::is_dev_build()
+            && !self.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION)
+        {
+            if self.screenshots.timer_seconds == 0 {
+                self.screenshots.timer_seconds = DEFAULT_SCREENSHOT_TIMER_SECONDS;
+            }
+            self.migrations
+                .push(SCREENSHOT_TIMER_DEFAULT_MIGRATION.into());
+        }
+    }
+
     /// A record shortcut that shares Annotate's capture or replay shortcut is
     /// cleared: Annotate's shortcuts aren't filtered at runtime the way the
     /// record one is, so the chord would still start a whole-screen recording,
@@ -414,12 +546,31 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
     }
 
+    /// The text shortcut while it takes effect: macOS, a dev build, the Lab
+    /// on, bound, and sharing no key with another active shortcut. Annotate
+    /// isn't needed: reading text needs no capture. A saved binding of
+    /// another shortcut keeps its key, so the text shortcut waits for a
+    /// free one.
+    pub fn active_screenshot_text_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !cfg!(target_os = "macos") || !crate::dev_build::is_dev_build() || !self.labs.screenshots
+        {
+            return None;
+        }
+        self.screenshots
+            .text_hotkey
+            .as_ref()
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotText, binding))
+    }
+
     /// Labs › Unified capture's Annotate shortcut while it takes effect:
-    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
-    /// saved or chosen, so any shortcut of the user's on that chord keeps
-    /// it, in use or not.
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with Annotate on and a dev build's
+    /// Screenshots or a stable build's saved switch. It's never saved or
+    /// chosen, so any shortcut of the user's on that chord keeps it, in use
+    /// or not.
     pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
-        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+        if !self.screenshot_recording_available()
+            || !crate::labs::unified_picker(self.labs.unified_capture)
+        {
             return None;
         }
         let binding = annotate_binding();
@@ -522,6 +673,16 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The text (OCR) shortcut the session tap takes, while it takes effect;
+/// Labs › Screenshots' tap reads it beside the screenshot and record
+/// shortcuts.
+pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
@@ -535,6 +696,12 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .write()
         .unwrap_or_else(|error| error.into_inner()) = settings
         .active_screenshot_record_hotkey()
+        .map(HotkeyBinding::runtime);
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_text_hotkey()
         .map(HotkeyBinding::runtime);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -551,6 +718,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
@@ -559,20 +727,41 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "macos", hex_capture))]
-    fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
+    fn unified_captures_annotate_shortcut_follows_screenshots_on_dev_and_its_switch_on_stable() {
         let mut settings = AppSettings::default();
         settings.labs.screenshots = true;
         settings.capture.enabled = true;
-        // Only with Labs › Unified capture.
-        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
-        settings.labs.unified_capture = true;
+        // A dev build carries ⌘⇧6 with Screenshots, without writing its switch.
+        assert!(!settings.labs.unified_capture);
         let six = settings
             .active_screenshot_annotate_hotkey()
-            .expect("⌘⇧6 while the Lab and Annotate are on");
+            .expect("⌘⇧6 while Screenshots and Annotate are on");
         assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
         assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
         assert!(!six.overlaps(&settings.screenshots.hotkey));
         assert!(!six.overlaps(settings.screenshots.record_hotkey.as_ref().unwrap()));
+        assert!(
+            !settings.labs.unified_capture,
+            "the saved switch is untouched"
+        );
+
+        // A stable build keeps Labs › Unified capture's own switch.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+            let mut stable_on = AppSettings::default();
+            stable_on.labs.screenshots = true;
+            stable_on.labs.unified_capture = true;
+            stable_on.capture.enabled = true;
+            assert_eq!(
+                stable_on.active_screenshot_annotate_hotkey(),
+                Some(six.clone())
+            );
+            assert!(
+                stable_on.labs.unified_capture,
+                "the saved switch is untouched"
+            );
+        }
 
         // A recording is an Annotate capture, and so is this.
         settings.capture.enabled = false;
@@ -580,8 +769,103 @@ mod tests {
         settings.capture.enabled = true;
 
         // The user's own shortcut on that chord keeps it.
-        settings.screenshots.record_hotkey = Some(six.clone());
+        settings.screenshots.record_hotkey = Some(six);
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+    }
+
+    #[test]
+    fn the_text_shortcut_defaults_to_command_shift_2_and_saved_files_keep_their_choice() {
+        let defaults = ScreenshotSettings::default();
+        let text = defaults
+            .text_hotkey
+            .clone()
+            .expect("the text shortcut is on by default");
+        assert_eq!(text, HotkeyBinding::screenshot_text_default());
+        if cfg!(target_os = "macos") {
+            assert_eq!(text.key.as_ref().map(|key| key.code), Some(19));
+            assert!(text.modifiers.command.is_some());
+            assert!(text.modifiers.shift.is_some());
+        }
+        // The three Screenshots shortcuts never share a key by default.
+        assert!(!text.overlaps(&defaults.hotkey));
+        assert!(!text.overlaps(defaults.record_hotkey.as_ref().unwrap()));
+
+        // A file saved before the text shortcut existed takes the default;
+        // one that turned it off stays off.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(
+            saved.text_hotkey,
+            Some(HotkeyBinding::screenshot_text_default())
+        );
+        let off = ScreenshotSettings {
+            text_hotkey: None,
+            ..ScreenshotSettings::default()
+        };
+        let json = serde_json::to_value(&off).unwrap();
+        assert_eq!(json["text_hotkey"], serde_json::Value::Null);
+        let reloaded: ScreenshotSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(reloaded.text_hotkey, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_text_shortcut_needs_a_dev_build_and_the_lab_and_reads_text_without_annotate() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.active_screenshot_text_hotkey(),
+            None,
+            "the Lab is off"
+        );
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // Turned off, nothing matches it.
+        settings.screenshots.text_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        settings.screenshots.text_hotkey = Some(text.clone());
+
+        // A stable build keeps the saved shortcut but never runs it.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        }
+
+        // With the Lab off, the saved shortcut waits.
+        settings.labs.screenshots = false;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_existing_saved_shortcut_keeps_its_key_over_the_text_shortcut() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The user's own shortcut on the text chord wins, and the text
+        // shortcut stays saved for when the key frees up.
+        settings.raw_dictation_hotkey = Some(text.clone());
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text.clone()));
+
+        settings.raw_dictation_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The text shortcut is the lower priority: it never makes another
+        // shortcut's chord in use.
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &text));
+        assert!(!settings.hotkey_in_use(HotkeySlot::Dictation, &text));
     }
 
     #[test]
@@ -621,6 +905,200 @@ mod tests {
             ["h264", "hevc"],
             "the values `hex settings` takes are the saved names"
         );
+    }
+
+    #[test]
+    fn a_still_screenshot_defaults_to_png_and_saved_files_without_the_options_still_load() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.format, ScreenshotFormat::Png);
+        assert_eq!(defaults.jpeg_quality, 90);
+        assert!(!defaults.freeze_screen);
+        assert_eq!(defaults.timer_seconds, 2);
+        assert!(!defaults.window_wallpaper);
+        assert_eq!(defaults.window_padding, 0);
+        assert!(!defaults.window_shadow);
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
+
+        // A file saved before these options could be chosen loads their
+        // defaults and keeps what it had.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(saved.timer_seconds, 2);
+        assert_eq!(saved.quality, RecordingQuality::Low);
+        assert_eq!(saved.format, ScreenshotFormat::Png);
+        assert_eq!(saved.jpeg_quality, 90);
+        assert!(!saved.freeze_screen);
+        assert!(!saved.window_wallpaper);
+        assert_eq!(saved.window_padding, 0);
+        assert!(!saved.window_shadow);
+        assert!(!saved.copy_only);
+        assert!(!saved.image_1x);
+
+        let jpeg = ScreenshotSettings {
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 72,
+            ..defaults
+        };
+        let json = serde_json::to_value(&jpeg).unwrap();
+        assert_eq!(json["format"], "jpeg");
+        assert_eq!(json["jpeg_quality"], 72);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            jpeg
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(|format| serde_json::to_value(format).unwrap()),
+            ["png", "jpeg"],
+            "the values `hex settings` takes are the saved names"
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::id),
+            ["png", "jpeg"]
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::name),
+            ["PNG", "JPEG"]
+        );
+    }
+
+    #[test]
+    fn saved_timer_delays_keep_off_and_supported_values_and_normalize_stale_ones() {
+        for seconds in SCREENSHOT_TIMER_SECONDS {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{seconds}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, seconds);
+        }
+        // Stale delays from an older build fall back to the 2-second default,
+        // and a file without the field takes the new default too.
+        for stale in [1, 4, 6, 7, 20, 30, 60, 61] {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{stale}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, 2, "{stale}");
+        }
+        let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.timer_seconds, 2);
+    }
+
+    #[test]
+    fn for_still_keeps_the_new_options_in_a_dev_build_and_defaults_only_them_in_a_stable_one() {
+        let saved = ScreenshotSettings {
+            folder: Some(std::env::temp_dir().join("for-still")),
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 55,
+            freeze_screen: true,
+            timer_seconds: 10,
+            window_wallpaper: true,
+            window_padding: 24,
+            window_shadow: true,
+            copy_only: true,
+            image_1x: true,
+            scale_to_1x: true,
+            frame_rate: 30,
+            quality: RecordingQuality::Low,
+            record_codec: RecordingCodec::Hevc,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            saved.for_still(),
+            saved,
+            "a dev build takes the new options as saved"
+        );
+        let off = ScreenshotSettings {
+            timer_seconds: 0,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            off.for_still().timer_seconds,
+            0,
+            "an explicit Off stays off in a dev build"
+        );
+        let stale = ScreenshotSettings {
+            timer_seconds: 60,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            stale.for_still().timer_seconds,
+            2,
+            "a stale delay takes the new default"
+        );
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert_eq!(still.format, ScreenshotFormat::Png);
+            assert_eq!(still.jpeg_quality, 90);
+            assert!(!still.freeze_screen);
+            assert_eq!(still.timer_seconds, 0);
+            assert!(!still.window_wallpaper);
+            assert_eq!(still.window_padding, 0);
+            assert!(!still.window_shadow);
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
+
+            // Every preference stable had before these options is kept.
+            assert_eq!(still.folder, saved.folder);
+            assert_eq!(still.scale_to_1x, saved.scale_to_1x);
+            assert_eq!(still.frame_rate, saved.frame_rate);
+            assert_eq!(still.quality, saved.quality);
+            assert_eq!(still.record_codec, saved.record_codec);
+            assert_eq!(still.hotkey, saved.hotkey);
+            assert_eq!(still.record_hotkey, saved.record_hotkey);
+            assert_eq!(still.text_hotkey, saved.text_hotkey);
+            assert_eq!(still.record_microphone, saved.record_microphone);
+            assert_eq!(still.record_system_audio, saved.record_system_audio);
+        }
+    }
+
+    #[test]
+    fn copy_only_and_image_1x_are_still_options_independent_of_recording_scale_to_1x() {
+        let defaults = ScreenshotSettings::default();
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
+        assert!(!defaults.scale_to_1x);
+
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"copy_only":true,"image_1x":true,"scale_to_1x":true}"#)
+                .unwrap();
+        assert!(saved.copy_only);
+        assert!(saved.image_1x);
+        assert!(saved.scale_to_1x);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["copy_only"], true);
+        assert_eq!(json["image_1x"], true);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            saved
+        );
+
+        // The recording's 1x choice never turns on a still's.
+        let recording_only: ScreenshotSettings =
+            serde_json::from_str(r#"{"scale_to_1x":true}"#).unwrap();
+        assert!(!recording_only.copy_only);
+        assert!(!recording_only.image_1x);
+        assert!(recording_only.scale_to_1x);
+
+        // A still's 1x choice never changes the recording's.
+        let still_only = ScreenshotSettings {
+            image_1x: true,
+            ..ScreenshotSettings::default()
+        };
+        assert!(still_only.image_1x);
+        assert!(!still_only.scale_to_1x);
+
+        let dev = saved.for_still();
+        assert!(dev.copy_only);
+        assert!(dev.image_1x);
+        assert!(dev.scale_to_1x);
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
+            assert!(still.scale_to_1x, "stable keeps the recording option");
+        }
     }
 
     #[test]

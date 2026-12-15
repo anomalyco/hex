@@ -86,8 +86,8 @@ let
       hash = "sha256-MJJiug3LfbKsuHcL2+LJk95+j5kk/MWzb5ihdBlHLmE=";
     };
     "rune-0.0.1" = {
-      rev = "ba5908636fc9d4dae6a3fd40ba67d495bb36c260";
-      hash = "sha256-MvHOB1CsrDA6Qbudf8ZREz7vEhJI5f58T+sSyU40Q0w=";
+      rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6";
+      hash = "sha256-yQAW/R1XbBGGyJvkNrRzG72p87xoIQFzODiI44wGz30=";
     };
     "transcribe-cpp-sys-0.6.0" = {
       rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e";
@@ -222,6 +222,15 @@ rustPlatform.buildRustPackage (finalAttrs: {
                 exit 1
               fi
               ln -sfn "$rune_vendor" $out/git/rune
+              # Rune's `crates/rune-paint/build.rs` parses shader constants from
+              # `../rune-render/src/shaders/*.wgsl`. Point `git/rune-render` at
+              # the vendored `rune-render-*` package beside it.
+              rune_render_vendor=$(basename "$(ls -d "$out/git"/rune-render-* | head -n 1)")
+              if [ ! -d "$out/git/$rune_render_vendor/src/shaders" ]; then
+                echo "nix/package.nix: $out/git/$rune_render_vendor/src/shaders is missing; rune-paint's build.rs needs it" >&2
+                exit 1
+              fi
+              ln -sfn "$rune_render_vendor" $out/git/rune-render
             '';
       });
 

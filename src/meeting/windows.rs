@@ -685,13 +685,7 @@ impl LiveSource for SingleOutputSource {
 
 /// Opens Explorer with `path` selected.
 pub(crate) fn reveal(path: &Path) {
-    use std::os::windows::process::CommandExt;
-
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Err(error) = std::process::Command::new("explorer.exe")
-        .raw_arg(super::explorer_select(&path))
-        .spawn()
-    {
+    if let Err(error) = rune::reveal_path(path) {
         tracing::error!(%error, "could not reveal the file");
     }
 }
@@ -699,13 +693,7 @@ pub(crate) fn reveal(path: &Path) {
 /// Opens Explorer at the folder `path` itself, rather than selecting it in
 /// its parent.
 pub(crate) fn open_folder(path: &Path) {
-    use std::os::windows::process::CommandExt;
-
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Err(error) = std::process::Command::new("explorer.exe")
-        .raw_arg(super::explorer_open(&path))
-        .spawn()
-    {
+    if let Err(error) = rune::open_path(path) {
         tracing::error!(%error, "could not open meeting folder");
     }
 }

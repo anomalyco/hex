@@ -86,7 +86,7 @@ hex
 │   ├── send <capture> [--to <session>] [--always]  send it to an OpenCode session
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
-├── screenshot [--pick]           Labs (macOS): shoot the display under the pointer and print the PNG's path; --pick opens the ⌘⇧4 picker
+├── screenshot [--pick]           Labs (macOS): capture the display under the pointer and print the path (or confirm the copy with screenshots.copy_only); --pick opens the picker, where the timer can be armed for one shot
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now
@@ -147,6 +147,16 @@ transcript as heard, skipping the Output pane's steps, as the Dictate without
 processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
+
+On macOS 26 or later, dev builds only: `hex labs on translate` enables
+**Translate**. Assign its hold shortcut in Hex and choose a target language.
+Download both languages under System Settings → General → Language &
+Region → Translation Languages.
+Hold the shortcut to speak and release to see the original and translation.
+Hex uses the dictation model's language, or identifies it from the transcript
+when set to Auto. Escape dismisses the result and stops speech. Only Copy
+changes the clipboard. Translations stay out of History and Paste Last, and
+`dictation stop --print` cannot read them.
 
 `dictation start --mic <name>` and `toggle --mic <name>` (macOS, Labs › Pick
 the microphone from the CLI, off by default: `hex labs on dictation-mic`)
@@ -261,7 +271,9 @@ the first 16 hex digits of its SHA-256, and every model command takes it. One
 that is missing or changed answers `model-unavailable` with the reason.
 An import offers the languages its `general.languages` declares (`nb` is
 Norwegian Bokmål); a Parakeet whose header carries a language prompt
-(`stt.parakeet.prompt.dictionary.locales`) is given the selected language.
+(`stt.parakeet.prompt.dictionary.locales`) or a GigaAM whose header carries a
+language table (`stt.gigaam.language.codes`, GigaAM Multilingual) is given the
+selected language.
 Importing the same file again rereads what its header declares.
 `model list` also looks in the Hugging Face cache and says where each model
 comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
@@ -389,7 +401,8 @@ prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the
 [--span secs] [--frames N] [--full] [--json]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
 12 frames: #1 0:09.500, …`, and `Said: “…”` when anything was said over the
-window; for a mark it prints the mark's line first. `frames [<capture>]
+window; for a mark it prints the mark's line first. `--frames 1` shows the moment itself
+(a mark's start) rather than the window's start. `frames [<capture>]
 --from <M:SS|secs> --to <M:SS|secs> [--fps 4] [--json]` writes one PNG per frame into
 `<bundle>/zoom/range-*/`, clamped to the recording's length and at most 240
 frames a call, and prints each path. With `--json`, `zoom` prints one object

@@ -2765,7 +2765,11 @@ mod tests {
         telemetry.track_ink_at(0, (100.0, 100.0), true);
         telemetry.track_ink_at(16, (200.0, 160.0), true);
         telemetry.track_ink_at(32, (300.0, 220.0), true);
-        assert!(unpoison(&telemetry.live_ink).as_ref().is_some_and(is_real_ink));
+        assert!(
+            unpoison(&telemetry.live_ink)
+                .as_ref()
+                .is_some_and(is_real_ink)
+        );
 
         // Hold `strokes` as the overlay does while it snapshots; the input
         // thread ending the stroke must free `live_ink` before waiting.
@@ -2786,7 +2790,10 @@ mod tests {
         };
         drop(strokes);
         ender.join().unwrap();
-        assert!(freed, "ending a stroke held live_ink while waiting on strokes");
+        assert!(
+            freed,
+            "ending a stroke held live_ink while waiting on strokes"
+        );
         assert_eq!(unpoison(&telemetry.strokes).len(), 1);
     }
 }

@@ -428,6 +428,7 @@ impl CaptureOverlays {
         #[cfg(target_os = "macos")]
         {
             crate::rune_ui::paste_picker::show_in_recordings(shown);
+            crate::rune_ui::translate::show_in_recordings(shown);
             crate::rune_ui::screenshot_thumbnail::show_in_recordings(shown);
             crate::rune_ui::screenshot_thumbnail::editor::show_in_recordings(shown);
             crate::rune_ui::capture_capsule::toolbar::show_in_recordings(shown);
@@ -586,6 +587,11 @@ pub(crate) fn act(action: Action) {
             command(CaptureCommand::FindPhone),
         ],
         Action::Start(target) => vec![command(CaptureCommand::Start(target))],
+        #[cfg(target_os = "macos")]
+        Action::OpenScreenshotText => {
+            crate::screenshots::open_text();
+            return;
+        }
         // The Screenshots picker's permission was granted: open it again,
         // in the mode its shortcut asked for.
         Action::OpenScreenshots { record } => {

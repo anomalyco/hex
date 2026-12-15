@@ -7,6 +7,7 @@ use super::picker::{Chord, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
+use crate::rune_ui::capture_capsule::picker::FrozenDisplay;
 use crate::rune_ui::capture_capsule::picker::unified::{
     AnnotateAim, Bar, BarAction, RecordOptions, resolve_window_under_pointer,
 };
@@ -54,10 +55,12 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
+                let still = settings.for_still();
+                state.configure_still(still.timer_seconds, still.freeze_screen);
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
-                        purpose: if annotate {
+                        purpose: if annotate || intent.purpose == Purpose::Text {
                             intent.purpose
                         } else {
                             Purpose::Shot
@@ -71,6 +74,9 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         system_audio: settings.record_system_audio,
                         over: false,
                         act,
+                        timer_seconds: still.timer_seconds,
+                        timer_armed: false,
+                        freeze_display: still.freeze_screen.then_some(freeze_display),
                     }),
                     crate::desktop::i18n::tr("Full screen"),
                 )
@@ -81,7 +87,9 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         Purpose::Record => {
                             crate::desktop::i18n::tr("Full screen · Click to record")
                         }
-                        Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
+                        Purpose::Shot | Purpose::Text => {
+                            crate::desktop::i18n::tr("Full screen · Click to capture")
+                        }
                     },
                 )
             };
@@ -91,6 +99,29 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             }
             Some((intent.mode.into_mode(), screen_label, bar))
         });
+}
+
+/// Freezes `display_id` for picker session `id`, so the picker shows the
+/// pixels the shot will save. Arming the timer switches back to a live shot.
+fn freeze_display(id: u64, display_id: u32, frame: [f64; 4]) -> u64 {
+    let Some(overlays) = super::OVERLAYS.get() else {
+        return 0;
+    };
+    // Serialize registration with picker_take/cancel. A late placement
+    // callback must never retain a screen after its session closed.
+    let front = super::front();
+    if !front.picker_current(id) {
+        return 0;
+    }
+    let picker = overlays.picker.clone();
+    super::freeze::start(
+        id,
+        display_id,
+        frame,
+        move |token, display_id, frame, pixels| {
+            picker.set_frozen_if(id, token, FrozenDisplay::new(display_id, frame, pixels));
+        },
+    )
 }
 
 pub(super) fn spawn_microphone_load(id: u64) {
@@ -123,7 +154,7 @@ pub(super) fn set_annotate_available(id: u64, available: bool) {
             move || super::front().picker_current(id),
             move |bar| {
                 bar.annotate = available;
-                if !available {
+                if !available && bar.purpose == Purpose::Record {
                     bar.purpose = Purpose::Shot;
                 }
             },
@@ -160,6 +191,7 @@ fn show_scope(id: u64, pick: RecordKind) {
 /// the unified capture bar.
 pub(crate) fn act(action: BarAction) {
     match action {
+        BarAction::Timer(armed) => super::front().arm_timer(armed),
         BarAction::Purpose(purpose) => {
             if purpose == Purpose::Record && !can_capture() {
                 return;
@@ -283,8 +315,9 @@ pub(super) fn capture_full_screen() {
     if super::shift::is_dragging() {
         return;
     }
-    let (purpose, target) = {
+    let (purpose, target, timing, frozen) = {
         let mut state = super::front();
+        let timing = state.timing();
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };
@@ -292,14 +325,18 @@ pub(super) fn capture_full_screen() {
         dock(None);
         let target = super::OVERLAYS
             .get()
-            .and_then(|o| o.picker.display_target());
+            .and_then(|o| o.picker.display_target())
+            .unwrap_or_else(|| CaptureTarget::Display {
+                at: scrawl_capture::screens::pointer().unwrap_or_default(),
+            });
+        // Take the frame before `close_session` cancels the session.
+        let frozen = (timing == super::picker::Timing::Frozen)
+            .then(|| super::freeze::take(id, target))
+            .flatten();
         super::close_session(id);
-        (purpose, target)
+        (purpose, target, timing, frozen)
     };
-    let target = target.unwrap_or_else(|| CaptureTarget::Display {
-        at: scrawl_capture::screens::pointer().unwrap_or_default(),
-    });
-    super::finish_pick(purpose, target);
+    super::finish_pick(purpose, target, timing, frozen);
 }
 
 /// ⌘⇧6: Annotate. With the unified picker open it hands off on what the picker
@@ -351,7 +388,7 @@ pub(super) fn annotate(from_shift: bool) {
         super::shift::set_dragging(false);
         dock(None);
         let aim = overlays.picker.annotate_aim();
-        overlays.picker.close_session(id);
+        super::close_session(id);
         aim
     };
     match aim {

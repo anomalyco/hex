@@ -1,8 +1,25 @@
-//! A screenshot's file and clipboard: a PNG named as macOS names its own
-//! (`Hex Screenshot 2026-11-04 at 14.03.22.png`), saved to the folder and
-//! put on the clipboard as the image and the file.
+//! A screenshot's file and clipboard: a still named as macOS names its own
+//! (`Hex Screenshot 2026-11-04 at 14.03.22.png`, or `.jpg` when the still
+//! settings choose JPEG), saved to the folder and put on the clipboard as
+//! the image and the file.
 
+use crate::app_settings::{ScreenshotFormat, ScreenshotSettings};
+use image::ImageEncoder;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// capture-core renders into sRGB before handing us pixels. Use the same
+/// profile for every display, including edited and clipboard-only shots.
+fn srgb_profile() -> &'static [u8] {
+    static PROFILE: OnceLock<Vec<u8>> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        objc2_app_kit::NSColorSpace::sRGBColorSpace()
+            .ICCProfileData()
+            .map(|data| data.to_vec())
+            .unwrap_or_default()
+    })
+}
 
 /// Local wall-clock time, to the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +76,10 @@ fn name_as(stem: &str, extension: &str, at: Stamp, copy: u32) -> String {
     }
 }
 
-/// A path in `folder` no file holds yet.
-pub(crate) fn free_path(folder: &Path, at: Stamp) -> PathBuf {
-    free_path_as(folder, at, "Hex Screenshot", "png")
+/// A path in `folder` no file holds yet: a still in `extension`, with
+/// `(2)`, `(3)`… when shots share a second.
+pub(crate) fn free_path(folder: &Path, at: Stamp, extension: &str) -> PathBuf {
+    free_path_as(folder, at, "Hex Screenshot", extension)
 }
 
 /// A path in `folder` no file holds yet for a recording:
@@ -81,7 +99,12 @@ fn free_path_as(folder: &Path, at: Stamp, stem: &str, extension: &str) -> PathBu
 /// Retina display) so Preview opens it at its size on screen.
 pub(crate) fn encode(width: u32, height: u32, rgba: &[u8], scale: f64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    let mut info = png::Info::with_size(width, height);
+    let profile = srgb_profile();
+    if !profile.is_empty() {
+        info.icc_profile = Some(profile.into());
+    }
+    let mut encoder = png::Encoder::with_info(&mut bytes, info)?;
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     // Adaptive keeps text/UI screenshots compact; Fast avoids spending the
@@ -101,21 +124,123 @@ pub(crate) fn encode(width: u32, height: u32, rgba: &[u8], scale: f64) -> anyhow
     Ok(bytes)
 }
 
-/// Writes `png` to a fresh file in `folder`, making the folder if it's
-/// missing.
-pub(crate) fn write(folder: &Path, png: &[u8]) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(folder)?;
-    write_at(folder, png, Stamp::now())
+/// `rgba` composited over white, as JPEG keeps no transparency: a still
+/// never shows the black a decoder would make of a bare transparent pixel.
+fn flatten_white(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| {
+            let alpha = u32::from(pixel[3]);
+            let over = |channel: u8| {
+                ((u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+            };
+            [over(pixel[0]), over(pixel[1]), over(pixel[2])]
+        })
+        .collect()
 }
 
-fn write_at(folder: &Path, png: &[u8], at: Stamp) -> anyhow::Result<PathBuf> {
-    use std::io::{ErrorKind, Write};
+/// `rgba` as a JPEG at `quality` (1–100), marked with `scale` pixels a point
+/// (144 dpi on a Retina display) so Preview opens it at its size on screen.
+pub(crate) fn encode_jpeg(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    scale: f64,
+    quality: u32,
+) -> anyhow::Result<Vec<u8>> {
+    let rgb = flatten_white(rgba);
+    let mut bytes = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100) as u8);
+    // 72 dpi a point, as the PNG's pHYs says it.
+    let dpi = (scale.max(1.0) * 72.0)
+        .round()
+        .clamp(1.0, f64::from(u16::MAX)) as u16;
+    encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi));
+    encoder.set_icc_profile(srgb_profile().to_vec())?;
+    encoder.encode(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
+    Ok(bytes)
+}
+
+/// Encode once for the saved file and the clipboard.
+pub(super) fn encode_still(
+    image: &capture_core::Image,
+    scale: f64,
+    settings: &ScreenshotSettings,
+) -> anyhow::Result<Vec<u8>> {
+    match settings.format {
+        ScreenshotFormat::Png => encode(image.width, image.height, &image.rgba, scale),
+        ScreenshotFormat::Jpeg => encode_jpeg(
+            image.width,
+            image.height,
+            &image.rgba,
+            scale,
+            settings.jpeg_quality,
+        ),
+    }
+}
+
+fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8, 0xff])
+}
+
+const SCREEN_CAPTURE: &std::ffi::CStr = c"com.apple.metadata:kMDItemIsScreenCapture";
+
+/// Quick Look uses Spotlight's screenshot flag to honor Retina density.
+/// Set it before publication, but still save on volumes without xattrs.
+fn write_image(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use objc2_foundation::{NSNumber, NSPropertyListFormat, NSPropertyListSerialization};
+    use std::io::Write;
+    file.write_all(bytes)?;
+    static FLAG: OnceLock<Vec<u8>> = OnceLock::new();
+    let value = FLAG.get_or_init(|| {
+        // SAFETY: a boolean NSNumber is a valid property list.
+        unsafe {
+            NSPropertyListSerialization::dataWithPropertyList_format_options_error(
+                &NSNumber::numberWithBool(true),
+                NSPropertyListFormat::BinaryFormat_v1_0,
+                0,
+            )
+        }
+        .map(|data| data.to_vec())
+        .unwrap_or_default()
+    });
+    if !value.is_empty() {
+        // SAFETY: the file, NUL-terminated name and plist remain live for the call.
+        unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                SCREEN_CAPTURE.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Publish under a fresh name in the image's own format.
+pub(crate) fn write(folder: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    write_at(
+        folder,
+        bytes,
+        Stamp::now(),
+        if is_jpeg(bytes) { "jpg" } else { "png" },
+    )
+}
+
+fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::Result<PathBuf> {
+    use std::io::ErrorKind;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     // A hidden sibling holds the bytes until complete. Publishing with an
     // exclusive rename is atomic and cannot replace another concurrent screenshot;
     // unlike exists() + write(), even shots in the same second are safe.
-    let (partial, mut file) = loop {
+    let (partial, file) = loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = folder.join(format!(".hex-shot-{}-{n}.partial", std::process::id()));
         match std::fs::OpenOptions::new()
@@ -129,12 +254,11 @@ fn write_at(folder: &Path, png: &[u8], at: Stamp) -> anyhow::Result<PathBuf> {
         }
     };
     let written = (|| -> anyhow::Result<PathBuf> {
-        file.write_all(png)?;
-        drop(file);
+        write_image(file, bytes)?;
         // No fsync here: publication needs complete bytes, not a durability
         // barrier. The history writer owns its own durable index separately.
         for copy in 1.. {
-            let path = folder.join(name_as("Hex Screenshot", "png", at, copy));
+            let path = folder.join(name_as("Hex Screenshot", extension, at, copy));
             match publish(&partial, &path) {
                 Ok(()) => return Ok(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
@@ -164,15 +288,16 @@ fn publish(partial: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Writes `png` to `path`, replacing what's there only once it's whole:
+/// Writes `bytes` to `path`, replacing what's there only once it's whole:
 /// it goes to a hidden sibling first, so a failed write never leaves half
 /// a picture, or loses the file it was replacing.
-pub(crate) fn write_to(path: &Path, png: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("{} names no file", path.display()))?;
     let partial = path.with_file_name(format!(".partial-{}", name.to_string_lossy()));
-    let written = std::fs::write(&partial, png)
+    let written = std::fs::File::create(&partial)
+        .and_then(|file| write_image(file, bytes))
         .and_then(|()| std::fs::rename(&partial, path))
         .map_err(anyhow::Error::from);
     if written.is_err() {
@@ -184,19 +309,32 @@ pub(crate) fn write_to(path: &Path, png: &[u8]) -> anyhow::Result<()> {
 /// Puts the image on the clipboard, and the file with it when there is
 /// one, so a paste into a chat gets the picture and a paste into Finder
 /// the file.
-pub(crate) fn copy(png: &[u8], file: Option<&Path>) -> anyhow::Result<()> {
-    use objc2::runtime::ProtocolObject;
-    use objc2_app_kit::{
-        NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
-    };
-    use objc2_foundation::{NSArray, NSData, NSURL};
+pub(crate) fn copy(bytes: &[u8], file: Option<&Path>) -> anyhow::Result<()> {
+    copy_to(
+        &objc2_app_kit::NSPasteboard::generalPasteboard(),
+        bytes,
+        file,
+    )
+}
 
-    let pasteboard = NSPasteboard::generalPasteboard();
+pub(super) fn copy_to(
+    pasteboard: &objc2_app_kit::NSPasteboard,
+    bytes: &[u8],
+    file: Option<&Path>,
+) -> anyhow::Result<()> {
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG};
+    use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+
     let item = NSPasteboardItem::new();
     // SAFETY: the pasteboard type constants are AppKit statics.
     let (png_type, file_type) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeFileURL) };
+    // `public.jpeg` is the UTI for JPEG image data; AppKit binds no constant
+    // for it.
+    let jpeg_type = is_jpeg(bytes).then(|| NSString::from_str("public.jpeg"));
+    let image_type = jpeg_type.as_deref().unwrap_or(png_type);
     anyhow::ensure!(
-        item.setData_forType(&NSData::with_bytes(png), png_type),
+        item.setData_forType(&NSData::with_bytes(bytes), image_type),
         "could not put the screenshot on the clipboard"
     );
     if let Some(file) = file
@@ -215,7 +353,8 @@ pub(crate) fn copy(png: &[u8], file: Option<&Path>) -> anyhow::Result<()> {
 }
 
 /// A saved capture on the clipboard, as a card's ⌘C puts it: a shot's
-/// picture and its file, or a recording's file alone.
+/// picture, as the JPEG or PNG its file holds, and its file, or a
+/// recording's file alone.
 pub(crate) fn copy_saved(path: &Path, recording: bool) -> anyhow::Result<()> {
     if recording {
         return copy_file(path);
@@ -249,6 +388,24 @@ pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn assert_screenshot(path: &Path) {
+        let file = std::fs::File::open(path).unwrap();
+        let mut value = [0u8; 64];
+        // SAFETY: the file is open and the output buffer has the stated capacity.
+        let len = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                SCREEN_CAPTURE.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        assert!(len > 9);
+        assert_eq!(&value[..9], b"bplist00\x09");
+    }
+
     const AT: Stamp = Stamp {
         year: 2026,
         month: 11,
@@ -275,7 +432,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hex-screenshot-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(file_name(AT, 1)), b"").unwrap();
-        assert_eq!(free_path(&folder, AT), folder.join(file_name(AT, 2)));
+        assert_eq!(free_path(&folder, AT, "png"), folder.join(file_name(AT, 2)));
+        assert_eq!(
+            free_path(&folder, AT, "jpg"),
+            folder.join("Hex Screenshot 2026-11-04 at 14.03.22.jpg"),
+            "a JPEG name is checked as its own"
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -286,6 +448,7 @@ mod tests {
         let path = folder.join(file_name(AT, 1));
         std::fs::write(&path, b"before").unwrap();
         write_to(&path, b"after").unwrap();
+        assert_screenshot(&path);
         assert_eq!(std::fs::read(&path).unwrap(), b"after");
         let left: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
         assert_eq!(left.len(), 1, "no partial file stays");
@@ -303,6 +466,8 @@ mod tests {
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let mut reader = decoder.read_info().unwrap();
         let dims = reader.info().pixel_dims.unwrap();
+        assert!(!srgb_profile().is_empty());
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(srgb_profile()));
         assert_eq!(dims.xppu, 5669);
         assert_eq!(dims.yppu, 5669);
         assert_eq!(dims.unit, png::Unit::Meter);
@@ -311,6 +476,76 @@ mod tests {
         assert_eq!((frame.width, frame.height), (37, 29));
         assert_eq!(frame.color_type, png::ColorType::Rgba);
         assert_eq!(out, rgba);
+    }
+
+    #[test]
+    fn a_jpeg_still_is_named_jpg_and_flattens_transparency_onto_white() {
+        let folder = std::env::temp_dir().join(format!("hex-jpeg-still-{}", std::process::id()));
+        let [width, height] = [16, 4];
+        let mut rgba = [255, 0, 0, 255].repeat(width as usize * height as usize);
+        for pixel in rgba.chunks_exact_mut(4).skip(8) {
+            pixel.copy_from_slice(&[0, 0, 0, 0]);
+        }
+        let image = capture_core::Image {
+            width,
+            height,
+            rgba,
+        };
+        let settings = ScreenshotSettings {
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 90,
+            ..ScreenshotSettings::default()
+        };
+        let bytes = encode_still(&image, 2.0, &settings).unwrap();
+        let path = write(&folder, &bytes).unwrap();
+        assert_screenshot(&path);
+        use image::ImageDecoder;
+        let mut jpeg = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(jpeg.icc_profile().unwrap().as_deref(), Some(srgb_profile()));
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("Hex Screenshot "), "{name}");
+        assert!(name.ends_with(".jpg"), "{name}");
+        let bytes = std::fs::read(&path).unwrap();
+        // The JFIF header keeps the shot's pixels a point.
+        let jfif = bytes.windows(5).position(|w| w == b"JFIF\0").unwrap();
+        assert_eq!(bytes[jfif + 7], 1, "density in inches");
+        assert_eq!(
+            u16::from_be_bytes([bytes[jfif + 8], bytes[jfif + 9]]),
+            144,
+            "2× at 72 dpi"
+        );
+        let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (width, height));
+        let white = decoded.get_pixel(width - 1, 0).0;
+        assert!(
+            white[..3].iter().all(|channel| *channel > 230),
+            "transparent became white, not black: {white:?}"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_png_still_keeps_the_lossless_bytes_and_a_png_name() {
+        let folder = std::env::temp_dir().join(format!("hex-png-still-{}", std::process::id()));
+        let image = capture_core::Image {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let settings = ScreenshotSettings {
+            format: ScreenshotFormat::Png,
+            ..ScreenshotSettings::default()
+        };
+        let bytes = encode_still(&image, 1.0, &settings).unwrap();
+        let path = write(&folder, &bytes).unwrap();
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            encode(1, 1, &image.rgba, 1.0).unwrap()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -325,7 +560,7 @@ mod tests {
                 scope.spawn(move || {
                     let bytes = vec![byte; 64 * 1024];
                     barrier.wait();
-                    let path = write_at(folder, &bytes, AT).unwrap();
+                    let path = write_at(folder, &bytes, AT, "png").unwrap();
                     assert_eq!(std::fs::read(path).unwrap(), bytes);
                 });
             }

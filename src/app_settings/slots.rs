@@ -3,7 +3,7 @@
 //! recorder, `hex settings set`, and load-time repair) enforces.
 
 use super::hotkeys::hotkey_conflicts;
-use super::{AppSettings, HotkeyBinding, HotkeyKey};
+use super::{AppSettings, HotkeyBinding, HotkeyKey, RuntimeHotkeys};
 
 /// A shortcut Settings and `hex settings` record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,8 @@ pub enum HotkeySlot {
     RawDictation,
     /// Labs › Transform typed text's shortcut (Linux).
     TypedText,
+    /// Labs › Translate's hold shortcut (macOS).
+    Translate,
     #[cfg(hex_capture)]
     Capture,
     /// Labs › Annotate last 15 seconds shortcut (macOS 27+).
@@ -34,6 +36,8 @@ pub enum HotkeySlot {
     Screenshot,
     /// Labs › Screenshots' record shortcut (macOS, with Annotate).
     ScreenshotRecord,
+    /// Labs › Screenshots' text shortcut (macOS, dev builds).
+    ScreenshotText,
 }
 
 /// Metadata and field accessors for one named `HotkeySlot`.
@@ -149,6 +153,15 @@ impl HotkeySlot {
             reserved_against: |s, _| cfg!(target_os = "linux") && s.labs.typed_text,
         },
         SlotDescriptor {
+            slot: Self::Translate,
+            key: "translate_hotkey",
+            get: |s| s.translate_hotkey.as_ref(),
+            set: |s, b| s.translate_hotkey = Some(b),
+            reset: |s| s.translate_hotkey = None,
+            clear: Some(|s| s.translate_hotkey = None),
+            reserved_against: |s, _| crate::labs::Feature::Translate.saved_on(s),
+        },
+        SlotDescriptor {
             slot: Self::TerminalPaste,
             key: "terminal_paste_hotkey",
             get: |s| s.terminal_paste_hotkey.as_ref(),
@@ -188,6 +201,18 @@ impl HotkeySlot {
                         s.screenshot_recording_available()
                     }
             },
+        },
+        SlotDescriptor {
+            slot: Self::ScreenshotText,
+            key: "screenshots.text_hotkey",
+            get: |s| s.screenshots.text_hotkey.as_ref(),
+            set: |s, b| s.screenshots.text_hotkey = Some(b),
+            reset: |s| s.screenshots.text_hotkey = Some(HotkeyBinding::screenshot_text_default()),
+            clear: Some(|s| s.screenshots.text_hotkey = None),
+            // The text shortcut is the lower priority: a saved binding of
+            // another shortcut keeps its key and this one waits, so it never
+            // makes another shortcut's chord in use.
+            reserved_against: |_, _| false,
         },
         #[cfg(hex_capture)]
         SlotDescriptor {
@@ -320,12 +345,61 @@ impl HotkeySlot {
 }
 
 impl AppSettings {
+    pub fn runtime_hotkeys(&self) -> RuntimeHotkeys {
+        RuntimeHotkeys {
+            dictation: self.dictation_hotkey.runtime(),
+            paste_last: self.paste_last_hotkey.as_ref().map(HotkeyBinding::runtime),
+            #[cfg(hex_capture)]
+            capture: self.capture_on().then(|| self.capture.hotkey.runtime()),
+            #[cfg(not(hex_capture))]
+            capture: None,
+            #[cfg(hex_capture)]
+            capture_replay: self
+                .active_capture_replay_hotkey()
+                .map(HotkeyBinding::runtime),
+            #[cfg(not(hex_capture))]
+            capture_replay: None,
+            raw_dictation: self
+                .raw_dictation_hotkey
+                .as_ref()
+                .map(HotkeyBinding::runtime),
+            typed_text: self.active_typed_text_hotkey().map(HotkeyBinding::runtime),
+            second_dictation: self
+                .active_second_dictation_hotkey()
+                .map(HotkeyBinding::runtime),
+            model_switch: self
+                .active_model_switch_hotkey()
+                .map(HotkeyBinding::runtime),
+            meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
+            translate: self.active_translate_hotkey().map(HotkeyBinding::runtime),
+            extra_dictation: std::array::from_fn(|index| {
+                self.active_extra_dictation_hotkey(index)
+                    .map(HotkeyBinding::runtime)
+            }),
+            extra_dictation_modes: std::array::from_fn(|index| self.extra_dictation_mode(index)),
+            cancel: self.active_cancel_hotkey().map(HotkeyBinding::runtime),
+            cancel_any_mode: self.cancel_in_any_mode(),
+        }
+    }
+
+    fn active_translate_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !crate::labs::Feature::Translate.saved_on(self) {
+            return None;
+        }
+        self.translate_hotkey
+            .as_ref()
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::Translate, binding))
+    }
+
     /// Whether `binding` overlaps a shortcut `slot` must not share: every
     /// other slot reserved against `slot` (each active Labs › More dictation
     /// shortcuts row included). The two capture shortcuts never share a key,
     /// on or off, since turning captures on can't pull them apart. A saved
     /// Screenshots record shortcut and Annotate's capture shortcuts never
     /// share a key while the Lab is on, whether Annotate is on or off.
+    /// Screenshots' text shortcut never holds a key against another
+    /// shortcut: a saved one wins and the text shortcut waits for a free
+    /// key.
     pub fn hotkey_in_use(&self, slot: HotkeySlot, binding: &HotkeyBinding) -> bool {
         let others = HotkeySlot::all_in(self)
             .filter(|&other| other != slot && other.reserved_against(self, slot))
@@ -431,7 +505,10 @@ pub fn check_shortcut_policy(
     // it however the labs are set.
     if cfg!(target_os = "macos")
         && binding.uses_microphone_key()
-        && matches!(slot, HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord)
+        && matches!(
+            slot,
+            HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord | HotkeySlot::ScreenshotText
+        )
     {
         return Err(ShortcutRefusal::MicrophoneKeyOnScreenshot);
     }

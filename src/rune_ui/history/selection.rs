@@ -215,7 +215,7 @@ pub(super) fn gesture(row: El, id: u64, primary: bool) -> El {
         }
     };
     row.on_drag(gesture)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             // A pointer press chose this row on the way down, so its release
             // presses nothing and leaves no `pressed` behind for the next
             // keyboard activation. Space and the arrows come here without one.
@@ -385,7 +385,9 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
                 "history-selection-cancel-delete",
                 tr("Cancel"),
                 ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.history.selection.delete_armed = false,
+                |ui: &mut Ui, tx| {
+                    ui.history.cancel_delete(tx);
+                },
             ))
     } else {
         actions.child(button(
@@ -393,7 +395,10 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
             "history-selection-delete",
             tr("Delete…"),
             ButtonKind::Secondary,
-            |ui: &mut Ui, _| ui.history.selection.delete_armed = true,
+            |ui: &mut Ui, tx| {
+                ui.history.selection.delete_armed = true;
+                tx.focus("history-selection-cancel-delete", tx.focus_visible());
+            },
         ))
     };
     col()

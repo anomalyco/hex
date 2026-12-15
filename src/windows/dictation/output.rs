@@ -47,11 +47,11 @@ impl OutputAdapter for WindowsOutputAdapter<'_> {
                     .paste(text, self.terminal_paste, self.return_to, standalone)
                     .map_err(|error| format!("{error:#}"))?;
                 if pasted == Paste::Sent && send {
-                    paster
+                    let sent = paster
                         .press_return()
                         .map_err(|error| format!("{error:#}"))?;
                     Ok(InsertResult {
-                        sent: true,
+                        sent,
                         copied: false,
                     })
                 } else {

@@ -651,7 +651,7 @@ impl DotUniforms {
 
 /// Renders one frame of the classic indicator while Labs › Classic indicator is on.
 pub(super) fn render(compositor: &mut HudCompositor, f: &mut Frame<'_, Hud>, target: Target) {
-    let reduce = f.rt.reduced_motion;
+    let reduce = f.rt.reduced_motion();
     let now = Instant::now();
     let hud = &mut f.rt.state;
     hud.reduce = reduce;

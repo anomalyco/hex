@@ -642,7 +642,10 @@ fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<Control
         }
         background(reply, || {
             crate::screenshots::shoot_display()
-                .map(|path| ControlReply::done(path.display().to_string()))
+                .map(|path| match path {
+                    Some(path) => ControlReply::done(path.display().to_string()),
+                    None => ControlReply::done("Copied screenshot to clipboard"),
+                })
                 .map_err(|error| ControlError::new("failed", format!("{error:#}")))
         });
         None

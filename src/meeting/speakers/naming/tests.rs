@@ -37,7 +37,7 @@ fn huddle() -> Vec<Evidence> {
 
 /// The huddle, with a look every half second until `end_ms`: each look
 /// shows whoever `marked` says the app marked at that moment.
-fn looks(end_ms: u64, marked: impl Fn(u64) -> Option<u32>) -> Vec<Evidence> {
+pub(super) fn looks(end_ms: u64, marked: impl Fn(u64) -> Option<u32>) -> Vec<Evidence> {
     let mut evidence = huddle();
     evidence.extend((0..=end_ms / POLL).map(|look| Evidence::Floor {
         at_ms: look * POLL,
@@ -81,7 +81,7 @@ fn table(speakers: &Speakers) -> serde_json::Value {
     serde_json::to_value(speakers).unwrap()
 }
 
-fn folder(name: &str) -> std::path::PathBuf {
+pub(super) fn folder(name: &str) -> std::path::PathBuf {
     let folder =
         std::env::temp_dir().join(format!("hex-speaker-naming-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
@@ -305,7 +305,7 @@ fn nothing_is_named_with_the_lab_off_or_without_evidence() {
     fs::remove_dir_all(folder).unwrap();
 }
 
-fn manifest(id: &str) -> MeetingManifest {
+pub(super) fn manifest(id: &str) -> MeetingManifest {
     let track = |file: &str| {
         serde_json::json!({
             "file": file, "sample_rate": 16_000, "first_pts_us": null, "last_pts_us": null,
@@ -976,13 +976,13 @@ fn live_to_finalize_carries_healthy_voicebank_and_timing_without_wipeout() {
 
     // Now run `name_transcript_timed_with_model`: carries over `LiveNames`'s healthy `Timing`
     // (`1_000 ms` lag) AND `VoiceBank` (preserving Bob's enrollment for `65_000..66_500`)!
-    drop(live);
     let finalized = super::name_transcript_timed_with_model(
         &folder,
         &mut manifest,
         final_entries,
         &[],
         Some(&onnx_path),
+        Some(live.finish()),
     );
     let final_remote: Vec<&str> = finalized
         .iter()

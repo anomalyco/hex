@@ -14,7 +14,12 @@ use rune::{El, ScrollPos, WheelEvent};
 /// The vertical delta `ev` means over a list that only scrolls up and down,
 /// when Shift turned it sideways; None for a delta the list takes as it is.
 pub(super) fn turned(ev: &WheelEvent) -> Option<f32> {
-    (ev.mods.shift && ev.dy == 0.0 && ev.dx != 0.0).then_some(ev.dx)
+    if !ev.mods.shift || ev.dy != 0.0 {
+        return None;
+    }
+    ev.unrouted_dy
+        .filter(|&d| d != 0.0)
+        .or_else(|| (ev.dx != 0.0).then_some(ev.dx))
 }
 
 /// Where the list stands, as its last frame drew it, and where a turned
@@ -90,6 +95,34 @@ mod tests {
         assert_eq!(turned(&WheelEvent::new(-3.0, -40.0).mods(shift())), None);
         assert_eq!(turned(&WheelEvent::new(-40.0, 0.0)), None);
         assert_eq!(turned(&WheelEvent::new(0.0, 0.0).mods(shift())), None);
+        assert_eq!(
+            turned(
+                &WheelEvent::new(-40.0, 0.0)
+                    .mods(shift())
+                    .unrouted_dy(Some(-120.0))
+            ),
+            Some(-120.0)
+        );
+        assert_eq!(
+            turned(
+                &WheelEvent::new(-40.0, 0.0)
+                    .mods(shift())
+                    .unrouted_dy(Some(0.0))
+            ),
+            Some(-40.0)
+        );
+        assert_eq!(
+            turned(
+                &WheelEvent::new(0.0, -40.0)
+                    .mods(shift())
+                    .unrouted_dy(Some(-120.0))
+            ),
+            None
+        );
+        assert_eq!(
+            turned(&WheelEvent::new(-40.0, 0.0).unrouted_dy(Some(-120.0))),
+            None
+        );
     }
 
     /// Deltas between two frames add up, and never pass either end.

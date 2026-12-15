@@ -1,9 +1,10 @@
 //! Labs › Screenshots: the editor a click on the thumbnail opens, a panel
 //! floating over the display under the pointer, as CleanShot's is. It
-//! shows the shot with a pen, an arrow, a box, text, and a crop, and the
-//! edited shot goes to the clipboard, a new file beside the first, or an
-//! OpenCode session. Nothing changes the shot already saved. Escape or ✕
-//! closes it; until then it stays, and the panel moves by its edges.
+//! shows the shot with a pen, an arrow, a box, text, a redaction, and a
+//! crop, and the edited shot goes to the clipboard, a new file beside the
+//! first, or an OpenCode session. Nothing changes the shot already saved.
+//! Escape or ✕ closes it; until then it stays, and the panel moves by its
+//! edges.
 //!
 //! The words said over a shot show under it and go with it to a session
 //! (`screenshots::narration`).
@@ -36,7 +37,7 @@ use rune::{Key, KeyEvent, OverlayHandle, Phase, Tx};
 use self::clip::Clip;
 use self::export::{Export, deliver, load_sessions};
 use self::marks::{Mark, Rect, Tool};
-use crate::app_settings::ExportSize;
+use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::surface::CHIP_H;
@@ -476,15 +477,21 @@ impl Editor {
                 self.draft = Some(match tool {
                     Tool::Arrow => Mark::Arrow { from: at, to: at },
                     Tool::Box => Mark::Box { from: at, to: at },
+                    Tool::Redact => Mark::Redact { from: at, to: at },
                     _ => Mark::Pen(vec![at]),
                 });
             }
             (_, Phase::Move) => match &mut self.draft {
                 Some(Mark::Pen(points)) => points.push(at),
-                Some(Mark::Arrow { to, .. } | Mark::Box { to, .. }) => *to = at,
+                Some(Mark::Arrow { to, .. } | Mark::Box { to, .. } | Mark::Redact { to, .. }) => {
+                    *to = at;
+                }
                 _ => {}
             },
             (_, Phase::Up) => {
+                if let Some(Mark::Redact { to, .. }) = &mut self.draft {
+                    *to = at;
+                }
                 if let Some(mark) = self.draft.take().and_then(|mark| mark.finished(scale)) {
                     let before = self.snapshot();
                     self.marks.push(mark);
@@ -596,21 +603,31 @@ impl Editor {
     }
 
     /// The save panel Save and ⌘S open: the opened file's own name, in the
-    /// folder Save last went to, else the screenshots folder.
+    /// folder Save last went to, else the screenshots folder. A still's
+    /// filter and extension follow the format it will be written as.
     fn save_dialog(&self) -> file_dialog::Dialog {
         let settings = crate::app_settings::screenshot_settings();
         let recording = self.clip.is_some();
         let (label, extensions): (&str, &'static [&'static str]) = if recording {
             ("MPEG-4 movie", &["mp4"])
         } else {
-            ("PNG image", &["png"])
+            match settings.for_still().format {
+                ScreenshotFormat::Png => ("PNG image", &["png"]),
+                ScreenshotFormat::Jpeg => ("JPEG image", &["jpg"]),
+            }
         };
+        let extension = extensions[0];
         let file_name = self
             .source()
             .and_then(std::path::Path::file_name)
             .map_or_else(
-                || unsaved_name(&settings.folder()),
-                |name| name.to_string_lossy().into_owned(),
+                || unsaved_name(&settings.folder(), extension),
+                |name| {
+                    std::path::Path::new(name)
+                        .with_extension(extension)
+                        .to_string_lossy()
+                        .into_owned()
+                },
             );
         file_dialog::Dialog {
             title: tr(if recording { "Export" } else { "Save" }).to_owned(),
@@ -676,6 +693,15 @@ impl Editor {
         }
     }
 
+    /// A copy or deferred send mid-drag must include the visible mask.
+    fn export_marks(&self) -> Vec<Mark> {
+        let mut marks = self.marks.clone();
+        if let Some(redaction @ Mark::Redact { .. }) = &self.draft {
+            marks.push(redaction.clone());
+        }
+        marks
+    }
+
     /// The edited shot, to `out`, on its own thread. A send waits for a
     /// dictation still going.
     fn deliver(&mut self, out: Out, tx: &mut Tx) {
@@ -701,12 +727,16 @@ impl Editor {
         let Some(shot) = &self.shot else {
             return;
         };
+        // Only write to the path the user confirmed, even if the preferred
+        // format changed while the native save panel was open.
+        let jpeg = matches!(&out, Out::Save(path) if path.extension().is_some_and(|ext|
+            ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")));
         let job = Export {
             image: shot.image.clone(),
             rgba: shot.rgba.clone(),
             size: shot.size,
             scale: shot.scale,
-            marks: self.marks.clone(),
+            marks: self.export_marks(),
             crop: self.crop,
         };
         let source_file = self.file.clone();
@@ -729,8 +759,12 @@ impl Editor {
                         job.size = decoded.size;
                         job.scale = decoded.scale;
                     }
-                    let png = job.png()?;
-                    deliver(&out, &png, &words)
+                    let bytes = if jpeg {
+                        job.jpeg(crate::app_settings::screenshot_settings().for_still().jpeg_quality)?
+                    } else {
+                        job.png()?
+                    };
+                    deliver(&out, &bytes, &words)
                 })();
                 let Some(overlay) = overlay else {
                     return;
@@ -899,12 +933,17 @@ fn saved(overlay: &OverlayHandle<Editor>, path: &std::path::Path, generation: Op
     });
 }
 
-/// The name a shot with no file of its own is offered under.
-fn unsaved_name(folder: &std::path::Path) -> String {
+/// The name a shot with no file of its own is offered under, in the
+/// extension the still will be written as.
+fn unsaved_name(folder: &std::path::Path, extension: &str) -> String {
     #[cfg(target_os = "macos")]
-    let path = crate::screenshots::save::free_path(folder, crate::screenshots::save::Stamp::now());
+    let path = crate::screenshots::save::free_path(
+        folder,
+        crate::screenshots::save::Stamp::now(),
+        extension,
+    );
     #[cfg(not(target_os = "macos"))]
-    let path = folder.join("Hex Screenshot.png");
+    let path = folder.join(format!("Hex Screenshot.{extension}"));
     path.file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }

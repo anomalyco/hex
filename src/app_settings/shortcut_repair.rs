@@ -8,7 +8,7 @@
 //! Globe, macOS), and the persisted double-tap mode those need.
 
 use super::hotkeys::{ISO_SECTION_KEY_CODE, MICROPHONE_KEY_CODE};
-use super::{AppSettings, HotkeyBinding, HotkeyKey, MAX_EXTRA_DICTATION_SHORTCUTS};
+use super::{AppSettings, HotkeyBinding, HotkeyKey, HotkeySlot, MAX_EXTRA_DICTATION_SHORTCUTS};
 
 impl HotkeyKey {
     /// Menu, Pause, or Scroll Lock: keys that type nothing, which Labs ›
@@ -184,6 +184,22 @@ impl AppSettings {
         }
         if self.reset_shortcuts(HotkeyBinding::uses_microphone_key) {
             tracing::info!("reset microphone-key shortcuts: Labs › Microphone key alone is off");
+        }
+    }
+
+    /// Labs › Translate's saved shortcut is cleared when it shares a chord
+    /// with another active shortcut, so one chord never translates beside
+    /// another capture. Runs when the lab turns on and on load.
+    pub(crate) fn repair_translate_hotkey(&mut self) {
+        if !crate::labs::Feature::Translate.saved_on(self) {
+            return;
+        }
+        let Some(binding) = self.translate_hotkey.clone() else {
+            return;
+        };
+        if self.hotkey_in_use(HotkeySlot::Translate, &binding) {
+            tracing::warn!("cleared a translate shortcut that shares another shortcut");
+            self.translate_hotkey = None;
         }
     }
 

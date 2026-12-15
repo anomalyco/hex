@@ -229,9 +229,35 @@ pub(crate) enum DesktopAction {
     StopListening,
 }
 
+impl DesktopAction {
+    /// A meeting can start after the button was drawn or during the final
+    /// update check. Both refusals belong in the sidebar, not in saved errors.
+    pub(crate) fn is_meeting_hold(&self, error: &color_eyre::Report) -> bool {
+        matches!(self, Self::RestartIntoUpdate)
+            && crate::updater::offer_hold(&DesktopUpdateStatus::ReadyToRestart, true)
+                .is_some_and(|hold| format!("{error:#}") == hold)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_restart_hold_is_handled_by_the_sidebar() {
+        let hold = crate::updater::offer_hold(&DesktopUpdateStatus::ReadyToRestart, true).unwrap();
+        let restart = DesktopAction::RestartIntoUpdate;
+        // The immediate refusal borrows the reason; the worker returns an owned one.
+        for error in [
+            color_eyre::eyre::eyre!(hold),
+            color_eyre::eyre::eyre!(hold.to_owned()),
+        ] {
+            assert!(restart.is_meeting_hold(&error));
+            assert!(!DesktopAction::OpenUpdate.is_meeting_hold(&error));
+            assert!(!restart.is_meeting_hold(&error.wrap_err("install failed")));
+        }
+        assert!(!restart.is_meeting_hold(&color_eyre::eyre::eyre!("missing staged update")));
+    }
 
     #[test]
     fn older_listener_snapshots_have_no_warning_or_shortcuts() {

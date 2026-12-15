@@ -1,0 +1,22 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="setup_keyboard">Клавиатура Hex Preview</string>
+    <string name="setup_keyboard_enabled">Выберите Hex Preview в списке</string>
+    <string name="setup_choose_hex">Выберите клавиатуру Hex Preview</string>
+    <string name="keyboard_hint_microphone">Разрешите Hex Preview доступ к микрофону</string>
+    <!-- The Privacy page's last paragraph: the update check Play builds don't have (main's settings_privacy_updates is empty). -->
+    <string name="settings_privacy_updates">Чтобы находить обновления, Hex Preview запрашивает у GitHub последнюю версию, когда вы его открываете, и не чаще раза в день с клавиатуры. Этот запрос ничего не сообщает о вас или о том, что вы печатаете, хотя GitHub, как и любой сайт, видит ваш IP-адрес. Отключить это можно переключателем «Проверять обновления автоматически».</string>
+    <string name="updates_available">Доступна Hex Preview %1$s (сборка %2$d)</string>
+    <string name="updates_update">Скачать обновление</string>
+    <string name="updates_browser_note">Браузер скачает его с GitHub. Откройте загруженный файл и нажмите «Обновить», когда Android спросит. В первый раз Android попросит разрешить браузеру устанавливать приложения. Разрешите, вернитесь и снова нажмите на загруженный файл.</string>
+    <string name="updates_keyboard_note">Обновление ненадолго закроет клавиатуру. Нажмите на текстовое поле, чтобы вернуть её.</string>
+    <string name="updates_auto">Проверять обновления автоматически</string>
+    <string name="updates_auto_detail">Когда вы открываете Hex Preview и раз в день с клавиатуры</string>
+    <string name="updates_check_now">Проверить сейчас</string>
+    <string name="updates_installed">Версия %1$s, сборка %2$d</string>
+    <string name="updates_checking">Проверка…</string>
+    <string name="updates_current">Последняя версия</string>
+    <string name="updates_check_failed">Не удалось проверить</string>
+    <string name="updates_ready">Есть обновление</string>
+    <string name="updates_strip">Есть обновление Hex Preview</string>
+    <string name="updates_strip_dismiss">Закрыть</string>
+</resources>

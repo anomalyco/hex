@@ -24,16 +24,12 @@ use std::time::Duration;
 
 use color_eyre::Result;
 use color_eyre::eyre::eyre;
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWLP_HINSTANCE, GetSystemMetrics, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-    LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW,
-    WM_NCDESTROY, WM_SETICON, WM_SETTINGCHANGE,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCDESTROY, WM_SETTINGCHANGE};
 
 use crate::app_settings::AppSettings;
 use crate::control::{CaptureAction, ControlError, ControlReply, Pane};
@@ -217,6 +213,8 @@ pub fn open(event_path: PathBuf, shutdown: &'static AtomicBool, start_hidden: bo
         .inspect_err(|error| tracing::warn!(%error, "could not open retained history"))
         .ok();
     crate::windows::gpu_fallback::watch();
+    // Apply the embedded Win32 icon resource (id 1) to every window Rune creates.
+    rune::set_app_icon_resource(1);
     let mut app = crate::rune_ui::app(Default::default())
         .args(crate::rune_ui::window_args())
         .on_quit(quit_hook)
@@ -231,7 +229,6 @@ pub fn open(event_path: PathBuf, shutdown: &'static AtomicBool, start_hidden: bo
             let _ = window.with_raw_handle(|handle| {
                 if let rune::raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw() {
                     let hwnd = handle.hwnd.get() as HWND;
-                    apply_window_icon(hwnd);
                     blend_title_bar(hwnd);
                 }
             });
@@ -670,8 +667,8 @@ impl crate::control::host::Host for WindowsControl {
         let format = |error: color_eyre::Report| format!("{error:#}");
         Some(match enabled {
             None => crate::windows::login_item::is_enabled().map_err(format),
-            Some(enabled) => crate::windows::login_item::set_enabled(enabled)
-                .and_then(|()| crate::windows::login_item::is_enabled())
+            Some(enabled) => crate::windows::login_item::set_status(enabled)
+                .map(|status| status == crate::desktop::login_item::LoginItemStatus::Enabled)
                 .map_err(format),
         })
     }
@@ -745,46 +742,6 @@ fn tray_view_for(published: &Published, dictation_audio: Option<bool>) -> TrayVi
                 crate::transcription::models::is_installed,
             ),
         )
-    }
-}
-
-/// Gives the window the executable's embedded icon (resource 1, see
-/// build.rs) for the taskbar, Alt-Tab, and the caption, so they match the
-/// exe in Explorer and Task Manager. Windows picks the frame that fits each
-/// size and DPI.
-///
-/// Closing the settings window destroys the native window and the next open
-/// makes another, but a window never frees the icons it was given. Load each
-/// size once and hand the same icons to every window, so reopening does not
-/// leak handles. Not `LR_SHARED`: a shared icon is cached by name alone and
-/// would come back at whichever size was loaded first.
-fn apply_window_icon(hwnd: HWND) {
-    const APP_ICON: u16 = 1;
-    thread_local! {
-        /// The small and big icons, loaded on the first window. UI-thread only.
-        static ICONS: std::cell::OnceCell<[isize; 2]> = const { std::cell::OnceCell::new() };
-    }
-    unsafe {
-        let module = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as HINSTANCE;
-        let icons = ICONS.with(|icons| {
-            *icons.get_or_init(|| {
-                [(SM_CXSMICON, SM_CYSMICON), (SM_CXICON, SM_CYICON)].map(|(width, height)| {
-                    LoadImageW(
-                        module,
-                        APP_ICON as usize as *const u16,
-                        IMAGE_ICON,
-                        GetSystemMetrics(width),
-                        GetSystemMetrics(height),
-                        LR_DEFAULTCOLOR,
-                    ) as isize
-                })
-            })
-        });
-        for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons) {
-            if icon != 0 {
-                SendMessageW(hwnd, WM_SETICON, kind as usize, icon);
-            }
-        }
     }
 }
 

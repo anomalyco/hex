@@ -392,8 +392,11 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
         // The ALSA default cannot name another PipeWire source, so Linux
         // moves the opened stream off a Bluetooth default instead.
         #[cfg(target_os = "linux")]
-        if follows_default && route.avoid_bluetooth {
-            crate::linux::input::route::move_streams_off_bluetooth();
+        if follows_default {
+            if route.avoid_bluetooth {
+                crate::linux::input::route::move_streams_off_bluetooth();
+            }
+            crate::linux::input::route::check_default_reaches_sound_server();
         }
         Ok(Opened::Input(Box::new(input)))
     };
@@ -448,7 +451,7 @@ fn open_pinned_source(
     default: Option<&Device>,
     default_name: Option<&str>,
 ) -> Option<Result<Opened>> {
-    use crate::linux::input::route::{pinned_source, route_streams_to};
+    use crate::linux::input::route::{Routed, pinned_source, route_streams_to};
 
     if request.device_override.is_some() || request.call_input.is_some() {
         return None;
@@ -464,16 +467,18 @@ fn open_pinned_source(
     }
     let pinned = pinned_source(selected)?;
     let routed = |first: bool| {
-        if route_streams_to(&pinned, first) {
-            return Selection::InUse;
-        }
-        if first {
-            tracing::warn!(
+        match route_streams_to(&pinned, first) {
+            Routed::Pinned => return Selection::InUse,
+            // The bypass itself is logged once when it is found.
+            Routed::Bypassed => {}
+            Routed::Elsewhere if first => tracing::warn!(
                 selected = %pinned.description,
                 "could not move the microphone to the saved one; recording from the system default"
-            );
-        } else {
-            tracing::debug!(selected = %pinned.description, "the saved microphone still isn't recording");
+            ),
+            Routed::Elsewhere => tracing::debug!(
+                selected = %pinned.description,
+                "the saved microphone still isn't recording"
+            ),
         }
         Selection::Unopenable
     };

@@ -838,6 +838,34 @@ impl HotkeyBinding {
         binding
     }
 
+    /// Command-Shift-2, the key before macOS's own screenshot shortcuts
+    /// (Labs › Screenshots reads the text on screen instead): the "2" key's
+    /// ANSI position. Elsewhere Control-Shift-2, though nothing reads there.
+    pub fn screenshot_text_default() -> Self {
+        #[cfg(target_os = "macos")]
+        let binding = Self {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            key: Some(HotkeyKey {
+                code: 19,
+                label: "2".into(),
+            }),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let binding = Self::chord(
+            HotkeyModifiers {
+                control: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            "2",
+        );
+        binding
+    }
+
     /// Escape, with no modifier.
     pub fn cancel_default() -> Self {
         #[cfg(target_os = "macos")]
@@ -1309,6 +1337,9 @@ pub struct RuntimeHotkeys {
     pub model_switch: Option<RuntimeHotkey>,
     /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
     pub meeting: Option<RuntimeHotkey>,
+    /// Labs › Translate (macOS), while it is available, the lab is on, and
+    /// the shortcut is bound and shares no key.
+    pub translate: Option<RuntimeHotkey>,
     /// Labs › More dictation shortcuts (macOS), while the Lab is on and each
     /// row is bound and shares no key.
     pub extra_dictation: [Option<RuntimeHotkey>; MAX_EXTRA_DICTATION_SHORTCUTS],
@@ -1326,7 +1357,7 @@ pub struct RuntimeHotkeys {
 
 impl RuntimeHotkeys {
     /// The shortcuts [`Self::all`] lists by name, before the extra rows.
-    const NAMED: usize = 9;
+    const NAMED: usize = 10;
 
     /// Every shortcut Hex matches, for suppression and chord evidence.
     pub fn all(self) -> [Option<RuntimeHotkey>; Self::NAMED + MAX_EXTRA_DICTATION_SHORTCUTS] {
@@ -1340,6 +1371,7 @@ impl RuntimeHotkeys {
             self.second_dictation,
             self.model_switch,
             self.meeting,
+            self.translate,
         ];
         let mut all = [None; Self::NAMED + MAX_EXTRA_DICTATION_SHORTCUTS];
         all[..named.len()].copy_from_slice(&named);
@@ -1369,6 +1401,7 @@ impl Default for RuntimeHotkeys {
             second_dictation: None,
             model_switch: None,
             meeting: None,
+            translate: None,
             extra_dictation: [None; MAX_EXTRA_DICTATION_SHORTCUTS],
             extra_dictation_modes: [ExtraDictationMode::HoldOrDoubleTap;
                 MAX_EXTRA_DICTATION_SHORTCUTS],

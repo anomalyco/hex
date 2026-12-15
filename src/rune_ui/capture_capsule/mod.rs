@@ -937,6 +937,9 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
 /// `margin` points from the top.
 fn place(overlay: &OverlayHandle<CapsuleState>, margin: f32) {
     use rune::{Align, DisplayTarget, OverlayPlacement, ScreenEdge};
+    // The ink overlay leaves its hole for the pen where the panel is.
+    #[cfg(target_os = "linux")]
+    crate::capture_host::set_capsule_margin(margin);
     overlay.set_display(DisplayTarget::UnderPointer);
     overlay.set_placement(Some(OverlayPlacement::Edge {
         edge: ScreenEdge::Top,
@@ -1033,8 +1036,8 @@ impl CaptureCapsule {
         act: impl Fn(Action) + Send + Sync + 'static,
     ) -> Self {
         use rune::{
-            Align, DisplayTarget, OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement,
-            OverlaySpec, ScreenEdge,
+            Align, DisplayTarget, ExclusiveZone, OverlayInput, OverlayLevel, OverlayOptions,
+            OverlayPlacement, OverlaySpec, ScreenEdge,
         };
         let spec = OverlaySpec::new("Hex capture", (PANEL_W, PANEL_H), view)
             .options(OverlayOptions {
@@ -1051,6 +1054,14 @@ impl CaptureCapsule {
                 prewarm: true,
                 ..Default::default()
             })
+            // Measured from the output's true top on Wayland, as the
+            // full-screen ink overlay is, so a bar reserving the top edge
+            // (Hyprland's, say) doesn't push the pill off the ink's hole for
+            // it and leave the pen unclickable (#4031). The top meeting
+            // capsules share this frame (`meeting_capsules::placement`): the
+            // dock clears them by the margins they ask for, so the frames must
+            // match. Its panel lets clicks through but for the pill.
+            .exclusive_zone(ExclusiveZone::Ignore)
             .release_gpu_when_hidden()
             // Its panel is made for each show, so the entry plays from the
             // hidden pose rather than settling.
@@ -1274,13 +1285,13 @@ impl Compositor<CapsuleState> for TraceFrames {
                 width: PANEL_W,
                 height: PANEL_H,
                 hz: 120.0,
-                scale: f.rt.env.scale,
+                scale: f.rt.env().scale,
             };
             if let Ok(trace) = rune_motion::MotionTrace::new(file, &header) {
-                f.rt.scene.set_trace(Some(trace.host("capsule")));
+                f.rt.set_trace(Some(trace.host("capsule")));
             }
         }
-        if f.rt.scene.trace_mut().is_some() {
+        if f.rt.tracing() {
             trace_channels(f.rt);
         }
     }

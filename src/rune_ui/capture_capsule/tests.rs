@@ -1280,7 +1280,7 @@ fn search_caret_x(rt: &Runtime<CapsuleState>) -> Option<f32> {
         .elements()
         .into_iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some("input"))?;
-    let s = rt.env.scale;
+    let s = rt.env().scale;
     let [ix, iy, iw, ih] = input.rect.map(|v| v * s);
     rt.instances
         .iter()

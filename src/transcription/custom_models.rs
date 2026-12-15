@@ -51,9 +51,29 @@ const ARCHITECTURES: [(&str, &str); 8] = [
 /// the locales its prompt dictionary resolves.
 const PROMPT_LOCALES: &str = "stt.parakeet.prompt.dictionary.locales";
 
+/// The header key a GigaAM conditioned on a language embedding (GigaAM
+/// Multilingual) carries: the codes of its table's rows after `auto`. The
+/// runtime looks up the selected language's row, so the hint must reach it.
+const GIGAAM_LANGUAGE_CODES: &str = "stt.gigaam.language.codes";
+
+/// Whether the header declares a language prompt the runtime reads: a
+/// Parakeet's prompt dictionary or a GigaAM's language table.
+fn declares_language_prompt(architecture: &str, header: &GgufHeader) -> bool {
+    let key = match architecture {
+        "parakeet" => PROMPT_LOCALES,
+        "gigaam" => GIGAAM_LANGUAGE_CODES,
+        _ => return false,
+    };
+    header
+        .string_arrays
+        .get(key)
+        .is_some_and(|codes| !codes.is_empty())
+}
+
 /// Whether a family takes a language prompt: Parakeet, GigaAM, and Granite
 /// Speech's CTC heads don't (their catalog entries are the same) unless the
-/// file declares a language prompt; the other families do.
+/// file declares a language prompt ([`declares_language_prompt`]); the other
+/// families do.
 fn takes_language_hint(architecture: &str, language_prompt: bool) -> bool {
     language_prompt || !matches!(architecture, "parakeet" | "gigaam" | "granite_speech5_ctc")
 }
@@ -136,8 +156,9 @@ struct Manifest {
     #[serde(default)]
     k_quants: bool,
     /// Its header declares a language prompt (a Parakeet with
-    /// `target_lang`), so the selected language reaches the model. Older
-    /// manifests read as false until the file is imported again.
+    /// `target_lang`, or a GigaAM with a language table), so the selected
+    /// language reaches the model. Older manifests read as false until the
+    /// file is imported again.
     #[serde(default)]
     language_prompt: bool,
 }
@@ -582,7 +603,7 @@ pub(crate) struct Profile {
     /// Its weights include K-quant tensors, so it runs only while Labs ›
     /// Smaller model files is on.
     pub(crate) k_quants: bool,
-    /// A Parakeet whose header declares a language prompt.
+    /// A Parakeet or GigaAM whose header declares a language prompt.
     pub(crate) language_prompt: bool,
 }
 
@@ -684,11 +705,7 @@ fn profile(header: &GgufHeader, file_name: &str, types: TensorTypes) -> Result<P
         license: header.string("general.license").map(str::to_owned),
         repository: header.string("general.repo_url").map(str::to_owned),
         k_quants: header.uses_k_quants(),
-        language_prompt: architecture == "parakeet"
-            && header
-                .string_arrays
-                .get(PROMPT_LOCALES)
-                .is_some_and(|locales| !locales.is_empty()),
+        language_prompt: declares_language_prompt(architecture, header),
     })
 }
 
@@ -1778,6 +1795,52 @@ mod tests {
             },
         );
         assert_eq!(plain.runtime_language_hint("nn"), None);
+    }
+
+    #[test]
+    fn a_gigaam_with_a_language_table_takes_the_selected_language() {
+        let gigaam = |arrays: &[(&str, &[&str])]| {
+            let header = gguf_header::tests::read_header(gguf(
+                &[
+                    ("general.architecture", "gigaam"),
+                    ("general.name", "GigaAM"),
+                    ("stt.variant", "gigaam-multilingual-v2-e2e-rnnt"),
+                ],
+                arrays,
+                &[],
+                &[("a", 8, 64)],
+            ));
+            let profile = profile(&header, "file", TensorTypes::STANDARD).unwrap();
+            let manifest = Manifest {
+                name: profile.name.clone(),
+                metadata_name: profile.name,
+                architecture: profile.architecture,
+                variant: profile.variant,
+                languages: profile.languages,
+                detects_language: profile.detects_language,
+                bytes: 1,
+                sha256: "4d".repeat(32),
+                source: "file".into(),
+                license: None,
+                repository: None,
+                imported_at: 0,
+                path: None,
+                origin: None,
+                k_quants: false,
+                language_prompt: profile.language_prompt,
+            };
+            build(CustomModelId::from_sha256(&manifest.sha256), &manifest)
+        };
+        let multilingual = gigaam(&[
+            ("general.languages", &["ru", "en"]),
+            (GIGAAM_LANGUAGE_CODES, &["ru", "en"]),
+        ]);
+        assert!(multilingual.accepts_language_hint);
+        assert_eq!(multilingual.runtime_language_hint("ru"), Some("ru"));
+        // A GigaAM without a language table (v3) still hears Russian itself.
+        let russian_only = gigaam(&[("general.languages", &["ru"])]);
+        assert!(!russian_only.accepts_language_hint);
+        assert_eq!(russian_only.runtime_language_hint("ru"), None);
     }
 
     #[test]

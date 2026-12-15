@@ -52,6 +52,21 @@ pub(crate) fn notify_input_route_changed() {
     super::airpods_stereo::poke();
 }
 
+static INPUT_LISTING_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Advances with [`input_route_generation`], and also when only what
+/// Settings says about the inputs changes, such as Linux finding that ALSA's
+/// default device skips the sound server (#3970). Settings lists the inputs
+/// again when it changes; the open input is not resolved again.
+pub fn input_listing_generation() -> u64 {
+    input_route_generation().wrapping_add(INPUT_LISTING_GENERATION.load(Ordering::Acquire))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn notify_input_listing_changed() {
+    INPUT_LISTING_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 static OUTPUT_ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Advances when the OS's default output or its list of devices changes, or

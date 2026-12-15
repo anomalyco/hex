@@ -426,7 +426,7 @@ fn play(
     } else {
         size.0
     };
-    rt.transparent = true;
+    rt.set_transparent(true);
     rt.set_system_reduced_motion(replay.reduced);
     rt.poll = Some(|c: &mut Capsule, now, tx: &mut Tx| {
         let moved = c.step_stage(now, tx);

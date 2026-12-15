@@ -27,6 +27,33 @@ it pastes.
   on, and the OpenCode rewrite uses it
 - Annotate records the screen while you draw and talk, on macOS, Linux and
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
+- Turn on Labs › Screenshots on macOS to save and copy a still image.
+  If macOS or another shortcut uses ⌘⇧4, choose a different shortcut in
+  the Lab. Press your shortcut and drag to select an area, or press Space
+  and click a window. Click the thumbnail to edit. To hide details,
+  select **Redact** and drag over them, then use
+  **Copy**, **Save** or **Send to…** in the editor. The original file and
+  the initial clipboard copy still contain those details.
+  In macOS dev builds, the Lab brings screenshots and Annotate together
+  under **Capture** in the sidebar. **History** lists both. Use the
+  **Screenshots** and **Annotate** tabs to configure each separately.
+  Choose lossless PNG or set the quality for JPEG. Both default to native
+  pixels. **Scale Retina to 1x** under Image saves one pixel per point
+  without changing recording resolution. **Copy only** skips the file,
+  thumbnail and History entry, so paste the image directly instead of
+  opening it in the editor. For window shots, choose a wallpaper or transparent
+  background, padding and shadow. Use PNG to keep transparency.
+  Freeze the screen to select an area or full display from a still frame.
+  Shots are instant unless you click the timer in the picker. It counts
+  down after selection, then captures the live screen. Press Escape to
+  cancel. Under **Capture → Screenshots**, set **Timer delay** to 2s
+  (default), 3s, 5s, or 10s. **Off** hides the timer button.
+  On stable, Unified capture and
+  Auto-close screenshot cards remain separate Labs.
+  To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
+  the picker, then drag across the text. Apple Vision recognizes it on
+  your Mac without a separate installation. Hex copies the text without
+  saving an image or adding it to History.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)

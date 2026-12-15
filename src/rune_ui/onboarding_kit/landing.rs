@@ -201,6 +201,23 @@ impl Home {
             }
         }
     }
+
+    /// The launch-at-login approval button: macOS Login Items on a Mac, and
+    /// OS startup settings elsewhere.
+    pub(super) fn ask_approve_button(self) -> &'static str {
+        match self {
+            Self::MenuBar => tr("Allow in Login Items"),
+            Self::Tray | Self::Launcher => tr("Open settings"),
+        }
+    }
+
+    /// The line under the approval button.
+    pub(super) fn ask_approve_line(self) -> &'static str {
+        match self {
+            Self::MenuBar => tr("macOS wants your OK first. It's very protective."),
+            Self::Tray | Self::Launcher => tr("Windows wants your OK in Startup Apps first."),
+        }
+    }
 }
 
 /// Final `"Hex is ready"` landing: the Hex logo builds outside in (its

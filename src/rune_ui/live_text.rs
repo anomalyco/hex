@@ -204,26 +204,23 @@ pub(crate) type Place = fn() -> Spot;
 /// turned on after launch and an unprewarmed plate reappears for a frame with
 /// the last dictation's words (#1075).
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
-    let spec = OverlaySpec {
-        name: "Hex live text",
-        size: SIZE,
+    let spec = OverlaySpec::new("Hex live text", SIZE, view)
         // Placed for real each time it appears.
-        edge: ScreenEdge::Top,
-        margin: 0.0,
-        align: rune::Align::Center,
-        inset: 0.0,
-        interactive: false,
-        view,
-    }
-    .options(OverlayOptions {
-        prewarm: true,
-        #[cfg(not(target_os = "macos"))]
-        display: crate::rune_hud::display(),
-        ..Default::default()
-    })
-    // Hidden, it holds no GPU surface (nor, on Windows, a window), so it
-    // never passes for a game to capture tools (#1308).
-    .release_gpu_when_hidden();
+        .edge(ScreenEdge::Top)
+        .margin(0.0)
+        .align(rune::Align::Center)
+        .inset(0.0)
+        .interactive(false)
+        .options(OverlayOptions {
+            prewarm: true,
+            #[cfg(not(target_os = "macos"))]
+            display: crate::rune_hud::display(),
+            ..Default::default()
+        })
+        // Hidden, it holds no GPU surface (nor, on Windows, a window), so it
+        // never passes for a game to capture tools (#1308).
+        .frame_latency(1)
+        .release_gpu_when_hidden();
     let overlay = app.overlay(spec, Plate::default());
     let _ = LIVE.set(overlay.clone());
     let _ = PLACE.set(place);

@@ -63,9 +63,12 @@ pub fn plan_clips(islands: &[(u64, u64)], duration_ms: u64) -> Vec<(u64, u64)> {
     clips
 }
 
+/// Marks that end a sentence or clause, including the full-width forms CJK transcripts use.
+pub(crate) const SENTENCE_END: [char; 10] = ['.', '!', '?', ';', ':', '。', '！', '？', '；', '：'];
+
 fn ends_sentence(word: &str) -> bool {
     word.trim_end_matches(['"', '\'', '”', '’', ')', ']'])
-        .ends_with(['.', '!', '?', ';', ':'])
+        .ends_with(SENTENCE_END)
 }
 
 /// Spreads `text` over `start..end`, each word's share weighted by its length. Words tile the

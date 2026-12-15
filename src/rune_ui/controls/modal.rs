@@ -3,7 +3,7 @@
 
 use rune::{El, SpringPair, Transition, col, row, text};
 
-use super::{DESCRIPTION, METRICS, MODAL, ModalWidth, Paint};
+use super::{METRICS, MODAL, ModalWidth, Paint};
 use crate::rune_ui::Ui;
 
 /// The one modal shell: title on the text rail, body on the card edge, and
@@ -60,46 +60,27 @@ pub(in crate::rune_ui) fn modal_panel_under(
 }
 
 fn modal_title(p: Paint, title: &str) -> El {
-    text(title).key("title").font(p.title()).color(p.text())
+    text(title)
+        .key("title")
+        .role("heading")
+        .level(2)
+        .font(p.display())
+        .color(p.text())
 }
 
-/// A sheet's header where a lone title says too little: the title over one
-/// line that says what the sheet is for, and at the line's end what the
-/// sheet as a whole offers (its one action, or its status). On the text
-/// rail, like the title it replaces.
-pub(in crate::rune_ui) fn modal_header(
-    p: Paint,
-    title: &str,
-    subtitle: &str,
-    accessory: Option<El>,
-) -> El {
+/// A sheet with an action or status on the title's line.
+pub(in crate::rune_ui) fn modal_header(p: Paint, title: &str, accessory: Option<El>) -> El {
     row()
         .key("header")
         .mx(METRICS.row_px)
         .gap(16.0)
         .center_y()
-        .child(
-            col()
-                .key("heading")
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(modal_title(p, title))
-                .child(
-                    text(subtitle)
-                        .key("subtitle")
-                        .font(DESCRIPTION)
-                        .color(p.muted())
-                        .wrap(),
-                ),
-        )
+        .child(modal_title(p, title).grow(1.0).shrink().wrap())
         .children(accessory)
 }
-/// Wraps modal body items in a scrollable column that hugs its content while
-/// it fits and shrinks to scroll inside `modal_sheet` when the window is
-/// shorter than the body. Spans the modal's full width so card shadows stay
-/// unclipped and the scroll bar runs down the modal's right edge.
+
+/// Hug short content; when the window is short, scroll the body while
+/// leaving the footer in reach. The scroll bar runs down the panel's edge.
 pub(in crate::rune_ui) fn modal_scroll_body(p: Paint, key: &str, items: Vec<El>) -> El {
     let card_edge = METRICS.gutter - METRICS.row_px;
     const SHADOW_ROOM: f32 = 4.0;
@@ -120,8 +101,21 @@ pub(in crate::rune_ui) fn modal_scroll_body(p: Paint, key: &str, items: Vec<El>)
 pub(in crate::rune_ui) fn modal_sheet(
     p: Paint,
     prefix: &str,
+    panel: El,
+    close: fn(&mut Ui),
+) -> [El; 2] {
+    modal_sheet_at(p, prefix, panel, close, None)
+}
+
+/// A [`modal_sheet`] centred across the window, its top edge at `top`
+/// rather than centred, so a list that grows under a search field grows
+/// down instead of moving the field (the command palette's placement).
+pub(in crate::rune_ui) fn modal_sheet_at(
+    p: Paint,
+    prefix: &str,
     mut panel: El,
     close: fn(&mut Ui),
+    top: Option<f32>,
 ) -> [El; 2] {
     for shadow in &p.k.elevation.overlay {
         panel = panel.box_shadow(*shadow);
@@ -139,11 +133,15 @@ pub(in crate::rune_ui) fn modal_sheet(
             .fill(p.k.c.scrim)
             .on_press(close)
             .transition(modal_scrim_transition(p)),
-        layer(format!("{prefix}-layer"))
-            .py(MODAL.margin)
-            .center()
-            .transition(modal_transition(p))
-            .child(panel.shrink().min_h(0.0).modal(true, close)),
+        match top {
+            Some(top) => layer(format!("{prefix}-layer"))
+                .pt(top)
+                .pb(MODAL.margin)
+                .items_center(),
+            None => layer(format!("{prefix}-layer")).py(MODAL.margin).center(),
+        }
+        .transition(modal_transition(p))
+        .child(panel.shrink().min_h(0.0).modal(true, close)),
     ]
 }
 

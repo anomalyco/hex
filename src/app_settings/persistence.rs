@@ -280,6 +280,7 @@ impl AppSettings {
         // button with Labs › Mouse shortcuts off, or a bare left click.
         #[cfg(hex_capture)]
         settings.clear_record_shortcut_sharing_capture();
+        settings.repair_translate_hotkey();
         settings.migrate_legacy_replacements();
         settings.normalize_mode_application_names();
         settings.migrate_disabled_transcription_model();
@@ -358,6 +359,7 @@ impl AppSettings {
         // The merge can land the dictation shortcut on a shortcut the file
         // already had, so both are held to the same rule a load repairs.
         merged.clear_shortcuts_sharing_dictation();
+        merged.repair_translate_hotkey();
         merged.write_locked(path, policy)?;
         policy.enforce(&mut merged);
         stamp(&mut merged, path, true, &mut revision);
@@ -457,7 +459,11 @@ impl AppSettings {
                         "meeting_notes_file",
                         "expire_meeting_audio",
                         "yearly_stats",
+                        "sidebar_search",
                         "cohere_spellings",
+                        "settings_rows",
+                        "settings_rows_icons",
+                        "settings_rows_agents_done",
                     ][..],
                 ),
             ] {
@@ -485,6 +491,7 @@ impl AppSettings {
         saved.migrate_meeting_summaries();
         // A file from before Yearly stats merged keeps its choice too.
         saved.migrate_yearly_stats_lab();
+        saved.migrate_sidebar_search_lab();
         let mut written = self.clone();
         policy.keep_saved(&mut written, &saved);
         Cow::Owned(written)
@@ -668,8 +675,15 @@ fn decode(data: &[u8]) -> (AppSettings, bool) {
 /// Old key names a field still reads through `#[serde(alias)]`, as
 /// (object, old key, current key). serde rejects an object holding both as a
 /// duplicate field, so the old key is dropped when the current one is there.
-const SHADOWED_ALIASES: [(&str, &str, &str); 2] = [
+const SHADOWED_ALIASES: [(&str, &str, &str); 5] = [
     ("/labs", "cohere_spellings", "vocabulary_spellings"),
+    ("/labs", "settings_rows", "new_settings_window"),
+    ("/labs", "settings_rows_icons", "new_settings_window_icons"),
+    (
+        "/labs",
+        "settings_rows_agents_done",
+        "new_settings_window_agents_done",
+    ),
     ("/meetings", "never_offer", "providers"),
 ];
 

@@ -3,27 +3,6 @@
 
 use rune::Icon;
 
-/// A decorative line icon on the small neutral tile shared by Labs and What's new.
-pub(super) fn tile(p: super::Paint, icon: &'static Icon, size: f32) -> rune::El {
-    rune::el()
-        .key("tile")
-        .size(size, size)
-        .center()
-        .radius(if size > 40.0 {
-            p.k.radius.lg
-        } else {
-            p.k.radius.md
-        })
-        .fill(p.k.c.layer_02)
-        .border(p.hair, p.k.c.border_weak)
-        .a11y_hidden()
-        .child(
-            rune::icon(icon, (size * 0.5).round())
-                .key("glyph")
-                .color(p.k.c.icon_base),
-        )
-}
-
 macro_rules! line_icon {
     ($static:ident, $name:literal, [$($d:literal),+ $(,)?]) => {
         line_icon!($static, $name, "1.75", [$($d),+]);
@@ -357,6 +336,11 @@ line_icon!(
 );
 line_icon!(BOX_TOOL, "hex-row-box", ["M4 5h16v14H4z"]);
 line_icon!(TEXT_TOOL, "hex-row-text-tool", ["M5 5h14", "M12 5v15"]);
+pub(super) static REDACT_TOOL: Icon = Icon {
+    name: "hex-row-redact",
+    view: 24.0,
+    body: r#"<path d="M3 4h18v2H3zM2 9h20v6H2zM3 18h12v2H3z" fill="currentColor"/>"#,
+};
 line_icon!(
     CROP_TOOL,
     "hex-row-crop",

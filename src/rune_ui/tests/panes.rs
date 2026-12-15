@@ -137,8 +137,8 @@ fn settings_rows_follow_each_os() {
 }
 
 /// The cleanup tagger reads only English. When it can't run, its switch
-/// shows off and disabled (the saved value stays) and, while that value is
-/// on, a note under the card says why. Auto runs it on a model that reports
+/// shows off and disabled (the saved value stays), and a note under
+/// the card says why. Auto runs it on a model that reports
 /// the language it heard.
 #[test]
 fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
@@ -211,10 +211,13 @@ fn clean_up_says_why_it_cannot_run_and_disables_its_switch() {
     blocked(&mut rt, "Only works in English. Your language is Russian");
     rt.state.settings.transcription.language = "auto".into();
 
-    // Off, the switch stays disabled but nothing is said.
+    // A person trying to turn it on needs the same explanation.
     rt.state.settings.clean_up_what_i_say = false;
     refresh(&mut rt);
-    assert_eq!(note(&rt), None);
+    assert_eq!(
+        note(&rt).as_deref(),
+        Some("Your model doesn't say which language it heard. Set Language to English to use it")
+    );
     tap(&mut rt, "clean-up-what-i-say");
     assert!(!rt.state.settings.clean_up_what_i_say);
     rt.state.settings.clean_up_what_i_say = true;
@@ -2722,6 +2725,23 @@ fn platform_goldens() {
     check_golden("meetings-calls-empty", true, PANE_SIZE);
 }
 
+/// Search in both places: the ⌘K settings popover, and Labs › New settings
+/// layout's sidebar field, in the appearance each scene needs.
+#[test]
+fn settings_search_goldens() {
+    let _goldens = Goldens::collect();
+    for dark in [true, false] {
+        check_golden("mac-sidebar-search", dark, PANE_SIZE);
+        check_golden("mac-sidebar-search-picked", dark, PANE_SIZE);
+        check_golden("mac-settings-search", dark, PANE_SIZE);
+    }
+    check_golden("mac-sidebar-search-idle", true, PANE_SIZE);
+    check_golden("mac-sidebar-search-letter", false, PANE_SIZE);
+    check_golden("mac-sidebar-search-empty", true, PANE_SIZE);
+    check_golden("mac-sidebar-search-meetings-off", false, PANE_SIZE);
+    check_golden("mac-sidebar-search-german", true, PANE_SIZE);
+}
+
 #[test]
 fn voice_filter_saves_the_mode_and_applies_the_tuning_live() {
     use crate::audio::voice_filter::VoiceFilterMode;
@@ -3398,6 +3418,23 @@ fn unload_when_idle_shows_its_minutes_on_its_card_while_on() {
     assert!(rt.find("unload-idle-minutes-trigger").is_some());
 }
 
+/// A saved minute count outside the menu's choices shows the 15 min default,
+/// not whichever choice happens to sit at a fixed position.
+#[test]
+fn unload_after_shows_the_default_for_an_unlisted_minute_count() {
+    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
+    rt.update(|ui, _| {
+        ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
+        ui.settings.labs.unload_idle = true;
+        ui.settings.labs.unload_idle_minutes = 10;
+    });
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "unload-idle-minutes-trigger").as_deref(),
+        Some("15 min")
+    );
+}
+
 /// At the window's smallest size, in a longer language, the minutes stay
 /// inside their card and the last choice is still reachable.
 #[test]
@@ -3418,10 +3455,11 @@ fn unload_after_fits_its_card_in_a_small_translated_window() {
         "the minutes' control stays inside its card: {control:?} in {card:?}"
     );
     tap(&mut rt, "unload-idle-minutes-trigger");
-    tap(&mut rt, "option3");
+    let last = crate::app_settings::UNLOAD_IDLE_MINUTES.len() - 1;
+    tap(&mut rt, &format!("option{last}"));
     assert_eq!(
         rt.state.settings.labs.unload_idle_minutes,
-        crate::app_settings::UNLOAD_IDLE_MINUTES[3]
+        crate::app_settings::UNLOAD_IDLE_MINUTES[last]
     );
 }
 
@@ -3657,7 +3695,7 @@ fn the_labs_search_clear_button_empties_the_field_and_brings_every_card_back() {
 }
 
 #[test]
-fn a_lone_lab_card_keeps_half_the_row() {
+fn filtering_labs_keeps_the_full_reading_width() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let mut width = None;
@@ -3700,14 +3738,19 @@ fn a_lone_lab_card_keeps_half_the_row() {
         .map(|e| e.rect[2])
         .collect();
     assert_eq!(lone.len(), 1, "the search matches one card: {lone:?}");
+    let pane = element(&rt, "panel").rect;
+    assert!(
+        lone[0] > pane[2] * 0.9,
+        "use the full column for the description"
+    );
     assert!(
         (lone[0] - width.expect("a chip shows cards")).abs() < 0.5,
-        "a card alone in its row keeps half the width: {lone:?}"
+        "the remaining setting stays as wide as its group: {lone:?}"
     );
 }
 
 #[test]
-fn new_in_labs_isnt_repeated_in_the_grid() {
+fn new_in_labs_isnt_repeated_in_the_groups() {
     let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     unfold_labs(&mut rt);
     let featured: Vec<String> = rt
@@ -4028,7 +4071,7 @@ fn command_f_searches_labs() {
 
 #[test]
 fn labs_run_setup_again_opens_the_first_run() {
-    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
     assert!(rt.state.first_run.is_none());
     tap(&mut rt, "restart-onboarding");
     assert!(rt.state.error.is_none(), "{:?}", rt.state.error);
@@ -4052,11 +4095,9 @@ fn activity_lists_events_and_shows_the_raw_one() {
     assert!(texts(&rt).iter().any(|t| t == "Context changed to Slack"));
     tap(&mut rt, "activity-event4");
     assert_eq!(rt.state.activity.selected, Some(4));
-    assert!(
-        texts(&rt)
-            .iter()
-            .any(|t| t.contains("\"application\":\"Slack\""))
-    );
+    let raw = element(&rt, "raw").text.unwrap();
+    let event: serde_json::Value = serde_json::from_str(&raw).expect("the event stays valid JSON");
+    assert_eq!(event["application"], "Slack");
 }
 
 #[test]
@@ -4466,12 +4507,24 @@ fn a_stable_build_has_no_dev_only_labs() {
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
     rt.state.settings.labs.voice_remote = true;
     rt.state.settings.experimental.hex_microphone = true;
+    rt.state.settings.labs.translate = true;
     refresh(&mut rt);
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
     assert!(rt.find("lab-voice-remote").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
+    assert!(rt.find("lab-translate").is_none());
+    assert!(rt.find("translate-speak").is_none());
+    assert!(
+        super::super::labs::search_entries(&rt.state).all(|entry| entry.lab.id() != "translate"),
+        "Labs search hides Dev labs too"
+    );
+    let rt = runtime("mac-labs-translate", true, PANE_SIZE);
+    assert!(rt.state.settings.labs.translate);
+    assert!(rt.find("lab-translate").is_none());
+    assert!(rt.find("translate-speak").is_none());
+    assert!(rt.find("empty-copy").is_some());
 }
 
 fn fun_driver_installed(rt: &rune::Runtime<Ui>) -> bool {

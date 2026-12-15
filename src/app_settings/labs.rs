@@ -28,6 +28,34 @@ impl CapsLockLight {
     }
 }
 
+/// Which rows lead with an icon under Labs › New settings window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRowsIcons {
+    /// Every row that has an icon shows it.
+    #[default]
+    All,
+    /// Only General's groups of unlike rows (Transcription, App, Agents) keep
+    /// theirs; the rest read by their heading.
+    Limited,
+    /// No row shows an icon.
+    None,
+}
+
+impl SettingsRowsIcons {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 3] = [Self::All, Self::Limited, Self::None];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Limited => "Limited",
+            Self::None => "None",
+        }
+    }
+}
+
 /// How a normal dictation's text is written (Labs › Dictation style): the
 /// iPhone app's four styles. Every choice is punctuation and case rules
 /// only, with no model.
@@ -125,7 +153,7 @@ pub struct LabsSettings {
     /// in Toggle: a held Hold capture and a double-tap lock take it too
     /// (every OS; Labs › Cancel in any mode).
     pub cancel_any_mode: bool,
-    /// The engine unloads the speech model after `unload_idle_minutes` (5, 15 default, 30, 60) unused (issue 442).
+    /// The engine unloads the speech model after `unload_idle_minutes` (1, 5, 15 default, 30, 60) unused (issue 442).
     pub unload_idle: bool,
     pub unload_idle_minutes: u32,
     /// With Release microphone while idle on, the microphone stays open for
@@ -163,6 +191,10 @@ pub struct LabsSettings {
     pub airpods_stereo: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
+    /// When dictating into the OpenCode desktop app, paste the dictation's
+    /// audio alongside the words without saving anything to disk (macOS;
+    /// Labs › Paste dictation audio).
+    pub paste_dictation_audio: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
     pub copy_only: bool,
     /// A dictation pastes into the app its capture started in, bringing it
@@ -217,6 +249,9 @@ pub struct LabsSettings {
     pub sided_modifier_chords: bool,
     /// In Toggle mode, a press held past the hold threshold dictates until it lifts (macOS, issue 711).
     pub tap_or_hold: bool,
+    /// In Toggle mode, the press that stops a capture keeps audio only
+    /// through itself instead of listening a little longer (macOS, issue 4023).
+    pub toggle_stop_immediately: bool,
     /// Double-tap-only accepts a dictation shortcut without a key: one or
     /// more modifiers, such as Option, Globe, or ⌃⌥ (macOS).
     pub double_tap_modifiers: bool,
@@ -336,6 +371,10 @@ pub struct LabsSettings {
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
+    /// While a meeting records, a dictation's capture leaves the microphone
+    /// out of the meeting's track; the call's audio keeps recording (macOS;
+    /// Labs › Leave dictation out of meetings, issue 4036).
+    pub meeting_exclude_dictation: bool,
     /// Hide the elapsed-time timer beside Hex's icon in the menu bar while a
     /// meeting records; the recording icon and the timer inside the menu stay
     /// (macOS; Labs › Hide meeting timer in menu bar).
@@ -417,6 +456,21 @@ pub struct LabsSettings {
     /// Auto picks only among `auto_languages` on a model that can be
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
+    /// Every settings view in flat groups, with General grouped by job, plainer
+    /// names and one-click controls (Labs › New settings window).
+    /// Also read from the key this lab first shipped under.
+    #[serde(alias = "settings_rows")]
+    pub new_settings_window: bool,
+    /// Labs › New settings window: which rows lead with an icon.
+    #[serde(alias = "settings_rows_icons")]
+    pub new_settings_window_icons: SettingsRowsIcons,
+    /// Labs › New settings window: the agent setup on General is finished
+    /// (a prompt was copied), so its steps fold away.
+    #[serde(alias = "settings_rows_agents_done")]
+    pub new_settings_window_agents_done: bool,
+    /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+    /// into `translate_target` (macOS, with Translate available).
+    pub translate: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -471,6 +525,9 @@ pub struct LabsSettings {
     /// end time and title; choosing one with a call link opens it (macOS,
     /// with Meetings on and a calendar connected).
     pub calendar_menu: bool,
+    /// Calendar invitations the user hasn't answered stay out of upcoming
+    /// meetings, reminders, and call matching (macOS, issue 4026).
+    pub hide_unanswered_invites: bool,
     /// The menu bar offers Pause Hex, which makes every capture shortcut
     /// inert until Resume (macOS).
     pub pause_menu: bool,
@@ -546,10 +603,15 @@ pub struct LabsSettings {
     /// heatmap are part of Dictation stats now. Never written.
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
+    /// Retired: `labs.sidebar_search`, read into `new_settings_window` once by the
+    /// `sidebar-search-merge` migration, since the inline sidebar search is
+    /// part of New settings window now. Never written.
+    #[serde(skip_serializing)]
+    pub sidebar_search: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
-pub const UNLOAD_IDLE_MINUTES: [u32; 4] = [5, 15, 30, 60];
+pub const UNLOAD_IDLE_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 
 /// The gap above the Dock or the screen's bottom edge the dictation HUD
 /// keeps while Labs › HUD height is off, in points.
@@ -567,7 +629,22 @@ pub const KEEP_MICROPHONE_OPEN_SECONDS: [u32; 5] = [30, 60, 180, 300, 1_800];
 /// rollup and year heatmap are part of the one lab now.
 pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 
+/// The retired Inline settings search lab merged into New settings window:
+/// its sidebar field is part of the one lab now.
+pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
+
 impl AppSettings {
+    /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
+    /// someone who had the inline search on keeps it without a second
+    /// switch. A later choice sticks.
+    pub(super) fn migrate_sidebar_search_lab(&mut self) {
+        if !self.has_migration(SIDEBAR_SEARCH_MERGE_MIGRATION) {
+            self.labs.new_settings_window |= self.labs.sidebar_search == Some(true);
+            self.migrations.push(SIDEBAR_SEARCH_MERGE_MIGRATION.into());
+        }
+        self.labs.sidebar_search = None;
+    }
+
     /// A saved `labs.yearly_stats` reads into `labs.history_stats` once, so
     /// someone who had Yearly stats on keeps their heatmap and all-time
     /// totals without a second switch. A later choice sticks.
@@ -667,6 +744,7 @@ impl Default for LabsSettings {
             airpods_direct_capture: false,
             airpods_stereo: false,
             keep_on_clipboard: false,
+            paste_dictation_audio: false,
             copy_only: false,
             return_to_app: false,
             horizon_typing: false,
@@ -687,6 +765,7 @@ impl Default for LabsSettings {
             picker_sort_filter: false,
             sided_modifier_chords: false,
             tap_or_hold: false,
+            toggle_stop_immediately: false,
             double_tap_modifiers: false,
             benchmark_details: false,
             parakeet_ultra: false,
@@ -733,6 +812,10 @@ impl Default for LabsSettings {
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
             only_my_languages: false,
+            new_settings_window: false,
+            new_settings_window_icons: SettingsRowsIcons::All,
+            new_settings_window_agents_done: false,
+            translate: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
@@ -748,6 +831,7 @@ impl Default for LabsSettings {
             app_model_switching: false,
             model_switch_shortcut: false,
             calendar_menu: false,
+            hide_unanswered_invites: false,
             pause_menu: false,
             dictation_menu: false,
             voice_prompt: false,
@@ -771,6 +855,7 @@ impl Default for LabsSettings {
             stop_any_call_recording: false,
             meeting_api_status: false,
             meeting_microphone_mute: false,
+            meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
             meeting_lifecycle_events: false,
@@ -788,6 +873,7 @@ impl Default for LabsSettings {
             meeting_notes_file: None,
             expire_meeting_audio: None,
             yearly_stats: None,
+            sidebar_search: None,
         }
     }
 }

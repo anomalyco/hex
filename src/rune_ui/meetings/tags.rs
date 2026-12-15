@@ -190,7 +190,7 @@ pub(super) fn block(ui: &Ui, p: Paint, meeting: &Meeting) -> Option<El> {
         ButtonVariant::GhostMuted,
     )
     .icon(&TAG_ICON)
-    .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| start(ui, tx, id.clone()))
+    .on_press(move |ui: &mut Ui, tx: &mut Tx| start(ui, tx, id.clone()))
     .build(p.k)
     .key("meeting-edit-tags");
     let tags = meeting.tags.iter().enumerate().map(|(index, tag)| {

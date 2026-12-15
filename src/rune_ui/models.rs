@@ -17,7 +17,7 @@ use super::controls::{ButtonKind, Paint, button, setting_row};
 use super::modes::Selection;
 use super::{Menu, Ui};
 use crate::app_settings::AppSettings;
-use crate::desktop::i18n::{tr, tr_fill};
+use crate::desktop::i18n::tr;
 use crate::desktop::opencode_catalog::{
     ModelCatalogState, ModelDefault, OPENCODE_RETRY_INTERVAL, OpenCodeFeature, model_presentation,
     model_variants, open_opencode_docs, opencode_unavailable_copy, provider_label,
@@ -291,18 +291,6 @@ fn close_menu(ui: &mut Ui) {
     ui.open = None;
 }
 
-/// The catalog's status line under the model row's title.
-fn status(models: &Models) -> String {
-    match &models.state {
-        ModelCatalogState::Loading => tr("Loading OpenCode…").into(),
-        ModelCatalogState::NotRunning => tr("OpenCode isn't running").into(),
-        ModelCatalogState::Failed(error) => tr_fill("OpenCode models unavailable: {}", error),
-        ModelCatalogState::Loaded(catalog) => {
-            tr_fill("{} available models", &catalog.models.len().to_string())
-        }
-    }
-}
-
 /// The model row (and the thinking row when the model has variants).
 pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Vec<El> {
     let (model, variant) = selected(&ui.settings, target);
@@ -369,7 +357,7 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
             text(tr("Search available models"))
                 .key("placeholder")
                 .font(p.k.ty.ui)
-                .color(p.faint())
+                .color(p.muted())
                 .grow(1.0),
         ),
     };
@@ -407,12 +395,11 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
             control,
         )];
     }
-    let description = status(&ui.models);
     let mut rows = vec![setting_row(
         p,
         "opencode-model",
         tr("OpenCode model"),
-        Some(&description),
+        None,
         control,
     )];
     let catalog = ui.models.catalog();
@@ -446,13 +433,7 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
             .build(p.k, layer)
             .label(tr("Thinking"))
             .a11y_value(current.clone());
-        rows.push(setting_row(
-            p,
-            "thinking",
-            tr("Thinking"),
-            Some(tr("Choose how much reasoning the model should use")),
-            select,
-        ));
+        rows.push(setting_row(p, "thinking", tr("Thinking"), None, select));
     }
     rows
 }

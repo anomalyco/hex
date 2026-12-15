@@ -1,9 +1,7 @@
 //! The Annotate pane (macOS, Linux, and Windows): Scrawl's captures inside
-//! Hex. The opt-in with Screen Recording while it's missing and the capture
-//! shortcut, How it works in three steps, what happens after an annotation
-//! (how long it's kept and its folder), optional Agents setup, and Advanced
-//! for the transcriber, demos, and the replay Lab. Scrawl's own app keeps the
-//! shortcut while it runs until "Use Hex for annotations" asks it to quit.
+//! The shortcut and recording permissions, what happens after an annotation,
+//! optional agent setup, recording options, and a fold with the walkthrough.
+//! Scrawl keeps its own shortcut until "Use Hex for annotations" asks it to quit.
 
 #[cfg(not(target_os = "macos"))]
 pub(super) mod folder;
@@ -11,7 +9,7 @@ pub(super) mod routing_rules;
 mod setup;
 
 use crate::rune_ui::lists::row_button;
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, col, row, text};
 use scrawl_capture::retention::{Policy, Preset};
 
 use super::controls::{
@@ -60,7 +58,7 @@ fn set_enabled(settings: &mut AppSettings, enabled: bool) -> Result<(), &'static
             &candidate.capture.hotkey,
         ) {
             return Err(tr(
-                "The capture shortcut is already in use. Change it below before turning captures on.",
+                "This shortcut is already in use. Choose another to turn on Annotate.",
             ));
         }
     }
@@ -147,16 +145,30 @@ fn how_it_works_steps(p: Paint, brief: bool) -> Vec<El> {
             "how-start",
             1,
             tr("Start"),
-            tr("Tap the shortcut to start recording. Talk as you go."),
+            Some(tr("Tap the shortcut to start recording. Talk as you go.")),
+            None,
         ),
-        step_row(p, "how-draw", 2, tr("Draw"), draw_how),
-        step_row(p, "how-stop", 3, tr("Stop"), &stop_how),
+        step_row(p, "how-draw", 2, tr("Draw"), Some(draw_how), None),
+        step_row(p, "how-stop", 3, tr("Stop"), Some(&stop_how), None),
     ]
 }
 
-/// How it works, always shown.
-fn how_it_works(p: Paint) -> El {
-    section(p, "how", tr("How it works"), how_it_works_steps(p, false))
+/// Setup teaches the gesture. Leave the same walkthrough in reach once set up.
+fn how_it_works(ui: &Ui, p: Paint) -> El {
+    let pane = Pane::Annotate;
+    col()
+        .key("how")
+        .gap(super::METRICS.label_gap)
+        .child(super::general::disclosure_toggle(
+            ui,
+            p,
+            pane,
+            tr("How it works"),
+        ))
+        .children(
+            super::general::advanced_open(ui, pane)
+                .then(|| card(p, "steps", how_it_works_steps(p, false))),
+        )
 }
 
 fn scrawl_request(ui: &mut Ui, request: ScrawlRequest) {
@@ -431,13 +443,12 @@ fn more_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 },
             ));
         }
-        use super::lists::{Tone, tone_tag};
         rows.push(super::controls::icon_row_tagged(
             p,
             "capture-replay-shortcut",
             &super::icons::REFRESH,
             tr("Replay last 15 s"),
-            Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
+            Some(super::lists::lab_tag(p)),
             Some(tr("Press to save. Hold to narrate.")),
             control,
         ));
@@ -844,6 +855,37 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     if !has_list(ui) {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if Pane::Screenshots.shown(ui) {
+        let selected = match (ui.pane, ui.captures.view) {
+            (Pane::Screenshots, _) => 1,
+            (_, View::Annotations) => 0,
+            (_, View::Settings) => 2,
+        };
+        return Some(segmented_tx(
+            p,
+            "capture-view",
+            &[tr("History"), tr("Screenshots"), tr("Annotate")],
+            selected,
+            |ui, index, tx| {
+                if index == 1 {
+                    ui.select_pane(Pane::Screenshots, tx);
+                } else {
+                    let view = if index == 0 {
+                        View::Annotations
+                    } else {
+                        View::Settings
+                    };
+                    if ui.pane == Pane::Screenshots {
+                        ui.select_pane(Pane::Annotate, tx);
+                        ui.captures.view = view;
+                    } else {
+                        select_view(ui, view, tx);
+                    }
+                }
+            },
+        ));
+    }
     let list_label = if ui.settings.labs.screenshots {
         tr("Captures")
     } else {
@@ -860,26 +902,39 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
-            let view = if index == 0 {
-                View::Annotations
-            } else {
-                View::Settings
-            };
-            if ui.captures.view != view {
-                tx.settle();
-                ui.flush_drafts();
-                ui.open = None;
-                ui.captures.view = view;
-                ui.captures.confirm_trash = None;
-            }
+            select_view(
+                ui,
+                if index == 0 {
+                    View::Annotations
+                } else {
+                    View::Settings
+                },
+                tx,
+            );
         },
     ))
+}
+
+pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
+    if ui.captures.view != view {
+        tx.settle();
+        ui.leave_pane();
+        ui.captures.view = view;
+    }
 }
 
 /// The pane header's actions: the annotations' search while their list shows.
 pub(super) fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
     if has_list(ui) && ui.captures.view == View::Annotations {
-        super::captures::search_field(ui, p).into_iter().collect()
+        let search = super::captures::search_field(ui, p);
+        // Keep room for the third tab and the full pane title at minimum width.
+        #[cfg(target_os = "macos")]
+        let search = if Pane::Screenshots.shown(ui) {
+            search.map(|field| field.w(168.0).shrink().min_w(100.0))
+        } else {
+            search
+        };
+        search.into_iter().collect()
     } else {
         Vec::new()
     }
@@ -896,14 +951,14 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !enabled && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate) {
         return setup::setup(ui, p, &view);
     }
-    let mut content = page("content").child(card(p, "enable", top_rows(ui, p, &view)));
+    let mut content = page(p, "content").child(card(p, "enable", top_rows(ui, p, &view)));
     if !enabled {
-        return super::scroll_body(p.k, "scroll", content);
+        return super::scroll_body(p.k, "annotate-settings-scroll", content);
     }
     if view.scrawl_running {
         content = content.child(scrawl_running(p, &view));
     }
-    content = content.child(how_it_works(p)).child(section(
+    content = content.child(section(
         p,
         "after",
         tr("After an annotation"),
@@ -915,9 +970,13 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     // Apple's speech recognizer, keeping Hex out of recordings, and replay
     // are macOS's; Linux and Windows transcribe with Hex's model.
     if cfg!(target_os = "macos") {
-        content = content.child(section(p, "advanced", tr("Advanced"), more_rows(ui, p)));
+        content = content.child(section(p, "advanced", tr("Recording"), more_rows(ui, p)));
     }
-    super::scroll_body(p.k, "scroll", content)
+    super::scroll_body(
+        p.k,
+        "annotate-settings-scroll",
+        content.child(how_it_works(ui, p)),
+    )
 }
 
 #[cfg(test)]
@@ -1120,8 +1179,10 @@ mod tests {
     }
 
     #[test]
-    fn how_it_works_always_shows_its_three_steps() {
-        let rt = pane("mac-scrawl");
+    fn how_it_works_is_available_after_setup() {
+        let mut rt = pane("mac-scrawl");
+        assert!(rt.find("how-start").is_none());
+        tap(&mut rt, "advanced-toggle");
         assert!(rt.find("how-start").is_some());
         assert!(rt.find("how-draw").is_some());
         assert!(rt.find("how-stop").is_some());
@@ -1393,14 +1454,40 @@ mod tests {
         assert_eq!(rt.state.captures.view, View::Annotations);
         assert!(rt.find("captures-list").is_some());
 
-        // With Labs › Screenshots on, the same Annotate item labels the tab
-        // Captures without adding a separate sidebar row.
+        // With Labs › Screenshots on, macOS folds capture into one sidebar item
+        // and header with History / Screenshots / Annotate tabs.
         let shots = pane("captures");
-        assert!(shots.find("nav-annotate").is_some());
-        assert!(shots.find("nav-captures").is_none());
-        assert!(shots.find("annotate-view").is_some());
-        assert!(shots.find("captures-list").is_some());
-        assert!(texts(&shots).iter().any(|t| t == "Captures"));
+        #[cfg(target_os = "macos")]
+        {
+            let mut shots = shots;
+            assert!(shots.find("nav-capture").is_some());
+            assert!(shots.find("nav-annotate").is_none());
+            assert!(shots.find("nav-captures").is_none());
+            assert!(shots.find("capture-view").is_some());
+            assert!(shots.find("annotate-view").is_none());
+            assert!(shots.find("captures-list").is_some());
+            assert!(texts(&shots).iter().any(|t| t == "Capture"));
+            assert!(texts(&shots).iter().any(|t| t == "History"));
+            assert!(texts(&shots).iter().any(|t| t == "Screenshots"));
+            assert!(texts(&shots).iter().any(|t| t == "Annotate"));
+
+            tap(&mut shots, "capture-view/segment2");
+            assert_eq!(shots.state.captures.view, View::Settings);
+            assert!(shots.find("capture-enabled").is_some());
+            assert!(shots.find("captures-list").is_none());
+
+            tap(&mut shots, "capture-view/segment0");
+            assert_eq!(shots.state.captures.view, View::Annotations);
+            assert!(shots.find("captures-list").is_some());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(shots.find("nav-annotate").is_some());
+            assert!(shots.find("nav-captures").is_none());
+            assert!(shots.find("annotate-view").is_some());
+            assert!(shots.find("captures-list").is_some());
+            assert!(texts(&shots).iter().any(|t| t == "Captures"));
+        }
 
         // Off (and Screenshots off): the header switch hides so the setup screen shows.
         let off = pane("mac-scrawl-off");

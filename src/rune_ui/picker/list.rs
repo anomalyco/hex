@@ -336,7 +336,7 @@ fn delete_button(ui: &Ui, p: Paint, entry: &Entry, free: bool) -> Option<El> {
         return Some(
             rune_kit::Button::new(tr("Forget"))
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(move |ui: &mut Ui, _| delete(ui, id))
+                .on_press(move |ui: &mut Ui| delete(ui, id))
                 .build_small_push(p.k)
                 .key("delete-model"),
         );

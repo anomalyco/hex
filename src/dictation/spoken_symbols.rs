@@ -4,12 +4,14 @@
 //! "my_variable", and "done comma thanks" is "done, thanks". Spanish words
 //! ("arroba", "guion bajo", "punto y coma", …) work too, in Spanish and
 //! "auto" dictations only, so Italian or Portuguese "coma" (a coma) stays
-//! a word; "arroba" works in every language. Matching ignores case and
-//! Spanish accents and needs word boundaries, so "commas" or "hashtags"
+//! a word; "arroba" works in every language. Italian words ("virgola",
+//! "punto e virgola", "due punti", …; #4059) work in Italian and "auto"
+//! dictations only. Matching ignores case and
+//! accents and needs word boundaries, so "commas" or "hashtags"
 //! stay as they are. The commas, periods, and spaces a model puts around a
 //! spoken symbol go with it.
 
-use super::spoken_formatting::fold;
+use super::spoken_formatting::{fold, reads};
 
 /// Which neighbour a symbol attaches to.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -47,17 +49,20 @@ const SPANISH: &[(&[&str], char, Join)] = &[
     (&["dos", "puntos"], ':', Join::Previous),
 ];
 
-/// Whether a dictation in `language` reads the Spanish words: Spanish
-/// ("es", "es-MX"), or "auto" and no language, which say nothing about it.
-fn reads_spanish(language: &str) -> bool {
-    let language = language.trim();
-    let primary = language.split(['-', '_']).next().unwrap_or_default();
-    language.is_empty() || language == "auto" || primary.eq_ignore_ascii_case("es")
-}
+/// The Italian words, read only in Italian and "auto" dictations.
+const ITALIAN: &[(&[&str], char, Join)] = &[
+    (&["trattino", "basso"], '_', Join::Both),
+    (&["punto", "e", "virgola"], ';', Join::Previous),
+    (&["virgola"], ',', Join::Previous),
+    (&["due", "punti"], ':', Join::Previous),
+    (&["chiocciola"], '@', Join::Next),
+    (&["cancelletto"], '#', Join::Next),
+];
 
 /// `transcript`, dictated in `language`, with its spoken symbols applied.
 pub fn apply(transcript: &str, language: &str) -> String {
-    let spanish = reads_spanish(language);
+    let spanish = reads(language, "es");
+    let italian = reads(language, "it");
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     // Where the last symbol written ends, so trimming never removes it.
@@ -65,7 +70,8 @@ pub fn apply(transcript: &str, language: &str) -> String {
     let mut index = 0;
     while index < chars.len() {
         let word_start = index == 0 || !chars[index - 1].is_alphanumeric();
-        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index, spanish) {
+        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index, spanish, italian)
+        {
             index = emit(&mut out, &mut floor, symbol, join, &chars, end);
             continue;
         }
@@ -76,11 +82,18 @@ pub fn apply(transcript: &str, language: &str) -> String {
 }
 
 /// The symbol whose words start at `start`, and where they end.
-fn symbol_at(chars: &[char], start: usize, spanish: bool) -> Option<(char, Join, usize)> {
+fn symbol_at(
+    chars: &[char],
+    start: usize,
+    spanish: bool,
+    italian: bool,
+) -> Option<(char, Join, usize)> {
     let spanish = if spanish { SPANISH } else { &[] };
+    let italian = if italian { ITALIAN } else { &[] };
     SYMBOLS
         .iter()
         .chain(spanish)
+        .chain(italian)
         .find_map(|(words, symbol, join)| {
             let mut position = start;
             for (number, word) in words.iter().enumerate() {
@@ -216,6 +229,28 @@ mod tests {
         assert_eq!(apply_in("scrivi a arroba casa", "it"), "scrivi a @casa");
         assert_eq!(apply_in("my underscore variable", "it"), "my_variable");
         assert_eq!(apply_in("done comma thanks", "de"), "done, thanks");
+    }
+
+    #[test]
+    fn italian_words_are_read_only_in_italian_and_auto_dictations() {
+        for language in ["it", "it-IT", "auto", ""] {
+            let apply = |text| apply_in(text, language);
+            assert_eq!(apply("ciao virgola come stai"), "ciao, come stai");
+            assert_eq!(apply("Ciao, virgola, come stai."), "Ciao, come stai.");
+            assert_eq!(apply("uno punto e virgola due"), "uno; due");
+            assert_eq!(apply("la lista due punti mele"), "la lista: mele");
+            assert_eq!(
+                apply("mia variabile trattino basso uno"),
+                "mia variabile_uno"
+            );
+            assert_eq!(apply("scrivi a chiocciola casa"), "scrivi a @casa");
+            assert_eq!(apply("cancelletto rilascio"), "#rilascio");
+            assert_eq!(apply("ciao comma grazie"), "ciao, grazie");
+            assert_eq!(apply("le virgole"), "le virgole");
+        }
+        for language in ["en", "es", "pt-BR"] {
+            assert_eq!(apply_in("hola virgola", language), "hola virgola");
+        }
     }
 
     #[test]

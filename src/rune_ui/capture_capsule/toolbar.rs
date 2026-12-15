@@ -98,23 +98,19 @@ impl Toolbar {
 
 /// Adds the toolbar, hidden.
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> OverlayHandle<Toolbar> {
-    let spec = rune::OverlaySpec {
-        name: "Hex recording toolbar",
-        size: SIZE,
-        edge: rune::ScreenEdge::Bottom,
-        margin: MARGIN,
-        align: rune::Align::Center,
-        inset: 0.0,
-        interactive: true,
-        view,
-    }
-    .options(rune::OverlayOptions {
-        display: rune::DisplayTarget::UnderPointer,
-        exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-        input: rune::OverlayInput::Regions,
-        ..Default::default()
-    })
-    .animate_reveal();
+    let spec = rune::OverlaySpec::new("Hex recording toolbar", SIZE, view)
+        .edge(rune::ScreenEdge::Bottom)
+        .margin(MARGIN)
+        .align(rune::Align::Center)
+        .inset(0.0)
+        .interactive(true)
+        .options(rune::OverlayOptions {
+            display: rune::DisplayTarget::UnderPointer,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
+            input: rune::OverlayInput::Regions,
+            ..Default::default()
+        })
+        .animate_reveal();
     let overlay = app.overlay(spec, Toolbar::default());
     let _ = TOOLBAR.set(overlay.clone());
     overlay
@@ -317,7 +313,7 @@ fn kind_segment(p: Paint, s: &Toolbar, kind: RecordKind, on: bool) -> El {
         .help(name)
         .checked(on)
         .hit()
-        .on_press_tx(move |s: &mut Toolbar, tx| {
+        .on_press(move |s: &mut Toolbar, tx: &mut rune::Tx| {
             if many && s.kind == RecordKind::Screen {
                 display_menu(s, tx);
             } else {
@@ -345,7 +341,7 @@ fn display_chevron(p: Paint, s: &Toolbar) -> El {
         .label(name.clone())
         .help(name)
         .hit()
-        .on_press_tx(|s: &mut Toolbar, tx| display_menu(s, tx))
+        .on_press(|s: &mut Toolbar, tx: &mut rune::Tx| display_menu(s, tx))
 }
 
 pub(super) fn chevron(p: Paint) -> El {
@@ -432,7 +428,7 @@ fn sound(p: Paint, s: &Toolbar) -> El {
         Some(level_bars(p, s.level)),
         true,
     )
-    .on_press_tx(|s: &mut Toolbar, tx| audio_menu(s, tx))
+    .on_press(|s: &mut Toolbar, tx: &mut rune::Tx| audio_menu(s, tx))
 }
 
 /// What the chosen microphone hears, as the recording capsule shows it:
@@ -468,7 +464,7 @@ fn options(p: Paint) -> El {
                 .a11y_hidden(),
         )
         .child(chevron(p).a11y_hidden())
-        .on_press_tx(|s: &mut Toolbar, tx| options_menu(s, tx))
+        .on_press(|s: &mut Toolbar, tx: &mut rune::Tx| options_menu(s, tx))
 }
 
 pub(super) fn close_item(p: Paint, interactive: bool) -> El {
@@ -492,7 +488,7 @@ pub(super) fn close_item(p: Paint, interactive: bool) -> El {
 }
 
 fn close(p: Paint) -> El {
-    close_item(p, true).on_press_tx(|s: &mut Toolbar, _| s.act(ToolbarAction::Close))
+    close_item(p, true).on_press(|s: &mut Toolbar| s.act(ToolbarAction::Close))
 }
 
 fn record(p: Paint) -> El {
@@ -515,7 +511,7 @@ fn record(p: Paint) -> El {
         .role("button")
         .label(name)
         .hit()
-        .on_press_tx(|s: &mut Toolbar, _| s.act(ToolbarAction::Record))
+        .on_press(|s: &mut Toolbar| s.act(ToolbarAction::Record))
 }
 
 fn set_menu_open(open: bool) {

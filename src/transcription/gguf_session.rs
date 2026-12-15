@@ -201,6 +201,36 @@ fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_onl
 /// minutes), so a prewarm after it would only repeat work.
 const RECENT_RUN: Duration = Duration::from_secs(60);
 
+/// A discrete GPU can power itself down well inside [`RECENT_RUN`]: NVIDIA's
+/// Runtime D3 suspends a hybrid laptop's GPU after about 8 s idle, and its
+/// next run pays about 2 s to resume (#4045). On one, only a run this recent
+/// skips a prewarm. A recording re-sends its prewarm every
+/// [`PREWARM_RESEND`], so while it records the GPU runs at least every
+/// `DISCRETE_GPU_RECENT_RUN + PREWARM_RESEND` (6 s), however long the
+/// recording, and it is awake at release. A warm prewarm there costs tens of
+/// milliseconds; a live stream already keeps the GPU busy and ignores them.
+const DISCRETE_GPU_RECENT_RUN: Duration = Duration::from_secs(4);
+
+/// How often a counted recording asks the engine to prewarm again. Only a
+/// discrete GPU's short [`recent_run_window`] lets the repeats run; on the
+/// CPU, an integrated GPU, or Metal they are no-ops for a minute.
+pub(crate) const PREWARM_RESEND: Duration = Duration::from_secs(2);
+
+/// Whether a recording that last sent a prewarm at `last_sent` sends another
+/// at `now`: the first at once, then every [`PREWARM_RESEND`].
+pub(crate) fn prewarm_due(last_sent: Option<Instant>, now: Instant) -> bool {
+    last_sent.is_none_or(|sent| now.saturating_duration_since(sent) >= PREWARM_RESEND)
+}
+
+/// How recent a run must be to skip a prewarm, on a discrete GPU or not.
+fn recent_run_window(discrete_gpu: bool) -> Duration {
+    if discrete_gpu {
+        DISCRETE_GPU_RECENT_RUN
+    } else {
+        RECENT_RUN
+    }
+}
+
 pub(crate) struct OfflineGgufSession {
     model: transcribe_cpp::Model,
     session: Option<transcribe_cpp::Session>,
@@ -356,10 +386,15 @@ impl OfflineGgufSession {
     }
 
     /// Whether a run, live stream, or warm-up completed within
-    /// [`RECENT_RUN`]. A warm-up that stopped at its output limit counts: it
-    /// decoded on the device.
-    pub(crate) fn ran_recently(&self) -> bool {
-        ran_within(self.last_run, Instant::now(), RECENT_RUN)
+    /// [`recent_run_window`]: [`RECENT_RUN`], or [`DISCRETE_GPU_RECENT_RUN`]
+    /// on a discrete GPU. A warm-up that stopped at its output limit counts:
+    /// it decoded on the device.
+    pub(crate) fn ran_recently(&self, discrete_gpu: bool) -> bool {
+        ran_within(
+            self.last_run,
+            Instant::now(),
+            recent_run_window(discrete_gpu),
+        )
     }
 
     /// Streams only on a GPU (Metal, Vulkan): a CPU stream re-encodes each

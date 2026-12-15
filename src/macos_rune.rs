@@ -558,6 +558,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     crate::voice_remote::hud::install(&mut app, crate::rune_hud::live_text_place);
     #[cfg(hex_capture)]
     crate::rune_ui::paste_picker::install(&mut app);
+    if crate::labs::Feature::Translate.shipped() {
+        crate::rune_ui::translate::install(&mut app);
+    }
     // The capture capsule, picker, and ink.
     #[cfg(hex_capture)]
     let capture_overlays =
@@ -1427,10 +1430,7 @@ objc2::define_class!(
 
         #[unsafe(method(minimizeWindow:))]
         fn minimize_window(&self, _sender: Option<&AnyObject>) {
-            let mtm = self.mtm();
-            if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
-                window.miniaturize(None);
-            }
+            with_window(|window| window.minimize());
         }
 
         #[unsafe(method(handleReopen:withReplyEvent:))]

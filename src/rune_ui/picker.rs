@@ -558,7 +558,7 @@ fn compare_heading(ui: &Ui, p: Paint, language: &str, menus: &mut Vec<El>) -> El
             }
         })
         .build(p.k, menus)
-        .on_press_tx(super::controls::revealing_press(
+        .on_press(super::controls::revealing_press(
             open,
             "picker-language-content".to_owned(),
             Some(format!("option{selected}")),

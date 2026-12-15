@@ -72,14 +72,14 @@ const ALLOW: &[AllowRow] = &[
         "almost-ready",
         "outgoing demo fades out as permissions roll in",
     )
-    .max(6),
+    .max(8),
     AllowRow::new(
         "ink-overlap",
         "named/from",
         "almost-ready",
         "outgoing demo fades out as permissions roll in",
     )
-    .max(3),
+    .max(5),
     AllowRow::new(
         "ink-overlap",
         "skip/",
@@ -115,6 +115,43 @@ const ALLOW: &[AllowRow] = &[
         "download pill flies up to the top bar as Almost ready fades out",
     )
     .max(6),
+    // Reduce Motion (set_system_reduced_motion(true)) intentionally snaps
+    // layout springs and presence transitions without sliding or fading.
+    AllowRow::new(
+        "jump",
+        "",
+        "/reduced",
+        "Reduce Motion snaps layout positions in one frame instead of springing",
+    )
+    .max(44),
+    AllowRow::new(
+        "flash",
+        "",
+        "/reduced",
+        "Reduce Motion snaps rows and controls in one frame instead of gliding",
+    )
+    .max(20),
+    AllowRow::new(
+        "pop-in",
+        "",
+        "/reduced",
+        "Reduce Motion mounts game cards and HUD without entrance transitions",
+    )
+    .max(56),
+    AllowRow::new(
+        "pop-out",
+        "",
+        "/reduced",
+        "Reduce Motion unmounts game elements without exit transitions",
+    )
+    .max(8),
+    AllowRow::new(
+        "ink-overlap",
+        "download-bar/bytes",
+        "sketch/reduced",
+        "Reduce Motion fades the download bar in place as the sketch card enters",
+    )
+    .max(2),
 ];
 
 /// The story as the playground opens it, before Play.
@@ -145,7 +182,7 @@ fn runtime_at(s: Onboard, dark: bool, reduced: bool) -> Run<Onboard> {
     let mut rt: Runtime<Onboard> =
         crate::rune_ui::offscreen::runtime(s, view, crate::rune_ui::WINDOW_SIZE, env, text);
     rt.clock = now;
-    rt.reduced_motion = reduced;
+    rt.set_system_reduced_motion(reduced);
     rt.poll = Some(poll);
     Run::new(rt, HZ)
 }

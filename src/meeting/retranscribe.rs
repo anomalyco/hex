@@ -387,8 +387,13 @@ fn run(
     }
     let mut manifest = read_manifest(directory)?;
     let mut named = manifest.clone();
-    let entries =
-        super::speakers::name_transcript_timed(directory, &mut named, fresh.entries, &fresh.words);
+    let entries = super::speakers::name_transcript_timed(
+        directory,
+        &mut named,
+        fresh.entries,
+        &fresh.words,
+        None,
+    );
     if manifest.status == MeetingStatus::Failed {
         manifest.transcript_language = language;
         manifest.speakers = named.speakers;

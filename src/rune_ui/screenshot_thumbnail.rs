@@ -125,14 +125,14 @@ pub(crate) fn hovered() -> bool {
 
 /// The shot a card shows.
 pub(crate) struct Shot {
-    /// The PNG, or a recording's movie, both in the screenshots folder.
+    /// The screenshot or movie in the screenshots folder.
     pub(crate) path: PathBuf,
     pub(crate) image: rune::Image,
     /// Its thumbnail size in pixels (aspect ratio matches the full shot).
     pub(crate) size: [u32; 2],
     /// The full-resolution shot's pixel dimensions and pixels-per-point scale,
     /// so clicking a card opens the editor at its exact final layout without
-    /// waiting for disk PNG decode.
+    /// waiting for the full image to decode.
     pub(crate) full_size: Option<[u32; 2]>,
     pub(crate) scale: f32,
     pub(crate) recording: Option<Recording>,
@@ -162,7 +162,7 @@ struct Entry {
     /// than its own picture; dropped once it lands.
     sharp: Option<rune::Image>,
     /// A recording's first frame, as sharp, kept for the editor to open on:
-    /// a shot's editor reads its PNG at once, but a recording's takes a
+    /// a shot's editor reads its image at once, but a recording's takes a
     /// second to read its movie, and would show the thumbnail until then.
     poster: Option<rune::Image>,
     /// A short note on it and the animation seconds it appeared.
@@ -198,7 +198,7 @@ enum Lent {
 
 /// A shot or recording just taken, for its card.
 pub(crate) struct Taken {
-    /// The PNG, or a recording's movie.
+    /// The screenshot or movie.
     pub(crate) path: PathBuf,
     /// Its picture, already small, `width` × `height` pixels.
     pub(crate) width: u32,
@@ -750,30 +750,27 @@ pub(crate) struct Thumbnail {
 impl Thumbnail {
     /// Adds the overlay, hidden, made the first time it shows.
     pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> Self {
-        let spec = OverlaySpec {
-            name: "Hex screenshot",
-            size: NOMINAL,
-            edge: ScreenEdge::Bottom,
-            margin: 0.0,
-            align: rune::Align::End,
-            inset: 0.0,
-            interactive: true,
-            view: card::view,
-        }
-        .options(rune::OverlayOptions {
-            display: rune::DisplayTarget::UnderPointer,
-            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-            input: rune::OverlayInput::Regions,
-            ..Default::default()
-        })
-        .release_gpu_when_hidden()
-        .poll(poll)
-        .on_created(|created| {
-            #[cfg(target_os = "macos")]
-            trash_drop::attach(created.window_number);
-            #[cfg(not(target_os = "macos"))]
-            let _ = created;
-        });
+        let spec = OverlaySpec::new("Hex screenshot", NOMINAL, card::view)
+            .edge(ScreenEdge::Bottom)
+            .margin(0.0)
+            .align(rune::Align::End)
+            .inset(0.0)
+            .interactive(true)
+            .options(rune::OverlayOptions {
+                display: rune::DisplayTarget::UnderPointer,
+                exclude_from_capture: !crate::capture_host::own_windows_recorded(),
+                input: rune::OverlayInput::Regions,
+                ..Default::default()
+            })
+            .frame_latency(1)
+            .release_gpu_when_hidden()
+            .poll(poll)
+            .on_created(|created| {
+                #[cfg(target_os = "macos")]
+                trash_drop::attach(created.window_number);
+                #[cfg(not(target_os = "macos"))]
+                let _ = created;
+            });
         let overlay = app.overlay(spec, Cards::default());
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));

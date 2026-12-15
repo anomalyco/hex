@@ -18,7 +18,11 @@ use cpal::traits::DeviceTrait;
 use cpal::traits::HostTrait;
 use cpal::{Device, SizedSample, Stream, StreamConfig};
 
-use super::instant::{CaptureInstant, duration_for_frames};
+#[cfg(target_os = "windows")]
+use super::instant::CaptureClock;
+use super::instant::CaptureInstant;
+#[cfg(not(target_os = "windows"))]
+use super::instant::duration_for_frames;
 #[cfg(target_os = "windows")]
 use super::open::{
     OpenRequest, SelectedFallback, device_name, input_devices_of, open_configured_input,
@@ -587,10 +591,22 @@ pub(super) fn build_stream<T: SizedSample>(
     convert: impl Fn(T) -> f32 + Send + 'static,
 ) -> Result<Stream> {
     let sample_rate = config.sample_rate;
+    // A Windows driver whose packet time never advances would freeze the hold
+    // clock; the fallback keeps the timeline tied to the audio delivered
+    // (#3228). macOS and Linux keep their own stream timestamps untouched.
+    #[cfg(target_os = "windows")]
+    let mut clock = CaptureClock::default();
     device
         .build_input_stream(
             *config,
             move |data: &[T], info| {
+                #[cfg(target_os = "windows")]
+                let captured_through = clock.captured_through(
+                    CaptureInstant::from_stream(info.timestamp().capture),
+                    data.len() / channels,
+                    sample_rate,
+                );
+                #[cfg(not(target_os = "windows"))]
                 let captured_through = captured_through(info, data.len() / channels, sample_rate);
                 let mono_samples = mono(data, channels, |sample| convert(*sample));
                 feed.push(&mono_samples);
@@ -602,6 +618,7 @@ pub(super) fn build_stream<T: SizedSample>(
         .wrap_err_with(|| format!("could not open {} microphone stream", T::FORMAT))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn captured_through(
     info: &cpal::InputCallbackInfo,
     frames: usize,

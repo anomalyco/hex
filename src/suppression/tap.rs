@@ -97,6 +97,7 @@ fn mouse_bindable(hotkeys: RuntimeHotkeys) -> impl Iterator<Item = RuntimeHotkey
         Some(hotkeys.dictation),
         hotkeys.raw_dictation,
         hotkeys.second_dictation,
+        hotkeys.translate,
         hotkeys.model_switch,
         hotkeys.meeting,
         hotkeys.paste_last,
@@ -203,8 +204,9 @@ pub(super) fn run_event_tap(
     pending: PendingInputEvents,
     run_loop: Arc<AtomicPtr<c_void>>,
     ready: SyncSender<Result<()>>,
+    wake: ListenerWake,
 ) {
-    let sink = Arc::new(InputSink::new(sender, pending));
+    let sink = Arc::new(InputSink::new(sender, pending, wake));
     super::secure_input::attach(&sink);
     let mut context = Box::new(EventTapContext {
         sink,
@@ -216,6 +218,7 @@ pub(super) fn run_event_tap(
         dictation_key_tap: AtomicPtr::new(ptr::null_mut()),
         microphone_key: Mutex::new(crate::app_settings::MicrophoneKey::default()),
         shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
+        function_held: AtomicBool::new(false),
     });
     let context_ptr = &raw mut *context;
     // SAFETY: This is the dedicated event-tap thread's current run loop.

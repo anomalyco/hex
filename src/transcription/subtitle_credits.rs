@@ -349,7 +349,10 @@ mod tests {
             strip("Møtet er flyttet. TAKK FOR AT DU SÅ PÅ!"),
             Some(("Møtet er flyttet.".into(), 6))
         );
-        assert_eq!(strip("Teksting av Nicolai Winther er ikke noe jeg sa."), None);
+        assert_eq!(
+            strip("Teksting av Nicolai Winther er ikke noe jeg sa."),
+            None
+        );
     }
 
     #[test]

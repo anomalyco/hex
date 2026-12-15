@@ -119,26 +119,26 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
-#[cfg(target_os = "linux")]
-pub use own_windows::capsule_pill;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
     DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
     own_windows_recorded, pixels_per_point, record_own_windows, set_capsule_pill,
 };
+#[cfg(target_os = "linux")]
+pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
 };
-#[cfg(target_os = "macos")]
-pub use permissions::report_screenshots as report_screenshot_permission;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use permissions::{
     AskedBy, CaptureNeed, NeedState, allow as allow_permission, on_missing,
     restart as restart_for_permission, state_of as permission_state,
 };
+#[cfg(target_os = "macos")]
+pub use permissions::{report_screenshots as report_screenshot_permission, report_text_permission};
 pub use replay::available as replay_available;
 #[cfg(target_os = "macos")]
 pub use routing::send_image;

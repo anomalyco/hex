@@ -52,7 +52,7 @@ static MCP_MARK: Icon = Icon::svg(
 );
 
 /// An agent's own mark, drawn in the text colour like every other icon.
-const fn mark(agent: Agent) -> &'static Icon {
+pub(super) const fn mark(agent: Agent) -> &'static Icon {
     match agent {
         Agent::OpenCode => &OPENCODE_MARK,
         Agent::ClaudeCode => &CLAUDE_MARK,
@@ -91,12 +91,7 @@ pub(in crate::rune_ui) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
     );
     body.push(card(p, "agent-mcp-card", vec![mcp_row(state, p)]));
     let title = tr("Agent setup");
-    let header = modal_header(
-        p,
-        title,
-        tr("Let your coding agents control Hex"),
-        summary(state, p),
-    );
+    let header = modal_header(p, title, summary(state, p));
     let panel = modal_panel_under(
         p,
         "agent-setup",
@@ -145,7 +140,7 @@ fn tile(p: Paint, mark: &'static Icon, dim: bool) -> El {
         .size(TILE, TILE)
         .center()
         .radius(p.k.radius.md)
-        .fill(c.layer_01)
+        .fill(c.bg_base)
         .border(p.hair, c.border_muted)
         .child(rune::icon(mark, METRICS.icon).key("mark").color(if dim {
             c.icon_faint
@@ -174,8 +169,8 @@ fn detail(p: Paint, words: Option<(&str, Color)>, path: Option<&str>) -> El {
     let path = text(path)
         .key("path")
         .font(p.k.ty.mono.lh(DESCRIPTION.line_height))
-        .color(if said.is_some() { p.faint() } else { p.muted() })
-        .truncate()
+        .color(p.muted())
+        .truncate_middle()
         .shrink()
         .min_w(0.0)
         // After words, the path stands on their baseline: the mono face
@@ -383,7 +378,7 @@ fn mcp_row(state: &AgentCard, p: Paint) -> El {
         .px(8.0)
         .center_y()
         .radius(p.k.radius.sm)
-        .fill(c.layer_01)
+        .fill(c.bg_base)
         .border(p.hair, c.border_muted)
         .child(
             text(MCP_COMMAND)
@@ -399,9 +394,9 @@ fn mcp_row(state: &AgentCard, p: Paint) -> El {
     };
     let copy = copy
         .variant(ButtonVariant::Neutral)
-        .on_press_tx(|ui: &mut Ui, tx| {
+        .on_press(|ui: &mut Ui, tx: &mut rune::Tx| {
             tx.copy(MCP_COMMAND.to_owned());
-            ui.agent_card.copy(Copied::Mcp);
+            ui.agent_card.copy(Copied::Mcp, tx);
         })
         .build_small_push(p.k)
         .key("agent-mcp-copy");

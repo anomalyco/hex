@@ -31,7 +31,7 @@ pub(super) struct SettingAccess {
 }
 
 pub(super) fn setting_access(key: &Key, env: &Environment<'_>) -> SettingAccess {
-    let unsupported = unsupported(key.key, env);
+    let unsupported = unsupported(key, env);
     let supported = unsupported.is_none();
     let refusal = key.read_only.map(|why| {
         ControlError::new(
@@ -60,19 +60,29 @@ pub(super) fn check_write(key: &Key, env: &Environment<'_>) -> Result<(), Contro
     }
 }
 
-fn unsupported(name: &str, env: &Environment<'_>) -> Option<ControlError> {
+fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
+    let name = key.key;
     let why = if let Some(feature) = Feature::for_settings_key(name)
         && !feature.audience().reaches(env.dev_build)
     {
         "belongs to a Labs feature that only dev builds have".to_owned()
     } else if let Some(feature) = Feature::for_settings_key(name)
         && (name.starts_with("labs.")
-            || matches!(name, "capture.replay_hotkey" | "meetings.hotkey"))
+            || matches!(
+                name,
+                "capture.replay_hotkey"
+                    | "meetings.hotkey"
+                    | "translate_hotkey"
+                    | "translate_target"
+                    | "translate_speak"
+            ))
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
     } else if env.os != Os::Macos && name.starts_with("screenshots.") {
         "belongs to Labs › Screenshots, which only macOS has".to_owned()
+    } else if key.dev_build && !env.dev_build {
+        "is only offered in dev builds".to_owned()
     } else if env.os != Os::Macos && name == "extra_dictation_hotkeys" {
         "belongs to Labs › More dictation shortcuts, which only macOS has".to_owned()
     } else {
@@ -103,6 +113,49 @@ mod tests {
             "listener_control" => os != Os::Macos,
             "share_shortcut" => os == Os::Windows,
             _ => panic!("add a capability fixture for {name}"),
+        }
+    }
+
+    #[test]
+    fn the_new_screenshot_options_are_only_offered_in_dev_builds() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        let capabilities = |_: &str| true;
+        let features = |feature: Feature| feature.oses().contains(&Os::Macos);
+        for dev_build in [false, true] {
+            let env = Environment {
+                os: Os::Macos,
+                dev_build,
+                policy: Policy::default(),
+                capability: &capabilities,
+                feature_on_os: &features,
+            };
+            for name in [
+                "screenshots.format",
+                "screenshots.jpeg_quality",
+                "screenshots.freeze_screen",
+                "screenshots.timer_seconds",
+                "screenshots.window_wallpaper",
+                "screenshots.window_padding",
+                "screenshots.window_shadow",
+                "screenshots.copy_only",
+                "screenshots.image_1x",
+                "screenshots.text_hotkey",
+            ] {
+                let key = keys().find(|key| key.key == name).expect(name);
+                assert!(key.dev_build, "{name} is dev only");
+                let described = describe(key, &json, &env);
+                assert_eq!(described.available, dev_build, "{name} availability");
+                let write = check_write(key, &env);
+                assert_eq!(write.is_ok(), dev_build, "{name} writable");
+                if !dev_build {
+                    assert_eq!(write.unwrap_err().code, "unsupported", "{name}");
+                }
+            }
+            // The options Screenshots has always had stay in stable.
+            let key = keys()
+                .find(|key| key.key == "screenshots.hotkey")
+                .expect("screenshots.hotkey");
+            assert!(check_write(key, &env).is_ok());
         }
     }
 
@@ -173,7 +226,14 @@ mod tests {
                         }
                         for key in keys().filter(|key| {
                             key.key.starts_with("labs.")
-                                || matches!(key.key, "capture.replay_hotkey" | "meetings.hotkey")
+                                || matches!(
+                                    key.key,
+                                    "capture.replay_hotkey"
+                                        | "meetings.hotkey"
+                                        | "translate_hotkey"
+                                        | "translate_target"
+                                        | "translate_speak"
+                                )
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))

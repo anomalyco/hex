@@ -76,6 +76,11 @@ impl Router {
         self.with(|env| env.https = Some(https))
     }
 
+    /// How an inlined WebP contact sheet becomes PNG, for models that refuse WebP images.
+    pub fn with_png(self, as_png: env::AsPng) -> Self {
+        self.with(|env| env.as_png = Some(as_png))
+    }
+
     /// Whether OpenCode's history and sessions' last lines are read (on by default).
     pub fn with_live(self, live: bool) -> Self {
         self.with(|env| env.live = live)

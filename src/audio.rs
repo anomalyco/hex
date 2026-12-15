@@ -70,10 +70,12 @@ pub use recovering::{RecoveringAudioInput, RecoveringAudioInputEvent};
 #[cfg(target_os = "macos")]
 pub use routes::notify_audio_service_restarted;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+pub(crate) use routes::notify_input_listing_changed;
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 pub(crate) use routes::notify_input_route_changed;
 pub use routes::{
-    audio_service_restart_generation, input_route_generation, output_route_generation,
-    set_avoid_bluetooth_microphone,
+    audio_service_restart_generation, input_listing_generation, input_route_generation,
+    output_route_generation, set_avoid_bluetooth_microphone,
 };
 
 #[cfg(target_os = "windows")]

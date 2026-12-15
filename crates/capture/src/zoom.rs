@@ -34,19 +34,24 @@ pub fn find_phrase_ms(bundle: &ScrawlBundle, phrase: &str) -> Option<u64> {
     if needle.is_empty() {
         return None;
     }
-    let words = &bundle.transcript.words;
-    let tokens: Vec<String> = words
+    // One token per spoken word, each keeping its entry's start: an entry may hold several words
+    // ("Save the") or only punctuation (",", which yields none).
+    let tokens: Vec<(String, u64)> = bundle
+        .transcript
+        .words
         .iter()
-        .map(|w| normalize(&w.text).replace(' ', ""))
+        .flat_map(|w| {
+            normalize(&w.text)
+                .split_whitespace()
+                .map(|t| (t.to_owned(), w.t0))
+                .collect::<Vec<_>>()
+        })
         .collect();
-    let matched = (0..tokens.len()).find(|&i| {
-        needle
-            .iter()
-            .enumerate()
-            .all(|(j, n)| tokens.get(i + j).is_some_and(|t| t == n))
-    });
-    if let Some(i) = matched {
-        return Some(words[i].t0);
+    let matched = tokens
+        .windows(needle.len())
+        .find(|run| run.iter().map(|(t, _)| t).eq(needle.iter()));
+    if let Some(run) = matched {
+        return Some(run[0].1);
     }
     let joined = needle.join(" ");
     bundle
@@ -118,12 +123,14 @@ pub fn sample_times(from: u64, to: u64, count: usize) -> Vec<u64> {
 /// How much of a gesture still under way a cell shows: the finger now and its recent path.
 const TRAIL_MS: u64 = 350;
 
-/// The interactions as they stood at `t`. A drag still under way is cut to its last
-/// `TRAIL_MS`, so the cell shows where the finger is rather than the whole gesture to come
-/// (its samples are evenly spaced in time, so a point's index gives its time).
+/// The interactions as they stood at `t`. Nothing that starts after `t` is kept, so a cell never
+/// shows a click before it happens. A drag still under way is cut to its last `TRAIL_MS`, so the
+/// cell shows where the finger is rather than the whole gesture to come (its samples are evenly
+/// spaced in time, so a point's index gives its time).
 fn events_at(events: &[InteractionEvent], t: u64) -> Vec<InteractionEvent> {
     events
         .iter()
+        .filter(|event| event.timestamp_ms() <= t)
         .map(|event| match event {
             InteractionEvent::Drag {
                 t: t0,
@@ -168,16 +175,18 @@ pub fn clock(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1_000 % 60, ms % 1_000)
 }
 
+/// The narration overlapping `from..=to`: timed words when the transcript has them (so a pause
+/// inside a sentence stays silent), otherwise whole segments.
 fn said_between(bundle: &ScrawlBundle, from: u64, to: u64) -> String {
-    let words: Vec<&str> = bundle
-        .transcript
-        .words
-        .iter()
-        .filter(|w| w.t1 >= from && w.t0 <= to)
-        .map(|w| w.text.as_str())
-        .collect();
-    if !words.is_empty() {
-        return words.join(" ");
+    if !bundle.transcript.words.is_empty() {
+        return bundle
+            .transcript
+            .words
+            .iter()
+            .filter(|w| w.t1 >= from && w.t0 <= to)
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
     }
     bundle
         .transcript
@@ -235,7 +244,8 @@ pub fn zoom(
                     .unwrap_or_else(|| "The bundle has no video to zoom into".to_owned())
             }
         })?;
-    let ((from_ms, to_ms), mark) = match &focus {
+    // `anchor` is the moment asked for: a single cell shows it rather than the window's start.
+    let ((from_ms, to_ms), mark, anchor) = match &focus {
         Focus::At(at) => {
             let at_ms = resolve_moment(bundle, at)?;
             ensure!(
@@ -244,18 +254,22 @@ pub fn zoom(
                 clock(at_ms),
                 clock(bundle.duration_ms)
             );
-            (window(at_ms, span_ms, bundle.duration_ms), None)
+            (window(at_ms, span_ms, bundle.duration_ms), None, at_ms)
         }
         Focus::Mark(entry) => (
             mark_window(entry.mark.t0, entry.mark.t1, span_ms, bundle.duration_ms),
             Some(entry),
+            entry.mark.t0.min(bundle.duration_ms),
         ),
     };
     let mark_crop = mark
         .and_then(|e| e.keyframe)
         .and_then(|index| bundle.keyframes.iter().position(|k| k.index == index))
         .map(|k| crop_of(bundle, k));
-    let times = sample_times(from_ms, to_ms, count);
+    let times = match count {
+        0 | 1 => vec![anchor],
+        _ => sample_times(from_ms, to_ms, count),
+    };
     let crops: Vec<Option<crate::autocrop::Rect>> = times
         .iter()
         .map(|&t| {
@@ -326,7 +340,12 @@ pub fn zoom(
     let sheet = crate::render::render_zoom_sheet(&frames);
     let out_dir = dir.join("zoom");
     std::fs::create_dir_all(&out_dir)?;
-    let path = out_dir.join(format!("zoom-{from_ms}-{to_ms}.png"));
+    // One cell shows the anchor, not the window, so two moments in the same window keep apart.
+    let name = match times.as_slice() {
+        [at] => format!("zoom-{from_ms}-{to_ms}-at-{at}.png"),
+        _ => format!("zoom-{from_ms}-{to_ms}.png"),
+    };
+    let path = out_dir.join(name);
     crate::render::save_png(&sheet, &path)?;
     Ok(ZoomSheet {
         path,
@@ -367,6 +386,17 @@ mod tests {
     }
 
     #[test]
+    fn said_stays_silent_in_a_pause_between_timed_words() {
+        let mut bundle = bundle_with_words(&[("Move", 1_000), ("here.", 6_000)]);
+        bundle.transcript.segments =
+            crate::transcribe::segments_from_words(&bundle.transcript.words);
+        assert_eq!(said_between(&bundle, 900, 1_300), "Move");
+        assert_eq!(said_between(&bundle, 2_000, 4_000), "");
+        bundle.transcript.words.clear();
+        assert_eq!(said_between(&bundle, 2_000, 4_000), "Move here.");
+    }
+
+    #[test]
     fn phrases_and_times_resolve() {
         let bundle = bundle_with_words(&[
             ("but,", 9_000),
@@ -380,12 +410,132 @@ mod tests {
     }
 
     #[test]
+    fn phrases_match_across_multiword_and_punctuation_entries() {
+        let cases: [(&[(&str, u64)], &str); 2] = [
+            (
+                &[
+                    ("Click", 1_000),
+                    ("on", 1_300),
+                    ("Save the", 5_000),
+                    ("file", 5_400),
+                ],
+                "save the file",
+            ),
+            (
+                &[
+                    ("Select", 1_000),
+                    ("the", 1_300),
+                    ("button", 5_000),
+                    (",", 5_200),
+                    ("then", 5_400),
+                ],
+                "button then",
+            ),
+        ];
+        for (words, phrase) in cases {
+            let mut bundle = bundle_with_words(words);
+            bundle.transcript.segments =
+                crate::transcribe::segments_from_words(&bundle.transcript.words);
+            assert_eq!(find_phrase_ms(&bundle, phrase), Some(5_000), "{phrase}");
+        }
+    }
+
+    #[test]
     fn window_leans_after_the_moment_and_stays_inside() {
         assert_eq!(window(10_000, 2_000, 25_000), (9_500, 11_500));
         assert_eq!(window(200, 2_000, 25_000), (0, 2_000));
         assert_eq!(window(24_800, 2_000, 25_000), (23_000, 25_000));
         assert_eq!(sample_times(1_000, 2_000, 3), vec![1_000, 1_500, 2_000]);
         assert_eq!(clock(61_234), "1:01.234");
+    }
+
+    #[test]
+    fn a_single_frame_zoom_shows_the_moment_asked_for() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let sheet = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 1, false);
+        // 800 ms is past the last frame's start (750 ms) but still on screen.
+        let last = zoom(&dir, &bundle, Focus::At("0.8"), 2_000, 1, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(sheet.unwrap().cells, [(1, 500)]);
+        assert_eq!(last.unwrap().cells, [(1, 800)]);
+    }
+
+    #[test]
+    fn single_frame_zooms_at_different_moments_keep_their_own_png() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let first = zoom(&dir, &bundle, Focus::At("0.25"), 2_000, 1, false).unwrap();
+        let before = std::fs::read(&first.path).unwrap();
+        let second = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 1, false).unwrap();
+        let after = std::fs::read(&first.path).unwrap();
+        let other = std::fs::read(&second.path).unwrap();
+        let again = zoom(&dir, &bundle, Focus::At("0.25"), 2_000, 1, false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(first.path, second.path);
+        assert_eq!(again.path, first.path);
+        assert!(before == after, "the second zoom replaced the first PNG");
+        assert!(before != other);
+    }
+
+    #[test]
+    fn cells_before_a_late_video_keep_their_own_times() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_500;
+        bundle.video_offset_ms = 500;
+        bundle.video = Some("rgbw.mp4".into());
+        let sheet = zoom(&dir, &bundle, Focus::At("0.5"), 2_000, 7, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let times: Vec<u64> = sheet.unwrap().cells.iter().map(|&(_, t)| t).collect();
+        assert_eq!(times, [0, 250, 500, 750, 1_000, 1_250, 1_500]);
+    }
+
+    #[test]
+    fn a_zoomed_click_appears_only_once_it_happens() {
+        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
+        std::fs::create_dir(&dir).unwrap();
+        let movie = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
+        std::fs::write(dir.join("rgbw.mp4"), movie).unwrap();
+        let mut bundle = bundle_with_words(&[]);
+        bundle.duration_ms = 1_000;
+        bundle.video = Some("rgbw.mp4".into());
+        let pixels = |bundle: &ScrawlBundle, at: &str| {
+            let sheet = zoom(&dir, bundle, Focus::At(at), 2_000, 1, false).unwrap();
+            let png = std::fs::read(sheet.path).unwrap();
+            crate::render::decode_png(std::io::Cursor::new(png))
+                .unwrap()
+                .rgba
+        };
+        let before = [pixels(&bundle, "0.5"), pixels(&bundle, "0.75")];
+        bundle.events.push(InteractionEvent::Click {
+            t: 750,
+            x: 0.5,
+            y: 0.5,
+            button: None,
+            label: None,
+            role: None,
+        });
+        let after = [pixels(&bundle, "0.5"), pixels(&bundle, "0.75")];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(before[0] == after[0], "the click shows 250 ms early");
+        assert!(
+            before[1] != after[1],
+            "the click is missing when it happens"
+        );
     }
 
     #[test]

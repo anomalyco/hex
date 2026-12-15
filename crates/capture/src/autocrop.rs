@@ -33,57 +33,11 @@ use crate::model::{InteractionEvent, Keyframe, Mark, RgbaFrame, SCALE, Stroke, T
 use crate::windows::{CursorSample, WindowSnapshot};
 
 mod changes;
+mod rect;
 
 pub use changes::change_regions;
-
-/// `[x0, y0, x1, y1]`, normalized to the capture.
-pub type Rect = [f32; 4];
-
-pub const FULL: Rect = [0.0, 0.0, 1.0, 1.0];
-
-pub fn area(r: Rect) -> f32 {
-    (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)
-}
-
-pub fn union(a: Rect, b: Rect) -> Rect {
-    [
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        a[2].max(b[2]),
-        a[3].max(b[3]),
-    ]
-}
-
-pub fn intersect(a: Rect, b: Rect) -> Rect {
-    [
-        a[0].max(b[0]),
-        a[1].max(b[1]),
-        a[2].min(b[2]),
-        a[3].min(b[3]),
-    ]
-}
-
-pub fn iou(a: Rect, b: Rect) -> f32 {
-    let i = area(intersect(a, b));
-    let u = area(a) + area(b) - i;
-    if u <= 0.0 { 0.0 } else { i / u }
-}
-
-pub fn contains(outer: Rect, inner: Rect) -> bool {
-    const E: f32 = 1e-4;
-    inner[0] >= outer[0] - E
-        && inner[1] >= outer[1] - E
-        && inner[2] <= outer[2] + E
-        && inner[3] <= outer[3] + E
-}
-
-fn clip01(r: Rect) -> Rect {
-    intersect(r, FULL)
-}
-
-fn union_opt(a: Option<Rect>, b: Rect) -> Rect {
-    a.map_or(b, |a| union(a, b))
-}
+pub use rect::{FULL, Rect, area, contains, intersect, iou, union};
+use rect::{clip01, fits, union_opt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -558,16 +512,13 @@ impl Input {
         }
     }
 
+    /// The windows of the latest snapshot at or before `t`. None before the first snapshot: the
+    /// window log starts after the screen capture, and a later layout may not match the frame.
     fn windows_at(&self, t: u64, s: &Settings) -> Vec<&Win> {
-        let Some(first) = self.snapshots.first() else {
+        let taken = self.snapshots.partition_point(|(st, _)| *st <= t);
+        let Some(snap) = taken.checked_sub(1).map(|i| &self.snapshots[i]) else {
             return Vec::new();
         };
-        let snap = self
-            .snapshots
-            .iter()
-            .take_while(|(st, _)| *st <= t)
-            .last()
-            .unwrap_or(first);
         snap.1
             .iter()
             .filter(|w| {
@@ -1313,7 +1264,13 @@ impl Ctx<'_> {
             } else {
                 // The window is most of the screen: look at the activity inside it.
                 let core = activity.unwrap_or(u);
-                let r = intersect(self.margin(core, u), u);
+                // A margin that fits keeps its size: `shape_in` slides it inside the window.
+                let r = self.margin(core, u);
+                let r = if contains(u, core) && fits(r, u) {
+                    r
+                } else {
+                    intersect(r, u)
+                };
                 within = u;
                 let reason = format!("around the activity in {}", apps(&snapped).join(" + "));
                 (r, CropKind::Focus, reason, apps(&snapped))
@@ -1920,6 +1877,23 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_before_the_first_window_snapshot_sees_no_windows() {
+        let windows = [WindowSnapshot {
+            t: 1_000,
+            windows: vec![window(1, "Later", [100, 100, 600, 400], true)],
+        }];
+        let crop = |t| {
+            let input = Input::new(FRAME, 2_000, &[t], &[], &[], &windows, &[], &[]);
+            compute(&input, &Settings::default()).remove(0)
+        };
+        assert_eq!(crop(1_000).snapped, [1]);
+        assert_eq!(crop(1_500).snapped, [1]);
+        let early = crop(500);
+        assert_eq!(early.rect, FULL, "{early:?}");
+        assert!(early.snapped.is_empty(), "{early:?}");
+    }
+
+    #[test]
     fn crop_view_moves_ink_and_clicks_into_the_crop() {
         let r = [0.25, 0.5, 0.75, 1.0];
         let stroke = Stroke {
@@ -2215,6 +2189,35 @@ mod tests {
             "{r:?}"
         );
         crops
+    }
+
+    #[test]
+    fn a_click_by_the_edge_of_a_big_window_keeps_its_margin() {
+        let frame = TargetFrame {
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.0,
+            ..FRAME
+        };
+        let windows = [WindowSnapshot {
+            t: 0,
+            windows: vec![window(1, "Editor", [0, 40, 1920, 1040], true)],
+        }];
+        let crop = |y: f32| {
+            let events = [click(1_000, 0.5, y)];
+            let input = Input::new(frame, 2_000, &[1_000], &[], &events, &windows, &[], &[]);
+            let c = compute(&input, &Settings::default()).remove(0);
+            assert_eq!(c.kind, CropKind::Focus, "{c:?}");
+            assert!(contains(c.rect, [0.5, y, 0.5, y]), "{c:?}");
+            assert!(contains(c.within.unwrap(), c.rect), "{c:?}");
+            c.rect
+        };
+        let (edge, middle) = (crop(0.05), crop(0.5));
+        let height = |r: Rect| r[3] - r[1];
+        assert!(
+            (height(edge) - height(middle)).abs() * 1080.0 < 0.5,
+            "edge {edge:?}, middle {middle:?}"
+        );
     }
 
     const EXPLORER: [i32; 4] = [0, 670, 540, 370];

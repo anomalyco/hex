@@ -61,6 +61,8 @@ fn main() {
     assert!(output.status.success(), "xcode-select -p failed");
     let developer_dir = String::from_utf8(output.stdout).expect("Xcode path must be UTF-8");
     compile_swift_bridge("apple_speech", "HEXAppleSpeechBridge", &[], None);
+    compile_swift_bridge("screenshot_ocr", "HEXScreenshotOCRBridge", &[], None);
+    println!("cargo:rustc-link-lib=framework=Vision");
     println!("cargo:rustc-link-lib=framework=AVFAudio");
     println!("cargo:rustc-link-lib=framework=Speech");
     // AVFoundation decodes an imported meeting's audio into a 16 kHz WAV.
@@ -99,6 +101,11 @@ fn main() {
         None,
     );
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
+    compile_swift_bridge("translate_apple", "HEXTranslateBridge", &[], None);
+    compile_swift_bridge("translate_speech", "HEXTranslateSpeechBridge", &[], None);
+    println!("cargo:rustc-link-lib=framework=Translation");
+    println!("cargo:rustc-link-lib=framework=NaturalLanguage");
+    println!("cargo:rustc-link-lib=framework=AVFAudio");
     // Labs › Clean up what I say runs Hex's cleanup tagger through Core ML,
     // on the CPU.
     compile_swift_bridge("cleanup_tagger", "HEXCleanupTaggerBridge", &[], None);

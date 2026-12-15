@@ -108,10 +108,13 @@ enum Target {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Translate's hold shortcut.
+    Translate,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     Screenshot,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     ScreenshotRecord,
+    ScreenshotText,
 }
 
 impl Target {
@@ -122,8 +125,10 @@ impl Target {
             Self::PasteLast => "paste-last",
             Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
+            Self::Translate => "translate",
             Self::Screenshot => "screenshot",
             Self::ScreenshotRecord => "screenshot-record",
+            Self::ScreenshotText => "screenshot-text",
         }
     }
 }
@@ -163,16 +168,18 @@ fn carbon_chord(binding: RuntimeHotkey) -> Option<(u16, u32)> {
 
 /// The shortcuts to register while secure input is on, the first of any
 /// two on the same chord kept.
-fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 2]) -> Vec<Chord> {
-    let [screenshot, screenshot_record] = screenshots;
+fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 3]) -> Vec<Chord> {
+    let [screenshot, screenshot_record, screenshot_text] = screenshots;
     let candidates = [
         (Target::Capture, hotkeys.capture),
         (Target::CaptureReplay, hotkeys.capture_replay),
         (Target::PasteLast, hotkeys.paste_last),
         (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
+        (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshot),
         (Target::ScreenshotRecord, screenshot_record),
+        (Target::ScreenshotText, screenshot_text),
     ];
     let mut chords = Vec::<Chord>::new();
     for (target, binding) in candidates {
@@ -442,20 +449,21 @@ fn poll() {
 }
 
 #[cfg(hex_capture)]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 2] {
+fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
     if crate::labs::screenshots() {
         [
             crate::app_settings::screenshot_hotkey(),
             crate::app_settings::screenshot_record_hotkey(),
+            crate::app_settings::screenshot_text_hotkey(),
         ]
     } else {
-        [None, None]
+        [None; 3]
     }
 }
 
 #[cfg(not(hex_capture))]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 2] {
-    [None, None]
+fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
+    [None; 3]
 }
 
 unsafe extern "C" fn on_hot_key(
@@ -521,7 +529,7 @@ fn deliver(chord: Chord, down: bool) {
     );
     match chord.target {
         #[cfg(hex_capture)]
-        Target::Screenshot | Target::ScreenshotRecord => {
+        Target::Screenshot | Target::ScreenshotRecord | Target::ScreenshotText => {
             crate::screenshots::key(crate::screenshots::Key {
                 code: chord.code,
                 down,
@@ -727,7 +735,7 @@ mod tests {
             ..RuntimeHotkeys::default()
         };
         let screenshot = HotkeyBinding::screenshot_default().runtime();
-        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None])
+        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None, None])
             .iter()
             .map(|chord| chord.target)
             .collect();
@@ -735,9 +743,19 @@ mod tests {
         assert!(targets.contains(&Target::PasteLast));
         assert!(targets.contains(&Target::Screenshot));
         assert!(
-            chords(RuntimeHotkeys::default(), [None, None])
+            chords(RuntimeHotkeys::default(), [None; 3])
                 .iter()
                 .all(|chord| chord.target != Target::Capture)
+        );
+        let translating = RuntimeHotkeys {
+            translate: Some(option_shift_s()),
+            ..RuntimeHotkeys::default()
+        };
+        assert!(
+            chords(translating, [None; 3])
+                .iter()
+                .any(|chord| chord.target == Target::Translate),
+            "Translate's hold shortcut arrives through secure input too"
         );
     }
 
@@ -748,7 +766,7 @@ mod tests {
             paste_last: Some(option_shift_s()),
             ..RuntimeHotkeys::default()
         };
-        let registered = chords(hotkeys, [None, None]);
+        let registered = chords(hotkeys, [None; 3]);
         assert_eq!(registered.len(), 1);
         assert_eq!(registered[0].target, Target::Capture);
     }

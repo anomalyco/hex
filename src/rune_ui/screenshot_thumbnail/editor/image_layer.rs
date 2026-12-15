@@ -287,12 +287,70 @@ pub(super) fn decode_png_bytes(bytes: &[u8]) -> anyhow::Result<DecodedImage> {
     })
 }
 
-/// Decodes PNG bytes directly, and on macOS converts JPEG/WebP/TIFF/HEIC/GIF/BMP
-/// through AppKit's `NSBitmapImageRep` / `NSImage`.
+/// Whether `bytes` begin a JPEG: its start-of-image marker, then any segment.
+pub(super) fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+/// Decodes JPEG bytes into straight-alpha RGBA8 pixels.
+pub(super) fn decode_jpeg_bytes(bytes: &[u8]) -> anyhow::Result<DecodedImage> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)?;
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    anyhow::ensure!(width > 0 && height > 0, "empty image");
+    Ok(DecodedImage {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
+}
+
+/// The pixels per point a JPEG's JFIF header marks it with: 72 dpi is one,
+/// and a header that only gives an aspect ratio is one.
+pub(super) fn jpeg_scale(bytes: &[u8]) -> f32 {
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            break;
+        }
+        let marker = bytes[at + 1];
+        // Standalone markers carry no length.
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+            at += 2;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if length < 2 || at + 2 + length > bytes.len() {
+            break;
+        }
+        if marker == 0xE0 && length >= 16 && &bytes[at + 4..at + 9] == b"JFIF\0" {
+            let units = bytes[at + 11];
+            let x = f32::from(u16::from_be_bytes([bytes[at + 12], bytes[at + 13]]));
+            let dpi = match units {
+                1 => x,
+                2 => x * 2.54,
+                _ => return 1.0,
+            };
+            return (dpi / 72.0).round().max(1.0);
+        }
+        // The scan follows the headers; nothing after it describes density.
+        if marker == 0xDA {
+            break;
+        }
+        at += 2 + length;
+    }
+    1.0
+}
+
+/// Decodes PNG and JPEG bytes directly, and on macOS converts
+/// WebP/TIFF/HEIC/GIF/BMP through AppKit's `NSBitmapImageRep` / `NSImage`.
 pub(super) fn decode_image_bytes(bytes: &[u8]) -> anyhow::Result<DecodedImage> {
     const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.starts_with(PNG_MAGIC) {
         return decode_png_bytes(bytes);
+    }
+    if is_jpeg(bytes) {
+        return decode_jpeg_bytes(bytes);
     }
     #[cfg(target_os = "macos")]
     {
@@ -334,7 +392,8 @@ fn macos_bytes_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Fallback macOS pasteboard image reader for formats outside Rune's PNG/TIFF fast path.
+/// Fallback macOS pasteboard image reader when Rune's clipboard image path
+/// returns `None` (for example WebP or PNGs over Rune's size limit).
 #[cfg(target_os = "macos")]
 pub(super) fn read_macos_clipboard_image() -> Option<DecodedImage> {
     use objc2::rc::autoreleasepool;
@@ -376,9 +435,6 @@ pub(super) fn build_image_mark(
     image
         .wait()
         .map_err(|_| anyhow::anyhow!("could not upload image layer"))?;
-    while image.pixels().size() == (0, 0) {
-        std::thread::yield_now();
-    }
     Ok(ImageMark {
         id,
         rect,

@@ -196,13 +196,18 @@ fn off_line(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     ((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])).abs() / distance(a, b)
 }
 
+/// The most a one-stroke arrow's head must turn back or run out its barbs (pixels).
+const HEAD_SLACK_PX: f32 = 16.0;
+
 /// The tip of an arrow drawn in one stroke (pixels, `big` its box's long side): a straight shaft
 /// from the first point to the tip, where the stroke turns back into one or two straight barbs
 /// that end behind the tip, and the head reaches both sides of the shaft. Two barbs (out, back
 /// and out again) are each at most 0.9 of the shaft; a lone barb, which must then run on across
 /// the shaft, is at most 0.6 of it and clearly off it. An underline whose end hooks back to one
-/// side, check marks, V's and zigzags fail.
+/// side, check marks, V's and zigzags fail. The head's slack is 0.15 of the shaft, capped at
+/// `HEAD_SLACK_PX`: people draw heads about the same size whatever the shaft's length.
 fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
+    let head_slack = |shaft: f32| (0.15 * shaft).min(HEAD_SLACK_PX);
     let start = points[0];
     // The tip is where the stroke first heads back toward its start, once half its size away.
     let mut tip = 0;
@@ -211,7 +216,7 @@ fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
         let (d, far) = (distance(start, p), distance(start, points[tip]));
         if d >= far {
             tip = i;
-        } else if far >= 0.5 * big && d < 0.85 * far {
+        } else if far >= 0.5 * big && d < far - head_slack(far) {
             turned = true;
             break;
         }
@@ -246,7 +251,7 @@ fn arrow_tip(points: &[[f32; 2]], big: f32) -> Option<usize> {
         (t[1] - points[back][1]) / along,
     ];
     // Barbs: runs away from the tip by at least `slack`, each from the nearest point before it.
-    let slack = 0.15 * shaft;
+    let slack = head_slack(shaft);
     let mut barbs: Vec<(usize, usize)> = Vec::new();
     let (mut out, mut near, mut rising) = (tip, tip, true);
     for (i, &p) in points.iter().enumerate().skip(tip + 1) {
@@ -399,20 +404,17 @@ pub fn marks_of(strokes: &[Stroke]) -> Vec<Mark> {
                     match shape {
                         Shape::Circle => {
                             mark.shape = Shape::Circle;
-                            // What was circled: the loops, without any lead-in or tail.
-                            mark.box_norm = if rest.iter().all(|r| r.1.shape == Shape::Circle) {
-                                bounds(
-                                    &sized
-                                        .iter()
-                                        .flat_map(|r| {
-                                            let [x0, y0, x1, y1] = r.1.region;
-                                            [[x0, y0], [x1, y1]]
-                                        })
-                                        .collect::<Vec<_>>(),
-                                )
-                            } else {
-                                ink.region
-                            };
+                            // What was marked: each circle's loop without its lead-in or
+                            // tail, plus every other stroke drawn with it (an underline under
+                            // the circle is part of what the keyframe has to show).
+                            let corners: Vec<_> = sized
+                                .iter()
+                                .flat_map(|r| {
+                                    let [x0, y0, x1, y1] = r.1.region;
+                                    [[x0, y0], [x1, y1]]
+                                })
+                                .collect();
+                            mark.box_norm = bounds(&corners);
                         }
                         Shape::Line if rest.is_empty() => {
                             mark.shape = Shape::Line;
@@ -1690,6 +1692,43 @@ mod tests {
         );
     }
 
+    /// A circle drawn with an underline covers the underline too, so a row that later vanishes
+    /// under the line keeps the keyframe from before it went.
+    #[test]
+    fn a_circle_with_an_underline_keeps_the_underlined_row_in_its_frame() {
+        let circle = ellipse_turns([0.35, 0.40], [0.10, 0.06], 1.0);
+        let strokes = [
+            stroke(&circle, 0),
+            stroke(&[[0.25, 0.72], [0.45, 0.72]], 400),
+            stroke(&[[0.70, 0.22], [0.85, 0.22]], 3_000),
+        ];
+        let mut marks = marks_of(&strokes);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].strokes, [0, 1]);
+        assert_eq!(marks[0].shape, Shape::Circle);
+        assert_eq!(marks[0].box_norm[3], 0.72);
+        assert!(
+            marks[0].box_norm[1] > 0.3,
+            "the circle's box: {:?}",
+            marks[0].box_norm
+        );
+        let blank = [40, 40, 40, 255].repeat(100 * 100);
+        let mut before = RgbaFrame::new(500, 100, 100, blank.clone());
+        for y in 60..72 {
+            before.rgba_mut()[(100 * y + 25) * 4..(100 * y + 45) * 4].fill(255);
+        }
+        let after = RgbaFrame::new(3_100, 100, 100, blank);
+        crate::keyframes::select_keyframes(
+            &[before, after],
+            &strokes,
+            &mut marks,
+            &[],
+            &TranscriptData::default(),
+            MAX_KEYFRAMES,
+        );
+        assert_ne!(marks[0].frame, marks[1].frame);
+    }
+
     /// A circle that runs on into a tail, or past where it began, or starts with a lead-in, is
     /// still a circle, and what it circled is the loop alone.
     #[test]
@@ -1840,6 +1879,19 @@ mod tests {
             assert_eq!(mark.from, Some([0.1, 0.3]));
             let to = mark.to.unwrap();
             assert!((to[0] - 0.3).abs() < 0.001 && (to[1] - 0.25).abs() < 0.001);
+        }
+    }
+
+    /// A head keeps its size as the shaft grows, so it must not need to grow with it.
+    #[test]
+    fn a_long_shaft_keeps_its_small_arrowhead() {
+        for x in [0.3, 0.5, 0.8] {
+            let tip = [x, 0.5];
+            let path = polyline(&[[0.2, 0.5], tip, [x - 0.02, 0.488], tip, [x - 0.02, 0.512]]);
+            let mark = &marks_of(&[stroke(&path, 0)])[0];
+            assert_eq!(mark.shape, Shape::Arrow, "tip at {x}");
+            let to = mark.to.unwrap();
+            assert!((to[0] - x).abs() < 0.001 && (to[1] - 0.5).abs() < 0.001);
         }
     }
 

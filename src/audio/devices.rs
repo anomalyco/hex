@@ -30,6 +30,11 @@ pub struct InputDevices {
     /// Linux, ALSA's devices while the sound server's microphones are
     /// listed instead, so one saved before stays chosen, not "not connected".
     pub also_opens: Vec<String>,
+    /// Linux: ALSA's default device, which Hex records through, goes to a
+    /// sound card directly instead of the sound server whose microphones
+    /// are listed (no `pipewire-alsa`), so neither a pick nor System default
+    /// reaches the microphone named (#3970).
+    pub default_bypasses_sound_server: bool,
 }
 
 pub fn input_devices() -> Result<InputDevices> {
@@ -86,13 +91,17 @@ pub fn input_devices() -> Result<InputDevices> {
     // A sound server holds the cards ALSA lists, so Linux offers its sources
     // instead, which open through ALSA's default device (#3559).
     #[cfg(target_os = "linux")]
-    let (listed, also_opens) =
+    let (listed, also_opens, default_bypasses_sound_server) =
         match crate::linux::input::route::pinnable_inputs().filter(|sources| !sources.is_empty()) {
-            Some(sources) => (sources, listed),
-            None => (listed, Vec::new()),
+            Some(sources) => (
+                sources,
+                listed,
+                crate::linux::input::route::default_bypasses_sound_server(),
+            ),
+            None => (listed, Vec::new(), false),
         };
     #[cfg(not(target_os = "linux"))]
-    let also_opens = Vec::new();
+    let (also_opens, default_bypasses_sound_server) = (Vec::new(), false);
     let mut names = listed
         .into_iter()
         .filter(|name| !crate::audio::hex_microphone::is_hex_virtual_device_name(name))
@@ -108,6 +117,7 @@ pub fn input_devices() -> Result<InputDevices> {
         default_is_off_with_lid_closed,
         bluetooth_default_passed_over,
         also_opens,
+        default_bypasses_sound_server,
     };
     #[cfg(target_os = "linux")]
     crate::linux::airpods::augment_devices(&mut devices, default.as_deref());

@@ -134,7 +134,7 @@ pub(super) fn button(p: Paint, bar: &Bar, visible: bool) -> El {
         button = button.fill(k.c.pressed);
     }
     if visible {
-        button.on_press_tx(|s: &mut PickerState, tx| {
+        button.on_press(|s: &mut PickerState, tx: &mut Tx| {
             let open = s.unified.as_ref().is_some_and(|bar| bar.options_open);
             s.set_options_open(!open);
             tx.animated();
@@ -154,7 +154,7 @@ pub(super) fn scrim(s: &PickerState) -> El {
         .cursor(Cursor::Default)
         .a11y_hidden()
         .hit()
-        .on_background_press_tx(|s: &mut PickerState, tx| {
+        .on_background_press(|s: &mut PickerState, tx: &mut Tx| {
             s.set_options_open(false);
             tx.animated();
         })

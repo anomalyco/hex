@@ -39,7 +39,9 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
         .on_drag(|s: &mut PickerState, d, tx| {
             s.dragged(d.phase, [d.x, d.y], d.cancelled(), tx);
         });
-    if s.backdrop {
+    if let Some(frozen) = s.frozen_display() {
+        root = root.child(frozen.el([w, h]));
+    } else if s.backdrop {
         root = root.child(desktop(p, s));
     }
     let reduced = cx.is_reduced_motion();

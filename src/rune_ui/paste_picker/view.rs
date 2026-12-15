@@ -109,7 +109,7 @@ pub(super) fn stage<S: 'static>(
         .h_full()
         .center()
         .hit()
-        .on_press_tx(move |s: &mut S, tx| act(s, Act::Dismiss, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Dismiss, tx))
         .child(card(shown, s, p, pixels, act))
 }
 
@@ -270,7 +270,7 @@ fn scopes<S: 'static>(
             Button::new(scope_label(scope))
                 .variant(variant)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| act(s, Act::Scope(scope), tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::Scope(scope), tx))
                 .build(p.k)
                 .key(format!("paste-scope-{scope:?}"))
                 .role("radio")
@@ -344,7 +344,7 @@ fn footer<S: 'static>(
             Button::new(tr("Show all History"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| act(s, Act::History, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| act(s, Act::History, tx))
                 .build(p.k)
                 .key("paste-show-history"),
         )
