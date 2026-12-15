@@ -21,6 +21,12 @@ const MAX_CROPS: usize = 3;
 
 type Runnable = Arc<TypedRunnableModel>;
 
+#[cfg(test)]
+thread_local! {
+    // Count the expensive calls, independent of the model and the speed of the test host.
+    pub(super) static INFERRED_WINDOWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An L2-normalized speaker embedding held strictly in RAM and zeroized when
 /// dropped. Never serialized, logged, or persisted.
 #[derive(Clone)]
@@ -177,6 +183,8 @@ impl CampPlus {
         let tensor = tract_ndarray::Array3::from_shape_vec((1, WINDOW_FRAMES, MEL_BINS), window)
             .ok()?
             .into_tensor();
+        #[cfg(test)]
+        INFERRED_WINDOWS.set(INFERRED_WINDOWS.get() + 1);
         let outputs = self.plan.run(tvec![tensor.into()]).ok()?;
         let view = outputs[0].to_plain_array_view::<f32>().ok()?;
         Embedding::from_raw(view.iter().copied().collect())

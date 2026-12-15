@@ -118,14 +118,17 @@ impl SessionVoiceCache {
             .map(CarriedVoiceBank)
     }
 
-    pub(in crate::meeting::speakers) fn seed_carryover_bank(
-        &mut self,
-        directory: &Path,
-        bank: CarriedVoiceBank,
-    ) {
-        self.reset_for(directory);
-        self.last_bank = Some(bank.0);
-        self.bank_epoch = self.bank_epoch.max(1);
+    /// Only complete audio windows are memoized. They are still valid when the
+    /// WAV closes, but the final evidence and speaker profiles can change.
+    pub(in crate::meeting::speakers) fn into_final(
+        mut self,
+        bank: Option<CarriedVoiceBank>,
+    ) -> Self {
+        self.invalidate_evidence();
+        self.last_unenrolled_rings = 0;
+        self.last_bank = bank.map(|bank| bank.0);
+        self.bank_epoch = u64::from(self.last_bank.is_some());
+        self
     }
 
     pub(super) fn bank_epoch(&self) -> u64 {

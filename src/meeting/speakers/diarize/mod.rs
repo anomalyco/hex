@@ -160,8 +160,8 @@ impl LiveDiarizer {
         *self = Self::default();
     }
 
-    pub(in crate::meeting::speakers) fn history(&self) -> VoiceSpanHistory {
-        self.history.clone()
+    pub(in crate::meeting::speakers) fn into_history(self) -> Option<VoiceSpanHistory> {
+        (!self.history.is_empty()).then_some(self.history)
     }
 
     #[allow(clippy::too_many_arguments)]

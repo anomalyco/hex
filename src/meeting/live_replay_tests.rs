@@ -523,6 +523,6 @@ impl Pipeline {
 
     fn finish(self) -> (CaptureStats, Option<transcript::RollingOutcome>) {
         let stats = self.writer.join().unwrap().unwrap();
-        (stats, self.rolling.finish())
+        (stats, self.rolling.finish().map(|(outcome, _)| outcome))
     }
 }
