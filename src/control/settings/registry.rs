@@ -3,6 +3,14 @@
 
 use crate::app_settings::{HotkeySlot, ScreenshotFormat};
 
+mod capture;
+mod compat;
+
+pub(super) use capture::CAPTURE_KEYS;
+#[cfg(test)]
+pub(super) use compat::NEEDS;
+pub(super) use compat::{RETIRED, needs};
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Kind {
     Bool,
@@ -1397,146 +1405,7 @@ pub(super) const KEYS: &[Key] = &[
     ),
 ];
 
-/// Captures exist only in builds with the `capture` build option.
-#[cfg(hex_capture)]
-pub(super) const CAPTURE_KEYS: &[Key] = &[
-    key(
-        "capture.enabled",
-        Kind::Bool,
-        "Annotate: record the screen while you draw and talk (on by default)",
-    ),
-    key(
-        "capture.hotkey",
-        Kind::Shortcut(HotkeySlot::Capture),
-        "The Annotate shortcut: press to start recording and again to finish",
-    ),
-    optional(
-        "capture.replay_hotkey",
-        Kind::Shortcut(HotkeySlot::CaptureReplay),
-        "Labs: shortcut to export the last 15 s from Annotate's rolling replay buffer, or hold to narrate over it (macOS 27+, with labs.annotate_replay); none turns it off",
-    ),
-    key(
-        "capture.transcriber",
-        Kind::Choice(&["parakeet", "apple"]),
-        "What transcribes a capture's narration: Hex's loaded model or Apple's",
-    ),
-    optional(
-        "capture.folder",
-        Kind::Path,
-        "Folder for new captures; none uses the annotations folder in Hex's application data",
-    ),
-    optional(
-        "capture.media_days",
-        RETENTION_DAYS,
-        "Days a capture keeps its video and audio; none keeps them",
-    ),
-    optional(
-        "capture.bundle_days",
-        RETENTION_DAYS,
-        "Days a capture is kept; none keeps it",
-    ),
-    key(
-        "capture.routing",
-        Kind::Json,
-        "Where captures go among OpenCode sessions: router settings (autoSend, sites, apps, smartRouting, …) as a JSON object",
-    ),
-    optional(
-        "capture.routing.agent_host",
-        Kind::Text,
-        "SSH host running OpenCode when sessions live on another computer; none uses this computer",
-    ),
-    optional(
-        "capture.routing.agent_opencode",
-        Kind::Text,
-        "The `opencode` command on `capture.routing.agent_host`; none uses direct HTTP over SSH (falling back to `opencode`)",
-    ),
-    key(
-        "capture.show_overlays_in_recordings",
-        Kind::Bool,
-        "Let screen recordings, captures included, show Hex's capsules, ink, and HUD (for demos)",
-    ),
-];
-#[cfg(not(hex_capture))]
-pub(super) const CAPTURE_KEYS: &[Key] = &[];
-#[cfg(hex_capture)]
-const RETENTION_DAYS: Kind = Kind::Integer { min: 1, max: 3650 };
-
 #[cfg(target_os = "macos")]
 const SUMMARIES: Kind = Kind::Choice(&["off", "mac", "opencode"]);
 #[cfg(not(target_os = "macos"))]
 const SUMMARIES: Kind = Kind::Choice(&["off", "opencode"]);
-
-/// Keys that were replaced, and what replaced them.
-pub(super) const RETIRED: &[(&str, &str)] = &[
-    (
-        "meetings.summarize_with_apple_intelligence",
-        "meetings.summaries mac",
-    ),
-    (
-        "meetings.summarize_with_opencode",
-        "meetings.summaries opencode",
-    ),
-    (
-        "labs.stop_when_call_ends",
-        "meetings.stop_when_call_ends true",
-    ),
-    (
-        "labs.meeting_descriptive_filenames",
-        "meetings.export.descriptive_filenames true",
-    ),
-    ("labs.meeting_notes_file", "meetings.export.notes_file true"),
-    ("labs.expire_meeting_audio", "meetings.audio_retention week"),
-    ("labs.yearly_stats", "labs.history_stats true"),
-    ("labs.cleanup_tagger", "clean_up_what_i_say true"),
-    ("labs.cleanup_tagger_v2", "clean_up_what_i_say true"),
-    ("labs.screen_vocabulary", "screen_vocabulary true"),
-    ("labs.learn_from_corrections", "learn_from_corrections true"),
-    ("labs.meeting_speaker_names", "meetings.speaker_names true"),
-    ("labs.live_chapters", "meetings.live_chapters true"),
-    ("labs.sidebar_search", "labs.new_settings_window true"),
-    ("labs.settings_rows", "labs.new_settings_window"),
-    ("labs.settings_rows_icons", "labs.new_settings_window_icons"),
-    (
-        "labs.settings_rows_agents_done",
-        "labs.new_settings_window_agents_done",
-    ),
-];
-
-/// Settings that act only where Hex has a capability (by its
-/// `rune_ui::capabilities` name), the same one that shows their row in the
-/// window. The first matching prefix decides.
-pub(super) const NEEDS: &[(&str, &str)] = &[
-    ("meetings.calendar.", "calendar"),
-    ("meetings.speaker_names", "meeting_speaker_names"),
-    ("labs.meet_app_speaker_names", "meeting_speaker_names"),
-    ("meetings.", "meetings"),
-    ("labs.meeting_shortcut", "meetings"),
-    ("labs.meeting_lifecycle_events", "meetings"),
-    ("labs.meeting_tags", "meetings"),
-    ("labs.meeting_retranscribe", "meetings"),
-    ("labs.speaker_diarization", "meetings"),
-    ("labs.stop_any_call_recording", "meetings"),
-    ("labs.meeting_api_status", "meetings"),
-    ("labs.meeting_microphone_mute", "meetings"),
-    ("labs.meeting_exclude_dictation", "meetings"),
-    ("labs.meeting_radar", "meetings"),
-    ("labs.hide_meeting_menu_bar_timer", "meetings"),
-    ("experimental.hex_microphone", "fun"),
-    ("typed_text_hotkey", "typed_text"),
-    ("show_dock_icon", "dock_icon"),
-    ("screen_vocabulary", "screen_vocabulary"),
-    ("learn_from_corrections", "learn_from_corrections"),
-    ("labs.hide_menu_bar_icon", "dock_icon"),
-    ("labs.app_model_switching", "app_model_switching"),
-    ("keyboard_model_switching.", "keyboard_model_switching"),
-    ("enable_on_launch", "listener_control"),
-    ("share_dictation_shortcut", "share_shortcut"),
-];
-
-/// The capability `key` needs, if any.
-pub(super) fn needs(key: &str) -> Option<&'static str> {
-    NEEDS
-        .iter()
-        .find(|(prefix, _)| key == *prefix || key.starts_with(prefix))
-        .map(|(_, capability)| *capability)
-}

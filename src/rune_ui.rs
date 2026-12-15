@@ -79,6 +79,7 @@ mod speech_model;
 pub(crate) mod translate;
 pub(crate) mod vocabulary;
 mod whats_new;
+mod window_lifecycle;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -98,12 +99,14 @@ pub(crate) use compositor::WindowCompositor;
 use compositor::release_compositor_resources;
 use controls::{METRICS, Paint};
 use host::{Backend, Request, ShortcutTarget};
+use list_detail::{SCROLL_FADE, SHEET_FADE, faded_body, scroll_body};
 use onboarding_kit::live::Page;
 pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
 use sidebar::{BuildKind, Pane, pane_header, pane_header_rule, sidebar};
+use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
 const DRAFT_DELAY: Duration = Duration::from_millis(250);
@@ -288,41 +291,6 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
         }
     });
     app
-}
-
-/// Closing the window saves pending text edits and stops a shortcut
-/// recording, as leaving a pane does. Hex keeps running.
-fn on_visibility(ui: &mut Ui, visible: bool, tx: &mut Tx) {
-    ui.on_screen = visible;
-    if visible {
-        ui.tick_at = 0.0;
-        tx.wake_after(Duration::ZERO);
-    }
-}
-
-fn on_close(ui: &mut Ui, tx: &mut Tx) {
-    ui.on_screen = false;
-    release_compositor_resources();
-    ui.leave_pane();
-    // A hidden window only polls when woken, so poll's visibility check
-    // cannot stop a playback that was running when it closed.
-    if let Some(playback) = &mut ui.history.playback {
-        playback.stop();
-    }
-    // Coming back to HUD Lab starts the demo again.
-    if ui.pane == Pane::HudLab {
-        ui.pane = Pane::General;
-    }
-    if let Service::Live(backend) = &mut ui.service {
-        backend.closed();
-    }
-    // Windows destroys the closed window, so the next open makes a new one.
-    #[cfg(target_os = "windows")]
-    crate::windows::rune::keep_window_frame(tx);
-    #[cfg(target_os = "macos")]
-    crate::macos_rune::window_closed();
-    #[cfg(not(target_os = "windows"))]
-    let _ = tx;
 }
 
 /// Where the menu bar, a meeting, or a `hex window show` sends the window.
@@ -1480,25 +1448,6 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed | settings::advance_capture(ui, clock, tx)
 }
 
-/// Adopted settings may hide the pane on screen: the Hex Microphone turned off
-/// from `hex settings` hides Voice Filter, and Labs › Modes editor turned off
-/// while the editor shows hides Modes. The window leaves, Output standing in
-/// for the editor it replaced. Returns whether the pane moved.
-fn leave_hidden_pane(ui: &mut Ui) -> bool {
-    if ui.pane.shown(ui) {
-        return false;
-    }
-    ui.pane = match ui.pane {
-        #[cfg(all(target_os = "macos", hex_capture))]
-        Pane::Screenshots if Pane::Annotate.shown(ui) => Pane::Annotate,
-        Pane::Modes => Pane::Output,
-        _ => Pane::General,
-    };
-    ui.close_modal();
-    ui.open = None;
-    true
-}
-
 // ---------------------------------------------------------------------------
 // View
 
@@ -1661,28 +1610,6 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
             ui.agents.refresh();
         }
     }
-}
-
-/// How far a pane's scroll body fades at its top and bottom. The top inset
-/// is the room under the pane header's rule, so every pane's first card,
-/// field or row starts as far under it as the list-and-detail panes' do.
-const SCROLL_FADE: (f32, f32) = (list_detail::BODY_TOP, 24.0);
-/// A sheet's or a band's scroll body, which starts under its own header or
-/// controls rather than the pane header's rule.
-const SHEET_FADE: (f32, f32) = (4.0, 24.0);
-
-/// A vertically scrolling body whose edges fade out. At rest its content
-/// sits clear of the fades, so the first and last borders, rings, and fills
-/// are never cut; content needing room beside the edges (bordered cards)
-/// pads itself horizontally.
-fn scroll_body(k: &rune_kit::Kit, key: &str, content: El) -> El {
-    faded_body(k, key, content, SCROLL_FADE)
-}
-
-/// A [`scroll_body`] with its own top and bottom fades, and a scroll bar to
-/// drag while it overflows (#1209).
-fn faded_body(k: &rune_kit::Kit, key: &str, content: El, fades: (f32, f32)) -> El {
-    list_detail::faded_body_sticky(k, key, content, fades, false)
 }
 
 #[cfg(all(test, target_os = "linux"))]
