@@ -285,6 +285,7 @@ define_features! {
     SidebarSearch => labs(sidebar_search), "sidebar-search", Dictation, Everyone, EVERY, 20261214;
     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS, 20261214;
+    Translate => labs(translate), "translate", Output, Dev, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
 }
 
 impl Feature {
@@ -343,6 +344,7 @@ impl Feature {
     pub fn on_this_os(self) -> bool {
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
+            Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -394,6 +396,7 @@ impl Feature {
             Self::StandaloneSpecialKeys => settings.repair_special_keys(),
             Self::SectionKeyAlone => settings.repair_section_key(),
             Self::MicrophoneKeyAlone => settings.repair_microphone_key(),
+            Self::Translate => settings.repair_translate_hotkey(),
             _ => {}
         }
     }

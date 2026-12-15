@@ -35,6 +35,7 @@ mod hotkeys;
 mod output;
 #[cfg(hex_capture)]
 mod paste_picker;
+mod programmatic;
 mod stop_phrase;
 
 use capture_actions::{control_dictation, handle_hotkey_action, paste_last};
@@ -45,6 +46,7 @@ use guards::paste_picker_paused;
 use guards::{Release, WarmRelease, capture_boundary, capture_refusal, paste_last_refusal};
 use hotkeys::{Hotkeys, Shortcut};
 use output::{finish_dictation, finish_dictation_with, interrupted_dictation};
+use programmatic::{log_programmatic_ended, programmatic_microphone_lost};
 
 enum FinishResult {
     Discarded,
@@ -466,6 +468,7 @@ pub fn listen(
                         match input.start_programmatic(boundary) {
                             Ok(()) => {
                                 hotkeys.disarm_pending_gestures();
+                                crate::translate::interrupt();
                                 tracing::info!(
                                     dictation_id = id,
                                     source,
@@ -903,6 +906,12 @@ pub fn listen(
             {
                 events.dictation(DictationPhase::Failed(error.into()), "")?;
             }
+            // Escape dismisses a released Translate result; recording uses normal cancel.
+            if hotkeys
+                .escape_dismisses_translation(input_event, crate::translate::dismiss_if_active)
+            {
+                continue;
+            }
             // Labs › YOLO mode: Escape after a release skips that
             // dictation's Return.
             if input_event.is_escape_down() {
@@ -950,6 +959,7 @@ pub fn listen(
                 // Control requests also use CancelShortcut, but never come here.
                 #[cfg(hex_capture)]
                 if action == HotkeyAction::CancelShortcut
+                    && shortcut != Shortcut::Translate
                     && dictation_worker.started_by_shortcut()
                     && let Some(writer) = paste_lab.writer()
                 {
@@ -1113,7 +1123,7 @@ pub fn listen(
         // policy claims nothing.
         input_monitor.set_tap_policy(TapPolicy::for_listener(
             programmatic.is_some(),
-            capture_escape,
+            capture_escape || (crate::labs::translate() && crate::translate::wants_escape()),
             hotkeys.takes_escape(CaptureInstant::now()),
             crate::dictation::yolo_mode::return_pending(),
             hotkeys.recording_cancel(),
@@ -1322,76 +1332,6 @@ pub fn listen(
     Ok(())
 }
 
-fn log_programmatic_ended(active: Option<ProgrammaticDictation>, outcome: &str) {
-    if let Some(active) = active {
-        tracing::warn!(
-            dictation_id = active.id,
-            source = active.source,
-            outcome,
-            "programmatic dictation ended"
-        );
-    }
-}
-
-/// Ends a programmatic capture the microphone cut short. The audio delivered
-/// before the loss waits for the owner's `/finish`; without any, `/finish`
-/// answers `microphone-lost`.
-fn programmatic_microphone_lost(
-    active: Option<ProgrammaticDictation>,
-    kept: Option<DictationClip>,
-    outcome: &str,
-    lost: &mut Option<LostProgrammaticDictation>,
-    completions: &mut VecDeque<Completion>,
-) {
-    let Some(active) = active else {
-        return;
-    };
-    let Some(mut clip) = kept else {
-        remember_completion(
-            completions,
-            Completion {
-                id: active.id,
-                owner_token: active.owner_token.clone(),
-                outcome: TerminalOutcome::Finished(Err(MICROPHONE_LOST.into())),
-            },
-        );
-        log_programmatic_ended(Some(active), outcome);
-        return;
-    };
-    // A held clip must not defer background work until the owner finishes.
-    drop(clip.take_capture_marker());
-    tracing::warn!(
-        dictation_id = active.id,
-        source = active.source,
-        outcome,
-        duration_ms = clip.duration_ms(),
-        "programmatic dictation kept its audio after a microphone loss"
-    );
-    let previous = lost.replace(LostProgrammaticDictation {
-        id: active.id,
-        owner_token: active.owner_token,
-        source: active.source,
-        lease_deadline: active.lease_deadline,
-        clip,
-    });
-    if let Some(previous) = previous {
-        tracing::warn!(
-            dictation_id = previous.id,
-            source = previous.source,
-            outcome = "superseded",
-            "programmatic dictation ended"
-        );
-        remember_completion(
-            completions,
-            Completion {
-                id: previous.id,
-                owner_token: previous.owner_token,
-                outcome: TerminalOutcome::Finished(Err(MICROPHONE_LOST.into())),
-            },
-        );
-    }
-}
-
 fn cancel_programmatic_capture(
     active: ProgrammaticDictation,
     input: &DictationAudio,
@@ -1530,6 +1470,7 @@ mod tests {
             dictation: DictationHotkey::new(base, true, option),
             second: Some(DictationHotkey::new(base, true, control)),
             raw: None,
+            translate: None,
             extra: std::array::from_fn(|_| None),
             caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
             caps_lock_enabled: false,
@@ -1580,6 +1521,7 @@ mod tests {
             dictation: DictationHotkey::new(base, true, dictation),
             second: None,
             raw: None,
+            translate: None,
             extra: std::array::from_fn(|_| None),
             caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
             caps_lock_enabled: false,
@@ -1841,6 +1783,7 @@ mod tests {
             dictation: DictationHotkey::new(base, false, dictation),
             second: None,
             raw: None,
+            translate: None,
             extra: std::array::from_fn(|_| None),
             caps_lock,
             caps_lock_enabled: true,
@@ -2119,6 +2062,69 @@ mod tests {
         assert!(!TapPolicy::for_listener(false, false, false, false, None, None).takes_escape());
     }
 
+    /// Escape dismisses a pending or visible translation only once its hold
+    /// capture has released; during the hold it stays the machine's normal
+    /// cancel, and a key-up never dismisses anything.
+    #[test]
+    fn escape_dismisses_translation_only_after_the_translate_capture_releases() {
+        let base = CaptureInstant::from_nanos(150_000_000_000);
+        let at = |ms: u64| base + Duration::from_millis(ms);
+        let option = modifier_hotkey(HotkeyModifiers::option());
+        let control = modifier_hotkey(HotkeyModifiers::control());
+        let mut hotkeys = Hotkeys {
+            dictation: DictationHotkey::new(base, true, option),
+            second: None,
+            raw: None,
+            translate: None,
+            extra: std::array::from_fn(|_| None),
+            caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
+            caps_lock_enabled: false,
+            active: None,
+            suspended: false,
+        };
+        hotkeys.configure_with(
+            crate::app_settings::RuntimeHotkeys {
+                dictation: option,
+                translate: Some(control),
+                ..crate::app_settings::RuntimeHotkeys::default()
+            },
+            base,
+        );
+        assert_eq!(
+            hotkeys.process(InputEvent::Flags(CONTROL_KEY_MASK), at(0)),
+            [(Shortcut::Translate, HotkeyAction::Start)]
+        );
+        let _ = hotkeys.resolve_action(Shortcut::Translate, HotkeyAction::Start);
+        let escape_down = InputEvent::Key {
+            code: 53,
+            down: true,
+            flags: 0,
+        };
+        assert!(
+            !hotkeys.escape_dismisses_translation(escape_down, || -> bool {
+                panic!("recording Escape must use the machine's normal cancel")
+            }),
+            "no dismissal while the Translate capture still records"
+        );
+        assert_eq!(
+            hotkeys.process(InputEvent::Flags(0), at(100)),
+            [(Shortcut::Translate, HotkeyAction::Finish)]
+        );
+        let _ = hotkeys.resolve_action(Shortcut::Translate, HotkeyAction::Finish);
+        assert!(hotkeys.escape_dismisses_translation(escape_down, || true));
+        assert!(!hotkeys.escape_dismisses_translation(escape_down, || false));
+        let escape_up = InputEvent::Key {
+            code: 53,
+            down: false,
+            flags: 0,
+        };
+        assert!(
+            !hotkeys.escape_dismisses_translation(escape_up, || -> bool {
+                panic!("a release is never a dismissal")
+            })
+        );
+    }
+
     #[test]
     fn microphone_loss_keeps_a_programmatic_clip_for_finish() {
         let (levels, _levels) = std::sync::mpsc::sync_channel(1);
@@ -2302,6 +2308,7 @@ mod tests {
                 &input,
                 released_at,
                 FinishTail::After(Duration::ZERO),
+                true,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));
                     Ok(crate::parakeet::DictationJobId::for_test(1))

@@ -92,6 +92,7 @@ mod shortcut_pause;
 #[cfg(target_os = "macos")]
 mod suppression;
 mod transcription;
+mod translate;
 mod updater;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod voice_remote;

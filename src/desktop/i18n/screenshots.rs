@@ -83,6 +83,7 @@ pub(super) fn entries(
             super::cleanup_language::FRENCH,
             super::settings::FRENCH,
             super::sound_server::FRENCH,
+            super::translate_lab::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -144,6 +145,7 @@ pub(super) fn entries(
             super::cleanup_language::PORTUGUESE,
             super::settings::PORTUGUESE,
             super::sound_server::PORTUGUESE,
+            super::translate_lab::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -205,6 +207,7 @@ pub(super) fn entries(
             super::cleanup_language::RUSSIAN,
             super::settings::RUSSIAN,
             super::sound_server::RUSSIAN,
+            super::translate_lab::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -266,6 +269,7 @@ pub(super) fn entries(
             super::cleanup_language::HUNGARIAN,
             super::settings::HUNGARIAN,
             super::sound_server::HUNGARIAN,
+            super::translate_lab::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -327,6 +331,7 @@ pub(super) fn entries(
             super::cleanup_language::TURKISH,
             super::settings::TURKISH,
             super::sound_server::TURKISH,
+            super::translate_lab::TURKISH,
         ],
     };
 

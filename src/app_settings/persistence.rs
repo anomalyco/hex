@@ -280,6 +280,7 @@ impl AppSettings {
         // button with Labs › Mouse shortcuts off, or a bare left click.
         #[cfg(hex_capture)]
         settings.clear_record_shortcut_sharing_capture();
+        settings.repair_translate_hotkey();
         settings.migrate_legacy_replacements();
         settings.normalize_mode_application_names();
         settings.migrate_disabled_transcription_model();
@@ -358,6 +359,7 @@ impl AppSettings {
         // The merge can land the dictation shortcut on a shortcut the file
         // already had, so both are held to the same rule a load repairs.
         merged.clear_shortcuts_sharing_dictation();
+        merged.repair_translate_hotkey();
         merged.write_locked(path, policy)?;
         policy.enforce(&mut merged);
         stamp(&mut merged, path, true, &mut revision);

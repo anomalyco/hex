@@ -135,6 +135,7 @@ impl Feature {
             Self::SidebarSearch => "Inline settings search in sidebar",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+            Self::Translate => "Translate",
         }
     }
 
@@ -515,6 +516,7 @@ impl Feature {
             Self::MeetingExcludeDictation => {
                 "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
             }
+            Self::Translate => "Translate your speech into another language.",
         }
     }
 }

@@ -99,6 +99,11 @@ fn main() {
         None,
     );
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
+    compile_swift_bridge("translate_apple", "HEXTranslateBridge", &[], None);
+    compile_swift_bridge("translate_speech", "HEXTranslateSpeechBridge", &[], None);
+    println!("cargo:rustc-link-lib=framework=Translation");
+    println!("cargo:rustc-link-lib=framework=NaturalLanguage");
+    println!("cargo:rustc-link-lib=framework=AVFAudio");
     // Labs › Clean up what I say runs Hex's cleanup tagger through Core ML,
     // on the CPU.
     compile_swift_bridge("cleanup_tagger", "HEXCleanupTaggerBridge", &[], None);

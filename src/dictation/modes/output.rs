@@ -55,6 +55,11 @@ pub enum OutputTarget {
     Print,
     /// A printing stop of a raw dictation: the transcript as heard.
     RawPrint,
+    /// Internal Translate capture: the transcript as heard, handed to the
+    /// Translate panel. Never processed, pasted, copied, remembered for Paste
+    /// Last, clipped, or recorded in History.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Translate,
 }
 
 impl OutputTarget {
@@ -100,9 +105,9 @@ impl OutputTarget {
         matches!(self, Self::CopyOnlyPaste | Self::RawCopyOnlyPaste)
     }
 
-    /// Whether this target belongs to `hex dictation stop --print`.
+    /// Whether this target answers a printing command or the Translate panel.
     pub const fn is_print(self) -> bool {
-        matches!(self, Self::Print | Self::RawPrint)
+        matches!(self, Self::Print | Self::RawPrint | Self::Translate)
     }
 
     /// Whether this target may press Return under Labs › YOLO mode.
@@ -110,14 +115,21 @@ impl OutputTarget {
         matches!(self, Self::Paste)
     }
 
-    /// The History entry kind for this target, or `None` for API captures.
+    /// Whether a capture for this target may keep or retain its audio for
+    /// History recordings or diagnostic clips.
+    pub const fn may_retain_audio(self) -> bool {
+        !matches!(self, Self::Translate)
+    }
+
+    /// The History entry kind for this target, or `None` for API captures and
+    /// Translate.
     pub const fn history_kind(self, sent: bool) -> Option<HistoryKind> {
         match self {
             Self::Paste if sent => Some(HistoryKind::Send),
             Self::Paste | Self::CopyOnlyPaste => Some(HistoryKind::Dictation),
             Self::RawPaste | Self::RawCopyOnlyPaste => Some(HistoryKind::Raw),
             Self::Print | Self::RawPrint => Some(HistoryKind::Printed),
-            Self::Service => None,
+            Self::Service | Self::Translate => None,
         }
     }
 }
@@ -589,6 +601,7 @@ mod tests {
             OutputTarget::RawPrint.history_kind(false),
             Some(HistoryKind::Printed)
         );
+        assert_eq!(OutputTarget::Translate.history_kind(false), None);
         assert_eq!(OutputTarget::Service.history_kind(false), None);
     }
 
@@ -737,6 +750,7 @@ mod tests {
                 }),
             ),
             (OutputTarget::Print, "ship it", false, None),
+            (OutputTarget::Translate, "ship it", false, None),
         ] {
             let mut adapter = MockAdapter::default();
             let outcome = deliver_with_flags(
@@ -834,6 +848,7 @@ mod tests {
             (OutputTarget::Print, "fix \"panic at main.rs:4\" now", 1),
             (OutputTarget::RawPaste, "fix my clipboard now", 0),
             (OutputTarget::RawPrint, "fix my clipboard now", 0),
+            (OutputTarget::Translate, "fix my clipboard now", 0),
         ] {
             let mut adapter = MockAdapter {
                 clipboard: Some("panic at main.rs:4\n"),
@@ -991,6 +1006,26 @@ mod tests {
         .unwrap();
         assert!(print_adapter.calls.is_empty());
         assert!(print_adapter.remembered.is_empty());
+
+        let mut translation = MockAdapter::default();
+        let outcome = deliver_with_flags(
+            input(OutputTarget::Translate, "raw"),
+            Some(&history),
+            &mut translation,
+            None,
+            "Sent from Hex",
+            true,
+            true,
+            true,
+            |_, _| true,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            DeliveryOutcome::Delivered { ref text, sent: false, copied: false, signed: false, recorded: None }
+                if text == "raw"
+        ));
+        assert!(translation.calls.is_empty() && translation.remembered.is_empty());
 
         let entries = history.search("");
         assert_eq!(entries.len(), 2);

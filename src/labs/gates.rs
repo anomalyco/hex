@@ -796,6 +796,14 @@ pub fn signature_same_line() -> bool {
     SIGNATURE_SAME_LINE.load(Ordering::Acquire)
 }
 
+/// Labs › Translate: whether the translate gate is on for this process
+/// (macOS, where Translate is available; read by the translation runtime and
+/// shortcut capture).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn translate() -> bool {
+    feature_on(Feature::Translate)
+}
+
 /// Labs › Clipboard phrase: a spoken phrase inside a normal dictation becomes
 /// the clipboard's text in double quotes before it is pasted, kept in
 /// History, and remembered for Paste Last (every OS; read as each output

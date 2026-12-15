@@ -35,6 +35,8 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         ShortcutTarget::RawDictation => HotkeySlot::RawDictation,
         #[cfg(target_os = "linux")]
         ShortcutTarget::TypedText => HotkeySlot::TypedText,
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::Translate => HotkeySlot::Translate,
         ShortcutTarget::Cancel => HotkeySlot::Cancel,
         #[cfg(hex_capture)]
         ShortcutTarget::Capture => HotkeySlot::Capture,
@@ -59,6 +61,12 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         HotkeySlot::Dictation => ShortcutTarget::Dictation,
         HotkeySlot::PasteLast => ShortcutTarget::PasteLast,
         HotkeySlot::RawDictation => ShortcutTarget::RawDictation,
+        #[cfg(target_os = "macos")]
+        HotkeySlot::Translate => ShortcutTarget::Translate,
+        // Translate is macOS-only. A saved binding meets the dictation
+        // shortcut's rules everywhere else, including Windows and Linux.
+        #[cfg(not(target_os = "macos"))]
+        HotkeySlot::Translate => ShortcutTarget::Dictation,
         HotkeySlot::Cancel => ShortcutTarget::Cancel,
         #[cfg(hex_capture)]
         HotkeySlot::Capture => ShortcutTarget::Capture,

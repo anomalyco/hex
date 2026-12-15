@@ -1,7 +1,8 @@
 //! The dictation shortcut machines: dictation, Labs › Second dictation
 //! shortcut while it is on and bound, Dictate without processing while it is
-//! bound, Labs › Caps Lock dictation's hands-free toggle, and Labs › More
-//! dictation shortcuts' rows while that Lab is on.
+//! bound, Labs › Translate's hold-only shortcut while it is on and bound,
+//! Labs › Caps Lock dictation's hands-free toggle, and Labs › More dictation
+//! shortcuts' rows while that Lab is on.
 
 use crate::app_settings::MAX_EXTRA_DICTATION_SHORTCUTS;
 use crate::audio::CaptureInstant;
@@ -17,6 +18,9 @@ pub(super) enum Shortcut {
     Second,
     /// Dictate without processing.
     Raw,
+    /// Labs › Translate: a hold-only capture whose raw transcript goes to the
+    /// private translation sink and is never pasted.
+    Translate,
     /// Labs › Caps Lock dictation: a press toggles a hands-free capture.
     CapsLock,
     /// Labs › More dictation shortcuts, by row.
@@ -27,10 +31,11 @@ impl Shortcut {
     /// Every machine in matching order: the fixed shortcuts first, then the
     /// extra dictation rows.
     fn all() -> impl Iterator<Item = Self> {
-        const FIXED: [Shortcut; 4] = [
+        const FIXED: [Shortcut; 5] = [
             Shortcut::Dictation,
             Shortcut::Second,
             Shortcut::Raw,
+            Shortcut::Translate,
             Shortcut::CapsLock,
         ];
         FIXED
@@ -53,13 +58,16 @@ pub(super) struct ActiveCapture {
 
 /// The dictation shortcut machines: dictation, Labs › Second dictation
 /// shortcut while it is on and bound, Dictate without processing while it is
-/// bound, Labs › More dictation shortcuts' rows, and Labs › Caps Lock
-/// dictation's machine. One records at a time, and the one that started a
-/// capture finishes or cancels it.
+/// bound, Labs › Translate's hold shortcut while it is on and bound, Labs ›
+/// More dictation shortcuts' rows, and Labs › Caps Lock dictation's machine.
+/// One records at a time, and the one that started a capture finishes or
+/// cancels it.
 pub(super) struct Hotkeys {
     pub(super) dictation: DictationHotkey,
     pub(super) second: Option<DictationHotkey>,
     pub(super) raw: Option<DictationHotkey>,
+    /// Labs › Translate's hold-only machine, while Translate is on and bound.
+    pub(super) translate: Option<DictationHotkey>,
     /// Labs › More dictation shortcuts: each bound row's own machine, with
     /// its own activation mode.
     pub(super) extra: [Option<DictationHotkey>; MAX_EXTRA_DICTATION_SHORTCUTS],
@@ -85,6 +93,7 @@ impl Hotkeys {
             dictation,
             second: None,
             raw: None,
+            translate: None,
             extra: std::array::from_fn(|_| None),
             caps_lock,
             caps_lock_enabled: false,
@@ -99,6 +108,7 @@ impl Hotkeys {
         std::iter::once(&mut self.dictation)
             .chain(self.second.as_mut())
             .chain(self.raw.as_mut())
+            .chain(self.translate.as_mut())
             .chain(Some(&mut self.caps_lock))
     }
 
@@ -106,6 +116,7 @@ impl Hotkeys {
         std::iter::once(&mut self.dictation)
             .chain(self.second.as_mut())
             .chain(self.raw.as_mut())
+            .chain(self.translate.as_mut())
             .chain(Some(&mut self.caps_lock))
             .chain(self.extra.iter_mut().flatten())
     }
@@ -118,6 +129,7 @@ impl Hotkeys {
         std::iter::once(&mut self.dictation)
             .chain(self.second.as_mut())
             .chain(self.raw.as_mut())
+            .chain(self.translate.as_mut())
             .chain(caps_lock)
             .chain(self.extra.iter_mut().flatten())
     }
@@ -141,6 +153,7 @@ impl Hotkeys {
             Shortcut::Dictation => Some(&self.dictation),
             Shortcut::Second => self.second.as_ref(),
             Shortcut::Raw => self.raw.as_ref(),
+            Shortcut::Translate => self.translate.as_ref(),
             Shortcut::CapsLock => Some(&self.caps_lock),
             Shortcut::Extra(index) => self.extra.get(index).and_then(|machine| machine.as_ref()),
         }
@@ -151,6 +164,7 @@ impl Hotkeys {
             Shortcut::Dictation => Some(&mut self.dictation),
             Shortcut::Second => self.second.as_mut(),
             Shortcut::Raw => self.raw.as_mut(),
+            Shortcut::Translate => self.translate.as_mut(),
             Shortcut::CapsLock => Some(&mut self.caps_lock),
             Shortcut::Extra(index) => self
                 .extra
@@ -188,10 +202,30 @@ impl Hotkeys {
             .any(DictationHotkey::is_holding)
     }
 
+    /// Whether Labs › Translate's hold capture records now.
+    pub(super) fn translate_recording(&self) -> bool {
+        self.translate
+            .as_ref()
+            .is_some_and(DictationHotkey::is_recording)
+    }
+
+    /// Escape dismisses a pending or visible translation once its hold
+    /// capture has released; while recording it stays the normal hold cancel.
+    pub(super) fn escape_dismisses_translation(
+        &self,
+        event: InputEvent,
+        dismiss: impl FnOnce() -> bool,
+    ) -> bool {
+        event.is_escape_down() && !self.translate_recording() && dismiss()
+    }
+
     /// Transitions whichever shortcut machine is currently held (`State::Recording`)
-    /// into hands-free `State::Locked`.
+    /// into hands-free `State::Locked`. Translate is hold-only and never locks.
     pub(super) fn lock_active(&mut self) -> bool {
         for shortcut in Shortcut::all() {
+            if shortcut == Shortcut::Translate {
+                continue;
+            }
             if let Some(machine) = self.machine_mut(shortcut)
                 && machine.lock_active()
             {
@@ -296,10 +330,10 @@ impl Hotkeys {
         }
     }
 
-    /// Applies the saved shortcut options. Unbinding the raw or second
-    /// shortcut (or turning the second's Labs toggle off) while it records
-    /// reports true: the caller cancels that recording. The same goes for an
-    /// extra shortcut whose row disappears.
+    /// Applies the saved shortcut options. Unbinding the raw, translate, or
+    /// second shortcut (or turning the second's Labs toggle off) while it
+    /// records reports true: the caller cancels that recording. The same goes
+    /// for an extra shortcut whose row disappears.
     pub(super) fn configure(&mut self, now: CaptureInstant) -> bool {
         self.configure_with(crate::app_settings::runtime_hotkeys(), now)
     }
@@ -313,11 +347,13 @@ impl Hotkeys {
     ) -> bool {
         self.set_caps_lock_enabled(crate::labs::caps_lock_dictation());
         let raw_cancelled = rebind(&mut self.raw, hotkeys.raw_dictation, now);
+        let translate_cancelled = rebind(&mut self.translate, hotkeys.translate, now);
         let second_cancelled = rebind(&mut self.second, hotkeys.second_dictation, now);
         let extra_cancelled = self.rebind_extra(hotkeys.extra_dictation, now);
         if let Some(active) = &self.active
             && ((raw_cancelled && active.shortcut == Shortcut::Raw)
                 || (second_cancelled && active.shortcut == Shortcut::Second)
+                || (translate_cancelled && active.shortcut == Shortcut::Translate)
                 || (extra_cancelled && matches!(active.shortcut, Shortcut::Extra(_))))
         {
             self.fail_print("its recording already ended");
@@ -331,6 +367,14 @@ impl Hotkeys {
             // Labs › Cancel in any mode: a held Hold capture and a
             // double-tap lock take the cancel shortcut a toggled one does.
             machine.set_cancel_in_any_mode(hotkeys.cancel_any_mode);
+        }
+        // Labs › Translate is always hold-to-talk: releasing finishes it and
+        // its capture never locks hands-free, whatever the dictation shortcut's
+        // Toggle or double-tap options say.
+        if let Some(machine) = self.translate.as_mut() {
+            machine.set_double_tap_enabled(false);
+            machine.set_double_tap_only(false);
+            machine.set_toggle(false);
         }
         // Caps Lock is hands-free by definition: its own machine always
         // treats a press as Toggle, and Escape cancels it in every mode.
@@ -361,7 +405,7 @@ impl Hotkeys {
         for machine in self.machines() {
             machine.set_escape_cancels_lock(escape_cancels_lock);
         }
-        raw_cancelled || second_cancelled || extra_cancelled
+        raw_cancelled || second_cancelled || translate_cancelled || extra_cancelled
     }
 
     /// Rebinds the extra rows by binding identity, so clearing or adding one
@@ -452,13 +496,20 @@ impl Hotkeys {
 
     /// Records a newly started capture's owning shortcut and `raw` mode. Any
     /// leftover print reply from an older recording is failed immediately so
-    /// it can never answer this capture.
+    /// it can never answer this capture. A Translate capture always takes the
+    /// private translation sink, and any other dictation silences translation.
     pub(super) fn begin_capture(&mut self, shortcut: Shortcut, raw: bool) {
         self.fail_print("its recording already ended");
+        let (raw, print) = if shortcut == Shortcut::Translate {
+            (true, Some(crate::translate::begin()))
+        } else {
+            crate::translate::interrupt();
+            (raw, None)
+        };
         self.active = Some(ActiveCapture {
             shortcut,
             raw,
-            print: None,
+            print,
         });
     }
 
@@ -501,7 +552,7 @@ impl Hotkeys {
         action: HotkeyAction,
     ) -> (bool, Option<PrintReply>) {
         if action == HotkeyAction::Start {
-            let raw = shortcut == Shortcut::Raw;
+            let raw = matches!(shortcut, Shortcut::Raw | Shortcut::Translate);
             self.begin_capture(shortcut, raw);
             return (raw, None);
         }
@@ -637,7 +688,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::app_settings::RuntimeHotkey;
+    use crate::app_settings::{RuntimeHotkey, RuntimeHotkeys};
 
     fn hotkeys() -> Hotkeys {
         let base = CaptureInstant::ZERO;
@@ -691,7 +742,7 @@ mod tests {
     /// still takes none (issue 3399).
     #[test]
     fn cancel_any_mode_wires_the_saved_cancel_key_into_a_hold_recording() {
-        use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers, RuntimeHotkeys};
+        use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers};
         let base = CaptureInstant::ZERO;
         let trigger = RuntimeHotkey {
             modifiers: HotkeyModifiers {
@@ -923,6 +974,199 @@ mod tests {
             hotkeys.resolve_action(Shortcut::Dictation, HotkeyAction::Finish),
             (false, None)
         );
+    }
+
+    /// Labs › Translate is a hold-only machine like Raw: it owns a private
+    /// translation sink with `raw = true`, releasing is its only finish (even
+    /// if Toggle or double-tap is applied first), and it never locks.
+    #[test]
+    fn translate_is_a_hold_only_capture_with_a_private_raw_sink() {
+        use crate::app_settings::{CONTROL_KEY_MASK, HotkeyModifiers};
+
+        let base = CaptureInstant::from_nanos(150_000_000_000);
+        let at = |ms: u64| base + Duration::from_millis(ms);
+        let option = RuntimeHotkey {
+            modifiers: HotkeyModifiers::option(),
+            key_code: None,
+        };
+        let translate = RuntimeHotkey {
+            modifiers: HotkeyModifiers::control(),
+            key_code: None,
+        };
+        let bindings = RuntimeHotkeys {
+            dictation: option,
+            translate: Some(translate),
+            ..RuntimeHotkeys::default()
+        };
+        let mut machines = hotkeys();
+        machines.configure_with(bindings, base);
+        // Even if Toggle were somehow left on the machine, configure clears
+        // it for Translate.
+        machines.translate.as_mut().unwrap().set_toggle(true);
+        machines.configure_with(bindings, at(50));
+
+        let down = InputEvent::Flags(CONTROL_KEY_MASK);
+        let up = InputEvent::Flags(0);
+        assert_eq!(
+            machines.process(down, at(0)),
+            [(Shortcut::Translate, HotkeyAction::Start)]
+        );
+        let (raw, print) = machines.resolve_action(Shortcut::Translate, HotkeyAction::Start);
+        assert!(raw);
+        assert!(print.is_none());
+        let active = machines.active.as_ref().expect("translate capture");
+        assert_eq!(active.shortcut, Shortcut::Translate);
+        assert!(active.raw);
+        assert!(
+            active
+                .print
+                .as_ref()
+                .is_some_and(PrintReply::is_translation),
+            "the translate capture owns the private translation sink"
+        );
+        assert!(machines.translate_recording());
+        assert!(!machines.lock_active(), "hold-only captures cannot lock");
+
+        assert_eq!(
+            machines.process(up, at(100)),
+            [(Shortcut::Translate, HotkeyAction::Finish)]
+        );
+        let (raw, print) = machines.resolve_action(Shortcut::Translate, HotkeyAction::Finish);
+        assert!(raw);
+        assert!(print.is_some_and(|print| print.is_translation()));
+        assert!(machines.active.is_none());
+        assert!(!machines.translate_recording());
+
+        // A second quick press starts a fresh hold instead of locking.
+        assert_eq!(
+            machines.process(down, at(150)),
+            [(Shortcut::Translate, HotkeyAction::Start)]
+        );
+        assert!(!machines.lock_active());
+        assert!(!machines.translate.as_ref().unwrap().is_locked());
+        assert_eq!(
+            machines.process(up, at(200)),
+            [(Shortcut::Translate, HotkeyAction::Finish)]
+        );
+        let _ = machines.resolve_action(Shortcut::Translate, HotkeyAction::Finish);
+    }
+
+    /// Unbinding or disabling Translate while it records reports the cancel
+    /// the listener needs, and answers its private sink so it never hangs.
+    #[test]
+    fn disarming_translate_while_recording_cancels_and_answers_its_sink() {
+        use crate::app_settings::{CONTROL_KEY_MASK, HotkeyModifiers};
+
+        let base = CaptureInstant::from_nanos(160_000_000_000);
+        let option = RuntimeHotkey {
+            modifiers: HotkeyModifiers::option(),
+            key_code: None,
+        };
+        let translate = RuntimeHotkey {
+            modifiers: HotkeyModifiers::control(),
+            key_code: None,
+        };
+        let mut machines = hotkeys();
+        machines.configure_with(
+            RuntimeHotkeys {
+                dictation: option,
+                translate: Some(translate),
+                ..RuntimeHotkeys::default()
+            },
+            base,
+        );
+        assert_eq!(
+            machines.process(InputEvent::Flags(CONTROL_KEY_MASK), base),
+            [(Shortcut::Translate, HotkeyAction::Start)]
+        );
+        assert_eq!(
+            machines.resolve_action(Shortcut::Translate, HotkeyAction::Start),
+            (true, None)
+        );
+        // Give the capture a channel reply so the terminal answer is visible.
+        let (print, printed) = PrintReply::channel();
+        machines.active.as_mut().unwrap().print = Some(print);
+
+        assert!(
+            machines.configure_with(
+                RuntimeHotkeys {
+                    dictation: option,
+                    translate: None,
+                    ..RuntimeHotkeys::default()
+                },
+                base + Duration::from_millis(100)
+            ),
+            "dropping the bound Translate shortcut cancels its recording"
+        );
+        assert!(machines.active.is_none());
+        assert!(!machines.any_recording());
+        assert!(machines.translate.is_none());
+        assert!(matches!(
+            printed.recv_timeout(Duration::from_millis(50)),
+            Ok(PrintedTranscript::Failed(why)) if why == "its recording already ended"
+        ));
+    }
+
+    /// During a held Translate capture Escape is the normal hold cancel
+    /// (after the hold threshold); the machine reports Escape as its own and
+    /// cancels with `CancelShortcut`.
+    #[test]
+    fn escape_cancels_a_held_translate_capture_after_the_hold_threshold() {
+        use crate::app_settings::{CONTROL_KEY_MASK, HotkeyModifiers};
+
+        let base = CaptureInstant::from_nanos(170_000_000_000);
+        let at = |ms: u64| base + Duration::from_millis(ms);
+        let option = RuntimeHotkey {
+            modifiers: HotkeyModifiers::option(),
+            key_code: None,
+        };
+        let translate = RuntimeHotkey {
+            modifiers: HotkeyModifiers::control(),
+            key_code: None,
+        };
+        let mut machines = hotkeys();
+        machines.configure_with(
+            RuntimeHotkeys {
+                dictation: option,
+                translate: Some(translate),
+                ..RuntimeHotkeys::default()
+            },
+            base,
+        );
+        assert_eq!(
+            machines.process(InputEvent::Flags(CONTROL_KEY_MASK), at(0)),
+            [(Shortcut::Translate, HotkeyAction::Start)]
+        );
+        assert_eq!(
+            machines.resolve_action(Shortcut::Translate, HotkeyAction::Start),
+            (true, None)
+        );
+        assert!(!machines.takes_escape(at(100)));
+        let escape = InputEvent::Key {
+            code: 53,
+            down: true,
+            flags: CONTROL_KEY_MASK,
+        };
+        let escape_up = InputEvent::Key {
+            code: 53,
+            down: false,
+            flags: CONTROL_KEY_MASK,
+        };
+        assert!(machines.process(escape, at(100)).is_empty());
+        assert!(machines.process(escape_up, at(110)).is_empty());
+        assert!(machines.takes_escape(at(900)));
+        let actions = machines.process(escape, at(900));
+        assert!(
+            actions.contains(&(Shortcut::Translate, HotkeyAction::CancelShortcut)),
+            "Escape cancels a held Translate capture: {actions:?}"
+        );
+        let (raw, print) =
+            machines.resolve_action(Shortcut::Translate, HotkeyAction::CancelShortcut);
+        assert!(raw);
+        assert!(print.is_none());
+        assert!(machines.active.is_none());
+        assert!(!machines.any_recording());
+        assert!(!machines.takes_escape(at(900)));
     }
 
     /// Labs › Caps Lock dictation off means its machine takes no input: it

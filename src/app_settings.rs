@@ -69,6 +69,21 @@ pub use typing_speed::{
 
 const DEFAULT_RECORDING_DUCK_VOLUME: f32 = 0.2;
 const DEFAULT_DOUBLE_TAP_LOCK: bool = true;
+/// The languages Labs › Translate offers as targets, in settings order.
+pub const TRANSLATE_TARGETS: &[&str] = &[
+    "ja", "en", "es", "fr", "de", "pl", "it", "pt", "ko", "zh-Hans",
+];
+/// The target language Labs › Translate starts with.
+pub const DEFAULT_TRANSLATE_TARGET: &str = "ja";
+
+fn translate_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let code = String::deserialize(d)?;
+    if TRANSLATE_TARGETS.contains(&code.as_str()) {
+        Ok(code)
+    } else {
+        Err(serde::de::Error::unknown_variant(&code, TRANSLATE_TARGETS))
+    }
+}
 
 static RECORDING_DUCK_VOLUME: AtomicU32 = AtomicU32::new(DEFAULT_RECORDING_DUCK_VOLUME.to_bits());
 // Until settings load, "While dictating" is its default, not Mute: the
@@ -327,6 +342,16 @@ pub struct AppSettings {
     /// steps on the text already typed in the focused field and replaces it.
     /// Unbound by default and ignored while its Labs toggle is off.
     pub typed_text_hotkey: Option<HotkeyBinding>,
+    /// Labs › Translate: the hold shortcut that translates one dictation into
+    /// `translate_target`. Unbound by default and ignored while its Labs
+    /// toggle is off.
+    pub translate_hotkey: Option<HotkeyBinding>,
+    /// Labs › Translate: the language a translation is written and spoken in;
+    /// one of [`TRANSLATE_TARGETS`].
+    #[serde(deserialize_with = "translate_target")]
+    pub translate_target: String,
+    /// Labs › Translate: speak each finished translation aloud.
+    pub translate_speak: bool,
     /// Labs › Second dictation shortcut: another shortcut that dictates
     /// exactly as `dictation_hotkey` does. Unbound by default and ignored
     /// while its Labs toggle is off.
@@ -510,6 +535,9 @@ impl Default for AppSettings {
             cancel_hotkey: HotkeyBinding::cancel_default(),
             raw_dictation_hotkey: None,
             typed_text_hotkey: None,
+            translate_hotkey: None,
+            translate_target: DEFAULT_TRANSLATE_TARGET.to_owned(),
+            translate_speak: true,
             second_dictation_hotkey: None,
             model_switch_other: None,
             model_switch_hotkey: None,
@@ -879,6 +907,8 @@ impl AppSettings {
         MEETINGS_ENABLED.store(self.meetings.available(), Ordering::Release);
         crate::meeting::watcher::wake();
         crate::labs::apply(&self.labs);
+        #[cfg(target_os = "macos")]
+        crate::translate::configure(self);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
         {
@@ -1143,42 +1173,6 @@ impl AppSettings {
             "replaced a disabled transcription model"
         );
         self.transcription = TranscriptionSelection::default();
-    }
-
-    pub fn runtime_hotkeys(&self) -> RuntimeHotkeys {
-        RuntimeHotkeys {
-            dictation: self.dictation_hotkey.runtime(),
-            paste_last: self.paste_last_hotkey.as_ref().map(HotkeyBinding::runtime),
-            #[cfg(hex_capture)]
-            capture: self.capture_on().then(|| self.capture.hotkey.runtime()),
-            #[cfg(not(hex_capture))]
-            capture: None,
-            #[cfg(hex_capture)]
-            capture_replay: self
-                .active_capture_replay_hotkey()
-                .map(HotkeyBinding::runtime),
-            #[cfg(not(hex_capture))]
-            capture_replay: None,
-            raw_dictation: self
-                .raw_dictation_hotkey
-                .as_ref()
-                .map(HotkeyBinding::runtime),
-            typed_text: self.active_typed_text_hotkey().map(HotkeyBinding::runtime),
-            second_dictation: self
-                .active_second_dictation_hotkey()
-                .map(HotkeyBinding::runtime),
-            model_switch: self
-                .active_model_switch_hotkey()
-                .map(HotkeyBinding::runtime),
-            meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
-            extra_dictation: std::array::from_fn(|index| {
-                self.active_extra_dictation_hotkey(index)
-                    .map(HotkeyBinding::runtime)
-            }),
-            extra_dictation_modes: std::array::from_fn(|index| self.extra_dictation_mode(index)),
-            cancel: self.active_cancel_hotkey().map(HotkeyBinding::runtime),
-            cancel_any_mode: self.cancel_in_any_mode(),
-        }
     }
 
     /// The cancel shortcut while it takes effect: in Toggle mode, or in
@@ -1871,6 +1865,27 @@ mod tests {
             AppSettings::load_from(&dir.path).unwrap().vocabulary,
             loaded.vocabulary
         );
+    }
+
+    #[test]
+    fn translate_only_claims_a_free_shortcut_while_enabled_and_supported() {
+        let mut settings = AppSettings::default();
+        let binding = HotkeyBinding {
+            modifiers: HotkeyModifiers::option(),
+            key: Some(HotkeyKey::named("t")),
+        };
+        settings.translate_hotkey = Some(binding.clone());
+        assert_eq!(settings.runtime_hotkeys().translate, None);
+        settings.labs.translate = true;
+        let live = crate::labs::Feature::Translate.saved_on(&settings);
+        assert_eq!(
+            settings.runtime_hotkeys().translate,
+            live.then(|| binding.runtime())
+        );
+        settings.dictation_hotkey = binding;
+        assert_eq!(settings.runtime_hotkeys().translate, None);
+        settings.repair_translate_hotkey();
+        assert_eq!(settings.translate_hotkey.is_none(), live);
     }
 
     /// Labs › Second dictation shortcut (issue 627): its binding takes

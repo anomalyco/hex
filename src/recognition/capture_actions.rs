@@ -203,16 +203,20 @@ pub(super) fn finish_hotkey_dictation(
             indicator,
             stop_phrase,
         )?,
-        Some(print) => finish_dictation_with(
-            dictation,
-            action_at,
-            tail,
-            // Narration lands on its screenshot either way, never pasted.
-            |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
-            device,
-            events,
-            indicator,
-        )?,
+        Some(print) => {
+            let retain_diagnostics = !print.is_translation();
+            finish_dictation_with(
+                dictation,
+                action_at,
+                tail,
+                retain_diagnostics,
+                // Narration lands on its screenshot either way, never pasted.
+                |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
+                device,
+                events,
+                indicator,
+            )?
+        }
     };
     if matches!(finished, FinishResult::Discarded) {
         feedback::retract_start();
@@ -406,6 +410,7 @@ pub(super) fn control_dictation(
             let raw = active.as_ref().is_some_and(|capture| capture.raw);
             let start_print = active.and_then(|capture| capture.print);
             let start_printed = start_print.is_some();
+            let translating = start_print.as_ref().is_some_and(PrintReply::is_translation);
             // A print-only recording answers its start command too: both it
             // and a printing stop hear the one transcript.
             let print = match (start_print, print) {
@@ -432,9 +437,13 @@ pub(super) fn control_dictation(
                 FinishTail::After(POST_RELEASE_TAIL),
             )?;
             match finished {
-                FinishResult::Discarded | FinishResult::Silent if printing => {
+                FinishResult::Discarded | FinishResult::Silent if printing && !translating => {
                     ControlReply::error("no-speech", "no speech was recorded; nothing to print")
                 }
+                finished if translating => finish_reply(
+                    Some(finished),
+                    "Finished recording; translating the transcript",
+                ),
                 finished if printing => finish_reply(
                     Some(finished),
                     "Finished recording; printing the transcript",

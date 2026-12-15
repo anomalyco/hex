@@ -300,8 +300,8 @@ pub enum TapPolicy {
     /// Extra keys claimed by an active capture or dictation.
     Claim {
         /// Keep Escape from the app in front (held Hold dictation past the
-        /// hold threshold, Annotate's pre-start shortcut / picker, or a YOLO
-        /// mode Return that Escape would cancel).
+        /// hold threshold, Annotate's pre-start shortcut / picker, a visible
+        /// Translate result, or a YOLO mode Return that Escape would cancel).
         takes_escape: bool,
         /// Keep the recording machine's cancel shortcut from the app in front.
         cancel: Option<RuntimeHotkey>,
@@ -665,6 +665,7 @@ fn is_chord_evidence(code: u16, flags: u64, hotkeys: RuntimeHotkeys) -> bool {
     let own_globe_key = std::iter::once(hotkeys.dictation)
         .chain(hotkeys.second_dictation)
         .chain(hotkeys.raw_dictation)
+        .chain(hotkeys.translate)
         .chain(hotkeys.extra_dictation.into_iter().flatten())
         .any(|binding| is_own_globe_key(code, binding));
     code != ESCAPE_KEY_CODE

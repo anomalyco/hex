@@ -3,7 +3,7 @@
 //! recorder, `hex settings set`, and load-time repair) enforces.
 
 use super::hotkeys::hotkey_conflicts;
-use super::{AppSettings, HotkeyBinding, HotkeyKey};
+use super::{AppSettings, HotkeyBinding, HotkeyKey, RuntimeHotkeys};
 
 /// A shortcut Settings and `hex settings` record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,8 @@ pub enum HotkeySlot {
     RawDictation,
     /// Labs › Transform typed text's shortcut (Linux).
     TypedText,
+    /// Labs › Translate's hold shortcut (macOS).
+    Translate,
     #[cfg(hex_capture)]
     Capture,
     /// Labs › Annotate last 15 seconds shortcut (macOS 27+).
@@ -147,6 +149,15 @@ impl HotkeySlot {
             reset: |s| s.typed_text_hotkey = None,
             clear: Some(|s| s.typed_text_hotkey = None),
             reserved_against: |s, _| cfg!(target_os = "linux") && s.labs.typed_text,
+        },
+        SlotDescriptor {
+            slot: Self::Translate,
+            key: "translate_hotkey",
+            get: |s| s.translate_hotkey.as_ref(),
+            set: |s, b| s.translate_hotkey = Some(b),
+            reset: |s| s.translate_hotkey = None,
+            clear: Some(|s| s.translate_hotkey = None),
+            reserved_against: |s, _| crate::labs::Feature::Translate.saved_on(s),
         },
         SlotDescriptor {
             slot: Self::TerminalPaste,
@@ -320,6 +331,52 @@ impl HotkeySlot {
 }
 
 impl AppSettings {
+    pub fn runtime_hotkeys(&self) -> RuntimeHotkeys {
+        RuntimeHotkeys {
+            dictation: self.dictation_hotkey.runtime(),
+            paste_last: self.paste_last_hotkey.as_ref().map(HotkeyBinding::runtime),
+            #[cfg(hex_capture)]
+            capture: self.capture_on().then(|| self.capture.hotkey.runtime()),
+            #[cfg(not(hex_capture))]
+            capture: None,
+            #[cfg(hex_capture)]
+            capture_replay: self
+                .active_capture_replay_hotkey()
+                .map(HotkeyBinding::runtime),
+            #[cfg(not(hex_capture))]
+            capture_replay: None,
+            raw_dictation: self
+                .raw_dictation_hotkey
+                .as_ref()
+                .map(HotkeyBinding::runtime),
+            typed_text: self.active_typed_text_hotkey().map(HotkeyBinding::runtime),
+            second_dictation: self
+                .active_second_dictation_hotkey()
+                .map(HotkeyBinding::runtime),
+            model_switch: self
+                .active_model_switch_hotkey()
+                .map(HotkeyBinding::runtime),
+            meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
+            translate: self.active_translate_hotkey().map(HotkeyBinding::runtime),
+            extra_dictation: std::array::from_fn(|index| {
+                self.active_extra_dictation_hotkey(index)
+                    .map(HotkeyBinding::runtime)
+            }),
+            extra_dictation_modes: std::array::from_fn(|index| self.extra_dictation_mode(index)),
+            cancel: self.active_cancel_hotkey().map(HotkeyBinding::runtime),
+            cancel_any_mode: self.cancel_in_any_mode(),
+        }
+    }
+
+    fn active_translate_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !crate::labs::Feature::Translate.saved_on(self) {
+            return None;
+        }
+        self.translate_hotkey
+            .as_ref()
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::Translate, binding))
+    }
+
     /// Whether `binding` overlaps a shortcut `slot` must not share: every
     /// other slot reserved against `slot` (each active Labs › More dictation
     /// shortcuts row included). The two capture shortcuts never share a key,
