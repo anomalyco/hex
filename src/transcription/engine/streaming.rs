@@ -20,6 +20,20 @@ impl LiveStream {
         partials.newer_than(seen)
     }
 
+    /// Whether the stream's latest text holds a word (a letter or digit, not
+    /// just punctuation). Always `false` without live text, and after the
+    /// engine clears the text for an interrupted stream.
+    pub(crate) fn heard_words(&self) -> bool {
+        self.partials
+            .as_ref()
+            .and_then(|(partials, _)| partials.latest())
+            .is_some_and(|partial| {
+                [&partial.stable, &partial.tentative]
+                    .into_iter()
+                    .any(|text| text.chars().any(char::is_alphanumeric))
+            })
+    }
+
     pub fn feed(&mut self, samples: &[f32]) {
         if samples.is_empty() {
             return;
