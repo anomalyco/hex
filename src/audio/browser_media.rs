@@ -63,11 +63,12 @@ pub(crate) trait BrowserAudio {
     fn in_call(&mut self) -> bool;
     /// Peak of the browsers' output over `window`, in dBFS; None when it cannot listen.
     fn peak_dbfs(&mut self, window: Duration) -> Option<f32>;
-    /// The browsers with open output, by canonical bundle ID.
-    fn playing_browsers(&mut self) -> Vec<&'static str>;
+    /// The browsers with open output, by the bundle ID a media command
+    /// reaches: the browser's canonical one, or a Safari web app's own.
+    fn playing_browsers(&mut self) -> Vec<String>;
     /// Sends `command` to `browsers`, or to the system's Now Playing app
     /// when there are none or the system cannot address an app by name.
-    fn send(&mut self, command: MediaCommand, browsers: &[&'static str]) -> bool;
+    fn send(&mut self, command: MediaCommand, browsers: &[String]) -> bool;
     /// A browser process runs and every one has closed its audio output.
     fn output_closed(&mut self) -> bool;
 }
@@ -76,7 +77,7 @@ pub(crate) trait BrowserAudio {
 /// only to the browsers it names.
 #[derive(Debug)]
 pub(crate) struct PausedBrowser {
-    browsers: Vec<&'static str>,
+    browsers: Vec<String>,
 }
 
 #[cfg(test)]
@@ -231,15 +232,15 @@ impl BrowserAudio for NativeBrowserAudio {
         self.tap.as_ref()?.peak_dbfs(window)
     }
 
-    fn playing_browsers(&mut self) -> Vec<&'static str> {
+    fn playing_browsers(&mut self) -> Vec<String> {
         crate::microphone_activity::browser_applications(BrowserProcesses::Playing)
             .inspect_err(|error| tracing::warn!(%error, "could not list the playing browsers"))
             .unwrap_or_default()
     }
 
-    fn send(&mut self, command: MediaCommand, browsers: &[&'static str]) -> bool {
+    fn send(&mut self, command: MediaCommand, browsers: &[String]) -> bool {
         let mut by_name = None;
-        for &browser in browsers {
+        for browser in browsers {
             if let Some(sent) = send_media_command_to_app(command, browser) {
                 by_name = Some(by_name.unwrap_or(false) | sent);
             }
@@ -597,8 +598,8 @@ mod tests {
         in_call: bool,
         peaks: VecDeque<Option<f32>>,
         sent: Vec<MediaCommand>,
-        sent_to: Vec<Vec<&'static str>>,
-        browsers: Vec<&'static str>,
+        sent_to: Vec<Vec<String>>,
+        browsers: Vec<String>,
         send_ok: bool,
         listened: usize,
         output_closed: bool,
@@ -611,7 +612,7 @@ mod tests {
                 peaks: peaks.into_iter().collect(),
                 sent: Vec::new(),
                 sent_to: Vec::new(),
-                browsers: vec!["net.imput.helium"],
+                browsers: vec!["net.imput.helium".into()],
                 send_ok: true,
                 listened: 0,
                 output_closed: false,
@@ -629,11 +630,11 @@ mod tests {
             self.peaks.pop_front().flatten()
         }
 
-        fn playing_browsers(&mut self) -> Vec<&'static str> {
+        fn playing_browsers(&mut self) -> Vec<String> {
             self.browsers.clone()
         }
 
-        fn send(&mut self, command: MediaCommand, browsers: &[&'static str]) -> bool {
+        fn send(&mut self, command: MediaCommand, browsers: &[String]) -> bool {
             self.sent.push(command);
             self.sent_to.push(browsers.to_vec());
             self.send_ok
@@ -737,9 +738,9 @@ mod tests {
             Some(-200.0),
             Some(-25.0),
         ]));
-        audio.browsers = vec!["com.google.Chrome", "net.imput.helium"];
+        audio.browsers = vec!["com.google.Chrome".into(), "net.imput.helium".into()];
         let (paused, _) = pause(&mut audio).expect("the pause is confirmed");
-        audio.browsers = vec!["com.apple.Safari"];
+        audio.browsers = vec!["com.apple.Safari".into()];
         resume(&mut audio, paused);
         assert_eq!(audio.sent, [MediaCommand::Pause, MediaCommand::Play]);
         assert_eq!(
