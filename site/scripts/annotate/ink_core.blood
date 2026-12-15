@@ -1,0 +1,77 @@
+// Units on the page are CSS pixels and milliseconds. Keep the same random
+// stream for the path, pressure tremor, and loose pigment beside the nib.
+namespace pencil
+
+const TAU: f64 = 6.283185307179586
+const SPACING: f64 = 0.8
+const MAJOR: f64 = 3.1
+const MINOR: f64 = 1.78
+
+copy struct Point { x: f64, y: f64 }
+fn point(x: f64, y: f64) -> Point { Point { x, y } }
+fn norm(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+fn distance(a: Point, b: Point) -> f64 { norm(a.x - b.x, a.y - b.y) }
+fn clamp(t: f64, a: f64, b: f64) -> f64 { std.f64.min(b, std.f64.max(t, a)) }
+fn cubic(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+fn smooth(a: f64, b: f64, x: f64) -> f64 { cubic(easing.unit((x - a) / (b - a))) }
+fn arc(a: Point, b: Point, u: f64, h: f64) -> Point {
+    point(easing.mix(a.x, b.x, u), easing.mix(a.y, b.y, u) - h * 4.0 * u * (1.0 - u))
+}
+
+// Use the actual Rune spring, including its f32 rounding at each pen event.
+fn spring(dt: f64, duration: f64, x: f64, v: f64, target: f64) -> ui.motion.Pose {
+    let s = ui.motion.Spring { duration: duration.to_f32(), bounce: 0.0 }
+    ui.motion.sample(s, x.to_f32(), v.to_f32(), target.to_f32(), dt.to_f32())
+}
+
+@overflow(wrap)
+fn seed(value: u32) -> u32 {
+    let s = value * 2654435761u32
+    if s == 0 { 1 } else { s }
+}
+
+@overflow(wrap)
+fn random(mut s: u32) -> f64 {
+    s = s ^ (s << 13u32)
+    s = s ^ (s >> 17u32)
+    s = s ^ (s << 5u32)
+    s.to_f64() / 4294967296.0
+}
+
+// One over f drift: each octave moves twice as fast and half as far.
+copy struct Drift { a: Point, b: Point, c: Point, weight: f64 }
+priv fn wave(mut rng: u32, freq: f64) -> Point {
+    let speed = freq * (0.75 + random(mut rng) * 0.5)
+    point(speed, random(mut rng) * TAU)
+}
+fn drift(mut rng: u32, freq: f64, third: bool) -> Drift {
+    let a = wave(mut rng, freq)
+    let b = wave(mut rng, freq * 2.0)
+    let c = if third { wave(mut rng, freq * 4.0) } else { point(0.0, 0.0) }
+    Drift { a, b, c, weight: if third { 1.75 } else { 1.5 } }
+}
+fn wobble(d: Drift, t: f64) -> f64 {
+    let a = (d.a.x * t + d.a.y).sin()
+    let b = (d.b.x * t + d.b.y).sin()
+    let c = (d.c.x * t + d.c.y).sin()
+    (a + 0.5 * b + 0.25 * c) / d.weight
+}
+
+// Output tape: x, y, semi-axes, pressure, sample time, kind, local scale.
+// Kind 1 is an untimed fleck; 2 is a fleck slanted across a guide stroke.
+// Count even on overflow. The caller can grow the buffer and replay a
+// whole event without committing the half-written hand state.
+const STRIDE: u64 = 8
+fn stamp(mut dst: [f64], mut count: u64, p: Point, a: f64, b: f64, pressure: f64, time: f64, kind: f64) {
+    let i = count * STRIDE
+    count += 1
+    if i + STRIDE > dst.len { return }
+    dst[i] = p.x
+    dst[i + 1] = p.y
+    dst[i + 2] = a
+    dst[i + 3] = b
+    dst[i + 4] = pressure
+    dst[i + 5] = time
+    dst[i + 6] = kind
+    dst[i + 7] = 1.0
+}

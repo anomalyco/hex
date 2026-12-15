@@ -1,0 +1,83 @@
+// State of one stage. The host owns the storage; a second stage, a resize
+// or a worker never shares a clock, gaze, spring, or camera with this one.
+namespace stagecraft
+
+const STATE: u64 = 49
+const LAYOUT: u64 = 80
+
+// Public readback: elapsed seconds, dirty flag, normalised eyes.
+const T: u64 = 0
+const STALE: u64 = 1
+const EYE: u64 = 2
+const LAST: u64 = 4
+const EPOCH: u64 = 5
+const AGE: u64 = 6
+const PAUSED: u64 = 7
+const DT: u64 = 8
+const CUE: u64 = 9
+// Spring positions followed by velocities.
+const SLIDE: u64 = 10
+const LEFT: u64 = 12
+const TOP: u64 = 14
+const FOCUS: u64 = 16
+// A target is present, x, y. Keep each in gaze space from the moment
+// the ink, edited element or button was measured.
+const AIM: u64 = 18
+const SUBJECT: u64 = 21
+const TYPO: u64 = 24
+const KEY: u64 = 27
+const SEND: u64 = 30
+const GLANCE: u64 = 33
+const CARRIER: u64 = 34
+const BIRTH: u64 = 35
+const HAS_BIRTH: u64 = 36
+const PLAYABLE: u64 = 37
+const LIFT: u64 = 38
+const PAGE: u64 = 39
+const NOTE: u64 = 40
+const MS: u64 = 41
+const TARGET: u64 = 42
+const QUIET: u64 = 43
+const PLAYING: u64 = 44
+const HAS_NOTE: u64 = 45
+const SOLO: u64 = 46
+const COVERED: u64 = 47
+const COOLING: u64 = 48
+
+fn flag(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+fn has(bits: u32, mark: u32) -> bool { (bits & mark) != 0 }
+fn page(s: [f64], mark: u32) -> bool { has(s[PAGE].to_u32(), mark) }
+
+copy struct Point { x: f64, y: f64 }
+copy struct Rect { x: f64, y: f64, w: f64, h: f64 }
+copy struct Camera { x: f64, y: f64, h: f64, d: f64, k: f64 }
+fn rect(raw: [f64], i: u64) -> Rect {
+    let j = 4*i
+    Rect { x:raw[j], y:raw[j+1], w:raw[j+2], h:raw[j+3] }
+}
+fn camera(v: [f64]) -> Camera { Camera { x:v[0], y:v[1], h:v[2], d:v[3], k:v[4] } }
+
+fn gaze(s: [f64], view: Camera, x: f64, y: f64, scroll: f64) -> Point {
+    let reach = view.h * 0.57
+    Point {
+        x: easing.tanh((x-view.x-s[FOCUS])/reach),
+        y: easing.tanh((y-view.y+scroll-s[FOCUS+1])/reach),
+    }
+}
+
+fn target(mut s: [f64], i: u64, view: Camera, x: f64, y: f64, scroll: f64) {
+    let a = gaze(s, view, x, y, scroll)
+    s[i] = 1.0
+    s[i+1] = a.x
+    s[i+2] = a.y
+}
+
+fn track(mut s: [f64], i: u64, duration: f32, aim: f64) -> f64 {
+    let dt = s[DT]
+    let still = s[QUIET] != 0.0
+    easing.follow(mut s, i, dt, aim, duration, 0.0, still)
+}
+
+fn bell(x: f64) -> f64 { std.f64.exp(-x*x) }
+fn pan(x: f64, width: f64) -> f64 { 2.0*easing.unit(x/std.f64.max(1.0,width))-1.0 }

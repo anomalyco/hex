@@ -1,0 +1,177 @@
+// Browser edges and their available effects. Keep the programmed and
+// visitor paths together: neither may send, undo or start a second take
+// underneath a paused performance.
+namespace annotator
+
+const GUIDE: u32 = 0
+const BLOCK: u32 = 1
+const PREPARE: u32 = 2
+const DRAG: u32 = 3
+const RELEASE: u32 = 4
+const TAP: u32 = 5
+const CANCEL_STROKE: u32 = 6
+const STRUM: u32 = 7
+const START: u32 = 8
+const RECORD_STEP: u32 = 9
+const REVIEW_TAKE: u32 = 10
+const AFTER_REVIEW: u32 = 11
+const PEEK: u32 = 12
+const PROMPT: u32 = 13
+const SUBMITTED: u32 = 14
+const RULE_CHANGE: u32 = 15
+const CHANGE: u32 = 16
+const RESET: u32 = 17
+const RUN: u32 = 18
+const BEGIN: u32 = 19
+const FINISH: u32 = 20
+const TRANSPORT: u32 = 21
+const SHORTCUT_KEY: u32 = 22
+const CAN_OPEN: u32 = 23
+const LEAVE: u32 = 24
+const OFFSCREEN: u32 = 25
+const SAVE: u32 = 26
+const SOUND: u32 = 27
+const PROPOSE: u32 = 28
+const EXIT: u32 = 29
+const TOGGLE_PAUSE: u32 = 30
+const CONTINUE: u32 = 31
+const PAUSE: u32 = 32
+const DISMISS: u32 = 33
+
+fn action(mut s: [u32], ctx: u32, page: u32, event: u32, arg: u32) -> u32 {
+    let phase = s[PHASE]
+    let ready = phase == READY
+    let offer = phase == OFFER
+    let recording = phase == RECORD
+    let guided = has(ctx,SCORE)
+    let active = has(ctx,TAKE | DELIVERY)
+    let held = has(ctx,HELD)
+    let take = has(ctx,TAKE)
+    let auto = has(ctx,DESTINATION)
+    let sending = has(ctx,DELIVERY)
+    let manual = has(ctx,FINISHED)
+    let stopped = has(ctx,STOPPED)
+
+    if event == GUIDE {
+        if held || guided { return 0 }
+        if offer { return 2 }
+        return if recording || sending { 3 } else { 1 }
+    }
+    if event == BLOCK {
+        return flag(guided || sending || has(ctx,SHEET) && !has(ctx,INSPECTING),1)
+    }
+    if event == PREPARE { return flag(has(ctx,INSPECTING),1) | flag(offer,2) }
+    if event == DRAG {
+        if !manual { return 1 }
+        if take { return 0 }
+        return if arg != 0 { 2 } else { 3 }
+    }
+    if event == RELEASE {
+        // Keep a real first stroke if it marks either of the opening crops.
+        if !manual { return if arg == marks.PART_TITLE || arg == marks.PART_LINK { 2 } else { 1 } }
+        return if take { 3 } else { 4 }
+    }
+    if event == STRUM { return flag(manual && ready,1) }
+    if event == TAP {
+        if !manual { return 1 }
+        if !ready { return 2 }
+        return if has(page,marks.RETRO) { 3 } else { 4 }
+    }
+    if event == CANCEL_STROKE {
+        if !manual { return 1 }
+        if arg != 0 { return 0 }
+        return if has(ctx,PRINT) { 3 } else { 2 }
+    }
+    if event == START {
+        if sending || !manual || guided { return 0 }
+        return 1 | flag(offer,2) | flag(take,4)
+    }
+    if event == RECORD_STEP { return flag(arg != 0 && !held,1) }
+    if event == REVIEW_TAKE { return flag(take && !held,1) }
+    if event == AFTER_REVIEW {
+        if auto { return if guided { 0 } else { 1 } }
+        if s[TUTORIAL] != 0 { return 0 }
+        if s[INTRODUCED] == 0 && arg > 1 {
+            s[INTRODUCED] = 1
+            return 3
+        }
+        return 2
+    }
+    if event == PEEK {
+        if has(ctx,SHEET | HELD | HIDDEN) || phase != REVIEW { return 0 }
+        return if s[COUNT] == 0 && !has(ctx,RECEIPT) { 2 } else { 1 }
+    }
+    if event == PROMPT { return flag(!has(ctx,HIDDEN | HELD) && has(ctx,INSPECTING),1) }
+    if event == SUBMITTED {
+        if guided { return 1 }
+        if has(ctx,SESSION) && s[OFFERED] == 0 && !auto && !has(page,marks.RETRO) {
+            s[COUNT] = s[COUNT]+1
+            if s[COUNT] == 2 {
+                s[OFFERED] = 1
+                return 2
+            }
+        }
+        return 3
+    }
+    if event == RULE_CHANGE {
+        s[OFFERED] = 1
+        if arg != 0 { return 1 }
+        return if has(ctx,PRINT) { 2 } else { 3 }
+    }
+    if event == CHANGE {
+        if guided { return 0 }
+        if arg != 0 && !offer && (recording || has(ctx,PRINT)) {
+            return if arg == 1 { 1 } else { 0 }
+        }
+        if arg == 1 && !has(ctx,UNDO) || arg == 2 && !has(ctx,REDO) { return 0 }
+        return 2
+    }
+    if event == RESET {
+        s[COUNT] = 0
+        s[INTRODUCED] = 0
+        s[OFFERED] = 0
+        return 0
+    }
+    if event == RUN {
+        if guided || !ready { return 0 }
+        return if manual { 2 } else { 1 }
+    }
+    if event == BEGIN || event == FINISH {
+        s[TUTORIAL] = flag(event == BEGIN,1)
+        s[PRESS] = 0
+        return flag(arg == marks.PART_TITLE,1)
+    }
+    if event == TRANSPORT {
+        if !guided { return 1 }
+        return if has(ctx,PAUSED) { 2 } else { 3 }
+    }
+    if event == SHORTCUT_KEY {
+        if guided || stopped { return 1 }
+        if !manual { return 2 }
+        if offer { return 3 }
+        if recording { return 4 }
+        return 5
+    }
+    if event == CAN_OPEN { return flag(!sending || stopped,1) }
+    if event == LEAVE || event == OFFSCREEN {
+        if guided { return 1 }
+        if event == LEAVE && offer { return 2 }
+        if event == OFFSCREEN && (held || offer) { return 0 }
+        if active { return 3 }
+        return 0
+    }
+    if event == SAVE { return flag(!auto,1) }
+    if event == SOUND {
+        if arg != 0 || has(ctx,PAUSED | STOPPED) { return 0 }
+        return if guided && s[TUTORIAL] == 0 { 2 } else { 1 }
+    }
+    if event == PROPOSE { return flag(offer,1) }
+    if event == EXIT { return flag(has(page,marks.RETRO),1) }
+    if event == TOGGLE_PAUSE {
+        return flag(!guided && has(ctx,INSPECTING),1) | flag(guided,2) | flag(!guided && sending,4)
+    }
+    if event == CONTINUE { return if !stopped { 0 } else if sending { 2 } else { 1 } }
+    if event == PAUSE { return flag(sending,1) }
+    if event == DISMISS { return flag(!ready,1) }
+    0
+}

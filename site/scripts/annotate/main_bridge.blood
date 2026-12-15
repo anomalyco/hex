@@ -1,0 +1,30 @@
+namespace studio
+
+@export("hex_controls")
+fn main_controls(mut s: [u32], mut out: [u32], phase: u32, ctx: u32, page: u32) {
+    if s.len < annotator.SIZE || out.len < 5 { return }
+    annotator.controls(mut s,mut out,phase,ctx,page)
+}
+
+@export("hex_press")
+fn main_press(ctx: u32, hit: u32, next: u32) -> u32 { annotator.press(ctx,hit,next) }
+
+@export("hex_key")
+fn main_key(ctx: u32, key: u32, mods: u32) -> u32 { annotator.key(ctx,key,mods) }
+
+@export("hex_action")
+fn main_action(mut s: [u32], ctx: u32, page: u32, event: u32, arg: u32) -> u32 {
+    if s.len < annotator.SIZE { return 0 }
+    annotator.action(mut s,ctx,page,event,arg)
+}
+
+// Navigator hints are facts, not a second platform detector. The first
+// five slots are the same values accepted by the site's platform override.
+@export("hex_platform")
+fn main_platform(forced: u32, mobile: u32, touch_mac: u32, windows: u32, arm: u32, mac: u32, linux: u32) -> u32 {
+    if forced >= 1 && forced <= 5 { return forced }
+    if mobile != 0 || touch_mac != 0 { return 5 }
+    if windows != 0 { return if arm != 0 { 3 } else { 2 } }
+    if mac == 0 && linux != 0 { return 4 }
+    1
+}

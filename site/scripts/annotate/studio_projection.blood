@@ -1,0 +1,175 @@
+namespace studio
+
+@export("hex_studio_view")
+@budget(max_heap_allocs = 0)
+fn studio_view(mut out: [f64], w: f64, h: f64, supplied: u32, x: f64, y: f64, d: f64, trace: u32, amount: f64) {
+    if out.len < 4 { return }
+    out[0] = if supplied != 0 { x } else { w/2.0 }
+    out[1] = if supplied != 0 { y } else { h/2.0 }
+    out[2] = if supplied != 0 { d } else { h/301.0 }
+    out[3] = if trace != 0 { amount } else { 0.0 }
+}
+
+// Program uniforms [box.xyzw, aa] in pixels about the viewport centre.
+priv fn studio_box(mut out: [f64], w: f64, h: f64, cx: f64, cy: f64, d: f64,
+    x: f64, y: f64, r: f64, crop: f64) {
+    out[0] = cx+x*d-w*0.5
+    out[1] = cy+y*d-h*0.5
+    out[2] = r*d
+    out[3] = crop
+    out[4] = 0.77/(d*r)
+}
+
+@export("hex_studio_head")
+@budget(max_heap_allocs = 0)
+fn studio_head(mut out: [f64], w: f64, h: f64, cx: f64, cy: f64, d: f64,
+    x: f64, y: f64, r: f64, opacity: f64, index: f64, live: f64, seat: f64, role: i32,
+    ex: f64, ey: f64, er: f64, altitude: f64, pilot: u32, satellite: u32) -> u32 {
+    if out.len < 11 { return 0 }
+    let flags: u32 = if pilot != 0 && satellite != 0 { 4 } else { 0 }
+    if r < 0.1 || opacity <= 0.0 { return flags }
+    studio_box(mut out,w,h,cx,cy,d,x,y,r,1.0)
+    // Citizens can cross in projection. A satellite shares its pilot's slice.
+    out[5] = 0.875-0.125*index
+    out[6] = 1.0-0.125*index
+    if live > 0.001 || seat > 0.001 || role < 0 {
+        let k = 1.0/std.f64.max(1.0, er)
+        out[7] = (x-ex)*k
+        out[8] = (y-ey)*k
+        out[9] = r*k
+        out[10] = altitude
+        flags |= 2
+    }
+    flags | 1
+}
+
+@export("hex_studio_planet")
+@budget(max_heap_allocs = 0)
+fn studio_planet(mut out: [f64], mut joins: [f32], seats: [f64],
+    w: f64, h: f64, cx: f64, cy: f64, d: f64, x: f64, y: f64, r: f64, opacity: f64,
+    centre: f64, eclipse: u32, sx: f64, sy: f64, sr: f64, roll: f64) -> u32 {
+    if out.len < 9 || joins.len < 28 || seats.len < 28 || r < 0.1 || opacity <= 0.0 { return 0 }
+    studio_box(mut out,w,h,cx,cy,d,x,y,r,1.64)
+    for i in 0..7 {
+        let j = 4*i
+        if !std.f64.is_finite(seats[j]) {
+            joins[j+3] = 0.0
+            continue
+        }
+        joins[j] = ((seats[j]-x)/r).to_f32()
+        joins[j+1] = ((seats[j+1]-y)/r).to_f32()
+        joins[j+2] = (seats[j+2]/r).to_f32()
+        joins[j+3] = (if i == 6 { centre } else { seats[j+3] }).to_f32()
+    }
+    if eclipse != 0 {
+        out[5] = (sx-x)/r+0.029
+        out[6] = (sy-y)/r-0.029
+        out[7] = sr/r
+        out[8] = roll
+    } else {
+        for j in 5..9 { out[j] = 0.0 }
+    }
+    1
+}
+
+@export("hex_studio_ring")
+@budget(max_heap_allocs = 0)
+fn studio_ring(mut out: [f64], w: f64, h: f64, cx: f64, cy: f64, d: f64, x: f64, y: f64, r: f64, front: u32) {
+    if out.len < 6 { return }
+    studio_box(mut out,w,h,cx,cy,d,x,y,r,1.79)
+    out[5] = if front != 0 { 1.0 } else { -1.0 }
+}
+
+@export("hex_studio_teeth")
+@budget(max_heap_allocs = 0)
+fn studio_teeth(mut out: [f64], w: f64, h: f64, x: f64, y: f64, r: f64, half: f64, space: f64, lift: f64) {
+    if out.len < 6 { return }
+    let height = 2.0*half
+    out[0] = x-w*0.5
+    out[1] = y+half-lift-h*0.5+0.25*height
+    out[2] = r
+    out[3] = -half
+    out[4] = 0.77/height
+    out[5] = std.f64.min(0.72,(space+lift)/height)
+}
+
+@export("hex_studio_loom")
+@budget(max_heap_allocs = 0)
+fn studio_loom(mut out: [f64], d: f64, columns: u32, rows: u32) -> u32 {
+    if out.len < 3 || columns < 2 || rows < 2 { return 0 }
+    out[0] = d*283.0
+    out[1] = columns.to_f64()*2.0
+    out[2] = rows.to_f64()-1.0
+    1
+}
+
+// The landscape's resting lens, and the held expression the crowd wears
+// before the sun's smile reaches the slope and then the front row.
+@export("hex_studio_still")
+@budget(max_heap_allocs = 0)
+fn studio_still(mut out: [f64]) {
+    if out.len < 15 { return }
+    out[0] = 640.0
+    out[1] = out[0]*0.5
+    out[2] = out[0]*0.372
+    out[3] = 0.0
+    out[4] = 0.0
+    out[5] = 0.0
+    out[6] = -0.33
+    out[7] = 0.21
+    out[8] = 0.21
+    out[9] = 0.042
+    out[10] = -0.143
+    out[11] = 0.047
+    out[12] = 0.16
+    out[13] = 0.037
+    out[14] = 1.0
+}
+
+@export("hex_studio_grain")
+@overflow(wrap)
+@budget(max_heap_allocs = 0)
+fn studio_grain(mut grain: [u8]) {
+    let random: u32 = 173
+    for i in 0..(grain.len/4) {
+        random = random * 1664525 + 1013904223
+        grain[4*i] = (random >> 24u32).to_u8()
+        grain[4*i+1] = 0
+        grain[4*i+2] = 0
+        grain[4*i+3] = 0
+    }
+}
+
+@export("hex_studio_valley")
+@budget(max_heap_allocs = 0)
+fn studio_valley(mut out: [f64], w: f64, h: f64, grid: f64, day: f64, field: f64, cracked: u32) -> u32 {
+    if out.len < 3 || (grid == 0.0 && day == 0.0) || h <= 0.0 { return 0 }
+    let flags: u32 = 1
+    if field != 0.0 {
+        out[0] = 28.0
+        out[1] = std.f64.ceil(w/h*83.0)
+        out[2] = out[0]*out[1]
+        flags |= 2
+    }
+    if cracked != 0 { flags |= 4 }
+    flags
+}
+
+@export("hex_studio_fault")
+@budget(max_heap_allocs = 0)
+fn studio_fault(mut out: [f64], w: f64, h: f64, x: f64, y: f64, fault: f64, rush: f64,
+    shell: u32, sx: f64, sy: f64, r: f64, age: f64, cracked: u32) -> u32 {
+    if out.len < 7 || (fault == 0.0 && rush == 0.0 && shell == 0) || w <= 0.0 || h <= 0.0 { return 0 }
+    out[0] = w/h
+    out[1] = x/w
+    out[2] = y/h
+    if shell != 0 {
+        out[3] = sx/w
+        out[4] = sy/h
+        out[5] = r/h
+        out[6] = age
+    } else {
+        for i in 3..7 { out[i] = 0.0 }
+    }
+    if cracked != 0 { 3 } else { 1 }
+}

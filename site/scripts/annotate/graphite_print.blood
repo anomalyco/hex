@@ -1,0 +1,224 @@
+// The dry layers are printed once. Their paths share a sheet with the
+// live drawing, but never have to be reconstructed on an animation frame.
+namespace graphite
+
+// Turn the broad side of the charcoal around the form. A sharper
+// return stroke cuts through the powder on the far cheek.
+fn rub(mut sheet: [f64], mut at: u64) {
+    let r = 37317u32
+    for j in 0..39 {
+        let peak = random(mut r)
+        let mid = -3.7+6.28*random(mut r)
+        let angle = 0.29*(random(mut r)-0.5)
+        let depress = 1.0-0.79*std.f64.pow(random(mut r),1.48)
+        let breadth = 7.0+21.0*random(mut r)
+        let direction = if random(mut r) < 0.46 { -1.0 } else { 1.0 }
+        let ink = if random(mut r) > 0.52 { PAPER } else { 0x000106ff }
+        let row = j.to_f64()
+        for k in 0..14 {
+            let f = k.to_f64()
+            let reach = (0.13+0.168*random(mut r))*direction
+            let start = mid+angle*f/13.0+0.083*(random(mut r)-0.5)
+            let depth = depress+f*0.0051+0.011*random(mut r)
+            let chalk = 0.61+0.41*random(mut r)
+            alpha(mut sheet, mut at, (0.007+0.074*sq(peak))*chalk)
+            let w = if k%6 == 0 { 0.474 } else { breadth*(0.019+0.18*random(mut r)) }
+            stroke(mut sheet, mut at, ink, w, f+row*141.0, 22, 0.2, |u: f64| -> Point {
+                let a = start+u*reach
+                let t = depth+0.0092*sin(3.71*u+row*0.73)+angle*u*0.47
+                point(83.0*t*cos(a)+0.247*sin(21.0*u+f), 97.0*t*sin(a)-3.0)
+            })
+        }
+    }
+    for i in 0..83 {
+        let a = 0.16+random(mut r)*1.64
+        let v = random(mut r)*0.172
+        alpha(mut sheet, mut at, 0.055+0.224*random(mut r))
+        let f = i.to_f64()
+        let ink = if i%3 != 0 { 0xff8462ffu32 } else { 0xfff1cfff }
+        let w = 0.55+random(mut r)*0.94
+        stroke(mut sheet, mut at, ink, w, f+72.0, 21, 0.2, |t: f64| -> Point {
+            rim(a+0.28*t,-1.0-19.0*v-13.0*v*sin(6.0*t+v),0.158*f)
+        })
+    }
+    alpha(mut sheet, mut at, 1.0)
+}
+
+// Long sweeps of the torn stump first, then the short strokes that run
+// a little way past the construction line.
+fn stump(mut sheet: [f64], mut at: u64) {
+    let r = 2342u32
+    for i in 0..186 {
+        let top = i < 77
+        let a = if top { -2.09-0.66*random(mut r) } else { 0.842+0.73*(random(mut r)-0.5) }
+        let gap = if top { 6.0+17.0*random(mut r) } else { 4.0+23.0*random(mut r) }
+        let p = rim(a,-gap,i.to_f64()*0.3)
+        let turn = if top { 0.294+0.19*random(mut r) } else { 0.156+0.276*random(mut r) }
+        let a0 = rim(a-turn,-gap-random(mut r)*6.0,0.0)
+        let a1 = rim(a+turn,-gap+random(mut r)*4.0,0.0)
+        alpha(mut sheet, mut at, 0.006+0.069*sq(random(mut r)))
+        let w = 0.73+random(mut r)*(if top { 7.0 } else { 10.0 })
+        drag(mut sheet, mut at, PAPER, w, i.to_f64(), a0.x,a0.y,
+             2.0*p.x-0.5*(a0.x+a1.x),2.0*p.y-0.5*(a0.y+a1.y),a1.x,a1.y)
+    }
+    for i in 0..34 {
+        let f = i.to_f64()
+        let a = 0.05+f/33.0*1.32
+        let x = 69.0*cos(a)
+        let y = 85.0*sin(a)
+        let k = random(mut r)*14.0
+        alpha(mut sheet, mut at, 0.061+0.158*random(mut r))
+        let w = 0.23+0.77*random(mut r)
+        drag(mut sheet, mut at, PAPER, w, f, x+17.0,y-14.0,x-6.0,y+1.0,x-35.0+k,y+11.0+random(mut r)*6.0)
+    }
+    alpha(mut sheet, mut at, 1.0)
+}
+
+// Each wrist movement has its own angle, pitch and worn edge. Only
+// the silhouette clips the lines as they turn with the cheek.
+fn hatch(mut sheet: [f64], mut at: u64, mut r: u32) {
+    for j in 0..28 {
+        let t = -0.59+j.to_f64()*0.103+random(mut r)*0.04
+        let slope = 0.34+0.33*sin(3.4*t)+0.24*random(mut r)
+        let count = 3+(random(mut r)*7.0).to_u64()
+        let length = (14.0+22.0*random(mut r))*(0.31+0.71*easing.unit(cos(t-0.73)))
+        let strong = 0.158+0.343*random(mut r)
+        let thickness = 0.402+0.64*random(mut r)
+        for i in 0..count {
+            let u = t+i.to_f64()*(0.011+0.017*random(mut r))
+            let a = u+slope+0.096*random(mut r)
+            let dx = cos(a)
+            let dy = sin(a)
+            let p = rim(u,random(mut r)*2.0-1.0,0.0)
+            let d = length*(0.61+0.53*random(mut r))
+            let k = 1.63*random(mut r)-1.0
+            alpha(mut sheet, mut at, strong*(0.38+0.57*random(mut r)))
+            drag(mut sheet, mut at, PAPER, thickness*(0.47+random(mut r)), (j*13+i).to_f64(),
+                 p.x-2.0*dx,p.y-2.0*dy,p.x-0.45*d*dx+k,p.y-0.57*d*dy-k,p.x-d*dx,p.y-d*dy)
+        }
+    }
+    for i in 0..81 {
+        let a = -0.472+i.to_f64()*0.0316+0.024*random(mut r)
+        let p = rim(a,1.5,0.0)
+        let f = (16.0+32.0*random(mut r))*(0.51+0.56*easing.unit(cos(a-0.84)))
+        let dx = cos(a-0.84-0.21*random(mut r))
+        let dy = sin(a-0.84-0.08*random(mut r))
+        alpha(mut sheet, mut at, 0.114+random(mut r)*0.29)
+        drag(mut sheet, mut at, PAPER, 0.46+random(mut r)*0.54, i.to_f64(),
+             p.x,p.y,p.x-dx*0.49*f+1.0,p.y-dy*0.49*f-1.0,p.x-dx*f,p.y-dy*f)
+    }
+    alpha(mut sheet, mut at, 1.0)
+}
+
+fn flecks(mut sheet: [f64], mut at: u64, mut r: u32) {
+    for i in 0..8700 {
+        alpha(mut sheet, mut at, 0.07*random(mut r))
+        let x = 200.0*random(mut r)-100.0
+        let y = 202.0*random(mut r)-101.0
+        let w = 0.16+0.47*random(mut r)
+        rect(mut sheet, mut at, CHALK, x,y,w,0.17+random(mut r)*0.21)
+    }
+}
+
+// Start and end angle, offset, width, pressure, seed. Two strokes meet
+// at the temple; the construction arcs trail off under the chin.
+const CONTOURS: [f64; 114] = [
+    -0.51, -1.948, 0.0, 1.82, 0.97, 0.0,
+    -1.987, -2.251, -0.17, 1.08, 0.93, 6.0,
+    -2.372, -3.82, 0.0, 2.13, 0.973, 1.0,
+    -0.67, 2.78, -0.25, 1.94, 0.99, 1.0,
+    0.16, -2.164, 2.13, 0.86, 0.66, 3.0,
+    -2.291, -3.046, 2.55, 0.79, 0.72, 8.0,
+    -2.74, -4.81, 2.6, 0.77, 0.61, 5.0,
+    2.11, -0.41, -2.75, 0.68, 0.43, 6.0,
+    -2.72, -1.93, -4.44, 1.14, 0.59, 9.0,
+    1.49, 0.27, 3.74, 0.7, 0.47, 7.0,
+    -1.91, -2.81, -11.9, 0.97, 0.54, 11.0,
+    -1.98, -2.61, -15.7, 2.1, 0.84, 1.0,
+    -1.94, -2.55, -17.8, 1.17, 0.74, 4.0,
+    -1.9, -2.14, -13.7, 1.57, 0.7, 5.0,
+    0.109, 1.636, 5.0, 0.699, 0.354, 14.0,
+    1.82, 2.36, -7.0, 0.74, 0.294, 3.0,
+    -1.777, -2.723, 6.0, 0.586, 0.431, 26.0,
+    -2.698, -3.15, -3.0, 0.938, 0.771, 13.0,
+    -0.398, 0.812, 1.12, 1.22, 0.871, 14.0,
+]
+
+fn contour(mut sheet: [f64], mut at: u64, mut r: u32) {
+    for index in 0..19 {
+        let j = index*6
+        let a = CONTOURS[j]
+        let b = CONTOURS[j+1]
+        let offset = CONTOURS[j+2]
+        let seed = CONTOURS[j+5]
+        let steps = std.f64.ceil((b-a).abs()*48.0).to_u64()
+        alpha(mut sheet, mut at, CONTOURS[j+4])
+        stroke(mut sheet, mut at, PAPER, CONTOURS[j+3], seed, steps, 0.08, |u: f64| -> Point {
+            rim(easing.mix(a,b,u),offset+0.89*sin(u*6.8+seed),0.62*seed)
+        })
+    }
+    for i in 0..63 {
+        let a = 0.32+random(mut r)*1.55
+        let k = random(mut r)
+        let p = rim(a,4.0-k*7.0,i.to_f64()*0.257)
+        alpha(mut sheet, mut at, 0.178+0.327*random(mut r))
+        let w = 0.291+0.46*random(mut r)
+        let x = p.x-random(mut r)*5.0
+        drag(mut sheet, mut at, PAPER, w, i.to_f64(), x,p.y+random(mut r)*8.0,p.x+2.0,p.y-2.0,p.x+11.0*k,p.y-4.0-7.0*k)
+    }
+    alpha(mut sheet, mut at, 0.398)
+    drag(mut sheet, mut at, 0xee9274ff,0.97,98.0,-83.0,-55.0,-33.0,-128.0,43.0,-91.0)
+    drag(mut sheet, mut at, 0xdc705eff,0.71,97.0,-76.0,63.0,-44.0,112.0,12.0,101.0)
+    drag(mut sheet, mut at, PAPER,0.696,5.0,-89.0,-27.0,-78.0,-93.0,4.0,-96.0)
+    drag(mut sheet, mut at, PAPER,0.64,13.0,-66.0,61.0,-55.0,90.0,10.0,101.0)
+    drag(mut sheet, mut at, PAPER,0.8,3.0,88.0,-13.0,87.0,61.0,12.0,98.0)
+    alpha(mut sheet, mut at, 1.0)
+}
+
+// The powder under each eye stays put while the pupil and lids move.
+fn socket(mut sheet: [f64], mut at: u64) {
+    let r = 774u32
+    for j in 0..112 {
+        let side = j%3 == 0
+        let u = random(mut r)
+        let a = -1.6+3.2*(u+random(mut r)-0.62)
+        let t = 1.0+0.32*random(mut r)
+        let ink = if side { 0xe0d2bfffu32 } else { 0x080608ff }
+        let strength = if side { 0.12 } else { 0.31 }
+        alpha(mut sheet, mut at, strength*random(mut r))
+        let f = j.to_f64()
+        let w = random(mut r)*0.82+0.41
+        stroke(mut sheet, mut at, ink, w, f, 26, 0.2, |k: f64| -> Point {
+            let angle = a+0.68*k
+            let d = 1.3*sin(4.3*k+f)
+            point((18.0*t+d)*cos(angle),(26.0*t+d)*sin(angle)+2.4)
+        })
+    }
+}
+
+const FERRULE: [f64; 6] = [60.6,63.4,67.9,72.0,79.5,83.1]
+fn wax(mut sheet: [f64], mut at: u64) {
+    let r = 889u32
+    put(mut sheet, mut at, [SAVE])
+    for i in 0..156 {
+        let x = (random(mut r)-0.5)*10.79
+        let y = -73.0+random(mut r)*131.0
+        alpha(mut sheet, mut at, 0.08+0.23*random(mut r))
+        let ink = if i%3 == 0 { 0x260205ffu32 } else { 0xffdfa0ff }
+        let w = 0.277+0.471*random(mut r)
+        let end_x = x+0.21*random(mut r)
+        drag(mut sheet, mut at, ink, w, i.to_f64(), x-0.28,y,x,y+3.0,end_x,std.f64.min(y+17.0*random(mut r),89.0))
+    }
+    put(mut sheet, mut at, [RESTORE])
+    for y in FERRULE {
+        drag(mut sheet, mut at, 0x582518ff,1.54,21.0,-5.88,y+0.86,-0.44,y+1.1,5.69,y+0.8)
+        drag(mut sheet, mut at, 0xfff3beff,1.24,11.0,-5.88,y,-0.44,y+0.24,5.69,y)
+    }
+    drag(mut sheet, mut at, 0xfdf4d8ff,0.81,7.0,-0.43,-98.63,-3.4,-82.11,-5.63,-76.0)
+    drag(mut sheet, mut at, 0xffca9aff,0.76,13.0,-5.77,-75.0,-5.4,-35.0,-5.61,21.0)
+    drag(mut sheet, mut at, 0xf99a77ff,0.61,23.0,-5.38,9.0,-5.64,46.0,-5.5,83.0)
+    drag(mut sheet, mut at, 0xffd4b8ff,1.04,3.0,-2.7,-69.0,-2.0,-59.0,-2.18,-41.0)
+    drag(mut sheet, mut at, 0xffd3afff,0.9,4.0,-2.4,-33.0,-1.82,1.0,-2.01,21.67)
+    drag(mut sheet, mut at, 0xffc4a3ff,1.28,1.0,-4.27,84.9,-4.46,90.0,-3.71,93.0)
+    drag(mut sheet, mut at, 0xcd6855ff,0.84,19.0,5.79,-76.0,5.39,8.0,5.37,71.0)
+}

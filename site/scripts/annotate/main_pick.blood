@@ -1,0 +1,72 @@
+// Page-space selection: an open underline chooses what is just above it.
+// Closed strokes use the even-odd rule so the pen can start in a margin.
+namespace studio
+
+priv fn main_contains(points: [f64], x: f64, y: f64) -> bool {
+    let inside = false
+    let px = points[points.len-2]
+    let py = points[points.len-1]
+    for i in 0..(points.len/2) {
+        let cx = points[2*i]
+        let cy = points[2*i+1]
+        if (cy > y) != (py > y) && x < (px-cx)*(y-cy)/(py-cy)+cx { inside = !inside }
+        px = cx
+        py = cy
+    }
+    inside
+}
+
+@export("hex_pick")
+@budget(max_heap_allocs = 0)
+fn main_pick(points: [f64], rects: [f64]) -> u32 {
+    if points.len < 2 || points.len%2 != 0 { return 0 }
+    let left = points[0]
+    let right = left
+    let top = points[1]
+    let bottom = top
+    for i in 1..(points.len/2) {
+        let x = points[2*i]
+        let y = points[2*i+1]
+        if x < left { left = x }
+        if x > right { right = x }
+        if y < top { top = y }
+        if y > bottom { bottom = y }
+    }
+    let x = (left+right)*0.5
+    let y = (top+bottom)*0.5
+    let underline = right-left > 4.0*(if bottom-top > 2.0 { bottom-top } else { 2.0 })
+    let high = 0.0
+    let best = 0u32
+    for i in 0..(rects.len/5) {
+        let k = i*5
+        let w = rects[k+2]
+        let h = rects[k+3]
+        let u = rects[k] + w*0.5
+        let v = rects[k+1] + h*0.5
+        let dx = (x-u).abs()
+        let dy = (y-v).abs()
+        let near_x = dx < w*0.5 + 14.0
+        let near_y = dy < h*0.5 + 12.0
+        let centre = main_contains(points,u,v)
+        let line = underline && near_x && (y-rects[k+4]).abs() < 23.0
+        if !(near_x && near_y) && !centre && !line { continue }
+        let bonus = (if centre { 5.0 } else { 0.0 }) + (if line { 2.0 } else { 0.0 })
+        let rank = bonus + 2.0 - dx/(w+28.0) - dy/(h+24.0)
+        if rank > high {
+            high = rank
+            best = i.to_u32()+1
+        }
+    }
+    best
+}
+
+@export("hex_level")
+fn main_level(energy: [u8], ms: f64, duration: f64) -> f64 {
+    if !(ms >= 0.0 && ms < duration) { return 0.0 }
+    let t = ms/25.0
+    if !(t < energy.len.to_f64()) { return 0.0 }
+    let i = t.to_u64()
+    let a = energy[i].to_f64()
+    let b = if i+1 < energy.len { energy[i+1].to_f64() } else { 0.0 }
+    (a + (b-a)*(t-i.to_f64())) / 15.0
+}

@@ -1,0 +1,35 @@
+// The acting clock and expressions shared by the soloist and ensemble.
+namespace puppet
+
+fn square(x: f64) -> f64 { x * x }
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+
+fn phase(x: f64, period: f64) -> f64 { x - std.f64.trunc(x / period) * period }
+
+fn ramp(t: f64, a: f64, b: f64) -> f64 { easing.smooth((t - a) / (b - a)) }
+fn fall(t: f64, a: f64, b: f64) -> f64 { 1.0 - ramp(t, a, b) }
+fn bump(x: f64, mid: f64, width: f64) -> f64 { std.f64.exp(-square((x - mid) / width)) }
+
+fn phrase(t: f64, a: f64, b: f64, fade: f64) -> f64 {
+    ramp(t, a, a + fade) * fall(t, b - fade, b)
+}
+
+fn blink(t: f64, seed: f64, still: bool) -> f64 {
+    if still { return 0.0 }
+    let at = phase(t + seed * 43.0, 4.57 + 1.14 * seed)
+    let second = if seed > 0.5 { phrase(at, 2.28, 2.51, 0.12) } else { 0.0 }
+    std.f64.max(phrase(at, 1.94, 2.17, 0.118), second)
+}
+
+copy struct Step { dt: f64, still: bool }
+
+// Adjacent (position, velocity) pairs in the caller's state. The rig uses
+// critical damping except for the glasses, the ensemble and direct touches.
+fn track(mut s: [f64], k: u64, step: Step, target: f64, duration: f64, bounce: f64) -> f64 {
+    easing.follow(mut s, k, step.dt, target, duration.to_f32(), bounce.to_f32(), step.still)
+}
+
+fn follow(mut s: [f64], k: u64, step: Step, target: f64, duration: f64) -> f64 {
+    track(mut s, k, step, target, duration, 0.0)
+}

@@ -1,0 +1,249 @@
+// One trigger writes one batch. The header keeps a write cursor, the
+// device rate, and independent round-robin turns for the 21 instruments.
+// Only unpinned takes advance the wheel, including the looped pencil.
+namespace foley
+
+const FIRST: u64 = 23
+const SYLLABLE: u32 = 23
+const GRAIN: u32 = 24
+
+fn ready(mut q: [f64]) -> bool {
+    if q.len < FIRST || !(q[1] >= 8000.0 && q[1] <= 192000.0) { return false }
+    q[0] = FIRST.to_f64()
+    true
+}
+
+fn turn(mut q: [f64], id: u32) -> f64 {
+    let i = 2 + id.to_u64()
+    let take = q[i]
+    q[i] = if take < 7.0 { take + 1.0 } else { 0.0 }
+    take
+}
+
+// Sample, take, delay, level, playback rate (or Hz), initial and final
+// pan, sweep length (or sample rate for an orchestral string). A loop
+// carries its duration in the delay slot.
+fn write(mut q: [f64], id: u32, take: f64, delay: f64, gain: f64, speed: f64, pan: f64, to: f64, span: f64) {
+    let j = q[0].to_u64()
+    if j + 8 > q.len { return }
+    q[j] = id.to_f64()
+    q[j+1] = take
+    q[j+2] = delay
+    q[j+3] = gain
+    q[j+4] = speed
+    q[j+5] = pan
+    q[j+6] = to
+    q[j+7] = span
+    q[0] += 8.0
+}
+
+fn sweep(mut q: [f64], id: u32, delay: f64, gain: f64, speed: f64, pan: f64, to: f64, variant: i32) {
+    if id >= WIRE || variant >= 8 || !(speed > 0.0) || q[0].to_u64() + 8 > q.len { return }
+    let take = if variant < 0 { turn(mut q, id) } else { variant.to_f64() }
+    let sr = q[1]
+    let span = if to == pan { 0.0 } else { frames(id, sr).to_f64() / sr / speed }
+    write(mut q, id, take, delay, trim(id) * gain, speed, pan, to, span)
+}
+
+fn hit(mut q: [f64], id: u32, delay: f64, gain: f64, speed: f64, pan: f64) {
+    sweep(mut q, id, delay, gain, speed, pan, pan, -1)
+}
+
+fn slots(q: [f64], count: u64) -> u64 {
+    let free = (q.len - q[0].to_u64()) / 8
+    if free < count { free } else { count }
+}
+
+fn chord(mut q: [f64], notes: [i8], gap: f64, gain: f64, start: f64, pan: f64) {
+    for i in 0..slots(q, notes.len) {
+        let j = i.to_f64()
+        hit(mut q, GLASS, start + j * gap, gain * (1.0 - 0.1 * j), ratio(notes[i].to_f64()), pan + (j - 1.0) * 0.06)
+    }
+}
+
+fn keys(mut q: [f64], up: bool, count: f64) {
+    let id = if up { UP } else { DOWN }
+    let i = 0.0
+    while i < count && q[0].to_u64() + 8 <= q.len {
+        hit(mut q, id, i * 0.034, 0.7, 0.93 + i * 0.078, -0.38 + i * 0.1)
+        i += 1.0
+    }
+}
+
+fn syllable(mut q: [f64], key: f64, hz: f64, pan: f64, wait: f64, hum: f64) {
+    write(mut q, SYLLABLE, key, wait, hum, hz, pan, pan, 0.0)
+}
+
+fn pluck(mut q: [f64], beat: f64, string: u32, pan: f64, gain: f64, delay: f64, sing: bool) {
+    if beat >= 36.0 || string >= 7 { return }
+    let row = 0u32
+    while row < 13 && timing.chord(row+1, 0) <= beat { row += 1 }
+    let key = wire_key(row, string)
+    let hz = frequency(key)
+    write(mut q, WIRE, key, delay, 0.094 * gain, hz, pan, pan, WIRE_RATE)
+    if sing {
+        // The wire sounds two or three octaves above the answering vowel.
+        let divisor = if hz > 1174.0 { 8.0 } else { 4.0 }
+        syllable(mut q, key, hz / divisor, pan * 0.38, 0.024, 0.4 * gain)
+    }
+}
+
+// Fixed phrases are scored in milliseconds and thousandths of full
+// scale. Keep the order written, even when two sources start together:
+// it also decides which take of each instrument sounds next.
+// Hit: sample, ms, level, rate, pan. Sweep adds target pan and take.
+// Glass: intervals, note count, spacing, level, start, pan.
+copy enum Beat {
+    Hit(u32, u16, u16, u16, i16),
+    Sweep(u32, u16, u16, u16, i16, i16, i32),
+    Glass([i8; 4], u8, u16, u16, u16, i16),
+}
+
+fn phrase(mut q: [f64], steps: [Beat]) {
+    for step in steps {
+        match step {
+            .Hit(id, ms, level, speed, pan) => {
+                hit(mut q, id, ms.to_f64()/1000.0, level.to_f64()/1000.0, speed.to_f64()/1000.0, pan.to_f64()/1000.0)
+            },
+            .Sweep(id, ms, level, speed, pan, to, take) => {
+                sweep(mut q, id, ms.to_f64()/1000.0, level.to_f64()/1000.0, speed.to_f64()/1000.0,
+                    pan.to_f64()/1000.0, to.to_f64()/1000.0, take)
+            },
+            .Glass(notes, count, gap, gain, ms, pan) => {
+                chord(mut q, notes[0..count.to_u64()], gap.to_f64()/1000.0, gain.to_f64()/1000.0,
+                    ms.to_f64()/1000.0, pan.to_f64()/1000.0)
+            },
+        }
+    }
+}
+
+const SEND: [Beat; 2] = [
+    .Sweep(AIR, 0, 740, 1180, -300, 360, -1),
+    .Hit(LOCK, 115, 940, 1040, 360),
+]
+const UNDO: [Beat; 2] = [
+    .Hit(BRAKE, 0, 480, 1800, 0),
+    .Glass([7, 4, 0, 0], 3, 41, 420, 42, 320),
+]
+const CATCH: [Beat; 2] = [
+    .Hit(LOCK, 0, 840, 1320, -360), .Hit(LOCK, 131, 780, 1540, 360),
+]
+const STRAIN: [Beat; 3] = [
+    .Sweep(SLIDE, 0, 550, 684, -590, 630, -1),
+    .Sweep(FIBRE, 280, 470, 1140, 280, -290, -1),
+    .Hit(SNAP, 806, 520, 710, 160),
+]
+const BURST: [Beat; 5] = [
+    .Hit(SNAP, 0, 1330, 780, 0), .Hit(STAMP, 9, 970, 760, 0),
+    .Hit(POP, 12, 1230, 563, 0), .Hit(BASS, 18, 830, 910, 0),
+    .Sweep(GLASS, 38, 1160, 1330, 90, 680, -1),
+]
+
+fn pull(mut q: [f64], id: u32) {
+    if id == 1 { phrase(mut q, CATCH) }
+    else if id == 2 { phrase(mut q, STRAIN) }
+    else {
+        // A dry shell, the ceramic shower, then one last chip lands.
+        phrase(mut q, BURST)
+        for j in 0..slots(q, 9) {
+            let i = j.to_f64()
+            hit(mut q, TICK, 0.062 + 0.0051*i*i, 0.83 - 0.047*i, 0.71 + 0.12*i, 0.76 * std.f64.cos(2.7*i))
+        }
+        hit(mut q, POP, 0.593, 0.46, 1.739, -0.249)
+    }
+}
+
+const TYPO: [Beat; 6] = [
+    .Hit(TICK, 104, 590, 930, -420), .Hit(DOWN, 341, 410, 1210, 620),
+    .Hit(TICK, 563, 640, 1320, -250), .Hit(TICK, 727, 510, 1750, -210),
+    .Hit(LIFT, 765, 480, 880, 510), .Hit(UP, 916, 270, 1120, 470),
+]
+const NAME: [Beat; 2] = [
+    .Glass([0, 4, 12, 0], 3, 57, 720, 0, -320), .Hit(TICK, 592, 630, 1710, -270),
+]
+const HUGE: [Beat; 3] = [
+    .Hit(DOWN, 0, 570, 830, -470), .Hit(BASS, 86, 690, 1180, -340), .Hit(SNAP, 349, 430, 1150, -290),
+]
+const PRINT: [Beat; 1] = [.Hit(STAMP, 172, 510, 1210, -340)]
+const ECHO: [Beat; 1] = [.Glass([7, 12, 19, 0], 3, 89, 460, 0, 320)]
+const SOLID: [Beat; 4] = [
+    .Sweep(AIR, 63, 790, 640, 120, 570, -1), .Glass([-5, 7, 0, 0], 2, 90, 850, 176, 327),
+    // The glint crosses his left eye and runs off his chin.
+    .Hit(TICK, 409, 420, 1590, 374), .Hit(POP, 711, 370, 1347, 523),
+]
+const SHADES: [Beat; 2] = [
+    .Hit(SNAP, 320, 1110, 940, 410), .Glass([11, 14, 0, 0], 2, 65, 800, 361, 320),
+]
+const RETRO: [Beat; 2] = [
+    .Sweep(MODEM, 0, 840, 1000, -330, 370, 0), .Hit(COIN, 914, 690, 1230, 400),
+]
+const SPACE: [Beat; 1] = [.Hit(BRONZE, 40, 870, 810, 80)]
+const PLANET: [Beat; 2] = [.Hit(LOCK, 80, 670, 800, 360), .Hit(STAMP, 140, 450, 1380, 440)]
+const NEAR: [Beat; 1] = [.Hit(POP, 0, 810, 1380, -140)]
+const MERGE: [Beat; 2] = [.Hit(POP, 0, 920, 1830, 410), .Glass([7, 12, 16, 0], 3, 63, 490, 0, 320)]
+const VOICE: [Beat; 1] = [.Hit(AIR, 0, 300, 1320, 0)]
+const MINE: [Beat; 4] = [
+    .Hit(STAMP, 0, 480, 570, 70), .Sweep(FEED, 32, 540, 570, -660, 620, -1),
+    .Sweep(FEED, 193, 370, 720, 610, -250, -1), .Hit(BASS, 190, 620, 630, 280),
+]
+const LIKENESS: [Beat; 1] = [.Sweep(BRAKE, 25, 770, 640, 370, 710, -1)]
+const SUN: [Beat; 1] = [.Hit(GLASS, 222, 940, 620, -390)]
+const MOUNTAINS: [Beat; 1] = [.Hit(BRONZE, 33, 670, 560, 320)]
+const SHIP: [Beat; 4] = [
+    .Hit(UP, 0, 570, 1130, 0), .Sweep(BRAKE, 27, 340, 872, 490, -210, -1),
+    .Glass([0, 4, 7, 12], 4, 54, 450, 210, 320), .Hit(TICK, 761, 385, 1640, -320),
+]
+const CHROME: [Beat; 2] = [
+    .Sweep(SLIDE, 0, 660, 1310, -510, 120, -1), .Hit(GLASS, 170, 700, 1500, -400),
+]
+const EDIT: [Beat; 1] = [.Glass([-7, 0, 4, 12], 4, 60, 700, 40, 320)]
+
+fn changed(mut q: [f64], id: u32, index: u32) {
+    if id == marks.ID_TYPO { phrase(mut q, TYPO) }
+    else if id == marks.ID_NAME { phrase(mut q, NAME) }
+    else if id == marks.ID_HUGE { phrase(mut q, HUGE) }
+    else if id == marks.ID_PRINT { phrase(mut q, PRINT) }
+    else if id == marks.ID_ECHO { phrase(mut q, ECHO) }
+    else if id == marks.ID_SOLID { phrase(mut q, SOLID) }
+    else if id == marks.ID_SHADES { phrase(mut q, SHADES) }
+    else if id == marks.ID_RETRO { phrase(mut q, RETRO) }
+    else if id == marks.ID_SPACE { phrase(mut q, SPACE) }
+    else if id == marks.ID_PLANET { phrase(mut q, PLANET) }
+    else if id == marks.ID_NEAR { phrase(mut q, NEAR) }
+    else if id == marks.ID_MERGE { phrase(mut q, MERGE) }
+    else if id == marks.ID_VOICE { phrase(mut q, VOICE) }
+    else if id == marks.ID_MINE { phrase(mut q, MINE) }
+    else if id == marks.ID_LIKENESS { phrase(mut q, LIKENESS) }
+    else if id == marks.ID_SUN { phrase(mut q, SUN) }
+    else if id == marks.ID_MOUNTAINS { phrase(mut q, MOUNTAINS) }
+    else if id == marks.ID_SHIP { phrase(mut q, SHIP) }
+    else if id == marks.ID_CHROME { phrase(mut q, CHROME) }
+    else if id == marks.ID_BUTTON {
+        let t = if index != 0 { 0.424 } else { 0.197 }
+        hit(mut q, POP, t, 0.83, 1.0, -0.35)
+        hit(mut q, UP, t + 0.247, 0.376, 1.0, -0.3)
+    } else if id == marks.ID_STEPS || id == marks.ID_EXAMPLE || id == marks.ID_HOW {
+        keys(mut q, false, 3.0)
+    } else if id == marks.ID_SOUND {
+        for j in 0..slots(q, 7) {
+            let i = j.to_f64()
+            pluck(mut q, 10.0, j.to_u32(), 0.21 + (i - 3.0)*0.19, 0.71, 0.095 + 0.085*i, false)
+        }
+    } else if id == marks.ID_FRIENDS {
+        for j in 0..slots(q, 5) {
+            let i = j.to_f64()
+            hit(mut q, POP, 0.095 + i*0.053, 0.584, 0.91 + i*0.121, 0.32 + 0.297*std.f64.sin(i*1.854))
+        }
+        hit(mut q, POP, 0.711, 0.647, 1.667, 0.219)
+    } else if id == marks.ID_TOGETHER {
+        for j in 0..slots(q, 6) {
+            let i = j.to_f64()
+            hit(mut q, POP, 0.12 + i*0.127, 0.61, 1.06 - i*0.083, 0.66 - (j%3).to_f64()*0.35)
+        }
+    } else if id == marks.ID_GRASS {
+        for j in 0..slots(q, 9) {
+            let i = j.to_f64()
+            hit(mut q, POP, 0.117*i, 0.39, 1.0 + 0.142*i, 0.8*std.f64.cos(2.7*i))
+        }
+    } else { phrase(mut q, EDIT) }
+}

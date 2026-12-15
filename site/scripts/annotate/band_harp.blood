@@ -1,0 +1,357 @@
+namespace studio
+
+// State is owned by one harp. The first four words describe a pluck for
+// Web Audio, followed by the projection, the two fingertips and a queue
+// of travelling waves. A grip id retires stale pointer callbacks.
+const band_count: u64 = 4
+const band_frame: u64 = 5  // time, head x/y/r, ready
+const band_last: u64 = 10
+const band_previous: u64 = 11  // kind (-1 for none), x, y
+const band_hand: u64 = 14  // 0 absent, 1 damped, 2 slipped
+const band_key: u64 = 15
+const band_origin: u64 = 16
+const band_offset: u64 = 17
+const band_pull: u64 = 18
+const band_tip: u64 = 19  // x, y, pan, pressure, kind
+const band_grip: u64 = 24
+const band_waves: u64 = 25
+
+copy struct BandWake {
+    x: f64, y: f64, key: u64, at: f64, gain: f64, dir: f64, solo: bool, release: f64
+}
+copy struct BandTip { x: f64, y: f64, pan: f64, pressure: f64, kind: f64 }
+
+fn band_harp_ok(s: [f64]) -> bool {
+    s.len >= band_waves && s[band_count] >= 0.0 &&
+    s[band_count] <= ((s.len - band_waves) / 8).to_f64()
+}
+
+fn band_wake(s: [f64], i: u64) -> BandWake {
+    let k = band_waves + 8 * i
+    BandWake { x: s[k], y: s[k+1], key: s[k+2].to_u64(), at: s[k+3],
+               gain: s[k+4], dir: s[k+5], solo: s[k+6] != 0.0, release: s[k+7] }
+}
+
+fn band_ring(mut s: [f64], wave: BandWake, pan: f64, play: bool) -> i32 {
+    let k = band_waves + 8 * s[band_count].to_u64()
+    if k + 8 > s.len { return 0 }
+    s[k] = wave.x
+    s[k+1] = wave.y
+    s[k+2] = wave.key.to_f64()
+    s[k+3] = wave.at
+    s[k+4] = wave.gain
+    s[k+5] = wave.dir
+    s[k+6] = if wave.solo { 1.0 } else { 0.0 }
+    s[k+7] = wave.release
+    s[band_count] += 1.0
+    s[band_last] = wave.at
+    if !play { return 0 }
+    s[1] = pan
+    s[2] = wave.gain
+    s[3] = s[k+6]
+    wave.key.to_i32() + 1
+}
+
+fn band_relax(mut s: [f64]) {
+    s[band_count] = 0.0
+    s[band_hand] = 0.0
+    s[band_previous] = -1.0
+    s[band_last] = -10.0
+}
+
+@export("hex_band_clear")
+fn band_clear(mut s: [f64]) {
+    if s.len < band_waves { return }
+    band_relax(mut s)
+    s[band_frame+4] = 0.0
+}
+
+// Seven strings are playable. Measure against the actual projected
+// fibre, including its last deflection, never against a bounding box.
+fn band_lane(key: u64, rows: u64) -> u64 { (key * (rows - 1) + 3) / 6 }
+
+fn band_gap(path: [f32], w: u64, lane: u64, x: f64, y: f64) -> f64 {
+    let u = easing.unit(x * 0.5 + 0.5) * (w - 1).to_f64()
+    let j = if u >= (w - 1).to_f64() { w - 2 } else { u.to_u64() }
+    let k = w * lane + j
+    y - easing.mix(path[k].to_f64(), path[k+1].to_f64(), u - j.to_f64())
+}
+
+fn band_near_head(s: [f64], x: f64, y: f64, margin: f64) -> bool {
+    let i = band_frame
+    band_span(x * 283.0 - s[i+1], y * 283.0 - s[i+2]) < s[i+3] + margin
+}
+
+fn band_set_tip(mut s: [f64], p: BandTip) {
+    s[band_tip] = p.x
+    s[band_tip+1] = p.y
+    s[band_tip+2] = p.pan
+    s[band_tip+3] = p.pressure
+    s[band_tip+4] = p.kind
+}
+
+@export("hex_band_grab")
+@budget(max_heap_allocs = 0)
+fn band_grab(mut s: [f64], path: [f32], width: u32, x: f64, y: f64, slop: f64,
+             pan: f64, pressure: f64, kind: f64) -> f64 {
+    let w = width.to_u64()
+    if !band_harp_ok(s) || w < 2 || path.len < w * 2 || path.len % w != 0 { return 0.0 }
+    if s[band_frame+4] == 0.0 || x.abs() > 0.834 || band_near_head(s, x, y, 5.0) { return 0.0 }
+    let best: u64 = 0
+    let offset = band_gap(path, w, 0, x, y)
+    for key in 1..7 {
+        let gap = band_gap(path, w, band_lane(key, path.len / w), x, y)
+        if gap.abs() < offset.abs() {
+            best = key
+            offset = gap
+        }
+    }
+    if !(offset.abs() <= slop) { return 0.0 }
+    s[band_key] = best.to_f64()
+    s[band_origin] = y
+    s[band_offset] = offset
+    s[band_pull] = 0.0
+    s[band_hand] = 1.0
+    s[band_previous] = -1.0
+    s[band_grip] += 1.0
+    band_set_tip(mut s, BandTip { x, y, pan, pressure, kind })
+    s[band_grip]
+}
+
+// A cancelled touch still sends two wavefronts home, but neither
+// plays nor lights the note. A slipped grip never sounds twice.
+fn band_release(mut s: [f64], quiet: bool) -> i32 {
+    let force = s[band_pull]
+    let gain = if quiet { 0.0 } else { 0.607 + 0.392 * easing.unit(force.abs() / 0.081) }
+    let wave = BandWake {
+        x: s[band_tip], y: s[band_tip+1], key: s[band_key].to_u64(), at: s[band_frame],
+        gain, dir: if force < 0.0 { -1.0 } else { 1.0 }, solo: !quiet && s[0] == -60.0,
+        release: force
+    }
+    s[band_hand] = 2.0
+    let pan = s[band_tip+2]
+    band_ring(mut s, wave, pan, !quiet)
+}
+
+@export("hex_band_pull")
+@budget(max_heap_allocs = 0)
+fn band_drag(mut s: [f64], grip: f64, x: f64, y: f64, pan: f64, pressure: f64, kind: f64) -> i32 {
+    if !band_harp_ok(s) || s[band_hand] == 0.0 || s[band_grip] != grip { return 0 }
+    band_set_tip(mut s, BandTip { x, y, pan, pressure, kind })
+    if s[band_hand] == 1.0 && (y - s[band_origin]).abs() > 0.096 {
+        return band_release(mut s, false)
+    }
+    0
+}
+
+@export("hex_band_let_go")
+@budget(max_heap_allocs = 0)
+fn band_let_go(mut s: [f64], grip: f64, cancel: u32) -> i32 {
+    if !band_harp_ok(s) || s[band_hand] == 0.0 || s[band_grip] != grip { return 0 }
+    let sound = if s[band_hand] == 1.0 && (cancel == 0 || s[band_pull] != 0.0) {
+        band_release(mut s, cancel != 0)
+    } else { 0 }
+    s[band_hand] = 0.0
+    s[band_previous] = -1.0
+    sound
+}
+
+// Spread both the original pull and the wave across the winding.
+fn band_spread(mut field: [f32], w: u64, lane: u64, j: u64, radius: u64, height: f64) {
+    let first = if lane >= radius { lane - radius + 1 } else { 0 }
+    let rows = field.len / w
+    let end = if lane + radius < rows { lane + radius } else { rows }
+    for i in first..end {
+        let edge = (i.to_f64() - lane.to_f64()) / radius.to_f64()
+        let v = 1.0 - edge * edge
+        let k = i * w + j
+        field[k] = (field[k].to_f64() + height * (v * v * v)).to_f32()
+    }
+}
+
+fn band_bend(mut field: [f32], w: u64, lane: u64, x: f64, force: f64, travel: f64) {
+    for j in 0..w {
+        let d = 2.0 * j.to_f64() / (w - 1).to_f64() - 1.0 - x
+        let a = (d - travel) / 0.102
+        let b = (d + travel) / 0.102
+        let h = 0.5 * force * ((-a * a).exp() + (-b * b).exp())
+        if h.abs() >= 0.00001 { band_spread(mut field, w, lane, j, 7, h) }
+    }
+}
+
+@export("hex_band_strike")
+@budget(max_heap_allocs = 0)
+fn band_strike(mut s: [f64], mut path: [f32], mut field: [f32], width: u32,
+               t: f64, beat: f64, head_x: f64, head_y: f64, head_r: f64,
+               x: f64, y: f64, pan: f64, pressure: f64, kind: f64) -> i32 {
+    let w = width.to_u64()
+    if !band_harp_ok(s) || w < 2 || path.len < w * 2 || path.len % w != 0 || field.len != path.len { return 0 }
+    let rows = path.len / w
+    s[0] = beat
+    s[band_frame] = t
+    s[band_frame+1] = head_x
+    s[band_frame+2] = head_y
+    s[band_frame+3] = head_r
+    s[band_frame+4] = 1.0
+
+    // The projected path, the moving vertices and the light probe all
+    // see the same deflection. Only hand travel lets a held wire slip.
+    if s[band_hand] == 1.0 && s[band_key] >= 0.0 && s[band_key] <= 6.0 {
+        let lane = band_lane(s[band_key].to_u64(), rows)
+        let stretch = band_gap(path, w, lane, s[band_tip], s[band_tip+1]) - s[band_offset]
+        let force = 0.143 * easing.tanh(stretch / 0.143)
+        s[band_pull] = force
+        for i in 0..field.len { field[i] = 0.0 }
+        band_bend(mut field, w, lane, s[band_tip], force, 0.0)
+        for i in 0..field.len { path[i] += field[i] }
+        return -1
+    }
+    let b = if s[band_hand] == 2.0 {
+        BandTip { x: s[band_tip], y: s[band_tip+1], pan: s[band_tip+2],
+                  pressure: s[band_tip+3], kind: s[band_tip+4] }
+    } else { BandTip { x, y, pan, pressure, kind } }
+    let old = s[band_previous]
+    let ax = s[band_previous+1]
+    let ay = s[band_previous+2]
+    s[band_previous] = b.kind
+    s[band_previous+1] = b.x
+    s[band_previous+2] = b.y
+    if b.kind < 0.0 || old != b.kind || t <= s[band_last] || b.x.abs() > 0.95 { return 0 }
+    let speed = band_span(b.x - ax, b.y - ay)
+    let rest = if b.kind == 2.0 { 0.087 } else { 0.131 }
+    if speed < 0.001 || speed > 0.51 || t - s[band_last] < rest { return 0 }
+
+    // Intersect both ends of the gesture with *this* frame. A moving
+    // wave passing a stationary finger mustn't play another note.
+    let fraction: f64 = 1.0
+    let hit: u64 = 0
+    for key in 0..7 {
+        let lane = band_lane(key, rows)
+        let p = band_gap(path, w, lane, ax, ay)
+        let q = band_gap(path, w, lane, b.x, b.y)
+        if (p > 0.0) != (q > 0.0) {
+            let u = p / (p - q)
+            if u < fraction {
+                hit = key
+                fraction = u
+            }
+        }
+    }
+    if fraction >= 1.0 { return 0 }
+    let dx = easing.mix(ax, b.x, fraction)
+    let dy = easing.mix(ay, b.y, fraction)
+    if dx.abs() > 0.9 || band_near_head(s, dx, dy, 0.0) { return 0 }
+    let wave = BandWake {
+        x: dx, y: dy, key: hit, at: t,
+        gain: if b.kind != 0.0 { 0.48 + 0.52 * b.pressure } else { 0.274 },
+        dir: if b.y < ay { -1.0 } else { 1.0 },
+        solo: s[band_hand] != 0.0 && beat == -60.0, release: 0.0
+    }
+    band_ring(mut s, wave, b.pan, b.kind != 0.0)
+}
+
+// D'Alembert's two travelling copies. Widen the packet and lose
+// energy to neighbouring strings on the way to the fixed ends.
+@export("hex_band_step")
+@budget(max_heap_allocs = 0)
+fn band_step(mut s: [f64], mut field: [f32], mut heat: [f32], t: f64) {
+    let w = heat.len
+    if !band_harp_ok(s) || w < 2 || field.len < w * 2 || field.len % w != 0 { return }
+    if t < s[band_last] { band_relax(mut s) }
+    for i in 0..field.len { field[i] = 0.0 }
+    for j in 0..w { heat[j] = 0.0 }
+    let count = s[band_count].to_u64()
+    let alive: u64 = 0
+    for i in 0..count {
+        let q = band_wake(s, i)
+        let age = t - q.at
+        if age > 0.82 || q.key > 6 { continue }
+        if alive != i {
+            for k in 0..8 { s[band_waves + 8 * alive + k] = s[band_waves + 8 * i + k] }
+        }
+        alive += 1
+        let lane = band_lane(q.key, field.len / w)
+        if q.release != 0.0 {
+            band_bend(mut field, w, lane, q.x, q.release * (-4.81 * age).exp(), age * 1.236)
+        }
+        let width = 0.078 + 0.065 * age
+        let amplitude = q.gain * std.f64.min(1.0, age * 28.0) * (-4.8 * age).exp()
+        for j in 1..w - 1 {
+            let x = 2.0 * j.to_f64() / (w - 1).to_f64() - 1.0
+            let at = ((x - q.x).abs() - 1.236 * age) / width
+            if at.abs() > 3.0 { continue }
+            let k = amplitude * (-at * at).exp() * (1.0 - x * x)
+            let strength = if q.release != 0.0 { 0.021 } else { 0.089 }
+            let d = q.dir * k * strength * (2.41 * at).cos()
+            heat[j] = (heat[j].to_f64() + k).to_f32()
+            band_spread(mut field, w, lane, j, 11, d)
+        }
+    }
+    s[band_count] = alive.to_f64()
+}
+
+// Under the orchestra, the narrator keeps his line. Match the attack
+// and release of his solo vowel to the most audible hand-played note.
+@export("hex_band_hum")
+@budget(max_heap_allocs = 0)
+fn band_hum(s: [f64], mut face: [f64], rows: u32, t: f64, beat: f64) -> f64 {
+    if !band_harp_ok(s) || face.len < 5 || rows < 2 || beat != -60.0 { return 0.0 }
+    let pressure: f64 = 0.0
+    let pitch: f64 = 0.0
+    let ms: f64 = 0.0
+    for i in 0..s[band_count].to_u64() {
+        let q = band_wake(s, i)
+        if !q.solo || q.key > 6 { continue }
+        let age = t - q.at
+        let gain = easing.unit(age / 0.067) * easing.unit((0.445 - age) / 0.258)
+        let m = gain * gain * (3.0 - 2.0 * gain)
+        if m > pressure {
+            pressure = m
+            pitch = band_lane(q.key, rows.to_u64()).to_f64() / (rows - 1).to_f64()
+            ms = (age + 0.142) * 1000.0
+        }
+    }
+    face[0] = easing.mix(face[0], 0.298 + 0.16 * pitch, pressure)
+    face[1] = easing.mix(face[1], 0.94 - 0.147 * pitch, pressure)
+    face[2] = easing.mix(face[2], 0.071, pressure)
+    face[3] += 0.481 * pressure
+    face[4] -= 0.096 * pressure
+    ms
+}
+
+fn band_glow(mut dots: [f64], at: u64, x: f64, y: f64, r: f64, alpha: f64) {
+    dots[at] = x - r
+    dots[at+1] = y - r
+    dots[at+2] = 2.0 * r
+    dots[at+3] = alpha
+}
+
+@export("hex_band_light")
+@budget(max_heap_allocs = 0)
+fn band_light(s: [f64], path: [f32], mut dots: [f64], width: u32, t: f64, amount: f64) -> u32 {
+    let w = width.to_u64()
+    if !band_harp_ok(s) || w < 2 || path.len < 2 * w || path.len % w != 0 { return 0 }
+    let count = s[band_count].to_u64()
+    if dots.len < 4 + 8 * count { return 0 }
+    let at: u64 = 0
+    if s[band_hand] == 1.0 {
+        let r = 0.073 + 0.061 * (s[band_pull] / 0.143).abs()
+        band_glow(mut dots, at, s[band_tip], s[band_tip+1], r, amount)
+        at += 4
+    }
+    for i in 0..count {
+        let q = band_wake(s, i)
+        if q.key > 6 { continue }
+        let age = t - q.at
+        let hot = q.gain * (-4.89 * age).exp()
+        let lane = band_lane(q.key, path.len / w)
+        for side in 0..2 {
+            let x = q.x + (2.0 * side.to_f64() - 1.0) * 1.236 * age
+            if x.abs() > 0.97 { continue }
+            let y = q.y - band_gap(path, w, lane, x, q.y)
+            band_glow(mut dots, at, x, y, 0.048 + 0.111 * hot, amount * hot)
+            at += 4
+        }
+    }
+    at.to_u32()
+}

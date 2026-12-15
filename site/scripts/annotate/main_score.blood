@@ -1,0 +1,235 @@
+// Read the markers and the lengths of the actual voice cuts once. The score is
+// a table of cues followed by a sorted list of edges, shared across replays.
+namespace studio
+
+const SHOW_WORDS: u64 = 768
+priv const CUES: u64 = 16
+priv const EVENTS: u64 = 272
+priv const ABSENT: f64 = -1000000.0
+priv const SEND: u32 = 1
+priv const CHOOSE: u32 = 2
+priv const SAVE: u32 = 3
+priv const LIKENESS_AT: f64 = 135.0
+priv const SUN_AT: f64 = 141.25
+priv const PEAKS_AT: f64 = 148.5
+priv const MEADOW_AT: f64 = 157.0
+
+@export("hex_tempo")
+fn main_tempo(beat: f64) -> f64 { timing.downbeat(beat) }
+@export("hex_beat")
+fn main_beat(ms: f64) -> f64 { timing.beat_at(ms) }
+
+priv fn main_breath(i: u64) -> f64 { if i == 0 { 168.0 } else { 120.0 } }
+
+// One pair of start/end times per clip. On entry the first slot is duration.
+@export("hex_phrases")
+fn main_phrases(mut out: [f64], at: f64) {
+    let t = at
+    for i in 0..(out.len / 2) {
+        let end = t + out[2*i]
+        out[2*i] = t
+        out[2*i+1] = end
+        t = end + main_breath(i)
+    }
+}
+
+// Anchor the point of the pencil on the spoken noun.
+@export("hex_nib")
+fn main_nib(mut out: [f64], words: [f64], id: u32, duration: f64) {
+    if out.len < 2 || words.len == 0 { return }
+    let k: u64 = if id == marks.ID_LIKENESS { 0 }
+        else if id == marks.ID_HOW || id == marks.ID_PLANET { 4 }
+        else if id == marks.ID_SPACE { 3 }
+        else if id == marks.ID_TYPO || id == marks.ID_BUTTON || id == marks.ID_NAME ||
+            id == marks.ID_SOLID || id == marks.ID_CHROME || id == marks.ID_TOGETHER || id == marks.ID_SOUND { 2 }
+        else { 1 }
+    let word = if k < words.len { words[k] } else { words[0] }
+    let t = if word < duration*0.54 { word } else { duration*0.54 }
+    out[0] = if t < 145.0 { 145.0 } else { t }
+    // Large outlines get the breath at the end of the line instead of
+    // rushing the hand round them and then waiting on a stationary print.
+    let wide = id == marks.ID_NAME || id == marks.ID_SOLID || id == marks.ID_SHADES ||
+        id == marks.ID_CHROME || id == marks.ID_TOGETHER || id == marks.ID_VOICE ||
+        id == marks.ID_LIKENESS || id == marks.ID_GRASS
+    let draw = duration - out[0] - 75.0
+    out[1] = std.f64.min(draw, if wide { 1640.0 } else { 1110.0 })
+}
+
+// Stable insertion by score time. In particular, the last chime precedes
+// the end of “Ship it.”, and the shell clicks can fall between syllables.
+priv fn main_edge(mut p: [f64], at: f64, kind: u32, cue: u64, button: u32, skip: f64) {
+    let k = EVENTS + p[15].to_u64() * 5
+    while k > EVENTS && p[k-5] > at {
+        for j in 0..5 { p[k+j] = p[k-5+j] }
+        k = k-5
+    }
+    p[k] = at
+    p[k+1] = kind.to_f64()
+    p[k+2] = cue.to_f64()
+    p[k+3] = button.to_f64()
+    p[k+4] = skip
+    p[15] = p[15]+1.0
+}
+
+priv fn main_cue(mut p: [f64], lengths: [f64], first: u32, second: u32, at: f64, hit: f64, button: u32, peek: f64) {
+    let i = p[14].to_u64()
+    let k = CUES + i*8
+    let pair = if second == 0 { 0.0 } else { main_breath(0)+lengths[second.to_u64()] }
+    let end = at + lengths[first.to_u64()] + pair
+    p[k] = first.to_f64()
+    p[k+1] = second.to_f64()
+    p[k+2] = at
+    p[k+3] = end
+    p[k+4] = hit
+    p[k+5] = peek
+    p[k+6] = button.to_f64()
+    p[k+7] = if hit != ABSENT && first != marks.ID_SHIP && first != marks.ID_AUTO { 1.0 } else { 0.0 }
+    p[14] = p[14]+1.0
+    main_edge(mut p,at,1,i,0,at)
+    main_edge(mut p,end,2,i,0,end)
+    if peek != ABSENT {
+        // A click on Send before the first close-up advances through both.
+        let choose = second == marks.ID_SOLID
+        main_edge(mut p,peek,3,i,if choose { CHOOSE } else { SEND },if choose { peek } else { hit })
+    }
+    if hit != ABSENT { main_edge(mut p,hit,4,i,button,hit) }
+}
+
+priv fn main_pair(lengths: [f64], a: u32, b: u32) -> f64 {
+    lengths[a.to_u64()] + main_breath(0) + lengths[b.to_u64()]
+}
+
+priv fn main_spoken(mut p: [f64], lengths: [f64], id: u32, beat: f64) {
+    main_cue(mut p,lengths,id,0,timing.downbeat(beat),ABSENT,0,ABSENT)
+}
+priv fn main_delivery(mut p: [f64], lengths: [f64], id: u32, beat: f64, hit: f64) {
+    main_cue(mut p,lengths,id,0,timing.downbeat(beat),timing.downbeat(hit),0,ABSENT)
+}
+
+@export("hex_timeline")
+fn main_timeline(mut p: [f64], lengths: [f64]) -> u32 {
+    if p.len < SHOW_WORDS || lengths.len <= marks.ID_MAKE.to_u64() { return 1 }
+    let cut = timing.cut()
+    // Count backwards from the rule. Each pair has a rest after the capture
+    // so the visitor can read the receipt and press the button in person.
+    let rule = -2320.0 - lengths[marks.ID_AUTO.to_u64()]
+    let model_hit = rule - 918.0
+    let model_end = model_hit - 3560.0
+    let model = model_end - main_pair(lengths,marks.ID_NAME,marks.ID_SOLID)
+    let fix_hit = model - 1390.0
+    let fix_end = fix_hit - 2930.0
+    let fix = fix_end - main_pair(lengths,marks.ID_TYPO,marks.ID_BUTTON)
+    p[0] = fix - timing.PICKUP
+    p[1] = timing.BEGIN
+    p[2] = cut
+    p[3] = timing.end_time()
+    p[4] = timing.PICKUP
+    p[5] = timing.ANSWER_DELAY
+    p[6] = timing.COMMAND
+    p[7] = timing.CLUTCH
+    p[8] = timing.BURST
+    p[9] = timing.DISMISSAL
+    p[10] = LIKENESS_AT
+    p[11] = SUN_AT
+    p[12] = PEAKS_AT
+    p[13] = MEADOW_AT
+    p[14] = 0.0
+    p[15] = 0.0
+
+    main_cue(mut p,lengths,marks.ID_TYPO,marks.ID_BUTTON,fix,fix_hit,SEND,fix_end+720.0)
+    main_cue(mut p,lengths,marks.ID_NAME,marks.ID_SOLID,model,model_hit,SEND,model_end+1060.0)
+    main_cue(mut p,lengths,marks.ID_AUTO,0,rule,0.0,SAVE,ABSENT)
+    main_cue(mut p,lengths,marks.ID_HOW,marks.ID_SOUND,timing.downbeat(1.0),timing.downbeat(10.0),0,ABSENT)
+    main_delivery(mut p,lengths,marks.ID_SHADES,13.0,18.0)
+    main_delivery(mut p,lengths,marks.ID_HUGE,19.5,24.0)
+    main_delivery(mut p,lengths,marks.ID_CHROME,25.5,31.0)
+    main_delivery(mut p,lengths,marks.ID_SPACE,32.0,36.0)
+    main_delivery(mut p,lengths,marks.ID_PLANET,39.5,47.0)
+    main_spoken(mut p,lengths,marks.ID_WORLD,48.0)
+    main_delivery(mut p,lengths,marks.ID_TOGETHER,55.0,63.0)
+    main_delivery(mut p,lengths,marks.ID_NEAR,67.0,71.0)
+    main_delivery(mut p,lengths,marks.ID_MERGE,72.0,76.0)
+    main_spoken(mut p,lengths,marks.ID_BEAUTY,80.0)
+    main_delivery(mut p,lengths,marks.ID_VOICE,85.0,92.0)
+    main_delivery(mut p,lengths,marks.ID_MINE,95.0,99.0)
+    main_spoken(mut p,lengths,marks.ID_SING,101.0)
+    main_spoken(mut p,lengths,marks.ID_SPEAK,107.0)
+    main_spoken(mut p,lengths,marks.ID_CHANGE,113.0)
+    main_spoken(mut p,lengths,marks.ID_SELECT,119.45)
+    main_spoken(mut p,lengths,marks.ID_EVERYTHING,127.0)
+    main_delivery(mut p,lengths,marks.ID_LIKENESS,130.85,LIKENESS_AT)
+    main_delivery(mut p,lengths,marks.ID_SUN,135.82,SUN_AT)
+    main_delivery(mut p,lengths,marks.ID_MOUNTAINS,142.68,PEAKS_AT)
+    main_delivery(mut p,lengths,marks.ID_GRASS,149.39,MEADOW_AT)
+    main_spoken(mut p,lengths,marks.ID_GRIN,158.4)
+    main_spoken(mut p,lengths,marks.ID_SMILES,163.5)
+
+    // Only one face missed its cue.
+    main_cue(mut p,lengths,marks.ID_BUDDY,0,cut+1640.0,ABSENT,0,ABSENT)
+    main_cue(mut p,lengths,marks.ID_NO,0,cut+6080.0+timing.ANSWER_DELAY,ABSENT,0,ABSENT)
+    main_cue(mut p,lengths,marks.ID_MAKE,0,cut+timing.COMMAND,ABSENT,0,ABSENT)
+    main_cue(mut p,lengths,marks.ID_SHIP,0,cut+timing.DISMISSAL-1010.0,cut+timing.DISMISSAL,0,ABSENT)
+    main_edge(mut p,cut+timing.CLUTCH,5,0,0,0.0)
+    main_edge(mut p,cut+timing.CLUTCH+217.0,6,0,0,0.0)
+    main_edge(mut p,cut+timing.BURST,7,0,0,0.0)
+    0
+}
+
+// State: position, playing, origin, next event. The rest is the command
+// queue for one display frame. The host owns display handles, never time.
+priv fn main_queue(mut s: [f64], n: u64, kind: f64, cue: f64) -> u64 {
+    s[4+n*2] = kind
+    s[5+n*2] = cue
+    n+1
+}
+
+@export("hex_transport")
+@budget(max_heap_allocs = 0)
+fn main_transport(mut s: [f64], p: [f64], action: u32, now: f64, button: u32) -> u32 {
+    if p.len < SHOW_WORDS || s.len < 208 || !(p[15] >= 0.0 && p[15] <= 99.0) { return 0 }
+    if action == 0 {
+        s[0] = p[0]
+        s[1] = 0.0
+        s[2] = 0.0
+        s[3] = 0.0
+        return 0
+    }
+    let n = 0u64
+    if !(s[3] >= 0.0 && s[3] <= p[15]) { return 0 }
+    let index = s[3].to_u64()
+    let count = p[15].to_u64()
+    if action == 1 {
+        if s[1] != 0.0 || s[0] >= p[3] { return 0 }
+        s[1] = 1.0
+        s[2] = now-s[0]
+        n = main_queue(mut s,n,9.0,0.0)
+    } else if s[1] == 0.0 { return 0 }
+    else if action == 2 {
+        s[1] = 0.0
+        return main_queue(mut s,n,8.0,0.0).to_u32()
+    } else if action == 3 {
+        let elapsed = now-s[2]
+        s[0] = if elapsed < p[3] { elapsed } else { p[3] }
+    } else if action == 4 {
+        let k = EVENTS + index*5
+        if index >= count || button == 0 || p[k+3] != button.to_f64() { return 0 }
+        s[0] = p[k+4]
+        s[2] = now-s[0]
+    } else { return 0 }
+    // Drain edges, not frame numbers. Never lose a delivery; never play
+    // an explosion late if the tab missed the attack.
+    while index < count {
+        let k = EVENTS + index*5
+        if p[k] > s[0] { break }
+        let kind = p[k+1]
+        if kind < 5.0 || s[0]-p[k] < 107.0 { n = main_queue(mut s,n,kind,p[k+2]) }
+        index = index+1
+    }
+    s[3] = index.to_f64()
+    n = main_queue(mut s,n,10.0,0.0)
+    if s[0] >= p[3] {
+        s[1] = 0.0
+        n = main_queue(mut s,n,11.0,0.0)
+    }
+    n.to_u32()
+}

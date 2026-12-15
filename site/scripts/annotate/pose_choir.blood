@@ -1,0 +1,250 @@
+namespace puppet
+
+// Free orbit (stage units), seat on the membrane (Earth radii), then the
+// resting proportions, rim, prop and the angle and depth of the fused face.
+// Signed bias moves a singer's arrival in time without moving either contact.
+copy struct Seat {
+    sx: f64, sy: f64, tx: f64, ty: f64, r: f64, shape: f64,
+    red: f64, green: f64, blue: f64, prop: f64, bias: f64,
+    rise: f64, cant: f64, yaw: f64, third: f64, depth: f64, pitch: f64,
+}
+
+priv const SEATS: [Seat; 6] = [
+    Seat {
+        sx: -103.0, sy: -69.0, tx: -0.648, ty: -0.421, r: 0.347, shape: 0.857,
+        red: 1.0, green: 0.49, blue: 0.16, prop: 0.0, bias: 0.63,
+        rise: 1.163, cant: -0.18, yaw: -0.927, third: 0.682, depth: 0.689, pitch: -0.309,
+    },
+    Seat {
+        sx: -9.0, sy: -107.0, tx: -0.067, ty: -0.746, r: 0.318, shape: 0.781,
+        red: 0.43, green: 0.71, blue: 1.0, prop: 1.0, bias: 0.32,
+        rise: 1.062, cant: 0.18, yaw: -0.107, third: 0.0, depth: 0.192, pitch: -0.244,
+    },
+    Seat {
+        sx: 121.0, sy: 1.0, tx: 0.583, ty: -0.54, r: 0.344, shape: 0.922,
+        red: 0.97, green: 0.33, blue: 0.53, prop: 0.0, bias: -0.96,
+        rise: 1.168, cant: 0.15, yaw: 0.912, third: 0.0, depth: 0.583, pitch: -0.19,
+    },
+    Seat {
+        sx: 85.0, sy: 109.0, tx: 0.686, ty: 0.227, r: 0.369, shape: 0.815,
+        red: 0.95, green: 0.64, blue: 0.35, prop: 4.0, bias: 0.42,
+        rise: 1.139, cant: -0.184, yaw: 0.316, third: 0.967, depth: 0.176, pitch: 0.181,
+    },
+    Seat {
+        sx: -20.0, sy: 108.0, tx: 0.147, ty: 0.704, r: 0.347, shape: 0.968,
+        red: 0.58, green: 0.41, blue: 1.0, prop: 2.0, bias: -0.22,
+        rise: 1.144, cant: -0.082, yaw: 0.083, third: 0.0, depth: 0.294, pitch: 0.251,
+    },
+    Seat {
+        sx: -119.0, sy: 46.0, tx: -0.576, ty: 0.426, r: 0.381, shape: 0.841,
+        red: 0.23, green: 1.0, blue: 0.87, prop: 3.0, bias: -0.81,
+        rise: 1.239, cant: 0.142, yaw: -0.142, third: 0.858, depth: 0.097, pitch: -0.053,
+    },
+]
+
+// Every breath anticipates a note in the orchestra. A hand-edited Earth
+// can keep humming without advancing the score.
+priv fn melody(i: u32, beat: f64, still: bool) -> (f64, f64) {
+    let b = if still { 93.97 } else { beat }
+    let sing = 0.0
+    let inhale = 0.0
+    for j in 0..14 {
+        let note = timing.part(i, j.to_u32())
+        let age = b - note.at
+        if age < -0.7 || age > note.span { continue }
+        let u = age / note.span
+        let vowel = ramp(u, -0.024, 0.194) * fall(u, 0.738, 1.0)
+        sing = std.f64.max(sing, vowel * (0.92 + 0.08 * cos(age * 5.1)))
+        inhale = std.f64.max(inhale, bump(age, -0.17, 0.136))
+    }
+    (sing, inhale)
+}
+
+fn citizen(index: u32, p: Cast, voice: Voice, clock: Clock, cue: u32, hero: Face, earth: Earth) -> Face {
+    let s = SEATS[index.to_u64()]
+    let i = index.to_f64()
+    let t = clock.t
+    let beat = clock.beat
+    let after = clock.after
+    let hush = clock.hush
+    let closing_time = after - timing.DISMISSAL
+    let seed = 0.1417 * (i + 1.0)
+    let a: Face = std.Default.default()
+
+    // A pull travels round the chord. The first shared blink hides the
+    // instant at which all six smiles are installed.
+    let pull = p.mine
+    let wet = if closing_time >= 0.0 { 1.0 } else { pull + s.bias * pull * (1.0 - pull) }
+    let one = wet * (if clock.scored { ramp(beat, 102.73, 103.33) } else { 1.0 })
+    let mass = if closing_time >= 0.0 { 1.0 } else { std.f64.max(p.friends, p.together) }
+    let entry = easing.smooth(1.793 * mass - 0.142 * i)
+    if beat >= 63.0 && beat < 66.0 && p.friends == 0.0 && p.together > 0.0 {
+        entry = ramp(clock.ms - timing.downbeat(63.0) - 127.0 * i, -29.0, 312.0)
+    }
+    let free = 1.0 - wet
+    let turn = t * (0.816 + 0.18 * seed) + i * 1.76
+    let orbit = sin(turn)
+    let spin = cos(t * 0.68 + i * 1.89)
+    let sway = (1.0 - easing.unit(wet * 0.961)) * (1.0 - 0.73 * one)
+    let gather = 0.53 * p.near + 0.47 * p.merge
+    let close = 1.0 - 0.139 * gather
+    let song_beat = if beat < 0.0 { 64.0 + phase(2.1 * t, 24.0) } else { beat }
+    let (sing, breath) = melody(index, song_beat, clock.still)
+    let band = p.friends * (1.0 - p.space)
+    let song = sing * entry * sway * (1.0 - band) * (1.0 - hush)
+    let lilt = sin((song_beat + i * 0.51) * std.f64.PI) * gather * free
+    let reach = 1.0 - square(1.0 - entry)
+    let spread = easing.mix(1.016, 0.931, p.space)
+    // The free choir leaves a little air between six playable faces.
+    let angle = i * std.f64.PI / 3.0 - 2.442
+    let aim_x = easing.mix(easing.mix(s.sx * spread * close - 8.0 * gather, earth.x + s.tx * earth.r, wet),
+                    123.0 * cos(angle), band)
+    let aim_y = easing.mix(easing.mix(s.sy * spread * close + 4.0 * gather, earth.y + s.ty * earth.r, wet),
+                    111.0 * sin(angle) - 1.7, band)
+    let thrown = sin(std.f64.PI * entry) * 0.128
+
+    // A smile has gone missing. He looks at Undo before he answers.
+    let reluctant = index == 5
+    let delay = if reluctant { timing.ANSWER_DELAY } else { i * 6.0 }
+    let wait = phrase(after, 1261.0 + i * 81.0, 5916.0 + i * 27.0, 363.0)
+    let dissenter = if reluctant { phrase(after, 4110.0, 5518.0, 361.0) } else { 0.0 }
+    let inhale = dissenter * phrase(after, 4234.0, 5275.0, 302.0)
+    let caught = if reluctant { phrase(after, 5045.0, 6421.0, 129.0) } else { 0.0 }
+    let gulp = if reluctant { bump(after, 5294.0, 143.0) } else { 0.0 }
+    let noticed = if reluctant { 0.0 } else { phrase(after, 4663.0 + 45.0 * i, 6030.0 + 21.0 * i, 224.0) }
+    let no = if reluctant { phrase(after - delay, 6090.0, 6682.0, 155.0) } else { 0.0 }
+    let negative = no * sin((after - delay - 6092.0) / 86.0)
+    let held = phrase(beat, 95.77, 103.27, 1.27)
+    let chorus = ramp(beat, 102.11, 105.67) * (1.0 - hush)
+    let recoil = bump(beat, 99.34 + 0.219 * i, 0.71)
+    let shape_of_voice = timing.solo(index).vowel
+    let intake = breath * sway * (1.0 - band)
+    let gasp = phrase(beat, 96.16 + 0.124 * i, 103.03, 1.17)
+    let interest = phrase(beat, 64.14 + i * 0.18, 69.6, 1.1)
+    let tension = gasp * (1.0 - one)
+    let angular = 0.038 * sin(t * 3.6 + i) * free
+
+    a.x = easing.mix(earth.x + s.sx * 0.23, aim_x, reach) + ((8.0 * orbit + 2.44 * lilt) * sway -
+        1.23 * spin * wet) * entry - s.sy * thrown
+    a.x += -6.45 * inhale + 2.72 * gulp + 4.89 * caught - 13.0 * s.depth * s.yaw * wet
+    a.y = easing.mix(earth.y + s.sy * 0.23, aim_y, reach) + ((5.0 * spin - 3.71 * song + 1.85 * intake) * sway -
+        1.13 * orbit * wet) * entry + s.sx * thrown
+    a.y += -7.67 * inhale + 6.07 * gulp + 2.41 * caught
+    // Their shoulders give as soon as the tethers go taut. Open the
+    // aisle before he dives, then close it behind him over two beats.
+    let aisle = ramp(p.graft, 0.06, 1.0) * fall(pull, 0.32, 1.0)
+    if index == 1 { a.x -= 14.0 * aisle }
+    if index == 2 {
+        a.x += 24.0 * aisle
+        a.y += 11.0 * aisle
+    }
+    a.r = s.r * (87.0 + 14.0 * wet + 2.6 * clock.swell) * entry * (1.0 + 0.024 * song + 0.015 * gather +
+        0.094 * recoil - 0.044 * no)
+    a.r *= easing.mix(1.0, s.rise, wet) * (1.0 + 0.204 * inhale - 0.134 * gulp - 0.056 * caught)
+    a.fuse = wet
+    a.depth = wet * s.depth
+    a.resist = inhale - 0.69 * gulp
+    a.cord = ramp(p.graft, 0.08 * i, 0.531 + 0.084 * i)
+    a.song = song
+    a.live = easing.unit(wet * (0.881 + 0.063 * sin(i * 4.3)) + 0.083 * one)
+    a.opacity = easing.unit(entry)
+    a.stretch = 1.0 + 0.087 * song - 0.064 * intake - 0.084 * held + 0.031 * orbit * sway - (0.026 +
+        0.013 * spin) * clock.swell + 0.015 * wet * orbit + 0.056 * recoil
+    a.roll = easing.mix(0.152 * spin + s.tx * 0.117 + 0.058 * lilt - 0.087 * song * s.tx, s.cant +
+        0.041 * orbit, wet) + 0.052 * orbit * chorus - 0.112 * dissenter + 0.076 * negative
+    a.width = easing.mix(s.shape, 0.852, 0.61 * one)
+    a.role = s.prop
+    a.red = s.red
+    a.green = s.green
+    a.blue = s.blue
+    a.key = std.f64.atan2(s.sy, s.sx) + angular
+    a.seed = seed
+
+    let track_x = easing.tanh((hero.x - a.x) / 116.0)
+    let track_y = easing.tanh((hero.y - a.y) / 106.0)
+    // When he asks for a smile, one pair of pupils moves first.
+    a.gx = easing.mix(easing.mix(-s.tx, track_x, interest), 0.26 * spin, 0.66 * song) * (1.0 - one) + wait * track_x -
+        0.627 * dissenter + 0.94 * held * track_x
+    a.gy = easing.mix(easing.mix(-s.ty, track_y, interest), -0.36, 0.81 * song) * (1.0 - one) + wait * track_y +
+        0.474 * dissenter + 0.494 * held * track_y
+    if reluctant {
+        let glance = phrase(after, 3760.0, 5310.0, 168.0)
+        a.gy = easing.mix(a.gy, 0.926, glance)
+        a.gx = easing.mix(a.gx, -0.315, glance)
+        a.gx = easing.mix(a.gx, -0.918, phrase(after, 8164.0, 9407.0, 182.0))
+    }
+    a.gx = easing.mix(a.gx, -0.87, noticed)
+    a.gy = easing.mix(a.gy, (0.37 - s.ty) * 0.74, noticed)
+    // Eyes snap back to the host. The skull follows half a blink later.
+    let scared = if reluctant { phrase(after, 5073.0, 6524.0, 207.0) } else { 0.0 }
+    a.turn = easing.mix(a.gx, 0.893, scared) * 0.234 + 0.184 * negative + s.yaw * wet * (1.0 - 0.36 * noticed -
+        0.387 * song) + angular + 0.025 * sin(beat * 3.14) * chorus
+    a.pitch = -0.193 * song + 0.059 * intake + easing.mix(a.gy, -0.719, scared) * 0.156 + 0.063 * recoil -
+        0.063 * no + s.pitch * wet - 0.126 * inhale + 0.096 * gulp
+    a.gx = easing.mix(a.gx, 0.893, caught)
+    a.gy = easing.mix(a.gy, -0.719, caught)
+    a.pupil = 0.692 - 0.42 * one + 0.137 * orbit + 0.37 * dissenter - 0.259 * caught
+    let closing = blink(t, seed, clock.still) * (1.0 - chorus) * (1.0 - hush)
+    closing = std.f64.max(closing, bump(beat, 102.97, 0.31))
+    closing = std.f64.max(closing, bump(after, 1925.0 + 253.0 * i, 65.0))
+    closing = std.f64.max(closing, gulp)
+    closing = std.f64.max(closing, bump(after - delay, 6020.0, 67.0))
+    closing = std.f64.max(closing, bump(after - delay, 6905.0, 59.0))
+    let delighted = song * phrase(song_beat, 64.35, 94.3, 1.3) * (0.44 + 0.34 * spin)
+    let lid = 0.152 + 0.44 * delighted + 0.115 * orbit - 0.139 * tension - 0.081 * one + 0.266 * no +
+        0.127 * wait - 0.29 * inhale - 0.127 * caught
+    a.left = easing.mix(lid + 0.039 * spin, 1.0, closing)
+    a.right = easing.mix(lid, 1.0, closing)
+    a.squint = 0.027 + 0.054 * no + 0.208 * delighted
+    a.brows = easing.unit(1.0 - 1.191 * a.live + 0.176 * dissenter)
+    a.brow_l = 0.293 * orbit + 0.416 * song + 0.881 * dissenter + 0.21 * tension
+    a.brow_r = 0.21 * spin + 0.311 * song - 0.34 * no + 0.36 * tension
+    a.angle_l = -0.171 + 0.29 * orbit - 0.274 * tension - 0.29 * dissenter
+    a.angle_r = -0.211 + 0.28 * spin - 0.23 * tension
+    a.arch_l = 0.145
+    a.arch_r = 0.145
+    a.eyes = easing.mix(0.998 + 0.125 * spin + 0.113 * tension, (1.198 - 0.12 * s.third + 0.148 * spin +
+        0.083 * orbit), wet)
+    a.heavy = 0.833 + 0.25 * sin(i * 6.98)
+
+    let harmony = (0.385 + 0.252 * shape_of_voice) * song + 0.103 * intake + 0.284 * gasp
+    let speak = if cue == marks.ID_SPEAK || cue == marks.ID_CHANGE {
+        easing.tanh(0.823 * voice.force + 1.19 * voice.jaw)
+    } else { 0.0 }
+    let sync = easing.unit(one + 0.33 * chorus)
+    let waiting = 0.151 + 0.063 * orbit + 0.082 * interest
+    let answer = no * (0.17 + 0.37 * bump(after - delay, 6340.0, 108.0))
+    let urge = 0.586 * inhale * bump(after, 4860.0, 429.0) + 0.167 * gulp
+    a.open = easing.unit(easing.mix(waiting * mass, 0.062 + 0.143 * chorus + 0.64 * speak, sync) * (1.0 - hush) +
+        harmony + 0.094 * clock.swell * wet * (1.0 - chorus * 0.54) + 0.19 * recoil + answer + urge)
+    if cue == marks.ID_SPEAK { a.open *= 1.0 - voice.seal }
+    a.drop = wet * (0.076 + 0.39 * a.open)
+    a.wide = 0.375 + 0.421 * one + 0.121 * speak - 0.46 * no + 0.42 * song
+    a.round = 0.25 * tension + (0.57 - 0.493 * shape_of_voice) * song + 0.743 * no + 0.431 * dissenter
+    let joy = 0.724 + 0.164 * spin + 0.174 * interest + 0.211 * song
+    a.smile = easing.mix(joy - 1.34 * tension, 0.89, one) - 0.14 * hush - 0.98 * dissenter - 0.381 * caught
+    a.smirk = (0.32 * spin - 0.21) * sway
+    a.watch = s.third * ramp(wet, 0.416, 0.924) * (1.0 - 0.767 * closing)
+
+    if reluctant && closing_time >= -298.0 {
+        // He gets both feet under him before the room folds in. Settle
+        // onto the take-off point while the skin is still breathing.
+        let seat = ramp(closing_time, -287.0, -14.0)
+        let brace = bump(closing_time, 0.0, 104.0)
+        a.x = easing.mix(a.x, -60.43, seat)
+        a.y = easing.mix(a.y, 49.16, seat) + 2.42 * brace
+        a.stretch -= 0.071 * brace
+        a.opacity = fall(closing_time, 207.0, 481.0)
+        return a
+    }
+    if closing_time < 0.0 { return a }
+    let run = easing.glide(closing_time - 28.0 * i, 386.0 - i)
+    let pinch = sin(std.f64.PI * run)
+    a.stretch *= 1.0 + pinch * 0.383
+    a.roll -= (0.691 + s.ty * 0.441) * pinch
+    a.open = easing.unit(a.open + 0.716 * pinch)
+    a.r *= 1.0 - 0.918 * run
+    a.opacity = fall(run, 0.416, 0.925)
+    a.fuse *= 1.0 - run
+    a
+}

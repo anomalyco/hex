@@ -1,0 +1,64 @@
+// Orthographic projection in units of the head's vertical radius. The
+// equator and latitude lines, face, and elliptical orbits share a pivot.
+namespace studio
+
+fn sin(x: f32) -> f32 { std.f32.sin(x) }
+fn cos(x: f32) -> f32 { std.f32.cos(x) }
+
+@export("hex_project")
+@budget(max_heap_allocs = 0)
+fn project(mut out: [f32], yaw: f32, pitch: f32) -> u32 {
+    // Input is the resting position on the visible hemisphere. Fill in
+    // depth, pitch and finally yaw; a face may briefly look past camera.
+    if out.len % 3 != 0 { return 1 }
+    let ca = cos(yaw)
+    let sa = sin(yaw)
+    let cb = cos(pitch)
+    let sb = sin(pitch)
+    for i in 0..out.len / 3 {
+        let q = i * 3
+        let x = out[q] / 0.862
+        let y = out[q + 1]
+        let z = std.f32.sqrt(sat(1.0 - x * x - y * y))
+        let v = y * cb + z * sb
+        let d = z * cb - y * sb
+        out[q] = (x * ca + d * sa) * 0.862 * (1.0 - 0.112 * v)
+        out[q + 1] = v
+        out[q + 2] = d * ca - x * sa
+    }
+    0
+}
+
+// A standing fold and two travelling harmonics. The tissue turns
+// through the light like a ribbon microphone. At each section we know
+// the shape at the far edge, the sag of the middle and the leading
+// edge, so we only need trigonometry once per column.
+@export("hex_ribbon")
+@budget(max_heap_allocs = 0)
+fn ribbon(mut out: [f32], width: u32, t: f32, level: f32, eye: f32) -> u32 {
+    let n = width.to_u64()
+    if n < 2 || out.len % n != 0 || out.len < n * 2 { return 1 }
+    let rows = out.len / n
+    let gain = 0.88 + 0.28 * level
+    for j in 0..n {
+        let x = 2.0 * j.to_f32() / (n - 1).to_f32() - 1.0
+        let d = std.f32.sqrt(0.003 + x * x)
+        let edge = 1.0 - sq(sq(x))
+        let a = d * 10.91 - 1.51 * t + x * 2.86 + eye * 0.58
+        let b = x * 7.26 + 0.73 * t + 0.36 * sin(a)
+        let span = 0.091 * sin(a) + 0.048 * sin(1.92 * a + b) - 0.037 * sin(b + 1.07)
+        let roll = 0.72 * sin(0.87 * a - 0.41 * b) + 0.47 * cos(b * 1.52)
+        let curl = 0.063 * sin(a - b) - 0.048 * sin(2.1 * a + b)
+        let shear = 0.126 * cos(1.12 * a + 0.86 * b)
+        let treble = (0.004 + 0.013 * level) * sin(3.11 * a + 1.27 * b)
+        let centre = -0.03 * x + 0.021 * eye + 0.033 * sin(b)
+        for i in 0..rows {
+            let v = 2.0 * i.to_f32() / (rows - 1).to_f32() - 1.0
+            let bend = 1.0 - v * v
+            let fold = curl * bend + shear * v * bend + roll * v * 0.087
+            let carrier = span * (0.66 + 0.34 * bend) + treble * (bend - v)
+            out[n * i + j] = edge * (centre + carrier * gain + fold)
+        }
+    }
+    0
+}

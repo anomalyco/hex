@@ -1,0 +1,236 @@
+namespace studio
+
+// Choose the simultaneous changes from a single comparison of two prints.
+// In particular, never borrow a dot that belongs to a different typeface.
+@export("hex_layout_revision")
+@budget(max_heap_allocs = 0)
+fn layout_revision(mut out: [f64], before: u32, after: u32, metal: u32, quiet: u32) -> u32 {
+    if out.len < 11 { return 1 }
+    let diff = before ^ after
+    let replace = (diff & marks.RETRO) != 0
+    let lettering = replace || (diff & marks.NAME) != 0
+    let style = (diff & (marks.PRINT | marks.ECHO)) != 0 || (metal == 0 && (diff & marks.CHROME) != 0)
+    let pass = !replace && quiet == 0 && (diff & marks.NAME) != 0 &&
+        (before & after & marks.TYPO) != 0 && ((before | after) & marks.CHROME) == 0
+    let swap = (diff & marks.TYPO) != 0
+    let solved = (after & marks.TYPO) != 0
+    let button = (diff & marks.BUTTON) != 0
+    let resize = (diff & marks.HUGE) != 0
+    let strike = button && (after & marks.BUTTON) != 0 && !replace && !resize
+    let prop = !replace && (diff & (marks.SPACE | marks.FRIENDS)) == 0 &&
+        (diff & (marks.NAME | marks.SOLID | marks.SHADES)) != 0
+    let blurb = replace || (diff & (marks.HOW | marks.STEPS | marks.EXAMPLE)) != 0
+    out[0] = if lettering { 1.0 } else if style { 2.0 } else { 0.0 }
+    out[1] = layout.flag(pass)
+    out[2] = layout.flag((after & marks.NAME) == 0)
+    out[3] = layout.flag(swap)
+    out[4] = layout.flag(!lettering && quiet == 0)
+    out[5] = layout.flag(solved)
+    out[6] = layout.flag(solved && !lettering)
+    out[7] = layout.flag(prop)
+    // Shift, centre, strike, resize or stay put.
+    out[8] = if strike { if quiet == 0 { 3.0 } else { -1.0 } }
+        else if resize && quiet == 0 { 4.0 }
+        else { layout.flag(button || resize || replace) }
+    out[9] = if swap { 269.0 } else { 42.0 }
+    out[10] = layout.flag(blurb)
+    0
+}
+
+// Keep the departing baseline and its replacement on complementary clips.
+// A full stop which isn't being carried in lands a fraction later.
+@export("hex_layout_line")
+@budget(max_heap_allocs = 0)
+fn layout_line(mut out: [f64], incoming: u32, order: u32, x: f64, y: f64, left: f64, top: f64) -> u32 {
+    if out.len < 322 { return 1 }
+    let delay = 41.0 + 70.0 * order.to_f64()
+    let enter = incoming != 0
+    layout.track(mut out, 0, 54, 422.0, delay, 10)
+    out[8] = x - left
+    out[9] = y - top
+    for i in 0..54 {
+        let f = easing.glide(i.to_f64() / 53.0, 1.0)
+        let dy = (if enter { 1.0 - f } else { -f }) * 88.0
+        let seam = 116.0 - 132.0 * f
+        let low = if enter { 92.0 + 21.0 * easing.smooth((f - 0.678) / 0.302) } else { seam }
+        let high = if enter { seam + 2.0 } else { 1.0 + 14.0 * easing.smooth(f * 4.0) }
+        let at = 10 + i * 4
+        out[at] = if enter { easing.smooth((f - 0.192) / 0.584) } else { 1.0 - easing.smooth(f / 0.633) }
+        out[at+1] = dy
+        out[at+2] = std.f64.max(-4.0, high - dy)
+        out[at+3] = std.f64.max(-13.0, 100.0 - low + dy)
+    }
+    if enter {
+        let stop = easing.spring(0.314, 0.29)
+        layout.track(mut out, 1, 32, 314.0, delay + 283.0, 226)
+        for i in 0..32 {
+            let t = i.to_f64() * stop.span / 31.0
+            let u = easing.settle(stop, t)
+            let at = 226 + i * 3
+            out[at] = easing.fade(t)
+            out[at+1] = (u - 1.0) * 0.24
+            out[at+2] = 0.58 + u * 0.42
+        }
+    }
+    0
+}
+
+// The centres of the two outlines, in em units relative to the baseline.
+priv fn layout_mark(x: f64, y: f64, h: f64, em: f64, stem: bool) -> layout.Box {
+    if stem {
+        layout.Box { x: x + em * 0.1135, y: y + h * 0.5 - em * 0.3175, w: em * 0.099, h: em * 0.105 }
+    } else {
+        layout.Box { x: x + em * 0.1578, y: y + h * 0.5 + em * 0.2952, w: em * 0.1543, h: em * 0.1534 }
+    }
+}
+
+// Carry the same piece of type from the corrected i to the stop in Speak.
+// On Undo, retrace the arc in reverse, including the squash on impact.
+@export("hex_layout_pass")
+@budget(max_heap_allocs = 0)
+fn layout_pass(mut out: [f64], reverse: u32, vw: f64, left: f64, top: f64,
+    ax: f64, ay: f64, ah: f64, aem: f64, bx: f64, by: f64, bh: f64, bem: f64) -> u32 {
+    if out.len < 566 { return 1 }
+    let back = reverse != 0
+    let a = layout_mark(ax, ay, ah, aem, !back)
+    let b = layout_mark(bx, by, bh, bem, back)
+    let size = std.f64.max(a.h, b.h)
+    let bow = std.f64.min(vw - std.f64.max(a.x, b.x) - size, size * 1.629)
+    layout.track(mut out, 0, 80, 704.0, 0.0, 6)
+    out[4] = a.x - left
+    out[5] = a.y - top
+    for i in 0..80 {
+        let time = i.to_f64() / 79.0
+        let t = if back { 1.0 - time } else { time }
+        let u = easing.glide(t - 0.035, 0.796)
+        let jump = 4.0 * u * (1.0 - u)
+        let hit = 0.28 * layout.sine(easing.glide(t - 0.756, 0.231))
+        let k = if back { 1.0 - u } else { u }
+        let x = easing.mix(a.x, b.x, k) + bow * layout.sine(u)
+        let y = easing.mix(a.y, b.y, k) - size * jump * 2.78
+        let w = easing.mix(a.w, b.w, k)
+        let h = easing.mix(a.h, b.h, k)
+        let at = 6 + i * 7
+        out[at] = x - a.x
+        out[at+1] = y - a.y + hit * h * 0.5
+        out[at+2] = w * (1.0 + hit) / 24.0
+        out[at+3] = h / (1.0 + hit) / 24.0
+        layout.heat(mut out, at+4, easing.smooth(u * 4.0) * easing.smooth((1.0 - u) * 3.0))
+    }
+    0
+}
+
+// Trade places on separate tracks. Use the unrotated advances; integer
+// offsets leave the two serifs touching on small screens.
+@export("hex_layout_spell")
+@budget(max_heap_allocs = 0)
+fn layout_spell(mut out: [f64], span: f64, a: f64, b: f64, stem: u32, correcting: u32) -> u32 {
+    if out.len < 1166 { return 1 }
+    layout.track(mut out, 0, 65, 596.0, 55.0, 12)
+    layout.track(mut out, 1, 65, 596.0, 55.0, 337)
+    layout.track(mut out, 2, 72, 748.0, 55.0, 662)
+    for i in 0..65 {
+        let t = i.to_f64() / 64.0
+        let cross = easing.smooth((t - 0.244) / 0.494)
+        let up = easing.glide(t, 0.402) * (1.0 - easing.glide(t - 0.528, 0.388))
+        let arc = layout.sine(cross)
+        let land = layout.sine(easing.glide(t - 0.775, 0.224))
+        for glyph in 0..2 {
+            let first = glyph == 0
+            let distance = if first { -(span - a) } else { span - b }
+            let high = glyph == stem.to_u64()
+            let sign = if high { -1.0 } else { 1.0 }
+            let angle = sign * (if correcting != 0 { 1.0 - cross } else { cross })
+            let y = if high { -0.49 * up - 0.051 * arc } else { 0.054 * up + 0.017 * arc }
+            let at = 12 + glyph * 325 + i * 5
+            out[at] = distance * (1.0 - cross)
+            out[at+1] = y + (if high { 0.042 } else { 0.037 }) * angle + 0.024 * land
+            out[at+2] = 6.0 * angle + sign * (if correcting != 0 { 10.0 } else { -10.0 }) * up * (1.0 - 2.0 * cross)
+            out[at+3] = 1.0 - 0.045 * up + 0.022 * land
+            out[at+4] = 1.0 - 0.045 * up - 0.052 * land
+        }
+    }
+    for i in 0..72 {
+        let u = i.to_f64() / 71.0
+        let toss = easing.glide(u - 0.193, 0.307) * (1.0 - easing.glide(u - 0.489, 0.429))
+        let pull = 0.065 * layout.sine(easing.glide(u - 0.046, 0.259))
+        let land = 0.24 * layout.sine(easing.glide(u - 0.885, 0.115))
+        let at = 662 + i * 7
+        out[at] = 0.059 * layout.sine(2.0 * u) * toss
+        out[at+1] = pull - 0.226 * toss + 0.025 * land
+        out[at+2] = 1.0 + land - 0.061 * toss
+        out[at+3] = 1.0 / (1.0 + land) + 0.073 * toss
+        layout.heat(mut out, at+4, toss)
+    }
+    0
+}
+
+// A different cut of the same words keeps the actual lines, period and
+// hit target. Project the new print into the current on-screen bounds.
+// The next tap can interrupt anywhere, including on the first frame.
+priv fn layout_restyle(mut out: [f64], a: layout.Box, b: layout.Box) -> u32 {
+    if out.len < 132 || a.w <= 0.0 || a.h <= 0.0 || b.w <= 0.0 || b.h <= 0.0 {
+        out[0] = 0.0
+        return 0
+    }
+    let span = std.f64.max(269.0, (a.w - b.w).abs() * 2.18)
+    layout.track(mut out, 0, 32, span, 0.0, 4)
+    for i in 0..32 {
+        let u = 1.0 - easing.glide(i.to_f64(), 31.0)
+        let j = 4 + i * 4
+        out[j] = u * (a.x - b.x)
+        out[j + 1] = u * (a.y - b.y)
+        out[j + 2] = 1.0 + u * (a.w / b.w - 1.0)
+        out[j + 3] = 1.0 + u * (a.h / b.h - 1.0)
+    }
+    0
+}
+
+// Untouched pieces slide from their old positions; a remounted key
+// aligns its centre. The browser fades the two text runs within that slot.
+@export("hex_layout_shift")
+@budget(max_heap_allocs = 0)
+fn layout_shift(mut out: [f64], mode: u32) -> u32 {
+    if out.len < 100 { return 1 }
+    let a = layout.box(out, 0)
+    let b = layout.box(out, 4)
+    if mode == 3 { return layout_restyle(mut out, a, b) }
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    if mode == 1 {
+        dx += (a.w - b.w) * 0.5
+        dy += (a.h - b.h) * 0.5
+    } else if dx.abs() + dy.abs() <= 0.3 {
+        out[0] = 0.0
+        return 0
+    }
+    let span = if mode == 1 { 0.436 } else { 0.37 }
+    let slide = easing.spring(span, 0.0)
+    layout.track(mut out, 0, 32, span * 1000.0, 0.0, 4)
+    for i in 0..32 {
+        let t = i.to_f64() * span / 31.0
+        let k = 1.0 - easing.settle(slide, t)
+        let at = 4 + 2 * i
+        out[at] = dx * k
+        out[at+1] = dy * k
+    }
+    0
+}
+
+@export("hex_layout_play")
+@budget(max_heap_allocs = 0)
+fn layout_play(mut out: [f64], ms: f64, playing: u32, reduced: u32) -> u32 {
+    if out.len < 8 { return 1 }
+    let after = if playing != 0 { ms - timing.cut() } else { -1.0 }
+    let drawing = if reduced != 0 { after >= 4260.0 && after < 5492.0 }
+        else { after >= 3700.0 && after < 5920.0 }
+    out[0] = after
+    out[1] = layout.flag(after >= 1830.0 && after < 7000.0)
+    out[2] = layout.flag(drawing)
+    out[3] = 4260.0
+    out[4] = 7.0
+    out[5] = 634.0
+    out[6] = 0.91
+    out[7] = -1.5
+    0
+}

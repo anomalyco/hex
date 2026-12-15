@@ -1,0 +1,64 @@
+namespace hexsfx
+
+// Leave transient room for hand-played strings above the score. The
+// wave shaper belongs only on the effects path, after the speech pocket.
+@export("hex_sound_console")
+fn sound_console(mut settings: [f64], mut curve: [f32], sr: f64) {
+    if settings.len < 13 || curve.len < 4097 || !(sr >= 8000.0 && sr <= 192000.0) { return }
+    settings[0] = std.f64.pow(10.0, 0.81 / 20.0)
+    settings[1] = 2.0
+    settings[2] = 2150.0
+    settings[3] = 0.95
+    // Fibre loop, low pass, follow slew and the two pencil releases.
+    settings[4] = 0.04
+    settings[5] = foley.frames(foley.FIBRE, sr).to_f64() / sr - 0.04
+    settings[6] = 3100.0
+    settings[7] = 0.72
+    settings[8] = 0.016
+    settings[9] = 0.007
+    settings[10] = 0.034
+    settings[11] = 0.008
+    settings[12] = 0.05
+    for i in 0..4097 {
+        let x = (i.to_f64() / 2048.0 - 1.0) / 0.82
+        let e = std.f64.exp(2.0 * x)
+        curve[i] = (0.82 * ((e - 1.0) / (e + 1.0))).to_f32()
+    }
+}
+
+@export("hex_sound_fade")
+fn sound_fade(mut dst: [f64], now: f64, score: u32) {
+    if dst.len < 2 { return }
+    if score != 0 {
+        dst[0] = now + 0.026
+        dst[1] = now + 0.029
+    } else {
+        dst[0] = now + 0.014
+        dst[1] = dst[0] + 0.002
+    }
+}
+
+// The score may finish rendering after play was requested. Advance by
+// the elapsed wall time once, then keep everything on the audio clock.
+@export("hex_sound_music")
+fn sound_music(mut dst: [f64], ms: f64, requested: f64, ready: f64, now: f64, duck_at: f64, seconds: f64) -> u32 {
+    let t = if ready == requested { ms } else { ms + ready - requested }
+    if dst.len < 4 || t >= timing.cut() { return 0 }
+    dst[0] = t
+    dst[1] = std.f64.max(0.0, t - timing.BEGIN) / 1000.0
+    dst[2] = now + 0.095
+    dst[3] = duck_at + seconds - now
+    1
+}
+
+@export("hex_sound_duck")
+fn sound_duck(mut dst: [f64], pos: f64, origin: f64, now: f64, seconds: f64, ensemble: u32) -> u32 {
+    if dst.len < 4 || seconds < 0.02 { return 0 }
+    let time = pos + (now - origin) * 1000.0
+    dst[0] = if time < 20300.0 { 0.77 } else if time < 33900.0 { 0.7 }
+        else if ensemble != 0 { 0.756 } else { 0.56 }
+    dst[1] = now + 0.077
+    dst[2] = now + std.f64.max(0.09, seconds - 0.14)
+    dst[3] = now + seconds + 0.114
+    1
+}

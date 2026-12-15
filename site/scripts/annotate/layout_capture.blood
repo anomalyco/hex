@@ -1,0 +1,213 @@
+namespace studio
+
+// Coordinate reads arrive together (x,y,width,height) after one browser reflow.
+@export("hex_layout_targets")
+@budget(max_heap_allocs = 0)
+fn layout_targets(mut boxes: [f64], sx: f64, sy: f64) -> u32 {
+    if boxes.len % 4 != 0 { return 1 }
+    for i in 0..boxes.len / 4 {
+        boxes[4*i] = boxes[4*i] + sx
+        boxes[4*i+1] = boxes[4*i+1] + sy
+    }
+    0
+}
+
+// Zero keeps the live editable as the tracking target. Synthetic targets
+// measure the letter pair, studio, work area, or strip beside the face.
+@export("hex_layout_source")
+fn layout_source(part: u32, id: u32) -> u32 {
+    if id == marks.ID_TYPO { return 1 }
+    if part == marks.PART_ALL {
+        if id == marks.ID_SUN || id == marks.ID_MOUNTAINS ||
+            id == marks.ID_GRASS || id == marks.ID_LIKENESS { return 2 }
+        return 3
+    }
+    if part == marks.PART_TITLE || part == marks.PART_LINK || part == marks.PART_COPY ||
+        part == marks.PART_FACE || part == marks.PART_EARTH || part == marks.PART_GUEST { return 0 }
+    4
+}
+
+@export("hex_layout_region")
+@budget(max_heap_allocs = 0)
+fn layout_region(mut boxes: [f64], source: u32, id: u32, vw: f64, vh: f64) -> u32 {
+    if boxes.len < 8 { return 1 }
+    let b = layout.box(boxes, 0)
+    let rect = if source == 1 {
+        layout.Box { x: b.x, y: b.y + b.h * 0.152, w: b.w, h: b.h * 0.71 }
+    } else if source == 2 {
+        layout.viewfinder(b, id, vw, vh)
+    } else if source == 3 {
+        layout.Box { x: b.w * 0.066, y: b.y + b.h * 0.11, w: b.w * 0.868, h: b.h * 0.78 }
+    } else {
+        let w = std.f64.max(28.0, (boxes[6] - layout.right(b)) * 0.49)
+        layout.Box { x: layout.right(b) + 0.31 * w, y: b.y + b.h * 0.27, w, h: b.h * 0.43 }
+    }
+    layout.put(mut boxes, 0, rect)
+    0
+}
+
+@export("hex_layout_vista")
+@budget(max_heap_allocs = 0)
+fn layout_vista(mut out: [f64], w: f64, h: f64, vw: f64, vh: f64) -> u32 {
+    if out.len < 4 { return 1 }
+    let horizon = layout.vista(w, h, vw, vh)
+    out[0] = layout.flag(horizon.narrow)
+    out[1] = horizon.x
+    out[2] = horizon.y
+    out[3] = horizon.r
+    0
+}
+
+@export("hex_layout_edition")
+@budget(max_heap_allocs = 0)
+fn layout_edition(mut out: [f64], looks: u32) -> u32 {
+    if out.len < 22 { return 1 }
+    let site = layout.box(out, 0)
+    let root = layout.box(out, 4)
+    layout.camera(mut out, site, root, looks, 1.0, true)
+    0
+}
+
+// Reuse the seven measured boxes for the print plan. A stroke can be
+// present but empty: it still requests all contextual layers in its crop.
+@export("hex_layout_snapshot")
+@budget(max_heap_allocs = 0)
+fn layout_snapshot(mut out: [f64], points: [f64], part: u32, id: u32, looks: u32,
+    metal: u32, guest: u32, stroke: u32, reduced: u32, vw: f64, dpr: f64, sx: f64, sy: f64) -> u32 {
+    if out.len < 45 || points.len % 2 != 0 { return 1 }
+    let page = layout.Page { site: layout.box(out, 0), title: layout.box(out, 8),
+        blurb: layout.box(out, 12), link: layout.box(out, 16), head: layout.box(out, 20) }
+    let word = layout.box(out, 24)
+    let typo = id == marks.ID_TYPO
+    let box = if typo { page.title } else { layout.box(out, 4) }
+    let frame = layout.crop(page, box, part, vw, points, sx, sy)
+    layout.camera(mut out, page.site, frame, looks, dpr, false)
+    let k = out[6]
+    layout.put(mut out, 22, layout.Box { x: (word.x - frame.x) * k, y: (word.y - frame.y) * k,
+        w: word.w * k, h: word.h * k })
+
+    // The transparent Earth plate keeps the original ink density and
+    // centre. It travels with the actor, independently of the thumbnail.
+    let size = box.w * 2.5
+    let orbit = id == marks.ID_PLANET && reduced == 0 && size >= 1.0
+    if orbit {
+        let b = layout.Box { x: box.x - (size - box.w) * 0.5, y: box.y - (size - box.h) * 0.5, w: size, h: size }
+        let pixels = std.f64.min(640.0, std.f64.ceil(size * dpr))
+        layout.put(mut out, 26, b)
+        layout.raster(mut out, 30, b, pixels, pixels, pixels / size)
+    }
+
+    let retro = (looks & marks.RETRO) != 0
+    let context = stroke != 0 || part == marks.PART_ALL || part == marks.PART_GROUND
+    let portrait = context || part == marks.PART_FACE || part == marks.PART_EARTH
+    let rescued = guest != 0 && (part == marks.PART_GUEST || part == marks.PART_TITLE)
+    let chrome = part == marks.PART_TITLE && metal != 0 && (looks & marks.CHROME) != 0
+    out[35] = layout.flag(retro)
+    out[36] = layout.flag(portrait)
+    out[37] = layout.flag(portrait || rescued || chrome)
+    out[38] = layout.flag(context || rescued)
+    out[39] = layout.visible(page.title, frame, marks.PART_TITLE, part, context || rescued)
+    out[40] = layout.visible(page.blurb, frame, marks.PART_COPY, part, context)
+    out[41] = layout.visible(page.link, frame, marks.PART_LINK, part, context)
+    out[42] = layout.flag(retro && context)
+    out[43] = layout.flag(typo)
+    out[44] = if orbit { 2.0 } else { layout.flag(id == marks.ID_PLANET) }
+    0
+}
+
+// A text node's baseline and angle are common to every measured range.
+// Per word: Range box and advance in, centre and two left edges out.
+@export("hex_layout_type")
+@budget(max_heap_allocs = 0)
+fn layout_type(mut out: [f64], ascent: f64, descent: f64, em: f64, a: f64, b: f64) -> u32 {
+    if out.len < 4 || (out.len - 4) % 5 != 0 { return 1 }
+    let measured = (ascent - descent) * 0.5
+    let base = if measured == 0.0 || measured != measured { 0.33 * em } else { measured }
+    let underline = layout.cy(layout.box(out, 0)) + base * 1.46
+    out[0] = base
+    out[1] = std.f64.atan2(b, a)
+    out[2] = base + em * 0.048
+    out[3] = underline
+    for i in 0..(out.len - 4) / 5 {
+        let j = 4 + 5*i
+        let r = layout.box(out, j)
+        let left = -out[j+4] * 0.5
+        out[j] = layout.cx(r)
+        out[j+1] = layout.cy(r)
+        out[j+2] = left
+        out[j+3] = left + em * 0.042
+    }
+    0
+}
+
+@export("hex_layout_key")
+fn layout_key(mut out: [f64], w: f64, h: f64) -> u32 {
+    if out.len < 10 { return 1 }
+    let b = layout.box(out, 0)
+    layout.put(mut out, 0, layout.Box { x: b.x, y: b.y, w: b.w - 5.0, h: b.h - 5.0 })
+    layout.put(mut out, 4, layout.Box { x: b.x + 5.0, y: b.y + 5.0, w: b.w - 10.0, h: b.h - 10.0 })
+    out[8] = w / 24.0
+    out[9] = h / 24.0
+    0
+}
+
+@export("hex_layout_tape")
+fn layout_tape(mut out: [f64]) -> u32 {
+    if out.len < 10 { return 1 }
+    let b = layout.box(out, 0)
+    layout.put(mut out, 0, layout.Box { x: b.x + 2.0, y: b.y + 2.0, w: b.w - 4.0, h: b.h - 4.0 })
+    layout.put(mut out, 4, layout.Box { x: b.x + 31.0, y: b.y, w: b.w - 62.0, h: b.h })
+    out[8] = b.x - 10.0
+    out[9] = 23.0
+    0
+}
+
+// A contact cell carries the exact image placement for replay, its paper
+// clip, and the numbered margin. Read both aspects before replacing either.
+priv fn layout_cell(mut out: [f64], i: u64, x: f64, y: f64, w: f64, h: f64) {
+    let scale = std.f64.min((w - 82.0) / out[i], h / out[i+1])
+    let a = out[i] * scale
+    let b = out[i+1] * scale
+    layout.put(mut out, i, layout.Box { x: x + 25.0 + (w - a) * 0.5, y: y + 8.0 + (h - b) * 0.5, w: a, h: b })
+    layout.put(mut out, i+4, layout.Box { x: x + 9.0, y: y + 8.0, w: w - 18.0, h })
+    out[i+8] = x + 39.0
+    out[i+9] = y + 40.0
+    out[i+10] = y + 41.0
+}
+
+@export("hex_layout_contact")
+@budget(max_heap_allocs = 0)
+fn layout_contact(mut out: [f64]) -> u32 {
+    if out.len < 3 || (out.len - 3) % 11 != 0 { return 1 }
+    let n = (out.len - 3) / 11
+    out[2] = layout.flag(n == 1)
+    if n == 1 {
+        out[0] = out[3]
+        out[1] = out[4]
+        let cell = layout.Box { x: 0.0, y: 0.0, w: out[0], h: out[1] }
+        layout.put(mut out, 3, cell)
+        return 0
+    }
+    let width = 1120.0
+    let y = 0.0
+    for row in 0..(n + 1) / 2 {
+        let i = 3 + row * 22
+        let pair = row * 2 + 1 < n
+        let a = out[i] / out[i+1]
+        let b = if pair { out[i+11] / out[i+12] } else { 0.0 }
+        let h = std.f64.min(471.0, std.f64.max(243.0, layout.round(width / (a + b))))
+        let cut = if b > 0.0 { layout.round(width * std.f64.max(0.29, std.f64.min(0.71, a / (a+b)))) } else { width }
+        layout_cell(mut out, i, 0.0, y, cut, h)
+        if pair { layout_cell(mut out, i+11, cut, y, width - cut, h) }
+        y += h + 16.0
+    }
+    out[0] = width
+    out[1] = y
+    0
+}
+
+@export("hex_layout_attachment")
+fn layout_attachment(delay: f64, budget: f64, reduced: u32) -> f64 {
+    let available = budget - delay
+    if reduced == 0 && available >= 215.0 { available } else { 0.0 }
+}

@@ -1,0 +1,155 @@
+// All control decisions for the two pairs of hands. A browser resource
+// (pointer capture, open sheet, pending timer) is sampled, never retained.
+namespace annotator
+
+// Persistent state of one performance (u32 slots).
+const PHASE: u64 = 0
+const TUTORIAL: u64 = 1
+const OFFERED: u64 = 2
+const COUNT: u64 = 3
+const INTRODUCED: u64 = 4
+const PRESS: u64 = 5
+const SIZE: u64 = 6
+
+const READY: u32 = 0
+const RECORD: u32 = 1
+const REVIEW: u32 = 2
+const SENDING: u32 = 3
+const OFFER: u32 = 4
+const PLAYING: u32 = 5
+
+// Snapshot order matches context() on the page.
+const SCORE: u32 = 1
+const PAUSED: u32 = 2
+const SHEET: u32 = 4
+const INSPECTING: u32 = 8
+const CHOOSING: u32 = 16
+const DESTINATION: u32 = 32
+const HELD: u32 = 64
+const TAKE: u32 = 128
+const PRINT: u32 = 256
+const DELIVERY: u32 = 512
+const STOPPED: u32 = 1024
+const RECEIPT: u32 = 2048
+const SESSION: u32 = 4096
+const FINISHED: u32 = 8192
+const UNDO: u32 = 16384
+const REDO: u32 = 32768
+const HIDDEN: u32 = 65536
+const MENU: u32 = 131072
+const HELP: u32 = 262144
+
+fn has(flags: u32, mask: u32) -> bool { (flags & mask) != 0 }
+fn flag(set: bool, mask: u32) -> u32 { if set { mask } else { 0 } }
+
+// One housing stays put while the live action, keyboard equivalent and
+// audience change. The tutorial shows its real close-up and real buttons.
+fn controls(mut s: [u32], mut out: [u32], phase: u32, ctx: u32, page: u32) {
+    let ready = phase == READY
+    let record = phase == RECORD
+    let review = phase == REVIEW
+    let sending = phase == SENDING
+    let offer = phase == OFFER
+    let done = has(ctx,FINISHED)
+    let guided = has(ctx,SCORE)
+    let lesson = s[TUTORIAL] != 0
+    let auto = has(ctx,DESTINATION)
+    let manual = done && ready
+    let sent = manual && has(ctx,RECEIPT)
+    let choir = has(page,marks.FRIENDS) && !has(page,marks.SPACE | marks.RETRO)
+    s[PHASE] = phase
+
+    // Visibility, in DOM binding order.
+    out[0] = flag(!lesson,1) | flag(!lesson,2) | flag(ready,4)
+        | flag(record && !guided,8) | flag(record && (!guided || lesson),16)
+        | flag(review || sending,32) | flag(review || offer,64) | flag(review,128)
+        | flag(review && (!lesson || has(page,marks.BUTTON)),256)
+        | flag(offer && !lesson,512) | flag(offer,1024) | flag(!review && !sending,2048)
+        | flag(guided,4096) | flag(sent,8192) | flag(sent && has(ctx,SESSION) && !auto,16384)
+        | flag(done && auto,32768) | flag(manual,65536) | flag(manual,131072)
+        | flag(done && has(ctx,UNDO | REDO),262144)
+        | flag(manual && !has(page,marks.SPACE | marks.FRIENDS | marks.RETRO),524288)
+    out[1] = flag(!ready,1) | flag(sending && !guided,2) | flag(!done || !has(ctx,UNDO),4)
+        | flag(!has(ctx,REDO) || record || review || sending,8)
+    out[2] = flag(done,1) | flag(lesson,2) | flag(guided && !lesson,4)
+        | flag(guided,8) | flag(manual,16) | flag(has(page,marks.RETRO),32)
+    out[3] = if ready && !done { 1 } else if record && !guided { 2 }
+        else if review { 3 } else if offer { 4 } else { 0 }
+    out[4] = if review { if lesson { 5 } else { 4 } } else if !ready { 0 }
+        else if !done { 1 } else if choir { 3 } else { 2 }
+}
+
+// Guided presses always advance a single programmed action. A Send while
+// Choose is pulsing opens the picker, even when hit before the close-up.
+// 0: pass through, 1: consume, 2: reveal rule, 3: save, 4: send, 5: choose.
+fn press(ctx: u32, hit: u32, next: u32) -> u32 {
+    if !has(ctx,SCORE) || hit == 0 { return 0 }
+    if has(ctx,PAUSED) || next == 0 { return 1 }
+    if hit != 1 && !(hit == 2 && (next == 5 || has(ctx,CHOOSING))) { return 1 }
+    if next == 2 { return 2 }
+    if next == 3 { return 3 }
+    if has(ctx,CHOOSING) || next == 4 { return 4 }
+    if next == 5 { return 5 }
+    1
+}
+
+// Input observed at the DOM boundary. Commands name effects, never elements.
+const ESCAPE: u32 = 1
+const ENTER: u32 = 2
+const SPACE: u32 = 3
+const QUESTION: u32 = 4
+const F9: u32 = 5
+const KEY_S: u32 = 6
+const KEY_Z: u32 = 7
+const KEY_V: u32 = 8
+const SHIFT: u32 = 1
+const CTRL: u32 = 2
+const META: u32 = 4
+const ALT: u32 = 8
+const BARE: u32 = 16
+const IGNORE: u32 = 32
+const NEXT: u32 = 64
+
+const NONE: u32 = 0
+const CONSUME: u32 = 1
+const TOGGLE: u32 = 2
+const CLICK_NEXT: u32 = 3
+const SHORTCUT: u32 = 4
+const STEP_BACK: u32 = 5
+const STEP_FORWARD: u32 = 6
+const PASTE: u32 = 7
+const SEND: u32 = 8
+const RESUME: u32 = 9
+const HIDE: u32 = 10
+const CLOSE: u32 = 11
+const CANCEL: u32 = 12
+const REPLY: u32 = 13
+
+fn key(ctx: u32, k: u32, mods: u32) -> u32 {
+    if k == ESCAPE && has(ctx,MENU) { return HIDE }
+    if has(mods,IGNORE) { return NONE }
+    let shift = has(mods,SHIFT)
+    let alt = has(mods,ALT)
+    let command = has(mods,META | CTRL)
+    let bare = has(mods,BARE)
+    let record = k == F9 || alt && shift && k == KEY_S
+    let undo = command && !alt && k == KEY_Z
+    if has(ctx,SCORE) {
+        if undo { return CONSUME }
+        if record || k == ESCAPE || k == SPACE && bare { return TOGGLE }
+        if k == ENTER && bare {
+            return if has(mods,NEXT) && !has(ctx,PAUSED) { CLICK_NEXT } else { TOGGLE }
+        }
+        return NONE
+    }
+    if has(ctx,SHEET) && !has(ctx,INSPECTING) { return NONE }
+    if k == ESCAPE { return if has(ctx,INSPECTING) { CLOSE } else { CANCEL } }
+    if k == QUESTION && !command && has(ctx,HELP) { return REPLY }
+    if undo && has(ctx,FINISHED) { return if shift { STEP_FORWARD } else { STEP_BACK } }
+    if record { return SHORTCUT }
+    let pending = has(ctx,PRINT) && !has(ctx,TAKE | DELIVERY)
+    if alt && has(mods,CTRL | SHIFT) && k == KEY_V && pending { return PASTE }
+    if k == SPACE && has(ctx,STOPPED) && bare { return RESUME }
+    if k == ENTER && bare { return if pending { SEND } else { SHORTCUT } }
+    NONE
+}

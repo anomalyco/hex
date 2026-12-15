@@ -1,0 +1,116 @@
+// Coordinates stay in hundredths of the head radius. A sheet is a list
+// of Canvas operations; a stroke carries its complete, closed polygon.
+namespace graphite
+
+fn sin(a: f64) -> f64 { std.f64.sin(a) }
+fn cos(a: f64) -> f64 { std.f64.cos(a) }
+fn sq(x: f64) -> f64 { x*x }
+fn sqrt(x: f64) -> f64 { std.f64.sqrt(x) }
+
+// Stroke jitter has a private seed. Adding samples to a stroke must
+// never move the next hatch, fleck of chalk, or shaving.
+@overflow(wrap)
+fn random(mut seed: u32) -> f64 {
+    seed = seed * 1664525 + 1013904223
+    seed.to_f64() / 4294967296.0
+}
+
+copy struct Point { x: f64, y: f64 }
+fn point(x: f64, y: f64) -> Point { Point { x, y } }
+
+fn rim(a: f64, delta: f64, seed: f64) -> Point {
+    let k = sin(a)
+    let wobble = 0.68*sin(a*5.0+seed) + 0.52*cos(a*9.0-seed)
+        + 0.27*sin(a*21.0+seed) + 0.18*cos(a*53.0-3.0*seed)
+    let x = (86.0 + delta + wobble)*(1.0-0.119*k)*cos(a)
+    point(x+1.03*k+1.3, (100.0+delta+wobble)*k + 0.98*sin(3.0*a-0.48))
+}
+
+// Sheet tags consumed by graphite.js. Pigments are RGBA, with 0
+// reserved for the paper pattern in the destination context.
+const PAPER: u32 = 0
+const CHALK: u32 = 0xf6f2e7ff
+const STROKE: f64 = 0.0
+const SAVE: f64 = 1.0
+const RESTORE: f64 = 2.0
+const MOVE: f64 = 3.0
+const SCALE: f64 = 4.0
+const ROTATE: f64 = 5.0
+const ALPHA: f64 = 6.0
+const RECT: f64 = 7.0
+const OVAL: f64 = 8.0
+const CLIP: f64 = 9.0
+const MASK: f64 = 10.0
+const UNDERCUT: f64 = 11.0
+const SHAVINGS: f64 = 12.0
+const SHAVING: f64 = 13.0
+const PENCIL: f64 = 14.0
+const SKID: f64 = 15.0
+const PLATE: f64 = 16.0
+const BLOOM: f64 = 17.0
+const SOCKET: f64 = 18.0
+const LID: f64 = 19.0
+const REFLECTION: f64 = 20.0
+
+fn put(mut sheet: [f64], mut at: u64, fields: [f64]) {
+    for value in fields {
+        sheet[at] = value
+        at += 1
+    }
+}
+
+fn alpha(mut sheet: [f64], mut at: u64, opacity: f64) {
+    put(mut sheet, mut at, [ALPHA, opacity])
+}
+
+fn rect(mut sheet: [f64], mut at: u64, ink: u32, x: f64, y: f64, w: f64, h: f64) {
+    put(mut sheet, mut at, [RECT, ink.to_f64(), x, y, w, h])
+}
+
+fn oval(mut sheet: [f64], mut at: u64, ink: u32, x: f64, y: f64, w: f64, h: f64, side: f64) {
+    put(mut sheet, mut at, [OVAL, ink.to_f64(), x, y, w, h, -0.05*side])
+}
+
+// Vary the pressure as well as the centreline. Fill the return rail
+// backwards in the same span so neither rail needs a scratch allocation.
+fn stroke(mut sheet: [f64], mut at: u64, ink: u32, width: f64, seed: f64, steps: u64, lift: f64, path: |f64| -> Point) {
+    let rng = (seed*177.0+751.0).to_u32()
+    let prev = path(-1.0/steps.to_f64())
+    // The lower lip has no incoming tangent before its first endpoint.
+    // Canvas ignores that pair of vertices; retain its two jitter draws.
+    let first = if prev.y.is_finite() { 0u64 } else { 1u64 }
+    let count = (steps-first)*2+1
+    put(mut sheet, mut at, [STROKE, ink.to_f64(), count.to_f64()])
+    for i in 0..(steps+1) {
+        let t = i.to_f64()/steps.to_f64()
+        let p = path(t)
+        let dx = p.x-prev.x
+        let dy = p.y-prev.y
+        prev = p
+        let pressure = random(mut rng)
+        let j = (random(mut rng)-0.5)*0.34
+        if i < first { continue }
+        let taper = easing.unit(std.f64.min(t/0.16, (1.0-t)/0.23))
+        let length = sqrt(dx*dx+dy*dy)
+        let w = 0.5*width*easing.mix(lift, 1.0, sqrt(taper)) / (if length > 0.0 { length } else { 1.0 })
+        let k = (0.86+0.28*pressure+0.117*sin(t*22.0+seed))*w
+        let near = at + (i-first)*2
+        sheet[near] = p.x + dy*k + j
+        sheet[near+1] = p.y - dx*k + j
+        if i < steps {
+            let far = near + 4*(steps-i)
+            sheet[far] = p.x - dy*k - j
+            sheet[far+1] = p.y + dx*k - j
+        }
+    }
+    at += count*2
+}
+
+fn drag(mut sheet: [f64], mut at: u64, ink: u32, width: f64, seed: f64,
+        x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) {
+    stroke(mut sheet, mut at, ink, width, seed, 19, 0.2, |t: f64| -> Point {
+        let s = 1.0-t
+        point(x0*s*s+2.0*x1*t*s+x2*t*t+0.18*sin(t*8.0+seed),
+              y0*s*s+2.0*y1*t*s+y2*t*t+0.22*cos(t*12.0+seed))
+    })
+}

@@ -1,0 +1,223 @@
+// A survivor is attached to a particular printing. The browser keeps
+// the weak page keys; this state follows his motion between printings.
+namespace closing
+
+const REFUGE: u64 = 29
+priv const VISIBLE: u64 = 0
+priv const SAVED: u64 = 1
+priv const MEASURED: u64 = 2
+priv const HOME_X: u64 = 3
+priv const HOME_Y: u64 = 4
+priv const RADIUS: u64 = 5
+priv const DOT: u64 = 6
+priv const HIDDEN: u64 = 10
+priv const AGE: u64 = 18
+priv const FREE: u64 = 19
+priv const LEAVING: u64 = 20
+// Each track stores position and velocity, including across an undo.
+priv const LIFT: u64 = 21
+priv const RECOGNITION: u64 = 23
+priv const WATCH_X: u64 = 25
+priv const WATCH_Y: u64 = 27
+
+fn revision(mut s: [f64], notes: [u32], page: u32, changed: bool, previous: bool, known: bool, still: bool) -> bool {
+    let escape = notes[marks.ID_SHIP.to_u64()] != 0
+    let carry = escape || (changed && previous)
+    let returning = s[SAVED] != 0.0 && (page & marks.FRIENDS) != 0 && (page & marks.SPACE) == 0
+    let leaving = easing.follow(mut s, LIFT, 0.0, 0.0, 0.307, 0.14, still)
+    let saved = (carry || known) && (page & (marks.FRIENDS | marks.RETRO | marks.SPACE)) == 0
+    s[LEAVING] = leaving
+    if !saved { for k in LIFT..REFUGE { s[k] = 0.0 } }
+    s[FREE] = flag(!returning)
+    s[SAVED] = flag(saved)
+    s[VISIBLE] = flag(saved || returning)
+    s[AGE] = if escape { 0.0 } else { 5.0 }
+    carry
+}
+
+// Inter 580, -.065em tracking, .973 line height. The full stop is
+// centred on its ink, not at half of its advance.
+fn measure(mut s: [f64], sx: f64, sy: f64, h: f64, px: f64, py: f64, scroll: f64) {
+    let x = sx + 0.1622 * h
+    let y = sy + 0.8034 * h
+    let r = std.f64.max(18.0, std.f64.min(34.0, h * 0.333))
+    s[MEASURED] = 1.0
+    s[HOME_X] = x
+    s[HOME_Y] = y + scroll
+    s[RADIUS] = r
+    s[DOT] = 0.081 * h
+    s[7] = std.f64.max(44.0, r * 3.106)
+    s[8] = x - px + r * 1.096
+    s[9] = y - py - r * 0.77
+}
+
+// A stolen turquoise pencil. Print the grain once; uncover and erase
+// the same plate as the nib moves. The gaze follows this exact arc.
+priv const START: f64 = -1.204
+priv const SWEEP: f64 = 6.094
+const STAMPS: u64 = 514
+
+priv fn point(a: f64) -> Point {
+    let k = 84.0 + 3.8 * (3.0 * a).sin() + 1.7 * (6.0 * a + 0.4).sin() + 0.63 * (19.0 * a - 0.94).sin()
+    Point { x: 112.0 + a.cos() * k, y: 112.0 + a.sin() * k }
+}
+
+fn distress(mut out: [f64]) {
+    for i in 0..STAMPS {
+        let a = START - SWEEP * i.to_f64() / (STAMPS - 1).to_f64()
+        let p = point(a)
+        let load = 0.73 + 0.174 * (a * 2.0 + 0.36).sin() + 0.15 * (a * 5.0).sin()
+        let j = 5 * i
+        out[j] = p.x
+        out[j+1] = p.y
+        out[j+2] = 5.1 * load
+        out[j+3] = 3.59 * load
+        out[j+4] = 0.8 + 0.19 * (a * 3.0).sin()
+    }
+}
+
+priv fn signal(t: f64, hide: f64) -> f64 {
+    let start = easing.glide(t - 0.272, 0.488)
+    let finish = easing.glide(t - 0.886, 0.376)
+    let recoil = easing.glide(t - hide + 0.308, 0.318)
+    (0.623 * start + 0.377 * finish) * (1.0 - recoil)
+}
+
+priv fn pencil(mut s: [f64], u: f64) -> f64 {
+    s[11] = u
+    s[12] = s[RADIUS] * 3.25
+    if u == 0.0 { return 0.0 }
+    let end = START - SWEEP * u
+    let p = point(end)
+    s[13] = START
+    s[14] = end
+    s[15] = p.x
+    s[16] = p.y
+    s[17] = 18.0 * std.f64.max(0.0, (std.f64.PI * u).sin()).sqrt()
+    end
+}
+
+// Fly round the outside of the host. On a tall page the hiding place
+// is below him rather than to the left. The return uses the same bow.
+priv fn passage(mut a: [f64], pin: Point, u: f64, size: f64) {
+    let low = pin.y > 106.0
+    let bow = 3.0 * u * (1.0 - u)
+    let x = (1.0 - u) * (1.0 - u) * (1.0 + 2.0 * u)
+    let dx = if low { easing.mix(-122.0, 18.0, u) } else { easing.mix(-94.0, 108.0, u) }
+    let dy = if low { easing.mix(121.0, 53.0 - pin.y, u) } else { easing.mix(-28.0, -91.0, u) }
+    a[X] = easing.mix(pin.x, a[X], x) + bow * dx
+    a[Y] = easing.mix(pin.y, a[Y], x) + bow * dy
+    a[R] = easing.mix(a[R], size, if low { u * (1.63 - 0.63 * u) } else { u * u * (2.0 - u) })
+    a[STRETCH] += 0.23 * bow * ((u - 0.17) * 2.0 * std.f64.PI).sin()
+    a[ROLL] -= (if low { -0.47 } else { 0.62 }) * bow
+}
+
+priv fn return_to_seat(mut s: [f64], mut a: [f64], pin: Point, dt: f64, d: f64, still: bool) {
+    let free = if still { 1.0 } else { std.f64.min(1.0, s[FREE] + dt / 0.827) }
+    s[FREE] = free
+    s[VISIBLE] = flag(free < 1.0)
+    let back = 1.0 - easing.glide(free, 1.0)
+    let x = pin.x + s[LEAVING] * s[RADIUS] * 1.478 / d
+    let y = pin.y - s[LEAVING] * s[RADIUS] * 1.097 / d
+    passage(mut a, Point { x, y }, back, easing.mix(s[DOT], s[RADIUS], s[LEAVING]) / d)
+    a[OPACITY] = 1.0
+    a[OPEN] += 0.345 * (std.f64.PI * back).sin()
+}
+
+// The host's eyes get there first. He is still looking when all
+// that remains of the witness is an ordinary full stop.
+priv fn notice(mut host: [f64], early: f64, noticed: f64, low: bool) -> f64 {
+    let seen = noticed * easing.glide(early + 0.528, 0.226) * (1.0 - easing.glide(early - 0.347, 0.413))
+    let turn = noticed * easing.glide(early + 0.425, 0.343) * (1.0 - easing.glide(early - 0.459, 0.552))
+    host[GX] = easing.mix(host[GX], if low { 0.16 } else { -0.913 }, seen)
+    host[GY] = easing.mix(host[GY], if low { 0.931 } else { -0.44 }, seen)
+    host[TURN] = easing.mix(host[TURN], if low { 0.074 } else { -0.228 }, turn)
+    host[PITCH] = easing.mix(host[PITCH], if low { 0.174 } else { -0.115 }, turn)
+    host[BROW_L] -= 0.448 * seen
+    host[SMILE] -= 0.913 * turn
+    host[OPEN] *= 1.0 - 0.88 * turn
+    host[PUPIL] -= 0.152 * seen
+    seen
+}
+
+copy struct Visitor { playing: bool, listening: bool, near: bool, focus: bool, kept: bool, still: bool }
+
+fn witness(mut s: [f64], mut a: [f64], mut host: [f64], dt: f64, x: f64, y: f64, d: f64,
+           offset: f64, after: f64, v: Visitor) {
+    let pin = Point { x: (s[HOME_X] - x) / d, y: (s[HOME_Y] - y - offset) / d }
+    if s[SAVED] == 0.0 {
+        return_to_seat(mut s, mut a, pin, dt, d, v.still)
+        return
+    }
+    fugitive(mut a)
+    let stop = after - timing.DISMISSAL
+    let play = v.playing && !v.still
+    let age = if play { stop / 1000.0 } else { s[AGE] + dt }
+    let hidden = play && stop < 813.0
+    s[AGE] = age
+    s[HIDDEN] = flag(hidden)
+
+    // One peek. Only a visitor can coax him out a second time.
+    let wave = std.f64.max(0.0, age - 0.942)
+    let hide = if v.kept { 2.817 } else { 1.889 }
+    let curious = easing.glide(wave, 0.196) * (1.0 - easing.glide(wave - hide, 0.254))
+    let hint = !v.playing && (v.near || v.focus || v.listening)
+    let peek = easing.follow(mut s, LIFT, dt, if v.still || hint { 1.0 } else { 0.89 * curious }, 0.307, 0.14, v.still)
+    let smile = easing.follow(mut s, RECOGNITION, dt, flag(hint), 0.23, 0.0, v.still)
+    let scribble = if v.still { 1.0 } else { std.f64.max(signal(wave, hide), smile) }
+    let ink = if v.listening || hidden { 0.0 } else { scribble }
+    let pen = pencil(mut s, ink)
+    let seen = notice(mut host, wave - hide, if v.still { 0.0 } else { 1.0 - smile }, pin.y > 106.0)
+    let u = if play { easing.glide(age - 0.041, 0.753) } else { 1.0 }
+    let clean = easing.glide(age - 0.059, 0.281)
+    let blink = easing.glide(wave, 0.16) * (1.0 - easing.glide(wave - 0.167, 0.083))
+    let radius = easing.mix(s[DOT], s[RADIUS], peek) / d
+    if v.kept {
+        a[SONG] = clean * (0.52 + 0.32 * peek)
+        a[RIM] = 4.0
+    }
+    pin.x += 1.478 * peek * s[RADIUS] / d
+    pin.y -= 1.097 * peek * s[RADIUS] / d
+    let fourth = u * u * u * u
+    a[OPACITY] = std.f64.max(1.0 - fourth * fourth, easing.glide(peek, 0.36))
+    a[BROWS] = easing.mix(a[BROWS], 1.0, clean)
+    a[BROW_L] = easing.mix(a[BROW_L], 0.42, clean)
+    a[BROW_R] = easing.mix(a[BROW_R], 0.711, clean)
+    a[SMILE] = easing.mix(a[SMILE], 1.12 * smile - 0.232, clean)
+    a[OPEN] = easing.mix(a[OPEN], 0.257 * smile + 0.074 + 0.541 * (std.f64.PI * u).sin(), clean)
+    a[GX] = easing.mix(a[GX], 0.84 - 1.363 * smile, clean)
+    a[GY] = easing.mix(a[GY], -0.221 + 0.533 * peek, clean)
+    a[TURN] = easing.mix(a[TURN], 0.143 * peek, clean)
+    let follow = if ink == 0.0 || v.still { 0.0 } else {
+        easing.glide(wave - 0.22, 0.213) * (1.0 - easing.glide(wave - 1.127, 0.229)) * (1.0 - smile)
+    }
+    a[GX] += easing.follow(mut s, WATCH_X, dt, follow * (0.736 * pen.cos() - a[GX]), 0.234, 0.0, v.still)
+    a[GY] += easing.follow(mut s, WATCH_Y, dt, follow * (0.608 * pen.sin() - a[GY]), 0.234, 0.0, v.still)
+    a[OPEN] += 0.19 * seen
+    a[SMILE] -= 0.37 * seen
+    a[BROW_L] += 0.46 * seen
+    a[PITCH] = easing.mix(a[PITCH], -0.067 * peek, clean)
+    a[ROLL] = easing.mix(a[ROLL], 0.211 * peek, clean)
+    a[STRETCH] = easing.mix(a[STRETCH], 1.0, clean)
+    a[LEFT] = easing.mix(a[LEFT], if v.still { 0.026 } else { blink }, clean)
+    a[RIGHT] = a[LEFT]
+    a[EYES] = easing.mix(a[EYES], 1.16, clean)
+    a[PUPIL] = easing.mix(a[PUPIL], 0.814, clean)
+    passage(mut a, pin, u, radius)
+    a[CORD] = 0.0
+}
+
+// The first circle around Earth keeps going. Fold that same paper into
+// orbit. The far limb eclipses the tail of the stroke.
+fn orbit(mut s: [f64], dt: f64, t: f64, born: f64, eye: Point, still: bool) -> bool {
+    let age = std.f64.max(0.0, t - born)
+    if still || age > 4.67 { return false }
+    let sweep = easing.glide(age - 0.043, 1.061)
+    let x = easing.follow(mut s, 0, dt, eye.x, 0.62, 0.0, false)
+    let y = easing.follow(mut s, 2, dt, eye.y, 0.56, 0.0, false)
+    s[4] = sweep * (-0.221 + 0.164 * x + 0.053 * (age * 2.0).sin())
+    s[5] = sweep * (1.127 - 0.131 * y + 0.056 * (age * 3.14).sin())
+    s[6] = sweep * (0.76 * age + 0.34 * x)
+    s[7] = 1.0 - easing.glide(age - 3.676, 0.974)
+    true
+}

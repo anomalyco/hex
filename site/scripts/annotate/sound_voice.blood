@@ -1,0 +1,75 @@
+// Each line has a dry centre. The room grows with the third dimension,
+// reaches the horizon on "world", then closes in again on "Closer".
+namespace foley
+
+fn room(id: u32) -> f64 {
+    if id == marks.ID_AUTO { return 0.24 }
+    if id == marks.ID_HOW { return 0.28 }
+    if id == marks.ID_SOUND { return 0.41 }
+    if id == marks.ID_SHADES { return 0.53 }
+    if id == marks.ID_HUGE { return 0.48 }
+    if id == marks.ID_CHROME { return 0.67 }
+    if id == marks.ID_SPACE { return 0.78 }
+    if id == marks.ID_PLANET { return 0.92 }
+    if id == marks.ID_WORLD { return 1.43 }
+    if id == marks.ID_TOGETHER { return 0.56 }
+    if id == marks.ID_NEAR { return 0.17 }
+    if id == marks.ID_MERGE { return 0.94 }
+    if id == marks.ID_BEAUTY { return 0.31 }
+    if id == marks.ID_VOICE { return 0.86 }
+    if id == marks.ID_SING { return 0.72 }
+    if id == marks.ID_SPEAK { return 0.79 }
+    if id == marks.ID_CHANGE { return 0.72 }
+    if id == marks.ID_FRIENDS { return 0.31 }
+    if id == marks.ID_EVERYTHING { return 0.39 }
+    if id == marks.ID_LIKENESS { return 0.57 }
+    if id == marks.ID_SUN { return 1.21 }
+    if id == marks.ID_MOUNTAINS { return 1.54 }
+    if id == marks.ID_GRASS { return 0.86 }
+    if id == marks.ID_GRIN { return 0.25 }
+    if id == marks.ID_SMILES { return 1.34 }
+    0.0
+}
+
+fn alternate(id: u32) -> u32 {
+    if id == marks.ID_SPEAK { return marks.ID_SPEAK_ALT }
+    if id == marks.ID_CHANGE { return marks.ID_CHANGE_ALT }
+    0
+}
+
+copy struct Singer { trim: f64, speed: f64, delay: f64 = 0.0, pan: f64 = 0.0, other: bool = false }
+const NARRATOR: Singer = Singer { trim: 1.0, speed: 1.0 }
+// The little singer with the headphones is alone, right of centre.
+const SOLO: Singer = Singer { trim: 1.16, speed: 1.12, pan: 0.296 }
+const CHOIR: [Singer; 5] = [
+    Singer { trim: 0.84, speed: 1.0 },
+    Singer { trim: 0.31, speed: 0.953, delay: 0.011, pan: -0.61, other: true },
+    Singer { trim: 0.29, speed: 1.049, delay: 0.024, pan: 0.64, other: true },
+    Singer { trim: 0.215, speed: 0.806, delay: 0.035, pan: 0.31 },
+    Singer { trim: 0.17, speed: 1.157, delay: 0.046, pan: -0.29 },
+]
+
+copy struct Take { offset: f64, duration: f64 }
+copy struct Line { now: f64, late: f64, length: f64 }
+
+// Speed changes the offset into the reel, not the wall-clock deadline.
+// Each part has its own attack and release, even on a late resume.
+fn part(mut out: [f64], mut i: u64, line: Line, cut: Take, p: Singer, send: f64) {
+    let elapsed = line.late - p.delay
+    let skip = std.f64.max(0.0, elapsed) * p.speed
+    let t = line.now + std.f64.max(0.0, -elapsed)
+    let span = std.f64.min(cut.duration - skip, (line.length - p.delay - std.f64.max(0.0, elapsed)) * p.speed)
+    if span < 0.025 || i + 10 > out.len { return }
+    let end = t + span / p.speed
+    out[i] = t
+    out[i+1] = cut.offset + skip
+    out[i+2] = span
+    out[i+3] = p.trim
+    out[i+4] = p.speed
+    out[i+5] = p.pan
+    out[i+6] = send
+    out[i+7] = t + 0.007
+    out[i+8] = end - 0.013
+    out[i+9] = end
+    i += 10
+}

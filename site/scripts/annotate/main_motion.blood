@@ -1,0 +1,91 @@
+namespace studio
+
+// Keyframes go to the compositor once. A moving page never has to force
+// a layout measurement at display frequency.
+@export("hex_arrival")
+@budget(max_heap_allocs = 0)
+fn main_arrival(mut p: [f64], seconds: f64, bounce: f64) {
+    if p.len < 160 { return }
+    let spring = easing.spring(seconds,bounce)
+    for i in 0..32 {
+        let t = i.to_f64()*seconds/31.0
+        let u = easing.settle(spring,t)
+        p[i*5] = u
+        p[i*5+1] = easing.fade(t)
+        p[i*5+2] = 7.0-7.0*u
+        p[i*5+3] = 0.976+u*0.024
+        p[i*5+4] = 0.89+u*0.11
+    }
+}
+
+// The copy leaving the page is already a small print. Scaling down a full
+// desktop too quickly produces a flash on wide displays.
+@export("hex_flight")
+@budget(max_heap_allocs = 0)
+fn main_flight(mut p: [f64], ax: f64, ay: f64, w: f64, h: f64, bx: f64, by: f64, width: f64, height: f64, available: f64) -> f64 {
+    if p.len < 180 || !(w > 0.0 && h > 0.0) { return 0.0 }
+    let dx = (bx+width/2.0)-(ax+w/2.0)
+    let dy = (by+height/2.0)-(ay+h/2.0)
+    let end = std.f64.min(width/w,height/h)
+    let small = std.f64.min(0.77, std.f64.min(224.0/w,149.0/h))
+    let duration = std.f64.min(available,std.f64.min(660.0,412.0+std.f64.sqrt(dx*dx+dy*dy)*0.225))
+    // A narrow bar or a late frame can shorten the flight. The peak
+    // slope of smooth is 1.875, so 0.375 px/ms keeps the change below
+    // 12 px per 60 Hz frame without moving the destination or deadline.
+    let limit = end + 0.375*duration/std.f64.max(w,h)
+    let start = std.f64.min(limit,std.f64.max(end,small))
+    let release = std.f64.max(0.32, 193.0/duration)
+    let lift = std.f64.min(58.0,std.f64.min(dx.abs()*0.2,dy.abs()*0.19))
+    for i in 0..45 {
+        let t = i.to_f64()/44.0
+        let u = easing.glide(t,1.0)
+        p[i*4] = dx*u
+        p[i*4+1] = dy*u - lift*4.0*u*(1.0-u)
+        p[i*4+2] = easing.mix(start,end,easing.smooth(t))
+        p[i*4+3] = easing.smooth(t/0.235)*easing.smooth((1.0-t)/release)
+    }
+    duration
+}
+
+// Control slots change ownership immediately. The old paint leaves first,
+// then the new face arrives in its own place. A reversal starts at the
+// current alpha, including when an early press interrupts the entrance.
+@export("hex_presence")
+@budget(max_heap_allocs = 0)
+fn main_presence(mut p: [f64], opacity: f64, to: f64, calm: u32, words: u32) {
+    if p.len < 26 { return }
+    let start = easing.unit(opacity)
+    let target = easing.unit(to)
+    // A delayed entrance can starve every line if the reader keeps
+    // tapping. Cross the two runs on one clock, with an earlier peak
+    // speed and a softer tail on the type that's leaving.
+    p[0] = if words != 0 { 160.0 } else if target > start { 185.0 } else { 196.0 }
+    p[1] = if words == 0 && target > start && start < 0.01 && calm == 0 { 42.0 } else { 0.0 }
+    for i in 0..24 {
+        let t = i.to_f64()/23.0
+        let q = 1.0-t
+        let u = if words != 0 { 1.0-q*q*q*(1.0+3.0*t) } else { easing.smooth(t) }
+        let a = easing.mix(start, target, u)
+        p[2+i] = if words != 0 && target == 0.0 && start > 0.0 { a*a/start } else { a }
+    }
+}
+
+// Grow the housing from its anchored right edge. Counter-scale the icon
+// and text so neither stretches as the button takes its new width.
+@export("hex_expand")
+@budget(max_heap_allocs = 0)
+fn main_expand(mut p: [f64], previous: f64, w: f64, glyph: f64, label: f64) -> f64 {
+    if p.len < 128 || previous <= 0.0 || w-previous < 2.0 { return 0.0 }
+    let span = 0.352
+    let spring = easing.spring(span,0.0)
+    for i in 0..32 {
+        let t = span*i.to_f64()/31.0
+        let u = easing.settle(spring,t)
+        let scale = easing.mix(previous/w,1.0,u)
+        p[4*i] = scale
+        p[4*i+1] = easing.mix(-previous*0.5,glyph,u)/scale - glyph
+        p[4*i+2] = easing.mix(-previous*0.5,label,u)/scale - label
+        p[4*i+3] = easing.fade(t-0.118)
+    }
+    span*1000.0
+}

@@ -1,0 +1,192 @@
+// The Canvas fallback uses the same registration pins as the drawing.
+// Output is a compact record per feature; constant paths and gradient
+// stops stay with Canvas. Local coordinates: crown -100, chin 100.
+namespace graphite
+
+priv fn flag(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+// These veins and the ribs on the cap never change between actors.
+fn details(mut out: [f64]) -> u32 {
+    let at = 0u64
+    for i in 0..18 {
+        let t = i.to_f64()*2.39
+        let d = if i%3 == 0 { 8.9 } else { 11.8 }
+        put(mut out, mut at, [17.0*cos(t),17.0*sin(t),d*cos(t+0.15),d*sin(t+0.15)])
+    }
+    for i in 0..15 {
+        let x = i.to_f64()-7.0
+        put(mut out, mut at, [10.0*x,9.0*x,3.0*x])
+    }
+    at.to_u32()
+}
+
+// Bevel, lens tint and reflected windowpanes move with the frames.
+fn glasses(mut out: [f64], mut at: u64, x: f64, y: f64, turn: f64, amount: f64) {
+    put(mut out, mut at, [easing.unit(amount*3.0),x,y-112.0*(1.0-amount),(1.0-amount)*(-0.14)-0.017,turn*12.0])
+}
+
+priv fn model_eye(mut out: [f64], mut at: u64, a: Face, side: f64) {
+    let e = a.eye(side)
+    let r = if side == 0.0 { 0.703 } else { a.eyes }
+    let top = easing.mix(-19.0,3.0,e.closed)
+    let low = easing.mix(18.0,2.7,easing.unit((e.closed-0.58)/0.42))-9.0*a.squint*(1.0-e.closed)
+    let angle = e.angle*side*5.0
+    // Sockets warm, then redden, at three different depths of glaze.
+    put(mut out, mut at, [r*(0.988-0.26*a.turn.abs()),1.23*r,flag(a.live > 0.5),flag(a.live > 0.49),
+                          top+angle+3.0,top-2.0,top-angle+3.0,low-angle+3.0,low-1.9,low+angle+3.0,flag(a.live > 0.45)])
+    let dx = 6.9*a.gx-side*1.16
+    let dy = 6.5*a.gy
+    let size = 5.4+3.16*a.pupil
+    put(mut out, mut at, [dx,dy,flag(a.live > 0.2),size,0.86*size,dx-2.6,dy-2.8,dx+3.25,dy+2.3,top,top-1.0])
+    if side != 0.0 && a.brows >= 0.03 {
+        let lift = -30.0-11.0*e.brow+3.0*e.closed-9.0*(r-1.0)
+        put(mut out, mut at, [a.brows,lift,-e.angle*0.8*side,-4.0-19.0*e.arch])
+    } else {
+        put(mut out, mut at, [0.0])
+    }
+}
+
+priv fn edge(a: Face, t: f64) -> f64 { -13.5*a.smile*t*t-6.24*a.smirk*t }
+
+priv fn smile(mut out: [f64], mut at: u64, a: Face) {
+    let o = a.open
+    let w = (19.6+8.3*a.wide+11.7*o+2.9*std.f64.max(0.0,a.smile))*(1.0-0.49*a.round)
+    let h = 41.0*o*(1.0+0.2*a.round)
+    let rise = o*(2.4+6.1*a.round)
+    put(mut out, mut at, [-0.054*a.smirk,66.0])
+    for i in 0..33 {
+        let t = (i.to_f64()-16.0)/16.0
+        put(mut out, mut at, [w*t,edge(a,t)-rise*(1.0-t*t)])
+    }
+    for i in 0..33 {
+        let t = (16.0-i.to_f64())/16.0
+        put(mut out, mut at, [w*t,edge(a,t)+h*std.f64.pow(1.0-t*t,0.67)])
+    }
+    // The tongue and the edge of the enamel are clipped by the lips.
+    if o > 0.046 {
+        put(mut out, mut at, [1.0,h+3.0,std.f64.min(h*0.42+2.0,16.0),h-13.0,-w,35.0])
+        let depth = std.f64.min(8.46,19.0*o)
+        for i in 0..35 {
+            let t = (i.to_f64()-17.0)/17.0
+            let top = edge(a,t)-rise*(1.0-t*t)
+            put(mut out, mut at, [t*w,top+sqrt(1.0-t*t)*depth])
+        }
+        put(mut out, mut at, [w])
+    } else {
+        put(mut out, mut at, [0.0])
+    }
+    if a.song > 0.005 {
+        put(mut out, mut at, [a.song,std.f64.floor(232.0*a.red+0.5),
+                              std.f64.floor(232.0*a.green+0.5),std.f64.floor(232.0*a.blue+0.5)])
+    } else {
+        put(mut out, mut at, [0.0])
+    }
+}
+
+priv fn ear(mut out: [f64], mut at: u64, wet: f64, side: f64) {
+    let x = side*(89.0-12.0*wet)
+    let y = 3.0+22.0*wet
+    put(mut out, mut at, [x,y,14.0+8.0*wet,y-25.0,wet*0.34,x+side*6.0,y-0.86])
+}
+
+priv fn props(mut out: [f64], mut at: u64, a: Face, wet: f64) {
+    if a.role == 1.0 {
+        put(mut out, mut at, [1.0,34.0*a.turn,-8.0+a.pitch*59.0,0.37*a.live])
+    } else if a.role == 2.0 && wet < 0.61 {
+        put(mut out, mut at, [2.0])
+    } else if a.role == 3.0 {
+        let both = a.live <= 0.57
+        put(mut out, mut at, [3.0,flag(a.live < 0.6),1.0+flag(both)])
+        ear(mut out, mut at, a.live,-1.0)
+        if both { ear(mut out, mut at, a.live,1.0) }
+    } else {
+        put(mut out, mut at, [0.0])
+    }
+    if !a.released && a.shades > 0.01 {
+        put(mut out, mut at, [1.0])
+        glasses(mut out, mut at, 61.0*a.turn,68.0*a.pitch-11.0,a.gx,a.shades)
+    } else {
+        put(mut out, mut at, [0.0])
+    }
+}
+
+// The caller projects these landmarks together. The separate triples
+// also let other Canvas hosts supply their own projection callback.
+fn model(mut out: [f64], mut pins: [f64], a: Face, space: f64) -> u32 {
+    let at = 0u64
+    let pin = 0u64
+    let wet = easing.unit(a.live)
+    let shine = -0.094+a.gx*0.095+a.gy*0.028
+    let reflected = if space > 0.001 { space } else { 0.0 }
+    let glaze = if wet > 0.001 { wet } else { 0.0 }
+    let count = if a.watch > 0.07 { 3u64 } else { 2u64 }
+    put(mut out, mut at, [flag(a.role == 4.0 && wet < 0.6),a.width/0.862,1.0-0.77*wet,shine,reflected,glaze,count.to_f64()])
+    for i in 0..count {
+        let side = if i == 0 { -1.0 } else if i == 1 { 1.0 } else { 0.0 }
+        let y = if i == 2 { -0.634 } else { -0.103 }
+        put(mut pins, mut pin, [a.spacing*side*0.914,y,-0.068])
+        model_eye(mut out, mut at, a,side)
+    }
+    put(mut pins, mut pin, [a.slant,0.308+0.014*a.open,0.0])
+    if a.song > 0.005 { put(mut pins, mut pin, [0.0,0.308+0.179*a.open,0.0]) }
+    smile(mut out, mut at, a)
+    props(mut out, mut at, a,wet)
+    (pin/3).to_u32()
+}
+
+// Even the key sings. Its teeth follow the lower lip of the ellipse,
+// clipped against the same jaw that the WebGL pass uses.
+fn key(mut out: [f64], x: f64, y: f64, radius: f64, h: f64, room: f64,
+       press: f64, open: f64, raise: f64) -> u32 {
+    let w = radius*(0.623+0.243*press-0.046*open)
+    let depth = std.f64.min(h*1.44,room+raise)*(0.393+0.596*open)*press
+    let k = w/6.0
+    let at = 0u64
+    put(mut out, mut at, [x,y+h-raise,-0.18*h,w,depth+0.18*h,depth,0.64*w,0.46*h,k-0.02*h,0.55*h,0.083*h])
+    for i in 0..12 {
+        let j = i.to_f64()-6.0
+        let u = (j+0.5)/6.0
+        let jaw = (depth+0.18*h)*sqrt(1.0-u*u)-0.18*h
+        put(mut out, mut at, [j*k,-0.25*h,j*k,jaw-0.249*h])
+    }
+    at.to_u32()
+}
+
+// Rub the side of the pencil under the chin. Long tails run out to one
+// side, rather than outlining the shadow with another ellipse.
+priv fn tail(mut out: [f64], mut at: u64, mut r: u32, x: f64, y: f64, w: f64, alpha: f64, size: f64) {
+    let a = y+0.21*random(mut r)
+    let b = y-1.38*random(mut r)
+    let c = y-0.031*w+random(mut r)
+    put(mut out, mut at, [x-w,a,x,b,x+w*0.77,c,alpha,size])
+}
+
+fn shadow(mut out: [f64]) -> u32 {
+    let r = 701u32
+    let at = 1u64
+    out[0] = 221.0
+    for i in 0..206 {
+        let u = (random(mut r)+random(mut r)+random(mut r)-1.5)*0.7
+        let y = (random(mut r)+random(mut r)-1.0)*6.0*(1.0-0.46*u.abs())
+        let w = 3.0+random(mut r)*24.0
+        let strength = (0.18+0.57*random(mut r))*0.18
+        let size = 0.25+random(mut r)*0.91
+        tail(mut out, mut at, mut r,65.0*u,y,w,strength,size)
+    }
+    for i in 0..15 {
+        let y = (random(mut r)-0.53)*9.0
+        let x = (random(mut r)-0.5)*34.0
+        let w = 39.0+32.0*random(mut r)
+        let strength = random(mut r)*0.191
+        let size = 0.33+random(mut r)*0.42
+        tail(mut out, mut at, mut r,x,y,w,strength,size)
+    }
+    for i in 0..1500 {
+        let strength = random(mut r)*0.36
+        let x = (random(mut r)+random(mut r)-1.0)*83.0
+        let y = (random(mut r)+random(mut r)-1.0)*8.71
+        let w = random(mut r)*1.39
+        put(mut out, mut at, [strength,x,y,w,random(mut r)*0.59])
+    }
+    at.to_u32()
+}

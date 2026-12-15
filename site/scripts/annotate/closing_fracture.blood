@@ -1,0 +1,158 @@
+// One porcelain plate serves both the beveled GL shell and the flat
+// print. Clip each tile by the perpendicular bisectors of nearby sites.
+namespace closing
+
+const SITES: u64 = 128
+const HEADER: u64 = 6
+const STRIDE: u64 = 32
+// Per tile: centre + count, visibility + pose, three invariant flight
+// terms, then up to ten xy corners. This pattern reaches eight.
+priv const RING: u64 = 12
+priv const CORNERS: u64 = (STRIDE - RING) / 2
+
+priv fn length(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+
+priv fn side(p: Point, mid: Point, normal: Point) -> f64 {
+    (p.x - mid.x) * normal.x + (p.y - mid.y) * normal.y
+}
+
+priv fn clip(mut ring: [Point], mut next: [Point], n: u64, site: Point, other: Point) -> u64 {
+    let dx = other.x - site.x
+    let dy = other.y - site.y
+    if dx * dx + dy * dy > 0.41 { return n }
+    let normal = Point { x: dx, y: dy }
+    let mid = Point { x: (site.x + other.x) * 0.5, y: (site.y + other.y) * 0.5 }
+    let a = ring[n-1]
+    let left = side(a, mid, normal)
+    let count: u64 = 0
+    for i in 0..n {
+        let b = ring[i]
+        let right = side(b, mid, normal)
+        if (right > 0.0) != (left > 0.0) {
+            if count == next.len { return 0 }
+            let t = left / (left - right)
+            next[count] = Point { x: easing.mix(a.x, b.x, t), y: easing.mix(a.y, b.y, t) }
+            count += 1
+        }
+        if right <= 0.0 {
+            if count == next.len { return 0 }
+            next[count] = b
+            count += 1
+        }
+        left = right
+        a = b
+    }
+    for i in 0..count { ring[i] = next[i] }
+    count
+}
+
+fn porcelain(mut sheet: [f64]) -> u32 {
+    let zero = Point { x: 0.0, y: 0.0 }
+    let sites: [Point; 128] = [zero; 128]
+    for i in 0..SITES {
+        let u = i.to_f64()
+        let t = 2.39996 * u + 0.181 * (u * 43.0).sin()
+        let r = 0.151 * (u + 0.47).sqrt() + 0.046 * (u * 71.93).sin()
+        sites[i] = Point { x: t.cos() * r, y: t.sin() * r + 0.037 }
+    }
+    let ring: [Point; 10] = [zero; 10]
+    let next: [Point; 10] = [zero; 10]
+    let pieces: u64 = 0
+    let edges: u64 = 0
+    for site in sites {
+        let x = site.x
+        let y = site.y
+        let distance = length(x, y)
+        if distance > 1.435 { continue }
+        ring[0] = Point { x: -1.32, y: -1.32 }
+        ring[1] = Point { x: 1.32, y: -1.32 }
+        ring[2] = Point { x: 1.32, y: 1.32 }
+        ring[3] = Point { x: -1.32, y: 1.32 }
+        let n: u64 = 4
+        for other in sites {
+            if n == 0 { break }
+            n = clip(mut ring, mut next, n, site, other)
+        }
+        if n == 0 { continue }
+        let k = HEADER + pieces * STRIDE
+        sheet[k] = x
+        sheet[k+1] = y
+        sheet[k+2] = n.to_f64()
+        sheet[k+9] = (157.7 * x + 132.8 * y).sin()
+        sheet[k+10] = distance
+        sheet[k+11] = length(x.abs() - 0.43, y - 0.139)
+        for i in 0..n {
+            let j = k + RING + 2 * i
+            sheet[j] = ring[i].x
+            sheet[j+1] = ring[i].y
+        }
+        pieces += 1
+        edges += n
+    }
+    sheet[0] = edges.to_f64()
+    pieces.to_u32()
+}
+
+// Front and back fans around the same site, then the two triangles of
+// the side wall. Only the fan centres have distance from the seam.
+priv const CORNER: [u64; 12] = [0, 1, 2, 0, 1, 2, 1, 2, 2, 1, 2, 1]
+priv const SIDE: [f32; 12] = [0.0, 0.0, 0.0, -1.0, -1.0, -1.0, 0.0, 0.0, -1.0, 0.0, -1.0, -1.0]
+
+priv fn vertex(sheet: [f64], i: u64) -> Point { Point { x: sheet[i], y: sheet[i+1] } }
+
+fn bevels(sheet: [f64], pieces: u64, mut mesh: [f32]) -> u32 {
+    let p: u64 = 0
+    for i in 0..pieces {
+        let k = HEADER + i * STRIDE
+        let count = sheet[k+2]
+        if !(count >= 1.0 && count <= CORNERS.to_f64()) { return 0 }
+        let n = count.to_u64()
+        if p + n * 12 * 8 > mesh.len { return 0 }
+        let site = vertex(sheet, k)
+        let a = vertex(sheet, k + RING + (n - 1) * 2)
+        for j in 0..n {
+            let b = vertex(sheet, k + RING + j * 2)
+            let dx = b.y - a.y
+            let dy = a.x - b.x
+            let dist = ((a.x - site.x) * dx + (a.y - site.y) * dy) / length(dx, dy)
+            let triangle: [Point; 3] = [site, a, b]
+            for t in 0..12 {
+                let q = triangle[CORNER[t]]
+                mesh[p] = q.x.to_f32()
+                mesh[p+1] = q.y.to_f32()
+                mesh[p+2] = SIDE[t]
+                mesh[p+3] = if CORNER[t] == 0 { dist.to_f32() } else { 0.0 }
+                mesh[p+4] = site.x.to_f32()
+                mesh[p+5] = site.y.to_f32()
+                mesh[p+6] = if t >= 6 { dx.to_f32() } else { 0.0 }
+                mesh[p+7] = if t >= 6 { dy.to_f32() } else { 0.0 }
+                p += 8
+            }
+            a = b
+        }
+    }
+    (p / 8).to_u32()
+}
+
+fn flakes(mut sheet: [f64], pieces: u64, x: f64, y: f64, r: f64, age: f64) {
+    let cracks = age < 0.423
+    let intact = age < 0.0
+    sheet[1] = if cracks { (std.f64.min(0.0, -age) * 9.0).exp() } else { -1.0 }
+    sheet[2] = flag(intact)
+    sheet[3] = if intact { x - r * 1.24 } else { -1.24 }
+    sheet[4] = if intact { y - r * 1.24 } else { -1.24 }
+    sheet[5] = if intact { 2.48 * r } else { 2.48 }
+    let out = 1.0 - (-3.67 * age).exp()
+    for i in 0..pieces {
+        let k = HEADER + i * STRIDE
+        sheet[k+3] = flag(cracks && sheet[k+11] <= 1.32 + age * 2.0)
+        if intact { continue }
+        let u = sheet[k+9]
+        let dx = out * (1.97 + 1.05 * u) / sheet[k+10]
+        sheet[k+4] = easing.unit(2.0 - 1.45 * age + 0.437 * u)
+        sheet[k+5] = sheet[k] * (1.0 + dx)
+        sheet[k+6] = sheet[k+1] * (1.0 + dx) + 3.1 * age * age - 0.81 * out
+        sheet[k+7] = age * 7.0 * u
+        sheet[k+8] = (age * (9.0 + 4.0 * u)).cos()
+    }
+}

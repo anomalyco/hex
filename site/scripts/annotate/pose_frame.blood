@@ -1,0 +1,81 @@
+// Frame layout shared with poses.js. The header carries the rig, clock,
+// Earth and key. Each 48-number row after it is one face; the final 15
+// numbers are the travelling glasses. The two gesture passes are separate:
+// the stage can adjust the face and globe before applying the pen.
+namespace studio
+
+priv fn pose_row(mut dst: [f64], at: u64, values: [f64]) {
+    for i in 0..values.len { dst[at + i] = values[i] }
+}
+
+priv fn pose_face(mut dst: [f64], at: u64, a: puppet.Face) {
+    let common: [f64; 36] = [
+        a.x, a.y, a.r, a.stretch, a.roll, a.turn, a.pitch, a.gx, a.gy, a.pupil, a.eyes,
+        a.left, a.right, a.squint, a.brow_l, a.brow_r, a.angle_l, a.angle_r, a.arch_l, a.arch_r,
+        a.brows, a.open, a.wide, a.round, a.smile, a.smirk, a.drop, a.watch, a.fuse, a.live,
+        a.depth, a.key, a.song, a.red, a.green, a.blue,
+    ]
+    pose_row(mut dst, at, common)
+    if at == 48 {
+        let host: [f64; 12] = [
+            a.solid, a.flush, a.slant, a.press, a.slip, a.shades, a.glint, a.seat,
+            a.dip0, a.dip1, a.dip2, a.dip3,
+        ]
+        pose_row(mut dst, at + 36, host)
+    } else {
+        let singer: [f64; 7] = [a.width, a.role, a.seed, a.opacity, a.heavy, a.resist, a.cord]
+        pose_row(mut dst, at + 36, singer)
+    }
+}
+
+@export("hex_pose_start")
+@budget(max_heap_allocs = 0)
+fn pose_start(mut s: [f64]) -> u32 {
+    if s.len < 65 { return 1 }
+    puppet.start(mut s)
+    0
+}
+
+@export("hex_pose_frame")
+@budget(max_heap_allocs = 0)
+fn pose_frame(mut s: [f64], mut dst: [f64], reel: [f64], dt: f64, page: u32,
+              gx: f64, gy: f64, level: f64, age: f64, elapsed: f64, ms: f64, running: u32,
+              id: u32, mark: f64, pressing: u32, studying: u32, reduced: u32, width: f64) -> u32 {
+    if s.len < 65 || dst.len < 399 { return 1 }
+    let step = puppet.Step { dt, still: reduced != 0 }
+    let cue = if step.still { 0u32 } else { id }
+    let c = puppet.score(elapsed, ms, running != 0, step.still)
+    let m = puppet.mood(mut s, step, cue, mark, c.beat, pressing != 0, studying != 0)
+    let v = puppet.diction(mut s, step, reel, cue, mark, level)
+    let gaze = puppet.Look { x: gx, y: gy }
+    let p = puppet.channels(mut s, step, page, gaze, cue, mark, m, mut c)
+    let loc = puppet.position(mut s, step, page, c.beat)
+    let hero = puppet.actor(mut p, loc, v, age, c, cue, m)
+    let (press, open) = puppet.bite(mut s, step, p.mine, hero.open, v, c)
+    let e = puppet.globe(p, c, page)
+    for i in 0..6 {
+        let singer = puppet.citizen(i.to_u32(), p, v, c, cue, hero, e)
+        pose_face(mut dst, 96 + i * 48, singer)
+    }
+    let released = match puppet.satellite(mut hero, width, p, e, c.beat) {
+        .None => 0.0,
+        .Some(f) => {
+            let frame: [f64; 15] = [
+                f.x, f.y, f.r, f.width, f.turn, f.pitch, f.roll, f.stretch, f.slip,
+                f.gy, f.glint, f.altitude, f.eclipse, -1.0, 1.0,
+            ]
+            pose_row(mut dst, 384, frame)
+            1.0
+        },
+    }
+    pose_face(mut dst, 48, hero)
+    let head: [f64; 43] = [
+        p.typo, p.name, p.solid, p.shades, p.chrome, p.friends, p.sound, p.space, p.planet,
+        p.together, p.near, p.merge, p.mine, p.flush, p.x, p.y, p.gx, p.gy, v.force,
+        p.graft, v.air, p.ink, p.kick, p.stretch, p.jump, if p.flight { 1.0 } else { 0.0 },
+        c.t, c.beat, c.pulse, c.hush, c.after, e.x, e.y, e.r, e.spin, e.pitch, e.clouds,
+        e.live, e.opacity, press, open, s[64], released,
+    ]
+    pose_row(mut dst, 0, head)
+    0
+}

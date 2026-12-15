@@ -1,0 +1,89 @@
+// Milliseconds at the Web Audio boundary, beats everywhere in the score.
+namespace timing
+
+const BEGIN: f64 = -14625.0
+const PICKUP: f64 = 1580.0
+const SELECT_START: f64 = 123.41
+const SELECT_LIFT: f64 = 129.55
+const ANSWER_DELAY: f64 = 220.0
+const COMMAND: f64 = 7706.0
+const CLUTCH: f64 = COMMAND + 936.0 + 90.0
+const BURST: f64 = CLUTCH + 1790.0
+const DISMISSAL: f64 = BURST + 2458.0
+
+const BEATS: [f64; 11] = [-26.0, 36.0, 64.0, 88.0, 92.0, 95.0, 104.0, 118.0, 142.0, 166.0, 178.0]
+const LENGTHS: [f64; 11] = [562.5, 500.0, 60000.0/144.0, 60000.0/168.0, 1000.0, 60000.0/168.0, 312.5, 500.0, 400.0, 312.5, 60000.0/232.0]
+
+fn downbeat(beat: f64) -> f64 {
+    let ms = BEGIN
+    for i in 0..11 {
+        if i == 10 || beat < BEATS[i + 1] { return ms + (beat - BEATS[i]) * LENGTHS[i] }
+        ms = ms + (BEATS[i+1] - BEATS[i]) * LENGTHS[i]
+    }
+    ms
+}
+
+fn beat_at(ms: f64) -> f64 {
+    let at = BEGIN
+    for i in 0..10 {
+        let next = at + (BEATS[i+1] - BEATS[i]) * LENGTHS[i]
+        if ms < next { return BEATS[i] + (ms - at) / LENGTHS[i] }
+        at = next
+    }
+    BEATS[10] + (ms - at) / LENGTHS[10]
+}
+fn cut() -> f64 { downbeat(186.0) }
+fn end_time() -> f64 { cut() + DISMISSAL + 1350.0 }
+
+// Downbeat, bass and upper voices. The wires follow the same changes.
+const CHORDS: [f64; 84] = [
+    0.0, 38.0, 57.0, 61.0, 66.0, 76.0,
+    4.0, 35.0, 54.0, 59.0, 62.0, 69.0,
+    8.0, 33.0, 55.0, 59.0, 62.0, 69.0,
+    10.0, 38.0, 54.0, 61.0, 64.0, 74.0,
+    12.0, 35.0, 54.0, 57.0, 62.0, 73.0,
+    16.0, 31.0, 54.0, 59.0, 62.0, 69.0,
+    18.0, 30.0, 52.0, 57.0, 61.0, 69.0,
+    20.0, 28.0, 52.0, 56.0, 62.0, 71.0,
+    22.0, 33.0, 55.0, 58.0, 61.0, 69.0,
+    24.0, 39.0, 55.0, 58.0, 62.0, 70.0,
+    26.0, 31.0, 53.0, 58.0, 62.0, 69.0,
+    28.0, 34.0, 53.0, 57.0, 62.0, 72.0,
+    30.0, 33.0, 52.0, 55.0, 61.0, 70.0,
+    32.0, 38.0, 53.0, 57.0, 64.0, 69.0,
+]
+fn chord(i: u32, k: u32) -> f64 { CHORDS[i.to_u64() * 6 + k.to_u64()] }
+
+copy struct Solo { at: f64, span: f64, key: f64, pan: f64, vowel: f64 }
+copy struct Tone { at: f64, span: f64, key: f64 }
+const SOLOS: [f64; 30] = [
+    92.001, 2.73, 50.0, -0.713, 0.73,
+    92.236, 2.51, 66.0, -0.145, 0.81,
+    92.467, 2.31, 57.0, 0.611, 0.27,
+    92.657, 2.06, 69.0, 0.792, 0.84,
+    92.836, 1.93, 62.0, 0.147, 0.61,
+    93.021, 1.79, 76.0, -0.613, 0.38,
+]
+fn solo(i: u32) -> Solo {
+    let k = i.to_u64() * 5
+    Solo { at: SOLOS[k], span: SOLOS[k+1], key: SOLOS[k+2], pan: SOLOS[k+3], vowel: SOLOS[k+4] }
+}
+
+// The jaws and the orchestra read these same fourteen notes per singer.
+const SEATS: [u32; 6] = [0, 4, 2, 1, 5, 3]
+const ROOTS: [f64; 4] = [43.0, 45.0, 38.0, 43.0]
+const INTERVALS: [f64; 6] = [0.0, 7.0, 12.0, 16.0, 19.0, 24.0]
+fn part(i: u32, j: u32) -> Tone {
+    if j >= 12 {
+        let s = solo(i)
+        if j == 12 { return Tone { at: 88.0 + i.to_f64() * 0.097, span: 2.53, key: s.key } }
+        return Tone { at: s.at, span: s.span, key: s.key }
+    }
+    let v = SEATS[i.to_u64()]
+    let bar = j / 3
+    let start = 64.0 + 6.0 * bar.to_f64() + 0.5 * (v % 3).to_f64() + (if v > 2 { 0.125 } else { 0.0 })
+    let pitch = ROOTS[bar.to_u64()] + INTERVALS[v.to_u64()]
+    if j % 3 == 0 { return Tone { at: start, span: 1.31, key: pitch } }
+    if j % 3 == 1 { return Tone { at: start + 1.5, span: 0.76, key: pitch + 2.0 } }
+    Tone { at: start + 2.5, span: 2.29, key: pitch }
+}

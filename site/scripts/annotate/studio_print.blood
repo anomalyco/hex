@@ -1,0 +1,106 @@
+namespace studio
+
+// Centre the actual full stop in each mould, measured with the same
+// font, advance and tracking that will draw the two lines.
+@export("hex_studio_mould")
+@budget(max_heap_allocs = 0)
+fn studio_mould(mut out: [f64], em: f64, first: f64, second: f64, ascent: f64, descent: f64,
+    dot: f64, right: f64, left: f64, bottom: f64, top: f64) {
+    if out.len < 13 { return }
+    let row: f64 = 332.0
+    let pad: f64 = 49.0
+    let baseline = (ascent-descent)/2.0
+    out[0] = std.f64.ceil(std.f64.max(first,second)+2.0*pad)
+    out[1] = row*2.0
+    out[2] = row
+    out[3] = pad
+    out[4] = em*0.063
+    for i in 0..2 {
+        let w = if i == 0 { first } else { second }
+        let j = 7 + 3*i
+        out[5+i] = (i.to_f64()+0.5)*row+baseline
+        out[j] = pad+w-dot+(right-left)/2.0
+        out[j+1] = row/2.0+baseline+(bottom-top)/2.0
+        out[j+2] = (right+left)/2.0
+    }
+}
+
+// Select an existing paint kernel for the isolated worker and size its
+// caller-owned RGBA plate. The worker alone transfers the pixel buffer.
+@export("hex_studio_texture")
+@budget(max_heap_allocs = 0)
+fn studio_texture(mut info: [u32], size: u32, height: u32, tissue: u32, glyphs: u32) -> u32 {
+    if info.len < 2 || size == 0 { return 1 }
+    let rows = if height != 0 { height } else { size }
+    let count = size.to_u64()*rows.to_u64()
+    if count > 1073741823 { return 1 }
+    info[0] = count.to_u32()
+    info[1] = if glyphs != 0 { 3 } else if height != 0 { 2 } else if tissue != 0 { 1 } else { 0 }
+    0
+}
+
+// Crossing the line break mustn't interrupt a crest. Keep the last
+// contact in page pixels and age all six taps in their GPU precision.
+@export("hex_studio_wake")
+@budget(max_heap_allocs = 0)
+fn studio_wake(mut s: [f64], mut waves: [f32], progress: f64, height: f64, contact: u32, dt: f64,
+    finger: u32, x: f64, y: f64, held: u32, cx: f64, cy: f64, w: f64, h: f64) {
+    if s.len < 5 || waves.len < 24 { return }
+    // Slots are one-based; zero is an unopened ring.
+    if !(s[3] >= 1.0 && s[3] <= 6.0) {
+        s[2] = 0.0
+        s[3] = 1.0
+        s[4] = 1.0
+        for i in 0..24 { waves[i] = 0.0 }
+    }
+    if contact == 0 || progress <= 0.081 {
+        for i in 0..24 { waves[i] = 0.0 }
+        s[2] = 0.0
+        return
+    }
+    for i in 0..6 {
+        let j = i*4+2
+        waves[j] = (waves[j].to_f64()+dt).to_f32()
+        if waves[j].to_f64() > 0.744 { waves[j+1] = 0.0 }
+    }
+    s[4] += dt
+    if finger == 0 || dt == 0.0 || s[4] < 0.127 { return }
+    if (x-cx).abs() > w+0.49*h || (y-cy).abs() > 1.43*h {
+        s[2] = 0.0
+        return
+    }
+    let dx = x-s[0]
+    let dy = y-s[1]
+    if s[2] != 0.0 && std.f64.sqrt(dx*dx+dy*dy) < h*0.164 { return }
+    let slot = (s[3].to_u64()-1)*4
+    waves[slot] = x.to_f32()
+    waves[slot+1] = (height-y).to_f32()
+    waves[slot+2] = 0.0
+    waves[slot+3] = if held != 0 { 1.08 } else { 0.712 }
+    s[0] = x
+    s[1] = y
+    s[2] = 1.0
+    s[3] = if s[3] == 6.0 { 1.0 } else { s[3]+1.0 }
+    s[4] = 0.0
+}
+
+@export("hex_studio_line")
+@budget(max_heap_allocs = 0)
+fn studio_line(mut out: [f64], vw: f64, vh: f64, d: f64, i: u32, x: f64, y: f64, width: f64,
+    advance: f64, sheet: f64, row: f64, pad: f64, beat: f64, left: f64, right: f64) {
+    if out.len < 8 { return }
+    let k = width/advance
+    let w = k*sheet*0.5
+    let h = k*row*0.5
+    let hit: f64 = if i == 0 { 107.0 } else { 113.8 }
+    let sing = stagecraft.bell((beat-hit-0.78)/1.12)
+    let lift = 1.0+sing*0.023
+    out[0] = x+(w-k*pad)*lift-vw*0.5
+    out[1] = y-h*0.035*sing-vh*0.5
+    out[2] = w*lift
+    out[3] = -h*lift
+    out[4] = 0.77/d
+    out[5] = width/(w*2.0)
+    out[6] = sing
+    out[7] = if i == 0 { left } else { right }
+}

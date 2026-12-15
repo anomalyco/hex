@@ -1,0 +1,178 @@
+// Hex's head is a tapered ellipsoid. Bake invariant lighting for the 2D
+// fallback, then the periodic height and normal maps for the GL stage.
+// Rebuild both browser libraries with `bun scripts/annotate/wasm.ts` in site/.
+namespace studio
+
+fn sat(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+fn sq(x: f32) -> f32 { x * x }
+fn channel(x: f32) -> u32 { (sat(x) * 255.0 + 0.5).to_u32() }
+
+// A smooth lobe with a long tail. Avoid an exponential for every light.
+priv fn lobe(x: f32) -> f32 { 1.0 / sq(1.0 + x * x) }
+priv fn light(u: f32, v: f32) -> f32 { 1.0 / sq(1.0 + u * u + v * v) }
+
+@export("hex_lacquer")
+@budget(max_heap_allocs = 0)
+fn lacquer(mut out: [u32], n: u32) -> u32 {
+    let size = n.to_u64()
+    if size < 2 || size > 2048 || size * size > out.len { return 1 }
+    let px = 2.0 / n.to_f32()
+    for j in 0..size {
+        let y = (j.to_f32() + 0.5) * px - 1.0
+        let taper = 1.0 - 0.112 * y
+        for i in 0..size {
+            let index = j * size + i
+            let x = ((i.to_f32() + 0.5) * px - 1.0) / (0.862 * taper)
+            let d = 1.0 - x * x - y * y
+            if d < -px {
+                out[index] = 0u32
+                continue
+            }
+            let z = std.f32.sqrt(sat(d))
+            let a = sat(0.5 + 0.5 * d / px)
+            // A softbox overhead, a flag across the equator and a warm
+            // strip on the right. Edge lights are reflected twice through
+            // a thin clear coat, its grazing reflection slightly displaced.
+            let up = sat(0.47 - y * 0.52 - 0.25 * x)
+            let fresnel = sq(sq(1.0 - z))
+            let base = 0.035 + 0.036 * up + 0.26 * light((x + 0.41) * 1.48, (y + 0.87) * 3.32)
+            let key = lobe((z - 0.285) * 8.3) * sat(-y * 0.72 - x * 0.58 + 0.15)
+            let edge = (0.28 + up * 0.45) * lobe((z - 0.16) * 8.0)
+            let bounce = light((x - 0.81) * 5.2, (y - 0.45) * 3.7)
+            let warm = light((x - 0.82) * 6.1, (y - 0.46) * 2.6) * lobe((z - 0.226) * 9.0)
+            let fill = light((x + 0.92) * 4.0, (y - 0.35) * 4.0)
+            let kick = light((x + 0.165) * 1.82, (y - 1.04) * 12.0)
+            let grain = (std.f32.from_bits(0x40000000u32 | ((noise(mut index.to_u32()) >> 9u32))) - 3.0) * 0.0055
+            let v = base + edge * 0.69 + fresnel * 0.15 + key * 0.3 + grain
+            let r = v + 0.132 * bounce + 0.41 * warm + 0.025 * fill + 0.19 * kick
+            let g = 1.028 * v + 0.093 * bounce + 0.22 * warm + 0.052 * fill + 0.12 * kick
+            let b = 1.123 * v + 0.081 * bounce + 0.125 * warm + 0.101 * fill + 0.091 * kick
+            out[index] = channel(r) | (channel(g) << 8u32) | (channel(b) << 16u32) | (channel(a) << 24u32)
+        }
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn noise(mut x: u32) -> u32 {
+    x = (x ^ (x >> 16u32)) * 0x7feb352du32
+    x = (x ^ (x >> 15u32)) * 0x846ca68bu32
+    x ^ (x >> 16u32)
+}
+
+// A seamless height field shared by the clouds, the ocean glint and
+// the tissue that later grows through both. Vascular ridges follow the
+// same pressure field as the folds. BA holds the *signed* surface slope.
+priv fn between(a: f32, b: f32, u: f32) -> f32 { a + u * (b - a) }
+
+priv fn cell(i: u32, j: u32, mask: u32) -> f32 {
+    let h = ((i & mask) << 16u32) | (j & mask)
+    std.f32.from_bits(0x40000000u32 | (noise(mut h) >> 9u32)) - 3.0
+}
+
+priv fn tile(x: f32, y: f32, order: u32) -> f32 {
+    let span = order.to_f32()
+    let u = (x + 1.0) * span
+    let v = (y + 1.0) * span
+    let i = u.to_u32()
+    let j = v.to_u32()
+    let a = u - i.to_f32()
+    let b = v - j.to_f32()
+    let m = order - 1
+    let s = a * a * (3.0 - 2.0 * a)
+    let t = b * b * (3.0 - 2.0 * b)
+    let lo = between(cell(i, j, m), cell(i + 1, j, m), s)
+    let hi = between(cell(i, j + 1, m), cell(i + 1, j + 1, m), s)
+    between(lo, hi, t)
+}
+
+priv fn height(pixel: u32) -> f32 {
+    (pixel & 255u32).to_f32() + 0.09 * ((pixel >> 8u32) & 255u32).to_f32()
+}
+
+@export("hex_tissue")
+@budget(max_heap_allocs = 0)
+fn tissue(mut out: [u32], n: u32) -> u32 {
+    let size = n.to_u64()
+    if size < 16 || size > 2048 || size * size > out.len { return 1 }
+    let px = 1.0 / n.to_f32()
+    for j in 0..size {
+        let y = (j.to_f32() + 0.5) * px
+        for i in 0..size {
+            let x = (i.to_f32() + 0.5) * px
+            let k = j * size + i
+            let u = x + 0.071 * tile(x, y, 4) + 0.018 * tile(x, y, 16)
+            let v = y + 0.067 * tile(y, x, 4) + 0.014 * tile(y, x, 32)
+            let a = tile(u, v, 8)
+            let b = tile(v, u, 16)
+            let c = tile(u, v, 32)
+            let d = tile(v, u, 64)
+            let e = tile(u, v, 128)
+            let f = tile(x, y, 256)
+            let h = 0.5 + 0.37 * a + 0.19 * b + 0.095 * c + 0.065 * d + 0.039 * e + 0.037 * f
+            let main = lobe((a + 0.31 * b + 0.057 * c) * 14.0)
+            let twig = lobe((b + 0.55 * c + 0.13 * d) * 17.0)
+            let hair = lobe((d + 0.4 * e) * 11.0)
+            let ridge = sat(main + 0.64 * twig * (1.0 - a.abs()) + 0.21 * hair)
+            out[k] = channel(h) | (channel(ridge) << 8u32)
+        }
+    }
+    for j in 0..size {
+        let up = ((j + size - 1) % size) * size
+        let down = ((j + 1) % size) * size
+        for i in 0..size {
+            let k = j * size + i
+            let dx = height(out[j * size + ((i + 1) % size)]) - height(out[j * size + ((i + size - 1) % size)])
+            let dy = height(out[down + i]) - height(out[up + i])
+            out[k] = out[k] | (channel(0.5 + 0.008 * dx) << 16u32) | (channel(0.5 + 0.008 * dy) << 24u32)
+        }
+    }
+    0
+}
+
+// A static estuary of dust. Bake it once off the main thread. The nearer
+// stars and filaments are drawn separately so the camera can move.
+@export("hex_sky")
+@budget(max_heap_allocs = 0)
+fn sky(mut out: [u32], width: u32, height: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w < 2 || h < 2 || w > 4096 || h > 4096 || w * h > out.len { return 1 }
+    for j in 0..h {
+        let y = (j.to_f32() + 0.5) / h.to_f32()
+        for i in 0..w {
+            let x = (i.to_f32() + 0.5) / w.to_f32()
+            let k = i + w * j
+            let u = x + 0.082 * tile(x, y, 8) + 0.011 * tile(y, x, 32)
+            let v = y + 0.071 * tile(x, y, 4) + 0.032 * tile(u, x, 16)
+            let a = tile(u, v, 8)
+            let b = tile(v, u, 16)
+            let c = tile(u, v, 32)
+            let d = tile(v, u, 64)
+            let e = tile(u, v, 128)
+            let f = tile(u, v, 256)
+            let g = tile(x, y, 512)
+            let optical = 0.52 * a + 0.29 * b + 0.22 * c + 0.21 * d + 0.095 * e + 0.07 * f + 0.076 * g
+            let index = noise(mut k.to_u32())
+            let grain = std.f32.from_bits(0x40000000u32 | (index >> 9u32)) - 3.0
+            let dust = sat(0.46 + 0.67 * optical + 0.065 * grain)
+            let lane = y + 0.61 * (x - 0.5) - 0.5
+            let stream = lane + 0.12 * a + 0.058 * b + 0.044 * c + 0.026 * d
+            let vapour = lobe(lane * 5.1) * (0.16 + 0.84 * sq(dust))
+            let shadow = 1.0 - 0.81 * lobe((stream - 0.026) * 21.0)
+            let star = if index > 4278845900u32 {
+                let level = (index - 4278845900u32).to_f32() * 0.000000062
+                0.52 * level * level * (0.35 + 0.65 * lobe(lane * 3.1))
+            } else { 0.0 }
+            let mist = dust * lobe((stream - 0.10) * 7.0) * lobe((x - 0.64) * 3.72)
+            let rose = 0.91 * mist * (0.4 + dust) + 0.124 * vapour
+            let blue = vapour * shadow * (0.57 + 0.84 * lobe((x - 0.49) * 3.4))
+            let haze = lobe(lane * 6.2) * light((x - 0.52) * 2.8, lane * 1.5)
+            let r = 0.019 + grain * 0.006 + star + 0.235 * blue + 0.12 * haze + 0.63 * rose
+            let green = 0.024 + grain * 0.006 + star + 0.265 * blue + 0.136 * haze + 0.27 * rose
+            let z = 0.055 + grain * 0.007 + star + 0.54 * blue + 0.22 * haze + 0.20 * rose
+            out[k] = channel(r) | (channel(green) << 8u32) | (channel(z) << 16u32) | 0xff000000u32
+        }
+    }
+    0
+}

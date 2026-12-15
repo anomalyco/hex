@@ -1,0 +1,241 @@
+namespace studio
+
+// Pencil canon and manuscript share a nine-note score. The path stores
+// x, y, pen time, lift, arc length. Each note stores key, onset, vertex.
+// The header is count, vertices, bounds, paper rectangle and transform,
+// then epoch, next note, cursor, opacity, lantern x/y/r and paper mode.
+const band_notes: u64 = 20
+const band_score_size: u64 = band_notes + 9 * 3
+const band_vertex: u64 = 5
+
+fn band_span(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+
+fn band_put(mut score: [f64], i: u64, key: f64, at: f64, point: u64) {
+    let n = band_notes + 3 * i
+    score[n] = key
+    score[n+1] = at
+    score[n+2] = point.to_f64()
+}
+
+// Arc length rather than event count: a 240 Hz pen and an ordinary
+// mouse should sing the same tune. A pen lift contributes a short rest.
+@export("hex_band_notation")
+@budget(max_heap_allocs = 0)
+fn band_notation(mut score: [f64], mut path: [f64], lines: u32) -> u32 {
+    if score.len < band_score_size || path.len % band_vertex != 0 { return 0 }
+    for k in 0..band_score_size { score[k] = 0.0 }
+    let length: f64 = 0.0
+    let points: u64 = 0
+    let previous: f64 = -1.0
+    for i in 0..path.len / band_vertex {
+        let k = band_vertex * i
+        let x = path[k]
+        let y = path[k+1]
+        let stamp = path[k+2]
+        let stroke = path[k+3]
+        // Stray flecks have no pen time.
+        if !std.f64.is_finite(stamp) || !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
+        let at = points * band_vertex
+        let lift = stroke != previous
+        if points == 0 {
+            score[2] = x
+            score[3] = x
+            score[4] = y
+            score[5] = y
+        } else {
+            let last = at - band_vertex
+            length += if lift { 38.0 } else { band_span(x - path[last], y - path[last+1]) }
+            score[2] = std.f64.min(score[2], x)
+            score[3] = std.f64.max(score[3], x)
+            score[4] = std.f64.min(score[4], y)
+            score[5] = std.f64.max(score[5], y)
+        }
+        path[at] = x
+        path[at+1] = y
+        path[at+2] = stamp
+        path[at+3] = if lift { 1.0 } else { 0.0 }
+        path[at+4] = length
+        previous = stroke
+        points += 1
+    }
+    if points == 0 { return 0 }
+    let n = std.f64.min(9.0, std.f64.max(lines.to_f64(), 1.0 + (length / 82.0 + 0.5).floor()))
+    let range = std.f64.max(12.0, std.f64.max(score[5] - score[4], 0.134 * (score[3] - score[2])))
+    let mid = (score[4] + score[5]) / 2.0
+    let index: u64 = 0
+    let time: f64 = 304.0
+    let last_stamp: f64 = 0.0
+    for i in 0..n.to_u64() {
+        let arc = length * i.to_f64() / std.f64.max(1.0, n - 1.0)
+        while index + 1 < points && path[index * band_vertex + 4] < arc { index += 1 }
+        let k = index * band_vertex
+        let key = (2.5 + 5.0 * (mid - path[k+1]) / range + 0.5).floor()
+        if i > 0 { time += std.f64.max(236.0, std.f64.min(511.0, 149.0 + path[k+2] - last_stamp)) }
+        band_put(mut score, i, key, time, index)
+        last_stamp = path[k+2]
+    }
+    score[0] = n
+    score[1] = points.to_f64()
+    n.to_u32()
+}
+
+@export("hex_band_sheet")
+fn band_sheet(mut score: [f64], width: f64, height: f64, density: f64) {
+    if score.len < band_score_size { return }
+    let d = std.f64.min(2.5, density)
+    let w = (width * d + 0.5).floor()
+    let h = (height * d + 0.5).floor()
+    let k = std.f64.min(3.6 * d, std.f64.min(w / (score[3] - score[2] + 33.0), h / (score[5] - score[4] + 30.0)))
+    score[6] = w
+    score[7] = h
+    score[8] = (w - (score[2] + score[3]) * k) / 2.0
+    score[9] = (h - (score[4] + score[5]) * k) / 2.0
+    score[10] = k
+    score[11] = d
+    score[12] = -1.0
+    score[19] = 1.0
+}
+
+// A single tap sings but leaves no line. Number keys can repeat a
+// pitch without moving the nib, so always accept them as gestures.
+@export("hex_band_drawing")
+fn band_drawing(dx: f64, dy: f64, keyboard: u32) -> u32 {
+    if keyboard == 0 && band_span(dx, dy) < 4.0 { 0 } else { 1 }
+}
+
+@export("hex_band_key_wait")
+fn band_key_wait() -> u32 { 401 }
+
+@export("hex_band_record")
+@budget(max_heap_allocs = 0)
+fn band_record(mut score: [f64], key: f64, stamp: f64, point: u32, mode: u32) -> u32 {
+    if score.len < band_score_size || !(key >= 0.0 && key < 6.0 && key.floor() == key) { return 0 }
+    if mode == 2 { score[0] = 0.0 }
+    if !(score[0] >= 0.0 && score[0] <= 9.0) { return 0 }
+    let count = score[0].to_u64()
+    if mode == 0 && count != 0 && score[band_notes + 3 * (count - 1)] == key { return 0 }
+    if count == 9 {
+        for k in band_notes..band_score_size - 3 { score[k] = score[k+3] }
+        count -= 1
+    }
+    band_put(mut score, count, key, stamp, point.to_u64())
+    score[0] = (count + 1).to_f64()
+    1
+}
+
+// Keep the visitor's tempo, with enough air to separate syllables.
+@export("hex_band_canon")
+@budget(max_heap_allocs = 0)
+fn band_canon(mut score: [f64], mut path: [f64], now: f64, wait: f64, keyboard: u32) -> u32 {
+    if score.len < band_score_size || path.len < band_vertex || path.len % band_vertex != 0 { return 0 }
+    if !(score[0] > 1.0 && score[0] <= 9.0) { return 0 }
+    let delay = if std.f64.is_finite(wait) { wait } else if keyboard != 0 { 108.0 } else { 384.0 }
+    let at = now + delay
+    let prev = score[band_notes+1]
+    for i in 0..score[0].to_u64() {
+        let k = band_notes + i * 3 + 1
+        if i != 0 { at += std.f64.max(228.0, std.f64.min(573.0, score[k] - prev)) }
+        prev = score[k]
+        score[k] = at
+    }
+    path[4] = 0.0
+    let points = path.len / band_vertex
+    for i in 1..points {
+        let k = i * band_vertex
+        let j = k - band_vertex
+        path[k+4] = path[j+4] + band_span(path[k] - path[j], path[k+1] - path[j+1])
+    }
+    score[1] = points.to_f64()
+    score[13] = 0.0
+    score[14] = score[band_notes+2]
+    score[19] = 0.0
+    1
+}
+
+// The light arrives at the vowel after the consonant. Finish the
+// previous leg even when the next singer has already started.
+fn band_manuscript(mut s: [f64], path: [f64], pos: f64, age: f64, pulse: f64) {
+    let head = s[14].to_u64()
+    while head + 1 < s[1].to_u64() && path[head * band_vertex + 4] < pos { head += 1 }
+    s[14] = head.to_f64()
+    let v = head * band_vertex
+    let u = if head == 0 { v } else { v - band_vertex }
+    let f = (pos - path[u+4]) / std.f64.max(0.0001, path[v+4] - path[u+4])
+    let lift = head != 0 && path[v+3] != 0.0
+    let g = if lift { easing.glide(f - 0.36, 0.28) } else { f }
+    let on = if lift { 1.0 - easing.glide(f, 0.36) + easing.glide(f - 0.64, 0.36) } else { 1.0 }
+    s[16] = s[8] + easing.mix(path[u], path[v], g) * s[10]
+    s[17] = s[9] + easing.mix(path[u+1], path[v+1], g) * s[10]
+    s[18] = (14.0 + 10.0 * pulse) * s[11] * on * easing.glide(age - s[band_notes+1], 92.0)
+}
+
+fn band_bead(mut s: [f64], path: [f64], pos: f64, now: f64, end: f64, pulse: f64) {
+    let spot = s[14].to_u64()
+    let points = s[1].to_u64()
+    while spot + 2 < points && path[(spot + 1) * band_vertex + 4] < pos { spot += 1 }
+    s[14] = spot.to_f64()
+    let j = spot * band_vertex
+    // A repeated key is a syllable with no line between the two points.
+    let k = if spot + 1 < points { j + band_vertex } else { j }
+    let f = std.f64.max(0.0, (pos - path[j+4]) / std.f64.max(0.001, path[k+4] - path[j+4]))
+    let edge = easing.glide(now - s[band_notes+1], 96.0) * (1.0 - easing.glide(now - end - 240.0, 250.0))
+    s[16] = easing.mix(path[j], path[k], f)
+    s[17] = easing.mix(path[j+1], path[k+1], f)
+    s[18] = edge * (14.0 + 6.4 * pulse)
+}
+
+// Return a one-based pitch, zero for a rest and -1 for the end. One
+// syllable per paint, even when a slow frame spans multiple onsets.
+@export("hex_band_tick")
+@budget(max_heap_allocs = 0)
+fn band_tick(mut s: [f64], path: [f64], now: f64, ready: u32, quiet: u32) -> i32 {
+    if s.len < band_score_size || !(s[0] >= 1.0 && s[0] <= 9.0) { return -1 }
+    if !(s[1] >= 1.0 && s[1] <= (path.len / band_vertex).to_f64()) { return -1 }
+    if !(s[14] >= 0.0 && s[14] < s[1]) || !(s[13] >= 0.0 && s[13] <= s[0]) { return -1 }
+    let count = s[0].to_u64()
+    let paper = s[19] != 0.0
+    let last = s[band_notes + 3 * (count - 1) + 1]
+    let time = now
+    if paper {
+        // Play can arrive while the singers are still flying into place.
+        // Open the letter now; hold its first note for them.
+        if s[12] < 0.0 { s[12] = now }
+        if ready == 0 { s[12] = std.f64.max(s[12], now - 233.0) }
+        time = std.f64.max(0.0, now - s[12])
+        let end = last + 688.0
+        if time >= end { return -1 }
+        s[15] = easing.glide(time, 233.0) * (1.0 - easing.glide(time - end + 237.0, 237.0))
+    } else if time > last + 501.0 { return -1 }
+
+    let next = s[13].to_u64()
+    let note: i32 = 0
+    if next < count && time >= s[band_notes + next * 3 + 1] {
+        note = s[band_notes + next * 3].to_i32() + 1
+        s[13] += 1.0
+    }
+    s[18] = -1.0
+    if quiet != 0 || s[13] == 0.0 { return note }
+
+    let lag = if paper { 119.0 } else { 124.0 }
+    let width = if paper { 97.0 } else { 92.0 }
+    let a = band_notes
+    let pulse: f64 = 0.0
+    for i in 0..count {
+        let k = band_notes + i * 3
+        if !(s[k+2] >= 0.0 && s[k+2] < s[1]) { return -1 }
+        if time >= s[k+1] + lag { a = k }
+        let t = (time - s[k+1] - lag) / width
+        pulse += (-t * t).exp()
+    }
+    let pos = path[s[a+2].to_u64() * band_vertex + 4]
+    if a + 3 < band_notes + count * 3 {
+        let length = path[s[a+5].to_u64() * band_vertex + 4]
+        pos = easing.mix(pos, length, easing.glide(time - s[a+1] - lag, s[a+4] - s[a+1]))
+    }
+    if paper { band_manuscript(mut s, path, pos, time, pulse) }
+    else { band_bead(mut s, path, pos, time, last, pulse) }
+    note
+}
+
+@export("hex_band_tail")
+fn band_tail(age: f64, radius: f64) -> f64 { radius * (1.0 - easing.glide(age, 167.0)) }

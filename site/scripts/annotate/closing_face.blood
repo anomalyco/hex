@@ -1,0 +1,227 @@
+// The header of a face is the set of channels the hands can pull.
+// The rest stays on the performer, even when his mask comes off.
+namespace closing
+
+fn flag(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+copy struct Clock { t: f64, still: bool }
+fn cue(c: Clock, at: f64, span: f64) -> f64 {
+    if c.still { flag(c.t >= at) } else { easing.glide(c.t - at, span) }
+}
+
+copy struct Point { x: f64, y: f64 }
+copy struct View { w: f64, h: f64, narrow: bool, x: f64, y: f64, d: f64 }
+
+const STRETCH: u64 = 0
+const WIDTH: u64 = 1
+const TURN: u64 = 2
+const PITCH: u64 = 3
+const ROLL: u64 = 4
+const WIDE: u64 = 5
+const ROUND: u64 = 6
+const DROP: u64 = 7
+const SMILE: u64 = 8
+const OPEN: u64 = 9
+const SMIRK: u64 = 10
+const SLANT: u64 = 11
+const LEFT: u64 = 12
+const RIGHT: u64 = 13
+const EYES: u64 = 14
+const GX: u64 = 15
+const GY: u64 = 16
+const PUPIL: u64 = 17
+const BROW_L: u64 = 18
+const BROW_R: u64 = 19
+const SONG: u64 = 20
+const ANGLE_L: u64 = 21
+const ANGLE_R: u64 = 22
+const KEY: u64 = 23
+const X: u64 = 24
+const Y: u64 = 25
+const R: u64 = 26
+const LIVE: u64 = 27
+const DEPTH: u64 = 28
+const WATCH: u64 = 29
+const FUSE: u64 = 30
+const BROWS: u64 = 31
+const OPACITY: u64 = 32
+const CORD: u64 = 33
+const SOLID: u64 = 34
+const SEAT: u64 = 35
+const GLINT: u64 = 36
+const SHADES: u64 = 37
+const FLUSH: u64 = 38
+const RIM: u64 = 39
+const FACE: u64 = 40
+
+// Keep the headphones, lighting key and identity from the original seat.
+fn fugitive(mut a: [f64]) {
+    a[X] = -113.0
+    a[Y] = 62.0
+    a[R] = 26.0
+    a[WIDTH] = 0.895
+    a[STRETCH] = 1.0
+    a[ROLL] = -0.137
+    a[TURN] = -0.232
+    a[PITCH] = -0.061
+    a[GX] = -0.85
+    a[GY] = -0.11
+    a[LEFT] = 0.11
+    a[RIGHT] = 0.04
+    a[EYES] = 1.07
+    a[PUPIL] = 0.81
+    a[BROWS] = 1.0
+    a[BROW_L] = 0.35
+    a[BROW_R] = 0.62
+    a[OPEN] = 0.103
+    a[SMILE] = -0.29
+    a[WIDE] = 0.35
+    a[SMIRK] = 0.0
+    a[ROUND] = 0.19
+    a[SLANT] = 0.0
+    a[DROP] = 0.0
+    a[LIVE] = 0.0
+    a[SONG] = 0.0
+    a[DEPTH] = 0.0
+    a[WATCH] = 0.0
+    a[FUSE] = 0.0
+    a[OPACITY] = 1.0
+    a[RIM] = 3.0
+}
+
+// The sun drops the smile before the order. All those mouths close
+// with him; even the flowers hold their breath.
+fn order(mut a: [f64], t: f64, still: bool) {
+    if t < 7000.0 { return }
+    let stare = if still { flag(t >= timing.COMMAND) } else { easing.glide(t - 7000.0, 507.0) }
+    let cut = if still { flag(t >= timing.BURST) } else { easing.glide(t - timing.BURST - 210.0, 799.0) }
+    let cheer = if still { flag(t > timing.DISMISSAL - 1008.0) } else { easing.glide(t - timing.DISMISSAL + 1121.0, 247.0) }
+    let held = stare * (1.0 - cheer)
+    a[SMILE] = easing.mix(a[SMILE], -0.17, held)
+    a[WIDE] -= 0.56 * held
+    a[OPEN] *= 1.0 - 0.88 * held * (1.0 - easing.glide(t - timing.COMMAND, 161.0) * (1.0 - easing.glide(t - timing.COMMAND - 624.0, 221.0)))
+    a[ANGLE_L] = easing.mix(a[ANGLE_L], 0.32, held)
+    a[ANGLE_R] = a[ANGLE_L]
+    a[BROW_L] -= held * 0.54
+    a[BROW_R] -= held * 0.627
+    a[GX] = easing.mix(a[GX], -0.73 * cut, held)
+    a[GY] = easing.mix(a[GY], 0.58 * cut, held)
+    a[LEFT] = 0.078 + 0.303 * held
+    a[RIGHT] = a[LEFT]
+}
+
+// The two hands and the jaw run off one clock. The mask freezes at
+// the split and stays intact in its own packet for the porcelain pass.
+fn closeup(mut a: [f64], mut mask: [f64], view: View, c: Clock) -> bool {
+    if c.t < timing.COMMAND - 470.0 { return false }
+    let ms = std.f64.min(c.t, timing.BURST) - timing.CLUTCH
+    let age = (c.t - timing.BURST) / 1000.0
+    let first = cue(c, timing.CLUTCH + 217.0, 399.0)
+    let hold = cue(c, timing.CLUTCH + 494.0, 367.0)
+    let crank = cue(c, timing.CLUTCH + 976.0, 492.0)
+    let wince = first * (1.0 - cue(c, timing.CLUTCH + 881.0, 165.0))
+    let brace = cue(c, timing.BURST - 364.0, 339.0)
+    let shake = if c.still { 0.0 } else { (0.23 * hold + 0.77 * crank) * (1.0 - brace) * (ms * 0.071).sin() }
+    let jaw = 0.33 * first + 0.266 * hold + 0.404 * crank
+    let r = if view.narrow { std.f64.min(view.w * 0.29, view.h * 0.132) } else { std.f64.min(view.w * 0.196, view.h * 0.278) }
+    let x = view.w * (if view.narrow { 0.5 } else { 0.701 })
+    let y = view.h * (if view.narrow { 0.243 } else { 0.465 })
+
+    mask[STRETCH] = 1.0 - 0.116 * jaw + 0.171 * brace
+    mask[WIDTH] = 0.894
+    mask[TURN] = 0.0
+    mask[PITCH] = 0.0
+    mask[ROLL] = 0.0
+    mask[WIDE] = 0.419 + 2.326 * jaw
+    mask[ROUND] = 0.0
+    mask[DROP] = 0.08 * jaw
+    mask[SMILE] = -0.547 + 2.873 * jaw + 0.117 * brace
+    // His gaze trembles; the two captured mouth corners stay pinned.
+    mask[OPEN] = 0.035 + 0.251 * jaw + 0.284 * crank - 0.262 * brace
+    mask[SMIRK] = 0.923 * (hold - first)
+    mask[SLANT] = 0.046 * (hold - first)
+    mask[LEFT] = 0.069 + 0.898 * wince
+    mask[RIGHT] = 0.044 + 0.914 * wince
+    mask[EYES] = 1.037 + 0.173 * crank
+    mask[GX] = 0.893 * (cue(c, timing.CLUTCH - 30.0, 94.0) - cue(c, timing.CLUTCH + 438.0, 173.0)) - 0.793 * (1.0 - cue(c, timing.CLUTCH - 68.0, 129.0))
+    mask[GY] = 0.69 * (1.0 - hold) - 0.209 * crank + 0.045 * shake
+    mask[PUPIL] = 0.938 - 0.662 * crank
+    mask[BROW_L] = 0.497 + 0.572 * crank
+    mask[BROW_R] = 0.676 + 0.313 * crank
+    mask[ANGLE_L] = -0.411 - 0.215 * jaw
+    mask[ANGLE_R] = -0.448 - 0.26 * jaw
+    mask[KEY] = -2.45
+    mask[SONG] = 0.0
+    mask[X] = x
+    mask[Y] = y
+    mask[R] = r
+    mask[27] = c.t - timing.CLUTCH
+    mask[28] = age
+    mask[29] = flag(!c.still && age < 0.173 && ms >= -580.0)
+    mask[30] = flag(!c.still && age < 1.85)
+    mask[31] = flag(age >= -0.631)
+
+    let cx = (x - view.x) / view.d
+    let cy = (y - view.y) / view.d
+    if c.t < timing.BURST {
+        let face = cue(c, timing.COMMAND - 470.0, 719.0)
+        let near = cue(c, timing.COMMAND - 300.0, 1003.0)
+        for i in 0..X {
+            let start = if std.f64.is_finite(a[i]) { a[i] } else { 0.0 }
+            a[i] = easing.mix(start, mask[i], face)
+        }
+        a[X] = easing.mix(a[X], cx, near)
+        a[Y] = easing.mix(a[Y], cy, near)
+        a[R] = easing.mix(a[R], r / view.d, near)
+    } else {
+        fugitive(mut a)
+        let hatch = cue(c, timing.BURST + 149.0, 349.0)
+        let out = cue(c, timing.BURST + 241.0, 1160.0)
+        let lift = if c.still { 0.0 } else { (std.f64.PI * out).sin() }
+        a[X] = easing.mix(cx, a[X], out)
+        a[Y] = easing.mix(cy, a[Y], out) - 36.0 * lift
+        a[R] = easing.mix(r / view.d * 0.228, a[R], out) * hatch
+        a[OPACITY] = hatch
+        a[ROLL] += 0.597 * lift
+        a[STRETCH] += 0.219 * lift
+        a[OPEN] += 0.379 * lift
+        let blink = 1.0 - cue(c, timing.BURST + 618.0, 137.0)
+        a[LEFT] += 0.89 * blink
+        a[RIGHT] += 0.946 * blink
+        a[GX] += 1.27 * blink
+    }
+    true
+}
+
+// Project lips(±1) straight at the lens. The right hand arrives a
+// fraction later, so the two ends of the seam pull at different times.
+fn handles(mut p: [f64], x: f64, y: f64, radius: f64, ms: f64, k: f64,
+           open: f64, smile: f64, stretch: f64, wide: f64, slant: f64, smirk: f64) {
+    let w = 0.196 + 0.083 * wide + 0.119 * open * (0.57 + 0.43 * wide) + 0.029 * std.f64.max(0.0, smile)
+    let cx = x / k
+    let cy = y / k
+    let d = radius / k
+    // The hands let go on the crack and recoil into its wake.
+    let release = easing.smooth((ms - (timing.BURST - timing.CLUTCH)) / 170.0)
+    for i in 0..2 {
+        let j = i * 7
+        let side = 2.0 * i.to_f64() - 1.0
+        let age = ms - 131.0 * i.to_f64()
+        let fall = easing.glide(age + 571.0, 491.0)
+        let offset = 1.0 - fall
+        let lip = 0.308 + 0.014 * open - 0.107 * smile - 0.067 * smirk * side
+        let u = cx + d * (1.082 * (side * w + slant) / stretch.sqrt())
+        let v = cy + d * (lip * stretch * 1.097)
+        p[j] = u
+        p[j+1] = v
+        p[j+2] = u + side * (offset * d * 1.42 + 34.0 * release)
+        p[j+3] = v - 12.0 * release + d * (0.71 * offset - 0.4 * (std.f64.PI * fall).sin())
+        p[j+4] = -22.0 * side
+        p[j+5] = easing.glide(age + 59.0, 95.0) * (1.0 - release)
+        p[j+6] = easing.glide(age + 580.0, 198.0) * (1.0 - release)
+    }
+    let height = cy + d * (0.347 - 0.016 * open) * stretch
+    p[14] = cx
+    p[15] = 2.0 * height - (p[1] + p[8]) / 2.0
+    p[16] = easing.glide(ms + 116.0, 138.0) * (1.0 - release)
+}

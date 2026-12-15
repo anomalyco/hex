@@ -1,0 +1,223 @@
+// A modem-era page at twelve frames per second. The calls, moving
+// heads, software rails and GL orbit share the same six corners.
+namespace studio
+
+const set_answers: [f64; 6] = [1.396, 1.077, 1.572, 0.925, 1.244, 2.014]
+const set_digits: [u32; 10] = [31599,11415,29671,29647,23497,31183,31215,29257,31727,31695]
+
+@export("hex_set_aperture")
+@budget(max_heap_allocs = 0)
+fn set_aperture(mut out: [f64], x: f64, y: f64, d: f64, left: f64, right: f64,
+                intro_top: f64, intro_right: f64, nav_top: f64, nav_height: f64,
+                strip_top: f64, download: f64) {
+    if out.len < 4 || !(d > 0.0) { return }
+    let low = intro_top > y
+    let top = nav_top + nav_height / 2.0 + 27.0
+    let base = (if low { intro_top } else { strip_top }) - 5.0
+    let start = if low { left } else { intro_right.max(download) }
+    let side = ((right-start)/2.0 - 8.0)/d
+    let air = (base-top)/(2.0*d)
+    out[0] = if low { 0.0 } else { ((start + right)/2.0 - x)/d }
+    out[1] = ((base+top)/2.0 - y)/d
+    // Leave room for a hat on the far rail and a singing bottom lip.
+    out[2] = (side/1.764).min(air/1.17).min(100.0).max(12.0)
+    out[3] = (side/2.078).min(air/1.98).min(92.0).max(12.0)
+}
+
+// One print on resize. Keep permanent pinpricks on the tile; only the
+// brighter stars need a phase and subsequent animation.
+@export("hex_set_checker")
+@budget(max_heap_allocs = 0)
+fn set_checker(mut pixels: [u8], mut still: [f64], mut stars: [f64], width: u32, height: u32,
+               camera_x: f64, camera_y: f64, d: f64, dx: f64, dy: f64) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if still.len < 1 { return 0 }
+    still[0] = 0.0
+    if w > 4096 || h > 4096 || pixels.len < 4*w*h || !(d > 0.0) { return 0 }
+    let samples = ((w*h).to_f64()*0.0034).ceil().to_u64()
+    if still.len < 1 + 4*samples || stars.len < 7*samples { return 0 }
+    let x = camera_x + dx*d
+    let y = camera_y + dy*d
+    let seed: u32 = 1997
+    for j in 0..h {
+        let v = ((j.to_f64()-y)/d - 42.0)/107.0
+        let z = 3.57 / v.max(0.001)
+        let shine = (-v*v*18.0).exp()
+        let wet = if v > 0.0 { (0.016+0.61*(v*7.0).min(1.0))*(-v*0.91).exp() } else { 0.0 }
+        let iz = z.floor().to_i64()
+        for k in 0..w {
+            let i = (j*w+k)*4
+            let u = (k.to_f64()-x)/(d*157.0)
+            let p = (-u*u*0.58).exp()
+            let ix = (u*z).floor().to_i64()
+            let cell = (ix ^ iz) & 1
+            let check = (if cell == 1 { 0.845 } else { 0.197 })*wet
+            let light = (1.27*shine + 0.664*check)*p
+            let shadow = 1.0 - 0.92*(-12.0*(u*u + 0.74*set_sq(v-0.668))).exp()
+            let r = set_random(mut seed)*11.0
+            pixels[i] = set_byte((3.0+61.0*light+94.0*check*p)*shadow)
+            pixels[i+1] = set_byte((3.0+14.0*light+97.0*check*p+r*0.46)*shadow)
+            pixels[i+2] = set_byte((38.0+(51.0*light+216.0*wet)*p+r)*shadow)
+            pixels[i+3] = 255
+        }
+    }
+    let count: u64 = 0
+    let k: u64 = 1
+    for i in 0..samples {
+        let u = (set_random(mut seed)*w.to_f64()).floor()
+        let v = (set_random(mut seed)*h.to_f64()).floor()
+        if v < h.to_f64()*0.107 || v > h.to_f64()*0.82 || (v > y+37.0*d && u > x-d*245.0) { continue }
+        let color = (set_random(mut seed)*5.0).floor()
+        let alpha = 0.089 + 0.57*set_sq(set_random(mut seed))
+        if set_random(mut seed) > 0.921 {
+            let j = count*7
+            stars[j] = u
+            stars[j+1] = v
+            stars[j+2] = color
+            stars[j+3] = set_random(mut seed)*std.f64.TAU
+            count += 1
+        } else {
+            still[k] = u
+            still[k+1] = v
+            still[k+2] = color
+            still[k+3] = alpha
+            k += 4
+        }
+    }
+    still[0] = k.to_f64()
+    count.to_u32()
+}
+
+fn set_bearing(t: f64) -> f64 { 0.713*t+0.37 }
+fn set_azimuth(i: u64, t: f64) -> f64 { set_bearing(t) + std.f64.PI*i.to_f64()/3.0 }
+
+@export("hex_set_hook")
+@budget(max_heap_allocs = 0)
+fn set_hook(mut f: [f64], mut score: [f64], pickup: u32, now: f64, reduced: u32) {
+    if f.len < 31 || score.len < 22 { return }
+    f[29] = pickup.to_f64()
+    f[30] = now
+    if pickup == 0 { return }
+    let start = f[13]
+    for i in 0..6 {
+        let when = set_answers[i]
+        let t = if reduced != 0 { 1.343 } else { start+when }
+        score[3*i] = ((i+1)%6).to_f64()
+        score[3*i+1] = 0.677*set_azimuth(i,t).cos()
+        score[3*i+2] = when
+    }
+    score[18] = 2.764
+    score[19] = 0.69
+    score[20] = 1.18
+    score[21] = -0.24
+}
+
+// The odometer reads the actual population once connected. The hook
+// bounces free during a call and rests in one position in reduced motion.
+fn set_dial(mut f: [f64], count: f64, t: f64, age: f64, still: bool) {
+    let busy = age >= 0.0 && age < 2.75
+    let spin = if t > 0.892 || age >= 0.0 { 0.0 } else { (5850045000.0*set_sq(set_sq(1.0-t/0.892))).floor() }
+    let lift = if still { 0.0 } else { (1.6*(age*24.0).sin() + 0.5).floor() }
+    f[14] = spin + count
+    f[15] = if busy { 2.0 + lift } else { 0.0 }
+    f[16] = if busy { 1.0 } else { 0.0 }
+    let value = (spin + count).to_u64()
+    while value >= 10000000000 { value = value / 10 }
+    for i in 0..10 {
+        f[27-i] = set_digits[value%10].to_f64()
+        value = value / 10
+    }
+}
+
+// Each gold rail is cut into front and back segments around the hero.
+fn set_rails(mut rails: [f64], heads: [f64], x: f64, y: f64, yaw: f64) {
+    for row in 0..2 {
+        let r: f64 = if row == 0 { 1.0 } else { 0.804 }
+        for i in 0..6 {
+            let k = row*30 + i*5
+            let j = 13*i
+            let next = 13*((i+1)%6)
+            let front = (yaw + (i.to_f64()+0.5)*std.f64.PI/3.0).sin() > 0.0
+            rails[k] = if front { 1.0 } else { 0.0 }
+            rails[k+1] = x + (heads[j]-x)*r
+            rails[k+2] = y + (heads[j+1]-y)*r
+            rails[k+3] = x + (heads[next]-x)*r
+            rails[k+4] = y + (heads[next+1]-y)*r
+        }
+    }
+}
+
+// Frame: hero (9), orbit (3), modem, clock, count, hook, busy, repaint,
+// digit masks (10), mirror horizon, call active and pickup time.
+// Each satellite has 13 fields.
+@export("hex_set_retro")
+@budget(max_heap_allocs = 0)
+fn set_retro(mut f: [f64], mut heads: [f64], mut rails: [f64], mut stars: [f64],
+             clock: f64, now: f64, reduced: u32, friends: f64,
+             dx: f64, dy: f64, resting: f64, full: f64) {
+    if f.len < 31 || heads.len > 78 || rails.len < 60 || !clock.is_finite() { return }
+    let still = reduced != 0
+    let t = if still { 1.343 } else { (clock*12.0).floor()/12.0 }
+    let age = if f[29] != 0.0 { (now-f[30])/1000.0 } else { -1.0 }
+    let call: f64 = if age >= 0.0 && age < 3.039 { 1.0 } else { 0.0 }
+    let signal = if still { call } else { easing.glide(age,0.77)*(1.0-easing.glide(age-2.55,0.489)) }
+    let listen = if still { 0.0 } else { easing.glide(age-0.91,0.81)*(1.0-easing.glide(age-2.47,0.516)) }
+    let spread = easing.unit(friends).max(signal)
+    f[0] = dx
+    f[1] = dy + 2.67*(t*3.142).sin()
+    f[2] = easing.mix(resting,full,spread)
+    f[3] = f[3] + (0.224*(t*3.142).cos() + 0.64*listen)
+    f[4] = f[4] + (0.316 - 0.914*listen)
+    f[5] = f[5] * (1.0 - 0.93*listen)
+    f[6] = f[6] - (0.15*listen)
+    let yaw = set_bearing(t)
+    let lean = -0.224 + 0.142*(t*1.571).cos()
+    let tilt = easing.mix(0.423 + 0.076*(t*1.571).sin(), 0.831, spread)
+    f[9] = yaw
+    f[10] = lean
+    f[11] = tilt
+    f[12] = t + 0.103
+    f[13] = t
+    f[17] = if f[29] != 0.0 && age < 3.12 && still { 1.0 } else { 0.0 }
+    f[28] = f[1] + 1.307*f[2]
+    let count: f64 = 1.0
+    for i in 0..heads.len / 13 {
+        let k = i*13
+        let angle = set_azimuth(i,t)
+        let x = 1.634*angle.cos()
+        let z = angle.sin()
+        let y = 1.634*z*tilt
+        let u = age-set_answers[i]
+        let enter = if still { call } else { easing.glide(u+0.324,0.309)*(1.0-easing.glide(u-0.57,0.378)) }
+        let on = if still {
+            if u >= 0.0 && u < 0.463 { 1.0 } else { 0.0 }
+        } else { easing.glide(u+0.033,0.163)*(1.0-easing.glide(u-0.326,0.19)) }
+        let opacity = easing.unit(friends).max(enter)
+        heads[k] = f[0] + f[2]*(x*lean.cos() - y*lean.sin())
+        heads[k+1] = f[1] + f[2]*(x*lean.sin() + y*lean.cos() + 0.256*(1.0-tilt))
+        heads[k+2] = f[2]*(0.266+0.039*z+0.044*on)*opacity
+        heads[k+3] = opacity
+        heads[k+4] = -0.39*x
+        heads[k+5] = -0.46*y
+        heads[k+6] = y*0.237
+        heads[k+7] = if z >= 0.0 { 1.0 } else { 0.0 }
+        heads[k+8] = 0.962*on
+        heads[k+9] = easing.mix(heads[k+9],0.826,on)
+        heads[k+10] = heads[k+10] + (0.925*on)
+        heads[k+11] = heads[k+11] + (0.59*on)
+        heads[k+12] = if heads[k+2] > 0.1 { 1.0 } else { 0.0 }
+        if opacity > 0.27 { count += 1.0 }
+        f[7] = easing.mix(f[7],x*0.53,listen*on)
+        f[8] = easing.mix(f[8],y*0.51,listen*on)
+    }
+    set_dial(mut f,count,t,age,still)
+    if heads.len == 78 { set_rails(mut rails,heads,f[0],f[1],yaw) }
+    for i in 0..stars.len / 7 {
+        let k = 7*i
+        let blink = set_sq(easing.unit(0.21 + 0.79*(t*3.14+stars[k+3]).cos()))
+        stars[k+4] = 1.0 + (2.0*blink).round()
+        stars[k+5] = 0.638*blink
+        stars[k+6] = 0.34 + 0.66*blink
+    }
+}

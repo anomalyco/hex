@@ -1,0 +1,86 @@
+// The effect batch and its round-robin counters belong to one console.
+// Return the end index, in f64s. No allocations on a gesture or edit.
+namespace hexsfx
+
+@export("hex_sound_init")
+fn sound_init(mut q: [f64], sr: f64) -> u32 {
+    if q.len < foley.FIRST || !(sr >= 8000.0 && sr <= 192000.0) { return 0 }
+    for i in 0..foley.FIRST { q[i] = 0.0 }
+    q[1] = sr
+    foley.FIRST.to_u32()
+}
+
+@export("hex_sound_hit")
+fn sound_hit(mut q: [f64], id: u32, delay: f64, gain: f64, speed: f64, pan: f64, to: f64, take: i32) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.sweep(mut q, id, delay, gain, speed, pan, to, take)
+    q[0].to_u32()
+}
+
+@export("hex_sound_changed")
+@budget(max_heap_allocs = 0)
+fn sound_changed(mut q: [f64], id: u32, index: u32) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.changed(mut q, id, index)
+    q[0].to_u32()
+}
+
+@export("hex_sound_keys")
+fn sound_keys(mut q: [f64], up: u32, count: f64) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.keys(mut q, up != 0, count)
+    q[0].to_u32()
+}
+
+@export("hex_sound_pull")
+fn sound_pull(mut q: [f64], id: u32) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.pull(mut q, id)
+    q[0].to_u32()
+}
+
+@export("hex_sound_send")
+fn sound_send(mut q: [f64]) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.phrase(mut q, foley.SEND)
+    q[0].to_u32()
+}
+
+@export("hex_sound_undo")
+fn sound_undo(mut q: [f64]) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.phrase(mut q, foley.UNDO)
+    q[0].to_u32()
+}
+
+@export("hex_sound_unmute")
+fn sound_unmute(mut q: [f64]) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.hit(mut q, foley.TICK, 0.0, 1.0, 1.0, 0.0)
+    q[0].to_u32()
+}
+
+@export("hex_sound_pluck")
+@budget(max_heap_allocs = 0)
+fn sound_pluck(mut q: [f64], beat: f64, string: u32, pan: f64, gain: f64, delay: f64, sing: u32) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.pluck(mut q, beat, string, pan, gain, delay, sing != 0)
+    q[0].to_u32()
+}
+
+@export("hex_sound_answer")
+fn sound_answer(mut q: [f64], key: u32, pan: f64, wait: f64) -> u32 {
+    if !foley.ready(mut q) || key >= 6 { return 0 }
+    let intervals: [f64; 6] = [0.0, 4.0, 7.0, 9.0, 12.0, 16.0]
+    let hz = 73.4162 * foley.ratio(intervals[key.to_u64()])
+    foley.syllable(mut q, key.to_f64(), hz, pan, wait, 0.0)
+    q[0].to_u32()
+}
+
+// Keep the answers playable if the recorded voice could not be decoded.
+@export("hex_sound_bell")
+fn sound_bell(mut q: [f64], wait: f64, hz: f64, pan: f64) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.hit(mut q, foley.GLASS, wait, 0.66, hz / 110.0, pan)
+    q[0].to_u32()
+}

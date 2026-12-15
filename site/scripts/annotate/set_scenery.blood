@@ -1,0 +1,239 @@
+// The Canvas print of the valley. Only the parallax, singing faces,
+// waves and wind change each frame. Cache the terrain at layout time.
+namespace studio
+
+const set_crest: u64 = 163*2 + 42*6
+const set_banks: u64 = 2*153*2
+const set_water: u64 = 128*6
+const set_plants: u64 = 1+620*12
+const set_tiles: u64 = 81*9
+
+copy struct SetValley { w: f64, h: f64, size: f64, shore: f64, sky: f64 }
+
+fn set_valley(w: f64, h: f64, narrow: u32) -> SetValley {
+    if narrow != 0 {
+        SetValley { w,h, size:0.671, shore:h*0.594, sky:0.5 }
+    } else {
+        SetValley { w,h, size:1.0, shore:h*0.664, sky:0.713 }
+    }
+}
+
+fn set_course(f: SetValley, t: f64) -> f64 {
+    f.w*f.sky - 0.119*f.h*(t*17.4+0.223).sin()
+}
+
+fn set_peak_y(t: f64, n: f64, slope: f64) -> f64 {
+    -1.63 + 0.867*(t-slope).abs() + 0.078*(11.0*t+n).sin() + 0.043*(23.0*t+n).cos()
+}
+
+fn set_peak(mut shapes: [f64], start: u64, n: f64) {
+    let slope = 0.38*n.sin()
+    let k = start
+    for i in 0..163 {
+        let t = (i.to_f64()-81.0)/21.0
+        shapes[k] = t
+        shapes[k+1] = set_peak_y(t,n,slope)
+        k += 2
+    }
+    for i in 0..42 {
+        let u = i.to_f64()*0.096-1.7
+        let v = set_peak_y(u,n,slope)
+        shapes[k] = u
+        shapes[k+1] = v
+        shapes[k+2] = u+0.087
+        shapes[k+3] = v-0.036
+        shapes[k+4] = u+0.069
+        shapes[k+5] = v+0.36+0.344*(i.to_f64()*4.0).sin()
+        k += 6
+    }
+}
+
+fn set_river(mut shapes: [f64], mut ripples: [f64], f: SetValley) {
+    for j in 0..2 {
+        let side: f64 = if j == 0 { -1.0 } else { 1.0 }
+        for i in 0..153 {
+            let k = j*306 + i*2
+            let s = i.to_f64()*0.0031
+            shapes[k] = set_course(f,s) + side*f.h*(0.011 + 0.267*s + 0.003*(i.to_f64()*43.0).sin())
+            shapes[k+1] = f.shore + f.h*s
+        }
+    }
+    for i in 0..128 {
+        let k = i*6
+        let z = i.to_f64()*0.00259
+        ripples[k+1] = f.shore + f.h*z
+        ripples[k+2] = f.h*(0.046+0.198*z)*(34.0*i.to_f64()).cos()
+        ripples[k+3] = 1.0+f.h*0.001
+        ripples[k+4] = set_course(f,z)
+        ripples[k+5] = f.h*(0.12+z)*0.21
+    }
+}
+
+// Keep the stems sorted from back to front; none end in open water.
+fn set_sow(mut plants: [f64], f: SetValley) {
+    let k: u64 = 1
+    for i in 0..620 {
+        let n = i.to_f64()
+        let z = (n+0.31)/620.0
+        let x = f.w*((47.53*n).sin()*247.318+248.0).fract()
+        let y = f.shore+f.h*(0.41*z+0.04*(n*241.7).sin()-0.016)
+        if (x-set_course(f,(y-f.shore)/f.h)).abs() < f.h*(0.016+0.123*z) { continue }
+        plants[k] = z
+        plants[k+1] = x
+        plants[k+2] = y
+        plants[k+3] = 0.826+0.279*(39.0*n).sin()
+        plants[k+4] = n
+        plants[k+5] = (i%3).to_f64()
+        k += 12
+    }
+    plants[0] = k.to_f64()
+}
+
+fn set_range_scale(f: SetValley, j: u64) -> f64 { f.size*f.h*(0.038+0.017*j.to_f64()) }
+fn set_range_count(f: SetValley, d: f64) -> u64 { (f.w/(4.0*d)+1.0).floor().to_u64()+2 }
+
+// An empty call measures the three rows. With storage, emit the two
+// bank paths then a crest and 42 glints per peak, for reusable Path2Ds.
+@export("hex_set_ridges")
+@budget(max_heap_allocs = 0)
+fn set_ridges(mut peaks: [f64], mut shapes: [f64], mut ripples: [f64], mut plants: [f64],
+              width: f64, height: f64, narrow: u32) -> u32 {
+    if !(height >= 1.0 && width > 0.0 && width <= 4096.0 && height <= 4096.0) { return 0 }
+    let f = set_valley(width,height,narrow)
+    let total: u64 = 0
+    for j in 0..3 { total += set_range_count(f,set_range_scale(f,j)) }
+    if peaks.len < 9*total || shapes.len < set_banks+set_crest*total ||
+       ripples.len < set_water || plants.len < set_plants { return total.to_u32() }
+    set_river(mut shapes,mut ripples,f)
+    set_sow(mut plants,f)
+    let index: u64 = 0
+    for row in 0..3 {
+        let j = row.to_f64()
+        let d = set_range_scale(f,row)
+        for col in 0..set_range_count(f,d) {
+            let i = col.to_f64()-1.0
+            let n = i*4.812 + j*7.693
+            let k = index*9
+            peaks[k] = j
+            peaks[k+1] = d
+            peaks[k+2] = 4.0*i + n.cos()
+            peaks[k+3] = f.shore - f.h*(0.208-0.042*j-0.026*n.sin())
+            peaks[k+4] = d*(0.954+0.202*(4.0*n).cos())
+            peaks[k+5] = 0.119+0.116*(j+(i.abs().to_u64()%4).to_f64())
+            set_peak(mut shapes,set_banks+index*set_crest,n)
+            index += 1
+        }
+    }
+    total.to_u32()
+}
+
+// living, quiet, and their two small prefiltered prints.
+fn set_print(d: f64, live: bool) -> f64 {
+    if d < 34.0 { if live { 2.0 } else { 3.0 } }
+    else { if live { 0.0 } else { 1.0 } }
+}
+
+fn set_grow(mut plants: [f64], f: SetValley, field: f64, joy: f64, flow: f64) -> f64 {
+    let k: u64 = 1
+    while k < plants[0].to_u64() && k+12 <= plants.len {
+        let z = plants[k]
+        let u = easing.glide(field-0.62*z,0.34)
+        if u == 0.0 { break }
+        let d = f.size*u*f.h*(0.008+0.053*z*z)*plants[k+3]
+        let px = plants[k+1] + d*0.93*(flow*1.603+plants[k+4]+2.0*z).sin()
+        let size = d*0.55*1.24
+        plants[k+6] = d
+        plants[k+7] = px
+        plants[k+8] = plants[k+2] + d*4.35
+        plants[k+9] = d*0.164
+        plants[k+10] = size
+        plants[k+11] = set_print(size,joy>0.716*z)
+        k += 12
+    }
+    k.to_f64()
+}
+
+fn set_cards(mut cards: [f64], w: f64, h: f64, cells: f64, beat: f64) -> f64 {
+    if !(cells > 0.0) { return 0.0 }
+    let width = w/cells
+    let height = h/cells
+    let k: u64 = 0
+    for row in 0..9 {
+        let j = row.to_f64()-4.0
+        for col in 0..9 {
+            let i = col.to_f64()-4.0
+            let x = w/2.0+i*width
+            let y = h/2.0+j*height
+            if x < -width || y < -height || x > w+width || y > h+height { continue }
+            let u = easing.glide(beat-131.86-std.f64.hypot(i,j)*0.337,1.164)
+            let side = width*(0.968-0.538*(std.f64.PI*u).sin())
+            cards[k] = x-side*0.5
+            cards[k+1] = y-height*0.48
+            cards[k+2] = side
+            cards[k+3] = 0.96*height
+            if u < 0.51 {
+                cards[k+4] = 0.0
+            } else {
+                let size = (height*0.4).min(side*0.42)*1.24
+                cards[k+4] = 1.0 + ((i+4.0*j).abs().to_u64()%3).to_f64()
+                cards[k+5] = x
+                cards[k+6] = y
+                cards[k+7] = size
+                cards[k+8] = set_print(size,true)
+            }
+            k += 9
+        }
+    }
+    k.to_f64()
+}
+
+// Canvas parameters for the mosaic, sun, valley, then the shell.
+// Slots 24..107 hold the 83 ray tips in the rotated local frame.
+@export("hex_set_scene")
+@budget(max_heap_allocs = 0)
+fn set_scene(mut p: [f64], mut cards: [f64], mut peaks: [f64], mut water: [f64], mut plants: [f64],
+             w: f64, h: f64, narrow: u32, beat: f64, cells: f64, grid: f64, card: u32, day: f64,
+             end: f64, r: f64, sun: f64, flow: f64, eye: f64, rock: f64, joy: f64,
+             field: f64, focus: f64, shell_r: f64, age: f64) {
+    if p.len < 107 || cards.len < set_tiles || water.len < set_water || plants.len < set_plants { return }
+    p[0] = if grid > 0.0 && card != 0 { set_cards(mut cards,w,h,cells,beat) } else { 0.0 }
+    p[1] = if day > 0.0 { 1.0 } else { grid }
+    if !(day > 0.0) { return }
+    let f = set_valley(w,h,narrow)
+    let radius = r*(0.528+0.52*sun)
+    p[2] = day*end
+    p[3] = 2.67*r
+    p[4] = flow*0.061
+    p[5] = radius
+    p[6] = radius*1.24
+    p[7] = set_print(radius*1.24,true)
+    p[8] = 1.11*radius
+    p[9] = f.shore
+    p[10] = 1.27*rock
+    p[11] = if field > 0.0 { set_grow(mut plants,f,field,joy,flow) } else { 0.0 }
+    p[12] = 0.35*focus*end
+    if shell_r.is_finite() {
+        p[13] = easing.glide(age+3.22,1.21)*(1.0-easing.glide(age-0.766,0.988))
+        p[14] = shell_r*1.93
+        p[15] = if age < 0.0 { 0.0 } else { (-age*5.74).exp() }
+        p[16] = shell_r*(2.0+age*5.0)
+    }
+    p[17] = day*end*sun
+    p[18] = -0.04*r
+    p[19] = 0.34*r
+    p[20] = 0.03*r
+    p[21] = 0.79*r
+    p[22] = std.f64.TAU/83.0
+    for j in 0..83 { p[24+j] = r*(1.52+0.37*(j.to_f64()*43.0+flow).cos()) }
+    for i in 0..peaks.len / 9 {
+        let k = i*9
+        let x = peaks[k+1]*(peaks[k+2]+0.118*peaks[k]*(eye-0.5))
+        peaks[k+6] = x
+        peaks[k+7] = if x > f.sky*w { -peaks[k+4] } else { peaks[k+4] }
+        peaks[k+8] = if joy > peaks[k+5] { 1.0 } else { 0.0 }
+    }
+    for i in 0..128 {
+        let k = i*6
+        water[k] = water[k+4] + water[k+5]*(flow+76.93*i.to_f64()).sin()
+    }
+}

@@ -1,0 +1,58 @@
+// Render ids match hexsfx.sfx_render. The same takes warm the cache and
+// play live. The browser keeps only the instrument names.
+namespace foley
+
+const DOWN: u32 = 0
+const UP: u32 = 1
+const TOUCH: u32 = 2
+const FIBRE: u32 = 3
+const LIFT: u32 = 4
+const SNAP: u32 = 5
+const LOCK: u32 = 6
+const AIR: u32 = 7
+const GLASS: u32 = 8
+const TICK: u32 = 9
+const POP: u32 = 10
+const BRAKE: u32 = 11
+const STAMP: u32 = 12
+const FELT: u32 = 13
+const RISE: u32 = 14
+const BRONZE: u32 = 15
+const FEED: u32 = 16
+const COIN: u32 = 17
+const BASS: u32 = 18
+const SLIDE: u32 = 19
+const MODEM: u32 = 20
+const WIRE: u32 = 21
+const ROOM: u32 = 22
+
+// Duration in seconds, then bus trim. The looped pencil has its own fader.
+const KIT: [f64; 42] = [
+    0.064, 0.62,  0.038, 0.75,  0.038, 0.50,    // down, up, touch
+    0.960, 0.26,  0.058, 0.36,  0.084, 0.42,    // fibre, lift, snap
+    0.092, 0.39,  0.290, 0.49,  0.920, 0.24,    // lock, air, glass
+    0.022, 0.25,  0.098, 0.43,  0.520, 0.47,    // tick, pop, brake
+    0.310, 0.88,  1.060, 0.23,  1.740, 0.31,    // stamp, felt, rise
+    1.720, 0.55,  0.275, 0.38,  0.480, 0.25,    // bronze, feed, coin
+    0.810, 0.32,  0.640, 0.49,  0.940, 0.267,   // bass, slide, modem
+]
+const DETUNE: [f32; 8] = [1.0, 0.977, 1.017, 0.99, 1.031, 0.973, 1.01, 0.996]
+const SEEDS: [f32; 8] = [0.1512, 0.5939, 0.8125, 0.1943, 0.7315, 0.2568, 0.4215, 0.6264]
+const WIRE_RATE: f64 = 32000.0
+
+fn trim(id: u32) -> f64 { KIT[2 * id.to_u64() + 1] }
+fn duration(id: u32) -> f64 { KIT[2 * id.to_u64()] }
+fn frames(id: u32, sr: f64) -> u32 {
+    if !(sr >= 8000.0 && sr <= 192000.0) { return 0 }
+    if id < WIRE { return (duration(id) * sr + 0.5).to_u32() }
+    if sr < 24000.0 || sr > 48000.0 { return 0 }
+    if id == WIRE { return (sr * 0.834 + 0.5).to_u32() }
+    if id == ROOM { return (sr * 0.462).to_u32() }
+    0
+}
+
+fn ratio(interval: f64) -> f64 { std.f64.exp2(interval / 12.0) }
+fn frequency(key: f64) -> f64 { 440.0 * ratio(key - 69.0) }
+fn wire_key(row: u32, string: u32) -> f64 {
+    timing.chord(row, 2 + string % 3) + 12.0 * ((string + 3) / 3).to_f64()
+}
