@@ -662,14 +662,16 @@ fn mouse_events_reach_the_filtering_tap_only_while_a_mouse_shortcut_is_bound() {
     ));
 
     // Labs › Translate's hold shortcut can be a mouse button too.
-    let mut translate_mouse = RuntimeHotkeys::default();
-    translate_mouse.translate = Some(
-        HotkeyBinding {
-            modifiers: Default::default(),
-            key: crate::app_settings::HotkeyKey::mouse(3),
-        }
-        .runtime(),
-    );
+    let translate_mouse = RuntimeHotkeys {
+        translate: Some(
+            HotkeyBinding {
+                modifiers: Default::default(),
+                key: crate::app_settings::HotkeyKey::mouse(3),
+            }
+            .runtime(),
+        ),
+        ..RuntimeHotkeys::default()
+    };
     assert!(filters_mouse(translate_mouse));
     assert!(matches!(
         mouse_input(3, true, 0, translate_mouse),
