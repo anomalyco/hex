@@ -1305,27 +1305,14 @@
       "added": "2026-12-14",
       "group": "dictation",
       "groupTitle": "Dictation",
-      "id": "settings-rows",
+      "id": "new-settings-window",
       "oses": [
         "macos",
         "windows",
         "linux"
       ],
       "summary": "Flat groups, plainer names and one-click controls in every settings view",
-      "title": "New settings layout"
-    },
-    {
-      "added": "2026-12-14",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "sidebar-search",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Type in the sidebar to search every setting. Results replace the sidebar until you clear them",
-      "title": "Inline settings search in sidebar"
+      "title": "New settings window"
     },
     {
       "added": "2026-12-14",

@@ -1,4 +1,4 @@
-//! Labs › New settings layout: General's rows regrouped by job, in the order
+//! Labs › New settings window: General's rows regrouped by job, in the order
 //! a dictation runs: the shortcut, the microphone, transcription, spelling,
 //! what happens while you talk, what Hex keeps, the app itself, then agents.
 //! Rows come from the same builders as the classic page and are placed by
@@ -7,13 +7,13 @@ use super::*;
 use crate::rune_ui::controls::section;
 use crate::rune_ui::{platform_settings as os, scroll_body};
 
-/// Labs › New settings layout: General groups its rows by job, with plainer
+/// Labs › New settings window: General groups its rows by job, with plainer
 /// names and one-click controls.
 pub(in crate::rune_ui) fn rows_v2(ui: &Ui) -> bool {
-    crate::labs::Feature::SettingsRows.on(&ui.settings)
+    crate::labs::Feature::NewSettingsWindow.on(&ui.settings)
 }
 
-/// A row's copy under Labs › New settings layout, or as it is today.
+/// A row's copy under Labs › New settings window, or as it is today.
 pub(in crate::rune_ui) fn v2_copy(v2: bool, new: &'static str, old: &'static str) -> &'static str {
     if v2 { new } else { old }
 }
@@ -140,8 +140,8 @@ fn keeps_icon(key: &str) -> bool {
 }
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let limited =
-        ui.settings.labs.settings_rows_icons == crate::app_settings::SettingsRowsIcons::Limited;
+    let limited = ui.settings.labs.new_settings_window_icons
+        == crate::app_settings::SettingsRowsIcons::Limited;
     let p = Paint {
         icon_rows: limited.then_some(keeps_icon as fn(&str) -> bool),
         ..p
@@ -316,7 +316,7 @@ pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
         )
 }
 
-/// A shortcut button's fill while it records. Labs › New settings layout
+/// A shortcut button's fill while it records. Labs › New settings window
 /// shows the hover fill, so the keys sit on the same surface while you edit
 /// as when you point.
 pub(super) fn recording_fill(p: Paint) -> rune::Color {

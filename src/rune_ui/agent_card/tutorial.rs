@@ -1,4 +1,4 @@
-//! Labs › New settings layout: Agents as a setup you finish. Three steps
+//! Labs › New settings window: Agents as a setup you finish. Three steps
 //! (install the hex command and skill, open an agent, ask it something)
 //! tick themselves off; the first copied prompt finishes it, and the group
 //! folds to the ready status and a prompt to copy, picked from pills.
@@ -10,7 +10,7 @@ use crate::rune_ui::lists::{STEP_BADGE, lead_mark, step_badge};
 
 /// Whether the setup is finished: everything installed and a prompt copied.
 pub(in crate::rune_ui) fn tutorial_done(ui: &Ui) -> bool {
-    ui.settings.labs.settings_rows_agents_done && ui.agent_card.next_step().is_none()
+    ui.settings.labs.new_settings_window_agents_done && ui.agent_card.next_step().is_none()
 }
 
 /// The group's first row, where settings search lands.
@@ -444,8 +444,8 @@ fn copy_prompt(ui: &mut Ui, tx: &mut Tx, prompt: Prompt) {
     tx.copy(prompt.text().to_owned());
     ui.agent_card.copy(Copied::Prompt(prompt), tx);
     ui.agent_card.pick = Some(prompt);
-    if !ui.settings.labs.settings_rows_agents_done {
-        ui.update(|settings| settings.labs.settings_rows_agents_done = true);
+    if !ui.settings.labs.new_settings_window_agents_done {
+        ui.update(|settings| settings.labs.new_settings_window_agents_done = true);
     }
 }
 

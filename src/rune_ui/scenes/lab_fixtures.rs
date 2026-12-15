@@ -3,6 +3,24 @@
 
 use super::*;
 
+pub(super) fn settings_window(ui: &mut Ui) {
+    *ui = mac_fixture();
+    ui.settings.labs.new_settings_window = true;
+    crate::labs::apply(&ui.settings.labs);
+}
+
+pub(super) fn settings_current(ui: &mut Ui) {
+    settings_window(ui);
+    ui.update_asked = true;
+}
+
+pub(super) fn settings_ready(ui: &mut Ui) {
+    settings_window(ui);
+    if let Some(view) = &mut ui.view {
+        view.update_status = DesktopUpdateStatus::ReadyToRestart;
+    }
+}
+
 /// Labs with a few labs on: every store scene's fixture, so a lab reads
 /// the same in each.
 pub(super) fn backup_microphone_lab(ui: &mut Ui) {

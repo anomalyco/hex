@@ -1,11 +1,11 @@
-//! Labs › New settings layout: its Labs card, group titles and row copy.
+//! Labs › New settings window: its Labs card, group titles and row copy.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
-    ("New settings layout", ["Nowy układ ustawień", "新的设置布局", "新しい設定レイアウト", "Neues Einstellungs-Layout", "Nuevo diseño de ajustes", "Новий вигляд налаштувань"]),
+    ("New settings window", ["Nowe okno ustawień", "新的设置窗口", "新しい設定ウィンドウ", "Neues Einstellungsfenster", "Nueva ventana de ajustes", "Нове вікно налаштувань"]),
     ("Flat groups, plainer names and one-click controls in every settings view", ["Płaskie grupy, prostsze nazwy i sterowanie jednym kliknięciem w każdym widoku ustawień", "每个设置页面都使用扁平分组、更直白的名称和一键操作", "すべての設定画面で、フラットなグループ、わかりやすい名前、ワンクリックの操作", "Flache Gruppen, klarere Namen und Steuerungen per Klick in allen Einstellungen", "Grupos planos, nombres más claros y controles de un clic en todos los ajustes", "Пласкі групи, простіші назви й керування в один клік у всіх налаштуваннях"]),
     ("Names and terms Hex should spell your way", ["Nazwy i terminy, które Hex ma pisać po twojemu", "希望 Hex 按你的方式拼写的名称和术语", "Hex にあなたの書き方で綴ってほしい名前や用語", "Namen und Begriffe, die Hex so schreiben soll wie du", "Nombres y términos que Hex debe escribir a tu manera", "Назви й терміни, які Hex має писати по-вашому"]),
     ("Dictation language", ["Język dyktowania", "听写语言", "音声入力の言語", "Diktiersprache", "Idioma de dictado", "Мова диктування"]),
@@ -30,7 +30,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Dictation starts instantly. Your system shows the mic in use", ["Dyktowanie zaczyna się od razu. System pokazuje, że mikrofon jest używany", "听写会立即开始。系统会显示麦克风正在使用", "音声入力がすぐに始まります。システムにはマイク使用中と表示されます", "Das Diktat startet sofort. Dein System zeigt das Mikrofon als aktiv an", "El dictado empieza al instante. Tu sistema muestra el micrófono en uso", "Диктування починається одразу. Система показує, що мікрофон використовується"]),
     ("Keep the mic ready", ["Trzymaj mikrofon w gotowości", "让麦克风保持就绪", "マイクを待機させておく", "Mikrofon bereithalten", "Mantener el micrófono listo", "Тримати мікрофон напоготові"]),
     ("Which Control key", ["Który klawisz Control", "哪个 Control 键", "どちらの Control キー", "Welche Control-Taste", "Qué tecla Control", "Яка клавіша Control"]),
-    ("Which Option key", ["Który klawisz Option", "哪个 Option 键", "どちらの Option キー", "Welche Wahltaste", "Qué tecla Opción", "Яка клавіша Option"]),
+    ("Which Option key", ["Który klawisz Option", "哪个 Option 键", "どちらの Option キー", "Welche Option-Taste", "Qué tecla Opción", "Яка клавіша Option"]),
     ("Which Shift key", ["Który klawisz Shift", "哪个 Shift 键", "どちらの Shift キー", "Welche Umschalttaste", "Qué tecla Mayúsculas", "Яка клавіша Shift"]),
     ("Which Command key", ["Który klawisz Command", "哪个 Command 键", "どちらの Command キー", "Welche Befehlstaste", "Qué tecla Comando", "Яка клавіша Command"]),
     ("Which side", ["Która strona", "哪一侧", "どちら側", "Welche Seite", "Qué lado", "Яка сторона"]),
@@ -65,7 +65,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("New settings layout", "Nouvelle disposition des réglages"),
+    ("New settings window", "Nouvelle fenêtre des réglages"),
     ("Flat groups, plainer names and one-click controls in every settings view", "Groupes à plat, noms plus clairs et réglages en un clic dans tous les réglages"),
     ("Names and terms Hex should spell your way", "Noms et termes que Hex doit écrire à votre façon"),
     ("Dictation language", "Langue de dictée"),
@@ -125,7 +125,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("New settings layout", "Novo layout de ajustes"),
+    ("New settings window", "Nova janela de ajustes"),
     ("Flat groups, plainer names and one-click controls in every settings view", "Grupos planos, nomes mais claros e controles de um clique em todos os ajustes"),
     ("Names and terms Hex should spell your way", "Nomes e termos que o Hex deve escrever do seu jeito"),
     ("Dictation language", "Idioma do ditado"),
@@ -185,7 +185,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("New settings layout", "Новый вид настроек"),
+    ("New settings window", "Новое окно настроек"),
     ("Flat groups, plainer names and one-click controls in every settings view", "Плоские группы, понятные названия и управление в один клик во всех настройках"),
     ("Names and terms Hex should spell your way", "Имена и термины, которые Hex должен писать по-вашему"),
     ("Dictation language", "Язык диктовки"),
@@ -245,7 +245,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("New settings layout", "Új beállítási elrendezés"),
+    ("New settings window", "Új beállítási ablak"),
     ("Flat groups, plainer names and one-click controls in every settings view", "Lapos csoportok, egyszerűbb nevek és egykattintásos vezérlők minden beállításban"),
     ("Names and terms Hex should spell your way", "Nevek és kifejezések, amelyeket a Hex a te írásmódod szerint írjon"),
     ("Dictation language", "Diktálás nyelve"),
@@ -305,7 +305,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("New settings layout", "Yeni ayarlar düzeni"),
+    ("New settings window", "Yeni ayarlar penceresi"),
     ("Flat groups, plainer names and one-click controls in every settings view", "Tüm ayarlarda düz gruplar, daha sade adlar ve tek tıkla denetimler"),
     ("Names and terms Hex should spell your way", "Hex'in sizin yazdığınız gibi yazması gereken adlar ve terimler"),
     ("Dictation language", "Dikte dili"),

@@ -168,9 +168,18 @@ fn original_index(hits: &[&Entry], hit: &Entry) -> usize {
 fn result_row(p: Paint, hit: &Entry, typed: &str, lit: bool, at: usize) -> El {
     let c = &p.k.c;
     let link = hit.link;
-    let glyph = match link {
-        Link::Lab(_) => &labs::LABS_ICON,
-        Link::Setting(pane, ..) | Link::Pane(pane) => pane.icon(),
+    let (glyph, key) = match link {
+        Link::Lab(_) => (&labs::LABS_ICON, "nav-labs"),
+        Link::Setting(pane, ..) | Link::Pane(pane) => (pane.icon(), pane.key()),
+    };
+    // Labs › New settings window: each result leads with its pane's tile,
+    // as the sidebar's items do.
+    let lead = if p.rows_v2 {
+        sidebar_v2::tile(p, key, glyph)
+    } else {
+        icon(glyph, METRICS.icon)
+            .color(if lit { c.icon_accent } else { c.icon_muted })
+            .a11y_hidden()
     };
     let detail = hit.detail();
     let spans = rank::highlights(hit.title, typed)
@@ -194,11 +203,7 @@ fn result_row(p: Paint, hit: &Entry, typed: &str, lit: bool, at: usize) -> El {
         .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             reveal(ui, tx, link);
         })
-        .child(
-            icon(glyph, METRICS.icon)
-                .color(if lit { c.icon_accent } else { c.icon_muted })
-                .a11y_hidden(),
-        )
+        .child(lead)
         .child(
             text(hit.title)
                 .key("label")

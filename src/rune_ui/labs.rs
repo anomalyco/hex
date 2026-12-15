@@ -677,8 +677,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
-    // Every OS's window searches every setting from the top of its sidebar.
-    rows.push(row(Feature::SidebarSearch, None));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     if caps.meetings {
@@ -730,7 +728,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's settings views can draw their rows in the new groups.
-    rows.push(row(Feature::SettingsRows, Some(&PANEL)));
+    rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -1240,7 +1238,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 )
                 .child(appearance_theme(ui, p)),
         ),
-        Lab::Feature(Feature::SettingsRows) => Some(
+        Lab::Feature(Feature::NewSettingsWindow) => Some(
             row()
                 .key("settings-rows-icons-row")
                 .gap(8.0)
@@ -1260,11 +1258,11 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                         .collect();
                     let selected = SettingsRowsIcons::ALL
                         .iter()
-                        .position(|icons| *icons == ui.settings.labs.settings_rows_icons)
+                        .position(|icons| *icons == ui.settings.labs.new_settings_window_icons)
                         .unwrap_or(0);
                     controls::segmented(p, "settings-rows-icons", &labels, selected, |ui, index| {
                         let icons = SettingsRowsIcons::ALL[index];
-                        ui.update(|settings| settings.labs.settings_rows_icons = icons);
+                        ui.update(|settings| settings.labs.new_settings_window_icons = icons);
                     })
                 }),
         ),

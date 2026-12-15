@@ -511,21 +511,21 @@ pub(super) const KEYS: &[Key] = &[
          that sounds the same take their Vocabulary spelling",
     ),
     key(
-        "labs.settings_rows",
+        "labs.new_settings_window",
         Kind::Bool,
         "Labs: every settings view in flat groups, with General grouped by job, plainer names \
          and one-click controls",
     ),
     key(
-        "labs.settings_rows_icons",
+        "labs.new_settings_window_icons",
         Kind::Choice(&["all", "limited", "none"]),
-        "Labs: which rows lead with an icon in New settings layout: all, limited (only General's \
+        "Labs: which rows lead with an icon in New settings window: all, limited (only General's \
          Transcription, App and Agents) or none",
     ),
     key(
-        "labs.settings_rows_agents_done",
+        "labs.new_settings_window_agents_done",
         Kind::Bool,
-        "Labs: New settings layout's agent setup on General is finished, so its steps fold \
+        "Labs: New settings window's agent setup on General is finished, so its steps fold \
          away",
     ),
     key(
@@ -857,11 +857,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.appearance_theme",
         Kind::Choice(&["system", "light", "dark"]),
         "Labs: the appearance the main window uses while Labs › Appearance is on",
-    ),
-    key(
-        "labs.sidebar_search",
-        Kind::Bool,
-        "Labs: search settings from a field at the top of the sidebar; results replace the sidebar's items until the field is cleared",
     ),
     key(
         "labs.notch_indicator",
@@ -1498,6 +1493,13 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ("labs.learn_from_corrections", "learn_from_corrections true"),
     ("labs.meeting_speaker_names", "meetings.speaker_names true"),
     ("labs.live_chapters", "meetings.live_chapters true"),
+    ("labs.sidebar_search", "labs.new_settings_window true"),
+    ("labs.settings_rows", "labs.new_settings_window"),
+    ("labs.settings_rows_icons", "labs.new_settings_window_icons"),
+    (
+        "labs.settings_rows_agents_done",
+        "labs.new_settings_window_agents_done",
+    ),
 ];
 
 /// Settings that act only where Hex has a capability (by its
