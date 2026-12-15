@@ -311,6 +311,10 @@ pub(super) struct ClipExport {
     /// The contact sheet's RGBA and size.
     pub(super) sheet: Option<(u32, u32, Vec<u8>)>,
     pub(super) words: String,
+    /// Durable exports from this open recording.
+    saved_movies: super::clip::SavedMovies,
+    /// Where explicit Send persists user-visible exports; tests override it.
+    pub(super) folder: Option<std::path::PathBuf>,
 }
 
 impl ClipExport {
@@ -321,9 +325,94 @@ impl ClipExport {
             trim: clip.trimmed().then_some(clip.trim),
             shrink,
             length_ms: clip.trim[1] - clip.trim[0],
+            saved_movies: clip.saved_movies.clone(),
+            folder: None,
             sheet: super::clip::sheet(&clip.sheet_frames()),
             words: clip.words_in_trim(),
         }
+    }
+
+    /// Remember an export only after it exists, keeping one durable path for
+    /// each edit state so a later Send reuses the newest Save.
+    #[cfg(target_os = "macos")]
+    fn remember_saved(&self, path: &std::path::Path) {
+        let mut saved = self
+            .saved_movies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Self::record_saved(&mut saved, self.trim, self.shrink, path);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_saved(
+        saved: &mut Vec<super::clip::SavedMovie>,
+        trim: Option<[u64; 2]>,
+        shrink: Option<super::clip::Shrink>,
+        path: &std::path::Path,
+    ) {
+        saved.retain(|entry| !(entry.trim == trim && entry.shrink == shrink) && entry.path != path);
+        saved.push(super::clip::SavedMovie {
+            path: path.to_path_buf(),
+            trim,
+            shrink,
+        });
+    }
+
+    /// Explicit Send must publish a path that survives this panel and any
+    /// private temporary lease. Reuse an existing export for the same edit
+    /// state, or a durable unedited recording; otherwise persist one in the
+    /// screenshots folder before the session message names it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn sent_movie(
+        &self,
+        progress: &mut dyn FnMut(f64),
+    ) -> anyhow::Result<std::path::PathBuf> {
+        let mut saved = self
+            .saved_movies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(path) = saved
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.trim == self.trim && entry.shrink == self.shrink && entry.path.is_file()
+            })
+            .map(|entry| entry.path.clone())
+        {
+            return Ok(path);
+        }
+        saved.retain(|entry| entry.path.is_file());
+        if self.trim.is_none() && self.shrink.is_none() && !self.private_source() {
+            anyhow::ensure!(self.movie.is_file(), "the recording is no longer available");
+            return Ok(self.movie.clone());
+        }
+        let folder = self
+            .folder
+            .clone()
+            .unwrap_or_else(|| crate::app_settings::screenshot_settings().folder());
+        let movie = if self.trim.is_none() && self.shrink.is_none() {
+            crate::screenshots::save::copy_recording(&folder, &self.movie)?
+        } else {
+            let movie = crate::screenshots::save::recording_path(&folder);
+            super::clip::write_span(&self.movie, self.trim, self.shrink, &movie, progress)?;
+            movie
+        };
+        Self::record_saved(&mut saved, self.trim, self.shrink, &movie);
+        Ok(movie)
+    }
+
+    /// Whether the source path is leased or lives in the private temporary
+    /// artifact store, rather than a user export or capture package.
+    #[cfg(target_os = "macos")]
+    fn private_source(&self) -> bool {
+        if self._guard.is_some() {
+            return true;
+        }
+        crate::app_paths::support_dir().is_ok_and(|support| {
+            let root = support.join("screenshots").join("tmp");
+            self.movie.starts_with(&root)
+                || std::fs::canonicalize(&root).is_ok_and(|root| self.movie.starts_with(root))
+        })
     }
 
     /// The span kept, as a movie: copied as a file, saved in the
@@ -338,10 +427,15 @@ impl ClipExport {
                 save::copy_saved(&movie, true)
             }
             Out::Save(path) => {
-                super::clip::write_span(&self.movie, self.trim, self.shrink, path, progress)
+                let result =
+                    super::clip::write_span(&self.movie, self.trim, self.shrink, path, progress);
+                if result.is_ok() {
+                    self.remember_saved(path);
+                }
+                result
             }
             Out::Send(dest) => {
-                let movie = self.written(progress)?;
+                let movie = self.sent_movie(progress)?;
                 let (w, h, rgba) = self
                     .sheet
                     .as_ref()
@@ -357,9 +451,8 @@ impl ClipExport {
         }
     }
 
-    /// The movie to copy or send: the recording itself when it's kept
-    /// whole as recorded, which is already saved, else a new one beside
-    /// the editor's other exports.
+    /// The movie to copy or preview: the recording itself when kept whole,
+    /// else a scratch export beside the editor's other temporary files.
     #[cfg(target_os = "macos")]
     fn written(&self, progress: &mut dyn FnMut(f64)) -> anyhow::Result<std::path::PathBuf> {
         if self.trim.is_none() && self.shrink.is_none() {
@@ -376,7 +469,7 @@ impl ClipExport {
     }
 }
 
-/// Where copied and sent exports are written: they aren't saves.
+/// Scratch space for edited previews and clipboard copies.
 #[cfg(target_os = "macos")]
 fn scratch() -> std::path::PathBuf {
     std::env::temp_dir().join("hex-screenshots")
@@ -384,7 +477,7 @@ fn scratch() -> std::path::PathBuf {
 
 /// What a sent recording says: its words, then where its movie is.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) -> String {
+pub(super) fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) -> String {
     let line = format!(
         "Screen recording ({}): {}",
         super::clip::duration_label(length_ms),

@@ -105,9 +105,15 @@ it pastes.
   otherwise it starts off. In dev builds, **After recording** offers **Save
   file** and **Show quick access** by default, plus **Copy file** (copies the
   movie file) and **Open video editor**; at least one must stay on.
-  Recording settings cover **Scale Retina to 1x**, **Max resolution**,
-  **Frame rate** (30 or 60 fps), **Codec**, and **Quality**, and share the
-  **Quick access corner**.
+  Choose a microphone and whether to record computer audio in the Lab,
+  even with the toolbar hidden. Recording settings also cover **Scale Retina
+  to 1x**, **Max resolution**, **Frame rate** (30 or 60 fps), **Codec**,
+  and **Quality**. In dev builds the **Quick access corner** is shared
+  with screenshots. **Send to…** reuses a matching saved movie or exports
+  one to the configured folder so the link works after the editor closes.
+  If saving or combining audio and video fails, Hex keeps the private
+  recording bundle for recovery. It checks for bundles older than 24 hours
+  at startup and hourly while any remain.
 - To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
   the picker, then drag across the text. Apple Vision recognizes it on
   your Mac without a separate installation. Hex copies the text without

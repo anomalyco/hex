@@ -52,6 +52,57 @@ fn four_corners_share_slots_entry_exit_drag_and_editor_home() {
 }
 
 #[test]
+fn disconnect_seats_existing_cards_before_the_next_capture() {
+    let mut s = stack(BottomRight);
+    s.display_id = Some(17);
+    let id = s.cards[1].id;
+    assert!(s.get(id).unwrap().flight.rect()[0] > 600.);
+    s.lend_out(s.cards[0].id).unwrap();
+
+    // The external display disappeared. Even before the next poll, all
+    // cards and the editor's return address belong to the smaller screen.
+    s.position_on(Some(42), (600., 600.), Some([12., 24., 560., 560.]));
+    for (card, (_, slot)) in s.cards.iter().zip(s.slots()) {
+        assert_eq!(card.flight.rect(), slot);
+        assert!(card.flight.resting());
+    }
+    assert_eq!(home(s.cards[0].id), Some(s.slots()[0].1));
+    let seated = s.get(id).unwrap().flight.rect();
+    let capture = [50., 80., 420., 280.];
+    let next = s.push(shot([60, 40]), Some(capture), None);
+    assert_eq!(s.get(next).unwrap().flight.rect(), capture);
+    assert_eq!(s.get(id).unwrap().flight.rect(), seated);
+}
+
+#[test]
+fn moving_capture_maps_into_changed_work_area_and_keeps_flying() {
+    let mut s = stack(TopLeft);
+    let id = s.push(shot([80, 50]), Some([100., 60., 800., 500.]), None);
+    let card = s.cards.last_mut().unwrap();
+    card.launch = Launch::Flying;
+    card.flight.step(card.flight.target(), 1., 0.01);
+    let before = card.flight;
+    let area = Some([24., 32., 480., 380.]);
+    s.position_on(Some(7), (540., 440.), area);
+    let moved = s.get(id).unwrap().flight;
+    let [x, y, w, h] = moved.rect();
+    assert!(x >= 24. && y >= 32. && x + w <= 504.01 && y + h <= 412.01);
+    assert_eq!(moved.lift(), before.lift());
+    assert!(!moved.resting());
+    assert_eq!(moved.target(), s.slots().last().unwrap().1);
+
+    // Repeated shutter/present calls on that display leave the flight alone.
+    s.position_on(Some(7), (540., 440.), area);
+    assert_eq!(s.get(id).unwrap().flight, moved);
+    s.position_on(Some(7), (540., 440.), Some([64., 32., 440., 380.]));
+    assert!(s.get(id).unwrap().flight.rect()[0] >= 64.);
+    assert_eq!(
+        s.get(id).unwrap().flight.target(),
+        s.slots().last().unwrap().1
+    );
+}
+
+#[test]
 fn capture_starts_on_the_shutter_even_when_an_older_flight_is_running() {
     let mut s = stack(TopLeft);
     let rect = [60., 230., 720., 450.];

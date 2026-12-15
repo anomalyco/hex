@@ -1583,11 +1583,9 @@ impl CaptureHost {
             let _ = self.end(now, audio, End::Finish);
             return;
         }
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.collector.is_finished())
-            && let Some(active) = self.active.take()
+        if self.active.as_ref().is_some_and(|active| {
+            active.collector.is_finished() || lock(&self.outcomes).is_settled(&active.bundle)
+        }) && let Some(active) = self.active.take()
         {
             self.input.recording(None);
             microphone::hide_level();

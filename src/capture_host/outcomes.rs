@@ -400,6 +400,15 @@ impl Outcomes {
             .any(|unfinished| unfinished.bundle == bundle && unfinished.clip)
     }
 
+    /// Whether `bundle` has no unsettled outcome left: its collector or
+    /// finisher already settled it.
+    pub(super) fn is_settled(&self, bundle: &Path) -> bool {
+        !self
+            .unfinished
+            .iter()
+            .any(|unfinished| unfinished.bundle == bundle)
+    }
+
     pub(super) fn stopped(&mut self, bundle: &Path, end: End) {
         if let Some(unfinished) = self.find(bundle) {
             unfinished.phase = match end {

@@ -2,6 +2,7 @@
 //! corner. Dev builds group the still controls in the Capture pane.
 
 mod actions;
+mod audio;
 mod history;
 mod stills;
 
@@ -424,6 +425,7 @@ fn choose_folder(ui: &mut Ui) {
 /// chooser that couldn't open shows why, and a save that failed or worked
 /// elsewhere redraws the note. True when the card shows something new.
 pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
+    audio::refresh(ui);
     let mut changed = ui.screenshot_folder.clear.poll();
     if ui.pane != Pane::Screenshots || ui.labs_open || ui.settings.screenshots.copy_only {
         ui.screenshot_folder.shorter_history = None;
@@ -498,24 +500,40 @@ fn open_folder(ui: &mut Ui, folder: &Path) {
 
 /// Both the sidebar and Labs search lead to the independent recording card.
 pub(super) fn recording_terms(mut terms: String) -> String {
+    let mut add = |term: &str| {
+        terms.push(' ');
+        terms.push_str(term);
+    };
+    add(
+        "record screen recording shortcut hotkey keybind video movie frame rate fps codec quality resolution scale retina folder microphone mic input computer system audio sound",
+    );
     for term in [
-        "record screen recording shortcut hotkey keybind video movie frame rate fps codec quality resolution scale retina save file copy clipboard quick access corner editor",
-        tr("After recording"),
         tr("Record screen"),
+        tr("Microphone"),
+        tr("Same as dictation"),
+        tr("Record computer audio"),
+        tr("Screen & System Audio Recording"),
         tr("Scale Retina to 1x"),
         tr("Max resolution"),
         tr("Frame rate"),
         tr("Codec"),
         tr("Quality"),
-        tr("Save file"),
-        tr("Copy file"),
-        tr("Show quick access"),
-        tr("Quick access corner"),
-        tr("Open video editor"),
         tr("Saves to"),
     ] {
-        terms.push(' ');
-        terms.push_str(term);
+        add(term);
+    }
+    if crate::dev_build::is_dev_build() {
+        add("save file copy clipboard quick access corner editor");
+        for term in [
+            tr("After recording"),
+            tr("Save file"),
+            tr("Copy file"),
+            tr("Show quick access"),
+            tr("Quick access corner"),
+            tr("Open video editor"),
+        ] {
+            add(term);
+        }
     }
     terms
 }
@@ -533,9 +551,16 @@ pub(super) fn recording_card(ui: &Ui, p: Paint) -> El {
     if !ui.settings.labs.screenshots && crate::screenshots::system_takes_shortcut() {
         rows.push(system_shortcut_notice(p, true));
     }
+    rows.extend(audio::rows(ui, p));
     rows.extend(recording_rows(ui, p));
-    let mut after = output_rows(ui, p, Media::Movie);
-    if s.record_save_file {
+    let dev = crate::dev_build::is_dev_build();
+    let mut after = if dev {
+        output_rows(ui, p, Media::Movie)
+    } else {
+        Vec::new()
+    };
+    // Stable always saves recordings, even when a dev build saved a different preference.
+    if !dev || s.record_save_file {
         let folder = s.folder();
         after.push(setting_row(
             p,
@@ -547,6 +572,10 @@ pub(super) fn recording_card(ui: &Ui, p: Paint) -> El {
         if let Some(error) = &ui.screenshot_folder.error {
             after.push(note("screenshot-folder-error", error, p.danger()));
         }
+    }
+    if !dev {
+        rows.extend(after);
+        return options(p, rows).key("recording");
     }
     if s.record_quick_access {
         after.push(corner(ui, p));
@@ -979,6 +1008,7 @@ fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
 fn pick(rt: &mut rune::Runtime<Ui>, key: &str, id: &str) {
     tap(rt, key);
     rt.resolve_popup(Some(id)).unwrap();
+    rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
 }

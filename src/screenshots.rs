@@ -108,6 +108,7 @@ pub(crate) fn record_save_error(folder: &Path, error: &anyhow::Error) {
 /// launch only while the Lab is on then.
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     artifact::reconcile_startup();
+    recording::cleanup_abandoned_startup();
     let picker = PickerOverlay::install_as(
         app,
         picked,
@@ -189,6 +190,9 @@ pub(crate) fn open(record: bool) -> bool {
         timer::cancel();
     }
     if record {
+        if let Some(opened) = direct::resume_after_permission(direct::Resume::Recording) {
+            return opened;
+        }
         direct::invalidate();
         if !crate::app_settings::screen_recording_on() {
             false
@@ -197,7 +201,7 @@ pub(crate) fn open(record: bool) -> bool {
         } else {
             toolbar::open()
         }
-    } else if let Some(opened) = direct::resume_after_permission() {
+    } else if let Some(opened) = direct::resume_after_permission(direct::Resume::Screenshot) {
         opened
     } else {
         open_as_verified(false, false, false)
@@ -230,9 +234,13 @@ pub(crate) fn open_text() -> bool {
         return false;
     }
     if ocr::recover_if_pending() {
+        direct::invalidate();
         return true;
     }
     timer::cancel();
+    if let Some(opened) = direct::resume_after_permission(direct::Resume::Text) {
+        return opened;
+    }
     open_picker(
         picker::Purpose::Text,
         crate::app_settings::RecordKind::Area,
@@ -261,28 +269,36 @@ fn open_picker(
     };
     let complete = move |allowed: bool, fast_path: bool| {
         if !allowed {
-            let denied = front().picker_permission(id, false, false, false)
-                == picker::PermissionOutcome::Denied;
-            if denied {
-                tracing::info!("screenshot needs Screen Recording");
-                // The helper returns here, to the picker, once it's granted:
-                // never to Annotate's whole-screen recording.
-                if purpose == picker::Purpose::Text {
-                    crate::capture_host::report_text_permission();
-                } else {
-                    if purpose == picker::Purpose::Shot
-                        && mode == crate::app_settings::RecordKind::Window
-                    {
-                        direct::await_window_permission();
-                    }
+            let Some(intent) = front().deny_picker(id) else {
+                return;
+            };
+            tracing::info!("screenshot needs Screen Recording");
+            // The helper returns here, to the picker, once it's granted:
+            // never to Annotate's whole-screen recording.
+            direct::await_permission(intent);
+            match intent.purpose {
+                picker::Purpose::Text => crate::capture_host::report_text_permission(),
+                picker::Purpose::Record => {
                     crate::capture_host::report_screenshot_permission(
                         CaptureNeed::ScreenRecording,
-                        record,
+                        true,
+                    );
+                }
+                picker::Purpose::Shot => {
+                    crate::capture_host::report_screenshot_permission(
+                        CaptureNeed::ScreenRecording,
+                        false,
                     );
                 }
             }
             return;
         }
+        // Permission arrives after the person may have switched the pending
+        // purpose or mode; use the latest intent, never the initial request.
+        let Some(intent) = front().picker_asking_intent(id) else {
+            return;
+        };
+        let record = intent.purpose == picker::Purpose::Record;
         // A unified session can switch from Record to a still at any time.
         let still = crate::app_settings::screenshot_settings().for_still();
         let unified = crate::labs::unified_capture();

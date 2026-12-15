@@ -3,10 +3,11 @@
 //! picker itself; a configured timer duration alone never delays a direct
 //! display capture.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::OVERLAYS;
-use super::picker::{self, Purpose};
+use super::picker::{self, Intent, Purpose};
 use super::timer;
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureNeed, CaptureTarget};
@@ -21,16 +22,30 @@ static SCREEN_AFTER_PERMISSION: AtomicBool = AtomicBool::new(false);
 /// The armed picker timer delay a refused full screen shortcut resumes with;
 /// zero means immediate.
 static SCREEN_AFTER_PERMISSION_DELAY: AtomicU32 = AtomicU32::new(0);
-/// A window shortcut refused for missing permission, to resume the window
-/// picker when the permission helper returns through `open`.
-static WINDOW_AFTER_PERMISSION: AtomicBool = AtomicBool::new(false);
+/// The latest picker request refused for missing permission, to resume with
+/// its latest purpose and mode when the permission helper returns.
+static PERMISSION_RESUME: Mutex<Option<Intent>> = Mutex::new(None);
+
+/// Which picker request the permission helper is returning to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Resume {
+    Screenshot,
+    Recording,
+    Text,
+}
+
+fn clear_permission_resume() {
+    *PERMISSION_RESUME
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
 
 /// Invalidates any direct full screen permission check still in flight and
 /// forgets a permission-helper resume for the previous shortcut.
 pub(super) fn invalidate() {
     SCREEN_AFTER_PERMISSION.store(false, Ordering::Release);
     SCREEN_AFTER_PERMISSION_DELAY.store(0, Ordering::Release);
-    WINDOW_AFTER_PERMISSION.store(false, Ordering::Release);
+    clear_permission_resume();
     SCREEN_REQUEST.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -38,7 +53,7 @@ pub(super) fn invalidate() {
 fn next_screen_request() -> u64 {
     SCREEN_AFTER_PERMISSION.store(false, Ordering::Release);
     SCREEN_AFTER_PERMISSION_DELAY.store(0, Ordering::Release);
-    WINDOW_AFTER_PERMISSION.store(false, Ordering::Release);
+    clear_permission_resume();
     SCREEN_REQUEST.fetch_add(1, Ordering::AcqRel) + 1
 }
 
@@ -47,28 +62,66 @@ fn take_pending_delay() -> Option<u32> {
     (delay > 0).then_some(delay)
 }
 
-/// Resumes the shortcut that asked for missing Screen Recording permission
-/// when the permission helper returns through `open(false)`. `None` lets the
-/// ordinary area picker open.
-pub(super) fn await_window_permission() {
-    WINDOW_AFTER_PERMISSION.store(true, Ordering::Release);
+/// Remembers the latest denied picker intent so the helper resume opens the
+/// same purpose and mode rather than the initial request's stale values.
+pub(super) fn await_permission(intent: Intent) {
+    *PERMISSION_RESUME
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(intent);
 }
 
-pub(super) fn resume_after_permission() -> Option<bool> {
-    if SCREEN_AFTER_PERMISSION.swap(false, Ordering::AcqRel) {
+fn resume_matches(resume: Resume, intent: Intent) -> bool {
+    matches!(
+        (resume, intent.purpose),
+        (Resume::Screenshot, Purpose::Shot)
+            | (Resume::Recording, Purpose::Record)
+            | (Resume::Text, Purpose::Text)
+    )
+}
+
+fn matching_resume(pending: Option<Intent>, resume: Resume) -> Option<Intent> {
+    pending.filter(|intent| resume_matches(resume, *intent))
+}
+
+fn take_matching_resume(resume: Resume) -> Option<Intent> {
+    let pending = PERMISSION_RESUME
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    matching_resume(pending, resume)
+}
+
+/// Resumes the shortcut that asked for missing Screen Recording permission
+/// when the permission helper returns through `open`/`open_text`. `None` lets
+/// the ordinary picker open. A request of another kind supersedes the pending
+/// one and is never resumed later.
+pub(super) fn resume_after_permission(resume: Resume) -> Option<bool> {
+    if resume == Resume::Screenshot && SCREEN_AFTER_PERMISSION.swap(false, Ordering::AcqRel) {
         let delay = take_pending_delay();
         if crate::labs::screenshots() && scrawl_capture::capture::screen_capture_usable(false) {
             return Some(capture_screen_with_delay(delay));
         }
         return None;
     }
-    if WINDOW_AFTER_PERMISSION.swap(false, Ordering::AcqRel) {
-        if crate::labs::screenshots() && scrawl_capture::capture::screen_capture_usable(false) {
-            return Some(super::open_picker(Purpose::Shot, RecordKind::Window, true));
-        }
+    let pending = take_matching_resume(resume)?;
+    if !scrawl_capture::capture::screen_capture_usable(false) {
         return None;
     }
-    None
+    match pending.purpose {
+        Purpose::Record => {
+            if !crate::app_settings::screen_recording_on()
+                || crate::capture_host::snapshot().recording.is_some()
+            {
+                return None;
+            }
+        }
+        Purpose::Shot | Purpose::Text => {
+            if !crate::labs::screenshots() {
+                return None;
+            }
+        }
+    }
+    Some(super::open_picker(pending.purpose, pending.mode, true))
 }
 
 /// Opens the highlighted window picker, or switches an open still picker to
@@ -189,7 +242,8 @@ pub(super) fn toggle_history() {
 
 #[cfg(test)]
 mod tests {
-    use super::super::picker::{Front, Purpose, Timing};
+    use super::super::picker::{Front, Intent, Purpose, Timing};
+    use super::{Resume, matching_resume};
     use crate::app_settings::RecordKind;
     use crate::app_settings::ScreenshotSettings;
 
@@ -227,5 +281,33 @@ mod tests {
         front.configure_still(configured, None);
         front.arm_timer(true);
         assert_eq!(front.armed_timer_delay(), None);
+    }
+
+    #[test]
+    fn permission_resume_requires_the_latest_purpose_and_mode_kind() {
+        let window = Intent {
+            purpose: Purpose::Shot,
+            mode: RecordKind::Window,
+        };
+        let record = Intent {
+            purpose: Purpose::Record,
+            mode: RecordKind::Window,
+        };
+        let text = Intent {
+            purpose: Purpose::Text,
+            mode: RecordKind::Area,
+        };
+        assert_eq!(
+            matching_resume(Some(window), Resume::Screenshot),
+            Some(window)
+        );
+        assert_eq!(matching_resume(Some(window), Resume::Recording), None);
+        assert_eq!(
+            matching_resume(Some(record), Resume::Recording),
+            Some(record)
+        );
+        assert_eq!(matching_resume(Some(record), Resume::Screenshot), None);
+        assert_eq!(matching_resume(Some(text), Resume::Text), Some(text));
+        assert_eq!(matching_resume(Some(text), Resume::Screenshot), None);
     }
 }

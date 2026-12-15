@@ -5,7 +5,9 @@
 //! URL, shows a card from the first frame, and opens the video editor when
 //! selected. If muxing or a requested save fails, the staging bundle is kept
 //! as the only recoverable original with audio; when Save is off it is kept
-//! too if muxing failed, otherwise cleaned after a successful delivery.
+//! too if muxing failed, otherwise cleaned after a successful delivery. Kept
+//! staging bundles are bounded by the 24 hour recovery sweep in `staging`,
+//! and live or finishing bundles are protected from it.
 
 use std::path::{Path, PathBuf};
 
@@ -13,25 +15,40 @@ use super::after_capture::{self, MoviePlan, MoviePoster, MovieWrite};
 use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
 
+mod staging;
+
+/// Startup cleanup hook for `screenshots.rs` (next to
+/// `artifact::reconcile_startup()`): bounds abandoned failed recording
+/// bundles to the 24 hour recovery window without creating the staging root
+/// or starting a worker when none exist.
+pub(super) fn cleanup_abandoned_startup() {
+    staging::startup();
+}
+
 /// The capture host's hook for each written recording, on its finishing
 /// thread: the movie is delivered and the card read on a thread of its own.
 pub(super) fn written(bundle: PathBuf) {
+    let live = staging::DeliveryLive::protect(bundle.clone());
     let spawned = std::thread::Builder::new()
         .name("hex-recording-card".into())
         .spawn(move || {
-            if show(&bundle).is_err() {
+            let _live = live;
+            let delivered = show(&bundle);
+            if delivered.is_err() {
                 tracing::warn!(
                     code = "recording_delivery_failed",
                     "could not deliver the recording"
                 );
                 crate::feedback::play(crate::feedback::Tone::Error);
             }
+            staging::after_delivery(&bundle);
         });
     if spawned.is_err() {
         tracing::warn!(
             code = "recording_worker_failed",
             "could not deliver the recording"
         );
+        staging::ensure_sweeper();
     }
 }
 

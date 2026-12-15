@@ -235,6 +235,28 @@ impl Front {
         matches!(self.state, State::PickerAsking { id: current, .. } if current == id)
     }
 
+    /// The latest purpose and mode of pending session `id`, if it is still
+    /// waiting for permission. A superseded or cancelled session has none.
+    pub(super) fn picker_asking_intent(&self, id: u64) -> Option<Intent> {
+        match self.state {
+            State::PickerAsking {
+                id: current,
+                intent,
+                ..
+            } if current == id => Some(intent),
+            _ => None,
+        }
+    }
+
+    /// Refuses pending session `id`, returning its latest purpose and mode
+    /// before clearing the asking state. `None` when it was already cancelled
+    /// or superseded, so stale completions never report or resume.
+    pub(super) fn deny_picker(&mut self, id: u64) -> Option<Intent> {
+        let intent = self.picker_asking_intent(id)?;
+        self.state = State::Closed;
+        Some(intent)
+    }
+
     pub(super) fn picker_permission(
         &mut self,
         id: u64,
@@ -491,7 +513,7 @@ impl Front {
     pub(super) fn request_window(&mut self) -> Option<WindowRequest> {
         match &mut self.state {
             State::PickerAsking { intent, .. } => {
-                let still = intent.purpose == Purpose::Shot;
+                let still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
                 let unified_record = intent.purpose == Purpose::Record
                     && crate::labs::unified_capture()
                     && crate::labs::screenshots();
@@ -510,7 +532,8 @@ impl Front {
                 ..
             } => {
                 let was_shot = intent.purpose == Purpose::Shot;
-                if !was_shot && (!*unified || !crate::labs::screenshots()) {
+                let was_still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
+                if !was_still && (!*unified || !crate::labs::screenshots()) {
                     return None;
                 }
                 intent.purpose = Purpose::Shot;
@@ -1172,5 +1195,90 @@ mod tests {
             front.picker_permission(shot, true, true, true),
             PermissionOutcome::Stale
         );
+    }
+
+    #[test]
+    fn asking_intent_follows_latest_request_and_superseded_denials_do_not_resume() {
+        let mut front = Front::new();
+        let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert_eq!(
+            front.picker_asking_intent(id),
+            Some(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Area,
+            })
+        );
+        // Window request while waiting switches purpose/mode for reporting/resume.
+        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(
+            front.picker_asking_intent(id),
+            Some(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            })
+        );
+        // Record request while waiting preserves the current mode.
+        assert_eq!(
+            front.picker_chord(Purpose::Record, true),
+            Some(Chord::Purpose(id))
+        );
+        assert_eq!(
+            front.picker_asking_intent(id),
+            Some(Intent {
+                purpose: Purpose::Record,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(
+            front.deny_picker(id),
+            Some(Intent {
+                purpose: Purpose::Record,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(front.deny_picker(id), None);
+
+        // An OCR request can be superseded by the window shortcut while asking.
+        let mut front = Front::new();
+        let ocr = front.begin_picker(Purpose::Text, RecordKind::Area).unwrap();
+        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(
+            front.picker_asking_intent(ocr),
+            Some(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            })
+        );
+        // A request that switched to OCR shares the asking state too.
+        let id = front.cancel_picker().unwrap();
+        let shot = front
+            .begin_picker(Purpose::Shot, RecordKind::Window)
+            .unwrap();
+        assert_eq!(
+            front.picker_chord(Purpose::Text, true),
+            Some(Chord::Purpose(shot))
+        );
+        assert_eq!(
+            front.picker_asking_intent(shot),
+            Some(Intent {
+                purpose: Purpose::Text,
+                mode: RecordKind::Window,
+            })
+        );
+        assert_eq!(front.picker_asking_intent(id), None);
+
+        // A cancelled session's late denial cannot report or resume, and the
+        // replacement owns its own latest intent.
+        assert_eq!(front.cancel_picker(), Some(shot));
+        let next = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        assert_eq!(front.deny_picker(shot), None);
+        assert_eq!(
+            front.deny_picker(next),
+            Some(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Area,
+            })
+        );
+        assert_eq!(front.deny_picker(next), None);
     }
 }

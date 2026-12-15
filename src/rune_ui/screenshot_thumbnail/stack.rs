@@ -1,7 +1,7 @@
 //! Overlay coordinates are display-local. Reflect one bottom-right layout
 //! inside the visible work area; capture rectangles stay in display space.
 
-use super::{Cards, Entry, GAP, INSET, Lent, card_size, trash_zone};
+use super::{Cards, Entry, Flight, GAP, INSET, Launch, Lent, card_size, trash_zone};
 use crate::app_settings::ScreenshotCorner;
 use crate::rune_ui::controls::CAPSULE;
 
@@ -140,39 +140,83 @@ impl Cards {
 
     pub(super) fn position(&mut self, id: Option<u32>, size: (f32, f32)) {
         self.layout.corner = crate::app_settings::screenshot_settings().stack_corner;
-        self.display_id = id;
-        self.layout.area = None;
         #[cfg(target_os = "macos")]
-        let size = self.resolve_display(size);
+        if let Some(display) = resolve_display(id) {
+            let [x, y, w, h] = display.frame;
+            let [l, t, width, height] = display.visible;
+            let area = [(l - x) as f32, (t - y) as f32, width as f32, height as f32];
+            return self.position_on(Some(display.id), (w as f32, h as f32), Some(area));
+        }
+        self.position_on(id, size, None);
+    }
+
+    pub(super) fn position_on(
+        &mut self,
+        id: Option<u32>,
+        size: (f32, f32),
+        area: Option<[f32; 4]>,
+    ) {
+        let old = self.area();
+        let changed = self.display_id != id || self.screen != size;
+        self.display_id = id;
+        self.layout.area = area;
         self.screen = size;
         self.trim();
+        let new = self.area();
+        // Only existing cards cross displays. The next shot is inserted
+        // afterward, already in the destination's local coordinates.
+        if changed || old != new {
+            let slots = self.slots();
+            for (card, (_, slot)) in self.cards.iter_mut().zip(slots) {
+                if card.flight.resting() || self.reduced.get() || card.lent != Lent::No {
+                    card.flight.jump(slot, 1.);
+                    card.sharp = None;
+                } else {
+                    let from = remap(card.flight.rect(), old, new);
+                    card.flight = Flight::from_to(from, card.flight.lift(), slot, 1.);
+                }
+                card.launch = Launch::Flying;
+            }
+        }
         self.republish_trash();
         self.publish_home();
         if let Some(handle) = &self.overlay {
             super::pin_display(handle, self.display_id);
         }
     }
+}
 
-    #[cfg(target_os = "macos")]
-    fn resolve_display(&mut self, fallback: (f32, f32)) -> (f32, f32) {
-        use scrawl_capture::screens;
-        let displays = screens::current();
-        let Some(display) = displays
-            .iter()
-            .find(|d| Some(d.id) == self.display_id)
-            .or_else(|| {
-                screens::pointer()
-                    .and_then(|p| screens::index_at(&displays, p))
-                    .map(|i| &displays[i])
-            })
-            .or_else(|| displays.first())
-        else {
-            return fallback;
-        };
-        self.display_id = Some(display.id);
-        let [x, y, w, h] = display.frame;
-        let [l, t, width, height] = display.visible;
-        self.layout.area = Some([(l - x) as f32, (t - y) as f32, width as f32, height as f32]);
-        (w as f32, h as f32)
-    }
+/// Keep a moving preview's relative center, shrinking it only if it
+/// cannot fit. Clamp even an entry that was still beyond the old edge.
+fn remap(
+    [x, y, w, h]: [f32; 4],
+    [ox, oy, ow, oh]: [f32; 4],
+    [nx, ny, nw, nh]: [f32; 4],
+) -> [f32; 4] {
+    let scale = (nw / w).min(nh / h).min(1.);
+    let cx = (x + w * 0.5 - ox) / ow.max(1.);
+    let cy = (y + h * 0.5 - oy) / oh.max(1.);
+    let (w, h) = (w * scale, h * scale);
+    [
+        nx + (cx * nw - w * 0.5).clamp(0., (nw - w).max(0.)),
+        ny + (cy * nh - h * 0.5).clamp(0., (nh - h).max(0.)),
+        w,
+        h,
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_display(id: Option<u32>) -> Option<scrawl_capture::screens::Screen> {
+    use scrawl_capture::screens;
+    let displays = screens::current();
+    displays
+        .iter()
+        .find(|d| Some(d.id) == id)
+        .or_else(|| {
+            screens::pointer()
+                .and_then(|p| screens::index_at(&displays, p))
+                .map(|i| &displays[i])
+        })
+        .or_else(|| displays.first())
+        .copied()
 }

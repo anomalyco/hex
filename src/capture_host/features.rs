@@ -3,6 +3,7 @@
 //! and retention workers, and recording's independent staging folder.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::audio::CaptureInstant;
@@ -40,6 +41,10 @@ impl Features {
 pub(super) fn recording_staging_parent(support: PathBuf) -> PathBuf {
     support.join("screen-recordings").join(".clip-staging")
 }
+
+/// Called when a recording is about to stage, so failed bundles left by an
+/// earlier session can be swept even when startup saw no staging folder.
+static STAGING_SWEEP_HOOK: OnceLock<fn()> = OnceLock::new();
 
 impl CaptureHost {
     /// Updates which features may steer the host. An active capture whose
@@ -127,14 +132,49 @@ impl CaptureHost {
         }
     }
 
+    /// The staging parent for screen recordings, shared by the capture host
+    /// and recording cleanup.
+    pub(crate) fn recording_staging_dir(support: PathBuf) -> PathBuf {
+        recording_staging_parent(support)
+    }
+
+    /// Installs recording's idempotent staging sweep, called when recording
+    /// begins or after delivery keeps a failed staging bundle.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_recording_staging_hook(hook: fn()) {
+        let _ = STAGING_SWEEP_HOOK.set(hook);
+    }
+
+    fn nudge_recording_staging_sweep() {
+        if let Some(hook) = STAGING_SWEEP_HOOK.get() {
+            hook();
+        }
+    }
+
     /// A fresh owner-only staging parent for screen recordings, apart from
-    /// Annotate's captures folder; its `.clip-staging` leaf matches the
-    /// cleanup check in `screenshots::recording::show`.
+    /// Annotate's captures folder; its `.clip-staging` leaf is bounded by
+    /// `screenshots::recording`'s abandoned-staging sweep after failed mux/save.
     pub(super) fn clip_staging_dir(&self) -> color_eyre::Result<PathBuf> {
+        Self::nudge_recording_staging_sweep();
         if let Some(dir) = &self.captures_dir {
             // Tests and dev replay isolate captures under their own temp dir.
             return Ok(dir.join(".clip-staging"));
         }
-        Ok(recording_staging_parent(crate::app_paths::support_dir()?))
+        let support = crate::app_paths::support_dir()?;
+        Ok(Self::recording_staging_dir(support))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_cleanup_uses_the_capture_host_staging_parent() {
+        let support = PathBuf::from("support");
+        assert_eq!(
+            CaptureHost::recording_staging_dir(support.clone()),
+            recording_staging_parent(support)
+        );
     }
 }
