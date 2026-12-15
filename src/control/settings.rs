@@ -1048,6 +1048,116 @@ mod tests {
     }
 
     #[test]
+    fn the_new_screenshot_options_parse_in_range_and_stay_dev_only() {
+        let settings = AppSettings::default();
+
+        let change = apply(&settings, "screenshots.format", "JPEG", &rules()).unwrap();
+        assert_eq!(
+            change.settings.screenshots.format,
+            crate::app_settings::ScreenshotFormat::Jpeg
+        );
+        assert_eq!(
+            apply(&settings, "screenshots.format", "webp", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+
+        for (name, accepted, refused) in [
+            ("screenshots.jpeg_quality", ["1", "100"], ["0", "101"]),
+            ("screenshots.window_padding", ["0", "128"], ["129", "-1"]),
+        ] {
+            for raw in accepted {
+                apply(&settings, name, raw, &rules())
+                    .unwrap_or_else(|error| panic!("`{name}` refused {raw}: {}", error.message));
+            }
+            for raw in refused {
+                assert_eq!(
+                    apply(&settings, name, raw, &rules()).unwrap_err().code,
+                    "invalid-value",
+                    "`{name} {raw}`"
+                );
+            }
+        }
+        for raw in ["0", "2", "3", "5", "10"] {
+            let change = apply(&settings, "screenshots.timer_seconds", raw, &rules()).unwrap();
+            let seconds = raw.parse::<u32>().unwrap();
+            assert_eq!(change.settings.screenshots.timer_seconds, seconds);
+            assert_eq!(
+                get(&change.settings, "screenshots.timer_seconds").unwrap()[0].value,
+                Value::String(raw.into()),
+                "timer seconds are a number choice"
+            );
+        }
+        for raw in ["1", "4", "20", "60", "-1"] {
+            assert_eq!(
+                apply(&settings, "screenshots.timer_seconds", raw, &rules())
+                    .unwrap_err()
+                    .code,
+                "invalid-value",
+                "`screenshots.timer_seconds {raw}`"
+            );
+        }
+
+        for name in [
+            "screenshots.freeze_screen",
+            "screenshots.window_wallpaper",
+            "screenshots.window_shadow",
+            "screenshots.copy_only",
+            "screenshots.image_1x",
+        ] {
+            let change = apply(&settings, name, "on", &rules()).unwrap();
+            let saved = serde_json::to_value(&change.settings).unwrap();
+            let path = format!("/{}", name.replace('.', "/"));
+            assert_eq!(saved.pointer(&path), Some(&Value::Bool(true)), "{name}");
+        }
+
+        // The text shortcut records command+shift+2, and `none` turns it off.
+        let text = apply(
+            &settings,
+            "screenshots.text_hotkey",
+            "command+shift+2",
+            &rules(),
+        )
+        .unwrap()
+        .settings
+        .screenshots
+        .text_hotkey;
+        assert_eq!(
+            text.as_ref()
+                .and_then(|binding| binding.key.as_ref())
+                .map(|key| key.label.as_str()),
+            Some("2")
+        );
+        let cleared = apply(&settings, "screenshots.text_hotkey", "none", &rules()).unwrap();
+        assert_eq!(cleared.settings.screenshots.text_hotkey, None);
+
+        // Stable keeps these keys and their saved values but never writes
+        // them; the options Screenshots always had stay writable.
+        #[cfg(target_os = "macos")]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            for name in [
+                "screenshots.format",
+                "screenshots.jpeg_quality",
+                "screenshots.freeze_screen",
+                "screenshots.timer_seconds",
+                "screenshots.window_wallpaper",
+                "screenshots.window_padding",
+                "screenshots.window_shadow",
+                "screenshots.copy_only",
+                "screenshots.image_1x",
+                "screenshots.text_hotkey",
+            ] {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+                assert!(error.message.contains("dev builds"), "{}", error.message);
+            }
+            assert!(unavailable("screenshots.hotkey").is_none());
+        }
+    }
+
+    #[test]
     fn a_microphone_linger_window_is_seconds_in_settings_json() {
         let settings = apply(
             &AppSettings::default(),
@@ -1836,6 +1946,10 @@ mod tests {
         assert_eq!(
             choices("labs.keep_microphone_open_seconds"),
             crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS
+        );
+        assert_eq!(
+            choices("screenshots.timer_seconds"),
+            crate::app_settings::SCREENSHOT_TIMER_SECONDS
         );
     }
 

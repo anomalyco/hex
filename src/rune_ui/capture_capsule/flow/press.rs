@@ -161,6 +161,8 @@ impl Flow {
                             // Annotate's own helper records the screen, as
                             // it always has.
                             AskedBy::Capture => vec![Action::Record(Mode::Screen)],
+                            #[cfg(target_os = "macos")]
+                            AskedBy::ScreenshotText => vec![Action::OpenScreenshotText],
                             // The Screenshots picker was what the shortcut
                             // asked for: open it again, never Annotate's
                             // whole-screen recording.

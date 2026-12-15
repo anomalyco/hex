@@ -132,13 +132,13 @@ use own_windows::{on_pill, panel_origin};
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
 };
-#[cfg(target_os = "macos")]
-pub use permissions::report_screenshots as report_screenshot_permission;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use permissions::{
     AskedBy, CaptureNeed, NeedState, allow as allow_permission, on_missing,
     restart as restart_for_permission, state_of as permission_state,
 };
+#[cfg(target_os = "macos")]
+pub use permissions::{report_screenshots as report_screenshot_permission, report_text_permission};
 pub use replay::available as replay_available;
 #[cfg(target_os = "macos")]
 pub use routing::send_image;

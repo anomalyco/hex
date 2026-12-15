@@ -52,6 +52,8 @@ pub enum NeedState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskedBy {
     Capture,
+    #[cfg(target_os = "macos")]
+    ScreenshotText,
     /// Labs › Screenshots, which reopens to shoot, or to record when
     /// `record` is set.
     Screenshots {
@@ -211,6 +213,11 @@ pub fn report_capture(need: CaptureNeed, clip: bool) {
 #[cfg(target_os = "macos")]
 pub fn report_screenshots(need: CaptureNeed, record: bool) {
     report_asked(need, AskedBy::Screenshots { record });
+}
+
+#[cfg(target_os = "macos")]
+pub fn report_text_permission() {
+    report_asked(CaptureNeed::ScreenRecording, AskedBy::ScreenshotText);
 }
 
 fn report_asked(need: CaptureNeed, asked_by: AskedBy) {

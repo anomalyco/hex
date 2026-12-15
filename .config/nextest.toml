@@ -34,6 +34,11 @@ filter = "test(/scene|golden|rune_ui::/) | test(driver_plugin_loopback)"
 test-group = "gpu"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# Vision may initialize its recognition models on the first request.
+[[profile.default.overrides]]
+filter = "test(screenshot_ocr::tests::)"
+slow-timeout = { period = "45s", terminate-after = 2 }
+
 # CI runners are slower and render on software Vulkan.
 [profile.ci]
 slow-timeout = { period = "60s", terminate-after = 2 }

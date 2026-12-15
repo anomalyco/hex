@@ -67,4 +67,6 @@ pub(crate) enum ShortcutTarget {
     Screenshot,
     /// Labs › Screenshots' record shortcut.
     ScreenshotRecord,
+    /// Labs › Screenshots' text shortcut (dev builds).
+    ScreenshotText,
 }

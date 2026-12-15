@@ -52,7 +52,11 @@ fn the_microphone_key_needs_its_labs_toggle() {
     }
     // The screenshot shortcuts never take it: a shot reads its keys at the
     // annotated session, after Hex's session tap has already taken the press.
-    for target in [ShortcutTarget::Screenshot, ShortcutTarget::ScreenshotRecord] {
+    for target in [
+        ShortcutTarget::Screenshot,
+        ShortcutTarget::ScreenshotRecord,
+        ShortcutTarget::ScreenshotText,
+    ] {
         for binding in [&alone, &with_control] {
             assert_eq!(
                 validate(&settings, target, binding),

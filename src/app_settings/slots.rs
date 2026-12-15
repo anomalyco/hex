@@ -36,6 +36,8 @@ pub enum HotkeySlot {
     Screenshot,
     /// Labs › Screenshots' record shortcut (macOS, with Annotate).
     ScreenshotRecord,
+    /// Labs › Screenshots' text shortcut (macOS, dev builds).
+    ScreenshotText,
 }
 
 /// Metadata and field accessors for one named `HotkeySlot`.
@@ -199,6 +201,18 @@ impl HotkeySlot {
                         s.screenshot_recording_available()
                     }
             },
+        },
+        SlotDescriptor {
+            slot: Self::ScreenshotText,
+            key: "screenshots.text_hotkey",
+            get: |s| s.screenshots.text_hotkey.as_ref(),
+            set: |s, b| s.screenshots.text_hotkey = Some(b),
+            reset: |s| s.screenshots.text_hotkey = Some(HotkeyBinding::screenshot_text_default()),
+            clear: Some(|s| s.screenshots.text_hotkey = None),
+            // The text shortcut is the lower priority: a saved binding of
+            // another shortcut keeps its key and this one waits, so it never
+            // makes another shortcut's chord in use.
+            reserved_against: |_, _| false,
         },
         #[cfg(hex_capture)]
         SlotDescriptor {
@@ -383,6 +397,9 @@ impl AppSettings {
     /// on or off, since turning captures on can't pull them apart. A saved
     /// Screenshots record shortcut and Annotate's capture shortcuts never
     /// share a key while the Lab is on, whether Annotate is on or off.
+    /// Screenshots' text shortcut never holds a key against another
+    /// shortcut: a saved one wins and the text shortcut waits for a free
+    /// key.
     pub fn hotkey_in_use(&self, slot: HotkeySlot, binding: &HotkeyBinding) -> bool {
         let others = HotkeySlot::all_in(self)
             .filter(|&other| other != slot && other.reserved_against(self, slot))
@@ -488,7 +505,10 @@ pub fn check_shortcut_policy(
     // it however the labs are set.
     if cfg!(target_os = "macos")
         && binding.uses_microphone_key()
-        && matches!(slot, HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord)
+        && matches!(
+            slot,
+            HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord | HotkeySlot::ScreenshotText
+        )
     {
         return Err(ShortcutRefusal::MicrophoneKeyOnScreenshot);
     }

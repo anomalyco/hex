@@ -492,7 +492,7 @@ pub(super) fn card_surface(p: Paint, key: &str) -> El {
 }
 
 /// Each divider spans the card. Only the rows inset their contents.
-fn stack(p: Paint, rows: Vec<CardRow>) -> Vec<El> {
+pub(super) fn stack(p: Paint, rows: Vec<CardRow>) -> Vec<El> {
     let mut children = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
         match row {

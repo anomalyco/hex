@@ -62,6 +62,12 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         return Ok(());
     }
     let feature = resolve(name, Feature::shipped)?;
+    if feature == Feature::UnifiedCapture && feature.card_owner() == Feature::Screenshots {
+        println!(
+            "Unified capture is built into Screenshots in dev builds. Use `hex labs on screenshots` or `hex labs off screenshots`."
+        );
+        return Ok(());
+    }
     if let Some(lock) = feature.managed() {
         return Err(eyre!(lock.refusal()));
     }
@@ -318,6 +324,7 @@ pub(super) fn resolve(name: &str, reaches: impl Fn(Feature) -> bool + Copy) -> R
             eyre!(
                 "unknown Labs feature {name:?}; this Hex has: {}",
                 Feature::available_where(reaches)
+                    .filter(|feature| feature.card_owner() == *feature)
                     .map(Feature::name)
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -326,12 +333,13 @@ pub(super) fn resolve(name: &str, reaches: impl Fn(Feature) -> bool + Copy) -> R
 }
 
 fn list(settings: &AppSettings) -> String {
-    let width = Feature::available()
+    let cards = || Feature::available().filter(|feature| feature.card_owner() == *feature);
+    let width = cards()
         .map(|feature| feature.name().len())
         .max()
         .unwrap_or_default();
     let mut out = String::new();
-    for feature in Feature::available() {
+    for feature in cards() {
         let on = feature.on(settings)
             || (feature == Feature::VoiceFilter
                 && crate::audio::hex_microphone::driver_bundle_installed());
@@ -351,7 +359,11 @@ fn list(settings: &AppSettings) -> String {
                 "off"
             },
             feature.audience().name(),
-            feature.description(),
+            if feature == Feature::Screenshots && Feature::UnifiedCapture.card_owner() == feature {
+                "Use unified capture for screenshots and recordings. Set labs.screenshot_auto_close to close cards after five seconds"
+            } else {
+                feature.description()
+            },
             feature.settings_key(),
         ));
     }
@@ -362,4 +374,25 @@ fn list(settings: &AppSettings) -> String {
 pub fn run_retired_experiments() -> Result<()> {
     println!("Experiments are now Labs: hex labs, hex labs on|off <feature>");
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_dev_lists_screenshot_controls_as_one_lab() {
+    let settings = AppSettings::default();
+    let dev = list(&settings);
+    let _stable = crate::dev_build::pretend_stable();
+    let stable = list(&settings);
+    for feature in [
+        Feature::Screenshots,
+        Feature::UnifiedCapture,
+        Feature::ScreenshotAutoClose,
+    ] {
+        let listed = |text: &str| {
+            text.lines()
+                .any(|line| line.split_whitespace().next() == Some(feature.name()))
+        };
+        assert!(listed(&stable), "{}", feature.name());
+        assert_eq!(listed(&dev), feature == Feature::Screenshots);
+    }
 }

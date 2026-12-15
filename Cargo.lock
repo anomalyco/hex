@@ -2499,6 +2499,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hound",
+ "image",
  "libc",
  "native-tls",
  "objc2 0.6.5",

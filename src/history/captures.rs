@@ -57,7 +57,7 @@ pub struct CaptureEntry {
     pub id: u64,
     pub at_ms: u64,
     pub kind: CaptureKind,
-    /// The saved PNG or movie.
+    /// The saved screenshot or movie.
     pub file: PathBuf,
     /// Its size in pixels.
     pub size: [u32; 2],

@@ -201,7 +201,17 @@ define_features! {
     Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
         "screenshots.hotkey",
         "screenshots.record_hotkey",
+        "screenshots.text_hotkey",
         "screenshots.folder",
+        "screenshots.format",
+        "screenshots.jpeg_quality",
+        "screenshots.freeze_screen",
+        "screenshots.timer_seconds",
+        "screenshots.window_wallpaper",
+        "screenshots.window_padding",
+        "screenshots.window_shadow",
+        "screenshots.copy_only",
+        "screenshots.image_1x",
         "screenshots.scale_to_1x",
         "screenshots.max_resolution",
         "screenshots.frame_rate",
@@ -296,6 +306,18 @@ impl Feature {
     /// The group Labs lists it under. Every feature picks one.
     pub const fn group(self) -> Group {
         self.descriptor().group
+    }
+
+    /// Dev groups the screenshot controls without rewriting stable preferences.
+    pub(crate) fn card_owner(self) -> Self {
+        match self {
+            Self::UnifiedCapture | Self::ScreenshotAutoClose
+                if crate::dev_build::is_dev_build() =>
+            {
+                Self::Screenshots
+            }
+            _ => self,
+        }
     }
 
     /// The day it joined Labs, as `yyyymmdd`. Labs marks the newest as New.

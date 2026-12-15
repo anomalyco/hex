@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::unified::{
     AnnotateAim, Bar, BarAction, Look, Purpose, READOUT_H, RecordOption, RecordOptions,
-    badge_metrics, resolve_annotate_aim, veil_alpha,
+    badge_metrics, resolve_annotate_aim, text_enabled, veil_alpha,
 };
 use super::{Aim, Kind, Mode, PickerState, Scene, tests as classic, view};
 use crate::app_settings::MaxResolution;
@@ -85,6 +85,9 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         options_open: false,
         over: false,
         act: noop,
+        timer_seconds: 0,
+        timer_armed: false,
+        freeze_display: None,
     }
 }
 
@@ -214,6 +217,21 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     assert_eq!(purpose["name"].as_str(), Some("Capture"));
     assert_eq!(must("shot")["name"].as_str(), Some("Screenshot"));
     assert_eq!(must("record")["name"].as_str(), Some("Record"));
+    if text_enabled() {
+        let text = must("text");
+        assert_eq!(text["name"].as_str(), Some("Text"));
+        assert!(
+            text["children"]
+                .as_array()
+                .is_none_or(std::vec::Vec::is_empty),
+            "the Text segment's label is drawn, not announced twice: {text}"
+        );
+    } else {
+        assert!(
+            find("text").is_none(),
+            "Text belongs to developer builds only"
+        );
+    }
     assert_eq!(must("targets")["name"].as_str(), Some("Screenshot"));
     for (key, label) in [
         ("area", "Area"),
@@ -264,8 +282,12 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         Some("No microphone")
     );
     assert!(rec_find("annotate").is_some());
+    if text_enabled() {
+        assert_eq!(rec_find("text").unwrap()["name"].as_str(), Some("Text"));
+    }
 
-    // When capture.enabled (or active recording) disables annotate, only Close + targets remain.
+    // When capture.enabled (or active recording) disables annotate, Record and
+    // its controls go; developer builds keep Text beside Screenshot.
     let off_bar = sample_bar(Purpose::Record, false);
     let off = runtime(
         unified_state(classic::aim(Mode::Window, [500.0, 300.0]), off_bar),
@@ -284,10 +306,28 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         off_find("targets").unwrap()["name"].as_str(),
         Some("Screenshot")
     );
-    assert!(
-        off_find("purpose").is_none(),
-        "purpose track hidden when capture is off"
-    );
+    if text_enabled() {
+        // Text keeps Screenshot company without Annotate's capture capability,
+        // and Record, its audio and its Annotate keycap stay away.
+        assert_eq!(
+            off_find("purpose").unwrap()["name"].as_str(),
+            Some("Capture")
+        );
+        assert_eq!(
+            off_find("shot").unwrap()["name"].as_str(),
+            Some("Screenshot")
+        );
+        assert_eq!(off_find("text").unwrap()["name"].as_str(), Some("Text"));
+        assert!(
+            off_find("record").is_none(),
+            "Record needs Annotate's capture capability"
+        );
+    } else {
+        assert!(
+            off_find("purpose").is_none(),
+            "purpose track hidden when capture is off"
+        );
+    }
     assert!(
         off_find("audio").is_none(),
         "audio button hidden when capture is off"
@@ -296,6 +336,102 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         off_find("annotate").is_none(),
         "annotate cue hidden when capture is off"
     );
+}
+
+/// Developer builds' Text sits between Record and Annotate while Annotate is
+/// available, and keeps Screenshot company when it isn't. The bar claims exactly
+/// the width it draws, and choosing Text lands the pill on its segment at once.
+#[test]
+fn text_sits_between_record_and_annotate_and_beside_screenshot_without_it() {
+    use super::unified_bar::{bar_width, purposes};
+
+    assert_eq!(
+        purposes(true, true),
+        &[Purpose::Shot, Purpose::Record, Purpose::Text][..]
+    );
+    assert_eq!(purposes(true, false), &[Purpose::Shot, Purpose::Record][..]);
+    assert_eq!(purposes(false, true), &[Purpose::Shot, Purpose::Text][..]);
+    assert_eq!(purposes(false, false), &[Purpose::Shot][..]);
+
+    // Whatever it offers, the drawn island is the pill the dock claims, so the
+    // wider Text segment never leaves the claim behind or the bar clipped.
+    for (annotate, purpose) in [
+        (true, Purpose::Text),
+        (false, Purpose::Text),
+        (false, Purpose::Shot),
+        (true, Purpose::Record),
+    ] {
+        let bar = sample_bar(purpose, annotate);
+        let claimed = bar_width(&bar);
+        let rt = runtime(
+            unified_state(classic::aim(Mode::Area, [300.0, 500.0]), bar),
+            true,
+        );
+        let island = rt.presented("unified-island").expect("the bar's island").0;
+        assert!(
+            (island[2] - claimed).abs() < 0.6,
+            "{purpose:?} with annotate={annotate}: island {} wide, claimed {claimed}",
+            island[2]
+        );
+    }
+
+    // Choosing Text marks it in that frame, and the pill comes to rest on its
+    // segment rather than on the old two-segment offsets.
+    if text_enabled() {
+        let mut rt = runtime(
+            unified_state(
+                classic::aim(Mode::Area, [300.0, 500.0]),
+                sample_bar(Purpose::Shot, true),
+            ),
+            true,
+        );
+        rt.update(|s, tx| {
+            s.unified.as_mut().unwrap().purpose = Purpose::Text;
+            tx.animated();
+        });
+        rt.frame(1.0 / 60.0);
+        let tree = rt.accessibility_json();
+        let text = a11y_nodes(&tree)
+            .into_iter()
+            .find(|node| node["key"].as_str() == Some("text"))
+            .expect("the Text segment");
+        assert!(
+            text["states"]
+                .as_array()
+                .is_some_and(|states| states.iter().any(|state| state.as_str() == Some("checked"))),
+            "Text is selected in the frame it's chosen: {text}"
+        );
+        rt.settle_all();
+        rt.frame(1.0);
+        let pill = rt.presented("purpose-pill").expect("the purpose pill").0;
+        let segment = rt.presented("text").expect("the Text segment").0;
+        assert!(
+            (pill[0] - segment[0]).abs() < 0.5 && (pill[2] - segment[2]).abs() < 0.5,
+            "the pill sits on Text: {pill:?} on {segment:?}"
+        );
+    }
+
+    // A stable build keeps its original bar: no Text segment, and with Annotate
+    // off only Close and the targets.
+    let stable = crate::dev_build::pretend_stable();
+    assert!(!text_enabled());
+    assert_eq!(
+        purposes(true, text_enabled()),
+        &[Purpose::Shot, Purpose::Record][..]
+    );
+    assert_eq!(purposes(false, text_enabled()), &[Purpose::Shot][..]);
+    assert_eq!(
+        sample_bar(Purpose::Text, true).shown_purpose(),
+        Purpose::Shot,
+        "a stale Text choice never reaches a stable bar"
+    );
+    let compact = bar_width(&sample_bar(Purpose::Shot, false));
+    assert!(
+        compact < 200.0,
+        "the original Close + targets width: {compact}"
+    );
+    assert!(bar_width(&sample_bar(Purpose::Record, true)) > compact + 200.0);
+    drop(stable);
 }
 
 #[test]
@@ -496,6 +632,7 @@ fn the_bar_rests_top_centre_under_the_menu_bar_clear_of_a_notch() {
         (Mode::Area, Purpose::Shot),
         (Mode::Window, Purpose::Record),
         (Mode::Screen, Purpose::Record),
+        (Mode::Area, Purpose::Text),
     ] {
         let state = unified_state(
             classic::aim(mode, [300.0, 500.0]),
@@ -665,7 +802,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
 
     let mut bar = sample_bar(Purpose::Shot, false);
     let compact_w = bar_width(&bar);
-    assert!(compact_w < 200.0, "compact shot-only bar width={compact_w}");
+    assert!(compact_w < 400.0, "compact bar width={compact_w}");
     assert!(bar_width(&sample_bar(Purpose::Record, true)) > compact_w + 200.0);
     bar.act = record;
     let mut state = unified_state(classic::aim(Mode::Area, [300.0, 500.0]), bar);
@@ -683,13 +820,14 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
         "cached claim skips redundant dock writes"
     );
 
-    // Even on an 800 pt narrow display, the compact bar (`annotate == false`)
-    // clears a 220 pt corner meeting pill (which a hardcoded 520 pt box falsely hit).
+    // Even on a 900 pt narrow display, the compact bar (`annotate == false`,
+    // with Screenshot and Text) clears a 220 pt corner meeting pill (which a
+    // hardcoded 520 pt box falsely hit).
     overlay_dock::claim(
         Surface::MeetingPill,
         Some(Claim {
             display: Display::Primary,
-            display_width: Some(800.0),
+            display_width: Some(900.0),
             edge: Edge::Top,
             align: Align::End,
             inset: 12.0,
@@ -698,7 +836,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
         }),
     );
     let mut narrow_aim = classic::aim(Mode::Area, [200.0, 200.0]);
-    narrow_aim.display = [0.0, 0.0, 800.0, 600.0];
+    narrow_aim.display = [0.0, 0.0, 900.0, 600.0];
     let narrow = unified_state(narrow_aim, sample_bar(Purpose::Shot, false));
     assert_eq!(narrow.bar_place.top(), BAR_TOP);
     overlay_dock::claim(Surface::MeetingPill, None);
@@ -762,7 +900,8 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
 }
 
 /// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light & dark overlay stills for
-/// visual review (Area idle, Area dragged, Window, Screen, Record bar).
+/// visual review (Area idle, Area dragged, Window, Screen, timer off/armed,
+/// Record bar, Text bar).
 #[test]
 #[ignore = "writes stills only when HEX_UNIFIED_PICKER_SNAPS is set"]
 fn renders_unified_picker_stills() {
@@ -784,6 +923,23 @@ fn renders_unified_picker_stills() {
             sample_bar(Purpose::Shot, true),
         ),
         ("area-drag", dragged, sample_bar(Purpose::Shot, true)),
+        (
+            "timer-off",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            Bar {
+                timer_seconds: 5,
+                ..sample_bar(Purpose::Shot, true)
+            },
+        ),
+        (
+            "timer-armed",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            Bar {
+                timer_seconds: 5,
+                timer_armed: true,
+                ..sample_bar(Purpose::Shot, true)
+            },
+        ),
         (
             "window",
             classic::aim(Mode::Window, [500.0, 300.0]),
@@ -811,6 +967,16 @@ fn renders_unified_picker_stills() {
             "record-options-reduced",
             classic::aim(Mode::Screen, [640.0, 380.0]),
             reduced_bar(true),
+        ),
+        (
+            "text",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            sample_bar(Purpose::Text, true),
+        ),
+        (
+            "text-without-annotate",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            sample_bar(Purpose::Text, false),
         ),
     ];
     for (name, aim, bar) in cases {

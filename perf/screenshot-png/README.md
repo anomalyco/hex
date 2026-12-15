@@ -35,11 +35,31 @@ presentation. Classic retains its hidden-pose/fade poll; `placed` distinguishes
 staging from placement there.
 
 `screenshot saved` includes `source_ms` (source and overlay exclusions),
-`capture_ms` (ScreenCaptureKit content lookup, capture and RGBA copy), `encode_ms`,
+`capture_ms` (frame acquisition, crop and window styling), `scale_ms` (optional 1× conversion), `encode_ms`,
 `write_ms`, `copy_ms`, `thumb_ms` (both box averages, overlapping encode/I/O),
 `show_ms` (Rune image preparation and card enqueue), `total_ms`, `width`, `height`,
-and `png_bytes`. The total includes the screenshot worker's scheduling delay.
+`format`, and `image_bytes`. The total includes the screenshot worker's scheduling delay.
 No paths, image content, window names, or dictated text are included.
+
+With `screenshots.copy_only`, `screenshot copied` reports the source, capture,
+scale and total times and image dimensions, format and bytes. No file,
+thumbnail or history job runs. For frozen shots the capture stage can include
+waiting for the frame requested when the picker opened.
+
+## Manual macOS capture check
+
+From a terminal with Screen Recording access, put a test document on the
+display under the pointer. Run from the repo root:
+
+```sh
+HEX_NO_AUDIO=1 cargo nextest run --locked --bin hex --run-ignored ignored-only --no-capture screenshot_hardware_round_trip
+```
+
+This opt-in test captures that display five times in memory, crops its center,
+and checks that the native PNG survives a private macOS pasteboard round trip
+pixel for pixel. It prints the median time without saving a screenshot or
+changing the general clipboard. This measures the current build profile,
+not a release benchmark. It bypasses the global shortcut and interactive picker.
 
 The card and clipboard see a completed PNG, atomically published without
 overwriting concurrent shots. History reserves its FIFO slot before the card

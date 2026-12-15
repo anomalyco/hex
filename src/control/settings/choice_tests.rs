@@ -11,7 +11,8 @@ use crate::app_settings::{
     DictationStyle, ExportSize, HotkeyKey, HotkeySlot, IndicatorPosition,
     KEEP_MICROPHONE_OPEN_SECONDS, MaxResolution, MeetingIndicatorCorner, MeetingPolicy,
     MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingCodec, RecordingQuality,
-    SCREENSHOT_FRAME_RATES, TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
+    SCREENSHOT_FRAME_RATES, SCREENSHOT_TIMER_SECONDS, ScreenshotFormat, TranscriptionDevice,
+    UNLOAD_IDLE_MINUTES, UpdateChannel,
 };
 
 fn test_rules() -> ShortcutRules {
@@ -111,6 +112,7 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "recording_audio_behavior" => serde_names(&RecordingAudioBehavior::ALL),
             "shortcut_mode" => serde_names(&crate::dictation::ShortcutMode::ALL),
             "screenshots.max_resolution" => serde_names(&MaxResolution::ALL),
+            "screenshots.format" => serde_names(&ScreenshotFormat::ALL),
             "screenshots.quality" => serde_names(&RecordingQuality::ALL),
             "screenshots.record_codec" => serde_names(&RecordingCodec::ALL),
             "screenshots.export_size" => serde_names(&ExportSize::ALL),
@@ -178,6 +180,7 @@ fn every_number_choice_key_matches_its_backing_constant() {
             .collect();
         let expected: Vec<u32> = match key.key {
             "screenshots.frame_rate" => SCREENSHOT_FRAME_RATES.to_vec(),
+            "screenshots.timer_seconds" => SCREENSHOT_TIMER_SECONDS.to_vec(),
             "labs.unload_idle_minutes" => UNLOAD_IDLE_MINUTES.to_vec(),
             "labs.keep_microphone_open_seconds" => KEEP_MICROPHONE_OPEN_SECONDS.to_vec(),
             "meetings.calendar.lead_minutes" => CALENDAR_LEAD_MINUTES.map(u32::from).to_vec(),

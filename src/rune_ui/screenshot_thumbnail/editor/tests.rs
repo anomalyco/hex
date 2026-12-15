@@ -501,6 +501,38 @@ fn drags_on_the_shot_draw_each_tool() {
 }
 
 #[test]
+fn redaction_covers_the_live_drag_and_the_final_release() {
+    let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+    editor.pick(Tool::Redact);
+    editor.draw(Phase::Down, [300.2, 180.1]);
+    editor.draw(Phase::Move, [100.4, 120.2]);
+
+    // Copying mid-drag must include the visible mask without committing it.
+    assert_eq!(
+        editor.export_marks()[0].redaction(),
+        Some([100.0, 120.0, 301.0, 181.0])
+    );
+    assert!(editor.marks.is_empty());
+
+    editor.draw(Phase::Up, [90.4, 110.2]);
+    assert_eq!(
+        editor.marks[0].redaction(),
+        Some([90.0, 110.0, 301.0, 181.0])
+    );
+    assert_eq!(editor.export_marks(), editor.marks);
+    editor.undo();
+    assert!(editor.marks.is_empty());
+    editor.redo();
+    assert_eq!(editor.marks.len(), 1);
+
+    for to in [[40.0, 40.0], [120.0, 42.0], [42.0, 120.0]] {
+        editor.draw(Phase::Down, [40.0, 40.0]);
+        editor.draw(Phase::Up, to);
+    }
+    assert_eq!(editor.marks.len(), 1, "clicks and slivers leave no mask");
+}
+
+#[test]
 fn ink_lands_under_the_pointer_in_the_frame_it_is_drawn() {
     let mut editor = Editor::still(shot([1440, 900], 2.0), [960.0, 640.0]);
     editor.tool = Tool::Box;
@@ -645,10 +677,16 @@ fn an_export_draws_the_marks_over_the_shot() {
         rgba: shot.rgba.clone(),
         size: shot.size,
         scale: 2.0,
-        marks: vec![Mark::Box {
-            from: [100.0, 100.0],
-            to: [300.0, 200.0],
-        }],
+        marks: vec![
+            Mark::Box {
+                from: [100.0, 100.0],
+                to: [300.0, 200.0],
+            },
+            Mark::Redact {
+                from: [120.0, 90.0],
+                to: [160.0, 130.0],
+            },
+        ],
         crop: Some([50.0, 50.0, 300.0, 200.0]),
     };
     let rgba = export
@@ -660,6 +698,7 @@ fn an_export_draws_the_marks_over_the_shot() {
     // The box's top edge, at crop (150, 50) = shot (200, 100).
     let red = at(150, 50);
     assert!(red[0] > 180 && red[1] < 90, "{red:?}");
+    assert_eq!(at(90, 50), [0, 0, 0, 255], "mask covers the box too");
     for (x, y) in [(5, 5), (290, 190), (150, 100)] {
         let (a, b) = (at(x, y), shot_at(x + 50, y + 50));
         assert!(
@@ -863,6 +902,12 @@ fn editor_goldens() {
                 Mark::Text {
                     at: [1096.0, 750.0],
                     text: "Too tight".into(),
+                },
+                // A solid block over the shot's white window, where the
+                // fill has to read against what it hides.
+                Mark::Redact {
+                    from: [380.0, 590.0],
+                    to: [700.0, 650.0],
                 },
             ];
             editor.crop = Some([160.0, 120.0, 1180.0, 720.0]);

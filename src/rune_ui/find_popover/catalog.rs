@@ -71,9 +71,12 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     let mut c = Catalog::default();
     general(ui, &mut c);
     output(ui, &mut c);
+    modes(ui, &mut c);
     meetings(ui, &mut c);
     #[cfg(hex_capture)]
     annotate(ui, &mut c);
+    #[cfg(all(target_os = "macos", hex_capture))]
+    screenshots(ui, &mut c);
     if Pane::VoiceFilter.shown(ui) {
         let key = if ui.platform.caps.hex_microphone {
             "hex-mic-driver"
@@ -435,6 +438,25 @@ fn output(ui: &Ui, c: &mut Catalog) {
     }
 }
 
+/// Dev's Modes pane (Labs › Modes editor): its settings rows.
+fn modes(ui: &Ui, c: &mut Catalog) {
+    if !Pane::Modes.shown(ui) {
+        return;
+    }
+    let m = Pane::Modes;
+    c.add(m, "global", None, tr_both("Global"))
+        .about(tr("Used unless a more specific mode matches."))
+        .keywords("modes global default fallback app application");
+    c.add(
+        m,
+        "processing-enabled",
+        Some(tr("Processing")),
+        tr_both("Rewrite with OpenCode"),
+    )
+    .about(tr("Sends the transcript to your OpenCode model"))
+    .keywords("modes processing rewrite opencode post processing");
+}
+
 /// Meetings › Settings, or the setup screen's rows while Meetings is off.
 fn meetings(ui: &Ui, c: &mut Catalog) {
     if !Pane::Meetings.shown(ui) {
@@ -714,4 +736,118 @@ fn annotate(ui: &Ui, c: &mut Catalog) {
             .keywords("cli terminal command path");
     }
     c.off = None;
+}
+
+/// Dev's Screenshots pane (Capture › Screenshots): its grouped rows.
+#[cfg(all(target_os = "macos", hex_capture))]
+fn screenshots(ui: &Ui, c: &mut Catalog) {
+    if !Pane::Screenshots.shown(ui) {
+        return;
+    }
+    let pane = Pane::Screenshots;
+    let shortcuts = Some(tr("Shortcuts"));
+    c.add(
+        pane,
+        "screenshot-shortcut",
+        shortcuts,
+        tr_both("Screenshot"),
+    )
+    .keywords("capture hotkey keybind screen");
+    c.add(
+        pane,
+        "screenshot-record-shortcut",
+        shortcuts,
+        tr_both("Record screen"),
+    )
+    .keywords("video recording hotkey keybind screen");
+    c.add(
+        pane,
+        "screenshot-text-shortcut",
+        shortcuts,
+        tr_both("Copy text"),
+    )
+    .keywords("copy text select area screen hotkey keybind");
+    let capture = Some(tr("Capture"));
+    c.add(pane, "screenshot-timer", capture, tr_both("Timer delay"))
+        .about(tr("Optional in the capture picker; Off hides the button"))
+        .keywords("timer countdown delay seconds capture picker");
+    c.add(
+        pane,
+        "screenshot-freeze-screen",
+        capture,
+        tr_both("Freeze screen"),
+    )
+    .keywords("freeze pause still display");
+    let after = Some(tr("After capture"));
+    let copy_only = ui.settings.screenshots.copy_only;
+    let copy = c.add(pane, "screenshot-copy-only", after, tr_both("Copy only"));
+    if copy_only {
+        copy.about(tr("No file, History, or card"));
+    } else {
+        c.add(pane, "screenshot-folder", after, tr_both("Saves to"))
+            .keywords("folder destination directory location");
+        c.add(
+            pane,
+            "screenshot-auto-close",
+            after,
+            tr_both("Auto-close screenshot cards"),
+        )
+        .keywords("dismiss close thumbnail auto close");
+    }
+    let image = Some(tr("Image"));
+    c.add(
+        pane,
+        "screenshot-image-1x",
+        image,
+        tr_both("Scale Retina to 1x"),
+    )
+    .keywords("retina resolution pixels scale");
+    c.add(pane, "screenshot-format", image, tr_both("Format"))
+        .about("PNG, JPEG")
+        .keywords("png jpeg jpg file type");
+    if ui.settings.screenshots.format == crate::app_settings::ScreenshotFormat::Jpeg {
+        c.add(pane, "screenshot-jpeg-quality", image, tr_both("Quality"))
+            .about("JPEG")
+            .keywords("jpeg compression quality slider");
+    }
+    let window = Some(tr("Window screenshots"));
+    c.add(
+        pane,
+        "screenshot-window-background",
+        window,
+        tr_both("Background"),
+    )
+    .keywords("wallpaper transparent window background");
+    c.add(
+        pane,
+        "screenshot-window-padding",
+        window,
+        tr_both("Padding"),
+    )
+    .keywords("space margin around window padding");
+    c.add(
+        pane,
+        "screenshot-window-shadow",
+        window,
+        tr_both("Window shadow"),
+    )
+    .keywords("shadow drop window");
+    if ui.settings.capture_on() {
+        let recording = Some(tr("Recording"));
+        c.add(
+            pane,
+            "scale-to-1x",
+            recording,
+            tr_both("Scale Retina to 1x"),
+        )
+        .keywords("retina resolution pixels scale recording");
+        c.add(pane, "max-resolution", recording, tr_both("Max resolution"))
+            .keywords("resolution size limit recording");
+        c.add(pane, "frame-rate", recording, tr_both("Frame rate"))
+            .keywords("fps frames per second recording");
+        c.add(pane, "codec", recording, tr_both("Codec"))
+            .keywords("video encoding recording");
+        c.add(pane, "quality", recording, tr_both("Quality"))
+            .keywords("recording video quality");
+    }
 }

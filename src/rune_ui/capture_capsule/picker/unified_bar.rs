@@ -18,10 +18,10 @@ use super::unified::Bar;
 #[cfg(target_os = "macos")]
 use super::{
     FADE,
-    unified::{BarAction, Purpose},
+    unified::{BarAction, Purpose, text_enabled},
 };
 #[cfg(target_os = "macos")]
-use crate::desktop::i18n::tr;
+use crate::desktop::i18n::{tr, tr_fill};
 #[cfg(target_os = "macos")]
 use crate::rune_ui::controls::CAPSULE;
 use crate::rune_ui::controls::Paint;
@@ -33,16 +33,24 @@ const KEYCAP: f32 = 20.0;
 const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
 #[cfg(target_os = "macos")]
 const PURPOSE_PX: f32 = 12.0;
-
-/// These three labels change only with the UI language. In particular the
-/// 10 Hz dock poll must not reshape them to rediscover an unchanged width.
+/// The compact timer toggle: its padding, icon, and the gap to its duration.
 #[cfg(target_os = "macos")]
-fn label_widths() -> [f32; 3] {
-    type Cached = Option<([&'static str; 3], [f32; 3])>;
+const TIMER_PX: f32 = 8.0;
+#[cfg(target_os = "macos")]
+const TIMER_GAP: f32 = 4.0;
+#[cfg(target_os = "macos")]
+const TIMER_ICON: f32 = toolbar::KIND_ICON;
+
+/// These four labels change only with the UI language, and Text only exists in
+/// developer builds. In particular the 10 Hz dock poll must not reshape them to
+/// rediscover an unchanged width.
+#[cfg(target_os = "macos")]
+fn label_widths() -> [f32; 4] {
+    type Cached = Option<([&'static str; 4], [f32; 4])>;
     thread_local! {
         static WIDTHS: std::cell::RefCell<Cached> = const { std::cell::RefCell::new(None) };
     }
-    let labels = [tr("Screenshot"), tr("Record"), tr("Annotate")];
+    let labels = [tr("Screenshot"), tr("Record"), tr("Text"), tr("Annotate")];
     WIDTHS.with_borrow_mut(|cached| {
         if let Some((saved, widths)) = cached
             && *saved == labels
@@ -50,7 +58,7 @@ fn label_widths() -> [f32; 3] {
             return *widths;
         }
         let widths = std::array::from_fn(|i| {
-            let style = if i == 2 {
+            let style = if i == 3 {
                 Paint::new(true, 2.0).row_title()
             } else {
                 surface::medium()
@@ -60,6 +68,99 @@ fn label_widths() -> [f32; 3] {
         *cached = Some((labels, widths));
         widths
     })
+}
+
+/// The purposes the bar offers, left to right: Screenshot, Record while
+/// Annotate is available, then developer builds' Text between Record and
+/// Annotate's keycap. A stable build keeps Screenshot and Record as they were.
+#[cfg(target_os = "macos")]
+pub(super) fn purposes(annotate: bool, text: bool) -> &'static [Purpose] {
+    const SHOT: &[Purpose] = &[Purpose::Shot];
+    const SHOT_RECORD: &[Purpose] = &[Purpose::Shot, Purpose::Record];
+    const SHOT_TEXT: &[Purpose] = &[Purpose::Shot, Purpose::Text];
+    const ALL: &[Purpose] = &[Purpose::Shot, Purpose::Record, Purpose::Text];
+    match (annotate, text) {
+        (true, true) => ALL,
+        (true, false) => SHOT_RECORD,
+        (false, true) => SHOT_TEXT,
+        (false, false) => SHOT,
+    }
+}
+
+/// Whether the bar shows its purpose track: always with Annotate on, and in
+/// developer builds even with it off, so Text stays beside Screenshot.
+#[cfg(target_os = "macos")]
+fn shows_purpose_track(bar: &Bar) -> bool {
+    purposes(bar.annotate, text_enabled()).len() > 1
+}
+
+/// `purpose`'s segment width: its cached label plus the padding either side.
+#[cfg(target_os = "macos")]
+fn purpose_width(purpose: Purpose, widths: [f32; 4]) -> f32 {
+    let label = match purpose {
+        Purpose::Shot => widths[0],
+        Purpose::Record => widths[1],
+        Purpose::Text => widths[2],
+    };
+    label + 2.0 * PURPOSE_PX
+}
+
+/// Whether the bar's opt-in timer control shows: developer builds only, in
+/// Screenshot mode, and only when a delay is configured (zero is Off).
+#[cfg(target_os = "macos")]
+fn shows_timer(bar: &Bar) -> bool {
+    crate::dev_build::is_dev_build() && bar.purpose == Purpose::Shot && bar.timer_seconds > 0
+}
+
+#[cfg(target_os = "macos")]
+fn timer_label(seconds: u32) -> String {
+    tr_fill("{}s", &seconds.to_string())
+}
+
+/// The duration label's width, measured once per text so the 10 Hz dock poll
+/// never reshapes it.
+#[cfg(target_os = "macos")]
+fn timer_label_width(label: &str) -> f32 {
+    type Cached = Option<(String, f32)>;
+    thread_local! {
+        static WIDTH: std::cell::RefCell<Cached> = const { std::cell::RefCell::new(None) };
+    }
+    WIDTH.with_borrow_mut(|cached| {
+        if let Some((saved, width)) = cached
+            && saved == label
+        {
+            return *width;
+        }
+        let width = surface::measure(label, Paint::new(true, 2.0).clock()).ceil();
+        *cached = Some((label.to_owned(), width));
+        width
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn timer_width(bar: &Bar) -> f32 {
+    if !shows_timer(bar) {
+        return 0.0;
+    }
+    2.0 * TIMER_PX + TIMER_ICON + TIMER_GAP + timer_label_width(&timer_label(bar.timer_seconds))
+}
+
+#[cfg(target_os = "macos")]
+fn purpose_name(purpose: Purpose) -> &'static str {
+    match purpose {
+        Purpose::Shot => tr("Screenshot"),
+        Purpose::Record => tr("Record"),
+        Purpose::Text => tr("Text"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn purpose_key(purpose: Purpose) -> &'static str {
+    match purpose {
+        Purpose::Shot => "shot",
+        Purpose::Record => "record",
+        Purpose::Text => "text",
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -73,15 +174,21 @@ pub(super) fn bar(_p: Paint, _s: &PickerState, _bar: &Bar) -> El {
 pub(super) fn bar_width(bar: &Bar) -> f32 {
     let group_step = 2.0 + toolbar::GROUP_GAP;
     let target_w = 2.0 * toolbar::TRACK_PAD + 3.0 * toolbar::SEGMENT.0;
-    let mut w = 2.0 * CAPSULE.chip_inset + toolbar::TOOL_H + group_step + target_w;
-    if !bar.annotate {
-        return w;
+    let widths = label_widths();
+    let mut w = 2.0 * CAPSULE.chip_inset + toolbar::TOOL_H;
+    if shows_purpose_track(bar) {
+        let track_w = purposes(bar.annotate, text_enabled())
+            .iter()
+            .map(|&purpose| purpose_width(purpose, widths))
+            .sum::<f32>()
+            + 2.0 * toolbar::TRACK_PAD;
+        w += group_step + track_w;
     }
-    let [shot, record, annotate] = label_widths();
-    let shot_w = shot + 2.0 * PURPOSE_PX;
-    let rec_w = record + 2.0 * PURPOSE_PX;
-    w += group_step + 2.0 * toolbar::TRACK_PAD + shot_w + rec_w;
-    if bar.purpose == Purpose::Record {
+    w += group_step + target_w;
+    if shows_timer(bar) {
+        w += group_step + timer_width(bar);
+    }
+    if bar.shown_purpose() == Purpose::Record {
         let wave_w = if bar.system_audio {
             4.0 + toolbar::WAVEFORM
         } else {
@@ -90,8 +197,11 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
         w += group_step + 16.0 + toolbar::ICON + wave_w + 4.0 + toolbar::CHEVRON;
         w += 2.0 + super::unified_options::button_width(bar.options);
     }
-    let annotate_w = 2.0 * KEYCAP_INSET + KEYCAP + annotate + 12.0;
-    w + group_step + annotate_w
+    if bar.annotate {
+        let annotate_w = 2.0 * KEYCAP_INSET + KEYCAP + widths[3] + 12.0;
+        w += group_step + annotate_w;
+    }
+    w
 }
 
 /// The unified capture bar, centred under the menu bar.
@@ -100,20 +210,20 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
     let [w, _] = s.scene.size;
     let visible = s.bar_visible();
-    let purpose = if bar.annotate {
-        bar.purpose
-    } else {
-        Purpose::Shot
-    };
+    let purpose = bar.shown_purpose();
     let mut island = toolbar::island_shell(p, "unified-island")
         .clip_rounded(CAPSULE.radius)
         .token_motion(k.motion.control)
         .child(close_button(p, visible));
-    if bar.annotate {
-        island = island.child(purpose_track(p, purpose, visible).ml(toolbar::GROUP_GAP));
+    if shows_purpose_track(bar) {
+        island =
+            island.child(purpose_track(p, purpose, bar.annotate, visible).ml(toolbar::GROUP_GAP));
     }
     island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
-    if bar.annotate && purpose == Purpose::Record {
+    if shows_timer(bar) {
+        island = island.child(timer_button(p, bar, visible).ml(toolbar::GROUP_GAP));
+    }
+    if purpose == Purpose::Record {
         island = island
             .child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP))
             .child(super::unified_options::button(p, bar, visible));
@@ -177,28 +287,33 @@ fn track_pill(p: Paint, key: &'static str, x: f32, w: f32) -> El {
 }
 
 #[cfg(target_os = "macos")]
-fn purpose_track(p: Paint, active: Purpose, visible: bool) -> El {
-    let items = [
-        (Purpose::Shot, "shot", tr("Screenshot")),
-        (Purpose::Record, "record", tr("Record")),
-    ];
-    let widths = items
-        .map(|(_, _, name)| surface::measure(name, surface::medium()).ceil() + 2.0 * PURPOSE_PX);
-    let (pill_x, pill_w) = match active {
-        Purpose::Shot => (toolbar::TRACK_PAD, widths[0]),
-        Purpose::Record => (toolbar::TRACK_PAD + widths[0], widths[1]),
-    };
+fn purpose_track(p: Paint, active: Purpose, annotate: bool, visible: bool) -> El {
+    let widths = label_widths();
+    let items = purposes(annotate, text_enabled());
+    let mut pill_x = toolbar::TRACK_PAD;
+    let mut pill_w = items
+        .first()
+        .map_or(0.0, |&purpose| purpose_width(purpose, widths));
+    for &purpose in items {
+        if purpose == active {
+            pill_w = purpose_width(purpose, widths);
+            break;
+        }
+        pill_x += purpose_width(purpose, widths);
+    }
     let mut track = toolbar::track(p, "purpose", tr("Capture")).child(track_pill(
         p,
         "purpose-pill",
         pill_x,
         pill_w,
     ));
-    for ((purpose, key, name), width) in items.into_iter().zip(widths) {
+    for &purpose in items {
+        let width = purpose_width(purpose, widths);
+        let name = purpose_name(purpose);
         let on = active == purpose;
         let fg = if on { p.text() } else { p.muted() };
         let mut seg = row()
-            .key(key)
+            .key(purpose_key(purpose))
             .size(width, toolbar::SEGMENT.1)
             .center()
             .radius(toolbar::SEGMENT_RADIUS)
@@ -225,6 +340,7 @@ fn target_track(p: Paint, s: &PickerState, purpose: Purpose, visible: bool) -> E
     let group_name = match purpose {
         Purpose::Shot => tr("Screenshot"),
         Purpose::Record => tr("Record"),
+        Purpose::Text => tr("Text"),
     };
     let items = [
         (Mode::Area, "area", tr("Area")),
@@ -311,6 +427,62 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
         };
         s.bar_act(action);
     });
+}
+
+/// The compact timer toggle: its icon and duration, lit while armed for this
+/// picker session. Its size never changes with the armed state, so toggling it
+/// moves nothing on the bar.
+#[cfg(target_os = "macos")]
+fn timer_button(p: Paint, bar: &Bar, visible: bool) -> El {
+    let k = p.k;
+    let duration = timer_label(bar.timer_seconds);
+    let name = format!("{} {}", tr("Timer"), duration);
+    let armed = bar.timer_armed;
+    let fg = if armed { p.accent() } else { p.muted() };
+    let mut button = row()
+        .key("timer")
+        .h(toolbar::TOOL_H)
+        .px(TIMER_PX)
+        .gap(TIMER_GAP)
+        .center_y()
+        .radius(toolbar::TOOL_RADIUS)
+        .child(
+            rune::icon(&crate::rune_ui::icons::TIMER, TIMER_ICON)
+                .color(fg)
+                .a11y_hidden(),
+        )
+        .child(text(duration).font(p.clock()).color(fg).a11y_hidden())
+        .role("button")
+        .label(name.clone())
+        .help(name)
+        .checked(armed);
+    if armed {
+        button = button.fill(k.alpha(k.c.text_accent, 0.14));
+    }
+    if visible {
+        button = button
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .hit()
+            .on_press(toggle_timer);
+    }
+    button
+}
+
+#[cfg(target_os = "macos")]
+fn toggle_timer(s: &mut PickerState, tx: &mut Tx) {
+    let armed = {
+        let Some(bar) = &mut s.unified else {
+            return;
+        };
+        if !shows_timer(bar) {
+            return;
+        }
+        bar.timer_armed = !bar.timer_armed;
+        bar.timer_armed
+    };
+    s.bar_act(BarAction::Timer(armed));
+    tx.instant();
 }
 
 #[cfg(target_os = "macos")]

@@ -6,6 +6,7 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Use unified capture to take screenshots, record your screen or copy text", ["Rób zrzuty ekranu, nagrywaj ekran lub kopiuj tekst jednym narzędziem", "使用统一捕获来截屏、录屏或复制文本", "統合キャプチャでスクリーンショット撮影、画面収録、テキストのコピーができます", "Mit der einheitlichen Aufnahme Screenshots erstellen, den Bildschirm aufnehmen oder Text kopieren", "Usa la captura unificada para hacer capturas, grabar la pantalla o copiar texto", "Використовуйте єдине захоплення, щоб робити знімки, записувати екран або копіювати текст"]),
     ("Unified capture", ["Zunifikowane przechwytywanie", "统一捕获", "統合キャプチャ", "Einheitliche Aufnahme", "Captura unificada", "Єдине захоплення"]),
     ("One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards", ["Jeden pasek przechwytywania dla zrzutów i nagrań, precyzyjniejszy celownik, Shift do adnotacji i cel Kosza dla kart", "用于截图和录屏的统一捕获栏、更精细的十字准星、按住 Shift 标注以及卡片的废纸篓目标", "スクリーンショットと録画をまとめたキャプチャバー、細いクロスヘア、Shift で注釈、カードのゴミ箱ターゲット", "Eine Aufnahmeleiste für Bildschirmfotos und Aufnahmen, ein feineres Fadenkreuz, Umschalttaste zum Kommentieren und ein Papierkorbziel für Karten", "Una barra de captura para capturas y grabaciones, una mira más fina, Mayús para anotar y un destino de Papelera para las tarjetas", "Єдина панель захоплення для знімків і записів, тонший приціл, Shift для коментування та Кошик для карток"]),
     ("Hold Shift to annotate", ["Przytrzymaj Shift, aby dodać adnotację", "按住 Shift 进行标注", "Shift キーを押したまま注釈を開始", "Umschalttaste zum Kommentieren gedrückt halten", "Mantén pulsado Mayús para anotar", "Утримуйте Shift для коментування"]),
@@ -19,6 +20,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    (
+        "Use unified capture to take screenshots, record your screen or copy text",
+        "Utilisez la capture unifiée pour capturer ou enregistrer l’écran ou copier du texte",
+    ),
     ("Unified capture", "Capture unifiée"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -35,6 +40,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    (
+        "Use unified capture to take screenshots, record your screen or copy text",
+        "Use a captura unificada para capturar ou gravar a tela ou copiar texto",
+    ),
     ("Unified capture", "Captura unificada"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -51,6 +60,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    (
+        "Use unified capture to take screenshots, record your screen or copy text",
+        "Делайте снимки, записывайте экран или копируйте текст с помощью единой панели захвата",
+    ),
     ("Unified capture", "Единый захват"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -67,6 +80,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    (
+        "Use unified capture to take screenshots, record your screen or copy text",
+        "Az egységes rögzítéssel képernyőképet vagy felvételt készíthet, illetve szöveget másolhat",
+    ),
     ("Unified capture", "Egységes rögzítés"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
@@ -86,6 +103,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    (
+        "Use unified capture to take screenshots, record your screen or copy text",
+        "Birleşik yakalamayla ekran görüntüsü alın, ekranı kaydedin veya metin kopyalayın",
+    ),
     ("Unified capture", "Birleşik yakalama"),
     (
         "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",

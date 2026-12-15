@@ -463,9 +463,31 @@ pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom:
     .mr(-DETAIL_END)
 }
 
-/// The window's faded scroll body (`super::faded_body`); with
-/// `stick_bottom` it keeps its newest content in view while scrolled to the
-/// bottom (a recording meeting's transcript).
+/// How far a pane's scroll body fades at its top and bottom. The top inset
+/// is the room under the pane header's rule, so every pane's first card,
+/// field or row starts as far under it as the list-and-detail panes' do.
+pub(super) const SCROLL_FADE: (f32, f32) = (BODY_TOP, 24.0);
+/// A sheet's or a band's scroll body, which starts under its own header or
+/// controls rather than the pane header's rule.
+pub(super) const SHEET_FADE: (f32, f32) = (4.0, 24.0);
+
+/// A vertically scrolling body whose edges fade out. At rest its content
+/// sits clear of the fades, so the first and last borders, rings, and fills
+/// are never cut; content needing room beside the edges (bordered cards)
+/// pads itself horizontally.
+pub(super) fn scroll_body(k: &rune_kit::Kit, key: &str, content: El) -> El {
+    faded_body(k, key, content, SCROLL_FADE)
+}
+
+/// A [`scroll_body`] with its own top and bottom fades, and a scroll bar to
+/// drag while it overflows (#1209).
+pub(super) fn faded_body(k: &rune_kit::Kit, key: &str, content: El, fades: (f32, f32)) -> El {
+    faded_body_sticky(k, key, content, fades, false)
+}
+
+/// The window's faded scroll body (`faded_body`); with `stick_bottom` it
+/// keeps its newest content in view while scrolled to the bottom (a recording
+/// meeting's transcript).
 pub(super) fn faded_body_sticky(
     k: &rune_kit::Kit,
     key: &str,

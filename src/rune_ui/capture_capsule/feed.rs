@@ -587,6 +587,11 @@ pub(crate) fn act(action: Action) {
             command(CaptureCommand::FindPhone),
         ],
         Action::Start(target) => vec![command(CaptureCommand::Start(target))],
+        #[cfg(target_os = "macos")]
+        Action::OpenScreenshotText => {
+            crate::screenshots::open_text();
+            return;
+        }
         // The Screenshots picker's permission was granted: open it again,
         // in the mode its shortcut asked for.
         Action::OpenScreenshots { record } => {

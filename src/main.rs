@@ -85,6 +85,8 @@ mod policy;
 mod recognition;
 mod rune_hud;
 mod rune_ui;
+#[cfg(any(all(test, target_os = "linux"), all(target_os = "macos", hex_capture)))]
+mod screenshot_ocr;
 #[cfg(all(target_os = "macos", hex_capture))]
 mod screenshots;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
