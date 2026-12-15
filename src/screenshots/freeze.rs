@@ -75,6 +75,15 @@ pub(super) enum Opening {
     Failed,
 }
 
+impl Opening {
+    pub(super) fn frames(&self) -> Vec<FrozenDisplay> {
+        match self {
+            Self::Frozen(desktop) => desktop.0.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 // Bound the whole operation, including discovery. ScreenCaptureKit's own
 // synchronous waits can each take 30 seconds and cannot be interrupted.
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -257,6 +266,120 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn permission_to_export_preserves_the_pixels_shown_on_each_display() {
+        use super::super::{
+            Effect, Key, RETURN, Shortcuts, Take, Taken, permission,
+            picker::{Front, Open, PermissionOutcome, Purpose},
+            take,
+        };
+        use crate::app_settings::RecordKind;
+        use crate::rune_ui::capture_capsule::picker::exercise_picker;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        let mut a = screen(1, [0., 0., 640., 360.]);
+        a.scale = 1.;
+        let b = screen(2, [-640., 0., 640., 360.]);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut controller = Front::new();
+        let id = controller
+            .begin_picker(Purpose::Shot, RecordKind::Screen)
+            .unwrap();
+        let trace = events.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        assert!(permission::open(
+            false,
+            || true,
+            move |allowed, _| {
+                assert!(allowed && controller.begin_freeze(id));
+                trace.lock().unwrap().push("permission");
+                let mut keys = Taken::default();
+                let shortcuts = Shortcuts {
+                    unified: true,
+                    ..Default::default()
+                };
+                for down in [true, false] {
+                    let key = Key {
+                        code: RETURN,
+                        down,
+                        flags: 0,
+                        repeat: false,
+                    };
+                    assert_eq!(
+                        keys.decide(key, shortcuts, controller.open(|| false), false, false),
+                        (Take::AfterListener, Effect::None)
+                    );
+                }
+                trace.lock().unwrap().push("return consumed");
+                let opening = bounded(Instant::now() + OPEN_BUDGET, move || {
+                    capture_displays(&[a, b], |display| {
+                        let (width, height, color) = if display == 1 {
+                            (640, 360, [255, 0, 0, 255])
+                        } else {
+                            (1280, 720, [0, 255, 0, 255])
+                        };
+                        let rgba = color.repeat((width * height) as usize);
+                        trace.lock().unwrap().push(if display == 1 {
+                            "captured A"
+                        } else {
+                            "captured B"
+                        });
+                        Ok(capture_core::Image {
+                            width,
+                            height,
+                            rgba,
+                        })
+                    })
+                });
+                send.send((controller, opening)).unwrap();
+            },
+            |_| panic!("unexpected permission request")
+        ));
+        let (mut controller, opening) = recv.try_recv().unwrap();
+        let frames = opening.frames();
+        assert!(matches!(
+            controller.stage_picker(id, true, true, 0, opening),
+            PermissionOutcome::Allowed(_)
+        ));
+        assert_eq!(controller.open(|| false), Open::Picker);
+        let (display, target) = exercise_picker(id, frames, events.clone());
+        assert_eq!(display.id, b.id);
+        let selected = controller.frozen_pick(target, Some(display)).unwrap();
+        assert_eq!(controller.picker_take(), Some((id, Purpose::Shot)));
+        let bytes = take::fixture_png(target, &selected, &[a, b]).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!((info.width, info.height), (1280, 720));
+        assert_eq!(reader.info().pixel_dims.unwrap().xppu, 5669);
+        assert!(decoded.chunks_exact(4).all(|px| px == [0, 255, 0, 255]));
+        let mut events = events.lock().unwrap();
+        events.push("export");
+        // Only capture completions can legitimately arrive in either order.
+        events[2..4].sort();
+        assert_eq!(
+            &*events,
+            &[
+                "permission",
+                "return consumed",
+                "captured A",
+                "captured B",
+                "read pointer",
+                "place A",
+                "accept input",
+                "show",
+                "read pointer",
+                "place B",
+                "pick",
+                "release input",
+                "export"
+            ]
+        );
     }
 
     #[test]

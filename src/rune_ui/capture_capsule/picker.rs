@@ -22,6 +22,8 @@ mod frozen;
 #[cfg(all(test, target_os = "macos"))]
 mod frozen_tests;
 #[cfg(all(test, target_os = "macos"))]
+pub(crate) use frozen_tests::exercise_picker;
+#[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
 mod presentation;
 pub(crate) mod unified;
@@ -537,6 +539,8 @@ pub(crate) struct PickerState {
     pub(super) shared: Arc<Mutex<PickerShared>>,
     act: Option<super::Act>,
     overlay: Option<OverlayHandle<PickerState>>,
+    #[cfg(all(test, target_os = "macos"))]
+    fixture: Option<Box<dyn presentation::Surface + Send + Sync>>,
     /// Draws a plain desktop with its windows under the picker (stills and
     /// clips).
     backdrop: bool,
@@ -569,6 +573,8 @@ impl PickerState {
             shared: Arc::default(),
             act: None,
             overlay: None,
+            #[cfg(all(test, target_os = "macos"))]
+            fixture: None,
             backdrop: false,
             screen_label: FULL_SCREEN,
             unified: None,
@@ -793,18 +799,30 @@ impl PickerState {
             at: self.now,
             hold: 2,
         };
-        if let Some(overlay) = &self.overlay {
-            overlay.set_input(OverlayInput::None);
+        if let Some(surface) = self.surface() {
+            surface.input(OverlayInput::None);
         }
+    }
+
+    fn surface(&self) -> Option<&dyn presentation::Surface> {
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(fixture) = &self.fixture {
+            return Some(&**fixture);
+        }
+        self.overlay
+            .as_ref()
+            .map(|overlay| overlay as &dyn presentation::Surface)
     }
 
     /// Opens on the display under the pointer, or moves there: the hidden
     /// pose lands on it now and fades in next poll. True when it moved, so
     /// the poll commits that pose.
     fn place(&mut self, mode: Mode, tx: &mut Tx) -> bool {
-        pointer_display().is_some_and(|(id, space, display, pointer)| {
-            self.place_on_display(Some(id), &space, mode, display, pointer, tx)
-        })
+        self.surface()
+            .and_then(|s| s.pointer())
+            .is_some_and(|(id, space, display, pointer)| {
+                self.place_on_display(Some(id), &space, mode, display, pointer, tx)
+            })
     }
 
     /// [`Self::place`] on `display`, a global frame, with the pointer at
@@ -861,18 +879,8 @@ impl PickerState {
         {
             self.load_windows();
         }
-        if let Some(overlay) = &self.overlay {
-            // On the display itself, from its top-left, so the overlay takes
-            // that display's scale.
-            let [ox, oy] = space.origin.map(|v| (v / space.scale) as f32);
-            overlay.set_display(space.target.clone());
-            overlay.set_placement(Some(placement([
-                display[0] - ox,
-                display[1] - oy,
-                display[2],
-                display[3],
-            ])));
-            overlay.resize((display[2], display[3]));
+        if let Some(surface) = self.surface() {
+            surface.place(space, display);
         }
         // On another display it starts over: hidden there now, fading in
         // next poll.
@@ -948,8 +956,8 @@ impl PickerState {
         self.set_unified_drag(false);
         match want {
             Some(Mode::Iphone) | None => {
-                if let Some(overlay) = &self.overlay {
-                    overlay.set_input(OverlayInput::None);
+                if let Some(surface) = self.surface() {
+                    surface.input(OverlayInput::None);
                 }
                 self.clear_shared();
                 self.reset_unified_over();
@@ -971,22 +979,28 @@ impl PickerState {
                 if let Some(aim) = &mut self.aim {
                     aim.drag = None;
                 }
-                self.aim = self.aim.take().filter(|_| self.overlay.is_none());
+                if self.surface().is_some() {
+                    self.aim = None;
+                }
                 true
             }
             Some(mode) => {
-                if let Some(overlay) = &self.overlay {
-                    overlay.set_input(OverlayInput::All);
-                }
                 let needs_open = have.is_none()
                     || matches!(
                         self.lifecycle,
                         Lifecycle::PickedFade { .. } | Lifecycle::PickedHidden { .. }
                     );
-                if needs_open && self.overlay.is_some() {
+                if needs_open && self.surface().is_some() {
                     self.aim = None;
-                    self.place(mode, tx);
+                    if self.place(mode, tx)
+                        && let Some(surface) = self.surface()
+                    {
+                        surface.input(OverlayInput::All);
+                    }
                     return true;
+                }
+                if let Some(surface) = self.surface() {
+                    surface.input(OverlayInput::All);
                 }
                 let was = self.aim.as_ref().map(|aim| aim.mode);
                 if (mode == Mode::Window && was != Some(Mode::Window))
@@ -1099,8 +1113,8 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
             if s.aim.is_some() && now - at >= RETRY_AFTER_S {
                 s.lifecycle = Lifecycle::Open;
                 s.scene.on = true;
-                if let Some(overlay) = &s.overlay {
-                    overlay.set_input(OverlayInput::All);
+                if let Some(surface) = s.surface() {
+                    surface.input(OverlayInput::All);
                 }
                 changed = true;
             } else {
@@ -1110,7 +1124,7 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         _ => {}
     }
     // It follows the pointer to another display, between drags.
-    if s.overlay.is_some()
+    if s.surface().is_some()
         && s.lifecycle == Lifecycle::Open
         && !s.unified_menu_open()
         && let Some(aim) = &s.aim
@@ -1154,15 +1168,10 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         if !shown {
             s.bar_place = bar_place::BarPlace::default();
         }
-        if let Some(overlay) = &s.overlay {
-            if shown {
-                presentation::observe(overlay);
-                overlay.show();
-            } else {
-                overlay.hide();
-                if s.want.is_none() || s.want == Some(Mode::Iphone) {
-                    s.aim = None;
-                }
+        if let Some(surface) = s.surface() {
+            surface.visible(shown);
+            if !shown && (s.want.is_none() || s.want == Some(Mode::Iphone)) {
+                s.aim = None;
             }
         }
     }

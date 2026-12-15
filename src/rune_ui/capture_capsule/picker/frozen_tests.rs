@@ -108,3 +108,119 @@ fn timer_and_record_hide_the_cache_and_text_and_disarming_restore_it() {
     ));
     assert!(state.frozen_display().is_some());
 }
+
+/// Drive the real follow/poll/pick loop against two virtual displays. Only
+/// native pointer reads and window operations are substituted.
+pub(crate) fn exercise_picker(
+    id: u64,
+    frames: Vec<FrozenDisplay>,
+    events: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+) -> (super::PickerDisplay, crate::capture_host::CaptureTarget) {
+    use super::{Action, PickerDisplay, presentation::Surface};
+    use crate::rune_ui::offscreen;
+    use rune::render::Gpu;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    struct Panel {
+        monitor: Arc<AtomicU32>,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl Surface for Panel {
+        fn pointer(&self) -> Option<(u32, DisplaySpace, [f32; 4], [f32; 2])> {
+            let id = self.monitor.load(Ordering::Relaxed);
+            let x = if id == 1 { 0. } else { -640. };
+            self.events.lock().unwrap().push("read pointer");
+            Some((
+                id,
+                DisplaySpace::default(),
+                [x, 0., 640., 360.],
+                [x + 200., 185.],
+            ))
+        }
+        fn place(&self, _: &DisplaySpace, bounds: [f32; 4]) {
+            self.events.lock().unwrap().push(if bounds[0] == 0. {
+                "place A"
+            } else {
+                "place B"
+            });
+        }
+        fn input(&self, input: rune::OverlayInput) {
+            self.events.lock().unwrap().push(match input {
+                rune::OverlayInput::All => "accept input",
+                rune::OverlayInput::None => "release input",
+                _ => panic!("unexpected input policy"),
+            });
+        }
+        fn visible(&self, shown: bool) {
+            assert!(shown);
+            self.events.lock().unwrap().push("show");
+        }
+    }
+
+    fn render(state: PickerState, gpu: &Gpu, scale: f32, expected: [u8; 4]) -> PickerState {
+        let text =
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt = offscreen::runtime(
+            state,
+            super::view,
+            (640., 360.),
+            rune::Env::new(true, scale),
+            text,
+        );
+        rt.frame(0.);
+        let w = (640. * scale) as u32;
+        let target = offscreen::target(&gpu.device, w, (360. * scale) as u32);
+        let rgba = offscreen::paint(gpu, &mut offscreen::renderer(&gpu.device), &target, &mut rt);
+        // Sample away from the toolbar, border and pointer on the very first frame.
+        let offset = ((w * (260. * scale) as u32 + (100. * scale) as u32) * 4) as usize;
+        // The full-screen selection has a 7% theme tint. Keep alpha exact
+        // and bound the RGB difference by that compositing contribution.
+        let pixel = &rgba[offset..offset + 4];
+        assert_eq!(pixel[3], 255);
+        for channel in 0..3 {
+            assert!(
+                pixel[channel].abs_diff(expected[channel]) <= 18,
+                "{pixel:?} vs {expected:?}"
+            );
+        }
+        rt.state
+    }
+
+    let monitor = Arc::new(AtomicU32::new(1));
+    let mut state = PickerState::new();
+    state.fixture = Some(Box::new(Panel {
+        monitor: monitor.clone(),
+        events: events.clone(),
+    }));
+    let shared = state.shared.clone();
+    let (send, picked) = std::sync::mpsc::channel::<(PickerDisplay, _)>();
+    state.set_act(Arc::new(move |action| {
+        let Action::Start(target) = action else {
+            panic!("expected a selection")
+        };
+        events.lock().unwrap().push("pick");
+        send.send((shared.lock().unwrap().display.unwrap(), target))
+            .unwrap();
+    }));
+    let mut tx = rune::Tx::default();
+    state.open_session(
+        id,
+        Mode::Screen,
+        "Full screen",
+        Some(sample_bar(Purpose::Shot, true)),
+        frames,
+        &mut tx,
+    );
+    let gpu = Gpu::try_new(Gpu::instance(), None).expect("offscreen GPU");
+    assert_eq!(state.aim().unwrap().pointer, Some([200., 185.]));
+    let mut state = render(state, &gpu, 1., [255, 0, 0, 255]);
+    monitor.store(2, Ordering::Relaxed);
+    super::poll(&mut state, 0.2, &mut tx);
+    assert_eq!(state.aim().unwrap().pointer, Some([200., 185.]));
+    let mut state = render(state, &gpu, 2., [0, 255, 0, 255]);
+    state.dragged(rune::Phase::Down, [200., 185.], false, &mut tx);
+    picked.try_recv().unwrap()
+}

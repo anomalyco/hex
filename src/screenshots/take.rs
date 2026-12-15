@@ -331,6 +331,17 @@ fn copy_only_delivers_a_native_crop_or_one_x_image_without_a_file() {
     }
 }
 
+#[cfg(test)]
+pub(super) fn fixture_png(
+    target: CaptureTarget,
+    selected: &FrozenDisplay,
+    displays: &[scrawl_capture::screens::Screen],
+) -> anyhow::Result<Vec<u8>> {
+    let shot = source_on(target, Some(selected), displays)?;
+    let (image, scale) = pixels(target, &shot, Some(selected.clone()))?;
+    save::encode(image.width, image.height, &image.rgba, scale)
+}
+
 #[test]
 fn removing_the_selected_monitor_never_exports_its_neighbour() {
     use super::freeze::Desktop;
@@ -373,11 +384,7 @@ fn removing_the_selected_monitor_never_exports_its_neighbour() {
             rect: [-3., 1., 2., 1.],
         },
     ] {
-        let export = |displays: &[Screen]| {
-            let shot = source_on(target, Some(&selected), displays)?;
-            let (image, _) = pixels(target, &shot, Some(selected.clone()))?;
-            super::save::encode(image.width, image.height, &image.rgba, 1.)
-        };
+        let export = |displays: &[Screen]| fixture_png(target, &selected, displays);
         // The live resolver would substitute A, even though the picker selected B.
         assert_eq!(source_on(target, None, &[a]).unwrap().display_id, a.id);
         assert!(export(&[a]).is_err());

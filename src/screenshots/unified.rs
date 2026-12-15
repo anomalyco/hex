@@ -42,10 +42,7 @@ pub(super) fn stage_session(
     delay: u32,
     opening: super::freeze::Opening,
 ) {
-    let frames = match &opening {
-        super::freeze::Opening::Frozen(desktop) => desktop.0.clone(),
-        _ => Vec::new(),
-    };
+    let frames = opening.frames();
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
