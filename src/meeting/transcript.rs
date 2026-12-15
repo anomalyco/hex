@@ -33,7 +33,7 @@ use crate::transcription::transcript::{Transcript, TranscriptSegment};
 use super::chunk_level;
 use super::echo::{EchoEnvelope, Signal};
 use super::entry::WordTiming;
-use super::speakers::LiveNames;
+use super::speakers::{LiveCarryover, LiveNames};
 use super::{
     AudioPacket, MeetingManifest, MeetingSource, TranscriptEntry, set_owner_only, sync_directory,
 };
@@ -945,7 +945,7 @@ pub(super) struct Rolling {
     sender: Option<SyncSender<AudioPacket>>,
     incomplete: Arc<[AtomicBool; 2]>,
     floor_transitions: FloorTransitions,
-    worker: JoinHandle<RollingOutcome>,
+    worker: JoinHandle<(RollingOutcome, LiveCarryover)>,
 }
 
 pub(super) struct RollingFeed {
@@ -1060,7 +1060,7 @@ impl Rolling {
     }
 
     /// Waits for the worker after the capture writer dropped its feed.
-    pub(super) fn finish(mut self) -> Option<RollingOutcome> {
+    pub(super) fn finish(mut self) -> Option<(RollingOutcome, LiveCarryover)> {
         self.sender.take();
         self.worker.join().ok()
     }

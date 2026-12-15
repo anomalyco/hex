@@ -2,10 +2,11 @@ use std::fs;
 use std::io::Write;
 use std::time::Instant;
 
-use super::tests::write_synthetic_embedder_onnx;
+use super::tests::{folder, looks, manifest, write_synthetic_embedder_onnx};
 use super::{LiveNames, LiveTable};
 use crate::meeting::Labels;
 use crate::meeting::speakers::SpeakerName;
+use crate::meeting::speakers::campplus::INFERRED_WINDOWS;
 use crate::meeting::speakers::evidence::{self, Correction, Evidence, Participant, ParticipantKey};
 use crate::meeting::{MeetingSource, TranscriptEntry};
 
@@ -72,9 +73,7 @@ fn write_pcm16_wav(path: &std::path::Path, total_ms: u64, spans: &[(u64, u64, u3
 
 #[test]
 fn live_names_scales_incrementally_across_20k_floor_events_and_1000_turns() {
-    let folder = std::env::temp_dir().join(format!("hex-speaker-scale-20k-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
+    let folder = folder("scale-20k");
     let onnx_path = folder.join("synth_campplus.onnx");
     write_synthetic_embedder_onnx(&onnx_path);
 
@@ -222,7 +221,7 @@ fn live_names_scales_incrementally_across_20k_floor_events_and_1000_turns() {
         },
     )
     .unwrap();
-    let corrected = live.name_timed_with_model(&folder, entries, &[], Some(&onnx_path));
+    let corrected = live.name_timed_with_model(&folder, entries.clone(), &[], Some(&onnx_path));
     let updated_speakers = table.take().expect("renamed speaker table published");
     let labels = Labels::by_track(&updated_speakers);
     assert!(
@@ -230,5 +229,83 @@ fn live_names_scales_incrementally_across_20k_floor_events_and_1000_turns() {
             && !corrected.iter().any(|e| labels.of(e).as_str() == "Alice")
     );
 
+    let (warm, cold) = final_windows(&folder, &onnx_path, &entries, updated_speakers, live);
+    assert!(cold > 0);
+    assert_eq!(warm, 0, "Stop re-analyzed settled audio");
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn stop_only_analyzes_changed_incomplete_and_new_turns() {
+    let folder = folder("changed-turns");
+    let model = folder.join("synth_campplus.onnx");
+    write_synthetic_embedder_onnx(&model);
+    let wav = folder.join("system.wav");
+    let spans: Vec<_> = (0..10_u64)
+        .map(|i| {
+            let start = 1_000 + i * 6_000;
+            let who = if i % 2 == 0 { ALICE } else { BOB };
+            (start, start + 2_400, who)
+        })
+        .collect();
+    let evidence = looks(60_000, |at| {
+        spans
+            .iter()
+            .find_map(|&(s, e, who)| (s + 500..=e + 1_000).contains(&at).then_some(who))
+    });
+    evidence::append(&folder, &evidence).unwrap();
+    let mut entries: Vec<_> = spans
+        .iter()
+        .map(|&(s, e, _)| line(MeetingSource::System, s, e, "A solo turn."))
+        .collect();
+    // Nine turns seen live. The last is still being written to the WAV.
+    write_pcm16_wav(&wav, spans[8].1 - 500, &spans);
+    let mut live = LiveNames::default();
+    live.name_timed_with_model(&folder, entries[..9].to_vec(), &[], Some(&model));
+
+    // A revised boundary, the rest of the ninth turn and one new turn.
+    entries[2].start_ms += 200;
+    write_pcm16_wav(&wav, 60_000, &spans);
+    let (warm, cold) = final_windows(&folder, &model, &entries, Default::default(), live);
+    assert_eq!(cold, 10);
+    assert_eq!(warm, 3);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// Compare Stop to an independent pass over the same audio and evidence,
+/// including the identities behind the labels, not just the number of names.
+fn final_windows(
+    folder: &std::path::Path,
+    model: &std::path::Path,
+    entries: &[TranscriptEntry],
+    speakers: super::Speakers,
+    live: LiveNames,
+) -> (usize, usize) {
+    let finalize = |carry| {
+        let mut meeting = manifest("speaker-scale");
+        meeting.speakers = speakers.clone();
+        let before = INFERRED_WINDOWS.get();
+        let started = Instant::now();
+        let lines = super::name_transcript_timed_with_model(
+            folder,
+            &mut meeting,
+            entries.to_vec(),
+            &[],
+            Some(model),
+            carry,
+        );
+        let elapsed = started.elapsed();
+        let windows = INFERRED_WINDOWS.get() - before;
+        eprintln!("final speaker pass: {windows} model windows in {elapsed:?}");
+        (lines, meeting.speakers, windows)
+    };
+    // Exercise the actual transfer off the rolling worker, with no pending audio.
+    let worker =
+        crate::meeting::transcript::Rolling::start(folder.to_owned(), Default::default(), live);
+    let (_, carry) = worker.finish().unwrap();
+    let (warm, warm_table, warm_windows) = finalize(Some(carry));
+    let (cold, cold_table, cold_windows) = finalize(None);
+    assert_eq!(warm_table, cold_table);
+    assert_eq!(warm, cold);
+    (warm_windows, cold_windows)
 }
