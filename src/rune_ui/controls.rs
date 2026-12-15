@@ -4,10 +4,13 @@
 //! type, radii, elevation, and motion come from the kit's tokens.
 
 mod keycaps;
+mod landing;
 mod modal;
 mod rows_v2;
 
 pub(super) use keycaps::*;
+pub(in crate::rune_ui) use landing::SETTING_ROW;
+use landing::landing_shade;
 pub(super) use modal::*;
 pub(super) use rows_v2::{VIEW_TITLE, key_paint, page_edge, panel_surface, settings_paint};
 use rows_v2::{label_gap, section_gap};
@@ -250,6 +253,8 @@ pub(crate) struct Paint {
     /// Which rows keep their icon, by row key, when only some do (Labs › New
     /// settings layout's Limited icons, on General).
     pub(super) icon_rows: Option<fn(&str) -> bool>,
+    /// The row settings search just opened, shaded while it lands.
+    pub(super) landing: Option<&'static str>,
 }
 
 impl Paint {
@@ -260,6 +265,7 @@ impl Paint {
             rows_v2: false,
             icons: true,
             icon_rows: None,
+            landing: None,
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -289,6 +295,15 @@ impl Paint {
             rows_v2: false,
             icons: true,
             icon_rows: None,
+            landing: None,
+        }
+    }
+
+    /// Shades the row keyed `key` while settings search lands on it.
+    pub(super) fn landing(self, key: Option<&'static str>) -> Self {
+        Self {
+            landing: key,
+            ..self
         }
     }
 
@@ -836,6 +851,9 @@ pub(super) fn copy_row_tagged(
         .flex_wrap()
         .radius(p.k.radius.md)
         .label(title)
+        // Settings search's coverage test finds every setting by this id.
+        .test_id(SETTING_ROW)
+        .children((p.landing == Some(key)).then(|| landing_shade(p)))
         .child(match glyph {
             None => copy,
             Some(glyph) => {

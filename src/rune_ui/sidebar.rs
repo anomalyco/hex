@@ -157,6 +157,26 @@ impl Pane {
         }
     }
 
+    /// The title's English source, which settings search matches in every
+    /// interface language.
+    pub(super) fn english(self) -> &'static str {
+        match self {
+            Pane::General => "General",
+            Pane::Output => "Output",
+            Pane::Modes => "Modes",
+            Pane::History => "History",
+            Pane::Meetings => "Meetings",
+            #[cfg(hex_capture)]
+            Pane::Annotate => "Annotate",
+            #[cfg(all(target_os = "macos", hex_capture))]
+            Pane::Screenshots => "Screenshots",
+            Pane::VoiceFilter => "Voice Filter",
+            Pane::HudLab => "HUD Lab",
+            Pane::Activity => "Activity",
+            Pane::WhatsNew => "What's new",
+        }
+    }
+
     pub(super) fn key(self) -> &'static str {
         match self {
             Pane::General => "nav-general",
@@ -273,7 +293,7 @@ fn rule(p: Paint, key: &str) -> El {
         .a11y_hidden()
 }
 
-pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
+pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
     let nav = lists::source_list(col().key("nav"))
         .children(
             labs::main_panes(ui)
@@ -301,10 +321,24 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .pt(SIDEBAR_TOP)
         .pb(SIDEBAR_PAD)
         .px(SIDEBAR_PAD)
-        .child(find_popover::trigger(ui, p).mb(SIDEBAR_PAD))
-        .child(nav.grow(1.0))
+        .child(
+            find_popover::trigger(ui, p).mb(if find_popover::sidebar::active(ui) {
+                find_popover::sidebar::RESULTS_GAP
+            } else if find_popover::sidebar::on(ui) {
+                // The field sits as close to the first item as the results
+                // do: 4 pt, with the item slot's half gap.
+                find_popover::sidebar::RESULTS_GAP - NAV_ROW_GAP / 2.0
+            } else {
+                SIDEBAR_PAD
+            }),
+        )
+        .child(if find_popover::sidebar::active(ui) {
+            find_popover::sidebar::results(ui, p)
+        } else {
+            nav.grow(1.0)
+        })
         .child(rule(p, "footer-rule").mx(-SIDEBAR_PAD).my(SIDEBAR_PAD))
-        .child(footer(ui, p))
+        .child(footer(ui, p, cx))
 }
 
 fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
@@ -337,7 +371,7 @@ fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
 /// Only an actual update needs space above the version and credit.
 /// Keep the version and refresh button anchored while a manual check
 /// runs, then show its result in the same place. Hourly checks stay quiet.
-fn footer(ui: &Ui, p: Paint) -> El {
+fn footer(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
         row()
@@ -487,7 +521,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
         .key("footer")
         .children(status)
         .children(sidebar_update::control(ui, p))
-        .children(sidebar_update::notes(ui, p))
+        .children(sidebar_update::notes(ui, p, cx))
         .children(sidebar_update::blocked(ui, p))
         .child(version)
         .children(built_with_opencode(p))

@@ -31,6 +31,7 @@ mod dictation_menu;
 mod dictation_mic;
 mod failures;
 mod french;
+mod hide_unanswered_invites;
 mod history;
 mod history_actions;
 mod horizon_typing;
@@ -41,6 +42,7 @@ mod last_session;
 mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
+mod meeting_exclude_dictation;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
@@ -63,6 +65,7 @@ mod russian;
 mod screenshots;
 mod settings;
 mod settings_rows;
+mod settings_search;
 mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
@@ -75,8 +78,10 @@ mod stills;
 mod strings;
 mod style;
 mod text_language;
+mod toggle_stop_immediately;
 mod traditional_chinese;
 mod transcript_edits;
+mod translate_lab;
 mod turkish;
 mod unified_capture;
 mod vocabulary_spellings;
@@ -343,6 +348,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meeting_menu_bar_timer::TRANSLATIONS)
         .chain(dictation_menu::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
+        .chain(meeting_exclude_dictation::TRANSLATIONS)
         .chain(meeting_radar::TRANSLATIONS)
         .chain(meeting_shortcut::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
@@ -392,7 +398,11 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(speaker_diarization::TRANSLATIONS)
         .chain(cleanup_language::TRANSLATIONS)
         .chain(settings::TRANSLATIONS)
+        .chain(settings_search::TRANSLATIONS)
         .chain(sound_server::TRANSLATIONS)
+        .chain(toggle_stop_immediately::TRANSLATIONS)
+        .chain(hide_unanswered_invites::TRANSLATIONS)
+        .chain(translate_lab::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -701,6 +711,8 @@ mod tests {
         include_str!("../rune_ui/general/page_v2.rs"),
         include_str!("../rune_ui/find_popover.rs"),
         include_str!("../rune_ui/find_popover/catalog.rs"),
+        include_str!("../rune_ui/find_popover/rank.rs"),
+        include_str!("../rune_ui/find_popover/sidebar.rs"),
         include_str!("../rune_ui/history.rs"),
         include_str!("../rune_ui/history/heatmap.rs"),
         include_str!("../rune_ui/history/stats.rs"),
@@ -715,6 +727,10 @@ mod tests {
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
         include_str!("../rune_ui/labs/stop_phrase.rs"),
+        include_str!("../rune_ui/labs/translate.rs"),
+        include_str!("../rune_ui/translate.rs"),
+        include_str!("../rune_ui/translate/view.rs"),
+        include_str!("../translate/session.rs"),
         include_str!("../rune_ui/labs/voice_prompt.rs"),
         include_str!("../rune_ui/linux_host.rs"),
         include_str!("../rune_ui/list_detail.rs"),
@@ -806,6 +822,7 @@ mod tests {
         include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/sidebar.rs"),
+        include_str!("../rune_ui/sidebar_update.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),
         include_str!("../rune_ui/calls.rs"),
@@ -829,10 +846,11 @@ mod tests {
         include_str!("../voice_remote/hud.rs"),
     ];
 
-    /// The string literals passed to `tr`, `tr_fill`, and `tr_named`.
+    /// The string literals passed to `tr`, `tr_fill`, `tr_named`, and
+    /// `tr_both`.
     fn translated_literals(source: &str) -> Vec<String> {
         let mut literals = Vec::new();
-        for call in ["tr(", "tr_fill(", "tr_named("] {
+        for call in ["tr(", "tr_fill(", "tr_named(", "tr_both("] {
             for (start, _) in source.match_indices(call) {
                 let preceded_by_ident = source[..start]
                     .chars()

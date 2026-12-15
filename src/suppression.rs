@@ -16,14 +16,17 @@ use crate::app_settings::{
 };
 use crate::audio::CaptureInstant;
 use crate::continuation::InputActivity;
+use crate::dictation::listener_wake::ListenerWake;
 use crate::dictation::{BOTH_SIDES_WINDOW, DOUBLE_TAP_WINDOW, MINIMUM_HOLD_DURATION};
 
 pub(crate) mod dictation_key;
 mod hotkey;
+mod hotkey_action;
 pub(crate) mod physical_keys;
 pub(crate) mod secure_input;
 mod tap;
-pub use hotkey::{DictationHotkey, HotkeyAction};
+pub use hotkey::DictationHotkey;
+pub use hotkey_action::HotkeyAction;
 use tap::*;
 
 const ESCAPE_KEY_CODE: u16 = 53;
@@ -297,8 +300,8 @@ pub enum TapPolicy {
     /// Extra keys claimed by an active capture or dictation.
     Claim {
         /// Keep Escape from the app in front (held Hold dictation past the
-        /// hold threshold, Annotate's pre-start shortcut / picker, or a YOLO
-        /// mode Return that Escape would cancel).
+        /// hold threshold, Annotate's pre-start shortcut / picker, a visible
+        /// Translate result, or a YOLO mode Return that Escape would cancel).
         takes_escape: bool,
         /// Keep the recording machine's cancel shortcut from the app in front.
         cancel: Option<RuntimeHotkey>,
@@ -402,7 +405,9 @@ impl InputActivity {
 }
 
 impl InputMonitor {
-    pub fn start() -> Result<Self> {
+    /// `wake` is rung after each event is queued, so the listener's idle
+    /// wait never sits on a press.
+    pub fn start(wake: ListenerWake) -> Result<Self> {
         let (sender, events) = mpsc::channel::<ObservedInputEvent>();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let activity = InputActivity::default();
@@ -421,6 +426,7 @@ impl InputMonitor {
                 tap_pending,
                 tap_run_loop,
                 ready_sender,
+                wake,
             )
         });
         ready_receiver
@@ -537,14 +543,21 @@ struct InputSink {
     sender: Mutex<Sender<ObservedInputEvent>>,
     pending: PendingInputEvents,
     next_sequence: AtomicU64,
+    /// Wakes the listener's idle wait once the event is queued (#4021).
+    wake: ListenerWake,
 }
 
 impl InputSink {
-    fn new(sender: Sender<ObservedInputEvent>, pending: PendingInputEvents) -> Self {
+    fn new(
+        sender: Sender<ObservedInputEvent>,
+        pending: PendingInputEvents,
+        wake: ListenerWake,
+    ) -> Self {
         Self {
             sender: Mutex::new(sender),
             pending,
             next_sequence: AtomicU64::new(0),
+            wake,
         }
     }
 
@@ -563,7 +576,9 @@ impl InputSink {
                 capture_at,
             })
             .is_ok();
-        if !sent {
+        if sent {
+            self.wake.ring();
+        } else {
             self.pending.acknowledge(sequence);
         }
         sent
@@ -650,6 +665,7 @@ fn is_chord_evidence(code: u16, flags: u64, hotkeys: RuntimeHotkeys) -> bool {
     let own_globe_key = std::iter::once(hotkeys.dictation)
         .chain(hotkeys.second_dictation)
         .chain(hotkeys.raw_dictation)
+        .chain(hotkeys.translate)
         .chain(hotkeys.extra_dictation.into_iter().flatten())
         .any(|binding| is_own_globe_key(code, binding));
     code != ESCAPE_KEY_CODE

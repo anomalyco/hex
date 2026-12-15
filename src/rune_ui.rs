@@ -75,6 +75,7 @@ mod sidebar;
 mod sidebar_update;
 mod sound_sets;
 mod speech_model;
+pub(crate) mod translate;
 pub(crate) mod vocabulary;
 mod whats_new;
 
@@ -503,6 +504,7 @@ pub(crate) struct Ui {
     /// The poll clock when the next timed check is due.
     tick_at: f64,
     view: Option<ServiceView>,
+    restart_hold: Option<sidebar_update::MeetingHold>,
     /// A save or policy change that failed here.
     error: Option<String>,
     /// Why the window cannot reach the host.
@@ -543,6 +545,7 @@ pub(crate) struct Ui {
     /// A scene showing the Paste Last picker over the window.
     #[cfg(all(target_os = "macos", hex_capture))]
     paste_preview: paste_picker::Preview,
+    translation_preview: Option<crate::translate::ResultView>,
     capture: Capture,
     vocabulary: vocabulary::VocabularyEditor,
     /// General's Control with an agent card: each agent's hex skill and the
@@ -702,6 +705,7 @@ impl Ui {
             build_preview: None,
             #[cfg(all(target_os = "macos", hex_capture))]
             paste_preview: paste_picker::Preview::default(),
+            translation_preview: None,
             capture: Capture::Idle,
             vocabulary,
             agent_card: agent_card::AgentCard::default(),
@@ -738,6 +742,7 @@ impl Ui {
             saved: 0,
             quit_requested: false,
             update_asked: false,
+            restart_hold: None,
             window: None,
             on_screen: true,
             tick_at: 0.0,
@@ -1448,6 +1453,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
             changed |= leave_hidden_pane(ui);
         }
     }
+    changed |= sidebar_update::poll(ui);
     // The lab, the selected meeting's status, or its notes can take the
     // selection away between frames.
     changed |= meetings::settle_selection(ui);
@@ -1497,7 +1503,8 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui);
+    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
+        .landing(find_popover::landing(ui));
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1592,7 +1599,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .role("none")
         .fill(p.k.c.bg_deep)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(sidebar(ui, p))
+        .child(sidebar(ui, p, cx))
         .child(panel);
     explainer::sync_reduced_motion(ui, cx);
     match ui.modal {
@@ -1611,10 +1618,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     }
     #[cfg(all(target_os = "macos", hex_capture))]
     layer.extend(paste_picker::preview(ui, p));
+    layer.extend(translate::preview(ui, p));
     if let Some(first_run) = onboarding_kit::live::overlay(ui, p, cx.is_reduced_motion()) {
         layer.push(first_run);
     }
-    find_popover::layer(ui, p, &mut layer);
+    find_popover::layer(ui, p, cx.layout_size("window"), &mut layer);
     // A file drag shows over everything else in the window, the first run
     // included.
     layer.extend(drop_transcribe::overlay(ui, p));

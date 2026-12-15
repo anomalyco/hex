@@ -51,6 +51,7 @@ pub(crate) enum ShortcutTarget {
     #[cfg(hex_capture)]
     CaptureReplay,
     RawDictation,
+    Translate,
     /// Labs › Second dictation shortcut.
     SecondDictation,
     /// Labs › Model switch shortcut: swaps the dictation model with the

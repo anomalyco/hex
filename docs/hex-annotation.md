@@ -29,7 +29,7 @@ An in-package delivery marker is not a queue. On a failed send Hex writes a dete
 - **Helper:** Hex builds and signs the in-repo Swift `scrawl-helper` alongside its executable. Playback probing/filmstrips, movie export and iPhone mirroring use it; these are not helper-free. Linux has FFmpeg/portal dependencies; Windows has its native media adapter.
 - **Shared state:** the read-only one-time settings import, original custom folder, old decisions/outbox, pending deliveries and unfinished media stay untouched. A reply from the old ingest port and a running `dev.kitlangton.scrawl` still gate Hex retries; the app-running check also gates the shortcut and retention. Hex does not launch the legacy recovery worker.
 - **Packaging:** macOS declares `anomaly.hex.annotation` as `com.apple.package`, not as a handler for `.scrawl`. No Finder double-click / Windows Explorer / Linux file-manager open association is claimed until a document-open handler exists.
-- **Handoff:** the same manifest reader feeds clipboard, Paste Last, editor sound/trim, and inline-image send. A slim ZIP is a separate light attachment, not a migration; it excludes video, audio, full/clean frames, retries and the paste receipt.
+- **Handoff:** the same manifest reader feeds clipboard, Paste Last, editor sound/trim, and inline-image send (an inlined WebP sheet is re-encoded as PNG, since some model servers such as LM Studio refuse WebP; the bundle keeps WebP on disk). A slim ZIP is a separate light attachment, not a migration; it excludes video, audio, full/clean frames, retries and the paste receipt.
 
 ## In-Process Session Router (`crates/router`)
 

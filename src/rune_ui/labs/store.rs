@@ -160,6 +160,10 @@ fn search_fold() -> rune_kit::search::Fold {
 fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
+        || super::super::find_popover::matches_lab(super::SearchEntry::from(row), query)
+        || fold.contains(note, query)
+        // Dev folds the screenshot companions into the Screenshots card, so
+        // searching their own names finds that card too.
         || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
             && crate::dev_build::is_dev_build()
             && [
@@ -168,9 +172,6 @@ fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
             ]
             .iter()
             .any(|feature| fold.contains(tr(feature.title()), query)))
-        || [row.title, row.about.as_ref(), note, group::name(row.group)]
-            .iter()
-            .any(|copy| fold.contains(copy, query))
 }
 
 /// A heading over its cards, as far apart as a settings section's label

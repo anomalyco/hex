@@ -2,6 +2,12 @@
 //! opens.
 
 use super::*;
+
+mod base_fixtures;
+mod lab_fixtures;
+pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
+use find_popover::sidebar::scene as sidebar_search;
+use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
 /// A named starting state for `--scene`.
@@ -473,6 +479,22 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         find_popover::fixture(ui, "microphone");
     }),
+    // Labs › Inline settings search in sidebar (`find_popover::sidebar::scene`).
+    ("mac-sidebar-search-idle", |ui| sidebar_search(ui, "idle")),
+    ("mac-sidebar-search", |ui| sidebar_search(ui, "results")),
+    ("mac-sidebar-search-letter", |ui| {
+        sidebar_search(ui, "letter")
+    }),
+    ("mac-sidebar-search-empty", |ui| sidebar_search(ui, "empty")),
+    ("mac-sidebar-search-picked", |ui| {
+        sidebar_search(ui, "picked")
+    }),
+    ("mac-sidebar-search-meetings-off", |ui| {
+        sidebar_search(ui, "meetings-off")
+    }),
+    ("mac-sidebar-search-german", |ui| {
+        sidebar_search(ui, "german")
+    }),
     ("mac-whats-new", |ui| {
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
@@ -758,10 +780,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.build_preview = Some(BuildKind::Test);
     }),
     ("mac-update-ready", |ui| {
-        *ui = mac_fixture();
-        if let Some(view) = &mut ui.view {
-            view.update_status = DesktopUpdateStatus::ReadyToRestart;
-        }
+        *ui = staged_update(None);
+    }),
+    ("mac-update-recording", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Recording));
+    }),
+    ("mac-update-finishing", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
+        ui.settings.labs.settings_rows = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -1105,6 +1131,33 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.screenshots = true;
         ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
     }),
+    ("mac-translate-missing", |ui| {
+        *ui = mac_fixture();
+        ui.translation_preview = Some(crate::translate::ResultView {
+            source: "English".into(),
+            target: "Japanese".into(),
+            original: "Where is the train station?".into(),
+            message: "Download both languages in System Settings → General → Language & Region → Translation Languages.".into(),
+            ..Default::default()
+        });
+    }),
+    ("mac-translate-result", |ui| {
+        *ui = mac_fixture();
+        ui.translation_preview = Some(crate::translate::ResultView {
+            source: "English".into(),
+            target: "Spanish".into(),
+            original: "Where is the train station?".into(),
+            translation: "¿Dónde está la estación de tren?".into(),
+            ..Default::default()
+        });
+    }),
+    // Labs › Translate's card while on: its shortcut, target language, and
+    // spoken translation.
+    ("mac-labs-translate", |ui| {
+        labs_with_some_on(ui);
+        ui.settings.labs.translate = true;
+        ui.lab_store.search = rune::TextEdit::new("Translate".to_owned());
+    }),
     // Labs › YOLO mode's card while on, limited to two apps.
     ("mac-labs-yolo-mode", |ui| {
         labs_with_some_on(ui);
@@ -1316,39 +1369,27 @@ fn calls_fixture(ui: &mut Ui, open: bool) {
     );
 }
 
-pub(super) fn mac_fixture() -> Ui {
-    let mut ui = fixture(DesktopShortcuts::Registered);
-    ui.platform = platform::PlatformState::preview(platform::Capabilities::MACOS);
-    ui.host = platform::PlatformHost::Fixture(Vec::new());
-    ui.settings.dictation_hotkey = AppSettings::default().dictation_hotkey;
-    ui.settings.paste_with_shift = false;
-    ui.settings.meetings.enabled = true;
-    ui.settings.meetings.summaries = crate::app_settings::MeetingSummaries::Mac;
-    ui.settings.meetings.providers = vec![
-        crate::app_settings::MeetingProviderChoice {
-            key: "com.tinyspeck.slackmacgap".into(),
-            label: "Slack huddles".into(),
-            policy: crate::app_settings::MeetingPolicy::AlwaysRecord,
-        },
-        crate::app_settings::MeetingProviderChoice {
-            key: "example.com".into(),
-            label: "example.com".into(),
-            policy: crate::app_settings::MeetingPolicy::NeverOffer,
-        },
-    ];
-    ui.settings.experimental.hex_microphone = true;
-    ui.microphones = Ok(crate::audio::InputDevices {
-        names: vec![
-            "Alex Pods".into(),
-            "MacBook Pro Microphone".into(),
-            "Studio Display Microphone".into(),
-        ],
-        system_default: Some("Alex Pods".into()),
-        default_is_hex_microphone: false,
-        ..Default::default()
-    });
-    ui.meetings = meetings::MeetingsPane::fixture();
-    ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::New);
+pub(super) fn staged_update(hold: Option<sidebar_update::MeetingHold>) -> Ui {
+    let mut ui = mac_fixture();
+    ui.restart_hold = hold;
+    if hold.is_some() {
+        ui.settings.labs.modes_editor = true;
+        #[cfg(hex_capture)]
+        {
+            ui.platform.scrawl = Some(platform::ScrawlView::preview());
+        }
+    }
+    if let Some(view) = &mut ui.view {
+        view.update_status = DesktopUpdateStatus::ReadyToRestart;
+        view.update_notes = hold.map(|_| crate::desktop::host::UpdateNotes {
+            items: vec![
+                "Improve keyboard navigation".into(),
+                "Fix shortcut labels".into(),
+                "Update translations".into(),
+            ],
+            url: "https://anoma.ly/hex/dev".into(),
+        });
+    }
     ui
 }
 
@@ -1381,117 +1422,4 @@ fn listening(message: Option<&'static str>, held: HotkeyModifiers) -> Capture {
         message,
         held,
     }
-}
-
-pub(super) fn portal_fixture() -> Ui {
-    fixture(DesktopShortcuts::Portal(vec![
-        DesktopGrantedShortcut {
-            name: "Dictation".into(),
-            trigger: Some("F12".into()),
-            unconfirmed: false,
-        },
-        DesktopGrantedShortcut {
-            name: "Paste last dictation".into(),
-            trigger: Some("Ctrl+Alt+V".into()),
-            unconfirmed: false,
-        },
-    ]))
-}
-
-/// Deterministic settings and service state matching a typical Wayland
-/// desktop with the shortcuts portal.
-pub(super) fn fixture(shortcuts: DesktopShortcuts) -> Ui {
-    // English, unless a render names another language to check its copy in.
-    let language = std::env::var("HEX_RENDER_LANGUAGE").unwrap_or_else(|_| "en".into());
-    crate::desktop::i18n::apply(Some(&language));
-    let settings = AppSettings {
-        dictation_hotkey: HotkeyBinding {
-            modifiers: HotkeyModifiers::default(),
-            key: Some(HotkeyKey::named("f12")),
-        },
-        transcription: crate::transcription::models::TranscriptionSelection {
-            model: TranscriptionModelId::ParakeetUnifiedEnglish,
-            language: "en".into(),
-        },
-        paste_with_shift: true,
-        ..AppSettings::default()
-    };
-    let mut ui = Ui::with(settings, Service::Fixture(Vec::new()));
-    ui.platform.wayland = true;
-    ui.models = models::Models::fixture();
-    ui.picker.installed = Some(vec![TranscriptionModelId::ParakeetUnifiedEnglish]);
-    ui.view = Some(ServiceView {
-        listener: DesktopListenerSnapshot {
-            running: true,
-            warming: false,
-            status: crate::desktop::host::ListenerStatus::Enabled,
-            warning: None,
-            notice: None,
-            last_failure: None,
-            shortcuts,
-            shortcuts_configurable: false,
-        },
-        operation_error: None,
-        transcription: DesktopTranscriptionSnapshot {
-            downloaded_bytes: 0,
-            error: None,
-            preparation_stage: None,
-            selection: ui.settings.transcription.clone(),
-            preparing: None,
-            backend: None,
-        },
-        update_status: DesktopUpdateStatus::Current,
-        update_notes: None,
-        update_blocked: None,
-        editing: false,
-    });
-    ui
-}
-
-/// Labs with a few labs on: every store scene's fixture, so a lab reads
-/// the same in each.
-fn backup_microphone_lab(ui: &mut Ui) {
-    labs_with_some_on(ui);
-    ui.settings.labs.backup_microphone = true;
-    ui.settings.labs.backup_microphone_device = Some("RODE NT-USB".into());
-    ui.settings.microphone = Some("Wireless Mic Rx".into());
-    ui.microphones = Ok(crate::audio::InputDevices {
-        names: vec![
-            "MacBook Pro Microphone".into(),
-            "RODE NT-USB".into(),
-            "Wireless Mic Rx".into(),
-        ],
-        system_default: Some("MacBook Pro Microphone".into()),
-        ..Default::default()
-    });
-    ui.lab_store.search = rune::TextEdit::new("Backup".to_owned());
-}
-
-fn labs_with_some_on(ui: &mut Ui) {
-    *ui = mac_fixture();
-    for feature in [
-        crate::labs::Feature::LiveText,
-        crate::labs::Feature::SmartSpacing,
-        crate::labs::Feature::TapOrHold,
-    ] {
-        feature.set(&mut ui.settings, true);
-    }
-    #[cfg(hex_capture)]
-    {
-        ui.platform.scrawl = Some(platform::ScrawlView::preview());
-    }
-    ui.labs_open = true;
-}
-
-/// General with Labs › Only my languages on, `model` on Auto, and English
-/// and Spanish chosen.
-fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
-    *ui = portal_fixture();
-    ui.settings.labs.only_my_languages = true;
-    ui.settings.labs.auto_languages = vec!["en".into(), "es".into()];
-    ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
-        model,
-        language: crate::transcription::models::AUTO_LANGUAGE.into(),
-    };
-    ui.picker.installed = Some(vec![model]);
 }

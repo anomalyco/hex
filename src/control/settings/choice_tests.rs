@@ -123,6 +123,10 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "labs.settings_rows_icons" => serde_names(&crate::app_settings::SettingsRowsIcons::ALL),
             "labs.appearance_theme" => serde_names(&AppearanceTheme::ALL),
             "labs.dictation_style_choice" => serde_names(&DictationStyle::ALL),
+            "translate_target" => crate::app_settings::TRANSLATE_TARGETS
+                .iter()
+                .map(|target| (*target).to_owned())
+                .collect(),
             "meetings.summaries" => {
                 let all: Vec<_> = MeetingSummaries::ALL
                     .into_iter()

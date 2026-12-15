@@ -17,6 +17,7 @@ pub(super) mod screenshots;
 mod signature;
 mod stop_phrase;
 mod store;
+mod translate;
 mod voice_prompt;
 mod yolo_mode;
 
@@ -543,10 +544,40 @@ fn find_cards(ui: &Ui) -> impl Iterator<Item = Row> {
     shown(ui).into_iter().filter(|row| !row.locked)
 }
 
-pub(super) fn search_entries(
-    ui: &Ui,
-) -> impl Iterator<Item = (Lab, &'static str, Cow<'static, str>, &'static str)> {
-    find_cards(ui).map(|row| (row.lab, row.title, row.about, group::name(row.group)))
+/// A lab as settings search lists it.
+pub(super) struct SearchEntry {
+    pub(super) lab: Lab,
+    pub(super) title: &'static str,
+    pub(super) english: &'static str,
+    /// The card's English summary, which search matches as keywords.
+    pub(super) english_about: &'static str,
+    pub(super) about: Cow<'static, str>,
+    pub(super) group: &'static str,
+}
+
+pub(super) fn search_entries(ui: &Ui) -> impl Iterator<Item = SearchEntry> {
+    find_cards(ui).map(|row| SearchEntry::from(&row))
+}
+
+impl From<&Row> for SearchEntry {
+    fn from(row: &Row) -> Self {
+        let (english, english_about) = match row.lab {
+            Lab::Feature(feature) => (feature.title(), feature.summary()),
+            #[cfg(hex_capture)]
+            Lab::Annotate => (
+                "Annotate",
+                "Record your screen, draw on it, and talk over it with a shortcut",
+            ),
+        };
+        SearchEntry {
+            lab: row.lab,
+            title: row.title,
+            english,
+            english_about,
+            about: row.about.clone(),
+            group: group::name(row.group),
+        }
+    }
 }
 
 pub(super) fn reveal_card(ui: &mut Ui, lab: Lab, tx: &mut Tx) {
@@ -646,6 +677,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
+    // Every OS's window searches every setting from the top of its sidebar.
+    rows.push(row(Feature::SidebarSearch, None));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     if caps.meetings {
@@ -656,6 +689,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
+            // macOS's dictation marks its captures for the meeting track.
+            rows.push(row(Feature::MeetingExcludeDictation, None));
             rows.push(row(Feature::MeetingRadar, None));
         }
         // macOS's status item shows the elapsed time beside the mark.
@@ -666,6 +701,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // calendar read.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::CalendarMenu, Some(&CLOCK)));
+            // macOS's calendar read leaves the user's unanswered invitations out.
+            rows.push(row(Feature::HideUnansweredInvites, None));
         }
         // Windows' UI Automation reader finds the Google Meet app's window.
         if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
@@ -703,6 +740,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Every OS's output stage reads its clipboard before its own paste
     // replaces it.
     rows.push(row(Feature::ClipboardPhrase, None));
+    // macOS's Translation framework translates one hold dictation into the
+    // chosen language.
+    if caps.os == super::platform::Os::Macos && (Feature::Translate.on_this_os() || ui.is_fixture())
+    {
+        rows.push(row(Feature::Translate, Some(&LANGUAGES)));
+    }
     // Every OS's paster can press Return after its paste.
     rows.push(row(Feature::YoloMode, None));
     if matches!(
@@ -745,6 +788,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::SidedChords, Some(&KEYBOARD)));
             // macOS's shortcut machine reads it at each Toggle release.
             rows.push(row(Feature::TapOrHold, Some(&KEYBOARD)));
+            // macOS's shortcut machine tells Toggle's stopping press apart,
+            // and its audio owner skips the release tail for it.
+            rows.push(row(Feature::ToggleStopImmediately, Some(&KEYBOARD)));
             // macOS's menu-bar menu lists them.
             rows.push(row(Feature::RecentDictations, None));
             // macOS's status item hides itself while nothing records.
@@ -1226,6 +1272,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),
         Lab::Feature(Feature::Signature) => Some(signature::body(ui, p)),
         Lab::Feature(Feature::ClipboardPhrase) => Some(clipboard_phrase::body(ui, p)),
+        Lab::Feature(Feature::Translate) => Some(translate::body(ui, p, layer)),
         #[cfg(target_os = "macos")]
         Lab::Feature(Feature::HudHeight) => Some(hud_height::body(ui, p)),
         Lab::Feature(Feature::DictationStyle) => Some(

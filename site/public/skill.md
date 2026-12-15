@@ -83,6 +83,7 @@ hex vocabulary list --json                   # every term with its spellings
 hex vocabulary add OpenCode                  # a term on its own
 hex vocabulary add OpenCode --sounds-like "open code,opencoat"
 hex vocabulary add "Ada Lovelace" --sounds-like "aid a lovelace"
+hex vocabulary add Synter --sounds-like "center,sinter"   # a name that sounds like a common word
 hex vocabulary remove OpenCode
 ```
 
@@ -95,6 +96,13 @@ hex vocabulary remove OpenCode
   `final_text` for a name or word that comes out wrong the same way more than
   once. Add the right spelling as the term and the wrong ones as
   `--sounds-like`. One odd transcript is not a pattern.
+- A name can sound exactly like an ordinary word ("Synter" heard as
+  "center"). History then shows the word often, mostly in its real sense, so
+  count only the uses where the person meant the name. Hex replaces every
+  listed spelling wherever it appears, so listing "center" also turns each real
+  "center" into "Synter". List a common word only when the name comes up far
+  more than the word, and ask the person first. A spelling the person almost
+  never means ("sinter") costs little to list.
 - Say what you added. Don't remove or respell a term the person didn't name.
 - Hex has to be running: without it these exit 3 with `not-running`. Start it
   with `hex start` only if the person asks.

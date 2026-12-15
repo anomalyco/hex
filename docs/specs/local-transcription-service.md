@@ -336,7 +336,13 @@ chunks. ggml keeps the Metal weights resident for three minutes after a run;
 then macOS may compress or swap them, and the next transcription pays to
 restore them. A host that records its own audio can prepare when recording
 starts, so the restore happens while it records rather than after. The
-prewarm is skipped when the model ran in the last minute. When the app's
+prewarm is skipped when the model ran in the last minute, or in the last 4
+seconds on a discrete GPU, which can power itself down after about 8 idle
+seconds (NVIDIA Runtime D3 on hybrid laptops) and takes about 2 seconds to
+resume (#4045). A dictation re-sends its prewarm every 2 seconds while it
+records, so on a discrete GPU the model runs at least every 6 seconds however
+long the recording is, and the GPU is awake at release; elsewhere the repeats
+are skipped, and an open live stream ignores them. When the app's
 dictation model is the one requested, preparation uses it and never loads a
 second copy; if dictation is recording or transcribing, the model is already
 warm and preparation succeeds at once.

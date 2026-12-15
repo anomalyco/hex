@@ -148,6 +148,16 @@ processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
 
+On macOS 26 or later, dev builds only: `hex labs on translate` enables
+**Translate**. Assign its hold shortcut in Hex and choose a target language.
+Download both languages under System Settings → General → Language &
+Region → Translation Languages.
+Hold the shortcut to speak and release to see the original and translation.
+Hex uses the dictation model's language, or identifies it from the transcript
+when set to Auto. Escape dismisses the result and stops speech. Only Copy
+changes the clipboard. Translations stay out of History and Paste Last, and
+`dictation stop --print` cannot read them.
+
 `dictation start --mic <name>` and `toggle --mic <name>` (macOS, Labs › Pick
 the microphone from the CLI, off by default: `hex labs on dictation-mic`)
 record the dictation they start from that connected microphone, without

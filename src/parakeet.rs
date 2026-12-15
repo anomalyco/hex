@@ -12,6 +12,7 @@ use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, TimestampKind};
 
 use crate::continuation::InputActivity;
 use crate::dictation::context::ContextSnapshot;
+use crate::dictation::listener_wake::{ListenerWake, WakingSender};
 use crate::dictation::paste_last::LastDictation;
 use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::{DictationClip, correction_watch, pad_for_parakeet};
@@ -236,7 +237,7 @@ pub struct DictationWorker {
     inference_jobs: Option<SyncSender<InferenceJob>>,
     output_jobs: Option<SyncSender<OutputJob>>,
     events: Receiver<WorkerEvent>,
-    event_sender: mpsc::Sender<WorkerEvent>,
+    event_sender: WakingSender<WorkerEvent>,
     state: Arc<Mutex<WorkerState>>,
     inference_worker: Option<thread::JoinHandle<()>>,
     processor_workers: Vec<thread::JoinHandle<()>>,
@@ -275,6 +276,7 @@ impl DictationWorker {
         activity: InputActivity,
         transformations: Arc<crate::personal_commands::TransformationClient>,
         history: Option<History>,
+        wake: ListenerWake,
     ) -> Self {
         const PROCESSOR_WORKERS: usize = 2;
         // Admission caps accepted jobs, so a submitted job always has a slot.
@@ -282,7 +284,10 @@ impl DictationWorker {
             mpsc::sync_channel::<InferenceJob>(MAX_PENDING_OUTPUTS);
         let (processor_jobs, processor_receiver) = mpsc::sync_channel::<ProcessorJob>(4);
         let (output_jobs, output_receiver) = mpsc::sync_channel::<OutputJob>(8);
+        // Every event wakes the listener's idle wait, so a finished job's
+        // paste reaches the HUD without waiting out that sleep (#4021).
         let (event_sender, events) = mpsc::channel();
+        let event_sender = WakingSender::new(event_sender, wake);
         let state = Arc::new(Mutex::new(WorkerState::default()));
 
         let (_, selection) = crate::app_settings::transcription_selection();
@@ -413,7 +418,8 @@ impl DictationWorker {
     }
 
     /// Like a paste, but the transcript (processed unless `raw`) goes to
-    /// `print`.
+    /// `print`. A translation reply gets raw trimmed words, with no processing
+    /// or other output side effects.
     pub fn transcribe_printed(
         &self,
         clip: DictationClip,
@@ -422,12 +428,28 @@ impl DictationWorker {
         context: ContextSnapshot,
         stop_phrase: Option<String>,
     ) -> Result<DictationJobId, &'static str> {
-        let target = if raw {
+        let translation = if let crate::control::PrintReply::Translation(id) = &print {
+            crate::translate::released(*id);
+            Some(*id)
+        } else {
+            None
+        };
+        let target = if translation.is_some() {
+            TranscriptionTarget::Translate
+        } else if raw {
             TranscriptionTarget::RawPrint
         } else {
             TranscriptionTarget::Print
         };
-        self.submit(clip, target, context, Some(print), stop_phrase, None)
+        match self.submit(clip, target, context, Some(print), stop_phrase, None) {
+            Ok(job) => Ok(job),
+            Err(error) => {
+                if let Some(id) = translation {
+                    crate::translate::transcript(id, crate::control::PrintedTranscript::NoSpeech);
+                }
+                Err(error)
+            }
+        }
     }
 
     fn submit(
@@ -494,14 +516,16 @@ impl DictationWorker {
         // it, so its copy is made here, and only when one of them is on. Their
         // own work runs once inference is dispatched: nothing a person waits on
         // sits between the release and the model.
-        let keep_recording =
-            !matches!(target, TranscriptionTarget::Service) && crate::labs::keep_recordings();
+        let may_retain_audio = target.may_retain_audio();
+        let keep_recording = may_retain_audio
+            && !matches!(target, TranscriptionTarget::Service)
+            && crate::labs::keep_recordings();
         let paste_audio = matches!(
             target,
             TranscriptionTarget::Paste | TranscriptionTarget::RawPaste
         ) && crate::labs::paste_dictation_audio()
             && crate::paste::audio_fits_wav_cap(samples.len());
-        let retain_audio = crate::dictation::diagnostics::enabled();
+        let retain_audio = may_retain_audio && crate::dictation::diagnostics::enabled();
         let copied = (keep_recording || paste_audio || retain_audio).then(|| samples.clone());
         let prepare_ms = submitted_at.elapsed().as_millis();
         let offline = Box::new(move |model: &mut WarmTranscriber, samples: Vec<f32>| {
@@ -721,7 +745,7 @@ fn run_output_worker(
     activity: InputActivity,
     history: Option<History>,
     state: &Mutex<WorkerState>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
 ) {
     let mut paster = Paster::new(activity);
     let mut last_transcript = None;
@@ -806,7 +830,7 @@ fn run_output_worker(
 fn run_processor_worker(
     jobs: &Mutex<Receiver<ProcessorJob>>,
     output: &SyncSender<OutputJob>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
     transformations: &crate::personal_commands::TransformationClient,
 ) {
     loop {
@@ -914,7 +938,7 @@ fn run_inference_worker(
     jobs: Receiver<InferenceJob>,
     processor_jobs: &SyncSender<ProcessorJob>,
     output: &SyncSender<OutputJob>,
-    events: &mpsc::Sender<WorkerEvent>,
+    events: &WakingSender<WorkerEvent>,
 ) {
     while let Ok(mut job) = jobs.recv() {
         let _busy = DictationInference::begin();
@@ -1202,14 +1226,19 @@ impl Parakeet {
         Ok(parakeet)
     }
 
-    /// Streams decode like offline runs, at segment timestamps: only the text
-    /// of a stream is used.
+    /// Streams decode like untimed offline runs, at segment timestamps: only
+    /// the text of a stream is used.
     fn stream_run_options(&self) -> RunOptions {
+        self.text_run_options()
+    }
+
+    /// [`Self::options`] for a run whose caller keeps only the text and the
+    /// detected language. Word timings cost a model such as Cohere Transcribe
+    /// 2 an extra alignment pass that such a run throws away (#4018); timed
+    /// runs keep [`Self::options`] unchanged.
+    fn text_run_options(&self) -> RunOptions {
         RunOptions {
-            timestamps: match self.options.timestamps {
-                TimestampKind::Word | TimestampKind::Token => TimestampKind::Segment,
-                timestamps => timestamps,
-            },
+            timestamps: text_timestamps(self.options.timestamps),
             ..self.options.clone()
         }
     }
@@ -1349,7 +1378,8 @@ impl Parakeet {
     /// them out, and the next run pays to bring them back. A prewarm pays that
     /// before the audio arrives, and is skipped right after another run.
     pub(crate) fn prewarm(&mut self) -> Result<()> {
-        if self.session.ran_recently() {
+        // Apple silicon has no discrete GPU to power down between runs.
+        if self.session.ran_recently(false) {
             return Ok(());
         }
         let started = Instant::now();
@@ -1412,7 +1442,7 @@ impl Parakeet {
         samples: &[f32],
     ) -> Result<crate::transcription::Heard> {
         self.session
-            .transcribe_chunked(samples, &self.options, self.max_audio_samples)
+            .transcribe_chunked(samples, &self.text_run_options(), self.max_audio_samples)
     }
 
     /// [`Self::transcribe`] with the model's own segment and word times,
@@ -1456,6 +1486,15 @@ impl Parakeet {
     }
 }
 
+/// The timestamps a text-only run asks for: segments instead of word or
+/// token timings, which only a timed caller reads.
+fn text_timestamps(timestamps: TimestampKind) -> TimestampKind {
+    match timestamps {
+        TimestampKind::Word | TimestampKind::Token => TimestampKind::Segment,
+        timestamps => timestamps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1465,6 +1504,19 @@ mod tests {
     use super::*;
 
     use crate::dictation::resample_for_parakeet;
+
+    #[test]
+    fn text_only_runs_skip_word_alignment() {
+        for (asked, text_only) in [
+            (TimestampKind::Word, TimestampKind::Segment),
+            (TimestampKind::Token, TimestampKind::Segment),
+            (TimestampKind::Segment, TimestampKind::Segment),
+            (TimestampKind::Auto, TimestampKind::Auto),
+            (TimestampKind::None, TimestampKind::None),
+        ] {
+            assert!(text_timestamps(asked) == text_only);
+        }
+    }
 
     fn processing_job(target: TranscriptionTarget) -> ProcessorJob {
         ProcessorJob {
@@ -1703,6 +1755,76 @@ mod tests {
     }
 
     #[test]
+    fn translation_answers_private_sink_once_for_raw_trimmed_silent_and_failed_text() {
+        let crate::dictation::modes::output::PreparedTranscript::Ready(text) =
+            crate::dictation::modes::output::prepare_transcript(
+                "  raw words  \n".into(),
+                None,
+                TranscriptionTarget::Translate,
+            )
+        else {
+            panic!("translation was not ready");
+        };
+        let completed = |text: &str| CompletedTranscript {
+            raw: text.into(),
+            text: text.into(),
+            nothing: false,
+            application: None,
+            bundle_name: None,
+            return_to: None,
+            timings: processing_job(TranscriptionTarget::Translate).timings,
+            processing: None,
+            recording: None,
+            paste_audio: None,
+        };
+        let cases = [
+            (
+                Ok(completed(&text)),
+                crate::control::PrintedTranscript::Text("raw words".into()),
+            ),
+            (
+                Ok(completed("")),
+                crate::control::PrintedTranscript::NoSpeech,
+            ),
+            (
+                Err("transcription failed".into()),
+                crate::control::PrintedTranscript::Failed("transcription failed".into()),
+            ),
+        ];
+        for (result, expected) in cases {
+            let (reply, printed) = crate::control::PrintReply::channel();
+            let control = Arc::new(JobControl {
+                print: Mutex::new(Some(reply)),
+            });
+            let mut last = Some(LastDictation::new("older".into(), false));
+            let event = finish_output(
+                OutputJob::Completed {
+                    ticket: OutputTicket::for_test(1),
+                    job_id: DictationJobId(1),
+                    control,
+                    target: TranscriptionTarget::Translate,
+                    result: Box::new(result),
+                },
+                &mut |text, _, _| panic!("translation pasted {text}"),
+                &mut last,
+                None,
+                &mut PendingSend::default(),
+            );
+            assert!(matches!(
+                event,
+                WorkerEvent::Completed {
+                    target: TranscriptionTarget::Translate,
+                    ..
+                }
+            ));
+            assert_eq!(printed.try_recv(), Ok(expected));
+            assert!(printed.try_recv().is_err());
+            assert_eq!(last.as_ref().map(LastDictation::text), Some("older"));
+        }
+        assert!(!TranscriptionTarget::Translate.may_retain_audio());
+    }
+
+    #[test]
     fn paste_last_reinserts_a_signed_dictation_standalone() {
         for (signed, expected) in [(true, "standalone"), (false, "continue")] {
             let mut last_transcript = Some(LastDictation::new(
@@ -1895,6 +2017,7 @@ mod tests {
     fn ordered_waiting_outputs_remain_bounded_after_channel_drain() {
         let (output_sender, output_receiver) = mpsc::sync_channel(1);
         let (event_sender, events) = mpsc::channel();
+        let event_sender = WakingSender::new(event_sender, ListenerWake::default());
         let worker = DictationWorker {
             engine: None,
             inference_jobs: None,

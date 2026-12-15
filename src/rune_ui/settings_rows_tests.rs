@@ -83,10 +83,6 @@ fn focused(rt: &Runtime<Ui>) -> String {
         .unwrap_or_default()
 }
 
-fn texts(rt: &Runtime<Ui>) -> Vec<String> {
-    rt.elements().into_iter().filter_map(|e| e.text).collect()
-}
-
 #[test]
 fn headings_sit_on_their_groups_edge_in_the_figma_type() {
     let rt = runtime("mac-settings-rows", TALL);
@@ -177,8 +173,13 @@ fn search_finds_general_rows_by_the_labs_names_and_groups() {
         tap(&mut rt, "find-settings");
         press(&mut rt, Key::Text(query.into()));
         settle(&mut rt);
+        // The palette groups results under their pane and puts the section
+        // beside the title; the row's name reads the whole path.
+        let name = format!("{query}, {path}");
         assert!(
-            texts(&rt).iter().any(|text| text == path),
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some(name.as_str())),
             "{query}: {path}"
         );
         press(&mut rt, Key::Enter);

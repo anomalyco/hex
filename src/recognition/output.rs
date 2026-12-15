@@ -7,7 +7,7 @@ use color_eyre::Result;
 
 use crate::audio::CaptureInstant;
 use crate::desktop::events::{DictationPhase, EventLog, VoiceEvent, VoiceState, now_ms};
-use crate::dictation::audio::DictationAudio;
+use crate::dictation::audio::{DictationAudio, FinishTail};
 use crate::dictation::context::ContextSnapshot;
 use crate::dictation::indicator::DictationIndicatorEvent;
 use crate::dictation::{DictationClip, Finish};
@@ -37,11 +37,15 @@ pub(super) fn interrupted_dictation(
     let mut silent = false;
     if let Some((clip, context)) = salvaged {
         let reply = print.take();
+        let retain_diagnostics = !reply
+            .as_ref()
+            .is_some_and(crate::control::PrintReply::is_translation);
         let submit = |clip| match reply {
             Some(reply) => worker.transcribe_printed(clip, reply, raw, context, None),
             None => worker.transcribe(clip, target, context, None),
         };
-        if salvage_dictation(clip, submit, device, events, indicator)?.is_some() {
+        if salvage_dictation(clip, retain_diagnostics, submit, device, events, indicator)?.is_some()
+        {
             // The capture ended with a job, not a failure: the HUD keeps
             // transcribing until the copy completes.
             return super::emit_engine_state(events, false, worker, device);
@@ -76,13 +80,16 @@ pub(super) fn interrupted_dictation(
 /// caller keeps the previous microphone-loss failure for it.
 pub(super) fn salvage_dictation(
     clip: DictationClip,
+    retain_diagnostics: bool,
     submit: impl FnOnce(DictationClip) -> Result<DictationJobId, &'static str>,
     device: &str,
     events: &mut EventLog,
     indicator: DictationSink<'_>,
 ) -> Result<Option<FinishResult>> {
     if clip.is_near_silent() {
-        crate::dictation::diagnostics::persist_near_silent(&clip.into_transcription_samples());
+        if retain_diagnostics {
+            crate::dictation::diagnostics::persist_near_silent(&clip.into_transcription_samples());
+        }
         return Ok(None);
     }
     submit_dictation(clip, submit, true, device, events, indicator).map(Some)
@@ -92,7 +99,7 @@ pub(super) fn salvage_dictation(
 pub(super) fn finish_dictation(
     capture: &DictationAudio,
     ended_at: CaptureInstant,
-    tail: Duration,
+    tail: FinishTail,
     worker: &DictationWorker,
     target: TranscriptionTarget,
     context: &ContextSnapshot,
@@ -105,6 +112,7 @@ pub(super) fn finish_dictation(
         capture,
         ended_at,
         tail,
+        target.may_retain_audio(),
         |clip, salvaged| {
             let target = match target {
                 TranscriptionTarget::Paste if salvaged => TranscriptionTarget::CopyOnlyPaste,
@@ -136,10 +144,12 @@ fn release_instant(at: CaptureInstant) -> Instant {
 
 /// Finishes the capture and hands its clip to `submit`, which is told
 /// whether the microphone cut the capture short.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_dictation_with(
     capture: &DictationAudio,
     ended_at: CaptureInstant,
-    tail: Duration,
+    tail: FinishTail,
+    retain_diagnostics: bool,
     submit: impl FnOnce(DictationClip, bool) -> Result<DictationJobId, &'static str>,
     device: &str,
     events: &mut EventLog,
@@ -166,16 +176,19 @@ pub(super) fn finish_dictation_with(
             return Ok(match finish {
                 Finish::Discard => FinishResult::Discarded,
                 Finish::Transcribe(clip) => {
-                    crate::dictation::diagnostics::persist_near_silent(
-                        &clip.into_transcription_samples(),
-                    );
+                    if retain_diagnostics {
+                        crate::dictation::diagnostics::persist_near_silent(
+                            &clip.into_transcription_samples(),
+                        );
+                    }
                     FinishResult::Silent
                 }
             });
         }
     };
-    // The audio owner already announced a release with a tail.
-    if tail.is_zero() {
+    // The audio owner already announced a release with a tail, or one that
+    // stopped immediately.
+    if tail == FinishTail::After(Duration::ZERO) {
         feedback::play(Tone::DictationStop);
     }
     submit_dictation(

@@ -156,8 +156,24 @@ pub(super) fn place_capsule(
     dy: f32,
 ) {
     let (edge, margin, align, inset) = corner_placement(corner, dx, dy);
+    handle.set_exclusive_zone(exclusive_zone(edge));
     handle.place(edge, margin);
     handle.set_align(align, inset);
+}
+
+/// How a capsule's Wayland layer surface treats bars that reserve its edge
+/// (ignored elsewhere). On the top edge it measures from the output's true
+/// top, past any such bar, as Annotate's capsule does: the overlay dock
+/// clears surfaces by the margins they ask for, so every surface that clears
+/// another on an edge must be measured in the same frame, or Annotate's
+/// capsule, dropped below a meeting capsule, lands a bar's height too high
+/// and overlaps it. The bottom edge holds no such pair, so the capsule keeps
+/// clear of a bottom bar there.
+fn exclusive_zone(edge: ScreenEdge) -> rune::ExclusiveZone {
+    match edge {
+        ScreenEdge::Top => rune::ExclusiveZone::Ignore,
+        _ => rune::ExclusiveZone::Auto,
+    }
 }
 
 /// Pins a capsule's window to the display `display` names; `None` is the

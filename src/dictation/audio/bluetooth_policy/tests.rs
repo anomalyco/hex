@@ -8,6 +8,7 @@ use crate::audio::recording_environment::{Effect, RecordingEnvironmentController
 use crate::audio::{
     AudioInput, CaptureInstant, Opened, RecoveringAudioInput, RecoveringAudioInputEvent, Transport,
 };
+use crate::dictation::listener_wake::ListenerWake;
 use crate::dictation::{MINIMUM_HOLD_DURATION, POST_RELEASE_TAIL};
 use crate::suppression::PendingInputEvents;
 
@@ -86,6 +87,7 @@ fn owner_with_transport(
         PendingInputEvents::default(),
         false,
         None,
+        ListenerWake::default(),
     );
     std::mem::forget(opened);
     audio.state.recovering.store(false, Ordering::Release);
@@ -138,6 +140,7 @@ fn bluetooth_input_starts_closed_while_idle_and_opens_on_press() {
         PendingInputEvents::default(),
         false,
         None,
+        ListenerWake::default(),
     );
     let now = Instant::now();
     owner.reconcile_input_at(now);
@@ -591,6 +594,7 @@ fn keep_bluetooth_mic_warm_backs_off_cleanly_on_open_failed_instead_of_spinning(
         PendingInputEvents::default(),
         false,
         None,
+        ListenerWake::default(),
     );
     owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
 
@@ -662,6 +666,7 @@ fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
         PendingInputEvents::default(),
         false,
         None,
+        ListenerWake::default(),
     )
     .unwrap();
     assert!(!audio.is_open());

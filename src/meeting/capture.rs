@@ -64,7 +64,7 @@ impl PacketSink {
     }
 
     pub(super) fn send(&self, sample_rate: u32, samples: Vec<f32>, pts_us: Option<i64>) {
-        self.send_samples(sample_rate, samples, pts_us, microphone_muted());
+        self.send_samples(sample_rate, samples, pts_us, microphone_left_out());
     }
 
     /// [`Self::send`] for silence a source synthesizes while its chosen
@@ -76,7 +76,7 @@ impl PacketSink {
     /// hold the watch still.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) fn send_synthesized_silence(&self, sample_rate: u32, samples: Vec<f32>) {
-        self.deliver(sample_rate, samples, None, microphone_muted(), false);
+        self.deliver(sample_rate, samples, None, microphone_left_out(), false);
     }
 
     /// [`Self::send`] with the microphone's mute given, so a test holds it
@@ -95,7 +95,7 @@ impl PacketSink {
             sample_rate,
             samples,
             None,
-            microphone_muted(),
+            microphone_left_out(),
             true,
             arrival_us,
             resumed,
@@ -120,7 +120,7 @@ impl PacketSink {
             sample_rate,
             samples,
             None,
-            microphone_muted(),
+            microphone_left_out(),
             true,
             arrival_us,
             resumed,
@@ -211,6 +211,35 @@ static MICROPHONE_MUTED: AtomicBool = AtomicBool::new(false);
 /// on. Turning the lab off therefore restores audio without stopping.
 pub fn microphone_muted() -> bool {
     MICROPHONE_MUTED.load(Ordering::Relaxed) && crate::labs::meeting_microphone_mute()
+}
+
+/// Whether each microphone packet arriving now goes silent: muted by hand,
+/// or (Labs › Leave dictation out of meetings) a dictation is capturing.
+/// Neither touches the other, so a hand mute outlasts the dictation.
+fn microphone_left_out() -> bool {
+    leaves_out_microphone(
+        microphone_muted(),
+        crate::labs::meeting_exclude_dictation(),
+        dictation_capturing,
+    )
+}
+
+fn leaves_out_microphone(
+    muted: bool,
+    exclude_dictation: bool,
+    dictating: impl FnOnce() -> bool,
+) -> bool {
+    muted || (exclude_dictation && dictating())
+}
+
+/// A dictation capture from its press until its clip is submitted or
+/// cancelled (macOS; other OSes never turn the lab on).
+fn dictation_capturing() -> bool {
+    #[cfg(target_os = "macos")]
+    let capturing = crate::audio::recording_environment::capture_active();
+    #[cfg(not(target_os = "macos"))]
+    let capturing = false;
+    capturing
 }
 
 /// Sets the microphone's switch for the recording under way; the controller
@@ -1620,6 +1649,24 @@ mod tests {
         assert_eq!(unmuted.samples, vec![0.5, -0.25, 0.125]);
         let call = receiver.try_recv().expect("the system track sent");
         assert_eq!(call.samples, vec![0.25, 0.5], "the call keeps recording");
+    }
+
+    /// Labs › Leave dictation out of meetings: a dictation silences the
+    /// microphone only with the lab on, and a hand mute stays whether or not
+    /// anyone dictates.
+    #[test]
+    fn dictation_leaves_the_microphone_out_only_with_its_lab() {
+        assert!(leaves_out_microphone(false, true, || true));
+        assert!(!leaves_out_microphone(false, true, || false));
+        assert!(
+            !leaves_out_microphone(false, false, || true),
+            "with the lab off, dictation records as before"
+        );
+        assert!(
+            leaves_out_microphone(true, true, || false),
+            "a hand mute stays"
+        );
+        assert!(leaves_out_microphone(true, false, || false));
     }
 
     /// Serializes the tests that move the process-wide microphone switch, so
