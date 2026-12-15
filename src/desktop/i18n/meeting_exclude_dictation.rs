@@ -10,7 +10,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Leave dictation out of meetings", "Exclure la dictée des réunions"),
+    (
+        "Leave dictation out of meetings",
+        "Exclure la dictée des réunions",
+    ),
     (
         "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
         "Pendant l’enregistrement d’une réunion, Hex laisse de côté votre micro pendant que vous dictez. Le son de l’appel continue d’être enregistré.",
@@ -18,7 +21,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Leave dictation out of meetings", "Deixar o ditado fora das reuniões"),
+    (
+        "Leave dictation out of meetings",
+        "Deixar o ditado fora das reuniões",
+    ),
     (
         "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
         "Enquanto uma reunião é gravada, o Hex deixa seu microfone de fora enquanto você dita. O áudio da chamada continua sendo gravado.",
@@ -26,7 +32,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Leave dictation out of meetings", "Не включать диктовку в запись встреч"),
+    (
+        "Leave dictation out of meetings",
+        "Не включать диктовку в запись встреч",
+    ),
     (
         "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
         "Во время записи встречи Hex не включает ваш микрофон в запись, пока вы диктуете. Звук звонка продолжает записываться.",
@@ -34,7 +43,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Leave dictation out of meetings", "Diktálás kihagyása a megbeszélésekből"),
+    (
+        "Leave dictation out of meetings",
+        "Diktálás kihagyása a megbeszélésekből",
+    ),
     (
         "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
         "Megbeszélés rögzítése közben a Hex kihagyja a mikrofonodat, amíg diktálsz. A hívás hangja továbbra is rögzül.",
@@ -42,7 +54,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Leave dictation out of meetings", "Dikteyi toplantılardan hariç tut"),
+    (
+        "Leave dictation out of meetings",
+        "Dikteyi toplantılardan hariç tut",
+    ),
     (
         "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
         "Bir toplantı kaydedilirken Hex, siz dikte ederken mikrofonunuzu kayda dahil etmez. Aramanın sesi kaydedilmeye devam eder.",

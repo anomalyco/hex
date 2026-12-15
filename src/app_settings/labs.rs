@@ -153,6 +153,10 @@ pub struct LabsSettings {
     /// in Toggle: a held Hold capture and a double-tap lock take it too
     /// (every OS; Labs › Cancel in any mode).
     pub cancel_any_mode: bool,
+    /// The cancel shortcut discards a long dictation on its first press,
+    /// instead of asking for a second press after 5 seconds (every OS; Labs
+    /// › Cancel long dictations at once, issue 4041).
+    pub cancel_long_at_once: bool,
     /// The engine unloads the speech model after `unload_idle_minutes` (1, 5, 15 default, 30, 60) unused (issue 442).
     pub unload_idle: bool,
     pub unload_idle_minutes: u32,
@@ -710,6 +714,7 @@ impl Default for LabsSettings {
             cursor_context: false,
             mouse_shortcuts: false,
             cancel_any_mode: false,
+            cancel_long_at_once: false,
             unload_idle: false,
             unload_idle_minutes: 15,
             keep_microphone_open: false,

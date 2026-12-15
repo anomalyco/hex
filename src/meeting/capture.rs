@@ -1662,7 +1662,10 @@ mod tests {
             !leaves_out_microphone(false, false, || true),
             "with the lab off, dictation records as before"
         );
-        assert!(leaves_out_microphone(true, true, || false), "a hand mute stays");
+        assert!(
+            leaves_out_microphone(true, true, || false),
+            "a hand mute stays"
+        );
         assert!(leaves_out_microphone(true, false, || false));
     }
 

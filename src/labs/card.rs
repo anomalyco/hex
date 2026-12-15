@@ -135,6 +135,7 @@ impl Feature {
             Self::SidebarSearch => "Inline settings search in sidebar",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+            Self::CancelLongAtOnce => "Cancel long dictations at once",
         }
     }
 
@@ -514,6 +515,9 @@ impl Feature {
             }
             Self::MeetingExcludeDictation => {
                 "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
+            }
+            Self::CancelLongAtOnce => {
+                "The Cancel shortcut discards a dictation on the first press, even after 5 seconds, without asking you to press again."
             }
         }
     }

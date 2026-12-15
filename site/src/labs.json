@@ -1348,6 +1348,19 @@
       ],
       "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
       "title": "Leave dictation out of meetings"
+    },
+    {
+      "added": "2026-12-15",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "cancel-long-at-once",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "The Cancel shortcut discards a dictation on the first press, even after 5 seconds, without asking you to press again.",
+      "title": "Cancel long dictations at once"
     }
   ]
 }
