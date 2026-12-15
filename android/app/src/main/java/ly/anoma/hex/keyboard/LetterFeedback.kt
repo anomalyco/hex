@@ -213,9 +213,9 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
 
         // Gboard's symbols on the second and third letter rows, the same the ?123 page draws there, keyed
         // by letter so every layout keeps them wherever it draws that letter. A row-1 letter with none of
-        // its own keeps the digit Hex already offers.
+        // its own keeps the digit Hex already offers. Español's tenth home-row key, ñ, holds Gboard's /.
         private val letterSymbols = mapOf('a' to '@', 's' to '#', 'd' to '$', 'f' to '_', 'g' to '&',
-            'h' to '-', 'j' to '+', 'k' to '(', 'l' to ')', 'z' to '*', 'x' to '"', 'c' to '\'',
+            'h' to '-', 'j' to '+', 'k' to '(', 'l' to ')', 'ñ' to '/', 'z' to '*', 'x' to '"', 'c' to '\'',
             'v' to ':', 'b' to ';', 'n' to '!', 'm' to '?')
         // Gboard's top row, which the number row leaves without digits. Keyed by letter too, but offered
         // only while the letter is drawn on row 1, so AZERTY's q/w and QWERTZ's y keep none where their
