@@ -23,6 +23,7 @@ fn staging_places_and_opens_without_an_extra_follow_poll() {
             Mode::Area,
             "Full screen",
             unified.then(|| sample_bar(Purpose::Shot, true)),
+            Vec::new(),
             &mut tx,
         );
         assert_eq!(s.session_id, 7);
@@ -87,7 +88,6 @@ pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
         act: noop,
         timer_seconds: 0,
         timer_armed: false,
-        freeze_display: None,
     }
 }
 

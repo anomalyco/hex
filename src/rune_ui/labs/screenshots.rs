@@ -827,8 +827,9 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     tap(&mut rt, "screenshot-window-transparent");
     assert!(!rt.state.settings.screenshots.window_wallpaper);
 
-    tap(&mut rt, "screenshot-freeze-screen");
     assert!(rt.state.settings.screenshots.freeze_screen);
+    tap(&mut rt, "screenshot-freeze-screen");
+    assert!(!rt.state.settings.screenshots.freeze_screen);
     tap(&mut rt, "screenshot-window-shadow");
     assert!(rt.state.settings.screenshots.window_shadow);
 }

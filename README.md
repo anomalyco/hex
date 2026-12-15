@@ -43,7 +43,10 @@ it pastes.
   thumbnail and History entry, so paste the image directly instead of
   opening it in the editor. For window shots, choose a wallpaper or transparent
   background, padding and shadow. Use PNG to keep transparency.
-  Freeze the screen to select an area or full display from a still frame.
+  Area and full-display shots freeze the screens before the picker opens,
+  so you can select a tooltip or an open menu. Window shots capture just
+  the selected window when you click. In dev builds, turn off **Freeze
+  screen** to capture the live display at selection time instead.
   Shots are instant unless you click the timer in the picker. It counts
   down after selection, then captures the live screen. Press Escape to
   cancel. Under **Capture → Screenshots**, set **Timer delay** to 2s

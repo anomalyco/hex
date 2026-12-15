@@ -259,7 +259,18 @@ fn open_picker(
             }
             return;
         }
-        unified::stage_session(id, opened, fast_path);
+        // A unified session can switch from Record to a still at any time.
+        // Keep FRONT in PickerAsking (Escape cancels) through the last frame.
+        let still = crate::app_settings::screenshot_settings().for_still();
+        let unified = crate::labs::unified_capture();
+        let stage = move |desktop| {
+            unified::stage_session(id, opened, fast_path, still.timer_seconds, desktop);
+        };
+        if still.freeze_screen && (unified || !record) {
+            freeze::open(id, move |desktop| stage(Some(desktop)));
+        } else {
+            stage(None);
+        }
     };
     let opened = permission::open(
         verified,
@@ -421,7 +432,6 @@ pub(super) fn show_mode(id: u64, mode: Mode) {
 }
 
 pub(super) fn close_session(id: u64) {
-    freeze::cancel(id);
     if let Some(overlays) = OVERLAYS.get() {
         overlays.picker.close_session(id);
     }
@@ -437,6 +447,7 @@ fn picked(action: Action) {
         let mut state = front();
         let was_unified = state.is_unified();
         let timing = state.timing();
+        let frozen = state.frozen_pick(target);
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
@@ -444,11 +455,6 @@ fn picked(action: Action) {
         if was_unified {
             unified::dock(None);
         }
-        let frozen = if timing == picker::Timing::Frozen {
-            freeze::take(id, target)
-        } else {
-            None
-        };
         close_session(id);
         (purpose, timing, frozen)
     };
@@ -459,20 +465,8 @@ fn finish_pick(
     purpose: picker::Purpose,
     target: CaptureTarget,
     timing: picker::Timing,
-    frozen: Option<freeze::Pending>,
+    frozen: Option<freeze::Desktop>,
 ) {
-    if timing == picker::Timing::Frozen
-        && matches!(
-            target,
-            CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
-        )
-        && frozen.is_none()
-    {
-        // An early Return can beat display placement. Don't silently take a
-        // live frame when the user asked to freeze the screen.
-        crate::feedback::play(crate::feedback::Tone::Error);
-        return;
-    }
     if purpose == picker::Purpose::Text {
         take::copy_text(target, frozen);
         return;
@@ -524,7 +518,7 @@ fn shoot(target: CaptureTarget, started: std::time::Instant) {
 fn shoot_frame(
     target: CaptureTarget,
     started: std::time::Instant,
-    frozen: Option<freeze::Pending>,
+    frozen: Option<freeze::Desktop>,
 ) {
     match take::take(target, started, frozen) {
         Ok(_) => {}

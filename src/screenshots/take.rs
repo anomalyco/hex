@@ -14,10 +14,10 @@ fn ms(start: Instant) -> f64 {
 fn pixels(
     target: CaptureTarget,
     shot: &Shot,
-    frozen: Option<super::freeze::Pending>,
+    frozen: Option<super::freeze::Desktop>,
 ) -> anyhow::Result<(capture_core::Image, f64)> {
-    if let Some(pending) = frozen {
-        return pending.resolve(shot.display_id, shot.display_frame, target);
+    if let Some(desktop) = frozen {
+        return desktop.resolve(shot.display_id, shot.display_frame, target);
     }
     Ok(match target {
         // Direct region capture fits a fractional selection into an even-sized
@@ -49,7 +49,7 @@ fn pixels(
 
 /// Text selections never enter the file, card, or history paths. A later copy
 /// (including another screenshot) wins if recognition is still running.
-pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Pending>) {
+pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Desktop>) {
     use crate::desktop::i18n::tr;
     use crate::rune_ui::live_text::show_notice;
     use objc2_app_kit::NSPasteboard;
@@ -123,7 +123,7 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<super::freeze::Pen
 pub(super) fn take(
     target: CaptureTarget,
     started: Instant,
-    frozen: Option<super::freeze::Pending>,
+    frozen: Option<super::freeze::Desktop>,
 ) -> anyhow::Result<Option<std::path::PathBuf>> {
     let at = Instant::now();
     let shot = source(target)?;

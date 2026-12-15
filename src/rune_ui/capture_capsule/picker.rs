@@ -501,11 +501,8 @@ pub(crate) struct PickerState {
     /// What the capsule picks; `None` closes the picker.
     want: Option<Mode>,
     aim: Option<Aim>,
-    /// The display a still shot froze at open, drawn behind Area and Full
-    /// screen picks.
-    frozen: Option<frozen::FrozenDisplay>,
-    /// Capture token of the latest freeze request; stale deliveries never draw.
-    freeze_token: u64,
+    /// The opening frames, shared with export for this picker session.
+    frozen: Vec<FrozenDisplay>,
     scene: Scene,
     /// Where an empty target closes onto, and grows from.
     rest: [f32; 2],
@@ -547,8 +544,7 @@ impl PickerState {
         Self {
             want: None,
             aim: None,
-            frozen: None,
-            freeze_token: 0,
+            frozen: Vec::new(),
             scene: Scene::default(),
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
@@ -619,16 +615,22 @@ impl PickerState {
     /// area or the whole screen, on the display that froze.
     pub(super) fn frozen_display(&self) -> Option<&frozen::FrozenDisplay> {
         let aim = self.aim.as_ref()?;
-        let bar = self.unified.as_ref()?;
-        let frozen = self.frozen.as_ref()?;
-        (frozen::shown(
-            aim.mode,
-            bar.purpose,
-            bar.timer_armed,
-            aim.display_id,
-            frozen.display_id,
-        ) && frozen.matches(aim.display))
-        .then_some(frozen)
+        let (purpose, armed) = self
+            .unified
+            .as_ref()
+            .map_or((unified::Purpose::Shot, false), |bar| {
+                (bar.shown_purpose(), bar.timer_armed)
+            });
+        // Window mode falls back to a full-display shot over the desktop.
+        let mode = if aim.mode == Mode::Window && aim.hovered().is_none() {
+            Mode::Screen
+        } else {
+            aim.mode
+        };
+        self.frozen.iter().find(|frame| {
+            frozen::shown(mode, purpose, armed, aim.display_id, frame.display_id)
+                && frame.matches(aim.display)
+        })
     }
 
     /// Moves the scene to the aim. True when it changed.
@@ -822,14 +824,6 @@ impl PickerState {
         if !fresh {
             return false;
         }
-        if self
-            .frozen
-            .as_ref()
-            .is_some_and(|frozen| Some(frozen.display_id) != display_id || !frozen.matches(display))
-        {
-            self.frozen = None;
-            self.freeze_token = 0;
-        }
         // Windows listed at another display's scale are in other points.
         let windows = self
             .aim
@@ -879,7 +873,6 @@ impl PickerState {
         } else {
             Lifecycle::Opening
         };
-        self.request_freeze();
         self.looked = self.now;
         tx.instant();
         tx.wake_after(Duration::ZERO);
@@ -931,6 +924,11 @@ impl PickerState {
             .as_ref()
             .map(|aim| aim.mode)
             .filter(|_| self.lifecycle.keeps_mode());
+        // A classic open can be cancelled before the first placement poll,
+        // when both want and have are already None.
+        if want.is_none() {
+            self.frozen.clear();
+        }
         if want == have {
             return false;
         }
@@ -940,8 +938,6 @@ impl PickerState {
                 if let Some(overlay) = &self.overlay {
                     overlay.set_input(OverlayInput::None);
                 }
-                self.frozen = None;
-                self.freeze_token = 0;
                 self.clear_shared();
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));
