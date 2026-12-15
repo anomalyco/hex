@@ -3,8 +3,8 @@
 //! shot is framed. These show on the Screenshots pane in dev builds, never on
 //! the Labs card or a stable build.
 
-use rune::{Cursor, El, col, el, icon, row, text};
-use rune_theme_opencode::icons::{CHECK, CHEVRON_GRABBER_VERTICAL};
+use rune::{Align, Color, Cursor, El, Shadow, col, el, icon, row, text};
+use rune_theme_opencode::icons::{CHECK_SMALL, CHEVRON_GRABBER_VERTICAL};
 
 use crate::app_settings::{SCREENSHOT_TIMER_SECONDS, ScreenshotFormat};
 use crate::desktop::i18n::{tr, tr_fill};
@@ -12,14 +12,29 @@ use crate::rune_ui::Ui;
 use crate::rune_ui::controls::{Paint, segmented, setting_row, toggle_row, value_button};
 use crate::rune_ui::lists::inline_slider;
 
-/// A preview choice's frame, the same size for both window backgrounds.
-const PREVIEW_W: f32 = 116.0;
-const PREVIEW_H: f32 = 64.0;
-/// The mini window drawn in each preview, centred with room for its shadow.
-const WINDOW_W: f32 = 68.0;
-const WINDOW_H: f32 = 42.0;
+/// Each background choice card's width, matching OpenCode Desktop's mode cards.
+const CARD_W: f32 = 128.0;
+/// Space between background choice cards (4 pt scale).
+const CARD_GAP: f32 = 12.0;
+/// Inset around the preview inside the card's 1 pt border box (4 pt scale).
+const PREVIEW_INSET: f32 = 8.0;
+/// A preview choice's frame, filling the card inside its border and inset.
+const PREVIEW_W: f32 = CARD_W - 2.0 - 2.0 * PREVIEW_INSET;
+const PREVIEW_H: f32 = 60.0;
+/// How far the centered label overlaps the preview's faded foot.
+const PREVIEW_FADE_OVERLAP: f32 = 8.0;
+/// The selected card's circular check badge and its inset from the top-right corner.
+const CHECK_BADGE: f32 = 16.0;
+const CHECK_INSET: f32 = 4.0;
+/// The unselected preview's opacity so the chosen option reads at a glance while
+/// wallpaper and checkerboard remain distinct.
+const UNSELECTED_PREVIEW_OPACITY: f32 = 0.65;
+/// The mini window drawn in each preview, centred horizontally and framed above
+/// the bottom fade.
+const WINDOW_W: f32 = 64.0;
+const WINDOW_H: f32 = 34.0;
 const WINDOW_X: f32 = (PREVIEW_W - WINDOW_W) / 2.0;
-const WINDOW_Y: f32 = (PREVIEW_H - WINDOW_H) / 2.0;
+const WINDOW_Y: f32 = 8.0;
 /// The slider's width beside its value, as recording's loudness slider is.
 const SLIDER_W: f32 = 160.0;
 
@@ -186,7 +201,8 @@ fn background_row(ui: &Ui, p: Paint) -> El {
         .key("choices")
         .role("radiogroup")
         .label(tr("Background"))
-        .gap(12.0)
+        .gap(CARD_GAP)
+        .items_stretch()
         .flex_wrap()
         .child(background_choice(
             p,
@@ -208,9 +224,10 @@ fn background_row(ui: &Ui, p: Paint) -> El {
         p,
         "screenshot-window-background",
         tr("Background"),
-        None,
+        Some(tr("What shows behind the window")),
         choices,
     )
+    .items_start()
 }
 
 fn background_choice(
@@ -222,52 +239,117 @@ fn background_choice(
     preview: El,
 ) -> El {
     let c = &p.k.c;
-    let caption = row()
-        .key("caption")
-        .gap(4.0)
-        .center_y()
+    let radius = p.k.radius.lg;
+    let place = |inner: El| {
+        inner
+            .pin(
+                Some(PREVIEW_INSET),
+                Some(PREVIEW_INSET),
+                Some(PREVIEW_INSET),
+                None,
+            )
+            .h(PREVIEW_H)
+    };
+    let clear = c.bg_base.alpha(0.0);
+    let fade_end = (PREVIEW_H - PREVIEW_FADE_OVERLAP) / PREVIEW_H;
+    let fade = place(el().key("fade")).linear_gradient(
+        std::f32::consts::PI,
+        [
+            (0.0, clear),
+            (0.58, clear),
+            (fade_end, c.bg_base),
+            (1.0, c.bg_base),
+        ],
+    );
+    let preview_box = el()
+        .key("preview-box")
+        .w_full()
+        .h(PREVIEW_INSET + PREVIEW_H - PREVIEW_FADE_OVERLAP)
+        .a11y_hidden()
+        .child(place(preview).opacity(if selected {
+            1.0
+        } else {
+            UNSELECTED_PREVIEW_OPACITY
+        }))
+        .child(fade);
+    let name = text(label.to_owned())
+        .key("label")
+        .font(p.k.ty.text_xsmall_medium)
+        .color(if selected { c.text_base } else { c.text_muted })
+        .group_color(c.text_base)
+        .w_full()
+        .shrink()
+        .min_w(0.0)
+        .align(Align::Center)
+        .max_lines(2)
+        .a11y_hidden();
+    let body = col()
+        .key("body")
+        .w_full()
+        .shrink()
+        .min_w(0.0)
+        .border(1.0, Color::TRANSPARENT)
+        .border_layout()
+        .clip_rounded(radius)
+        .child(preview_box)
         .child(
-            text(label.to_owned())
-                .key("label")
-                .font(if selected { p.strong() } else { p.row_title() })
-                .color(if selected { p.text() } else { p.muted() })
-                .a11y_hidden(),
-        )
-        .children(selected.then(|| {
-            icon(&CHECK, 12.0)
-                .key("check")
-                .color(p.accent())
-                .a11y_hidden()
-        }));
-    col()
-        .key(key)
+            row()
+                .key("name")
+                .w_full()
+                .px(8.0)
+                .pb(8.0)
+                .center()
+                .child(name),
+        );
+    let ring = |ring_key: &'static str, color: Color, width: f32| {
+        el().key(ring_key)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(radius)
+            .border(width, color)
+    };
+    el().key(key)
         .role("radio")
         .label(label)
         .checked(selected)
         .focusable(true)
         .focus_ring(2.0, 2.0, c.border_focus)
+        .w(CARD_W)
+        .items_stretch()
+        .shrink()
+        .min_w(0.0)
+        .radius(radius)
+        .fill(c.bg_base)
         .cursor(Cursor::Pointer)
-        .hover(c.hover)
-        .press(c.pressed)
-        .gap(6.0)
-        .padding(6.0)
-        .radius(p.k.radius.md)
-        .fill(if selected { c.layer_02 } else { c.bg_base })
-        .border(
-            if selected { 1.5 } else { p.hair.max(0.5) },
-            if selected {
-                c.border_focus
-            } else {
-                c.border_weak
-            },
-        )
+        .hover_group()
         .on_press(move |ui: &mut Ui| {
             if ui.settings.screenshots.window_wallpaper != wallpaper {
                 ui.update(|settings| settings.screenshots.window_wallpaper = wallpaper);
             }
         })
-        .child(preview)
-        .child(caption)
+        .child(body)
+        .children((!selected).then(|| ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0)))
+        .children(
+            (!selected).then(|| ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0)),
+        )
+        .children(selected.then(|| ring("checked-border", c.border_strong, 2.0)))
+        .children(selected.then(|| check_badge(p)))
+}
+
+fn check_badge(p: Paint) -> El {
+    let c = &p.k.c;
+    el().key("check")
+        .pin(None, Some(CHECK_INSET), Some(CHECK_INSET), None)
+        .size(CHECK_BADGE, CHECK_BADGE)
+        .radius(p.k.radius.lg)
+        .center()
+        .fill(c.bg_accent)
+        .box_shadow(Shadow {
+            spread: 2.0,
+            color: c.bg_base,
+            ..Default::default()
+        })
+        .a11y_hidden()
+        .child(icon(&CHECK_SMALL, CHECK_BADGE).color(c.text_contrast))
 }
 
 fn padding_row(ui: &Ui, p: Paint, saved: u32) -> El {
@@ -303,39 +385,54 @@ fn wallpaper_preview(p: Paint) -> El {
     let c = &p.k.c;
     let top = p.k.alpha(c.bg_accent, 0.9);
     let bottom = p.k.alpha(c.text_accent, 0.45);
-    preview_shell(p, "wallpaper-preview")
-        .gradient(top, bottom)
-        .child(mini_window(p, "wallpaper").absolute(WINDOW_X, WINDOW_Y))
-        .a11y_hidden()
+    preview_shell(
+        p,
+        "wallpaper-preview",
+        el().key("wallpaper-bg")
+            .size(PREVIEW_W, PREVIEW_H)
+            .gradient(top, bottom),
+        mini_window(p, "wallpaper"),
+    )
 }
 
 /// A checkerboard behind the same white mini window, as a transparent
 /// window shot has no desktop behind it.
 fn transparent_preview(p: Paint) -> El {
-    preview_shell(p, "transparent-preview")
-        .child(checkerboard(p))
-        .child(mini_window(p, "transparent").absolute(WINDOW_X, WINDOW_Y))
+    preview_shell(
+        p,
+        "transparent-preview",
+        checkerboard(p),
+        mini_window(p, "transparent"),
+    )
+}
+
+fn preview_shell(p: Paint, key: &'static str, ground: El, window: El) -> El {
+    let hair = p.hair.max(0.5);
+    let top = [p.k.radius.sm, p.k.radius.sm, 0.0, 0.0];
+    let frame = el()
+        .key("preview-frame")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .corners(top)
+        .border_sides([hair, hair, 0.0, hair], p.k.c.border_muted);
+    el().key(key)
+        .corners(top)
+        .clip_corners(top)
+        .child(ground)
+        .child(window.absolute(WINDOW_X, WINDOW_Y))
+        .child(frame)
         .a11y_hidden()
 }
 
-fn preview_shell(p: Paint, key: &'static str) -> El {
-    el().key(key)
-        .size(PREVIEW_W, PREVIEW_H)
-        .radius(p.k.radius.sm)
-        .clip_rounded(p.k.radius.sm)
-        .border(p.hair.max(0.5), p.k.c.border_weak)
-}
-
-/// Eight by four 14.5 by 16 pt squares, the usual transparency checker in
-/// the theme's own two surface tones.
+/// Ten by five squares in the theme's own two surface tones, the usual
+/// transparency checker.
 fn checkerboard(p: Paint) -> El {
     let c = &p.k.c;
-    let cell_w = PREVIEW_W / 8.0;
-    let cell_h = PREVIEW_H / 4.0;
+    let cell_w = PREVIEW_W / 10.0;
+    let cell_h = PREVIEW_H / 5.0;
     let mut board = col().key("checkerboard").size(PREVIEW_W, PREVIEW_H);
-    for y in 0..4 {
+    for y in 0..5 {
         let mut line = row().key(format!("checker-row-{y}")).h(cell_h);
-        for x in 0..8 {
+        for x in 0..10 {
             let fill = if (x + y) % 2 == 0 {
                 c.bg_base
             } else {
@@ -361,7 +458,7 @@ fn mini_window(p: Paint, scope: &str) -> El {
     let titlebar = row()
         .key(format!("{scope}-titlebar"))
         .w_full()
-        .h(11.0)
+        .h(10.0)
         .px(4.0)
         .gap(2.0)
         .center_y()
@@ -370,18 +467,18 @@ fn mini_window(p: Paint, scope: &str) -> El {
     let body = col()
         .key(format!("{scope}-body"))
         .grow(1.0)
-        .padding(6.0)
+        .padding(4.0)
         .gap(3.0)
         .child(
             el().key(format!("{scope}-line-0"))
-                .w(34.0)
+                .w(32.0)
                 .h(2.0)
                 .radius(1.0)
                 .fill(c.layer_04),
         )
         .child(
             el().key(format!("{scope}-line-1"))
-                .w(22.0)
+                .w(20.0)
                 .h(2.0)
                 .radius(1.0)
                 .fill(c.layer_04),
