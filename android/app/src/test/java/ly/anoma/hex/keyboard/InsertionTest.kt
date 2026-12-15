@@ -235,12 +235,22 @@ class InsertionTest {
         assertEquals(HoldDelay.Default, HoldDelay.of("unknown"))
         assertEquals(KeyboardMetrics.HOLD_MS, HoldDelay.Default.millis)
         for (system in listOf(400L, 1000L, 1500L)) assertEquals(system, HoldDelay.Default.space(system))
-        assertEquals(listOf(150L, 200L, 300L, 500L), HoldDelay.entries.map { it.millis })
+        assertEquals(listOf(150L, 200L, 300L, 500L, 300L), HoldDelay.entries.map { it.millis })
         assertEquals(200L, HoldDelay.VeryShort.space(400))
         assertEquals(266L, HoldDelay.Short.space(400))
         assertEquals(666L, HoldDelay.Long.space(400))
         for (step in HoldDelay.entries) assertEquals(step, HoldDelay.of(step.key))
         for (step in HoldDelay.entries) assertTrue(step.space(400) > step.millis)
+        // Custom (#4070): Gboard's 100–700 ms in steps of 10; the other steps ignore the slider.
+        assertEquals(130L, HoldDelay.Custom.keys(130))
+        assertEquals(100L, HoldDelay.Custom.keys(40))
+        assertEquals(700L, HoldDelay.Custom.keys(900))
+        assertEquals(130L, HoldDelay.Custom.keys(127))
+        assertEquals(150L, HoldDelay.VeryShort.keys(130))
+        assertEquals(173L, HoldDelay.Custom.space(400, 130))
+        assertEquals(133L, HoldDelay.Custom.space(400, 100))
+        for (ms in HoldDelay.CUSTOM_MIN..HoldDelay.CUSTOM_MAX step HoldDelay.CUSTOM_STEP)
+            assertTrue(HoldDelay.Custom.space(400, ms) > HoldDelay.Custom.keys(ms))
     }
     @Test fun aCursorSlideStepsOverWholeCharacters() {
         val moves = ArrayList<Int>()

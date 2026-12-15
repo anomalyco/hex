@@ -206,6 +206,7 @@
     <string name="hold_delay_short">Kısa</string>
     <string name="hold_delay_default">Varsayılan</string>
     <string name="hold_delay_long">Uzun</string>
+    <string name="hold_delay_custom">Özel</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji arama</string>
     <string name="emoji_search_detail">Emoji paneline bir arama çubuğu ekler: bulmak için “laugh” gibi bir İngilizce kelime yazın</string>

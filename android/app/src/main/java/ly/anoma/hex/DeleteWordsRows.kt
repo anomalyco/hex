@@ -37,7 +37,7 @@ internal fun DeleteWordsRows(typing: TypingPreferences, revision: Int) {
 
 /** A titled slider from [min] to [max] in steps of [step], with its value shown at the end. */
 @Composable
-private fun StepSlider(name: String, shown: String, value: Int, min: Int, max: Int, step: Int,
+internal fun StepSlider(name: String, shown: String, value: Int, min: Int, max: Int, step: Int,
                        change: (Int) -> Unit, done: () -> Unit) {
     val ink = colorResource(R.color.ink)
     val track = colorResource(R.color.modifier)
