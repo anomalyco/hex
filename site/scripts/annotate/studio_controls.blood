@@ -1,0 +1,258 @@
+namespace studio
+
+@export("hex_studio_set")
+@budget(max_heap_allocs = 0)
+fn studio_set(mut s: [f64], next: u32, changed: u32, react: u32, embossed: u32, quiet: u32) -> u32 {
+    if s.len < stagecraft.STATE { return 0 }
+    let prev = s[stagecraft.PAGE].to_u32()
+    // The chrome plate only fits the plain face. A new typeface hands
+    // ownership to the DOM now, even while the lighting spring settles.
+    let hot = stagecraft.has(prev, marks.CHROME) || s[stagecraft.COOLING] != 0.0
+    let plain = stagecraft.has(next, marks.NAME) && !stagecraft.has(next, marks.CHROME | marks.PRINT | marks.ECHO | marks.RETRO)
+    let cooling = hot && plain && quiet == 0 && embossed != 0
+    s[stagecraft.COOLING] = stagecraft.flag(cooling)
+    s[stagecraft.PAGE] = next.to_f64()
+    if stagecraft.has(next, marks.RETRO) { s[stagecraft.CARRIER] = s[stagecraft.T] }
+    if !stagecraft.has(next, marks.SOUND) {
+        s[stagecraft.HAS_BIRTH] = 0.0
+    } else if !stagecraft.has(prev, marks.SOUND) && stagecraft.has(changed, marks.SOUND) {
+        s[stagecraft.BIRTH] = s[stagecraft.T]
+        s[stagecraft.HAS_BIRTH] = 1.0
+    }
+    if react != 0 { s[stagecraft.AGE] = 0.0 }
+    s[stagecraft.TYPO] = 0.0
+    s[stagecraft.KEY] = 0.0
+    if quiet != 0 { return 0 }
+    let watch = changed & (marks.TYPO | marks.BUTTON)
+    if cooling { watch | 4 } else { watch }
+}
+
+// Both edits can land in one submission. Memorise the two points only
+// after the new layout is installed, in the order the actor reads them.
+@export("hex_studio_watch")
+@budget(max_heap_allocs = 0)
+fn studio_watch(mut s: [f64], v: [f64], mark: u32, x: f64, y: f64, w: f64, h: f64, scroll: f64) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || v[2] <= 0.0 { return }
+    let slot = if mark == marks.TYPO { stagecraft.TYPO } else { stagecraft.KEY }
+    stagecraft.target(mut s, slot, stagecraft.camera(v), x+w/2.0, y+h/2.0, scroll)
+    s[stagecraft.AGE] = 0.0
+}
+
+@export("hex_studio_look")
+@budget(max_heap_allocs = 0)
+fn studio_look(mut s: [f64], v: [f64], tip: u32, x: f64, y: f64, subject: u32, sx: f64, sy: f64,
+    scroll: f64, note: u32, ms: f64, part: u32, present: u32) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT { return }
+    s[stagecraft.NOTE] = note.to_f64()
+    s[stagecraft.MS] = ms
+    s[stagecraft.TARGET] = part.to_f64()
+    s[stagecraft.HAS_NOTE] = present.to_f64()
+    s[stagecraft.AIM] = 0.0
+    s[stagecraft.SUBJECT] = 0.0
+    if v[2] <= 0.0 { return }
+    let view = stagecraft.camera(v)
+    if tip != 0 { stagecraft.target(mut s, stagecraft.AIM, view, x, y, scroll) }
+    if subject != 0 { stagecraft.target(mut s, stagecraft.SUBJECT, view, sx, sy-scroll, scroll) }
+}
+
+@export("hex_studio_pointer")
+@budget(max_heap_allocs = 0)
+fn studio_pointer(mut s: [f64], v: [f64], x: f64, y: f64, scroll: f64, quiet: u32) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || v[2] <= 0.0 || quiet != 0 { return 0 }
+    let eye = stagecraft.gaze(s, stagecraft.camera(v), x, y, scroll)
+    s[stagecraft.EYE] = eye.x
+    s[stagecraft.EYE+1] = eye.y
+    1
+}
+
+@export("hex_studio_play")
+@budget(max_heap_allocs = 0)
+fn studio_play(mut s: [f64], playing: u32, ms: f64, quiet: u32, before: f64, after: f64) -> u32 {
+    if s.len < stagecraft.STATE { return 0 }
+    if s[stagecraft.PLAYING] == 0.0 && playing != 0 {
+        s[stagecraft.EPOCH] = s[stagecraft.T] - std.f64.min(timing.cut(),ms)/1000.0
+    }
+    s[stagecraft.PLAYING] = playing.to_f64()
+    if quiet == 0 || before != after { 1 } else { 0 }
+}
+
+@export("hex_studio_pause")
+@budget(max_heap_allocs = 0)
+fn studio_pause(mut s: [f64], paused: u32, now: f64) {
+    if s.len < stagecraft.STATE { return }
+    s[stagecraft.PAUSED] = paused.to_f64()
+    s[stagecraft.LAST] = now
+}
+
+// 0 yields to the next RAF. Otherwise sample (1), with a fresh Send
+// measurement (2) or live pen (4) only when the shot calls for them.
+@export("hex_studio_tick")
+@budget(max_heap_allocs = 0)
+fn studio_tick(mut s: [f64], now: f64, ms: f64, quiet: u32, review: u32) -> u32 {
+    if s.len < stagecraft.STATE { return 0 }
+    let mirror = stagecraft.page(s, marks.RETRO)
+    let paused = s[stagecraft.PAUSED] != 0.0
+    let delta = now - s[stagecraft.LAST]
+    if mirror && s[stagecraft.STALE] == 0.0 && !paused && quiet == 0 && delta < 73.0 { return 0 }
+    let limit: f64 = if mirror { 0.137 } else { 0.067 }
+    let dt = if paused { 0.0 } else { std.f64.max(0.001, std.f64.min(limit,delta/1000.0)) }
+    s[stagecraft.DT] = dt
+    s[stagecraft.LAST] = now
+    s[stagecraft.QUIET] = quiet.to_f64()
+    // Freeze the room at the musical cut. During the silence only the
+    // scored glances and the eventual answer should move.
+    if quiet == 0 {
+        s[stagecraft.T] = if s[stagecraft.PLAYING] == 0.0 { s[stagecraft.T]+dt }
+            else { s[stagecraft.EPOCH]+std.f64.min(ms,timing.cut())/1000.0 }
+    }
+    s[stagecraft.AGE] += dt
+    if review == 0 { s[stagecraft.SEND] = 0.0 }
+    let flags: u32 = 1
+    if review != 0 && s[stagecraft.SEND] == 0.0 { flags |= 2 }
+    if quiet == 0 { flags |= 4 }
+    flags
+}
+
+@export("hex_studio_direct")
+@budget(max_heap_allocs = 0)
+fn studio_direct(mut s: [f64], v: [f64], mut out: [f64], scroll: f64, held: u32, px: f64, py: f64,
+    measure: u32, x: f64, y: f64, width: f64, height: f64) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 7 || v[2] <= 0.0 { return }
+    let view = stagecraft.camera(v)
+    let quiet = s[stagecraft.QUIET] != 0.0
+    let t = s[stagecraft.T]
+    let age = s[stagecraft.AGE]
+    let from = s[stagecraft.TYPO] != 0.0
+    let to = s[stagecraft.KEY] != 0.0
+    let studying = (from || to) && age < 1.18 && s[stagecraft.HAS_NOTE] == 0.0 && !quiet
+    let detail = if from && (age < 0.417 || !to) { stagecraft.TYPO } else { stagecraft.KEY }
+    if measure != 0 {
+        stagecraft.target(mut s, stagecraft.SEND, view, x+width*0.5, y+height*0.5, scroll)
+        s[stagecraft.GLANCE] = t
+    }
+    let attention = held != 0 || s[stagecraft.AIM] != 0.0
+    let slot = if attention { stagecraft.AIM+1 }
+        else if s[stagecraft.SUBJECT] != 0.0 { stagecraft.SUBJECT+1 }
+        else if studying { detail+1 }
+        else { stagecraft.EYE }
+    let point = if quiet { stagecraft.Point { x:-0.33, y:0.057 } }
+        else if held != 0 { stagecraft.gaze(s, view, px, py, scroll) }
+        else { stagecraft.Point { x:s[slot], y:s[slot+1] } }
+    // Follow the two prints, check that the reader saw, then nod.
+    let cue = if !quiet && !attention && s[stagecraft.SEND] != 0.0 { t-s[stagecraft.GLANCE] } else { 0.0 }
+    if cue > 0.32 && cue < 3.43 {
+        let ask = if s[stagecraft.NOTE].to_u32() == marks.ID_SEND { s[stagecraft.MS] < 832.0 }
+            else { cue > 1.04 && cue < 1.72 }
+        point = if ask { stagecraft.Point { x:0.0, y:0.0 } }
+            else { stagecraft.Point { x:s[stagecraft.SEND+1], y:s[stagecraft.SEND+2] } }
+    }
+    s[stagecraft.CUE] = cue
+    out[0] = s[stagecraft.DT]
+    out[1] = point.x
+    out[2] = point.y
+    out[3] = age
+    out[4] = if quiet { 0.0 } else { t }
+    out[5] = stagecraft.flag(attention)
+    out[6] = stagecraft.flag(studying)
+}
+
+// The actor reads the transposed letters and inhales before the first word.
+// Adjust the sampled face, leaving the rig's own spring targets intact.
+priv fn studio_gestures(s: [f64], mut a: [f64]) {
+    let pickup = -s[stagecraft.MS]
+    if s[stagecraft.QUIET] == 0.0 && pickup > 0.0 {
+        let look = easing.glide(1328.0-pickup,269.0)*(1.0-easing.glide(675.0-pickup,211.0))
+        let blink = std.f64.sin(std.f64.PI*easing.glide(712.0-pickup,137.0))
+        let breath = std.f64.sin(std.f64.PI*easing.glide(391.0-pickup,391.0))
+        a[0] += 0.52*look
+        a[1] -= 0.26*look
+        a[2] -= 0.081*look
+        a[3] += blink*(1.0-a[3])
+        a[4] += blink*(1.0-a[4])
+        a[5] -= 2.94*breath
+        a[6] += 0.121*breath
+    }
+    let cue = s[stagecraft.CUE]
+    if cue != 0.0 {
+        let nod = stagecraft.bell((cue-2.1)/0.159)
+        a[7] += nod*0.103
+        a[5] += nod*3.3
+        a[1] += 0.347*stagecraft.bell((cue-1.251)/0.254)
+    }
+}
+
+// The pen and the mouse are distinct channels: an unheld pen can light
+// the cloth; the globe and the wet headline keep following the mouse.
+@export("hex_studio_pose")
+@budget(max_heap_allocs = 0)
+fn studio_pose(mut s: [f64], v: [f64], mut out: [f64], scroll: f64, width: f64,
+    pen: u32, held: u32, px: f64, py: f64, force: f64, mouse: u32, mx: f64, my: f64,
+    sound: f64, space: f64, beat: f64, chrome: f64, hush: u32, friends: f64) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 33 || v[2] <= 0.0 { return }
+    studio_gestures(s, mut out)
+    let view = stagecraft.camera(v)
+    let quiet = s[stagecraft.QUIET] != 0.0
+    let paused = s[stagecraft.PAUSED] != 0.0
+    let mirror = stagecraft.page(s, marks.RETRO)
+    let lift = stagecraft.track(mut s, stagecraft.SLIDE, 0.396, 0.0)
+    s[stagecraft.LIFT] = lift
+    out[8] = lift
+    out[9] = v[10]+lift*view.k
+    out[10] = lift-view.h*0.023
+    out[11] = stagecraft.flag(!mirror && pen != 0)
+    out[12] = (px-view.x)/view.d
+    out[13] = (py+scroll-view.y-lift)/view.d
+    let finger = !quiet && !paused && (pen != 0 || mouse != 0) && sound > 0.38 && space < 0.15 && beat < 36.0
+    out[14] = stagecraft.flag(finger)
+    if finger {
+        let x = if pen != 0 { px } else { mx }
+        let y = if pen != 0 { py } else { my }
+        out[15] = (x-view.x)/(view.d*283.0)
+        out[16] = (y+scroll-view.y-lift)/(view.d*283.0)
+        out[17] = stagecraft.pan(x,width)
+        out[18] = easing.unit(force)
+        out[19] = if pen == 0 { 0.0 } else if held != 0 { 2.0 } else { 1.0 }
+    }
+    out[20] = stagecraft.flag(!quiet)
+    out[21] = mouse.to_f64()
+    out[22] = (mx-view.x)/view.d
+    out[23] = (my+scroll-view.y-lift)/view.d
+    out[24] = stagecraft.flag(!quiet && chrome > 0.05 && hush == 0)
+    out[25] = mx*view.k
+    out[26] = (my+scroll)*view.k
+    let live = friends > 0.86 && stagecraft.page(s, marks.FRIENDS) && !stagecraft.page(s, marks.SPACE)
+        && !mirror && s[stagecraft.PLAYING] == 0.0
+    out[27] = stagecraft.flag(live)
+    out[28] = s[stagecraft.PLAYING]
+    out[29] = stagecraft.flag(s[stagecraft.TARGET].to_u32() == marks.PART_GUEST)
+    // At the crescendo, the rest of the room notices the visitor.
+    out[30] = stagecraft.flag(beat > 97.0)
+    if beat > 97.0 {
+        let x = if mouse != 0 { mx } else { view.x }
+        let y = if mouse != 0 { my+scroll } else { view.y }
+        out[31] = stagecraft.track(mut s, stagecraft.LEFT, 0.21, x*view.k)
+        out[32] = stagecraft.track(mut s, stagecraft.TOP, 0.206, y*view.k)
+    }
+}
+
+// A grip keeps its original string radius and baseline through reflows,
+// but still sees the current horizontal anchor and scroll position.
+@export("hex_studio_strum")
+@budget(max_heap_allocs = 0)
+fn studio_strum(s: [f64], v: [f64], mut out: [f64], radius: f64, baseline: f64,
+    x: f64, y: f64, touch: u32, scroll: f64, width: f64) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 6 || v[2] <= 0.0 { return 0 }
+    if radius == 0.0 {
+        if s[stagecraft.PLAYABLE] == 0.0 || s[stagecraft.PAUSED] != 0.0 || !stagecraft.page(s, marks.SOUND) { return 0 }
+        out[0] = v[3]*283.0
+        out[1] = v[1]+s[stagecraft.LIFT]
+    } else {
+        out[0] = radius
+        out[1] = baseline
+    }
+    out[2] = (x-v[0])/out[0]
+    out[3] = (y+scroll-out[1])/out[0]
+    out[4] = (if touch != 0 { 12.0 } else { 7.0 })/out[0]
+    out[5] = stagecraft.pan(x,width)
+    1
+}

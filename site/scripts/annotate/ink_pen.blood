@@ -1,0 +1,182 @@
+// Live input. Three filtered knots are enough to settle a segment on
+// the next coalesced sample. The visitor's public point and impression
+// arrays are append-only tapes, not part of this working set.
+namespace pencil
+
+copy struct Knot { p: Point, t: f64, load: f64 }
+copy struct Feed { distance: f64, next: f64, rng: u32, tremor: Drift, proof: bool }
+
+priv fn knot(buf: [f64], i: u64) -> Knot {
+    Knot { p: point(buf[i], buf[i + 1]), t: buf[i + 2], load: buf[i + 3] }
+}
+
+priv fn set_knot(mut buf: [f64], i: u64, p: Point, t: f64, load: f64) {
+    buf[i] = p.x
+    buf[i + 1] = p.y
+    buf[i + 2] = t
+    buf[i + 3] = load
+}
+
+fn tremor(start: u32) -> Drift {
+    let rng = start
+    drift(mut rng, 0.07, true)
+}
+
+priv fn put(mut dst: [f64], mut count: u64, mut feed: Feed, p: Point, pr: f64, dwell: bool, time: f64) {
+    let k = (0.88 + 0.47 * std.f64.min(pr, 1.15)) * (if dwell { 0.85 } else { 1.0 })
+    stamp(mut dst, mut count, p, MAJOR * k, MINOR * k, pr, time, 0.0)
+    // The last, provisional segment consumes no randomness.
+    if dwell || feed.proof || random(mut feed.rng) >= 0.028 { return }
+    let side: f64 = if random(mut feed.rng) < 0.5 { -1.0 } else { 1.0 }
+    let off = MAJOR * (0.9 + random(mut feed.rng) * 0.7)
+    let d = side * off * 0.7
+    stamp(mut dst, mut count, point(p.x + d, p.y + d), 0.7, 0.55, 0.95, 0.0, 1.0)
+}
+
+// Centripetal Catmull-Rom keeps an uneven sample gap from drawing a hook
+// on a tight turn. The provisional and final impressions share the same
+// tangents, arc accumulator, pressure interpolation and nib spacing.
+priv fn tangent(near: f64, span: f64, l: f64, m: f64) -> f64 {
+    if l > 0.0 { (near * m * m / l + span * l) / (l + m) } else { span }
+}
+
+priv fn segment(mut dst: [f64], mut count: u64, mut feed: Feed, p0: Knot, p1: Knot, p2: Knot, p3: Knot) {
+    let l = distance(p0.p, p1.p).sqrt()
+    let m = distance(p1.p, p2.p).sqrt()
+    let r = distance(p2.p, p3.p).sqrt()
+    if !(m >= 0.001 && m <= 256.0) { return }
+    let dx = p2.p.x - p1.p.x
+    let dy = p2.p.y - p1.p.y
+    let ax = tangent(p1.p.x - p0.p.x, dx, l, m)
+    let ay = tangent(p1.p.y - p0.p.y, dy, l, m)
+    let bx = tangent(p3.p.x - p2.p.x, dx, r, m)
+    let by = tangent(p3.p.y - p2.p.y, dy, r, m)
+    let n = std.f64.max(2.0, (m * m / 0.4).ceil())
+    let at = p1.p
+    for j in 0..n.to_u64() {
+        let u = (j + 1).to_f64() / n
+        let a = u * (1.0 - u) * (1.0 - u)
+        let b = (u - 1.0) * u * u
+        let x = easing.mix(p1.p.x, p2.p.x, cubic(u)) + ax * a + bx * b
+        let y = easing.mix(p1.p.y, p2.p.y, cubic(u)) + ay * a + by * b
+        let len = norm(x - at.x, y - at.y)
+        while len > 0.0 && feed.next <= feed.distance + len {
+            let f = (feed.next - feed.distance) / len
+            let t = (j.to_f64() + f) / n
+            let load = easing.mix(p1.load, p2.load, t)
+            let pr = load * (0.78 + 0.22 * smooth(0.0, 9.0, feed.next)) + 0.06 * wobble(feed.tremor, feed.next)
+            let pos = point(easing.mix(at.x, x, f), easing.mix(at.y, y, f))
+            put(mut dst, mut count, mut feed, pos, clamp(pr, 0.08, 1.3), false, easing.mix(p1.t, p2.t, t))
+            feed.next += SPACING
+        }
+        feed.distance += len
+        at = point(x, y)
+    }
+}
+
+@overflow(wrap)
+priv fn start_seed(base: u32, seq: u32, t: f64) -> u32 {
+    if seq == 0 { seed((t * 1000.0).to_i64().to_u32()) } else { seed(base ^ (seq * 7919u32)) }
+}
+
+priv fn begin(mut state: [f64], mut dst: [f64], p: Point, pressure: f64, pen: bool, t: f64, base: u32, seq: u32) -> u32 {
+    let load: f64 = if pen && pressure > 0.0 { 0.4 + 0.84 * pressure } else { 0.9 }
+    let rng = start_seed(base, seq, t)
+    state[13] = rng.to_f64()
+    let waves = drift(mut rng, 0.07, true)
+    let feed = Feed { distance: 0.0, next: 0.0, rng, tremor: waves, proof: false }
+    let count: u64 = 0
+    put(mut dst, mut count, mut feed, p, load * 1.11, true, t)
+    put(mut dst, mut count, mut feed, point(p.x + 0.3, p.y + 0.2), load, true, t)
+    state[0] = p.x
+    state[1] = p.y
+    state[2] = 0.3
+    state[3] = load
+    state[4] = 0.0
+    state[5] = 0.0
+    state[6] = if pen { 1.0 } else { 0.0 }
+    state[7] = 0.0
+    state[8] = 0.0
+    state[9] = p.x
+    state[10] = p.y
+    state[11] = t
+    state[12] = rng.to_f64()
+    state[14] = 1.0
+    set_knot(mut state, 15, p, t, load)
+    set_knot(mut state, 19, p, t, load)
+    set_knot(mut state, 23, p, t, load)
+    state[27] = 2.0
+    count.to_u32()
+}
+
+// 0..8 filtered tip, velocity, pressure, spacing and device; 9..11 raw
+// sample; 12..13 random seeds; 14 knot count, 15..26 last three knots.
+// Slot 27 says which tapes to append: neither, raw, or raw + filtered.
+priv fn filter(mut state: [f64], p: Point, pressure: f64, stylus: bool, t: f64, last: Knot) -> bool {
+    let len = distance(p, point(state[9], state[10]))
+    if len < 0.5 { return false }
+    let dt = std.f64.max(1.0, t - state[11])
+    state[9] = p.x
+    state[10] = p.y
+    state[11] = t
+    state[27] = 1.0
+    if stylus { state[6] = 1.0 }
+    let pen = state[6] != 0.0
+    let speed = easing.mix(state[2], std.f64.min(len / dt, 6.0), 0.3)
+    let response = 0.028 - 0.014 * easing.unit(speed / 3.0)
+    let seconds = clamp(dt / 1000.0, 0.004, 0.04)
+    let dx = spring(seconds, response, state[0], state[7], p.x)
+    let dy = spring(seconds, response, state[1], state[8], p.y)
+    // Smooth the jitter without letting the hand outrun its mark.
+    let error = norm(dx.x.to_f64() - p.x, dy.x.to_f64() - p.y)
+    let trim = std.f64.min(1.0, (if pen { 0.62 } else { 1.23 }) / std.f64.max(0.01, error))
+    let at = point(easing.mix(p.x, dx.x.to_f64(), trim), easing.mix(p.y, dy.x.to_f64(), trim))
+    let wanted = if pen && pressure > 0.0 { 0.4 + 0.84 * pressure } else { clamp(1.08 - 0.16 * speed, 0.73, 1.06) }
+    let load = easing.mix(state[3], wanted, 0.35)
+    state[0] = at.x
+    state[1] = at.y
+    state[2] = speed
+    state[3] = load
+    state[7] = dx.v.to_f64() * trim
+    state[8] = dy.v.to_f64() * trim
+    if distance(at, last.p) < 0.8 { return false }
+    for i in 15..23 { state[i] = state[i + 4] }
+    set_knot(mut state, 23, at, t, load)
+    state[14] += 1.0
+    state[27] = 2.0
+    true
+}
+
+// Phase: touchdown, device sample, lift, or a preview up to the live tip.
+// Work on a copy of the caller's state so a preview never touches the tape.
+fn pen(mut state: [f64], mut dst: [f64], phase: u32, p: Point, pressure: f64, stylus: bool, t: f64, base: u32, seq: u32) -> u32 {
+    if state.len < 28 { return 0 }
+    state[27] = 0.0
+    if !(p.x.abs() < 1.0e7 && p.y.abs() < 1.0e7 && t.abs() < 1.0e14) || phase > 3 { return 0 }
+    if phase == 0 { return begin(mut state, mut dst, p, pressure, stylus, t, base, seq) }
+    if !(state[4] >= 0.0 && state[4] < 1.0e12 && state[5] >= state[4] && state[5] <= state[4] + 1.0) { return 0 }
+    let c = knot(state, 15)
+    let a = knot(state, 19)
+    let b = knot(state, 23)
+    if phase == 1 && !filter(mut state, p, pressure, stylus, t, b) { return 0 }
+    if state[14] < (if phase == 1 { 3.0 } else { 2.0 }) { return 0 }
+    let feed = Feed {
+        distance: state[4], next: state[5], rng: state[12].to_u32(),
+        tremor: tremor(state[13].to_u32()), proof: phase == 3,
+    }
+    let count: u64 = 0
+    let next = if phase == 1 { knot(state, 23) } else { b }
+    segment(mut dst, mut count, mut feed, c, a, b, next)
+    if phase == 2 {
+        // Momentum carries a short tail as the pressure lets go.
+        let len = distance(a.p, b.p)
+        let tail = clamp(2.0 + state[2] * 3.0, 2.0, 9.0)
+        let end = point(b.p.x + (b.p.x - a.p.x) / len * tail, b.p.y + (b.p.y - a.p.y) / len * tail)
+        let lift = Knot { p: end, t: b.t, load: 0.18 }
+        segment(mut dst, mut count, mut feed, a, b, lift, lift)
+    }
+    state[4] = feed.distance
+    state[5] = feed.next
+    state[12] = feed.rng.to_f64()
+    count.to_u32()
+}

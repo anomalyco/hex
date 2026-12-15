@@ -1,0 +1,426 @@
+// Render one take into a caller-owned pair of planes.
+// Rebuild both browser libraries with `bun scripts/annotate/wasm.ts` in site/.
+namespace hexsfx
+
+// Same two-plane convention as the motion lab: x and velocity, in units/sec.
+@export("hex_spring_step")
+fn spring_step(mut out: [f32], duration: f32, bounce: f32, x0: f32, v0: f32, target: f32, t: f32) -> u32 {
+    if out.len < 2 { return 1u32 }
+    let s = ui.motion.Spring { duration, bounce }
+    let p = ui.motion.sample(s, x0, v0, target, t)
+    out[0] = p.x
+    out[1] = p.v
+    0u32
+}
+
+@overflow(wrap)
+fn xorshift32(mut state: u32) -> f32 {
+    state = state ^ (state << 13u32)
+    state = state ^ (state >> 17u32)
+    state = state ^ (state << 5u32)
+    std.f32.from_bits(0x40000000u32 | (state >> 9u32)) - 3.0
+}
+
+fn unit(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+fn wrap(x: f32) -> f32 { x - std.f32.floor(x) }
+fn raised(x: f32) -> f32 { 0.5 - 0.5 * fast_sin01(0.25 + unit(x) * 0.5) }
+fn fall(x: f32) -> f32 { let a = 1.0 - unit(x); a * a }
+
+// Scalar forms of sounds_dsp's audio-rate math. Phase is always in cycles.
+fn fast_sin01(p: f32) -> f32 {
+    let y = 4.0 * (wrap(p + 0.75) - 0.5).abs() - 1.0
+    let q = y * y
+    y * ((((0.0001515 * q - 0.0046738) * q + 0.0796897) * q - 0.6459637) * q + 1.5707963)
+}
+
+fn fast_exp2(x: f32) -> f32 {
+    let p = if x < -60.0 { -60.0 } else if x > 60.0 { 60.0 } else { x }
+    let k = std.f32.floor(p + 0.5)
+    let f = p - k
+    let base = std.f32.from_bits((k + 127.0).to_u32() << 23u32)
+    base * (1.0 + f * (0.69314718 + f * (0.24022651 + f * (0.05550411 + f * (0.00961813 + f * 0.00133336)))))
+}
+fn fast_exp(x: f32) -> f32 { fast_exp2(x * 1.44269504) }
+
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let u = t / dt - 1.0
+        -(u * u)
+    } else if t > 1.0 - dt {
+        let u = (t - 1.0) / dt + 1.0
+        u * u
+    } else { 0.0 }
+}
+fn blep_saw(mut p: f32, dt: f32) -> f32 {
+    p = wrap(p + dt)
+    2.0 * p - 1.0 - poly_blep(p, dt)
+}
+
+fn tanh7(x: f32) -> f32 {
+    let a = if x < -4.97 { -4.97 } else if x > 4.97 { 4.97 } else { x }
+    let q = a * a
+    a * (135135.0 + q * (17325.0 + q * (378.0 + q))) / (135135.0 + q * (62370.0 + q * (3150.0 + 28.0 * q)))
+}
+fn asym_tube(x: f32, drive: f32, asym: f32) -> f32 {
+    let a = x * drive
+    tanh7(a + asym * a * a / (1.0 + a * a))
+}
+
+// Simper TPT state variable, stable while sweeping. Cutoff in cycles/sample.
+fn tan_pi(fc: f32) -> f32 {
+    let w = 3.14159265 * (if fc > 0.42 { 0.42 } else { fc })
+    w * (15.0 - w * w) / (15.0 - 6.0 * w * w)
+}
+copy struct CytomicSvf { a: f32 = 0.0, b: f32 = 0.0 }
+copy struct Bands { lp: f32, bp: f32, hp: f32, notch: f32 }
+fn filter(mut f: CytomicSvf, x: f32, fc: f32, q: f32) -> Bands {
+    let g = tan_pi(fc)
+    let k = 1.0 / q
+    let bp = (f.a + g * (x - f.b)) / (1.0 + g * (g + k))
+    let lp = f.b + g * bp
+    f.a = 2.0 * bp - f.a
+    f.b = 2.0 * lp - f.b
+    Bands { lp, bp, hp: x - k * bp - lp, notch: x - k * bp }
+}
+
+copy struct ZdfLadder4 { a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 0.0 }
+fn pole(mut s: f32, x: f32, g: f32) -> f32 {
+    let v = (x - s) * g
+    let y = s + v
+    s = y + v
+    y
+}
+fn ladder(mut f: ZdfLadder4, x: f32, fc: f32) -> f32 {
+    let g = tan_pi(fc)
+    let h = g / (1.0 + g)
+    let k: f32 = 1.54
+    let z = (((f.a * h + f.b) * h + f.c) * h + f.d) / (1.0 + g)
+    let u = (tanh7(x * 1.6) - k * tanh7(z)) / (1.0 + k * h * h * h * h)
+    let a = pole(mut f.a, u, h)
+    let b = pole(mut f.b, tanh7(a), h)
+    let c = pole(mut f.c, b, h)
+    pole(mut f.d, c, h) * (1.0 + 0.42 * k)
+}
+
+// A felt hammer excites four inharmonic modes. Higher modes die away first.
+fn modes(p: f32, e: f32, hardness: f32, metal: bool) -> f32 {
+    let b = if metal { 2.003 } else { 1.518 }
+    let c = if metal { 3.412 } else { 2.756 }
+    let d = if metal { 3.892 } else { 3.984 }
+    e * (0.38 * fast_sin01(p) + e * hardness * (0.21 * fast_sin01(b * p) +
+        e * (0.15 * fast_sin01(c * p) + e * 0.11 * fast_sin01(d * p))))
+}
+
+// The 40 ms preroll before the fibre loop is also the material just before
+// the splice. Crossfade into it, preserving the actual sample-to-sample slope.
+fn finish(mut out: [f32], base: u64, n: u64, sr: f32, looped: bool) {
+    let pre = (0.04 * sr + 0.5).to_u64()
+    if looped && n > 3 * pre {
+        let mut j: u64 = 0
+        while j < pre {
+            let k = base + n - 2 * pre + j
+            let a = raised((j + 1).to_f32() / pre.to_f32())
+            out[k] = out[k] + a * (out[base + j] - out[k])
+            j = j + 1
+        }
+    }
+    let mut sum: f32 = 0.0
+    let mut i: u64 = 0
+    while i < n {
+        sum = sum + out[base + i]
+        i = i + 1
+    }
+    // Independent DC removal without a step at either edge. The discrete
+    // parabola sums to n*(n-2)/(n-1), not quite n.
+    let span = (n - 1).to_f32()
+    let bias = sum * span / (n.to_f32() * (span - 1.0))
+    i = 0
+    while i < n {
+        let u = i.to_f32() / span
+        out[base + i] = out[base + i] - bias * (6.0 * u * (1.0 - u))
+        i = i + 1
+    }
+}
+
+@export("hex_sfx_render")
+fn sfx_render(mut out: [f32], sr: f32, kind: u32, pitch: f32, seed: f32) -> u32 {
+    render_effect(mut out, sr, kind, pitch, seed)
+}
+
+@budget(max_heap_allocs = 0)
+fn render_effect(mut out: [f32], sr: f32, kind: u32, pitch: f32, seed: f32) -> u32 {
+    let n = out.len / 2
+    if n < 4 || n * 2 != out.len || !(sr >= 8000.0 && sr <= 192000.0) || !(pitch > 0.0 && pitch <= 4.0) || kind > 20u32 { return 1u32 }
+    let dt = 1.0 / sr
+    let span = (n - 1).to_f32()
+    let mut rng = seed.to_bits() ^ 0xabc7311du32
+    if rng == 0u32 { rng = 71u32 }
+    let v_cut = 1.0 + 0.09 * xorshift32(mut rng)
+    let v_hard = 1.0 + 0.23 * xorshift32(mut rng)
+    let v_time = 0.006 * xorshift32(mut rng)
+    let v_flip: f32 = if xorshift32(mut rng) > 0.0 { 1.0 } else { -1.0 }
+    let attack: f32 = if kind == 3 || kind == 7 || kind == 14 || kind == 13 || kind == 18 || kind == 19 { 0.008 }
+        else if kind == 8 || kind == 10 || kind == 17 { 0.0014 }
+        else { 0.00022 }
+    let tail: f32 = if kind == 14 { 0.026 } else if n.to_f32() * dt < 0.1 { 0.004 } else { 0.012 }
+    let room_mix: f32 = if kind == 15 { 0.26 } else if kind == 12 { 0.24 }
+        else if kind == 8 || kind == 17 { 0.18 }
+        else if kind == 3 || kind == 9 || kind == 13 || kind == 14 { 0.0 } else { 0.065 }
+    // Early reflections, band-limited before the four taps. One ring serves
+    // both walls, plus the much shorter ear delay of the paper.
+    let mut room: [f32; 8192] = [0.0; 8192]
+    let d1 = (0.0073 * sr).to_u64()
+    let d2 = (0.0119 * sr).to_u64()
+    let d3 = (0.0173 * sr).to_u64()
+    let d4 = (0.0239 * sr).to_u64()
+    let haas = ((0.00048 + 0.025 * v_time) * sr).to_u64()
+    let mut low = CytomicSvf {}
+    let mut high = CytomicSvf {}
+    let mut f1 = CytomicSvf {}
+    let mut f2 = CytomicSvf {}
+    let mut f3 = CytomicSvf {}
+    let mut f4 = CytomicSvf {}
+    let mut left = ZdfLadder4 {}
+    let mut right = ZdfLadder4 {}
+    let mut a: f32 = 0.0
+    let mut b: f32 = 0.25
+    let mut c: f32 = 0.5
+    let mut d: f32 = 0.75
+    let mut sub: f32 = 0.0
+    let mut i: u64 = 0
+    while i < n {
+        let frame = i.to_f32()
+        let t = frame * dt
+        let u = frame / span
+        let wn = xorshift32(mut rng)
+        let wn2 = xorshift32(mut rng)
+        let step = dt * pitch
+        let cut = dt * v_cut
+        let mut mid: f32 = 0.0
+        let mut side: f32 = 0.0
+
+        if kind < 2 {
+            // Dome leaf -> PBT shell -> desk. The upstroke stops at the housing.
+            let up = kind == 1
+            let leaf = filter(mut f1, wn, (if up { 3250.0 } else { 2650.0 }) * cut, 3.2).bp * v_hard * fall(t / 0.006)
+            let age = t - (if up { 0.0006 } else { 0.0023 }) - v_time * 0.05
+            let cap = if age > 0.0 {
+                let hz: f32 = if up { 515.0 } else { 395.0 }
+                modes(age * pitch * hz, fast_exp(-age * (if up { 139.0 } else { 94.0 })), v_hard, false)
+            } else { 0.0 }
+            a = wrap(a + step * (78.0 + 90.0 * fall(t / 0.018)))
+            let desk = 0.39 * asym_tube(fast_sin01(a) * fall(t / 0.057), 1.35, 0.14)
+            mid = if up { filter(mut f2, leaf + 0.64 * cap, 220.0 * dt, 0.71).hp } else { leaf + cap + desk }
+            side = 0.15 * leaf - 0.065 * cap
+        } else if kind == 2 {
+            a = wrap(a + step * (116.0 + 119.0 * fall(u)))
+            let felt = filter(mut f1, wn, 840.0 * cut, 1.8).bp + 0.57 * filter(mut f2, wn, 2100.0 * cut, 1.6).bp
+            mid = filter(mut f3, felt * v_hard + 0.41 * fast_sin01(a), 4200.0 * dt, 0.7).lp * fall(u)
+            side = 0.09 * mid
+        } else if kind == 3 {
+            // Prime stick-slip cycles are phase-locked to the 880 ms loop.
+            let p = (t - 0.04) / 0.88
+            let tooth = 0.75 + 0.13 * fast_sin01(19.0 * p) + 0.12 * fast_sin01(31.0 * p) + 0.1 * fast_sin01(53.0 * p)
+            let grain = tooth * (0.55 * wn * wn * wn + 0.45 * wn)
+            let paper = filter(mut f1, grain, 780.0 * cut, 1.45).bp + 0.68 * filter(mut f2, grain, 1920.0 * cut, 1.3).bp
+            let barrel = filter(mut f3, grain, 1280.0 * cut, 3.8).bp
+            let dry = filter(mut f4, 1.45 * paper + 0.32 * barrel, 4500.0 * dt, 0.68).lp
+            room[i & 8191] = dry
+            let delay = room[(i + 8192 - haas) & 8191]
+            mid = 0.82 * dry + 0.18 * delay
+            side = 0.18 * (dry - delay)
+        } else if kind == 4 {
+            let release = filter(mut f1, wn, (920.0 + 1630.0 * u) * cut, 2.2).bp
+            a = wrap(a + step * (530.0 + 140.0 * u))
+            mid = filter(mut f2, release + 0.23 * fast_sin01(a), 5000.0 * dt, 0.7).lp * fall(u)
+            side = 0.085 * mid
+        } else if kind == 5 {
+            let age = t - 0.0055 - v_time * 0.09
+            let pull = filter(mut f1, wn, 830.0 * cut, 1.3).bp * unit(t / 0.0055) * fall(age / 0.003)
+            let latch = filter(mut f2, wn, 1950.0 * cut, 3.3).bp
+            mid = 0.45 * pull
+            if age >= 0.0 {
+                a = wrap(a + step * (74.0 + 44.0 * fall(age / 0.035)))
+                mid = mid + modes(age * 315.0 * pitch, fast_exp(-age * 60.0), v_hard, true)
+                    + 0.35 * fast_sin01(a) * fall(age / 0.064) + latch * fall(age / 0.01)
+            }
+            side = 0.08 * mid - 0.1 * pull
+        } else if kind == 6 {
+            let age = t - 0.018 - v_time * 0.4
+            let one = modes(t * pitch * 680.0, fast_exp(-t * 105.0), v_hard, true)
+            let two = if age > 0.0 { modes(age * pitch * 906.0, fast_exp(-age * 74.0), v_hard, true) } else { 0.0 }
+            mid = one + two
+            side = (one - two) * 0.1 * v_flip
+        } else if kind == 7 {
+            // Cross the stereo field left-first (even when the reflections flip).
+            let v = unit((t - 0.013) / 0.277)
+            let l = unit(u * 1.047)
+            let hl = 4.0 * l * (1.0 - l)
+            let hr = 4.0 * v * (1.0 - v)
+            let air_l = filter(mut f1, wn, cut * (240.0 + 280.0 * l + 1300.0 * hl), 1.1).bp
+            let air_r = filter(mut f2, wn2, cut * (240.0 + 280.0 * v + 1300.0 * hr), 1.1).bp
+            let xl = hl * hl * (air_l + 2.14 * filter(mut f3, wn, dt * (110.0 + 208.0 * hl - 15.0 * l), 1.35).bp)
+            let xr = hr * hr * (air_r + 2.14 * filter(mut f4, wn2, dt * (110.0 + 208.0 * hr - 15.0 * v), 1.35).bp)
+            mid = 0.5 * (xl + xr)
+            side = 0.5 * (xl - xr) * v_flip
+        } else if kind == 8 || kind == 17 {
+            // Two FM pairs and a detuned bar, sharing D with the bronze bell.
+            let coin = kind == 17
+            let hz: f32 = if coin { 1174.66 } else { 587.33 }
+            a = wrap(a + hz * dt)
+            b = wrap(b + hz * 2.0 * dt)
+            c = wrap(c + hz * 4.01 * dt)
+            d = wrap(d + hz * 0.5 * dt)
+            let e = fast_exp(-4.25 * u)
+            let index = v_hard * (if coin { 0.16 } else { 0.075 }) * e * e
+            let primary = fast_sin01(a + index * fast_sin01(b))
+            let body = fast_sin01(d + 0.7 * index * fast_sin01(c))
+            let bar = t * hz * 2.756
+            let beat = t * v_cut * (if coin { 3.3 } else { 1.2 })
+            let cup_l = fast_sin01(bar + beat) + (if coin { 0.49 * fast_sin01(t * hz * 5.404 - beat) } else { 0.0 })
+            let cup_r = fast_sin01(bar - beat) + (if coin { 0.49 * fast_sin01(t * hz * 5.404 + beat) } else { 0.0 })
+            let mallet = filter(mut f1, wn, cut * (if coin { 2850.0 } else { 950.0 }), 2.1).bp
+            mid = e * (0.38 * primary + 0.24 * body * e + 0.075 * (cup_l + cup_r) * e)
+                + mallet * v_hard * (if coin { 0.85 } else { 0.41 }) * fall(t / 0.022)
+            side = 0.083 * e * (cup_l - cup_r)
+        } else if kind == 9 {
+            let p = 1440.0 * pitch * t
+            let e = fast_exp(-5.0 * u)
+            let pin = filter(mut f1, wn, 2650.0 * cut, 2.9).bp * fall(t / 0.004)
+            let ceramic = e * (0.42 * fast_sin01(p) + e * (0.29 * fast_sin01(2.32 * p) + 0.17 * fast_sin01(3.89 * p)))
+            mid = filter(mut f2, ceramic + pin * v_hard, 6000.0 * dt, 0.7).lp
+            side = 0.09 * mid
+        } else if kind == 10 {
+            let hz = 482.0 - 277.0 * fall(t / 0.027) + 33.0 * fall((t - 0.027) / 0.035) * unit(t / 0.027)
+            a = wrap(a + step * hz)
+            b = wrap(b + step * hz * 2.756)
+            sub = wrap(sub + step * (96.0 + 36.0 * fall(u)))
+            let glass = v_hard * (0.14 * fast_sin01(2.0 * a) + 0.11 * fast_sin01(b)) * fall(u)
+            mid = fall(u) * (0.47 * fast_sin01(a) + glass + 0.26 * fast_sin01(sub))
+            side = 0.21 * glass
+        } else if kind == 11 || kind == 14 {
+            // Four BLEP saws around a phase-locked sub. The brake's cutoff
+            // follows the tape speed; the riser keeps a hole for the voice.
+            let rise = kind == 14
+            let lift = if rise && u > 0.0 { u * u * fast_exp2(0.35 * u.log2()) } else { 0.0 }
+            let hz = if rise { 73.415 + 220.245 * lift } else { 34.0 + 112.83 * fall(u) }
+            let delta = step * hz
+            let p1 = blep_saw(mut a, delta * 0.9908)
+            let p2 = blep_saw(mut b, delta * 0.99654)
+            let p3 = blep_saw(mut c, delta * 1.00347)
+            let p4 = blep_saw(mut d, delta * 1.00929)
+            sub = wrap(sub + delta)
+            let bass = 0.42 * fast_sin01(sub)
+            let cutoff = cut * (if rise { 270.0 + 2600.0 * lift } else { 92.0 + 1388.0 * fall(u) })
+            let xl = ladder(mut left, 0.41 * (p1 + p3), cutoff) + bass
+            let xr = ladder(mut right, 0.41 * (p2 + p4), cutoff) + bass
+            mid = 0.5 * (xl + xr)
+            side = 0.5 * (xl - xr)
+            if rise {
+                let breath = filter(mut f1, wn, cutoff, 1.5).bp
+                let wind = filter(mut f2, wn2, cutoff, 1.5).bp
+                let gain = 0.2 + 0.8 * lift
+                mid = filter(mut f3, mid + 0.54 * (breath + wind), 1650.0 * dt, 0.95).notch * gain
+                side = filter(mut f4, side + 0.54 * (breath - wind), 1650.0 * dt, 0.95).notch * gain
+            } else {
+                mid = mid * (1.0 - u * u)
+                side = side * (1.0 - u * u)
+            }
+        } else if kind == 12 {
+            // Desk remains mono; paper and handle excite different walls.
+            a = wrap(a + step * (54.0 + 18.0 * fall(u) + 123.0 * fall(t / 0.043)))
+            let age = t - 0.058 - v_time * 0.32
+            let bounce = if age > 0.0 { 0.178 * fast_exp(-age * 51.0) } else { 0.0 }
+            let hit = fast_exp(-t * 42.0) + bounce
+            let shear = filter(mut f1, wn, 340.0 * cut, 2.1).bp + filter(mut f2, wn2, 1380.0 * cut, 1.3).bp
+            let wood = modes(t * pitch * 285.0, hit, v_hard, false)
+            mid = 0.82 * fast_sin01(a) * (fast_exp(-t * 20.0) + bounce) + wood + 1.24 * shear * hit
+            side = (0.2 * wood - 0.25 * shear * hit)
+        } else if kind == 13 || kind == 18 {
+            // Pizzicato double bass and felt piano share a D. The strings
+            // beat against the bridge and the soundboard dies away last.
+            let bass = kind == 18
+            let hz = if bass { 73.415 } else { 293.66 }
+            let e = fast_exp(-(if bass { 8.6 } else { 5.3 }) * t)
+            let p = t * hz + (if bass { 0.054 } else { 0.013 }) * (1.0 - e * e)
+            let strike = filter(mut f1, wn, cut * (if bass { 550.0 } else { 1265.0 }), 1.25).bp
+            let string = fast_sin01(p) + e * 0.47 * fast_sin01(2.001 * p + 0.15) +
+                e * e * 0.25 * fast_sin01(3.01 * p + 0.03)
+            let a0 = fast_sin01(0.997 * p)
+            let b0 = fast_sin01(1.003 * p)
+            mid = 0.38 * e * string + 0.125 * (a0 + b0) * e + strike * v_hard * fall(t / 0.032)
+            side = 0.125 * (a0 - b0) * e
+        } else if kind == 19 {
+            // Rollers, floor contact, intermittent chatter of a loaded rail.
+            let rate = 0.55 + 0.45 * fast_sin01(u * 0.94)
+            a = wrap(a + (39.0 + 29.0 * rate) * dt)
+            let scrape = filter(mut f1, wn, (92.0 + 163.0 * rate) * cut, 2.9).bp
+            let shiver = filter(mut f2, wn2, (1400.0 + 850.0 * rate) * cut, 2.3).bp
+            let power = raised(u * 7.5) * raised((1.0 - u) * 5.6)
+            mid = power * (0.27 * fast_sin01(a) + 1.45 * scrape + 0.17 * shiver * fall(wrap(5.0*a)*3.0))
+            side = 0.19 * shiver * power
+        } else if kind == 20 {
+            // The homepage calls 1-9-9-7. A telephone receiver in the
+            // left hand, four pairs of keys, then the answer from the
+            // other end of the line. The squeal breaks up into data.
+            let key = (t - 0.098) / 0.079
+            let row: f32 = if key < 1.0 { 697.0 } else { 852.0 }
+            let col: f32 = if key < 1.0 || key >= 3.0 { 1209.0 } else { 1477.0 }
+            let k = wrap(key)
+            let pad = raised(k * 16.0) * raised((0.777 - k) * 13.0) * unit((4.0-key)*22.0) * unit(key * 20.0)
+            a = wrap(a + step * row)
+            b = wrap(b + step * col)
+            let dial = (fast_sin01(350.0*t) + fast_sin01(440.0*t)) * raised((0.093 - t) * 118.0)
+            let phone = 0.31*dial + 0.27*pad*(fast_sin01(a) + 1.21*fast_sin01(b))
+            let relay = filter(mut f1, wn, 1432.0*cut, 1.97).bp
+            let click = relay * (fall(t/0.023) + 0.67*fall((t-0.433).abs()/0.008))
+            let e = raised((t-0.414)*128.0)
+            let data = raised((t-0.608)*14.0)
+            let code = if wrap(t*32.0) < 0.5 { -213.0 } else { 127.0 }
+            c = wrap(c + step * (2090.0 + 15.0*fast_sin01(t*16.0) + code*data))
+            d = wrap(d + step * (1128.0 + 96.0*fast_sin01(t*7.4) - code))
+            let whistle = fast_sin01(c) * (0.20 + 0.056 * fast_sin01(15.0*t))
+            let reply = (0.29*fast_sin01(d) - 0.12*fast_sin01(c+d)) * raised((t-0.513)*116.0)
+            let burst = raised((t-0.68)*55.0)
+            let packets = 0.78 + 0.18*fast_sin01(41.0*t)
+            let grit = filter(mut f2, wn, 1760.0*cut, 0.79).bp * packets
+            let lock = raised((0.922-t)*61.0)
+            let line = e*lock*((whistle+reply)*(1.0-0.89*burst)+0.677*burst*grit)
+            mid = phone + click + line
+            side = 0.23*phone + 0.12*click - 0.3*line + lock*burst*0.11*relay
+        } else if kind == 15 {
+            let p = t * 146.83 * pitch + 0.015 * v_cut * fast_sin01(1.7 * (t + v_time))
+            let e = fast_exp((-2.8 + 6.0 * v_time) * u)
+            let l = 0.24 * fast_sin01(p * 0.5) + 0.24 * fast_sin01(p * 1.1892) +
+                e * v_hard * (0.2 * fast_sin01(2.003 * p) + 0.11 * fast_sin01(3.892 * p))
+            let r = 0.43 * fast_sin01(p) + 0.25 * fast_sin01(1.4983 * p) + 0.15 * v_hard * e * fast_sin01(2.996 * p)
+            mid = 0.85 * e * (l + r)
+            side = 0.29 * e * (l - r)
+        } else {
+            a = wrap(a + step * (165.0 + 73.0 * u))
+            let motor = filter(mut f1, fall(a * 3.0), 1450.0 * cut, 3.6).bp
+            let tear = filter(mut f2, wn, (2350.0 + 950.0 * u) * cut, 1.65).bp
+            mid = 1.18 * motor + 0.28 * fast_sin01(a) + tear * (0.12 + 1.5 * unit(6.0 * u - 5.0))
+            side = 0.13 * tear
+        }
+
+        let mut l = mid + side * v_flip
+        let mut r = mid - side * v_flip
+        if room_mix > 0.0 {
+            let hp = filter(mut high, mid, 200.0 * dt, 0.71).hp
+            room[i & 8191] = filter(mut low, hp, 3400.0 * dt, 0.71).lp
+            let j = i + 8192
+            let wall_l = room[(j - d1) & 8191] + 0.56 * room[(j - d3) & 8191]
+            let wall_r = room[(j - d2) & 8191] - 0.48 * room[(j - d4) & 8191]
+            l = l + room_mix * (if v_flip > 0.0 { wall_l } else { wall_r })
+            r = r + room_mix * (if v_flip > 0.0 { wall_r } else { wall_l })
+        }
+        let env = if i == 0 || i == n - 1 { 0.0 } else { 0.83 * raised(t / attack) * raised((span - frame) * dt / tail) }
+        out[i] = env * tanh7(l)
+        out[n + i] = env * tanh7(r)
+        i = i + 1
+    }
+    finish(mut out, 0, n, sr, kind == 3)
+    finish(mut out, n, n, sr, kind == 3)
+    0u32
+}

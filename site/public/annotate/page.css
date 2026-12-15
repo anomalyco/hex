@@ -1,0 +1,570 @@
+@font-face {
+  font-family: "Inter Variable";
+  src: url(inter.woff2?v=4) format("woff2");
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #101011;
+  --paper: #f2f1ed;
+  --muted: #adadb1;
+  --rule: #ffffff18;
+  --red: #ff6959;
+  --focus: #b1caff;
+  --gutter: clamp(1.25rem, 5.5vw, 7rem);
+  --snap: cubic-bezier(.21, .81, .26, 1);
+  font-family: "Inter Variable", system-ui, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -.022em;
+  color: var(--paper);
+  background: var(--bg);
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+*, ::before, ::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+[data-static] :is(#tools, #art, .interactive, #sound, .draw-here, .download-row) { display: none; }
+[data-static] #studio #page { display: block; width: min(90%, 46rem); }
+[data-static] #studio .no-js { display: block; }
+.no-js { display: none; }
+.no-js h1 { font: 570 clamp(3rem, 7vw, 6rem)/1.05 "Inter Variable", sans-serif; letter-spacing: -.065em; }
+.no-js .dl { margin-top: clamp(1.45rem, 3.38svh, 2.125rem); }
+body, h1, h2, h3, p { margin: 0; }
+a { color: inherit; text-decoration: none; }
+a, button { -webkit-tap-highlight-color: transparent; }
+button, input { color: inherit; font: inherit; letter-spacing: inherit; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: .45em; padding: 0; border: 0; background: none; cursor: pointer; }
+button:disabled { opacity: .35; cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+::selection { background: #ffc2b2; color: #100d0d; }
+svg:not([width]) { display: block; width: 1.18em; height: 1.18em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sr-only, .skip:not(:focus) { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#announcement { contain: paint; }
+.sr-only.draw-here:focus-visible, .skip:focus { position: absolute; z-index: 10; left: var(--gutter); top: 4rem; margin: 0; padding: 10px; width: auto; height: auto; clip-path: none; background: var(--bg); border-radius: 6px; }
+.ib { position: relative; width: 44px; height: 44px; flex: none; border-radius: 12px; }
+.ib::before { content: ""; position: absolute; inset: 4px; border-radius: 8px; transition: background .14s; }
+.ib:enabled:hover::before { background: #ffffff0e; }
+.ib:enabled:active::before { background: #ffffff19; }
+.ib:enabled:active svg { transform: scale(.92); }
+kbd { font: 530 .82em/1 "Inter Variable", system-ui, sans-serif; display: inline-flex; align-items: center; justify-content: center; color: #e2e2e4; letter-spacing: -.015em; border: 1px solid #ffffff30; border-bottom-width: 2px; background: #ffffff0b; padding: .24em .46em .26em; border-radius: .39em; }
+
+#studio {
+  --type: min(8.9vw, 14.1svh, 8.8rem);
+  --figure: min(31vw, 48svh, 29.5rem);
+  --measure: min(78vw, 76rem);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100svh;
+  background: radial-gradient(ellipse 46% 56% at 73% 45%, #1d1c1b 0%, #111112 54%, #0c0c0d 100%);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.paper, #field { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
+.paper {
+  background: radial-gradient(#ffffff21 .75px, transparent .96px) center / 21px 21px;
+  mask-image: linear-gradient(0deg, transparent 0%, #000 21%, #000 70%, transparent 100%);
+  transition: opacity .48s var(--snap);
+}
+#field { mask-image: linear-gradient(90deg, #0001 0%, #0001 41%, #000 59%); }
+.top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: min(calc(100% - 2 * var(--gutter)), 92rem);
+  height: clamp(4.75rem, 11.5svh, 7.25rem);
+  margin: 0 auto;
+  z-index: 4;
+  gap: 1.5rem;
+}
+.mark, .links, .links a, .section, .revisions { display: flex; align-items: center; }
+.mark { font-weight: 680; font-size: 1.26rem; line-height: 1; letter-spacing: -.058em; margin-left: -.3rem; min-height: 44px; }
+.mark svg:not([width]) { width: 2.13rem; height: 2.13rem; stroke-width: 3; margin-right: .37rem; }
+.section { font-weight: 470; font-size: 1.08rem; color: #b6b6ba; letter-spacing: -.04em; }
+.section::before { content: ""; width: 1px; height: 1.22em; background: #ffffff36; margin: 0 .92rem; transform: rotate(16deg); }
+.links { gap: 1.9rem; color: #bdbdc0; font-size: .91rem; font-weight: 490; margin-left: auto; margin-right: -.75rem; }
+.links a { gap: .32em; min-height: 44px; transition: color .12s; }
+.links a:hover, .links button:hover { color: white; }
+.links a svg:not([width]) { width: .96em; height: .96em; color: #949498; transition: transform .22s var(--snap); }
+.links a:hover svg { transform: translate(1px, -1px); }
+.links a[href^="#"]:hover svg { transform: translate(1px, 1px); }
+#sound { font-size: 1.07rem; margin-left: -.64rem; }
+.revisions { margin-left: .25rem; color: var(--muted); gap: 0; }
+.revisions svg:not([width]) { width: 1.08em; height: 1.08em; }
+
+/* The website itself is the drawing surface. Keep scroll lanes along the
+   edges. Whitespace inside the page is part of a circle, too. */
+#studio:is([data-auto],[data-lesson]) #work { touch-action: pan-y; }
+#studio:is([data-auto],[data-lesson]) #work :is(#page,[data-edit]) { touch-action: pan-y; }
+#studio:is([data-auto],[data-lesson]) #work button { cursor: default; }
+#studio[data-playground] #work { cursor: crosshair; }
+#work { display: grid; align-items: center; padding: 2.4rem 0 3rem; position: relative; }
+#page { touch-action: none; -webkit-touch-callout: none; display: grid; align-items: center; width: var(--measure); margin: 0 auto; grid-template-columns: 55% 45%; }
+.intro { display: flex; align-items: flex-start; flex-direction: column; position: relative; z-index: 1; }
+[data-edit]:not(.draw-here) { touch-action: none; -webkit-touch-callout: none; border-radius: .21em; }
+[data-edit]:not(a) { text-align: left; }
+#art { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: var(--figure); }
+[data-singer] { position: absolute; width: 44px; height: 44px; z-index: 2; border-radius: 50%; }
+#studio:not([data-phase="ready"]) [data-singer] { display: none; }
+#guest { position: absolute; translate: -50% -50%; z-index: 2; border-radius: 50%; }
+#guest canvas { position: absolute; translate: 7% -6.4%; pointer-events: none; }
+#mascot, #earth { position: absolute; height: var(--figure); border-radius: 50%; z-index: 1; }
+#mascot { width: calc(var(--figure) * .862); }
+#earth { width: var(--figure); }
+[data-look~="space"]:not([data-look~="mine"]) #mascot { z-index: 2; }
+#portrait { position: absolute; left: 50%; translate: -50% 0; top: -25.25%; width: min(calc(var(--figure) * 1.81), 47vw); height: 150.5%; pointer-events: none; }
+h1 { font-size: var(--type); line-height: .94; font-weight: 400; letter-spacing: -.034em; }
+.title { font-family: "Instrument Serif", "Times New Roman", serif; color: var(--paper); margin-left: -.02em; }
+.outgoing { position: absolute; white-space: nowrap; pointer-events: none; z-index: 1; }
+.line { display: block; width: fit-content; white-space: nowrap; transform-origin: left center; }
+#spelling, #pair, #pair > span { position: relative; display: inline-block; }
+#pair > span { transform-origin: 50% 72%; }
+#pair > span + span, .outgoing .shaft { margin-left: .027em; }
+.shaft { display: inline-block; clip-path: inset(.247em -.1em -.1em); }
+/* Only its ink is visible. The word stays one word in innerText. */
+#point {
+  position: absolute; inset: 0; visibility: hidden;
+  transform-origin: .1135em .1525em;
+  clip-path: inset(-.1em -.1em calc(100% - .247em));
+}
+#point::before { content: "i"; visibility: visible; }
+.passing-stop {
+  position: absolute; width: 24px; height: 24px; border-radius: 50%;
+  margin: -12px; pointer-events: none; z-index: 2;
+}
+#studio:not([data-look~="typo"]) #pair > span:first-child { transform: translateY(-.042em) rotate(-6deg); }
+#studio:not([data-look~="typo"]) #pair > span:last-child { transform: translateY(.037em) rotate(6deg); }
+#bodies { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.title .rough .line + .line { margin-top: .065em; }
+#spelling { margin-left: .135em; }
+#last { position: relative; display: inline-block; margin-left: .11em; }
+#scrawl { position: absolute; z-index: 1; left: 50%; top: 53%; height: auto; transform: translate(-50%, -50%) rotate(-4deg); transition: opacity .15s; pointer-events: none; }
+#spelling #scrawl { left: 51%; top: 46.5%; transform: translate(-50%, -50%) rotate(-.85deg); }
+#studio[data-marking] #scrawl { opacity: 0; }
+.blurb { margin-top: clamp(1.27rem, 3.68svh, 2.38rem); font-size: clamp(1.08rem, 1.41vw, 1.28rem); font-weight: 425; line-height: 1.51; color: #bebec1; }
+/* Share the tallest paragraph's slot. A two-line edit can fade into
+   three lines without pushing the link through the outgoing words. */
+.blurb button { display: inline-grid; position: relative; text-wrap: pretty; max-width: min(24em, 100%); text-align: left; }
+.blurb button > span { grid-area: 1 / 1; }
+.blurb kbd { vertical-align: .04em; font-size: .75em; margin-inline: .1em; }
+.download-row { margin-top: clamp(1.45rem, 3.38svh, 2.125rem); min-height: 3.38rem; display: flex; align-items: center; gap: 1rem; }
+.dl {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .46em;
+  color: #91afff;
+  font-size: clamp(1.05rem, 1.4vw, 1.25rem);
+  letter-spacing: -.03em;
+  min-height: 44px;
+  text-underline-offset: .15em;
+  transition: box-shadow .18s, color .16s;
+}
+.dl .label { display: inline-block; text-decoration: underline; text-decoration-thickness: 1px; }
+.dl:hover { color: #c9d7ff; }
+.dl svg:not([width]) { width: 1.06em; height: 1.06em; stroke-width: 1.85; }
+.final, .web1, .explicit, .example, .counter, .retro-strip { display: none; }
+
+/* The finished landing page. The title, link, prose, backdrop, and model
+   can reach their finished states in any order. */
+[data-look~="name"] .title { font: 580 .924em/.973 "Inter Variable", system-ui, sans-serif; letter-spacing: -.065em; margin-left: -.044em; }
+[data-look~="name"] .title .rough, [data-look~="how"] .blurb .rough { display: none; }
+[data-look~="name"] .title .final,
+[data-look~="how"]:not([data-look~="retro"]) .blurb :is(.final,.explicit,.example) { display: block; }
+[data-look]:not([data-look~="steps"]) .blurb .explicit,
+[data-look]:not([data-look~="example"]) .blurb .example,
+:is([data-look~="steps"],[data-look~="example"]) .blurb .final { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-playground] .title { transition: color .16s, text-shadow .2s; }
+}
+[data-look~="print"] .title { font: 400 1.01em/.97 "Instrument Serif", serif; letter-spacing: -.046em; color: #ff8776; }
+[data-look~="print"] .full-stop { color: var(--paper); }
+[data-look~="echo"] .title {
+  font-weight: 740;
+  letter-spacing: -.076em;
+  text-shadow: 0 .043em #f57253, 0 .084em #982b44, 0 .127em #511433;
+}
+[data-look~="how"] .blurb { color: #c4c3c5; }
+[data-look~="chrome"]:not([data-look~="retro"]) #description { margin-top: clamp(1.53rem, 3.49vw, 3.23rem); }
+[data-look~="button"] #dl {
+  padding: 0 1.36em;
+  height: 3.06em;
+  gap: .6em;
+  border-radius: 1em;
+  font-size: 1.09rem;
+  letter-spacing: -.036em;
+  font-weight: 595;
+  color: #161618;
+}
+.key-face { display: none; }
+[data-look~="button"]:not([data-look~="retro"]) .key-face {
+  display: block;
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: linear-gradient(#fff, #e3e2de);
+  transition: box-shadow .18s;
+  box-shadow: inset 0 0 0 1px #ffffffb3, inset 0 -2px 3px #0001, 0 1.5px 1px #0007, 0 4px 10px #0005;
+}
+[data-look~="button"] #dl span { text-decoration: none; }
+[data-look~="button"] #dl svg { stroke-width: 2.05; }
+[data-look~="button"] #dl:hover .key-face { box-shadow: inset 0 0 0 1px white, 0 0 24px #ffffff21, 0 4px 14px #0007; }
+[data-look~="button"] #dl:active { translate: 0 1px; }
+[data-look~="sound"] .paper { opacity: 0; }
+#studio::before, #studio::after {
+  content: ""; pointer-events: none;
+  position: absolute; inset: 0; z-index: -2;
+  background: radial-gradient(ellipse 36% 49% at 72% 44%, #462123, #1c1214 47%, #0a0a0b 100%);
+  opacity: 0; transition: opacity .55s;
+}
+#studio[data-look~="sound"]::before { opacity: 1; }
+#studio[data-look~="space"]:not([data-look~="retro"])::after { opacity: 1; }
+#studio::after {
+  background: #05050d;
+}
+
+/* One more thing. */
+[data-look~="chrome"] .final .line {
+  padding: 0 .08em .14em;
+  margin: 0 -.08em -.14em;
+  background: linear-gradient(179deg,#b2a496 6%,#f5ebde 13%,#e5f0ff 20%,#88909c 33%,#424455 44%,#161523 47%,#fff 48%,#ffd6a4 51%,#9e653f 61%,#eed6c3 68%,#e9f6ff 72%,#9398a0 80%);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 1px #fff8;
+  filter: drop-shadow(0 2px #474240) drop-shadow(0 4px #a0968c) drop-shadow(0 6px 6px black);
+  transform: skew(-7deg);
+}
+.full-stop { display: inline-block; transform-origin: 50% 86%; }
+#studio[data-cooling] .final .line,
+#studio[data-metal][data-look~="chrome"] .final .line {
+  background: none;
+  color: transparent;
+  text-shadow: none;
+  -webkit-text-stroke: 0;
+  filter: none;
+  padding: 0;
+  margin: 0;
+  transform: none;
+}
+[data-look~="huge"] #dl {
+  font-size: min(4.1vw, clamp(1.57rem, min(2.85vw, 4.6svh), 2.72rem));
+  height: 2.61em;
+  border-radius: .78em;
+  letter-spacing: -.045em;
+  gap: .57em;
+  padding-inline: 1.26em 1.37em;
+}
+[data-look~="huge"]:not([data-look~="retro"]) #dl .key-face {
+  background: linear-gradient(#fff, #f5f4f0 46%, #e3e2dd);
+  box-shadow: inset 0 .026em .024em #fff, inset 0 -.061em .091em #2b231110,
+    inset 0 0 0 1px #ffffffe3, 0 .033em .021em #b8b6b5, 0 .079em .03em #858482,
+    0 .108em .026em #504e4a, 0 .141em .079em #0009, 0 .25em .71em #0006;
+}
+[data-look~="huge"]:not([data-look~="retro"]) #dl:hover .key-face { filter: brightness(1.036); }
+[data-look~="huge"]:not([data-look~="retro"]) #dl:active { translate: 0 .076em; }
+#studio[data-look~="mine"] #dl :is(.key-face, svg, .label) { translate: 0 var(--lift,0); }
+[data-look~="mine"] #dl .key-face::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: radial-gradient(ellipse 73% 64% at 61% 118%,#f53d20c7,transparent);
+  opacity: var(--heat,0);
+}
+#studio[data-look~="retro"]::before { opacity: 1; background: #030043; }
+/* The software pass paints the key's jaw onto the background plate. */
+#studio:not([data-metal])[data-look~="mine"] #field { mask-image: none; }
+[data-look~="retro"] :is(#bodies,#field) { mask-image: none; image-rendering: pixelated; }
+[data-look~="retro"] .paper { opacity: 0; }
+#studio[data-look~="retro"] :is(.rough,.final) { display: none; }
+[data-look~="retro"] .web1 { display: block; }
+[data-look~="retro"] .web1 .line {
+  font: italic bold calc(var(--type) * .75)/1.03 "Times New Roman", serif; letter-spacing: -.047em;
+  color: #ff0; text-shadow: .042em .048em #b000ce, .064em .064em black;
+}
+[data-look~="retro"] .blurb { font-family: "Times New Roman", serif; font-weight: bold; color: #40ffff; letter-spacing: 0; }
+#studio[data-look~="retro"] #dl {
+  border: 5px outset white; border-radius: 0; box-shadow: none; background: #ccc;
+  color: #0000ee; font: bold 1.2rem/1 "Times New Roman",serif; padding-inline: .7em; height: 2.65em;
+}
+#studio[data-look~="retro"] #dl span { text-decoration: underline; }
+[data-look~="retro"] .counter { display: block; min-width: 108px; width: 124px; }
+.counter canvas { display: block; width: 100%; image-rendering: pixelated; }
+.counter:enabled:hover { filter: brightness(1.086); }
+.counter:disabled { opacity: 1; }
+.counter:enabled:active { translate: 1px 2px; }
+#studio[data-look~="retro"] #work { padding-bottom: max(3.48rem,5.3svh); }
+[data-look~="retro"] .download-row { gap: clamp(7px,2vw,16px); }
+[data-look~="retro"] .retro-strip {
+  display: block; position: absolute; bottom: 1.18rem; left: 50%; translate: -50% 0; padding-inline: 2rem;
+  background: repeating-linear-gradient(-55deg,#ffdb00 0 10px, black 10px 20px);
+  border: 2px solid black; white-space: nowrap;
+}
+.retro-strip span { display: block; background: #ffdb00; color: black; font: bold 14px/1.43 Arial, sans-serif; padding-inline: 8px; }
+
+.hx-pointer { position: fixed; left: 0; top: 0; z-index: 3; width: 0; height: 0; pointer-events: none; opacity: 0; transform-origin: 0 0; will-change: transform; --l: 1; }
+.hx-pointer.on { opacity: 1; }
+.hx-pointer .ptr { position: absolute; left: -1.4px; top: -1.4px; display: block; overflow: visible; transform-origin: 1.4px 1.4px; transform: scale(calc(.93 + var(--l) * .07)); filter: drop-shadow(0 2px 3px rgba(0,0,0,.42)) drop-shadow(0 .5px .8px rgba(0,0,0,.28)); }
+.hx-inkc { position: fixed; left: 0; top: 0; z-index: 2; pointer-events: none; }
+
+@media (min-height: 940px) and (min-width: 1021px) {
+  #studio { --type: min(9.91vw, 9.55rem); --figure: min(35.8vw, 32rem); --measure: min(85vw, 80rem); }
+}
+@media (max-width: 1020px) {
+  #studio { --measure: 85vw; --type: min(9.63vw,14svh); }
+  .blurb { font-size: 1.04rem; }
+  .links { gap: 1.45rem; }
+}
+@media (max-width: 840px) {
+  .links a[href^="https:"] { display: none; }
+  .top { gap: .875rem; }
+}
+@media (max-width: 700px) and (orientation: portrait), (max-width: 540px) {
+  #studio { --type: min(17.6vw,8.85svh,5.75rem); --figure: min(49vw, 24svh, 16rem); --measure: calc(100% - 2 * var(--gutter)); }
+  .top { height: 4.25rem; gap: 0; }
+  .links { gap: .92rem; font-size: .82rem; margin-right: -.73rem; }
+  .links a { gap: .13em; }
+  .mark { font-size: 1.07rem; }
+  .mark svg:not([width]) { width: 1.85rem; height: 1.85rem; margin-right: .26rem; }
+  .section { font-size: .96rem; }
+  .section::before { margin-inline: .64rem; }
+  .revisions { margin-left: auto; }
+  .revisions:not([hidden]) + .links { margin-left: 0; }
+  .revisions:not([hidden]) + .links a { display: none; }
+  .revisions:not([hidden]) + .links #sound { margin-left: 0; }
+  #work { padding: .75rem 0 1.75rem; }
+  #portrait { width: min(calc(var(--figure) * 1.81), 95vw); }
+  #page { display: flex; flex-direction: column-reverse; gap: clamp(1rem,3.25svh,2.1rem); }
+  .intro { align-items: center; }
+  [data-edit]:not(a) { text-align: center; }
+  .line { margin-inline: auto; transform-origin: center; }
+  .title { line-height: .931; }
+  .blurb { font-size: clamp(.92rem, 4.08vw, 1.1rem); line-height: 1.43; margin-top: 1.28rem; }
+  .blurb button { max-width: min(22em, 91vw); text-wrap: balance; }
+  .download-row { margin-top: .86rem; min-height: 2.875rem; }
+  .dl { font-size: 1rem; }
+  [data-look~="button"] #dl { font-size: .98rem; height: 2.96em; }
+  [data-look~="huge"] #dl { font-size: min(7.06vw, 1.97rem); height: 2.58em; }
+  #field { mask-image: linear-gradient(#0004,#000 15%,#000 37%,#0002 54%); }
+  #studio::before { background: radial-gradient(ellipse 81% 30% at 50% 25%, #47272a, #1a1010 60%, #0b0b0c 100%); }
+  #studio::after { background: radial-gradient(ellipse 91% 29% at 65% 20%, #71422c,#2d223a 44%,#090812 100%); }
+  #studio[data-look~="retro"] #dl { height: 51px; font-size: min(4.24vw,1.16rem); }
+  [data-look~="chrome"] .final .line, #studio:is([data-cooling],[data-metal][data-look~="chrome"]) .final .line { margin-inline: auto; }
+}
+@media (max-height: 725px) {
+  .top { height: 4rem; }
+  #work { padding-block: 1.25rem 2.15rem; }
+  .blurb { margin-top: 1.27rem; }
+  .download-row { margin-top: 1.15rem; }
+}
+@media (max-height: 720px) and (max-width: 540px) {
+  .top { height: 3.63rem; }
+  #studio { --figure: min(39vw,20svh); --type: min(16vw,8.8svh); }
+  #page { gap: 1.02rem; }
+  #work { padding-block: .4rem 1.12rem; }
+  .blurb { font-size: .897rem; margin-top: 1.04rem; }
+  .download-row { margin-top: .55rem; }
+}
+@media (max-width: 375px) {
+  :root { --gutter: 1rem; }
+}
+@media (max-width: 365px) {
+  #studio[data-look~="retro"] .blurb { font-size: .852rem; margin-top: .75rem; }
+  .mark { font-size: .92rem; margin-left: -.125rem; }
+  .mark svg:not([width]) { width: 1.5rem; height: 1.5rem; }
+  .mark .section { font-size: .78rem; margin-left: .25rem; }
+  .section::before { display: none; }
+  .links { font-size: .78rem; }
+  .links a svg { display: none; }
+}
+/* Keep both the subject and the controls in view when a phone turns. */
+@media (min-width: 541px) and (max-height: 548px) {
+  #studio { --measure: min(87vw, 165svh); --figure: min(31vw,41svh); --type: min(9.6vw, 12svh, 18svh - 1.78rem); }
+  .top { height: max(44px, 12svh); }
+  #work { padding: 0 0 3svh; }
+  #studio #description { margin-top: 2.6svh; font-size: clamp(.78rem, 3.65svh, 1rem); line-height: 1.24; }
+  .download-row { min-height: 44px; margin-top: 1.8svh; }
+  #studio[data-look] #dl { height: 44px; font-size: .94rem; }
+  #studio[data-look~="huge"] #dl { font-size: 5.35svh; height: 2.48em; }
+  #studio[data-look~="retro"] #work { padding-bottom: 1.9rem; }
+  #studio .retro-strip { bottom: .26rem; }
+  [data-look~="retro"] .counter { width: min(34svh, 124px); }
+}
+@media (max-height: 620px) and (max-width: 540px) {
+  #studio[data-look~="chrome"] #description { margin-top: 1.12rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #studio *, #studio::before, #studio::after, .ib::before { transition-duration: 0s !important; }
+}
+
+/*! Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE. */
+/* The fixed draft needs only “This webiste kind of sucks.” plus the
+   Hg metrics for capture.js. Preserve both spellings when subsetting. */
+@font-face {
+  font-family: "Instrument Serif";
+  src: url(serif.woff2?v=4) format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* Select all. The original lines stay in the layout and keep their
+   baselines under the new typesetting, even during the last edit. */
+#select-all {
+  pointer-events: none;
+  position: absolute;
+  z-index: 3;
+  border: 1.5px solid #77c6ff;
+  background: #49aaff30;
+  box-shadow: inset 0 0 0 1px #1a77ff57;
+}
+#select-all i, #path-edit i {
+  position: absolute;
+  width: 9px; height: 9px;
+  left: -5px; top: -5px;
+  border: 1.5px solid #168bff;
+  background: #fff;
+}
+#select-all i:nth-child(even) { left: auto; right: -5px; }
+#select-all i:nth-child(n+3) { top: auto; bottom: -5px; }
+[data-mosaic] .intro { transform: scale(var(--shrink)); }
+.intro, .top a { opacity: var(--echo,1); }
+.revision { display: none; }
+[data-recast] :is(.title,[data-edit="copy"]) { position: relative; }
+[data-recast] :is(.title,[data-edit="copy"]) > :not(.revision) { visibility: hidden; }
+[data-recast] #dl .label { display: none; }
+[data-recast] .revision { display: inline; }
+[data-recast] :is(.title,[data-edit="copy"]) .revision {
+  position: absolute; inset: 0; width: max-content;
+  color: #fff7e2;
+  text-shadow: 0 .05em .21em #26001add, 0 .01em .04em #410c08;
+}
+[data-recast] #decree {
+  font: 649 .836em/.985 "Inter Variable", sans-serif;
+  letter-spacing: -.079em;
+  margin-left: -.046em;
+  align-content: center;
+}
+#path-edit, #path-edit svg { pointer-events: none; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; }
+#path-edit path { fill: none; stroke: #65beff; stroke-width: 1.5px; }
+#path-edit i { z-index: 2; }
+[data-recast] .intro { opacity: calc((1 - .46 * var(--force)) * var(--echo)); }
+[data-recast] #decree span {
+  display: inline-block;
+  white-space: pre;
+  translate: 0 calc(var(--rise) * var(--smile));
+  rotate: calc(var(--tilt) * var(--smile));
+}
+[data-recast] .top { color: #fff8eb; text-shadow: 0 1px 5px #17071a; }
+[data-recast] .section, [data-recast] .links { color: #ffe6cd; }
+[data-recast] [data-edit="copy"] .revision { font-weight: 530; text-shadow: 0 1px 4px #231126, 0 0 10px #17071a; }
+#studio[data-recast] #dl .key-face::after { opacity: 0; }
+#studio[data-rift] :is(.blurb,.dl,#decree) { translate: var(--slide) 0; }
+#studio[data-rift] :is(.mark,.links a,.blurb,.dl,#decree) {
+  filter: drop-shadow(var(--tear) 0 #ff1941ba) drop-shadow(calc(-1 * var(--tear)) 0 #43f9ffe3);
+}
+#studio[data-rift] #bar {
+  box-shadow: var(--slide) 0 #ff4055a1, calc(-1 * var(--slide)) 0 #41dceeaf, 0 4px 21px #16082473;
+}
+@media (max-width: 700px) and (orientation: portrait), (max-width: 540px) {
+  [data-recast] #decree, [data-recast] [data-edit="copy"] .revision { margin-inline: auto; }
+}

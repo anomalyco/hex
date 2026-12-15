@@ -1,0 +1,73 @@
+namespace studio
+
+// One letter stores the high band of two consecutive 25 ms windows of
+// the dry take. A missing letter is silence, including the tail sample.
+fn band_window(air: [u8], j: u64) -> f64 {
+    if j / 2 >= air.len { return 0.0 }
+    let code = air[j / 2]
+    let bits = if j % 2 == 0 { code >> 3 } else { code & 7 }
+    bits.to_f64() / 7.0
+}
+
+@export("hex_band_air")
+@budget(max_heap_allocs = 0)
+fn band_air_at(air: [u8], duration: f64, ms: f64) -> f64 {
+    band_air(air, duration, ms)
+}
+
+fn band_air(air: [u8], duration: f64, ms: f64) -> f64 {
+    if !(ms >= 0.0 && ms < duration) || ms >= air.len.to_f64() * 50.0 { return 0.0 }
+    let t = ms / 25.0
+    let i = t.to_u64()
+    easing.mix(band_window(air, i), band_window(air, i + 1), t - i.to_f64())
+}
+
+fn band_level(levels: [u8], duration: f64, ms: f64) -> f64 {
+    if !(ms >= 0.0 && ms < duration) || ms >= levels.len.to_f64() * 25.0 { return 0.0 }
+    let t = ms / 25.0
+    let i = t.to_u64()
+    let next = if i + 1 < levels.len { levels[i + 1].to_f64() } else { 0.0 }
+    easing.mix(levels[i].to_f64(), next, t - i.to_f64()) / 15.0
+}
+
+// Eleven rounded strokes. Read neighbouring instants in the take so
+// vowels pass through the middle and the edges catch the consonants.
+const band_bars: [f64; 11] = [0.1, 0.27, 0.54, 0.32, 0.75, 1.0, 0.58, 0.4, 0.69, 0.34, 0.13]
+
+@export("hex_band_scope")
+@budget(max_heap_allocs = 0)
+fn band_scope(mut face: [f64], levels: [u8], air: [u8], duration: f64,
+              ms: f64, dt: f64, quiet: u32, width: f64, height: f64) -> u32 {
+    if face.len < 50 { return 0 }
+    let live = duration > 0.0 && quiet == 0
+    if !live && face[2] > 0.36 { return 0 }
+    face[2] = if live { 0.0 } else { face[2] + dt }
+    let snap = face[1] == 0.0 || quiet != 0
+    let attack = if snap { 1.0 } else { 1.0 - (-47.0 * dt).exp() }
+    let release = if snap { 1.0 } else { 1.0 - (-24.0 * dt).exp() }
+    face[0] = easing.mix(face[0], if live { 1.0 } else { 0.0 }, release)
+    face[1] = 1.0
+    // After the envelope bank, emit the line width, tint and eleven
+    // triples of (x, top, bottom) in the toolbar canvas's own pixels.
+    let step = width / 13.0
+    let mid = height / 2.0
+    face[14] = step * 0.57
+    face[15] = 151.0 - 42.0 * face[0]
+    face[16] = 129.0 - 37.0 * face[0]
+    for i in 0..11 {
+        let dx = (i.to_f64() - 5.0) / 5.0
+        let t = ms + dx * 176.0
+        let target = if live {
+            let energy = 0.83 * band_level(levels, duration, t) + 0.28 * band_air(air, duration, t)
+            (0.16 + 0.89 * energy) * (1.0 - 0.68 * dx * dx)
+        } else { 0.54 * band_bars[i] }
+        let before = face[3 + i]
+        face[3 + i] = easing.mix(before, target, if target > before { attack } else { release })
+        let y = mid * 0.73 * face[3 + i]
+        let k = 17 + 3 * i
+        face[k] = step * (i.to_f64() + 1.5)
+        face[k+1] = mid - y
+        face[k+2] = mid + y
+    }
+    1
+}

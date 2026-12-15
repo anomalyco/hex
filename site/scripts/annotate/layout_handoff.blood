@@ -1,0 +1,49 @@
+namespace studio
+
+// Slots 0..2 are the short forms of the paired edits, followed by
+// a count, a literal quote, a target label and the full caption.
+@export("hex_layout_caption")
+fn layout_caption(width: f64, n: u32, first: u32, second: u32, chars: u32) -> u32 {
+    if width > 610.0 { return 6 }
+    if n == 2 {
+        if first == marks.ID_TYPO && second == marks.ID_BUTTON { return 0 }
+        if first == marks.ID_NAME && second == marks.ID_SOLID { return 1 }
+        if first == marks.ID_HOW && second == marks.ID_SOUND { return 2 }
+    }
+    if n > 1 { return 3 }
+    if chars <= 25 { 4 } else { 5 }
+}
+
+// The confirmation holds for a beat; the original prompt returns just
+// before it clears. Only the prompt needs a sampled transform.
+@export("hex_layout_confirm")
+@budget(max_heap_allocs = 0)
+fn layout_confirm(mut out: [f64]) -> u32 {
+    if out.len < 72 { return 1 }
+    out[0] = 1310.0
+    out[1] = 4.0
+    out[2] = 0.12
+    out[3] = 0.78
+    out[4] = -5.0
+    out[5] = 32.0
+    out[6] = 320.0
+    out[7] = 1240.0
+    let spring = easing.spring(0.32, 0.0)
+    for i in 0..32 {
+        let t = i.to_f64() * spring.span / 31.0
+        out[8+2*i] = 6.0 - 6.0 * easing.settle(spring, t)
+        out[9+2*i] = easing.fade(t)
+    }
+    0
+}
+
+@export("hex_layout_cue")
+@budget(max_heap_allocs = 0)
+fn layout_cue(mut out: [f64], start: f64, now: f64, duration: f64) -> u32 {
+    if out.len < 2 { return 1 }
+    let elapsed = std.f64.max(0.0, now - start)
+    if elapsed >= duration { return 1 }
+    out[0] = elapsed
+    out[1] = elapsed + 53.0
+    0
+}

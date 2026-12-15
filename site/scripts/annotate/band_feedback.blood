@@ -1,0 +1,199 @@
+namespace studio
+
+// The last real drawing survives edits, Undo and the trip to the choir.
+// Bits 0 and 1 choose the previous or new tape; bit 2 exposes Play.
+@export("hex_band_letter")
+fn band_letter(page: u32, changed: u32, writing: u32) -> u32 {
+    let carry: u32 = if changed == 0 { 0 } else if writing != 0 { 2 } else { 1 }
+    if page & marks.FRIENDS != 0 && page & (marks.SPACE | marks.RETRO) == 0 { carry | 4 } else { carry }
+}
+
+// A last word even without a pointing device. The browser measures the
+// eight SVG strokes. Keep length, scale, origin, two clocks, stillness,
+// count, draw range, swallowing time and the save latch beside them.
+const band_help_size: u64 = 20
+const band_stamp: u64 = 8
+const band_duration: f64 = 1227.0
+
+@export("hex_band_help")
+fn band_help(mut h: [f64], left: f64, top: f64, width: f64, height: f64, sx: f64, sy: f64,
+             start: f64, epoch: f64, still: u32) -> u32 {
+    if h.len < band_help_size { return 0 }
+    for k in 8..band_help_size { h[k] = 0.0 }
+    let capacity: u32 = 0
+    for i in 0..8 {
+        let size = h[i]
+        if !(size > 0.0 && size < 4096.0) { return 0 }
+        h[8] += size + 21.0
+        capacity += (size / 1.45).to_u32() + 2
+    }
+    h[9] = std.f64.min(1.56, std.f64.min(width / 288.0, height / 119.0))
+    h[10] = left + width * 0.5 + sx
+    h[11] = top + height * 0.53 + sy
+    h[12] = start
+    h[13] = epoch
+    h[14] = still.to_f64()
+    capacity
+}
+
+// Sample the same nib in page space, including pressure and rests.
+// One record: glyph, point-at-length request (later x/y), distance,
+// tremor, pressure, time, action (begin, draw, lift).
+@export("hex_band_nibs")
+@budget(max_heap_allocs = 0)
+fn band_nibs(mut h: [f64], mut pen: [f64]) -> u32 {
+    if h.len < band_help_size || !(h[8] > 0.0) { return 0 }
+    let at: u64 = 0
+    let from: f64 = 0.0
+    for i in 0..8 {
+        let size = h[i]
+        let distance: f64 = 0.0
+        loop {
+            if at + band_stamp > pen.len { return 0 }
+            let u = distance / size
+            let d = from + distance
+            pen[at] = i.to_f64()
+            pen[at+1] = easing.glide(u, 1.0) * size
+            pen[at+3] = d
+            pen[at+4] = 0.14 * (d * 0.87).sin() * (u * std.f64.PI).sin()
+            pen[at+5] = 0.43 + 0.45 * (std.f64.PI * u).sin() + 0.11 * (d * 0.13).sin()
+            pen[at+6] = h[13] + band_duration * d / h[8]
+            pen[at+7] = if distance == 0.0 { 0.0 } else if distance == size { 2.0 } else { 1.0 }
+            at += band_stamp
+            if distance == size { break }
+            distance = std.f64.min(size, distance + 1.45)
+        }
+        from += size + 21.0
+    }
+    h[15] = (at / band_stamp).to_f64()
+    at.to_u32()
+}
+
+@export("hex_band_impress")
+@budget(max_heap_allocs = 0)
+fn band_impress(h: [f64], mut pen: [f64]) {
+    if h.len < band_help_size || !(h[15] > 0.0 && h[15] <= (pen.len / band_stamp).to_f64()) { return }
+    for i in 0..h[15].to_u64() {
+        let k = i * band_stamp
+        let x = pen[k+1] - 134.0
+        pen[k+1] = h[10] + (x + pen[k+4]) * h[9]
+        pen[k+2] = h[11] + (pen[k+2] - 50.0 - 0.146 * x) * h[9]
+    }
+}
+
+@export("hex_band_write")
+@budget(max_heap_allocs = 0)
+fn band_write(mut h: [f64], pen: [f64], now: f64) -> u32 {
+    if h.len < band_help_size || !(h[15] <= (pen.len / band_stamp).to_f64() && h[17] >= 0.0 && h[17] <= h[15]) { return 2 }
+    let age = now - h[12]
+    let still = h[14] != 0.0
+    let total = if still || age >= band_duration { h[8] } else { h[8] * age / band_duration }
+    h[16] = h[17]
+    let next = h[17].to_u64()
+    while next < h[15].to_u64() && pen[next * band_stamp + 3] <= total { next += 1 }
+    h[17] = next.to_f64()
+    h[18] = age - band_duration
+    let action: u32 = 0
+    if (h[18] >= 0.0 || still) && h[19] == 0.0 {
+        h[19] = 1.0
+        action = 1
+    }
+    if h[18] >= 994.0 { action | 2 } else if still && h[18] <= 539.0 { action } else { action | 4 }
+}
+
+// A silent inhalation, one gulp, then the little singer refuses.
+// At reduced motion fade only the lettering; leave his face at rest.
+@export("hex_band_gulp")
+@budget(max_heap_allocs = 0)
+fn band_gulp(h: [f64], mut a: [f64], quiet: u32) -> i32 {
+    if h.len < band_help_size || a.len < 14 || h[18] <= 0.0 { return 0 }
+    let t = h[18]
+    if quiet != 0 { return if t > 539.0 { -1 } else { 0 } }
+    let breath = easing.glide(t, 287.0) * (1.0 - easing.glide(t - 711.0, 154.0))
+    let gulp = (std.f64.PI * easing.glide(t - 709.0, 274.0)).sin()
+    a[0] = easing.mix(a[0], 0.624, breath)
+    a[1] = easing.mix(a[1], 0.929, breath)
+    a[2] = 0.35 * a[0]
+    a[3] *= 1.0 + 0.073 * breath - 0.126 * gulp
+    a[4] = easing.mix(a[4], 0.953, gulp)
+    a[5] = easing.mix(a[5], 0.982, gulp)
+    a[6] += 0.091 * breath - 0.067 * gulp
+    a[7] = 0.93 * easing.glide(t - 230.0, 221.0) * (1.0 - easing.glide(t - 701.0, 202.0))
+    a[8] = 1.0 - a[7]
+    a[9] += 0.954 * a[7]
+    a[10] += 0.802 * a[7]
+    a[11] = 0.308 + 0.18 * a[0]
+    1
+}
+
+// The same registration pin as the portrait, rolled into page space.
+@export("hex_band_mouth")
+fn band_mouth(mut a: [f64], x: f64, y: f64, roll: f64, r: f64, ax: f64, ay: f64,
+              left: f64, top: f64, d: f64, lift: f64) {
+    if a.len < 14 { return }
+    let k = a[3].sqrt()
+    let radius = r / 100.0
+    let u = ax + radius * (x / k * roll.cos() - y * k * roll.sin())
+    let v = ay + radius * (x / k * roll.sin() + y * k * roll.cos())
+    a[12] = left + u * d
+    a[13] = top + v * d + lift
+}
+
+copy struct BandNib { x: f64, y: f64, scale: f64 }
+
+fn band_extension(u: f64, v: f64, dx: f64, dy: f64, bend: f64, t: f64) -> BandNib {
+    let w = bend * 4.0 * t * (1.0 - t)
+    BandNib { x: u + dx * t + dy * w, y: v + dy * t - dx * w, scale: 1.0 - 0.87 * t * t }
+}
+
+// Feed every impression forward along its own path and extend the tip
+// to the lips. Keep the original tape for the next animation frame.
+// Each row is input x/y followed by output x/y and nib scale.
+@export("hex_band_swallow")
+@budget(max_heap_allocs = 0)
+fn band_swallow(h: [f64], a: [f64], mut tape: [f64], order: u32) -> i32 {
+    if h.len < band_help_size || a.len < 14 || tape.len < 5 || tape.len % 5 != 0 { return -1 }
+    let t = h[18]
+    let fraction = easing.glide(t - 18.0 * (order % 4).to_f64(), 734.0)
+    if fraction >= 1.0 { return -1 }
+    let curve = if order % 2 == 0 { 1.0 } else { -1.0 }
+    let curl = curve * (0.41 + 0.159 * (t * 0.016).sin())
+    let n = (tape.len / 5 - 1).to_f64()
+    let u = tape[tape.len-5]
+    let v = tape[tape.len-4]
+    let dx = a[12] - u
+    let dy = a[13] - v
+    let span = band_span(dx, dy)
+    let bend = curl * std.f64.min(1.0, 94.0 / (1.0 + span))
+    let extra = 1.36 * span + 1.0
+    let travel = (n + extra) * fraction
+    // Round the corner at the last imprint progressively, retaining
+    // even the little tremor in the signed line.
+    let width = std.f64.min(78.0, std.f64.min(n * 0.33, extra * 0.158)) * easing.glide(fraction, 0.203)
+    let start = (n - width + 0.5).to_u64() * 5
+    let end = band_extension(u, v, dx, dy, bend, width / extra)
+    for i in 0..tape.len / 5 {
+        let k = i.to_f64() + travel
+        let p = if width > 1.0 && (k - n).abs() < width {
+            let f = 0.5 + 0.5 * (k - n) / width
+            let aa = (1.0 - f) * (1.0 - f)
+            let bb = 2.0 * f * (1.0 - f)
+            let cc = f * f
+            BandNib {
+                x: aa * tape[start] + bb * u + cc * end.x,
+                y: aa * tape[start+1] + bb * v + cc * end.y,
+                scale: 1.0
+            }
+        } else if k < n {
+            let j = k.to_u64() * 5
+            let f = k - k.floor()
+            BandNib { x: easing.mix(tape[j], tape[j+5], f), y: easing.mix(tape[j+1], tape[j+6], f), scale: 1.0 }
+        } else if k < n + extra {
+            band_extension(u, v, dx, dy, bend, (k - n) / extra)
+        } else { return i.to_i32() }
+        tape[i*5+2] = p.x
+        tape[i*5+3] = p.y
+        tape[i*5+4] = p.scale
+    }
+    (tape.len / 5).to_i32()
+}

@@ -1,0 +1,106 @@
+// Browser bindings for the editor's pencil. Typed internals live in pencil;
+// the page supplies all persistent buffers, DOM rectangles and clocks.
+namespace studio
+
+@export("hex_ink_depart")
+@budget(max_heap_allocs = 0)
+fn ink_depart(mut pose: [f64], x: f64, y: f64) {
+    pencil.depart(mut pose, pencil.point(x,y))
+}
+
+// The selection box is a view of the same hand. Its lower right corner
+// becomes the departure point for the narrator's first edit.
+@export("hex_ink_select")
+@budget(max_heap_allocs = 0)
+fn ink_select(mut pose: [f64], x: f64, y: f64, pressure: f64, opacity: f64) {
+    pencil.select(mut pose,pencil.point(x,y),pressure,opacity)
+}
+
+@export("hex_ink_cursor")
+@budget(max_heap_allocs = 0)
+fn ink_cursor(mut pose: [f64], rows: [f64], w: f64, h: f64, hidden: u32, mode: u32,
+              now: f64, left: f64, changed: u32, x: f64, y: f64, width: f64, height: f64) -> u32 {
+    let target = pencil.point(x+width*0.57, y+height*0.58)
+    pencil.cursor(mut pose, rows, pencil.point(w,h), hidden != 0, mode, now, left, changed != 0, target)
+}
+
+@export("hex_ink_pen")
+@budget(max_heap_allocs = 0)
+fn ink_pen(mut state: [f64], mut stamps: [f64], phase: u32, x: f64, y: f64, pressure: f64, stylus: u32, t: f64, seed: u32, seq: u32) -> u32 {
+    pencil.pen(mut state, mut stamps, phase, pencil.point(x, y), pressure, stylus != 0, t, seed, seq)
+}
+
+@export("hex_ink_random")
+fn ink_random(mut state: [f64]) -> f64 {
+    if state.len < 14 { return 0.0 }
+    let rng = state[12].to_u32()
+    let x = pencil.random(mut rng)
+    state[12] = rng.to_f64()
+    x
+}
+
+@export("hex_ink_tremor")
+fn ink_tremor(start: u32, t: f64) -> f64 { pencil.wobble(pencil.tremor(start), t) }
+
+@export("hex_ink_plan")
+@budget(max_heap_allocs = 0)
+fn ink_plan(mut dst: [f64], kind: u32, w: f64, h: f64, scale: f64, duration: f64, pad: f64, seed: u32) -> u32 {
+    pencil.plan(mut dst, kind, w, h, scale, duration, pad, seed)
+}
+
+@export("hex_ink_tick")
+@budget(max_heap_allocs = 0)
+fn ink_tick(mut state: [f64], path: [f64], mut dst: [f64], now: f64, start: f64, lifted: f64, x: f64, y: f64, w: f64, h: f64, calm: u32, borrowed: u32, live: u32) -> u32 {
+    pencil.tick(mut state, path, mut dst, now, start, lifted, pencil.point(x, y), pencil.point(w, h), calm != 0, borrowed != 0, live != 0)
+}
+
+@export("hex_ink_write")
+@budget(max_heap_allocs = 0)
+fn ink_write(mut state: [f64], path: [f64], mut dst: [f64], dt: f64, delay: f64, w: f64, h: f64) -> u32 {
+    pencil.write(mut state, path, mut dst, dt, delay, pencil.point(w, h))
+}
+
+@export("hex_ink_trail")
+@budget(max_heap_allocs = 0)
+fn ink_trail(mut dst: [f64], tape: [f64], visitor: u32, elapsed: f64, x: f64, y: f64, k: f64, cx: f64, cy: f64, w: f64, h: f64) -> u32 {
+    pencil.trail(mut dst, tape, visitor != 0, elapsed, pencil.point(x, y), k, pencil.point(cx, cy), pencil.point(w, h))
+}
+
+@export("hex_ink_fade")
+fn ink_fade(now: f64, start: f64, calm: u32) -> f64 {
+    if start == 0.0 { 1.0 } else { easing.unit(1.0 - (now - start) / pencil.release(calm != 0)) }
+}
+
+@export("hex_ink_palette")
+@budget(max_heap_allocs = 0)
+fn ink_palette(mut colours: [u8], mut opacity: [f32], mut materials: [f64]) -> u32 {
+    pencil.palette(mut colours, mut opacity, mut materials)
+}
+
+@export("hex_ink_lattice")
+fn ink_lattice(dpr: f64) -> u32 { pencil.lattice_size(dpr).to_u32() }
+
+@export("hex_ink_paper")
+@budget(max_heap_allocs = 0)
+fn ink_paper(mut field: [f32], mut scratch: [f32], dpr: f64) -> u32 {
+    pencil.bake(mut field, mut scratch, dpr)
+}
+
+@export("hex_ink_jobs")
+@budget(max_heap_allocs = 0)
+fn ink_jobs(mut out: [i32], tape: [f64], x: f64, y: f64, scale: f64, dpr: f64, surface: u32) -> u32 {
+    pencil.jobs(mut out, tape, pencil.print_at(x, y, scale, dpr, surface))
+}
+
+@export("hex_ink_press")
+@budget(max_heap_allocs = 0)
+fn ink_press(mut tile: [f32], tape: [f64], paper: [f32], tx: i32, ty: i32, x: f64, y: f64, scale: f64, dpr: f64, surface: u32) -> u32 {
+    let frame = pencil.print_at(x, y, scale, dpr, surface)
+    pencil.press(mut tile, tape, paper, tx, ty, dpr, surface, frame)
+}
+
+@export("hex_ink_upload")
+@budget(max_heap_allocs = 0)
+fn ink_upload(mut dst: [u8], tile: [f32], north: [f32], west: [f32], corner: [f32], colours: [u8], opacity: [f32], surface: u32, dpr: f64) -> u32 {
+    pencil.upload(mut dst, tile, north, west, corner, colours, opacity, surface, dpr)
+}

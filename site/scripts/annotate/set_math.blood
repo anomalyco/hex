@@ -1,0 +1,20 @@
+// Both star fields use the same sequence as the other printed assets.
+namespace studio
+
+@overflow(wrap)
+fn set_random(mut seed: u32) -> f64 {
+    seed = seed * 1664525 + 1013904223
+    seed.to_f64() / 4294967296.0
+}
+
+fn set_sq(x: f64) -> f64 { x * x }
+fn set_ease(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+
+// ImageData uses Uint8ClampedArray: nearest, ties to even.
+fn set_byte(x: f64) -> u8 {
+    if !(x > 0.0) { return 0 }
+    if x >= 255.0 { return 255 }
+    let i = x.to_u32()
+    let f = x - i.to_f64()
+    if f > 0.5 || (f == 0.5 && i % 2 == 1) { (i + 1).to_u8() } else { i.to_u8() }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "hexsfx"
+    version: "0.1.0"
+    entry: "hexsfx.sfx_render"
+}

@@ -1,0 +1,167 @@
+namespace pencil
+
+// One wrist on the score clock. A mark, a Send and a sheet selection are
+// consecutive destinations, never three entrances. Slots 0..6 are the
+// visible tip, size, pressure, lean, opacity and contact; 7..16 describe
+// the current flight and the pose it interrupted. The last five slots
+// hold the sample time, velocity and incoming velocity at a handoff.
+const WRIST: u64 = 22
+priv const HOME: f64 = -1.0
+priv const INK: f64 = 1.0
+priv const BUTTON: f64 = 2.0
+priv const CONTACT: f64 = 3.0
+priv const REST: f64 = 4.0
+priv const AWAY: f64 = 5.0
+
+priv fn place(mut pose: [f64], at: Point, size: f64, load: f64, tilt: f64, opacity: f64, extra: f64) {
+    pose[0] = at.x
+    pose[1] = at.y
+    pose[2] = size
+    pose[3] = load
+    pose[4] = tilt
+    pose[5] = opacity
+    pose[6] = extra
+}
+
+fn depart(mut p: [f64], at: Point) {
+    if p.len < WRIST { return }
+    place(mut p, at, 1.03, 0.0, 0.0, 0.0, 0.0)
+    p[7] = HOME
+}
+
+fn select(mut p: [f64], at: Point, load: f64, alpha: f64) {
+    if p.len < WRIST { return }
+    place(mut p,at,1.13,load,0.0,alpha,0.0)
+    p[7] = CONTACT
+}
+
+priv fn take(mut p: [f64], kind: f64, key: f64, now: f64) {
+    // A visitor can open the picker while we're flying to the chevron.
+    // Keep the last displayed velocity, not the time skipped by the click.
+    if p[7] != BUTTON || p[3] == 1.0 {
+        p[18] = 0.0
+        p[19] = 0.0
+    }
+    p[17] = now
+    p[20] = p[18]
+    p[21] = p[19]
+    p[7] = kind
+    p[8] = key
+    p[9] = now
+    for i in 0..6 { p[10+i] = p[i] }
+}
+
+// Brake for 72 ms, at most 36 px on either axis. Move the departure
+// point so the next stroke or press still lands exactly on its cue.
+priv fn coast(p: [f64], age: f64) -> Point {
+    let span = 72.0
+    let t = clamp(age,0.0,span)
+    let travel = t*(1.0-0.5*t/span)
+    point(p[10]+travel*p[20],p[11]+travel*p[21])
+}
+
+// Touch down on the spoken word or just before the physical click.
+// Leave a longer runway for the longer crossings. An open sheet can
+// still be settling: read the destination again, never restart the move.
+priv fn fly(mut p: [f64], kind: f64, key: f64, now: f64, left: f64, to: Point,
+            size: f64, changed: bool, screen: Point) -> u32 {
+    let button = kind == BUTTON
+    let rest = if button { 187.0 } else { 51.0 }
+    if changed || p[7] != kind || p[8] != key {
+        if p[7] == 0.0 {
+            let near = point(std.f64.min(screen.x-17.0,to.x+38.0),std.f64.min(screen.y-26.0,to.y+27.0))
+            place(mut p,near,size,0.0,0.0,0.0,0.0)
+        }
+        take(mut p,kind,key,now)
+        let span = 245.0 + distance(point(p[0],p[1]),to) * 1.17
+        p[16] = std.f64.min(clamp(span,315.0,1360.0),std.f64.max(1.0,left-rest))
+    }
+    let u = easing.glide(p[16]+rest-left,p[16])
+    let age = now-p[9]
+    let start = coast(p,age)
+    let at = point(easing.mix(start.x,to.x,u),easing.mix(start.y,to.y,u))
+    if button && now > p[17] {
+        let dt = now-p[17]
+        p[18] = clamp((at.x-p[0])/dt,-1.0,1.0)
+        p[19] = clamp((at.y-p[1])/dt,-1.0,1.0)
+        p[17] = now
+    }
+    let release = 1.0-easing.smooth(age/139.0)
+    let press = if button { easing.glide(155.0-left,108.0) } else { 0.0 }
+    let load = easing.mix(p[13]*release,1.0,press)
+    let turn = clamp((to.x-p[10])/80.0,-1.0,1.0)
+    let lean = p[14]*release + turn*4.0*(std.f64.PI*u).sin()
+    let alpha = easing.mix(p[15],1.0,easing.fade(age/1000.0))
+    place(mut p,at,easing.mix(p[12],size,u),load,lean,alpha,1.0-0.038*press)
+    if button { 3 } else { 1 }
+}
+
+// Release the press where it landed. Stay on stage between nearby edits;
+// only the longer acting breaks send the hand into the wings.
+priv fn rest(mut p: [f64], now: f64, away: bool) -> u32 {
+    if p[7] <= 0.0 { return 0 }
+    let kind = if away { AWAY } else { REST }
+    if p[7] != kind { take(mut p,kind,0.0,now) }
+    let age = now-p[9]
+    let at = coast(p,age)
+    p[0] = at.x
+    p[1] = at.y
+    let release = 1.0-easing.smooth(age/139.0)
+    p[3] = p[13]*release
+    p[4] = p[14]*release
+    p[5] = if away { p[15]*(1.0-easing.smooth(age/228.0)) } else { p[15] }
+    if away && age >= 228.0 {
+        p[7] = 0.0
+        return 0
+    }
+    1
+}
+
+// One row per eligible pen. The pen-down follows the actual stamp tape,
+// never a filtered copy of it. Mode 0 is free play, 1 the score, 2 a
+// scheduled click, 3 a rest. Result: hide / fly / write / press.
+fn cursor(mut p: [f64], rows: [f64], screen: Point, hidden: bool, mode: u32,
+          now: f64, left: f64, changed: bool, button: Point) -> u32 {
+    if p.len < WRIST || rows.len % 15 != 0 { return 0 }
+    if hidden { p[7] = 0.0; return 0 }
+    if mode == 2 { return fly(mut p,BUTTON,0.0,now,left,button,1.16,changed,screen) }
+    let last = rows.len
+    for i in 0..rows.len / 15 {
+        let j = i*15
+        let tip = point(rows[j], rows[j+1])
+        let load = rows[j+2]
+        let lean = rows[j+3]
+        if rows[j+9] != 0.0 {
+            let grip = rows[j+12]
+            let bow = 4.0*grip*(1.0-grip)
+            let at = arc(point(rows[j+10],rows[j+11]),tip,grip,27.0)
+            at.x += bow*(if rows[j+14] != 0.0 { -21.0 } else { 46.0 })
+            let tilt = lean+6.0*rows[j+13]+14.0*bow
+            p[7] = 0.0
+            place(mut p,at,0.65+0.44*grip,load,tilt,easing.glide(grip-0.045,0.475),0.0)
+            return 1
+        }
+        let elapsed = rows[j+4]
+        let duration = rows[j+5]
+        let size = std.f64.max(0.9,rows[j+6])
+        if elapsed >= duration {
+            last = j
+            continue
+        }
+        if elapsed < 0.0 {
+            return fly(mut p,INK,rows[j+7],now,-elapsed,tip,size,false,screen)
+        }
+        let alpha = if mode == 0 && rows[j+8] == 0.0 { easing.smooth((duration-elapsed)/176.0) } else { 1.0 }
+        p[7] = CONTACT
+        place(mut p,tip,size,load,lean,alpha,0.61*load)
+        return 2
+    }
+    if last < rows.len && (mode != 0 || rows[last+8] != 0.0) {
+        p[7] = CONTACT
+        place(mut p,point(rows[last],rows[last+1]),std.f64.max(0.9,rows[last+6]),0.0,0.0,1.0,0.0)
+        return 1
+    }
+    if mode != 0 { return rest(mut p,now,mode==3) }
+    p[7] = 0.0
+    0
+}

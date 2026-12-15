@@ -1,0 +1,135 @@
+// Cold-press paper and pigment. The paper is periodic across device tiles;
+// shadows and bloom are composited during upload, never blurred at blit time.
+namespace pencil
+
+copy struct Colour { r: f64, g: f64, b: f64 }
+copy struct Pigment {
+    pale: Colour, mid: Colour, deep: Colour, shade: Colour,
+    gain: f64, shadow: f64, glow: f64, tooth: f64,
+}
+
+priv fn rgb(r: f64, g: f64, b: f64) -> Colour { Colour { r, g, b } }
+
+fn pigment(surface: u32) -> Pigment {
+    if surface == 1 {
+        Pigment {
+            pale: rgb(255.0, 151.0, 122.0), mid: rgb(255.0, 105.0, 86.0),
+            deep: rgb(252.0, 68.0, 58.0), shade: rgb(103.0, 14.0, 11.0),
+            gain: 3.5, shadow: 0.11, glow: 0.16, tooth: 0.78,
+        }
+    } else if surface == 2 {
+        Pigment {
+            pale: rgb(141.0, 254.0, 251.0), mid: rgb(55.0, 233.0, 211.0),
+            deep: rgb(14.0, 198.0, 180.0), shade: rgb(0.0, 44.0, 40.0),
+            gain: 3.6, shadow: 0.16, glow: 0.22, tooth: 0.69,
+        }
+    } else {
+        Pigment {
+            pale: rgb(236.0, 64.0, 70.0), mid: rgb(201.0, 29.0, 40.0),
+            deep: rgb(150.0, 14.0, 25.0), shade: rgb(40.0, 4.0, 8.0),
+            gain: 2.9, shadow: 0.12, glow: 0.0, tooth: 0.86,
+        }
+    }
+}
+
+// Match ImageData's Uint8ClampedArray, including ties to even.
+fn byte(x: f64) -> u8 {
+    let v = clamp(x, 0.0, 255.0)
+    let i = v.to_u32()
+    let frac = v - i.to_f64()
+    if frac > 0.5 || (frac == 0.5 && i % 2 == 1) { (i + 1).to_u8() } else { i.to_u8() }
+}
+
+const LOOKUP: u64 = 1024
+fn palette(mut colours: [u8], mut alpha: [f32], mut materials: [f64]) -> u32 {
+    if colours.len < 9 * LOOKUP || alpha.len < 3 * LOOKUP || materials.len < 18 { return 1 }
+    for surface in 0..3 {
+        let p = pigment(surface.to_u32())
+        let base = surface * 6
+        materials[base] = p.shade.r
+        materials[base + 1] = p.shade.g
+        materials[base + 2] = p.shade.b
+        materials[base + 3] = p.shadow
+        materials[base + 4] = p.glow
+        materials[base + 5] = p.tooth
+        for i in 0..LOOKUP {
+            let d = i.to_f64() / 256.0
+            let a = smooth(0.05, 1.05, d)
+            let b = smooth(1.35, 2.7, d)
+            let k = 3 * surface * LOOKUP + i
+            colours[k] = byte(easing.mix(easing.mix(p.pale.r, p.mid.r, a), p.deep.r, b))
+            colours[k + LOOKUP] = byte(easing.mix(easing.mix(p.pale.g, p.mid.g, a), p.deep.g, b))
+            colours[k + 2 * LOOKUP] = byte(easing.mix(easing.mix(p.pale.b, p.mid.b, a), p.deep.b, b))
+            alpha[surface * LOOKUP + i] = std.f64.min(0.97, 1.0 - (-p.gain * d).exp()).to_f32()
+        }
+    }
+    0
+}
+
+fn paper_side(d: f64) -> u64 { if d >= 2.5 { 512 } else { 256 } }
+priv fn cells(side: u64, width: f64) -> u64 { std.f64.max(2.0, side.to_f64() / width + 0.5).to_u64() }
+
+fn lattice_size(d: f64) -> u64 {
+    if !(d >= 0.125 && d <= 3.0) { return 0 }
+    let n = cells(paper_side(d), 1.1 * d)
+    n * n
+}
+
+// Tileable value noise. Round the horizontal interpolation weight and the
+// accumulated field to f32, keeping the vertical blend at full precision.
+priv fn octave(mut field: [f32], mut lattice: [f32], mut rng: u32, side: u64, width: f64, height: f64, weight: f64) {
+    let cols = cells(side, width)
+    let rows = cells(side, height)
+    for i in 0..cols * rows { lattice[i] = random(mut rng).to_f32() }
+    for y in 0..side {
+        let v = (y * rows).to_f64() / side.to_f64()
+        let j = v.to_u64()
+        let sy = cubic(v - j.to_f64())
+        let row0 = j * cols
+        let row1 = ((j + 1) % rows) * cols
+        for x in 0..side {
+            let u = (x * cols).to_f64() / side.to_f64()
+            let left = u.to_u64()
+            let right = (left + 1) % cols
+            let sx = cubic(u - left.to_f64()).to_f32().to_f64()
+            let top = easing.mix(lattice[row0 + left].to_f64(), lattice[row0 + right].to_f64(), sx)
+            let bottom = easing.mix(lattice[row1 + left].to_f64(), lattice[row1 + right].to_f64(), sx)
+            let k = y * side + x
+            field[k] = (field[k].to_f64() + weight * easing.mix(top, bottom, sy)).to_f32()
+        }
+    }
+}
+
+fn bake(mut field: [f32], mut lattice: [f32], d: f64) -> u32 {
+    let side = paper_side(d)
+    let n = side * side
+    let needed = lattice_size(d)
+    if needed == 0 || lattice.len < needed || field.len < n { return 1 }
+    for i in 0..n { field[i] = 0.0 }
+    let rng = seed(7331)
+    octave(mut field, mut lattice, mut rng, side, 1.1 * d, 1.1 * d, 0.26)
+    octave(mut field, mut lattice, mut rng, side, 2.3 * d, 2.3 * d, 0.3)
+    octave(mut field, mut lattice, mut rng, side, 5.0 * d, 5.0 * d, 0.24)
+    octave(mut field, mut lattice, mut rng, side, 11.0 * d, 11.0 * d, 0.12)
+    octave(mut field, mut lattice, mut rng, side, 26.0 * d, 3.2 * d, 0.1)
+    let mean = 0.0
+    for i in 0..n {
+        let p = random(mut rng)
+        if p < 0.018 {
+            field[i] = (field[i].to_f64() + 0.32).to_f32()
+        } else if p < 0.03 {
+            field[i] = (field[i].to_f64() - 0.28).to_f32()
+        }
+        mean += field[i].to_f64()
+    }
+    mean /= n.to_f64()
+    let sum = 0.0
+    for i in 0..n {
+        let x = field[i].to_f64() - mean
+        sum += x * x
+    }
+    let sd = (sum / n.to_f64()).sqrt()
+    let range = (if sd == 0.0 { 1.0 } else { sd }) * 3.3
+    for i in 0..n { field[i] = easing.unit(0.5 + (field[i].to_f64() - mean) / range).to_f32() }
+    0
+}

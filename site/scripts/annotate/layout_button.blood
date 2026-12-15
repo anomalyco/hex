@@ -1,0 +1,104 @@
+namespace studio
+
+// Wind the plunger up against the spring, release it and stop just
+// short of the tray. The tray itself stays attached to the keycap.
+priv fn layout_punch(mut out: [f64], slot: u64, first: u64, delay: f64, big: bool) {
+    let spring = easing.spring(0.676, 0.31)
+    let depth = if big { -4.17 } else { -3.12 }
+    layout.track(mut out, slot, 64, if big { 547.0 } else { 438.0 }, delay, first)
+    for i in 0..64 {
+        let t = i.to_f64() / 63.0
+        let load = easing.glide(t, 0.361)
+        let down = easing.settle(spring, t - 0.324)
+        let tap = 1.38 * easing.glide(t - 0.39, 0.157) * (1.0 - easing.glide(t - 0.547, 0.304))
+        out[first+i] = depth * load * (1.0 - down) + tap
+    }
+}
+
+priv fn layout_ratio(a: f64, b: f64) -> f64 { if b > 0.0 { a / b } else { 1.0 } }
+
+priv fn layout_glyph(mut out: [f64], at: u64, a: layout.Box, b: layout.Box, u: f64, hop: f64, t: f64) {
+    out[at] = (layout.cx(a) - layout.cx(b)) * (1.0 - u)
+    out[at+1] = (layout.cy(a) - layout.cy(b)) * (1.0 - u) - 5.3 * hop
+    out[at+2] = easing.mix(layout_ratio(a.w, b.w), 1.0, u)
+    out[at+3] = layout.flag(t < 0.126)
+}
+
+// Use the link's underline as the seed of the key. The footprint
+// stretches first, then the surface fills in under the label.
+@export("hex_layout_strike")
+@budget(max_heap_allocs = 0)
+fn layout_strike(mut out: [f64], w: f64, h: f64, delay: f64) -> u32 {
+    if out.len < 704 { return 1 }
+    let icon = layout.box(out, 0)
+    let label = layout.box(out, 4)
+    let new_icon = layout.box(out, 8)
+    let new_label = layout.box(out, 12)
+    let base = layout.box(out, 16)
+    let dx = layout.cx(label) - layout.cx(base)
+    let dy = layout.cy(label) + label.h * 0.44 - layout.cy(base)
+    let width = layout_ratio(label.w, w)
+    let height = layout_ratio(1.0, h)
+    let wide = easing.spring(0.76, 0.107)
+    let tall = easing.spring(0.852, 0.244)
+    let letters = easing.spring(0.814, 0.153)
+    layout.track(mut out, 0, 48, 656.0, delay, 16)
+    layout.track(mut out, 1, 48, 656.0, delay, 256)
+    layout.track(mut out, 2, 48, 656.0, delay, 448)
+    for i in 0..48 {
+        let t = i.to_f64() / 47.0
+        let x = easing.settle(wide, t)
+        let y = easing.settle(tall, t - 0.148)
+        let at = 16 + i * 5
+        out[at] = dx * (1.0 - x)
+        out[at+1] = dy * (1.0 - y)
+        out[at+2] = easing.mix(width, 1.0, x)
+        out[at+3] = easing.mix(height, 1.0, y)
+        out[at+4] = 0.72 + 0.28 * easing.smooth(t * 4.0)
+        let u = easing.settle(letters, t - 0.037)
+        let lift = layout.sine(t)
+        let hop = layout.sine(2.0 * t) * (lift * lift)
+        layout_glyph(mut out, 256 + i * 4, icon, new_icon, u, hop, t)
+        layout_glyph(mut out, 448 + i * 4, label, new_label, u, 0.0, t)
+    }
+    layout_punch(mut out, 3, 640, delay + 191.0, false)
+    0
+}
+
+// Correct both dimensions even on a reversal mid-flight. Counter-scale
+// the type so the letters keep their aspect ratio while the rim stretches.
+@export("hex_layout_resize")
+@budget(max_heap_allocs = 0)
+fn layout_resize(mut out: [f64]) -> u32 {
+    if out.len < 574 { return 1 }
+    let a = layout.box(out, 0)
+    let b = layout.box(out, 4)
+    let dx = a.x - b.x + (a.w - b.w) * 0.5
+    let dy = a.y - b.y + (a.h - b.h) * 0.5
+    let x = layout_ratio(a.w, b.w)
+    let y = layout_ratio(a.h, b.h)
+    let up = x < 1.0
+    let ms = if up { 820.0 } else { 614.0 }
+    let wide = if up { easing.spring(0.918, 0.296) } else { easing.spring(0.984, 0.172) }
+    let tall = if up { easing.spring(0.924, 0.334) } else { easing.spring(0.967, 0.142) }
+    layout.track(mut out, 0, 83, ms, 0.0, 12)
+    layout.track(mut out, 1, 83, ms, 0.0, 344)
+    for i in 0..83 {
+        let t = i.to_f64() / 82.0
+        let press = if up { easing.glide(t, 0.103) * (1.0 - easing.glide(t - 0.103, 0.19)) } else { 0.0 }
+        let u = easing.settle(wide, if up { t - 0.082 } else { t })
+        let v = easing.settle(tall, if up { t - 0.051 } else { t })
+        let sx = easing.mix(x, 1.0, u) * (1.0 - 0.031 * press)
+        let sy = easing.mix(y, 1.0, v) * (1.0 - 0.068 * press)
+        let at = 12 + 4 * i
+        out[at] = dx * (1.0 - u)
+        out[at+1] = dy * (1.0 - v) + 3.0 * press
+        out[at+2] = sx
+        out[at+3] = sy
+        out[344 + 2*i] = (v - u) * 0.131
+        out[345 + 2*i] = layout_ratio(sx, sy)
+    }
+    out[8] = 0.0
+    if up { layout_punch(mut out, 2, 510, 40.0, true) }
+    0
+}

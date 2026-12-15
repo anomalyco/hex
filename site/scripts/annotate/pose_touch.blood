@@ -1,0 +1,115 @@
+namespace studio
+
+// At the centre the map follows the hand. At the limb, circles wind the globe.
+// State: axis spring, last report (valid, x, y), offset, rate, age, push, tilt.
+// Slots 10..13 carry the resulting Earth transform back to the renderer.
+@export("hex_pose_spin")
+@budget(max_heap_allocs = 0)
+fn pose_spin(mut s: [f64], dt: f64, still: u32, mine: f64, x: f64, y: f64, r: f64,
+             spin: f64, clouds: f64, pitch: f64, present: u32, tx: f64, ty: f64, held: u32) -> u32 {
+    if s.len < 13 { return 1 }
+    if r < 9.0 || mine > 0.981 {
+        for k in 2..10 { s[k] = 0.0 }
+        puppet.track(mut s, 0, puppet.Step { dt: 2.0, still: still != 0 }, 0.0, 0.417, 0.098)
+        return 1
+    }
+
+    // A display can refresh twice between mouse reports. Hold an impulse
+    // until the next sample instead of braking on alternate frames.
+    let since = s[7] + dt
+    if present != 0 && s[2] != 0.0 && dt > 0.0 {
+        let u = (tx - x) / r
+        let v = (ty - y) / r
+        let radius = std.f64.hypot(u, v)
+        let dx = (tx - s[3]) / r
+        let dy = (ty - s[4]) / r
+        let grip = (1.0 - easing.glide(radius - 1.12, 0.43)) * (if held != 0 { 1.0 } else { 0.29 })
+        if grip != 0.0 && dx * dx + dy * dy > 1.0e-11 {
+            let travel = easing.mix(dx * 0.951 - dy * 0.31, u * dy - v * dx, easing.glide(radius - 0.41, 0.665))
+            let interval = std.f64.min(0.043, since)
+            let speed = travel / (interval * std.f64.PI * 2.0)
+            s[8] = -0.415 * easing.tanh(speed * 2.54) * grip
+            s[9] = 0.185 * grip * easing.tanh(dy / (interval * 2.2))
+            since = 0.0
+        }
+    }
+    s[2] = if dt > 0.0 && present != 0 { 1.0 } else { 0.0 }
+    s[3] = tx
+    s[4] = ty
+    let old = s[6]
+    let moving = since < 0.029
+    let push = if moving { s[8] } else { 0.0 }
+    let tilt = if moving { s[9] } else { 0.0 }
+    let rate = easing.mix(push, old, std.f64.exp(-dt * (if moving { 18.0 } else { 2.08 })))
+    s[5] += dt * 0.5 * (rate + old)
+    s[6] = rate
+    s[7] = since
+    let axis = puppet.track(mut s, 0, puppet.Step { dt, still: still != 0 }, tilt, 0.417, 0.098)
+    s[10] = spin + s[5]
+    s[11] = clouds - rate * 0.057
+    s[12] = pitch + axis
+    0
+}
+
+// The nib in stage space is the contact point. Only the tissue, eyelids,
+// and wet pigment trail it. Springs occupy 0..16, then a wash flag,
+// the six touch fields and the eleven mutable features of the current face.
+@export("hex_pose_touch")
+@budget(max_heap_allocs = 0)
+fn pose_touch(mut s: [f64], dt: f64, still: u32, x: f64, y: f64, r: f64, solid: f64,
+              present: u32, nx: f64, ny: f64, pressure: f64) -> u32 {
+    if s.len < 34 { return 1 }
+    let step = puppet.Step { dt, still: still != 0 }
+    let active = present != 0 && r > 0.0
+    if active {
+        s[17] = (nx - x) / r
+        s[18] = (ny - y) / r
+    }
+    let px = s[17]
+    let py = s[18]
+    let near = puppet.fall(std.f64.hypot(px * 1.134, py), 0.831, 1.227)
+    let force = if active && !step.still { easing.unit(pressure) * near } else { 0.0 }
+    let c = puppet.cos(s[30])
+    let b = puppet.sin(s[30])
+    let u = px * c + py * b - 0.82 * puppet.sin(s[28])
+    let v = py * c - px * b - 0.837 * puppet.sin(s[29]) + 0.103
+    let left = force * puppet.fall(std.f64.hypot(u + 0.289, v * 0.91), 0.167, 0.517)
+    let right = force * puppet.fall(std.f64.hypot(u - 0.289, v * 0.91), 0.167, 0.517)
+    let l = easing.unit(puppet.follow(mut s, 0, step, 1.23 * left, 0.131))
+    let h = easing.unit(puppet.follow(mut s, 2, step, 1.23 * right, 0.134))
+    let shy = puppet.follow(mut s, 6, step, force, 0.356)
+    let lean = puppet.follow(mut s, 8, step, easing.unit(0.5 + u) * 2.0 * force - force, 0.267)
+    let duck = puppet.follow(mut s, 10, step, (easing.unit(0.5 + v) * 2.0 - 1.0) * force, 0.261)
+    let load = easing.unit(puppet.track(mut s, 4, step, force, 0.178, 0.139))
+    s[19] = load
+    s[20] = 0.155 + 0.076 * load
+    if load > 0.006 && solid < 0.999 {
+        if s[16] == 0.0 {
+            s[12] = px
+            s[13] = 0.0
+            s[14] = py
+            s[15] = 0.0
+            s[16] = 1.0
+        }
+        let wash_x = puppet.follow(mut s, 12, step, px, 0.174)
+        let wash_y = puppet.follow(mut s, 14, step, py, 0.174)
+        s[21] = wash_x - px
+        s[22] = wash_y - py
+    } else {
+        s[16] = 0.0
+        s[21] = 0.0
+        s[22] = 0.0
+    }
+    s[23] = easing.mix(s[23], 1.0, l)
+    s[24] = easing.mix(s[24], 1.0, h)
+    s[25] += 0.113 * shy
+    s[26] += 0.27 * l + 0.11 * shy
+    s[27] += 0.27 * h + 0.19 * shy
+    s[28] -= 0.147 * lean
+    s[29] -= 0.095 * duck
+    s[30] -= 0.111 * lean
+    s[31] *= 1.0 - 0.042 * shy
+    s[32] -= 0.463 * shy
+    s[33] = std.f64.max(s[33], 0.82 * shy)
+    0
+}

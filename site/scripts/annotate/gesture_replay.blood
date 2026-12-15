@@ -1,0 +1,147 @@
+namespace studio
+
+// Contact sheet: viewer width and height, fitted print, active and hovered
+// transcript rows, then one rectangle per row. Row zero is the background.
+@export("hex_gesture_sheet")
+@budget(max_heap_allocs = 0)
+fn gesture_sheet(mut view: [f64], w: f64, h: f64, list: u32) -> u32 {
+    if view.len < 8 || view.len % 4 != 0 || !(w > 0.0 && h > 0.0) { return 0 }
+    let width = if list != 0 { 1120.0 } else { w }
+    let height = if list != 0 { 554.0 } else { h }
+    let fit = std.f64.min(width/w, height/h)
+    let print = gesturefilm.contain(w, h, fit, width, height)
+    view[0] = width
+    view[1] = height
+    gesturefilm.put(mut view, 2, print)
+    view[6] = 0.0
+    view[7] = 0.0
+    for i in 2..view.len / 4 {
+        let k = 4*i
+        view[k] = print.x + view[k]*fit
+        view[k+1] = print.y + view[k+1]*fit
+        view[k+2] = view[k+2]*fit
+        view[k+3] = view[k+3]*fit
+    }
+    1
+}
+
+// Account for object-fit: contain. Inside the print a gutter belongs to
+// the nearest cell, with ties going to the later row.
+@export("hex_gesture_hit")
+@budget(max_heap_allocs = 0)
+fn gesture_hit(view: [f64], left: f64, top: f64, w: f64, h: f64, cx: f64, cy: f64) -> u32 {
+    if view.len < 8 { return 0 }
+    if view[6] > 0.0 { return view[6].to_u32() }
+    let width = view[0]
+    let height = view[1]
+    if !(w > 0.0 && h > 0.0 && width > 0.0 && height > 0.0) { return 0 }
+    let scale = std.f64.min(w/width, h/height)
+    let x = (cx-left-w/2.0)/scale + width/2.0
+    let y = (cy-top-h/2.0)/scale + height/2.0
+    if x < 0.0 || x > width || y < 0.0 || y > height { return 0 }
+    let best = std.f64.INFINITY
+    let row: u32 = 0
+    for i in 2..view.len / 4 {
+        let distance = gesturefilm.distance(gesturefilm.rect(view, 4*i), x, y)
+        if distance <= best {
+            best = distance
+            row = (i-1).to_u32()
+        }
+    }
+    row
+}
+
+// A direct row focus, a canvas hover and leaving the canvas all link
+// the same two views. During playback the active button owns the plate.
+@export("hex_gesture_highlight")
+@budget(max_heap_allocs = 0)
+fn gesture_highlight(mut view: [f64], source: u32, row: u32) -> i32 {
+    if view.len < 8 || row.to_u64() > (view.len-8)/4 { return -1 }
+    if source == 1 && view[7] == row.to_f64() { return -1 }
+    if source != 0 { view[7] = row.to_f64() }
+    if view[6] != 0.0 { -1 } else { row.to_i32() }
+}
+
+// Return the row to restore. A negative row also consumes the new press:
+// pressing the active button is a stop, not a restart.
+@export("hex_gesture_stop")
+@budget(max_heap_allocs = 0)
+fn gesture_stop(mut view: [f64], request: u32) -> i32 {
+    if view.len < 8 || !(view[6] > 0.0 && view[6] <= ((view.len-8)/4).to_f64()) { return 0 }
+    let prior = view[6].to_i32()
+    view[6] = 0.0
+    if prior == request.to_i32() { -prior } else { prior }
+}
+
+// Player: pen width/pan, word and mark clocks, source width, track span,
+// contact and development cursor, then cell, destination, crop and well.
+// The track contains time, x, y triples. Lifts stay on the Canvas path.
+@export("hex_gesture_play")
+@budget(max_heap_allocs = 0)
+fn gesture_play(mut view: [f64], mut film: [f64], row: u32, track: [f64],
+                w: f64, h: f64, frame_width: f64, wx: f64, wy: f64, ww: f64, wh: f64,
+                delay: f64, length: f64, duration: f64, left: f64, width: f64, reduced: u32) -> i32 {
+    if view.len < 8 || film.len < 25 || row == 0 || row.to_u64() > (view.len-8)/4 ||
+        track.len % 3 != 0 || !(w > 0.0 && h > 0.0 && frame_width > 0.0 &&
+        view[0] > 0.0 && view[1] > 0.0 && delay > 0.0 && length > 0.0) { return -1 }
+    let cell = gesturefilm.rect(view, 4 + 4*row.to_u64())
+    let word = gesturefilm.Rect { x: wx, y: wy, w: ww, h: wh }
+    let shot = gesturefilm.close_up(view[0], view[1], w, h, w/frame_width, track, word)
+    view[6] = row.to_f64()
+    film[0] = 22.0*w/frame_width
+    film[1] = left + width*(cell.x + cell.w/2.0)/view[0]
+    film[2] = delay
+    film[3] = length
+    film[4] = duration
+    film[5] = w
+    let span = if track.len > 0 { track[track.len-3] } else { 0.0 }
+    film[6] = if span == 0.0 { 1.0 } else { span }
+    film[7] = 0.0
+    film[8] = 0.0
+    gesturefilm.put(mut film, 9, cell)
+    gesturefilm.put(mut film, 13, shot.target)
+    gesturefilm.put(mut film, 17, shot.crop)
+    film[21] = std.f64.floor(cell.x)
+    film[22] = std.f64.floor(cell.y)
+    film[23] = cell.w + 2.0
+    film[24] = cell.h + 2.0
+    if reduced != 0 { row.to_i32() } else { 0 }
+}
+
+// Return stop, audio only, clean plate, developing print or finished
+// image. A delayed frame can skip the entire mark without a late sound.
+@export("hex_gesture_tick")
+@budget(max_heap_allocs = 0)
+fn gesture_tick(mut film: [f64], mut frame: [f64], words: [f64], track: [f64],
+                start: f64, now: f64, reduced: u32) -> u32 {
+    if film.len < 25 || frame.len < 13 || track.len % 3 != 0 { return 0 }
+    let ms = std.f64.max(0.0, now - start)
+    let delay = film[2]
+    let length = film[3]
+    let duration = film[4]
+    if ms >= duration + 389.0 || !(length > 0.0 && delay > 0.0) { return 0 }
+    frame[0] = gesture_spoken(words, ms).to_f64()
+    frame[1] = 0.0
+    let time = (ms - delay) / length
+    if time >= 0.0 && film[7] == 0.0 {
+        film[7] = 1.0
+        if time < 0.97 { frame[1] = length*(1.0-time)/1000.0 }
+    }
+    if reduced != 0 { return 1 }
+    let u = easing.glide(ms, std.f64.min(delay, 321.0)) *
+        (1.0 - easing.glide(ms-duration-69.0, 320.0))
+    gesturefilm.camera(mut frame, gesturefilm.rect(film, 9), gesturefilm.rect(film, 13),
+        gesturefilm.rect(film, 17), film[5], u)
+    frame[10] = if ms < 126.0 { 1.0 - easing.glide(ms, 126.0) } else { -1.0 }
+    if time >= 1.0 { return 4 }
+    if time <= 0.0 { return 2 }
+    let count = track.len / 3
+    if !(film[8] >= 0.0 && film[8] <= count.to_f64()) { return 0 }
+    let next = film[8].to_u64()
+    let at = time * film[6]
+    frame[11] = film[8]
+    while next < count && track[3*next] <= at { next += 1 }
+    film[8] = next.to_f64()
+    frame[12] = film[8]
+    3
+}

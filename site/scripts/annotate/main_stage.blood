@@ -1,0 +1,186 @@
+// The visible frame, the guided hand and the visitor's take. See
+// main_score.blood for the immutable performance and the transport.
+namespace studio
+
+// The visitor's clock starts with the real clock. Pausing separates the
+// elapsed time of this take from animation frames spent in another tab.
+// 0 sample, 1 hold, 2 release. A redundant transition returns zero.
+@export("hex_draft")
+fn main_draft(mut s: [f64], now: f64, op: u32) -> f64 {
+    if s.len < 3 { return 0.0 }
+    let held = s[0] != 0.0
+    if op == 0 { return if held { s[1] } else { now-s[2] } }
+    if op == 1 && !held {
+        s[0] = 1.0
+        s[1] = now-s[2]
+        return 1.0
+    }
+    if op == 2 && held {
+        s[0] = 0.0
+        s[2] = now-s[1]
+        return 1.0
+    }
+    0.0
+}
+
+// The host keeps opaque turn, crop and bitmap handles. Keep unaffected
+// crops in order; use the last turn for each new crop in first-seen order.
+// The incoming turns can be arbitrarily long, but there are only ten parts.
+@export("hex_contact_sheet")
+fn main_sheet(mut out: [u32], previous: [u32], turns: [u32]) -> u32 {
+    if out.len < 32 || previous.len > 10 { return 1 }
+    let seen: [u32; 11] = [0; 11]
+    let n = 0u64
+    for i in 0..turns.len {
+        let part = turns[i].to_u64()
+        if part < 1 || part > 10 { return 1 }
+        if seen[part] == 0 {
+            n = n+1
+            seen[part] = n.to_u32()
+        }
+        out[11+seen[part].to_u64()] = i.to_u32()
+    }
+    let kept = 0u64
+    for i in 0..previous.len {
+        let part = previous[i].to_u64()
+        if part < 1 || part > 10 { return 1 }
+        if seen[part] == 0 {
+            out[2+kept] = i.to_u32()
+            kept = kept+1
+        }
+    }
+    out[0] = kept.to_u32()
+    out[1] = n.to_u32()
+    for i in 0..n { out[22+i] = i.to_u32()*72 }
+    // The download link sits below the title. Send it first so the two
+    // prints don't overtake one another on the way into the thumbnail.
+    if n == 2 && turns[out[12].to_u64()] == marks.PART_TITLE && turns[out[13].to_u64()] == marks.PART_LINK {
+        out[22] = 122
+        out[23] = 0
+    }
+    0
+}
+
+// Reveal the thumbnail before the browser measures its destination.
+@export("hex_print")
+fn main_print(ctx: u32, count: u32) -> u32 {
+    if !annotator.has(ctx,annotator.DESTINATION) { return 0 }
+    return if !annotator.has(ctx,annotator.SCORE) || count > 1 { 2 } else { 1 }
+}
+
+// Delivery starts when the last attachment reaches the bar. Even when
+// reduced motion omits the flight, let the eye find the new thumbnail.
+@export("hex_delivery")
+fn main_delivery_plan(mut out: [f64], times: [f64]) {
+    if out.len < 4 { return }
+    let flight = 0.0
+    for i in 0..times.len {
+        let ms = if times[i] < 0.0 { 100.0 } else { times[i] }
+        if ms > flight { flight = ms }
+    }
+    out[0] = flight+64.0
+    out[1] = flight+37.0
+    out[2] = flight+83.0
+    out[3] = 490.0
+}
+
+priv fn main_cues(sheet: [f64]) -> u64 {
+    let n = sheet[14]
+    if n >= 0.0 && n <= ((EVENTS - CUES) / 8).to_f64() { n.to_u64() } else { 0 }
+}
+
+// Start, peek, finish, apply. Commands are synchronous barriers: even if a
+// frame crosses two cues the first contact sheet predates the next edit.
+@export("hex_direct")
+fn main_direct(mut s: [u32], mut out: [f64], sheet: [f64], kind: u32, index: u32, ctx: u32, t: f64) -> u32 {
+    if s.len < annotator.SIZE || out.len < 2 || sheet.len < SHOW_WORDS || index.to_u64() >= main_cues(sheet) { return 0 }
+    let k = CUES + index.to_u64()*8
+    let first = sheet[k].to_u32()
+    let id = if sheet[k+1] != 0.0 { sheet[k+1].to_u32() } else { first }
+    let rule = id == marks.ID_AUTO
+    let choose = id == marks.ID_SOLID
+    let send = sheet[k+7] != 0.0
+    let guided = s[annotator.TUTORIAL] != 0
+    let open = annotator.has(ctx,annotator.SHEET)
+    if kind == 0 {
+        if guided { s[annotator.PRESS] = index+1 }
+        out[0] = if rule { annotator.OFFER.to_f64() } else if send { annotator.RECORD.to_f64() } else { annotator.PLAYING.to_f64() }
+        return annotator.flag(id == marks.ID_BUTTON,1) | annotator.flag(send,2)
+    }
+    if kind == 1 {
+        if open { return 0 }
+        return if choose { 1 } else { 2 }
+    }
+    if kind == 2 {
+        if send {
+            out[0] = sheet[k+4]-t-62.0
+            return if choose { 2 } else { 1 }
+        }
+        if id == marks.ID_SHIP { return 3 }
+        if !rule { return 4 }
+        if annotator.has(ctx,annotator.DESTINATION) { return 5 }
+        return if open { 6 } else { 7 }
+    }
+    if !guided { return if send { 1 } else { 2 } }
+    s[annotator.PRESS] = 0
+    if send { return 3 }
+    s[annotator.TUTORIAL] = 0
+    4
+}
+
+// A short instruction can need a much longer pointer move than a long
+// one. Start positioning as soon as the previous print has landed, while
+// leaving speech and delivery on their original cues.
+// Positive: prepare that one-based cue. Negative: clear for an acting beat.
+priv fn main_approach(sheet: [f64], t: f64) -> f64 {
+    let last = 0.0
+    for i in 3..main_cues(sheet) {
+        let k = CUES + i*8
+        if sheet[k+7] == 0.0 { continue }
+        let start = sheet[k+2]
+        if t < start {
+            if sheet[k] == marks.ID_LIKENESS.to_f64() {
+                if t >= timing.downbeat(timing.SELECT_LIFT) { return (i+1).to_f64() }
+                return if t >= timing.downbeat(timing.SELECT_START) { 0.0 } else { -1.0 }
+            }
+            if t >= last+88.0 && t >= start-1180.0 { return (i+1).to_f64() }
+            return if start-last > 2400.0 { -1.0 } else { 0.0 }
+        }
+        if t < sheet[k+4] { return 0.0 }
+        last = sheet[k+4]
+    }
+    -1.0
+}
+
+// On the opening beat he glances at the typo before the narrator starts.
+// Then the same stationary buttons are live for both the pointer and hand.
+@export("hex_frame")
+@budget(max_heap_allocs = 0)
+fn main_frame(s: [u32], mut out: [f64], sheet: [f64], ctx: u32, t: f64) -> u32 {
+    if s.len < annotator.SIZE || out.len < 4 || sheet.len < SHOW_WORDS { return 0 }
+    let start = sheet[0]
+    out[0] = (t-start)/(sheet[3]-start)
+    out[2] = 0.0
+    out[3] = easing.smooth((sheet[3]-t)/225.0)
+    if s[annotator.TUTORIAL] == 0 {
+        out[2] = main_approach(sheet,t)
+        return 1
+    }
+    let cue = s[annotator.PRESS]
+    if cue > 0 && cue.to_u64() <= main_cues(sheet) {
+        let k = CUES + (cue.to_u64()-1)*8
+        if t >= sheet[k+3] {
+            let choose = sheet[k+1] == marks.ID_SOLID.to_f64() && t < sheet[k+5]
+            out[1] = (if choose { sheet[k+5] } else { sheet[k+4] }) - t
+            return 2
+        }
+        if sheet[k] == marks.ID_AUTO.to_f64() && !annotator.has(ctx,annotator.SHEET) {
+            out[1] = sheet[k+3]-t
+            return 3
+        }
+    }
+    let left = start+timing.PICKUP-t
+    if left <= 0.0 { return 0 }
+    out[1] = left
+    return if left < 1330.0 && left > 607.0 { 5 } else { 4 }
+}

@@ -1,0 +1,180 @@
+// Embedded Blood ui.motion.sample (motion.blood + spring.blood). Only the analytical
+// sampler is needed on the web: no host, animator state, renderer or settling loop.
+namespace ui.motion;
+
+/// Duration in seconds. A zero bounce is critically damped.
+copy struct Spring { duration: f32, bounce: f32 }
+const TAU: f32 = 6.2831855;
+
+priv const MAX_DURATION: f32 = 1.0e6;
+
+@budget(max_heap_allocs = 0)
+fn omega(s: Spring) -> f32 {
+    let d: f32 = if !std.f32.is_finite(s.duration) || !(s.duration > 0.01) {
+        0.01
+    } else if s.duration > MAX_DURATION {
+        MAX_DURATION
+    } else {
+        s.duration
+    };
+    TAU / d
+}
+
+@budget(max_heap_allocs = 0)
+fn zeta(s: Spring) -> f32 {
+    let b: f32 = if !(s.bounce == s.bounce) { 0.0 } else if s.bounce > 0.999 { 0.999 } else if s.bounce < -0.999 { -0.999 } else { s.bounce }
+    if b >= 0.0 { 1.0 - b } else { 1.0 / (1.0 + b) }
+}
+
+const MAX_SETTLE: f32 = 120.0;
+
+/// Where a sprung value is (`x`) and how fast it moves (`v`, units a second).
+copy struct Pose { x: f32, v: f32 }
+
+/// A segment's offset from its target as a closed form in `t`, one variant per damping regime.
+copy enum Form {
+    /// Already at the target and still.
+    Rest,
+    /// Underdamped: offset `e^(-decay t) (x_cos cos omega t + x_sin sin omega t)`, velocity
+    /// `e^(-decay t) (v_cos cos omega t + v_sin sin omega t)`.
+    Under { decay: f32, omega: f32, x_cos: f32, x_sin: f32, v_cos: f32, v_sin: f32 },
+    /// Critically damped: offset `(x_const + x_lin t) e^(-decay t)`, velocity
+    /// `(v_const + v_lin t) e^(-decay t)`.
+    Critical { decay: f32, x_const: f32, x_lin: f32, v_const: f32, v_lin: f32 },
+    /// Overdamped: offset `x_slow e^(slow t) + x_fast e^(fast t)`; `slow` and `fast` are the two
+    /// negative roots, `slow` the nearer zero.
+    Over { slow: f32, fast: f32, x_slow: f32, x_fast: f32 },
+}
+
+/// One spring segment: it left `(x0, v0)` toward `target`, and `form` is the offset's closed form.
+copy struct Segment { target: f32, x0: f32, v0: f32, form: Form }
+
+@budget(max_heap_allocs = 0)
+priv fn rest_segment(at: f32) -> Segment {
+    let x: f32 = if std.f32.is_finite(at) { at } else { 0.0 };
+    Segment { target: x, x0: x, v0: 0.0, form: Form.Rest }
+}
+
+@budget(max_heap_allocs = 0)
+priv fn finite_pose(x: f32, v: f32, fallback: f32) -> Pose {
+    if std.f32.is_finite(x) && std.f32.is_finite(v) {
+        Pose { x, v }
+    } else {
+        Pose { x: fallback, v: 0.0 }
+    }
+}
+
+/// The segment of spring `s` leaving `x0` with velocity `v0` toward `target`. Critical when
+/// `|zeta - 1| < 1e-4`, as in Rune. Non-finite inputs or duration snap immediately to `Form.Rest`.
+@budget(max_heap_allocs = 0)
+fn segment(s: Spring, x0: f32, v0: f32, target: f32) -> Segment {
+    let safe_target: f32 = if std.f32.is_finite(target) {
+        target
+    } else if std.f32.is_finite(x0) {
+        x0
+    } else {
+        0.0
+    };
+    if !std.f32.is_finite(s.duration) || !std.f32.is_finite(x0) || !std.f32.is_finite(v0) || !std.f32.is_finite(target) {
+        return rest_segment(safe_target);
+    }
+    let a: f32 = x0 - target;
+    let w: f32 = omega(s);
+    let z: f32 = zeta(s);
+    if !std.f32.is_finite(a) || !(w > 0.0) || !std.f32.is_finite(w) || !(z > 0.0) || !std.f32.is_finite(z) {
+        return rest_segment(safe_target);
+    }
+    let form: Form = if a == 0.0 && v0 == 0.0 {
+        Form.Rest
+    } else if (z - 1.0).abs() < 0.000_1 {
+        let b: f32 = v0 + w * a;
+        let vc: f32 = b - w * a;
+        let vl: f32 = -(w * b);
+        if std.f32.is_finite(b) && std.f32.is_finite(vc) && std.f32.is_finite(vl) {
+            Form.Critical { decay: w, x_const: a, x_lin: b, v_const: vc, v_lin: vl }
+        } else {
+            return rest_segment(safe_target);
+        }
+    } else if z < 1.0 {
+        let sigma: f32 = z * w;
+        let wd: f32 = w * (1.0 - z * z).sqrt();
+        if !(sigma > 0.0) || !(wd > 0.0) { return rest_segment(safe_target); }
+        let b: f32 = (v0 + sigma * a) / wd;
+        let vc: f32 = b * wd - sigma * a;
+        let vs: f32 = -(a * wd) - sigma * b;
+        if std.f32.is_finite(b) && std.f32.is_finite(vc) && std.f32.is_finite(vs) {
+            Form.Under { decay: sigma, omega: wd, x_cos: a, x_sin: b, v_cos: vc, v_sin: vs }
+        } else {
+            return rest_segment(safe_target);
+        }
+    } else {
+        let root: f32 = (z * z - 1.0).sqrt();
+        let sum: f32 = z + root;
+        // Rationalized form avoids catastrophic cancellation in `z - sqrt(z^2 - 1)` at high zeta.
+        let slow: f32 = -w / sum;
+        let fast: f32 = -(w * sum);
+        let gap: f32 = slow - fast;
+        if !(slow < 0.0) || !(gap > 0.0) || !std.f32.is_finite(fast) {
+            return rest_segment(safe_target);
+        }
+        let x_slow: f32 = (v0 - fast * a) / gap;
+        let x_fast: f32 = a - x_slow;
+        if std.f32.is_finite(x_slow) && std.f32.is_finite(x_fast) {
+            Form.Over { slow, fast, x_slow, x_fast }
+        } else {
+            return rest_segment(safe_target);
+        }
+    };
+    Segment { target, x0, v0, form }
+}
+
+/// The pose `t` seconds into `seg`. At `t <= 0` (or `NaN`) it is `(x0, v0)`, so a retarget never
+/// jumps and a clock that runs backwards cannot grow the pose; at `t >= MAX_SETTLE` (including
+/// `+Inf`) or once the exponential decays to `0.0`, it returns `(target, 0.0)`.
+@budget(max_heap_allocs = 0)
+fn pose(seg: Segment, t: f32) -> Pose {
+    let safe_target: f32 = if std.f32.is_finite(seg.target) { seg.target } else { 0.0 };
+    if !(t > 0.0) {
+        finite_pose(seg.x0, seg.v0, safe_target)
+    } else if !(t < MAX_SETTLE) {
+        Pose { x: safe_target, v: 0.0 }
+    } else {
+        match seg.form {
+            Form.Rest => Pose { x: safe_target, v: 0.0 },
+            Form.Under { decay, omega, x_cos, x_sin, v_cos, v_sin } => {
+                let e: f32 = (-(decay * t)).exp();
+                if !(e > 0.0) || !std.f32.is_finite(e) {
+                    Pose { x: safe_target, v: 0.0 }
+                } else {
+                    let s: f32 = (omega * t).sin();
+                    let c: f32 = (omega * t).cos();
+                    finite_pose(safe_target + e * (x_cos * c + x_sin * s), e * (v_cos * c + v_sin * s), safe_target)
+                }
+            },
+            Form.Critical { decay, x_const, x_lin, v_const, v_lin } => {
+                let e: f32 = (-(decay * t)).exp();
+                if !(e > 0.0) || !std.f32.is_finite(e) {
+                    Pose { x: safe_target, v: 0.0 }
+                } else {
+                    finite_pose(safe_target + (x_const + x_lin * t) * e, (v_const + v_lin * t) * e, safe_target)
+                }
+            },
+            Form.Over { slow, fast, x_slow, x_fast } => {
+                let e1: f32 = (slow * t).exp();
+                let e2: f32 = (fast * t).exp();
+                let dx1: f32 = if e1 > 0.0 && std.f32.is_finite(e1) { x_slow * e1 } else { 0.0 };
+                let dx2: f32 = if e2 > 0.0 && std.f32.is_finite(e2) { x_fast * e2 } else { 0.0 };
+                let dv1: f32 = dx1 * slow;
+                let dv2: f32 = dx2 * fast;
+                finite_pose(safe_target + (dx1 + dx2), dv1 + dv2, safe_target)
+            },
+        }
+    }
+}
+
+/// Rune's `Spring.sample`: the pose `t` seconds after leaving `x0` with velocity `v0` toward
+/// `target`, exact in every regime. Allocation-free; build the `segment` once to sample it often.
+@budget(max_heap_allocs = 0)
+fn sample(s: Spring, x0: f32, v0: f32, target: f32, t: f32) -> Pose {
+    pose(segment(s, x0, v0, target), t)
+}

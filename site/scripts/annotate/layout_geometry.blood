@@ -1,0 +1,139 @@
+// Browser boxes are in CSS pixels. The stroke samples are the only inputs in
+// page space; translate those before clipping, then scale the result just once.
+namespace layout
+
+copy struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+fn box(a: [f64], i: u64) -> Box {
+    Box { x: a[i], y: a[i+1], w: a[i+2], h: a[i+3] }
+}
+fn put(mut a: [f64], i: u64, b: Box) {
+    a[i] = b.x
+    a[i+1] = b.y
+    a[i+2] = b.w
+    a[i+3] = b.h
+}
+fn cx(b: Box) -> f64 { b.x + b.w * 0.5 }
+fn cy(b: Box) -> f64 { b.y + b.h * 0.5 }
+fn right(b: Box) -> f64 { b.x + b.w }
+fn bottom(b: Box) -> f64 { b.y + b.h }
+fn flag(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+// The annotating hand and the compositor use the same horizon.
+copy struct Vista { narrow: bool, x: f64, y: f64, r: f64 }
+
+fn vista(w: f64, h: f64, vw: f64, vh: f64) -> Vista {
+    let narrow = vw <= 540.0 || (vw <= 700.0 && vh > vw)
+    let x = w * (if narrow { 0.5 } else { 0.716 })
+    let y = h * (if narrow { 0.241 } else { 0.315 })
+    let r = std.f64.min(h * (if narrow { 0.113 } else { 0.188 }), w * 0.22)
+    Vista { narrow, x, y, r }
+}
+
+fn view(b: Box, x: f64, y: f64, a: f64, v: f64) -> Box {
+    Box { x: b.x + x - a, y: b.y + y - v, w: a * 2.0, h: v * 2.0 }
+}
+
+fn viewfinder(b: Box, id: u32, vw: f64, vh: f64) -> Box {
+    let v = vista(b.w, b.h, vw, vh)
+    if id == marks.ID_SUN { return view(b, v.x, v.y, v.r * 0.66, v.r * 0.66) }
+    if id == marks.ID_MOUNTAINS {
+        return view(b, b.w * (if v.narrow { 0.72 } else { 0.75 }),
+            b.h * (if v.narrow { 0.41 } else { 0.542 }), b.w * 0.17, b.h * 0.071)
+    }
+    if id == marks.ID_GRASS {
+        return view(b, b.w * 0.64, b.h * (if v.narrow { 0.664 } else { 0.729 }), b.w * 0.247, b.h * 0.069)
+    }
+    view(b, 0.5 * b.w, 0.5 * b.h, 0.19 * b.w, 0.19 * b.h)
+}
+
+copy struct Page { site: Box, title: Box, blurb: Box, link: Box, head: Box }
+
+fn crop(page: Page, b: Box, part: u32, vw: f64, points: [f64], sx: f64, sy: f64) -> Box {
+    let face = part == marks.PART_FACE || part == marks.PART_EARTH
+    let pad = if face { std.f64.max(29.0, std.f64.min(62.0, b.h * 0.155)) } else if part == marks.PART_COPY { 26.0 } else { 48.0 }
+    let l = b.x - pad
+    let t = b.y - pad
+    let r = right(b) + pad
+    let d = bottom(b) + pad
+
+    // The headline sits under the drawing on a phone. Leave room for
+    // the loop, but keep the neighbouring lines of type out of the shot.
+    if face && bottom(b) < page.title.y { d = std.f64.min(d, page.title.y - 2.0) }
+    if part == marks.PART_TITLE {
+        if bottom(page.head) < b.y { t = std.f64.max(t, bottom(page.head) + 5.0) }
+        d = std.f64.min(d, std.f64.min(page.blurb.y - 1.0, bottom(b) + 32.0))
+    }
+    if part == marks.PART_COPY {
+        t = std.f64.max(t, bottom(page.title) + 2.0)
+        d = std.f64.min(d, page.link.y - 1.0)
+    }
+    if part == marks.PART_LINK {
+        t = std.f64.max(t, bottom(page.blurb) + 1.0)
+        d = bottom(b) + std.f64.min(34.0, b.y - t + 7.0)
+    }
+    if part == marks.PART_GUEST {
+        l = page.title.x - 16.0
+        t = page.title.y - 28.0
+        r = std.f64.max(r, right(page.title) + 14.0)
+        d = bottom(page.title) + 16.0
+    }
+    if part == marks.PART_GROUND { l -= std.f64.min(215.0, vw * 0.3) }
+
+    // A hand-drawn stroke takes precedence over all those gutters.
+    for i in 0..points.len / 2 {
+        let x = points[i * 2] - sx
+        let y = points[i * 2 + 1] - sy
+        l = std.f64.min(l, x - 18.0)
+        r = std.f64.max(r, x + 18.0)
+        t = std.f64.min(t, y - 18.0)
+        d = std.f64.max(d, y + 18.0)
+    }
+    l = std.f64.max(l, page.site.x)
+    t = std.f64.max(t, page.site.y)
+    r = std.f64.min(r, right(page.site))
+    d = std.f64.min(d, bottom(page.site))
+    Box { x: l, y: t, w: std.f64.max(1.0, r - l), h: std.f64.max(1.0, d - t) }
+}
+
+fn visible(b: Box, frame: Box, name: u32, part: u32, context: bool) -> f64 {
+    if !context && name != part { return 0.0 }
+    if bottom(b) < frame.y || b.y > bottom(frame) || b.x > right(frame) || right(b) < frame.x { return 0.0 }
+    flag(part == marks.PART_ALL || part == marks.PART_GROUND || name == part || b.h <= frame.h)
+}
+
+// Width, height and scale/translation for CanvasRenderingContext2D.setTransform.
+fn raster(mut out: [f64], i: u64, b: Box, w: f64, h: f64, k: f64) {
+    out[i] = w
+    out[i+1] = h
+    out[i+2] = k
+    out[i+3] = -b.x * k
+    out[i+4] = -b.y * k
+}
+
+fn camera(mut out: [f64], site: Box, b: Box, looks: u32, dpr: f64, edition: bool) {
+    put(mut out, 0, b)
+    if edition {
+        let k = std.f64.min(1.5, std.f64.min(1540.0 / b.w, 1320.0 / b.h))
+        raster(mut out, 4, b, round(b.w * k), round(b.h * k), k)
+    } else {
+        let k = std.f64.min(dpr, std.f64.min(1140.0 / b.w, 730.0 / b.h))
+        raster(mut out, 4, b, std.f64.ceil(b.w * k), std.f64.ceil(b.h * k), k)
+    }
+    // The lights and grid stay anchored to the full page even on a crop.
+    out[9] = flag((looks & marks.SPACE) != 0)
+    out[10] = flag((looks & marks.SOUND) != 0)
+    out[11] = b.w + 1.0
+    out[12] = b.h + 1.0
+    out[13] = site.x + site.w * 0.73
+    out[14] = site.y + site.h * 0.45
+    out[15] = site.w * 0.46
+    out[16] = site.h * 0.56
+    let pitch = 21.0
+    out[17] = cx(site) - pitch * std.f64.ceil((cx(site) - b.x) / pitch)
+    out[18] = cy(site) - pitch * std.f64.ceil((cy(site) - b.y) / pitch)
+    out[19] = right(b)
+    out[20] = bottom(b)
+    out[21] = pitch
+}

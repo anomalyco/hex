@@ -1,0 +1,358 @@
+// A plan is immutable. One or two pen-downs share an arc-length tape:
+// x, y, pressure, time per CSS pixel, then the sorted loose flecks.
+// The guide, margin note, arrow and captured thumbnail all read this tape.
+namespace pencil
+
+const LOOP: u32 = 0
+const BLOCK: u32 = 1
+const UNDERLINE: u32 = 2
+const MARGIN: u32 = 3
+const SPELLING: u32 = 4
+const ARROW: u32 = 5
+const HEADER: u64 = 22
+
+copy struct Run { start: u64, n: u64, duration: f64, nib: f64, gap: f64, at: f64, rate: f64 }
+copy struct Hand { top: f64, radius: f64, accel: f64, decel: f64, lift: f64, load: f64, nib: f64 }
+copy struct Sampler { start: u64, n: u64, last: Point, carry: f64 }
+
+fn run(data: [f64], part: u64) -> Run {
+    let i = 8 + part * 7
+    Run {
+        start: data[i].to_u64(), n: data[i + 1].to_u64(), duration: data[i + 2],
+        nib: data[i + 3], gap: data[i + 4], at: data[i + 5], rate: data[i + 6],
+    }
+}
+
+fn valid(data: [f64]) -> bool {
+    if data.len < HEADER || !(data[1] >= 0.01 && data[1] <= 100.0) || !(data[7] == 1.0 || data[7] == 2.0) { return false }
+    for part in 0..data[7].to_u64() {
+        let r = run(data, part)
+        if r.start < HEADER || r.start > data.len || r.n < 2 || r.n > data.len { return false }
+        if r.start + 4 * (r.n + r.n / 34) > data.len || !(r.duration > 0.0 && r.rate > 0.0) { return false }
+    }
+    true
+}
+
+fn before(i: u64, span: u64) -> u64 { if i > span { i - span } else { 0 } }
+fn after(i: u64, span: u64, n: u64) -> u64 { if i + span < n { i + span } else { n - 1 } }
+fn at(data: [f64], start: u64, i: u64) -> Point {
+    let k = start + i * 4
+    point(data[k], data[k + 1])
+}
+
+priv fn save(mut path: [f64], mut s: Sampler, p: Point) {
+    let k = s.start + 4 * s.n
+    if k + 4 <= path.len {
+        path[k] = p.x
+        path[k + 1] = p.y
+    }
+    s.n += 1
+}
+
+// Resample the dense construction curve as it is generated. No second
+// polyline or array of handles is needed, even for the reverse underline.
+priv fn push(mut path: [f64], mut s: Sampler, p: Point) {
+    if s.n == 0 {
+        save(mut path, mut s, p)
+    } else {
+        let a = s.last
+        let dx = p.x - a.x
+        let dy = p.y - a.y
+        let len = norm(dx, dy)
+        if len > 0.0 {
+            let u = 1.0 - s.carry
+            while u <= len {
+                save(mut path, mut s, point(a.x + dx * u / len, a.y + dy * u / len))
+                u += 1.0
+            }
+            s.carry = len - (u - 1.0)
+        }
+    }
+    s.last = p
+}
+
+// Centripetal interpolation through the five hand-set control points.
+copy struct Spline { a: Point, b: Point, c: Point, d: Point, e: Point }
+priv fn reflect(a: Point, b: Point) -> Point { point(2.0 * a.x - b.x, 2.0 * a.y - b.y) }
+priv fn interval(a: Point, b: Point) -> f64 {
+    let d = distance(a, b)
+    if d > 0.0 { d.sqrt() } else { std.f64.sqrt(0.001) }
+}
+priv fn interpolate(a: f64, b: f64, c: f64, d: f64, t1: f64, t2: f64, t3: f64, t: f64) -> f64 {
+    let x = ((t1 - t) * a + t * b) / t1
+    let y = ((t2 - t) * b + (t - t1) * c) / (t2 - t1)
+    let z = ((t3 - t) * c + (t - t2) * d) / (t3 - t2)
+    let p = ((t2 - t) * x + t * y) / t2
+    let q = ((t3 - t) * y + (t - t1) * z) / (t3 - t1)
+    ((t2 - t) * p + (t - t1) * q) / (t2 - t1)
+}
+
+priv fn spline(mut path: [f64], mut s: Sampler, line: Spline, reverse: bool) {
+    let pts: [Point; 7] = [reflect(line.a, line.b), line.a, line.b, line.c, line.d, line.e, reflect(line.e, line.d)]
+    if !reverse { push(mut path, mut s, line.a) }
+    for k in 0..4 {
+        let i = if reverse { 3 - k } else { k }
+        let a = pts[i]
+        let b = pts[i + 1]
+        let c = pts[i + 2]
+        let d = pts[i + 3]
+        let t1 = interval(a, b)
+        let t2 = t1 + interval(b, c)
+        let t3 = t2 + interval(c, d)
+        let n = std.f64.max(2.0, (distance(b, c) / 0.6).ceil()).to_u64()
+        for step in 0..n {
+            let j = if reverse { n - step } else { step + 1 }
+            let t = t1 + (t2 - t1) * j.to_f64() / n.to_f64()
+            let x = interpolate(a.x, b.x, c.x, d.x, t1, t2, t3, t)
+            let y = interpolate(a.y, b.y, c.y, d.y, t1, t2, t3, t)
+            push(mut path, mut s, point(x, y))
+        }
+    }
+    if reverse { push(mut path, mut s, line.a) }
+}
+
+priv fn arrow_line(second: bool) -> Spline {
+    if second {
+        Spline { a: point(41.3, 5.8), b: point(49.0, 12.1), c: point(57.0, 17.7), d: point(46.1, 23.2), e: point(39.4, 29.7) }
+    } else {
+        Spline { a: point(3.0, 24.0), b: point(11.0, 19.3), c: point(26.0, 15.8), d: point(39.0, 15.3), e: point(54.0, 17.1) }
+    }
+}
+
+priv fn underline(mut rng: u32, w: f64, h: f64, s: f64, back: bool) -> Spline {
+    let y = h / 2.0 + 1.3 * s + (if back { 3.6 * s } else { 0.0 })
+    let a = -w / 2.0 - 3.0 * s
+    let b = w / 2.0 + 5.0 * s
+    if back {
+        a = a + 8.0 * s + random(mut rng) * 8.0 * s
+        b -= 3.0 * s
+    }
+    let len = b - a
+    let slope = if back { -(0.014 + random(mut rng) * 0.014) } else { -(0.008 + random(mut rng) * 0.012) }
+    let j = (random(mut rng) - 0.5) * 1.1 * s
+    let k = (random(mut rng) - 0.5) * 1.1 * s
+    let flick = if back { point(7.0, 5.0) } else { point(4.0, 2.0) }
+    Spline {
+        a: point(a, y + 0.8 * s),
+        b: point(a + len * 0.3, y + slope * len * 0.3 + 0.7 * s + j),
+        c: point(a + len * 0.66, y + slope * len * 0.66 + 0.5 * s + k),
+        d: point(b, y + slope * len),
+        e: point(b + flick.x * s, y + slope * len - flick.y * s),
+    }
+}
+
+priv fn shoulder(u: f64, exponent: f64, neg: f64, pos: f64) -> f64 {
+    let magnitude = std.f64.pow(u.abs(), exponent)
+    if u < 0.0 { -magnitude * neg } else { magnitude * pos }
+}
+
+// An imperfect superellipse. Both its exponent and its radius drift
+// around the ring, and each of its four shoulders is a little fuller.
+priv fn oval(mut path: [f64], mut sampler: Sampler, mut rng: u32, rx: f64, ry: f64, s: f64, block: bool) {
+    let dir: f64 = if random(mut rng) < 0.82 { -1.0 } else { 1.0 }
+    let a0 = -0.55 - random(mut rng) * 0.55
+    let total = TAU + (0.33 + random(mut rng) * 0.3)
+    let turn = (-4.0 + random(mut rng) * 10.0) * std.f64.PI
+    let tilt = (if block { 0.26 } else { 1.0 }) * turn / 180.0 * std.f64.min(1.0, std.f64.atan(0.3 * ry / rx) / (6.0 * std.f64.PI / 180.0))
+    let rad = drift(mut rng, 0.62, true)
+    let hx = drift(mut rng, 1.6, false)
+    let hy = drift(mut rng, 1.6, false)
+    let ph1 = random(mut rng) * TAU
+    let ph2 = random(mut rng) * TAU
+    let sh1 = 0.06 + random(mut rng) * 0.05
+    let sh2 = 0.03 + random(mut rng) * 0.04
+    let left = 1.0 + random(mut rng) * 0.035
+    let right = 1.0 + random(mut rng) * 0.035
+    let top = 1.0 + random(mut rng) * 0.025
+    let bottom = 1.0 + random(mut rng) * 0.025
+    let n = if block { 4.3 } else { 2.35 + 0.85 * easing.unit((rx / ry - 1.0) / 2.0) + random(mut rng) * 0.13 }
+    let ct = tilt.cos()
+    let st = tilt.sin()
+    let count = (total * std.f64.max(rx, ry) / 1.65).ceil().to_u64()
+    for i in 0..count + 1 {
+        let u = i.to_f64() / count.to_f64()
+        let a = a0 + dir * u * total
+        let k = 1.0 + 0.032 * wobble(rad, u * total) + 0.055 * u
+        k *= 0.95 + 0.05 * smooth(0.0, 0.05, u)
+        k += 0.07 * smooth(0.9, 1.0, u)
+        let ne = n * (1.0 + sh1 * (2.0 * a + ph1).sin() + sh2 * (a + ph2).sin())
+        let x = shoulder(a.cos(), 2.0 / ne, left, right) * rx * k + 2.2 * s * wobble(hx, u * 3.0)
+        let y = shoulder(a.sin(), 2.0 / ne, top, bottom) * ry * k + 1.6 * s * wobble(hy, u * 3.0)
+        push(mut path, mut sampler, point(x * ct - y * st, x * st + y * ct))
+    }
+}
+
+priv fn hand(kind: u32, s: f64, second: bool) -> Hand {
+    if kind == ARROW {
+        Hand { top: 1.3, radius: 55.0, accel: 8.0, decel: 6.0, lift: 6.0, load: 1.16, nib: 1.05 }
+    } else if kind != UNDERLINE {
+        Hand { top: 1.35, radius: 60.0 * s, accel: 22.0 * s, decel: 39.0 * s, lift: 30.0 * s, load: 1.0, nib: 1.0 }
+    } else if second {
+        Hand { top: 2.1, radius: 40.0 * s, accel: 14.0 * s, decel: 0.0, lift: 16.0 * s, load: 1.02, nib: 1.0 }
+    } else {
+        Hand { top: 1.9, radius: 40.0 * s, accel: 18.0 * s, decel: 16.0 * s, lift: 14.0 * s, load: 1.02, nib: 1.0 }
+    }
+}
+
+priv fn curvature(path: [f64], start: u64, n: u64, i: u64) -> f64 {
+    let a = before(i, 3)
+    let b = after(i, 3, n)
+    if b - a < 2 { return 0.0 }
+    let p = at(path, start, a)
+    let q = at(path, start, if i == a { a + 1 } else if i == b { b - 1 } else { i })
+    let r = at(path, start, b)
+    let d = (std.f64.atan2(r.y - q.y, r.x - q.x) - std.f64.atan2(q.y - p.y, q.x - p.x)).abs()
+    (if d > std.f64.PI { TAU - d } else { d }) / (b - a).to_f64()
+}
+
+// Use the pressure and time slots as curvature and velocity scratch.
+// Round at the same f32 boundaries as the pencil's original sampled tables.
+priv fn time_hand(mut path: [f64], start: u64, n: u64, settings: Hand, mut rng: u32) -> f64 {
+    for i in 0..n {
+        let k = curvature(path, start, n, i)
+        path[start + i * 4 + 2] = k.to_f32().to_f64()
+    }
+    // Two-thirds power law: tight turns slow the wrist.
+    for i in 0..n {
+        let a = before(i, 5)
+        let b = after(i, 5, n) + 1
+        let sum = 0.0
+        for j in a..b { sum += path[start + j * 4 + 2] }
+        let curve = sum / (b - a).to_f64() * settings.radius
+        let ratio = if curve <= 1.0 { 1.0 } else { std.f64.pow(curve, -1.0 / 3.0) }
+        let speed = (settings.top * ratio).to_f32().to_f64()
+        speed = (speed * (0.28 + 0.72 * smooth(0.0, settings.accel, i.to_f64()))).to_f32().to_f64()
+        if settings.decel > 0.0 {
+            speed = (speed * (0.24 + 0.76 * smooth(0.0, settings.decel, (n - 1 - i).to_f64()))).to_f32().to_f64()
+        }
+        path[start + i * 4 + 3] = speed
+    }
+    let trem = drift(mut rng, 0.09, true)
+    let t = 0.0
+    let prev = 0.0
+    for i in 0..n {
+        let k = start + i * 4
+        let speed = path[k + 3]
+        if i > 0 { t += 2.0 / (speed + prev) }
+        prev = speed
+        let load = settings.load * (1.17 - 0.52 * (speed / settings.top))
+        let touch = 0.8 + 0.2 * smooth(0.0, 7.0, i.to_f64())
+        let release = 0.18 + 0.82 * smooth(0.0, settings.lift, (n - 1 - i).to_f64())
+        let pressure = load * touch * release + 0.07 * wobble(trem, i.to_f64())
+        path[k + 2] = clamp(pressure, 0.06, 1.3).to_f32().to_f64()
+        path[k + 3] = t.to_f32().to_f64()
+    }
+    t
+}
+
+priv fn specks(mut path: [f64], start: u64, n: u64, mut rng: u32) {
+    let base = start + 4 * n
+    for i in 0..n / 34 {
+        let sample = (random(mut rng) * n.to_f64()).floor()
+        let k = base + i * 4
+        while k > base && path[k - 4] > sample {
+            for j in 0..4 { path[k + j] = path[k + j - 4] }
+            k -= 4
+        }
+        path[k] = sample
+        path[k + 1] = if random(mut rng) < 0.5 { -1.0 } else { 1.0 }
+        path[k + 2] = 0.75 + random(mut rng) * 0.8
+        path[k + 3] = (random(mut rng) - 0.5) * 2.0
+    }
+}
+
+// Ease both ends of each pen-down in the tape itself. A review player
+// thus follows exactly the trajectory printed onto the contact sheet.
+priv fn retime(mut path: [f64], r: Run) {
+    let ramp = std.f64.min(0.14, 78.0 / (r.duration * r.rate))
+    let half = 0.5 * ramp / (1.0 - ramp)
+    // Blend in travelled distance on big, quick sweeps. Keep the small
+    // changes of hand pressure without a one-frame speed spike.
+    let pace = 0.68 * easing.unit((r.n.to_f64() / (r.duration*r.rate) - 0.67)/0.82)
+    for i in 1..r.n - 1 {
+        let k = r.start + i * 4 + 3
+        let u = easing.mix(path[k] / r.duration, i.to_f64() / (r.n-1).to_f64(), pace)
+        let t = std.f64.min(u, 1.0 - u)
+        let eased = if t < half { ramp * (t / half).sqrt() } else { 0.5 * ramp + t * (1.0 - ramp) }
+        path[k] = (r.duration * (if u < 0.5 { eased } else { 1.0 - eased })).to_f32().to_f64()
+    }
+}
+
+fn plan(mut path: [f64], kind: u32, w: f64, height: f64, scale: f64, duration: f64, pad: f64, initial: u32) -> u32 {
+    if path.len < HEADER { return HEADER.to_u32() }
+    if kind > ARROW || !(w >= 0.0 && w <= 65536.0 && height >= 0.0 && height <= 65536.0) { return 0 }
+    if !(scale >= 0.01 && scale <= 100.0 && duration > 0.0 && pad.abs() <= 256.0) { return 0 }
+    let margin = kind == MARGIN || kind == SPELLING
+    let s = if margin { clamp(height / 62.0, 0.92, 1.72) } else { scale }
+    let h = if margin { height * (if kind == SPELLING { 0.762 } else { 0.8 }) } else { height }
+    let parts: u64 = if kind == ARROW || kind == UNDERLINE { 2 } else { 1 }
+    let rng = seed(if margin { 318 } else if kind == ARROW { 1818 } else { initial })
+    path[0] = kind.to_f64()
+    path[1] = s
+    path[2] = duration
+    path[3] = w
+    path[4] = h
+    path[5] = 62.0
+    path[6] = 36.0
+    path[7] = parts.to_f64()
+    if parts == 1 { for i in 15..HEADER { path[i] = 0.0 } }
+    // Construct both underlines before drawing either: the second flick
+    // spends its random numbers before the first pressure tremor.
+    let first = if kind == UNDERLINE { underline(mut rng, w, h, s, false) } else { arrow_line(false) }
+    let second = if kind == UNDERLINE { underline(mut rng, w, h, s, true) } else { arrow_line(true) }
+    let start = HEADER
+    let total = 0.0
+    for part in 0..parts {
+        let sampler = Sampler { start, n: 0, last: point(0.0, 0.0), carry: 0.0 }
+        if parts == 2 {
+            let line = if part == 0 { first } else { second }
+            spline(mut path, mut sampler, line, part == 1 && kind == UNDERLINE)
+        } else {
+            let inset = if margin { -6.0 } else { pad }
+            let rx = w / 2.0 + (clamp(w * 0.085 / s, 10.0, 22.0) + inset) * s
+            let ry = h / 2.0 + clamp(h * 0.18 / s, 6.0, if kind == BLOCK { 11.0 } else { 16.0 }) * s
+            oval(mut path, mut sampler, mut rng, rx, ry, s, kind == BLOCK)
+        }
+        let n = sampler.n
+        let end = start + 4 * (n + n / 34)
+        if end > path.len { return end.to_u32() }
+        if n < 2 { return 0 }
+        if margin {
+            let rx = 0.0
+            let ry = 0.0
+            for i in 0..n {
+                let p = at(path, start, i)
+                rx = std.f64.max(rx, p.x.abs())
+                ry = std.f64.max(ry, p.y.abs())
+            }
+            path[5] = 2.0 * rx + 16.0 * s
+            path[6] = 2.0 * ry + 16.0 * s
+        }
+        let settings = hand(kind, s, part == 1)
+        let span = time_hand(mut path, start, n, settings, mut rng)
+        specks(mut path, start, n, mut rng)
+        let gap: f64 = if kind == UNDERLINE && part == 1 { 118.0 } else { 0.0 }
+        let k = 8 + part * 7
+        path[k] = start.to_f64()
+        path[k + 1] = n.to_f64()
+        path[k + 2] = span
+        path[k + 3] = settings.nib
+        path[k + 4] = gap
+        total = total + span + gap
+        start = end
+    }
+    let rate = duration / total
+    let time = 0.0
+    for part in 0..parts {
+        let k = 8 + part * 7
+        time += path[k + 4] * rate
+        path[k + 5] = time
+        path[k + 6] = rate
+        time += path[k + 2] * rate
+        if kind != ARROW {
+            let r = run(path, part)
+            retime(mut path, r)
+        }
+    }
+    start.to_u32()
+}

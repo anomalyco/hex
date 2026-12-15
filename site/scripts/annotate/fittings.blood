@@ -1,0 +1,59 @@
+// Parameter charts for the enamel character. Every joint has its own UV
+// domain and a shared pair of indices across each seam. Tessellate once;
+// the vertex program bends the same surface for each visitor and vowel.
+namespace studio
+
+@export("hex_chart")
+@budget(max_heap_allocs = 0)
+fn chart(mut points: [f32], mut faces: [u16], base: u32, columns: u32, rows: u32, piece: f32, side: f32) -> u32 {
+    let w = columns.to_u64()
+    let h = rows.to_u64()
+    if w == 0 || h == 0 || w > 512 || h > 512 { return 1 }
+    let n = (w + 1) * (h + 1)
+    if n + base.to_u64() > 65536 || 4 * n > points.len || w * h * 6 > faces.len { return 1 }
+    for y in 0..(h + 1) {
+        for x in 0..(w + 1) {
+            let index = x + (w + 1) * y
+            let k = 4 * index
+            points[k] = x.to_f32() / w.to_f32()
+            points[k + 1] = y.to_f32() / h.to_f32()
+            points[k + 2] = piece
+            points[k + 3] = side
+            if x == w || y == h { continue }
+            let cell = 6 * (x + w * y)
+            let a = base.to_u64() + index
+            let b = a + w + 1
+            faces[cell]     = a.to_u16()
+            faces[cell + 1] = b.to_u16()
+            faces[cell + 2] = (a + 1).to_u16()
+            faces[cell + 3] = (a + 1).to_u16()
+            faces[cell + 4] = b.to_u16()
+            faces[cell + 5] = (b + 1).to_u16()
+        }
+    }
+    0
+}
+
+// Column-major, right/down/toward the lens. Pitch and yaw act about the
+// skull's centre; roll is the last turn in camera space.
+@export("hex_basis")
+@budget(max_heap_allocs = 0)
+fn basis(mut out: [f32], yaw: f32, pitch: f32, roll: f32) -> u32 {
+    if out.len < 9 { return 1 }
+    let a = std.f32.cos(yaw)
+    let b = std.f32.sin(yaw)
+    let c = std.f32.cos(pitch)
+    let d = std.f32.sin(pitch)
+    let e = std.f32.cos(roll)
+    let f = std.f32.sin(roll)
+    out[0] = a*e + d*b*f
+    out[1] = a*f - d*b*e
+    out[2] = -b*c
+    out[3] = -f*c
+    out[4] = e*c
+    out[5] = -d
+    out[6] = b*e - d*a*f
+    out[7] = b*f + d*a*e
+    out[8] = c*a
+    0
+}

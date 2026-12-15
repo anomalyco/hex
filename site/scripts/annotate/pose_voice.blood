@@ -1,0 +1,101 @@
+// The 25 ms reel carries the dry voice, its measured energy and the high
+// band. A pose integrates the nine nearest slices before springing the jaw.
+namespace puppet
+
+copy struct Voice { jaw: f64, round: f64, wide: f64, pitch: f64, force: f64, seal: f64, air: f64 }
+
+// open, round, wide
+priv const VOWELS: [f64; 24] = [
+    0.0, 0.07, 0.38,      0.41, 0.17, 0.41,
+    0.115, 0.088, 0.77,   0.334, 0.017, 0.953,
+    0.55, 0.055, 0.794,   0.83, 0.236, 0.667,
+    0.627, 0.698, 0.387,  0.351, 0.95, 0.169,
+]
+
+// The delivery and air lanes both use the URL-safe six-bit alphabet.
+priv fn letter(raw: f64) -> u32 {
+    let c = raw.to_u8()
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= 'a' && c <= 'z' { return 26 + (c - 'a').to_u32() }
+    if c >= '0' && c <= '9' { return 52 + (c - '0').to_u32() }
+    if c == '-' { return 62 }
+    if c == '_' { return 63 }
+    0
+}
+
+priv fn power(raw: f64) -> f64 {
+    let c = raw.to_u8()
+    if c >= '0' && c <= '9' { return (c - '0').to_f64() / 15.0 }
+    if c >= 'a' && c <= 'f' { return (10.0 + (c - 'a').to_f64()) / 15.0 }
+    if c >= 'A' && c <= 'F' { return (10.0 + (c - 'A').to_f64()) / 15.0 }
+    0.0
+}
+
+// Two successive air measurements occupy the high then low three bits.
+priv fn air_sample(data: [f64], i: u64) -> f64 {
+    if i / 2 >= data.len { return 0.0 }
+    let code = letter(data[i / 2])
+    let band = if i % 2 == 0 { code >> 3 } else { code & 7 }
+    band.to_f64() / 7.0
+}
+
+priv fn air_at(data: [f64], ms: f64, duration: f64) -> f64 {
+    if ms < 0.0 || ms >= duration || data.len == 0 { return 0.0 }
+    let t = ms / 25.0
+    if !(t < data.len.to_f64() * 2.0) { return 0.0 }
+    let i = std.f64.floor(t).to_u64()
+    easing.mix(air_sample(data, i), air_sample(data, i + 1), t - i.to_f64())
+}
+
+priv fn joint(mut v: Voice, ms: f64, delivery: [f64], energy: [f64], stops: [f64]) {
+    // The centre leads the sound by the soft tissue's attack.
+    let t = (ms + 52.0) / 25.0
+    let start = std.f64.floor(t) - 4.0
+    let sum = 0.0
+    v.wide = 0.0
+    for k in 0..9 {
+        let i = start + k.to_f64()
+        let w = bump(t, i, 1.47)
+        let code = if i >= 0.0 && i < delivery.len.to_f64() { letter(delivery[i.to_u64()]) } else { 0 }
+        let level = if i >= 0.0 && i < energy.len.to_f64() { power(energy[i.to_u64()]) } else { 0.0 }
+        let band = code >> 3
+        let j = (code & 7).to_u64() * 3
+        v.jaw += w * VOWELS[j] * level
+        v.round += w * VOWELS[j + 1] * level
+        v.wide += w * easing.mix(0.37, VOWELS[j + 2], level)
+        if band != 0 { v.pitch += w * (band.to_f64() - 2.5) * level * 0.22 }
+        sum += w
+    }
+    v.jaw /= sum
+    v.round /= sum
+    v.wide /= sum
+    v.pitch /= sum
+    // Don't let the grin show through a closed /p/ or /m/.
+    for stop in stops { v.seal = std.f64.max(v.seal, bump(ms, stop, 78.0)) }
+    v.seal *= easing.glide(ms, 73.0)
+}
+
+fn diction(mut s: [f64], step: Step, reel: [f64], cue: u32, ms: f64, amplitude: f64) -> Voice {
+    let v = Voice { jaw: 0.0, round: 0.0, wide: 0.37, pitch: 0.0, force: 0.0, seal: 0.0, air: 0.0 }
+    if !step.still && reel.len >= 4 {
+        // Header: delivery, envelope and air lengths, duration in ms. The
+        // remaining scalars after the three text runs are closure times.
+        let energy = 4 + reel[0].to_u32().to_u64()
+        let air = energy + reel[1].to_u32().to_u64()
+        let stops = air + reel[2].to_u32().to_u64()
+        if stops <= reel.len {
+            if energy > 4 && cue != marks.ID_NO {
+                joint(mut v, ms, reel[4..energy], reel[energy..air], reel[stops..reel.len])
+            }
+            if cue != 0 { v.air = air_at(reel[air..stops], ms + 24.0, reel[3]) }
+        }
+    }
+    let force = if step.still || cue == marks.ID_NO { 0.0 } else { easing.unit(amplitude) }
+    v.jaw = follow(mut s, 14, step, v.jaw, 0.148)
+    v.round = follow(mut s, 16, step, v.round, 0.182)
+    v.wide = follow(mut s, 18, step, v.wide, 0.192)
+    v.pitch = follow(mut s, 20, step, v.pitch, 0.311)
+    v.force = follow(mut s, 22, step, force, 0.237)
+    v.air = follow(mut s, 30, step, v.air, 0.138)
+    v
+}

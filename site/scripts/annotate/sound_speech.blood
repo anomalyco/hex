@@ -1,0 +1,74 @@
+namespace hexsfx
+
+// Start ducking immediately, even if the master is still decoding.
+// Return the alternate take's reel slot together with the two faders.
+@export("hex_sound_line")
+fn sound_line(mut dst: [f64], id: u32, duration: f64, offset: f64) -> u32 {
+    if dst.len < 7 || !(offset < duration) { return 0 }
+    dst[0] = (duration - offset) / 1000.0
+    dst[1] = foley.alternate(id).to_f64()
+    dst[2] = 1.0
+    dst[3] = 0.68
+    dst[4] = 0.0
+    dst[5] = -3.6
+    dst[6] = 0.06
+    1
+}
+
+@export("hex_sound_sing")
+@budget(max_heap_allocs = 0)
+fn sound_sing(mut dst: [f64], id: u32, at: f64, duration: f64, alt_at: f64, alt_duration: f64,
+              start: f64, offset: f64, now: f64) -> u32 {
+    let lead = foley.Take { offset: at / 1000.0, duration: duration / 1000.0 }
+    let line = foley.Line { now, late: now - start + offset / 1000.0, length: lead.duration }
+    let other = foley.Take { offset: alt_at / 1000.0, duration: alt_duration / 1000.0 }
+    let choir = foley.alternate(id) != 0
+    let count = if choir { foley.CHOIR.len } else { 1 }
+    if count > dst.len / 10 { count = dst.len / 10 }
+    // Keep the consonants at centre; stagger the four backing voices.
+    let i = 0u64
+    for j in 0..count {
+        let singer = if choir { foley.CHOIR[j] } else if id == marks.ID_NO { foley.SOLO } else { foley.NARRATOR }
+        let cut = if singer.other { other } else { lead }
+        let send = if j == 0 { foley.room(id) } else { 0.0 }
+        foley.part(mut dst, mut i, line, cut, singer, send)
+    }
+    i.to_u32()
+}
+
+// Cut "No." from the reel once per pitch. A repeated pitch damps the
+// previous source at the requested time, before the decoder answers.
+@export("hex_sound_vowel")
+fn sound_vowel(mut dst: [f64], now: f64, wait: f64, sr: f64, offset: f64, duration: f64) {
+    if dst.len < 4 { return }
+    dst[0] = now + wait
+    dst[1] = 0.006
+    dst[2] = std.f64.floor(offset * sr / 1000.0 + 0.5)
+    dst[3] = std.f64.floor(duration * sr / 1000.0 + 0.5)
+}
+
+// Start a wire's vowel after the /n/ and taper it into the string.
+// The six postshow keys use the whole syllable.
+@export("hex_sound_reply")
+fn sound_reply(mut dst: [f64], at: f64, now: f64, hz: f64, pitched: u32, length: f64, hum: f64) -> u32 {
+    if dst.len < 9 { return 0 }
+    let speed = if pitched != 0 { 1.0 } else { hz / 110.0 }
+    let t = std.f64.max(at, now)
+    let offset = (t - at) * speed + (if hum != 0.0 { 0.166 } else { 0.0 })
+    if offset >= length - 0.018 { return 0 }
+    dst[0] = t
+    dst[1] = offset
+    dst[2] = speed
+    if hum == 0.0 {
+        dst[3] = 0.576
+        dst[4] = t + 0.011
+        return 5
+    }
+    dst[3] = hum
+    dst[4] = t + 0.039
+    dst[5] = 0.79 * hum
+    dst[6] = t + 0.131
+    dst[7] = 0.0
+    dst[8] = t + 0.406
+    9
+}

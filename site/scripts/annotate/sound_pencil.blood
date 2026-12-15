@@ -1,0 +1,66 @@
+namespace hexsfx
+
+fn sound_position(x: f64, width: f64) -> f64 {
+    if !(width > 0.0) { return 0.0 }
+    (std.f64.max(0.0, std.f64.min(1.0, x / width)) - 0.5) * 0.76
+}
+
+@export("hex_sound_pan")
+fn sound_pan(x: f64, width: f64) -> f64 { sound_position(x, width) }
+
+@export("hex_sound_mark")
+fn sound_mark(mut q: [f64], duration: f64, x: f64, width: f64, resumed: u32) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    let pan = sound_position(x, width)
+    if resumed == 0 { foley.hit(mut q, foley.TOUCH, 0.0, 1.0, 1.0, pan) }
+    let take = foley.turn(mut q, foley.FIBRE)
+    foley.write(mut q, foley.GRAIN, take, duration, 0.0, 0.0, pan, pan, 0.0)
+    foley.hit(mut q, foley.LIFT, duration, 1.0, 1.0, pan)
+    q[0].to_u32()
+}
+
+// Absolute automation times, sampled once the loop has been bound.
+@export("hex_sound_trace")
+fn sound_trace(mut dst: [f64], t: f64, duration: f64) {
+    if dst.len < 8 { return }
+    dst[0] = foley.trim(foley.FIBRE)
+    dst[1] = t + std.f64.min(0.036, duration * 0.25)
+    dst[2] = 0.12
+    dst[3] = t + duration * 0.57
+    dst[4] = 0.24
+    dst[5] = t + duration * 0.81
+    dst[6] = t + duration
+    dst[7] = 1600.0
+}
+
+@export("hex_sound_lift")
+fn sound_lift(mut q: [f64], x: f64, width: f64) -> u32 {
+    if !foley.ready(mut q) { return 0 }
+    foley.hit(mut q, foley.LIFT, 0.0, 1.0, 1.0, sound_position(x, width))
+    q[0].to_u32()
+}
+
+// Four independent AudioParam targets and slews, watchdog, direction
+// and fibre take. Only a new drag resets the chisel's previous direction.
+@export("hex_sound_rub")
+@budget(max_heap_allocs = 0)
+fn sound_rub(mut hand: [f64], mut q: [f64], fresh: u32, speed: f64, pressure: f64, travel: f64,
+             vx: f64, vy: f64, x: f64, width: f64) {
+    if hand.len < 12 || q.len < foley.FIRST { return }
+    let v = std.f64.max(0.0, std.f64.min(1.0, speed / 2.6))
+    let angle = std.f64.atan2(vy, vx)
+    let turn = if fresh == 0 { 1.0 - std.f64.cos(angle - hand[10]) } else { 0.0 }
+    let chisel = std.f64.sin(angle + 0.62).abs()
+    hand[0] = 0.69 + 0.73*v + 0.055*std.f64.sin(travel/32.0) + 0.08*turn
+    hand[1] = 0.024
+    hand[2] = sound_position(x, width)
+    hand[3] = 0.012
+    hand[4] = 970.0 + 2220.0*v + 565.0*chisel + 330.0*turn
+    hand[5] = 0.018
+    hand[6] = (0.095 + 0.24*v + 0.09*chisel + 0.065*turn) * pressure
+    hand[7] = 0.010
+    hand[8] = 65.0
+    hand[9] = 0.016
+    hand[10] = angle
+    if fresh != 0 { hand[11] = foley.turn(mut q, foley.FIBRE) }
+}

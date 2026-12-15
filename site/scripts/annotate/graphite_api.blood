@@ -1,0 +1,155 @@
+// Caller-owned scratch only. Return lengths in f64 words for sheets,
+// element counts for points and pixels. An invalid slice returns zero.
+namespace studio
+
+@export("hex_graphite_random")
+@budget(max_heap_allocs = 0)
+fn graphite_random(mut out: [f64], seed: u32) -> u32 {
+    let state = seed
+    for i in 0..out.len { out[i] = graphite.random(mut state) }
+    state
+}
+
+@export("hex_graphite_pins")
+@budget(max_heap_allocs = 0)
+fn graphite_pins(mut points: [f64], stretch: f64, pitch: f64, turn: f64,
+                 width: f64, taper: f64, x0: f64, y0: f64) -> u32 {
+    if points.len % 3 != 0 || !(stretch > 0.0 && width > 0.0) { return 0 }
+    let l = graphite.lens(stretch,pitch,turn,width,taper,x0,y0)
+    for i in 0..points.len/3 {
+        let k = i*3
+        let p = l.pin(points[k],points[k+1],points[k+2])
+        points[k] = p.x
+        points[k+1] = p.y
+    }
+    (points.len/3).to_u32()
+}
+
+@export("hex_graphite_paper")
+@budget(max_heap_allocs = 0)
+fn graphite_paper(mut out: [u32]) -> u32 {
+    if out.len < 192*192 { return 0 }
+    let seed = 782u32
+    let last = 0.0
+    for i in 0..36_864 {
+        let m = graphite.random(mut seed)
+        let v = 0.53*m + 0.47*last
+        let tooth = v*v*v
+        last = m
+        let r = (250.5-64.0*tooth).to_u32()
+        let g = (244.5-62.0*tooth).to_u32()
+        let b = (233.5-56.0*tooth).to_u32()
+        let a = if m < 0.033 { 126u32 } else { (255.5-75.0*tooth).to_u32() }
+        out[i] = r | (g << 8) | (b << 16) | (a << 24)
+    }
+    192*192
+}
+
+@export("hex_graphite_silhouette")
+@budget(max_heap_allocs = 0)
+fn graphite_silhouette(mut out: [f64]) -> u32 {
+    if out.len < 502 { return 0 }
+    for i in 0..251 {
+        let p = graphite.rim(i.to_f64()*std.f64.PI/125.0, 0.0, 0.0)
+        out[2*i] = p.x
+        out[2*i+1] = p.y
+    }
+    502
+}
+
+// Print one layer at a time. The shared hatching seed rides in word
+// zero across the hatching, the chalk flecks, and the final contour.
+@export("hex_graphite_print")
+@budget(max_heap_allocs = 0)
+fn graphite_print(mut out: [f64], layer: u32) -> u32 {
+    if out.len < 69601 { return 0 }
+    let at = 1u64
+    let seed = if layer == 2 { 8019u32 } else { out[0].to_u32() }
+    match layer {
+        0 => graphite.rub(mut out, mut at),
+        1 => graphite.stump(mut out, mut at),
+        2 => graphite.hatch(mut out, mut at, mut seed),
+        3 => graphite.flecks(mut out, mut at, mut seed),
+        4 => graphite.contour(mut out, mut at, mut seed),
+        5 => graphite.socket(mut out, mut at),
+        6 => graphite.wax(mut out, mut at),
+        _ => return 0
+    }
+    out[0] = seed.to_f64()
+    at.to_u32()
+}
+
+@export("hex_graphite_mask")
+@budget(max_heap_allocs = 0)
+fn graphite_mask(mut out: [f64], solid: f64, y: f64, m: f64, b: f64, c: f64, above: u32) -> u32 {
+    if out.len < 322 { return 0 }
+    let at = 0u64
+    graphite.mask(mut out, mut at, graphite.Wave { solid,y,m,b,c },above != 0)
+    at.to_u32()
+}
+
+@export("hex_graphite_flakes")
+@budget(max_heap_allocs = 0)
+fn graphite_flakes(mut out: [f64]) -> u32 {
+    if out.len < graphite.FLAKES { return 0 }
+    graphite.flakes(mut out)
+    graphite.FLAKES.to_u32()
+}
+
+@export("hex_graphite_sketch")
+@budget(max_heap_allocs = 0)
+fn graphite_sketch(mut out: [f64], actor: [f64], flakes: [f64], t: f64, pressing: f64) -> u32 {
+    if out.len < 16384 || actor.len < graphite.FIELDS || flakes.len < graphite.FLAKES { return 0 }
+    let a = graphite.face(actor)
+    if !(a.stretch > 0.0 && a.width > 0.0) { return 0 }
+    graphite.sketch(mut out,a,t,pressing,flakes)
+}
+
+@export("hex_graphite_details")
+@budget(max_heap_allocs = 0)
+fn graphite_details(mut out: [f64]) -> u32 {
+    if out.len < 117 { return 0 }
+    graphite.details(mut out)
+}
+
+@export("hex_graphite_head")
+@budget(max_heap_allocs = 0)
+fn graphite_head(mut out: [f64], mut pins: [f64], actor: [f64], space: f64) -> u32 {
+    if out.len < 384 || pins.len < 15 || actor.len < graphite.FIELDS { return 0 }
+    graphite.model(mut out,mut pins,graphite.face(actor),space)
+}
+
+@export("hex_graphite_glasses")
+@budget(max_heap_allocs = 0)
+fn graphite_glasses(mut out: [f64], x: f64, y: f64, turn: f64, amount: f64) -> u32 {
+    if out.len < 5 { return 0 }
+    let at = 0u64
+    graphite.glasses(mut out,mut at,x,y,turn,amount)
+    at.to_u32()
+}
+
+@export("hex_graphite_key")
+@budget(max_heap_allocs = 0)
+fn graphite_key(mut out: [f64], x: f64, y: f64, radius: f64, h: f64, room: f64,
+                press: f64, open: f64, raise: f64) -> u32 {
+    if out.len < 59 { return 0 }
+    graphite.key(mut out,x,y,radius,h,room,press,open,raise)
+}
+
+@export("hex_graphite_shadow")
+@budget(max_heap_allocs = 0)
+fn graphite_shadow(mut out: [f64]) -> u32 {
+    if out.len < 9269 { return 0 }
+    graphite.shadow(mut out)
+}
+
+@export("hex_graphite_floor")
+@budget(max_heap_allocs = 0)
+fn graphite_floor(mut out: [f64], solid: f64, lift: f64, opacity: f64) -> u32 {
+    if out.len < 4 { return 0 }
+    out[0] = 1.0-lift*0.016
+    out[1] = 1.0-lift*0.008
+    out[2] = if solid < 1.0 { opacity*(0.59*(1.0-solid)) } else { -1.0 }
+    out[3] = if solid > 0.0 { opacity*solid*0.84 } else { -1.0 }
+    4
+}

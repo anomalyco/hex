@@ -1,0 +1,120 @@
+namespace studio
+
+@export("hex_studio_open")
+@budget(max_heap_allocs = 0)
+fn studio_open(mut s: [f64], mut v: [f64]) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT { return 1 }
+    for i in 0..stagecraft.STATE { s[i] = 0.0 }
+    for i in 0..stagecraft.LAYOUT { v[i] = 0.0 }
+    s[stagecraft.STALE] = 1.0
+    s[stagecraft.AGE] = 12.0
+    s[stagecraft.EYE] = -0.57
+    s[stagecraft.EYE+1] = 0.14
+    0
+}
+
+priv fn studio_lines(mut v: [f64], boxes: [f64], k: f64) {
+    let root = stagecraft.rect(boxes, 1)
+    for i in 0..2 {
+        let r = stagecraft.rect(boxes, 3+i)
+        let j = 20 + i*3
+        v[j] = (r.x-root.x)*k
+        v[j+1] = (r.y-root.y+r.h/2.0)*k
+        v[j+2] = r.w*k
+    }
+}
+
+// Moving type reuses the real baselines but the rounded backing width.
+@export("hex_studio_baselines")
+@budget(max_heap_allocs = 0)
+fn studio_baselines(mut v: [f64], boxes: [f64], width: f64) {
+    if v.len < stagecraft.LAYOUT || boxes.len < 20 || boxes[6] <= 0.0 { return }
+    studio_lines(mut v, boxes, width/boxes[6])
+}
+
+// u,v on each node, power, direction and entrance delay.
+priv const studio_tethers: [f64; 30] = [
+    0.948, 0.72, 5.6,   1.0, 0.10,
+    0.961, 0.71, 5.2,  -1.0, 0.32,
+    0.890, 0.50, 6.2,  -1.0, 0.53,
+    0.370, 0.30, 6.5,   1.0, 0.81,
+    0.330, 0.65, 3.78, -1.0, 0.99,
+    0.073, 0.41, 3.68,  1.0, 1.39,
+]
+
+// Input: portrait, root, level meter, both lines, link, bar, sound,
+// mark and the four areas to keep clear. Return one coherent camera in
+// CSS, backing-store and portrait coordinates, including the matte.
+@export("hex_studio_size")
+@budget(max_heap_allocs = 0)
+fn studio_size(mut s: [f64], mut v: [f64], boxes: [f64], dpr: f64, scroll: f64, reflow: u32) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || boxes.len < 52 { return 0 }
+    let a = stagecraft.rect(boxes, 0)
+    let b = stagecraft.rect(boxes, 1)
+    if !(a.w > 0.0 && b.w > 0.0 && a.h > 0.0 && b.h > 0.0) { return 0 }
+    let density = if dpr > 0.0 { std.f64.min(dpr, 2.5) } else { 1.0 }
+    let mirror = stagecraft.page(s, marks.RETRO)
+    let pixel = if mirror { 168.0/a.h } else { density }
+    let k = std.f64.min(pixel, std.f64.min(2900.0/b.w, 2650.0/b.h))
+    let x = a.x + a.w*0.5
+    let y = a.y + a.h*0.477
+    if reflow != 0 && v[2] > 0.0 {
+        // A new line wrap can move the anchor partway through a return.
+        s[stagecraft.SLIDE] += v[1] - y - scroll
+    }
+    let d = a.h/301.0
+    v[0] = x
+    v[1] = y+scroll
+    v[2] = a.h
+    v[3] = d
+    v[4] = k
+    v[5] = stagecraft.round(b.w*k)
+    v[6] = stagecraft.round(b.h*k)
+    v[7] = stagecraft.round(a.w*density)
+    v[8] = stagecraft.round(a.h*density)
+    v[9] = (x-b.x)*k
+    v[10] = (y-b.y)*k
+    v[11] = d*k
+    v[12] = (a.x-b.x)*k
+    v[13] = (a.y-b.y)*k
+    v[14] = 1.0/(a.w*k)
+    v[15] = 1.0/(a.h*k)
+    v[16] = stagecraft.flag(mirror)
+    v[17] = y
+    let wave = stagecraft.rect(boxes, 2)
+    if wave.w != 0.0 {
+        v[18] = (wave.x-b.x+wave.w*0.5)*k
+        v[19] = (wave.y-b.y+wave.h*0.5)*k
+        v[79] = 1.0
+    }
+    studio_lines(mut v, boxes, k)
+    let count: u64 = 0
+    for i in 0..6 {
+        let r = stagecraft.rect(boxes, 3+i)
+        if r.w == 0.0 { continue }
+        let j = 26 + count*5
+        let u = i*5
+        v[j] = (r.x-b.x+studio_tethers[u]*r.w)*k
+        v[j+1] = (r.y-b.y+studio_tethers[u+1]*r.h)*k
+        v[j+2] = studio_tethers[u+2]
+        v[j+3] = studio_tethers[u+3]
+        v[j+4] = studio_tethers[u+4]
+        count += 1
+    }
+    v[56] = count.to_f64()
+    // Project the actual ink extents. The last rectangle is the key:
+    // space below it is for teeth, headroom above for the raised face.
+    for i in 0..5 {
+        let r = stagecraft.rect(boxes, if i < 4 { 9+i } else { 5 })
+        let j = 57+4*i
+        v[j] = (r.x-b.x+0.5*r.w)*k
+        v[j+1] = (r.y-b.y+0.5*r.h)*k
+        v[j+2] = r.w*0.5*k
+        v[j+3] = r.h*0.5*k
+    }
+    v[77] = v[70]-v[72]-v[74]-v[76]-4.0*k
+    v[78] = std.f64.max(0.0, v[74]-v[76]-v[58]-v[60]-3.0*k)
+    s[stagecraft.SEND] = 0.0
+    s[stagecraft.STALE] = 1.0
+    1
+}

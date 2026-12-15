@@ -62,6 +62,9 @@ export default function App() {
             <a className="header__link" href={`${import.meta.env.BASE_URL}meetings/`}>
               Meetings
             </a>
+            <a className="header__link" href={`${import.meta.env.BASE_URL}annotate/`}>
+              Annotate
+            </a>
             <a className="header__github" href="https://github.com/anomalyco/hex">
               <GitHubMark />
               <span>GitHub</span>

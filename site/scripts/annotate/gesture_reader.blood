@@ -1,0 +1,184 @@
+// Each note owns a turn. The score and a hand-written batch use the same
+// tape, in milliseconds, even when the first cue is before the downbeat.
+namespace studio
+
+priv const gesture_lead: f64 = 351.0
+
+// Reader slots 0..4 retain the current turn, second, viewport width,
+// measured line width and first word. 5..10 are the pose and display.
+@export("hex_gesture_step")
+@budget(max_heap_allocs = 0)
+fn gesture_step(mut cue: [f64], turns: [f64], t: f64, width: f64, writing: u32) -> u32 {
+    if cue.len < 12 || turns.len < 2 || turns.len % 2 != 0 { return 0 }
+    // Records are (start, occupied: stroke = 1, loop = 2). A late sample
+    // can skip a whole turn; a sample before the first starts on word 0.
+    let i = turns.len - 2
+    while i > 0 && turns[i] > t { i -= 2 }
+    let index = (i / 2).to_f64()
+    let change = index != cue[0]
+    let mark = change && writing != 0
+    let commands: u32 = 0
+    if change { commands |= 1 }
+    if mark { commands |= 2 }
+    if change || cue[4] < 0.0 || cue[2] != width {
+        cue[2] = width
+        cue[4] = -1.0
+        commands |= 4
+    }
+    // Start approaching the next mark in the breath between lines.
+    let looped = turns[i + 1] >= 2.0 || (mark && turns[i + 1] == 0.0)
+    if writing != 0 && looped && i + 3 < turns.len && turns[i + 3] == 0.0 &&
+        t >= turns[i + 2] - gesture_lead { commands |= 8 }
+    cue[0] = index
+    cue[5] = std.f64.max(0.0, t - turns[i])
+    cue[6] = cue[5] + 53.0  // anticipate the jaw spring's attack
+    let seconds = std.f64.floor((t - turns[0]) / 1000.0)
+    if seconds != cue[1] {
+        commands |= 16
+        cue[1] = seconds
+        cue[7] = std.f64.floor(seconds / 60.0)
+        cue[8] = seconds - std.f64.trunc(seconds / 60.0) * 60.0
+    }
+    commands
+}
+
+// Break at a recorded pause rather than ellipsizing the spoken word
+// or letting a second line push the writing surface up.
+priv fn gesture_pause(id: u32, narrow: bool) -> u64 {
+    if id == marks.ID_AUTO { return if narrow { 4 } else { 6 } }
+    if id == marks.ID_NAME || id == marks.ID_SELECT { return 4 }
+    if id == marks.ID_PLANET || id == marks.ID_WORLD { return 3 }
+    if id == marks.ID_BUDDY { return 2 }
+    if id == marks.ID_SHIP { return 1 }
+    if !narrow { return 0 }
+    if id == marks.ID_BUTTON || id == marks.ID_TOGETHER || id == marks.ID_RETRO { return 4 }
+    if id == marks.ID_HOW { return 5 }
+    if id == marks.ID_SUN { return 1 }
+    if id == marks.ID_GRASS { return 2 }
+    if id == marks.ID_RESTORE { return 3 }
+    0
+}
+
+// The live caption and the transcript inspection share the onset rule.
+fn gesture_spoken(words: [f64], ms: f64) -> u64 {
+    let i: u64 = 0
+    while i < words.len && words[i] <= ms { i += 1 }
+    i
+}
+
+@export("hex_gesture_line")
+@budget(max_heap_allocs = 0)
+fn gesture_line(mut cue: [f64], words: [f64], id: u32, measured: f64) -> u32 {
+    if cue.len < 12 { return 0 }
+    if cue[4] < 0.0 { cue[3] = measured }
+    let narrow = cue[3] < 213.0
+    let cut = gesture_pause(id, narrow)
+    let spoken = gesture_spoken(words, cue[5])
+    let first: u64 = 0
+    let limit = words.len
+    if cut > 0 && cut < limit {
+        if spoken <= cut { limit = cut } else {
+            first = cut
+            if narrow && id == marks.ID_AUTO && limit > 8 {
+                if spoken <= 8 { limit = 8 } else { first = 8 }
+            }
+        }
+    }
+    let changed = cue[4] != first.to_f64()
+    cue[4] = first.to_f64()
+    cue[9] = limit.to_f64()
+    cue[10] = (spoken - first).to_f64()
+    if changed { 1 } else { 0 }
+}
+
+// Marking the title changes the page even if the visitor supplied its
+// stroke. Only the score can use the lead-in before a short voice cue.
+@export("hex_gesture_mark")
+@budget(max_heap_allocs = 0)
+fn gesture_mark(mut pen: [f64], id: u32, part: u32, occupied: u32,
+                phase: u32, index: u32, count: u32, width: f64, start: f64, delay: f64) -> u32 {
+    if pen.len < 5 || index >= count { return 0 }
+    let typo = id == marks.ID_TYPO
+    let title = part == marks.PART_TITLE
+    let commands: u32 = if title && phase != 3 { 1 } else { 0 }
+    if occupied != 0 { return commands }
+    if phase != 2 && index + 1 < count { commands |= 4 }
+    pen[0] = if part == marks.PART_COPY { 1.0 } else if title && !typo { 2.0 } else { 0.0 }
+    pen[1] = if typo { -1.0 } else { 0.0 }
+    // A very short "Closer!" cannot pay for a full orbit. Borrow the
+    // pickup from the preceding rest, never time from the next voice.
+    let lead = if phase != 3 { 0.0 } else if id == marks.ID_NEAR { 362.0 }
+        else if id == marks.ID_MERGE { 185.0 } else if id == marks.ID_MINE { 596.0 }
+        else { 0.0 }
+    pen[2] = lead
+    pen[3] = start + delay - lead
+    pen[4] = if width < 610.0 { 0.78 } else if typo { 1.02 } else { 1.15 }
+    commands | 2
+}
+
+@export("hex_gesture_gaze")
+@budget(max_heap_allocs = 0)
+fn gesture_gaze(held: u32, drawing: u32, marked: u32) -> u32 {
+    if held != 0 { 1 } else if drawing == 0 { 0 } else if marked != 0 { 2 } else { 3 }
+}
+
+@export("hex_gesture_contact")
+@budget(max_heap_allocs = 0)
+fn gesture_contact(ms: f64, delay: f64, length: f64) -> f64 {
+    let left = delay + length - ms
+    if left > 28.0 { std.f64.min(length, left) / 1000.0 } else { 0.0 }
+}
+
+@export("hex_gesture_resume")
+@budget(max_heap_allocs = 0)
+fn gesture_resume(mut out: [f64], t: f64, start: f64, end: f64, delay: f64, length: f64) -> u32 {
+    if out.len < 2 || t >= end { return 0 }
+    out[0] = t - start
+    let left = start + delay + length - t
+    out[1] = if left > 45.0 { left / 1000.0 } else { 0.0 }
+    1
+}
+
+@export("hex_gesture_done")
+fn gesture_done(t: f64, end: f64) -> u32 { if t >= end { 1 } else { 0 } }
+
+// A touch taken for scrolling erases just its own turn. On release the
+// enclosed region can differ from the origin, or already have a turn.
+// Input: start, end, target, same stroke. Output: slot, start, end.
+@export("hex_gesture_edit")
+@budget(max_heap_allocs = 0)
+fn gesture_edit(mut cue: [f64], turns: [f64], op: u32, part: u32, t: f64, duration: f64) -> u32 {
+    if cue.len < 12 || turns.len % 4 != 0 || op > 2 { return 0 }
+    let n = turns.len / 4
+    let stroke = n
+    for i in 0..n {
+        if op != 1 && turns[4 * i + 2] == part.to_f64() {
+            if op == 0 { return 0 }  // duplicate add
+            cue[9] = i.to_f64()
+            return 3  // replace the automatic loop with the user's stroke
+        }
+        if stroke == n && turns[4 * i + 3] != 0.0 { stroke = i }
+    }
+    if op == 1 {
+        if stroke == n { return 0 }
+        cue[9] = stroke.to_f64()
+        if cue[0] == cue[9] {
+            cue[0] = n.to_f64() - 2.0
+            cue[4] = -1.0
+            return 2  // silence the cancelled turn
+        }
+        if cue[0] > cue[9] { cue[0] -= 1.0 }
+        return 1
+    }
+    let append = op == 0 || stroke == n
+    if append {
+        cue[9] = n.to_f64()
+        cue[10] = if n == 0 { t } else { std.f64.max(t, turns[turns.len - 3] + 96.0) }
+    } else {
+        cue[9] = stroke.to_f64()
+        if cue[0] == cue[9] { cue[0] = -1.0 }
+        cue[10] = std.f64.max(t, turns[stroke * 4])
+    }
+    cue[11] = cue[10] + duration
+    if append { 5 } else { 4 }
+}
