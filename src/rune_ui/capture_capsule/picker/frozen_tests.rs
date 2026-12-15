@@ -3,6 +3,18 @@ use super::unified_tests::sample_bar;
 use super::{FrozenDisplay, Mode, PickerState, tests as classic};
 use crate::capture_host::DisplaySpace;
 
+#[test]
+fn screenshot_picker_intercepts_clicks_above_menus_without_taking_keys() {
+    use super::PickerKind;
+    let (shot, level) = PickerKind::Screenshot.policy();
+    assert_eq!(level, Some(201));
+    assert_eq!(shot.input, rune::OverlayInput::All);
+    assert_eq!(shot.keys, rune::KeyPolicy::None);
+    let (annotate, level) = PickerKind::Annotate.policy();
+    assert_eq!(level, None);
+    assert_eq!(annotate.level, rune::OverlayLevel::AboveStatus);
+}
+
 fn frame(id: u32, display: [f32; 4]) -> FrozenDisplay {
     FrozenDisplay::new(
         id,

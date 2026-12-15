@@ -13,7 +13,7 @@ use super::unified::Purpose;
 pub(crate) struct FrozenDisplay {
     /// The display it froze, by `CGDirectDisplayID`.
     pub(crate) display_id: u32,
-    frame: [f32; 4],
+    pub(crate) frame: [f64; 4],
     pub(crate) pixels: Pixels,
 }
 
@@ -22,14 +22,14 @@ impl FrozenDisplay {
     pub(crate) fn new(display_id: u32, frame: [f64; 4], pixels: Pixels) -> Self {
         Self {
             display_id,
-            frame: frame.map(|value| value as f32),
+            frame,
             pixels,
         }
     }
 
     /// Whether this frame was frozen on the picker's current display geometry.
     pub(crate) fn matches(&self, display: [f32; 4]) -> bool {
-        self.frame == display
+        self.frame.map(|value| value as f32) == display
     }
 
     /// The frozen pixels across `size`, in the picker's points.

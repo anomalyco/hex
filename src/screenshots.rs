@@ -39,7 +39,9 @@ use std::sync::{Mutex, OnceLock};
 use crate::app_settings::RuntimeHotkey;
 use crate::capture_host::{CaptureNeed, CaptureTarget};
 use crate::rune_ui::capture_capsule::flow::{Action, Mode};
-use crate::rune_ui::capture_capsule::picker::{PickerOverlay, PickerRole};
+use crate::rune_ui::capture_capsule::picker::{
+    FrozenDisplay, PickerKind, PickerOverlay, PickerRole,
+};
 use crate::rune_ui::screenshot_thumbnail::{CardKey, Thumbnail};
 pub(crate) use history::append_words;
 use history::{Remembered, remember};
@@ -106,6 +108,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         app,
         picked,
         PickerRole {
+            kind: PickerKind::Screenshot,
             name: "Hex screenshot picker",
             screen_label: crate::desktop::i18n::tr("Full screen · Click to capture"),
             exclude_from_capture: !crate::capture_host::own_windows_recorded(),
@@ -447,7 +450,8 @@ fn picked(action: Action) {
         let mut state = front();
         let was_unified = state.is_unified();
         let timing = state.timing();
-        let frozen = state.frozen_pick(target);
+        let display = OVERLAYS.get().and_then(|o| o.picker.display_target());
+        let frozen = state.frozen_pick(target, display);
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
@@ -465,8 +469,19 @@ fn finish_pick(
     purpose: picker::Purpose,
     target: CaptureTarget,
     timing: picker::Timing,
-    frozen: Option<freeze::Desktop>,
+    frozen: Option<FrozenDisplay>,
 ) {
+    if timing == picker::Timing::Frozen
+        && matches!(
+            target,
+            CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
+        )
+        && frozen.is_none()
+    {
+        // A changed or unstaged display must never turn into a live shot.
+        crate::feedback::play(crate::feedback::Tone::Error);
+        return;
+    }
     if purpose == picker::Purpose::Text {
         take::copy_text(target, frozen);
         return;
@@ -515,11 +530,7 @@ fn shoot(target: CaptureTarget, started: std::time::Instant) {
     shoot_frame(target, started, None);
 }
 
-fn shoot_frame(
-    target: CaptureTarget,
-    started: std::time::Instant,
-    frozen: Option<freeze::Desktop>,
-) {
+fn shoot_frame(target: CaptureTarget, started: std::time::Instant, frozen: Option<FrozenDisplay>) {
     match take::take(target, started, frozen) {
         Ok(_) => {}
         Err(error) => {

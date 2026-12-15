@@ -7,6 +7,7 @@
 
 use crate::app_settings::RecordKind;
 pub(super) use crate::rune_ui::capture_capsule::picker::unified::Purpose;
+use crate::rune_ui::capture_capsule::picker::{FrozenDisplay, PickerDisplay};
 
 /// What a picker opening is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -422,7 +423,8 @@ impl Front {
     pub(super) fn frozen_pick(
         &self,
         target: crate::capture_host::CaptureTarget,
-    ) -> Option<super::freeze::Desktop> {
+        display: Option<PickerDisplay>,
+    ) -> Option<FrozenDisplay> {
         use crate::capture_host::CaptureTarget;
         // A window is an isolated source. Cropping the desktop in its place
         // could expose another app, including through transparent corners.
@@ -432,7 +434,7 @@ impl Front {
                 CaptureTarget::Area { .. } | CaptureTarget::Display { .. }
             )
         {
-            self.desktop.clone()
+            self.desktop.as_ref()?.select(display?)
         } else {
             None
         }
@@ -630,17 +632,29 @@ mod tests {
             .begin_picker(Purpose::Shot, RecordKind::Window)
             .unwrap();
         front.picker_permission(id, true, true, true);
-        front.configure_still(2, Some(Desktop(Vec::new())));
-        assert!(front.frozen_pick(CaptureTarget::Window { id: 9 }).is_none());
         let fallback = CaptureTarget::Display { at: [10., 10.] };
-        assert!(front.frozen_pick(fallback).is_some());
+        let bounds = [0., 0., 20., 20.];
+        let display = Some(PickerDisplay {
+            id: 1,
+            bounds,
+            target: fallback,
+        });
+        let frame = FrozenDisplay::new(1, bounds.map(f64::from), rune::Pixels::default());
+        front.configure_still(2, Some(Desktop(vec![frame])));
+        assert!(
+            front
+                .frozen_pick(CaptureTarget::Window { id: 9 }, display)
+                .is_none()
+        );
+        assert!(front.frozen_pick(fallback, None).is_none());
+        assert!(front.frozen_pick(fallback, display).is_some());
         front.arm_timer(true);
-        assert!(front.frozen_pick(fallback).is_none());
+        assert!(front.frozen_pick(fallback, display).is_none());
         front.arm_timer(false);
         front.picker_set_purpose(Purpose::Record);
-        assert!(front.frozen_pick(fallback).is_none());
+        assert!(front.frozen_pick(fallback, display).is_none());
         front.picker_set_purpose(Purpose::Text);
-        assert!(front.frozen_pick(fallback).is_some());
+        assert!(front.frozen_pick(fallback, display).is_some());
         front.cancel_picker();
         assert!(front.desktop.is_none());
     }

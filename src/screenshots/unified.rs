@@ -299,13 +299,15 @@ pub(super) fn capture_full_screen() {
     let (purpose, target, timing, frozen) = {
         let mut state = super::front();
         let timing = state.timing();
-        let target = super::OVERLAYS
+        let display = super::OVERLAYS
             .get()
-            .and_then(|o| o.picker.display_target())
+            .and_then(|o| o.picker.display_target());
+        let target = display
+            .map(|d| d.target)
             .unwrap_or_else(|| CaptureTarget::Display {
                 at: scrawl_capture::screens::pointer().unwrap_or_default(),
             });
-        let frozen = state.frozen_pick(target);
+        let frozen = state.frozen_pick(target, display);
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };

@@ -458,7 +458,7 @@ impl super::PickerOverlay {
     /// The active picker display's target (`CaptureTarget::Display { at }`),
     /// if a display is staged.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn display_target(&self) -> Option<crate::capture_host::CaptureTarget> {
+    pub(crate) fn display_target(&self) -> Option<super::PickerDisplay> {
         self.shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())

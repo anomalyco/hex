@@ -485,6 +485,15 @@ impl Lifecycle {
     }
 }
 
+/// The display actually under the picker. Keep its identity even if the
+/// desktop is rearranged between the click and the export worker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PickerDisplay {
+    pub(crate) id: u32,
+    pub(crate) bounds: [f32; 4],
+    pub(crate) target: CaptureTarget,
+}
+
 /// Shared snapshot published from the UI thread for the session tap / controller.
 #[derive(Default)]
 pub(super) struct PickerShared {
@@ -493,7 +502,7 @@ pub(super) struct PickerShared {
     /// Window under the pointer for Shift-to-Annotate when unified is active.
     pub(super) annotate: unified::AnnotateAim,
     /// Active picker display target (`CaptureTarget::Display { at }`) for Return.
-    pub(super) display: Option<CaptureTarget>,
+    pub(super) display: Option<PickerDisplay>,
 }
 
 /// The picker overlay's state.
@@ -641,12 +650,16 @@ impl PickerState {
         {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             shared.shortcut = aim.shortcut();
-            shared.display = Some(in_engine_units(
-                CaptureTarget::Display {
-                    at: aim.global([aim.display[2] * 0.5, aim.display[3] * 0.5]),
-                },
-                aim.scale,
-            ));
+            shared.display = aim.display_id.map(|id| PickerDisplay {
+                id,
+                bounds: aim.display,
+                target: in_engine_units(
+                    CaptureTarget::Display {
+                        at: aim.global([aim.display[2] * 0.5, aim.display[3] * 0.5]),
+                    },
+                    aim.scale,
+                ),
+            });
             if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
                 shared.annotate = match aim.hovered() {
                     Some(w) => unified::AnnotateAim::Window(w.id),
@@ -1172,9 +1185,38 @@ pub(super) fn placement(display: [f32; 4]) -> rune::OverlayPlacement {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PickerKind {
+    Annotate,
+    #[cfg(target_os = "macos")]
+    Screenshot,
+}
+
+impl PickerKind {
+    fn policy(self) -> (rune::OverlayOptions, Option<isize>) {
+        let options = rune::OverlayOptions {
+            placement: Some(rune::OverlayPlacement::FullScreen),
+            display: DISPLAY,
+            level: rune::OverlayLevel::AboveStatus,
+            input: OverlayInput::All,
+            keys: rune::KeyPolicy::None,
+            ..Default::default()
+        };
+        let level = match self {
+            // Stay below the capsule so its chips still take clicks.
+            Self::Annotate => None,
+            // Above native popup menus (101) and help windows (200).
+            #[cfg(target_os = "macos")]
+            Self::Screenshot => Some(201),
+        };
+        (options, level)
+    }
+}
+
 /// Which picker an overlay is: its window's name, whether recordings see
 /// it, whether it's made at launch, and who learns its window number.
 pub(crate) struct PickerRole {
+    pub(crate) kind: PickerKind,
     pub(crate) name: &'static str,
     /// The whole display's badge.
     pub(crate) screen_label: &'static str,
@@ -1205,6 +1247,7 @@ impl PickerOverlay {
             app,
             act,
             PickerRole {
+                kind: PickerKind::Annotate,
                 name: "Hex capture picker",
                 screen_label: crate::desktop::i18n::tr("Full screen · Click to record"),
                 exclude_from_capture: !crate::capture_host::own_windows_recorded(),
@@ -1226,21 +1269,19 @@ impl PickerOverlay {
         act: impl Fn(Action) + Send + Sync + 'static,
         role: PickerRole,
     ) -> Self {
-        use rune::{OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec};
+        use rune::OverlaySpec;
         let created = role.created;
         #[cfg(target_os = "windows")]
         let name = role.name;
-        let spec = OverlaySpec::new(role.name, (1440.0, 900.0), view)
-            .options(OverlayOptions {
-                placement: Some(OverlayPlacement::FullScreen),
-                display: DISPLAY,
-                // Under the capsule, so its chips still take clicks.
-                level: OverlayLevel::AboveStatus,
-                exclude_from_capture: role.exclude_from_capture,
-                input: OverlayInput::All,
-                prewarm: role.prewarm,
-                ..Default::default()
-            })
+        let (mut options, level) = role.kind.policy();
+        options.exclude_from_capture = role.exclude_from_capture;
+        options.prewarm = role.prewarm;
+        let spec = OverlaySpec::new(role.name, (1440.0, 900.0), view).options(options);
+        let spec = match level {
+            Some(level) => spec.macos_level(level),
+            None => spec,
+        };
+        let spec = spec
             .release_gpu_when_hidden()
             .poll(poll)
             .on_created(move |c| {

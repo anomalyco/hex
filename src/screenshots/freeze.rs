@@ -3,7 +3,7 @@
 //! its first frame and its last crop must use the same opening pixels.
 
 use crate::capture_host::CaptureTarget;
-use crate::rune_ui::capture_capsule::picker::FrozenDisplay;
+use crate::rune_ui::capture_capsule::picker::{FrozenDisplay, PickerDisplay};
 use scrawl_capture::screens::Screen;
 
 /// Rune's Pixels clones share storage. Only the selected rows are copied,
@@ -12,31 +12,32 @@ use scrawl_capture::screens::Screen;
 pub(super) struct Desktop(pub(super) Vec<FrozenDisplay>);
 
 impl Desktop {
-    pub(super) fn resolve(
-        &self,
-        display: u32,
-        bounds: [f64; 4],
-        target: CaptureTarget,
-    ) -> anyhow::Result<(capture_core::Image, f64)> {
-        let frame = self
-            .0
+    pub(super) fn select(&self, display: PickerDisplay) -> Option<FrozenDisplay> {
+        self.0
             .iter()
-            .find(|frame| frame.display_id == display && frame.matches(bounds.map(|v| v as f32)))
-            .ok_or_else(|| anyhow::anyhow!("display changed during selection"))?;
-        let rect = match target {
-            CaptureTarget::Area { rect } => rect,
-            CaptureTarget::Display { .. } => bounds,
-            _ => anyhow::bail!("unexpected frozen target"),
-        };
-        frame
-            .pixels
-            .with_rgba(|w, h, rgba| {
-                let image = crop_pixels(w, h, rgba, bounds, rect)?;
-                Some((image, f64::from(w) / bounds[2]))
-            })
-            .flatten()
-            .ok_or_else(|| anyhow::anyhow!("invalid frozen selection"))
+            .find(|frame| frame.display_id == display.id && frame.matches(display.bounds))
+            .cloned()
     }
+}
+
+pub(super) fn resolve(
+    frame: &FrozenDisplay,
+    target: CaptureTarget,
+) -> anyhow::Result<(capture_core::Image, f64)> {
+    let bounds = frame.frame;
+    let rect = match target {
+        CaptureTarget::Area { rect } => rect,
+        CaptureTarget::Display { .. } => bounds,
+        _ => anyhow::bail!("unexpected frozen target"),
+    };
+    frame
+        .pixels
+        .with_rgba(|w, h, rgba| {
+            let image = crop_pixels(w, h, rgba, bounds, rect)?;
+            Some((image, f64::from(w) / bounds[2]))
+        })
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("invalid frozen selection"))
 }
 
 /// All displays must finish before even queuing the picker. Never substitute
@@ -218,14 +219,27 @@ mod tests {
             let area = CaptureTarget::Area {
                 rect: [x + 1., y, 2., 2.],
             };
-            let (cut, scale) = desktop.resolve(display.id, display.frame, area).unwrap();
+            let chosen = PickerDisplay {
+                id: display.id,
+                bounds: display.frame.map(|v| v as f32),
+                target: area,
+            };
+            let selected = desktop.select(chosen).unwrap();
+            let (cut, scale) = resolve(&selected, area).unwrap();
             assert_eq!(scale, 2.);
             assert_eq!(cut.rgba[0], 200 + display.id as u8);
             let full = CaptureTarget::Display { at: [x, y] };
-            let (frame, _) = desktop.resolve(display.id, display.frame, full).unwrap();
+            let (frame, _) = resolve(&selected, full).unwrap();
             assert_eq!(frame.rgba[8], cut.rgba[0]);
-            assert!(desktop.resolve(3, display.frame, full).is_err());
-            assert!(desktop.resolve(display.id, [x, y, 8., 4.], full).is_err());
+            assert!(desktop.select(PickerDisplay { id: 3, ..chosen }).is_none());
+            assert!(
+                desktop
+                    .select(PickerDisplay {
+                        bounds: [x as f32, y as f32, 8., 4.],
+                        ..chosen
+                    })
+                    .is_none()
+            );
         }
     }
 
