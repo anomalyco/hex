@@ -344,6 +344,12 @@ pub fn toggle_stop_immediately() -> bool {
     feature_on(Feature::ToggleStopImmediately)
 }
 
+/// The cancel shortcut discards a long dictation on its first press instead
+/// of asking for a second (every OS; read at each cancel press).
+pub fn cancel_long_at_once() -> bool {
+    feature_on(Feature::CancelLongAtOnce)
+}
+
 /// Double-tap shortcut mode accepts a shortcut without a key, such as
 /// Option, Globe, or ⌃⌥ (macOS; read as each shortcut machine is
 /// configured).

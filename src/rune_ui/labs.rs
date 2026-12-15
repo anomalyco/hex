@@ -989,6 +989,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // The saved cancel key discards a recording in every trigger mode, not
     // only in Tap (issue 3399).
     rows.push(row(Feature::CancelAnyMode, Some(&CIRCLE_X)));
+    // A long dictation's cancel discards on the first press (issue 4041).
+    rows.push(row(Feature::CancelLongAtOnce, Some(&CIRCLE_X)));
     if caps.os != super::platform::Os::Macos {
         rows.push(row(Feature::TerminalPasteShortcut, Some(&TERMINAL)));
     }

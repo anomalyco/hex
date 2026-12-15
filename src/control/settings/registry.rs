@@ -769,6 +769,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: the cancel shortcut (cancel_hotkey) discards a recording in every trigger mode, including a held Hold capture and a double-tap lock, not only in Toggle",
     ),
     key(
+        "labs.cancel_long_at_once",
+        Kind::Bool,
+        "Labs: the cancel shortcut discards a dictation on its first press however long it has recorded, instead of asking for a second press after 5 seconds",
+    ),
+    key(
         "labs.caps_lock_light",
         Kind::Choice(&["steady", "slow_blink"]),
         "Labs: whether the Caps Lock light stays solid or blinks slowly while recording (macOS)",

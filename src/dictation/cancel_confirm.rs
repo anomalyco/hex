@@ -3,7 +3,8 @@
 //! recording and shows a notice beside the HUD; a second press within
 //! [`CONFIRM_WINDOW`] discards the recording as a cancel always has. A press
 //! after the window asks again. Before the threshold, every press cancels at
-//! once.
+//! once. Labs › Cancel long dictations at once (#4041) skips the question:
+//! with it on, every press cancels at once.
 //!
 //! Each OS's shortcut machine owns one [`CancelConfirm`]: it says when a
 //! capture starts and ends, and asks [`CancelConfirm::press`] before it acts
@@ -71,11 +72,21 @@ impl CancelConfirm {
         false
     }
 
+    /// [`Self::press`], or a cancel at once when `at_once` (Labs › Cancel
+    /// long dictations at once) skips the question.
+    fn press_unless(&mut self, now: Instant, at_once: bool) -> bool {
+        if at_once {
+            self.asked_at = None;
+            return true;
+        }
+        self.press(now)
+    }
+
     /// [`Self::press`] with the notice: a first press shows it, and the
     /// press that confirms takes it down.
     pub(crate) fn press_with_notice(&mut self, now: Instant) -> bool {
         let asked = self.asked_at.is_some();
-        let cancels = self.press(now);
+        let cancels = self.press_unless(now, crate::labs::cancel_long_at_once());
         if !cancels {
             ask();
         } else if asked {
@@ -163,6 +174,20 @@ mod tests {
         assert_eq!(notice_for(false), NOTICE);
         assert_eq!(notice_for(true), KEPT_NOTICE);
         let feature = crate::labs::Feature::KeepCancelledWords;
+        assert!(!feature.on(&crate::app_settings::AppSettings::default()));
+    }
+
+    /// Cancel long dictations at once, off by default, lets a long
+    /// dictation's first press cancel, even one that already asked.
+    #[test]
+    fn the_lab_cancels_a_long_dictation_on_the_first_press() {
+        let start = Instant::now();
+        let mut confirm = CancelConfirm::default();
+        confirm.started(start);
+        assert!(confirm.press_unless(at(start, 30.0), true));
+        assert!(!confirm.press_unless(at(start, 40.0), false), "off: asks");
+        assert!(confirm.press_unless(at(start, 50.0), true));
+        let feature = crate::labs::Feature::CancelLongAtOnce;
         assert!(!feature.on(&crate::app_settings::AppSettings::default()));
     }
 
