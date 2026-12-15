@@ -71,6 +71,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     let mut c = Catalog::default();
     general(ui, &mut c);
     output(ui, &mut c);
+    modes(ui, &mut c);
     meetings(ui, &mut c);
     #[cfg(hex_capture)]
     annotate(ui, &mut c);
@@ -435,6 +436,25 @@ fn output(ui: &Ui, c: &mut Catalog) {
         .about(tr("Replaces what you typed where it is"))
         .keywords("typed text transform shortcut hotkey keybind rewrite selection");
     }
+}
+
+/// Dev's Modes pane (Labs › Modes editor): its settings rows.
+fn modes(ui: &Ui, c: &mut Catalog) {
+    if !Pane::Modes.shown(ui) {
+        return;
+    }
+    let m = Pane::Modes;
+    c.add(m, "global", None, tr_both("Global"))
+        .about(tr("Used unless a more specific mode matches."))
+        .keywords("modes global default fallback app application");
+    c.add(
+        m,
+        "processing-enabled",
+        Some(tr("Processing")),
+        tr_both("Rewrite with OpenCode"),
+    )
+    .about(tr("Sends the transcript to your OpenCode model"))
+    .keywords("modes processing rewrite opencode post processing");
 }
 
 /// Meetings › Settings, or the setup screen's rows while Meetings is off.
