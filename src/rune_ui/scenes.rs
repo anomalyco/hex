@@ -8,6 +8,7 @@ mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
 use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
+use lab_fixtures::{settings_current, settings_ready, settings_window};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
 /// A named starting state for `--scene`.
@@ -480,7 +481,7 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         find_popover::fixture(ui, "microphone");
     }),
-    // Labs › Inline settings search in sidebar (`find_popover::sidebar::scene`).
+    // Labs › New settings window's sidebar search (`find_popover::sidebar::scene`).
     ("mac-sidebar-search-idle", |ui| sidebar_search(ui, "idle")),
     ("mac-sidebar-search", |ui| sidebar_search(ui, "results")),
     ("mac-sidebar-search-letter", |ui| {
@@ -500,34 +501,31 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
     }),
-    // Labs › New settings layout: the same settings grouped by job.
-    ("mac-settings-rows", |ui| {
-        *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        crate::labs::apply(&ui.settings.labs);
-    }),
+    // Labs › New settings window: the same settings grouped by job.
+    ("mac-settings-rows", settings_window),
     ("mac-settings-rows-no-icons", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
         crate::labs::apply(&ui.settings.labs);
     }),
-    // Labs › New settings layout's agent setup, installed and then finished.
+    // Labs › New settings window's agent setup, installed and then finished.
     ("mac-settings-rows-agents-installed", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.new_settings_window = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-agents-done", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_agents_done = true;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_agents_done = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-limited-icons", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::Limited;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons =
+            crate::app_settings::SettingsRowsIcons::Limited;
         crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
@@ -788,7 +786,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("mac-update-finishing", |ui| {
         *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
-        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.new_settings_window = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -808,6 +806,11 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.update_asked = true;
     }),
+    // Labs › New settings window's sidebar footer: idle, after a check the
+    // person asked for, and with an update staged.
+    ("mac-settings-rows-update-idle", settings_window),
+    ("mac-settings-rows-update-current", settings_current),
+    ("mac-settings-rows-update-ready", settings_ready),
     ("mac-update-downloading", |ui| {
         *ui = mac_fixture();
         if let Some(view) = &mut ui.view {

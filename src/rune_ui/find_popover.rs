@@ -1,6 +1,6 @@
 //! Find a setting or lab in this window. Every result is a destination, never
 //! an action. One index ([`catalog`]) and one ranking ([`rank`]) serve the
-//! ⌘K popover and, while Labs › Inline settings search in sidebar is on, the sidebar's
+//! ⌘K popover and, while Labs › New settings window is on, the sidebar's
 //! own field ([`sidebar`]).
 use super::*;
 
@@ -17,7 +17,7 @@ pub(super) struct Find {
     field: TextEdit,
     highlight: controls::Highlight,
     entries: Vec<Entry>,
-    /// The sidebar's field and its results (Labs › Inline settings search in sidebar).
+    /// The sidebar's field and its results (Labs › New settings window).
     pub(super) sidebar: sidebar::SidebarFind,
     /// The row a result opened, shaded until [`LANDING`] has passed.
     landing: Option<(&'static str, Instant)>,
@@ -136,7 +136,7 @@ impl Find {
 
 pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘K opens the pop-up. ⌘F finds where Labs has no search of its own:
-    // the sidebar's field while Labs › Inline settings search in sidebar is on, else
+    // the sidebar's field while Labs › New settings window is on, else
     // the pop-up from General.
     let local_find = !ui.labs_open && ui.find.local_find_allowed(e);
     let sidebar_find = local_find && sidebar::on(ui);
