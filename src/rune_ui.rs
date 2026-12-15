@@ -9,6 +9,37 @@
 //! shows. Everything is drawn with `rune-kit`'s components in OpenCode's
 //! design language (`rune-theme-opencode`); see `docs/design-system.md`.
 
+// Keep the shipping expressions at the call sites. Only a local inspector
+// build carries the per-frame overrides.
+macro_rules! tune {
+    ($p:expr, $field:ident, $default:expr) => {{
+        #[cfg(hex_live_knobs)]
+        let value = $p.tuning.and_then(|v| v.$field).unwrap_or($default);
+        #[cfg(not(hex_live_knobs))]
+        let value = $default;
+        value
+    }};
+    ($p:expr, $field:ident, $method:ident, $default:expr) => {{
+        let value = $default;
+        #[cfg(hex_live_knobs)]
+        let value = $p
+            .tuning
+            .and_then(|v| v.$field)
+            .map_or(value, |n| $p.$method(n, value));
+        value
+    }};
+}
+
+// Tag the drawn element itself, without a layout wrapper.
+macro_rules! pickable {
+    ($part:ident, $element:expr) => {{
+        let element = $element;
+        #[cfg(hex_live_knobs)]
+        let element = element.data(crate::rune_ui::knobs::Part::$part);
+        element
+    }};
+}
+
 mod activity;
 mod agent_card;
 mod calls;
@@ -35,6 +66,8 @@ mod host;
 mod hotkey_keys;
 mod hud_lab;
 mod icons;
+#[cfg(hex_live_knobs)]
+mod knobs;
 mod labs;
 mod list_detail;
 mod lists;
@@ -99,7 +132,7 @@ pub(crate) use compositor::WindowCompositor;
 use compositor::release_compositor_resources;
 use controls::{METRICS, Paint};
 use host::{Backend, Request, ShortcutTarget};
-use list_detail::{SCROLL_FADE, SHEET_FADE, faded_body, scroll_body};
+use list_detail::{SCROLL_FADE, SHEET_FADE, faded_body, scroll_body, settings_body};
 use onboarding_kit::live::Page;
 pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
@@ -460,6 +493,10 @@ struct ServiceView {
 }
 
 pub(crate) struct Ui {
+    #[cfg(hex_live_knobs)]
+    knobs: rune_knobs::Knobs,
+    #[cfg(hex_live_knobs)]
+    knob_target: Option<knobs::Target>,
     settings: AppSettings,
     /// A test's preferred system language, instead of the host locale.
     #[cfg(test)]
@@ -648,6 +685,10 @@ impl Ui {
             .radar_terms
             .sync(&settings.labs.meeting_radar_terms);
         Self {
+            #[cfg(hex_live_knobs)]
+            knobs: Default::default(),
+            #[cfg(hex_live_knobs)]
+            knob_target: None,
             settings,
             #[cfg(test)]
             preferred_language: None,
@@ -1177,6 +1218,10 @@ impl Ui {
 /// sidebar's panes in order; otherwise Escape closes Shortcut mode,
 /// the sound sets sheet, the picker, or the open menu.
 fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(hex_live_knobs)]
+    if knobs::key(ui, event, tx) {
+        return true;
+    }
     if settings::on_key(ui, event, tx) {
         return true;
     }
@@ -1455,6 +1500,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
     let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
         .landing(find_popover::landing(ui));
+    #[cfg(hex_live_knobs)]
+    let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1498,15 +1545,16 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             Pane::Annotate => scrawl::setup_shown(ui),
             _ => false,
         };
+    let margin = tune!(p, panel_pad, 8.0);
     let mut panel = col()
         .key("panel")
         .role("main")
         .grow(1.0)
         .shrink()
-        .mt(8.0)
-        .mr(8.0)
-        .mb(8.0)
-        .fill(p.k.c.bg_base)
+        .mt(margin)
+        .mr(margin)
+        .mb(margin)
+        .fill(tune!(p, panel_fill, surface, p.k.c.bg_base))
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
@@ -1547,7 +1595,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let window = row()
         .key("window")
         .role("none")
-        .fill(p.k.c.bg_deep)
+        .fill(tune!(p, window_fill, surface, p.k.c.bg_deep))
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(sidebar(ui, p, cx))
         .child(panel);
@@ -1576,7 +1624,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     // A file drag shows over everything else in the window, the first run
     // included.
     layer.extend(drop_transcribe::overlay(ui, p));
-    let root = rune_kit::root(window, layer).on_window_focus(window_focused);
+    #[cfg(hex_live_knobs)]
+    let root = knobs::root(ui, p, cx.window_size().0, window, layer);
+    #[cfg(not(hex_live_knobs))]
+    let root = rune_kit::root(window, layer);
+    let root = root.on_window_focus(window_focused);
     // The lab off leaves the window with no drop target at all.
     if drop_transcribe::on(ui) {
         drop_transcribe::drop_target(root)

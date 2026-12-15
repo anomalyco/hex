@@ -7,6 +7,15 @@ fn main() {
     let version = build_version();
     println!("cargo:rustc-env=HEX_BUILD_VERSION={version}");
     build_commit(&version);
+    // Even --all-features must leave the inspector out of distributed builds.
+    println!("cargo::rustc-check-cfg=cfg(hex_live_knobs)");
+    println!("cargo:rerun-if-env-changed=HEX_BUILD_CHANNEL");
+    if cfg!(feature = "live-knobs")
+        && std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some()
+        && std::env::var_os("HEX_BUILD_CHANNEL").is_none()
+    {
+        println!("cargo::rustc-cfg=hex_live_knobs");
+    }
     // `hex_dev_onboarding`: the first run's replay strip, in debug and
     // `HEX_TEST_BUILD=1` builds only.
     println!("cargo::rustc-check-cfg=cfg(hex_dev_onboarding)");

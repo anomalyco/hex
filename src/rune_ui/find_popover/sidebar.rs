@@ -220,6 +220,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
     } else {
         None
     };
+    let height = tune!(p, search_h, sidebar_v2::ITEM_H);
     let mut input = TextInput::new(&find.field)
         .plain()
         .placeholder(tr("Search"))
@@ -234,7 +235,7 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
                 .a11y_hidden(),
         )
         .width(None)
-        .height(sidebar_v2::ITEM_H)
+        .height(height)
         .auto_complete(rune::AutoComplete::List)
         .active_descendant(lit.map(row_key))
         .on_edit(|ui: &mut Ui| &mut ui.find.sidebar.field)
@@ -270,10 +271,15 @@ pub(super) fn field(ui: &Ui, p: Paint) -> El {
     let shell = row()
         .key(FIELD)
         .w_full()
-        .h(sidebar_v2::ITEM_H)
+        .h(height)
         .center_y()
-        .radius(sidebar_v2::RADIUS)
-        .fill(if p.k.dark { c.layer_01 } else { c.layer_02 })
+        .radius(tune!(p, search_radius, corner, sidebar_v2::RADIUS))
+        .fill(tune!(
+            p,
+            search_fill,
+            surface,
+            if p.k.dark { c.layer_01 } else { c.layer_02 }
+        ))
         .hover(c.hover)
         .hover_group()
         .child(input);

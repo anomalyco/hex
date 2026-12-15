@@ -4,6 +4,8 @@
 use super::*;
 
 mod base_fixtures;
+#[cfg(hex_live_knobs)]
+mod knobs_preview;
 mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
@@ -502,6 +504,10 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // Labs › New settings window: the same settings grouped by job.
     ("mac-settings-rows", settings_window),
+    // Local Knobs preview: `mac-settings-rows` with fixture Capture
+    // (Screenshots and Annotate) available in the sidebar.
+    #[cfg(hex_live_knobs)]
+    ("mac-settings-rows-knobs", knobs_preview::scene),
     ("mac-settings-rows-no-icons", |ui| {
         *ui = mac_fixture();
         ui.settings.labs.new_settings_window = true;

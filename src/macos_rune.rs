@@ -498,7 +498,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .macos_window(native);
     // The first-run tour opens centred at one size; a tiling window manager
     // would otherwise stretch it to half the screen.
-    if !onboarding_completed {
+    // Local layout tuning needs to cross the inspector's docking threshold
+    // even when the isolated development profile hasn't finished the tour.
+    if !onboarding_completed && !cfg!(hex_live_knobs) {
         app = app.window_options(crate::rune_ui::fixed_window());
     }
     let window = app.handle();

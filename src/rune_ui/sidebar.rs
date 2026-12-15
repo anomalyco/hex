@@ -255,8 +255,8 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
     };
     title_bar(row())
         .key("pane-header")
-        .h(h)
-        .pt(top)
+        .h(tune!(p, header_h, h))
+        .pt(tune!(p, header_top, top))
         .px(controls::page_edge(p))
         .gap(8.0)
         .center_y()
@@ -265,16 +265,21 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
                 .key("pane-title")
                 .role("heading")
                 .level(1)
-                .font(if p.rows_v2 {
-                    controls::VIEW_TITLE
-                } else {
-                    p.display().tracking(-0.3)
-                })
-                .color(p.text())
+                .font(tune!(
+                    p,
+                    view_font,
+                    view_type,
+                    if p.rows_v2 {
+                        controls::VIEW_TITLE
+                    } else {
+                        p.display().tracking(-0.3)
+                    }
+                ))
+                .color(tune!(p, view_ink, heading_color, p.text()))
                 .shrink()
                 .truncate(),
         )
-        .children(switch.map(|switch| switch.ml(8.0)))
+        .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
         .children(actions)
 }
@@ -324,10 +329,11 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
     } else {
         (METRICS.sidebar_w, SIDEBAR_PAD)
     };
+    let edge = tune!(p, sidebar_pad, edge);
     title_bar(col())
         .key("sidebar")
         .role("navigation")
-        .w(width)
+        .w(tune!(p, sidebar_w, width))
         .h_full()
         .pt(SIDEBAR_TOP)
         .pb(edge)
@@ -336,9 +342,9 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
             find_popover::trigger(ui, p).mb(if find_popover::sidebar::active(ui) {
                 find_popover::sidebar::RESULTS_GAP
             } else if p.rows_v2 {
-                sidebar_v2::SEARCH_GAP
+                tune!(p, search_gap, sidebar_v2::SEARCH_GAP)
             } else {
-                SIDEBAR_PAD
+                tune!(p, search_gap, SIDEBAR_PAD)
             }),
         )
         .child(if find_popover::sidebar::active(ui) {
@@ -347,7 +353,7 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
             nav.grow(1.0)
         })
         // Labs › New settings window: no rule over the footer.
-        .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-SIDEBAR_PAD).my(SIDEBAR_PAD)))
+        .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-edge).my(SIDEBAR_PAD)))
         .child(footer(ui, p, cx))
 }
 
@@ -775,6 +781,7 @@ fn nav_slot(
     } else {
         (METRICS.nav_h, SIDEBAR_PAD, 8.0, p.k.radius.md)
     };
+    let radius = tune!(p, nav_radius, corner, radius);
     let lead = if v2 {
         sidebar_v2::tile(p, key, glyph).key("icon")
     } else {
@@ -794,9 +801,9 @@ fn nav_slot(
         .label(title)
         // The selected pane stays the first tab stop, then Search.
         .tab_index(1)
-        .h(h)
-        .px(pad)
-        .gap(gap)
+        .h(tune!(p, nav_h, h))
+        .px(tune!(p, nav_pad, pad))
+        .gap(tune!(p, nav_gap, gap))
         .center_y()
         .radius(radius)
         .press(c.pressed)

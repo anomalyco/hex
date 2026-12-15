@@ -41,7 +41,7 @@ fn panel(ui: &Ui, p: Paint, width: f32, max_h: f32) -> El {
         .label(tr("Find a setting or lab"))
         .leading_icon(p.k.glyph.search)
         .width(None)
-        .height(SEARCH_H)
+        .height(tune!(p, palette_h, SEARCH_H))
         .auto_complete(rune::AutoComplete::List)
         .active_descendant(selected.map(row_key))
         .on_edit(|ui: &mut Ui| &mut ui.find.field)

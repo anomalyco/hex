@@ -523,7 +523,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         ));
         return (
             Vec::new(),
-            super::scroll_body(p.k, "meetings-locked-scroll", content),
+            super::settings_body(p, "meetings-locked-scroll", content),
         );
     }
     let action = recording_action(ui, p);
@@ -532,7 +532,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             page(p, "content").children(super::platform_settings::meetings_settings(ui, p, layer));
         return (
             vec![action],
-            super::scroll_body(p.k, "settings-scroll", content),
+            super::settings_body(p, "settings-scroll", content),
         );
     }
     recordings(ui, p, layer, action)
@@ -1005,23 +1005,24 @@ fn empty_state(ui: &Ui, p: Paint) -> El {
         MeetingPolicy::AlwaysRecord => tr("Hex starts recording when a call starts."),
         MeetingPolicy::NeverOffer => tr("Record a call to get its transcript and notes here."),
     };
-    col()
+    let badge = 40.0 + tune!(p, badge_delta, 0.0);
+    pickable!(Empty, col())
         .key("meetings-empty")
         .grow(1.0)
         .shrink()
         .center()
-        .gap(6.0)
+        .gap(6.0 + tune!(p, empty_gap, 0.0))
         .pb(40.0)
         .child(
             rune::el()
                 .key("badge")
-                .size(40.0, 40.0)
+                .size(badge, badge)
                 .mb(6.0)
-                .radius(p.k.radius.lg)
+                .radius(tune!(p, badge_radius, corner, p.k.radius.lg))
                 .fill(p.k.c.layer_01)
                 .center()
                 .child(
-                    rune::icon(super::sidebar::Pane::Meetings.icon(), 20.0)
+                    rune::icon(super::sidebar::Pane::Meetings.icon(), badge / 2.0)
                         .key("icon")
                         .color(p.k.c.icon_faint),
                 )
@@ -1030,7 +1031,7 @@ fn empty_state(ui: &Ui, p: Paint) -> El {
         .child(
             text(tr("No meetings yet"))
                 .key("title")
-                .font(p.k.ty.ui_medium)
+                .font(tune!(p, empty_type, view_type, p.k.ty.ui_medium))
                 .color(p.text()),
         )
         .child(
@@ -1040,7 +1041,7 @@ fn empty_state(ui: &Ui, p: Paint) -> El {
                 .color(p.muted())
                 .align(rune::Align::Center)
                 .wrap()
-                .w(300.0),
+                .w(300.0 + tune!(p, hint_delta, 0.0)),
         )
         .child(row().key("cta").mt(12.0).child(button(
             p,

@@ -200,11 +200,18 @@ fn main() -> Result<()> {
         }) => return accessibility::probe::cli::run(arguments, Cli::command),
         _ => {}
     }
-    // A headless render (`hex app -- --snap …`) draws fixtures: no data
-    // folder, log, lock, or settings, so it never touches the user's Hex.
+    // A headless render (`hex app -- --snap …`) or a live scene preview draws
+    // fixtures: no data folder, log, lock, or settings, so it never touches the
+    // user's Hex. An interactive preview can start workers that resolve keyboard
+    // shortcuts, so publish the layout snapshot on the main thread before Rune
+    // starts, as the full app does; headless renders keep their own path.
     if let Some(Command::App { rune_args, .. }) = &cli.command
         && !rune_args.is_empty()
     {
+        #[cfg(target_os = "macos")]
+        if !rune::tooling::Args::parse_from(rune_args.clone()).headless() {
+            keyboard::initialize_layout()?;
+        }
         rune_ui::render_app(rune_args.clone()).run();
         return Ok(());
     }
