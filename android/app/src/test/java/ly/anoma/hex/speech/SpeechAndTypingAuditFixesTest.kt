@@ -190,4 +190,162 @@ class SpeechAndTypingAuditFixesTest {
         assertTrue(PersonalWords.applies("no-NO", "nb"))
         assertFalse(PersonalWords.applies("fr-FR", "en"))
     }
+
+    @Test fun openCodePairingLinkDecodesAllFourFormsAndRejectsHttpOnlyAndGarbage() {
+        val payload = """{"code":"abc-123","urls":["http://192.168.1.5:4096","https://a.b.opentunnel.xyz/"],"name":"Studio"}"""
+        val b64Url = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray(Charsets.UTF_8))
+
+        // (a) https://opencode.ai/pair#<base64url>
+        val formA = OpenCodeProtocol.parsePairingLink("https://opencode.ai/pair#$b64Url") as PairingParseResult.Valid
+        assertEquals("abc-123", formA.link.code)
+        assertEquals(listOf("https://a.b.opentunnel.xyz"), formA.link.urls)
+        assertEquals("Studio", formA.link.name)
+
+        // (b) raw JSON
+        val formB = OpenCodeProtocol.parsePairingLink(payload) as PairingParseResult.Valid
+        assertEquals(formA.link, formB.link)
+
+        // (c) opencode://pair?code=...&url=...&url=...&name=...
+        val formC = OpenCodeProtocol.parsePairingLink(
+            "opencode://pair?code=xyz_9&url=http%3A%2F%2F10.0.0.2%3A4096&url=https%3A%2F%2Fone.opentunnel.xyz&url=https%3A%2F%2Ftwo.example.com%3A8443&name=My+Mac"
+        ) as PairingParseResult.Valid
+        assertEquals("xyz_9", formC.link.code)
+        assertEquals(listOf("https://one.opentunnel.xyz", "https://two.example.com:8443"), formC.link.urls)
+        assertEquals("My Mac", formC.link.name)
+
+        // (d) https://host[:port]/auth/connect/<code>
+        val formD = OpenCodeProtocol.parsePairingLink("https://box.example.com:8443/auth/connect/tok42") as PairingParseResult.Valid
+        assertEquals("tok42", formD.link.code)
+        assertEquals(listOf("https://box.example.com:8443"), formD.link.urls)
+        assertNull(formD.link.name)
+
+        // Plain HTTP-only links are rejected with NoHttpsAddress.
+        assertEquals(
+            PairingParseResult.NoHttpsAddress,
+            OpenCodeProtocol.parsePairingLink("""{"code":"abc","urls":["http://192.168.1.5:4096"]}""")
+        )
+        assertEquals(
+            PairingParseResult.NoHttpsAddress,
+            OpenCodeProtocol.parsePairingLink("http://192.168.1.5:4096/auth/connect/abc")
+        )
+        assertEquals(
+            PairingParseResult.NoHttpsAddress,
+            OpenCodeProtocol.parsePairingLink("opencode://pair?code=abc&url=http%3A%2F%2F127.0.0.1%3A4096")
+        )
+
+        // Garbage / missing code / path-traversal code are Invalid.
+        for (bad in listOf("", "hello world", "https://opencode.ai/pair", "https://opencode.ai/pair#!!!",
+            """{"urls":["https://a.example.com"]}""", """{"code":"../x","urls":["https://a.example.com"]}""")) {
+            assertEquals("expected Invalid for '$bad'", PairingParseResult.Invalid, OpenCodeProtocol.parsePairingLink(bad))
+        }
+    }
+
+    @Test fun openCodeProtocolRequestBodyAndResponses() {
+        val pcm = shortArrayOf(0, 1000, -1000, 32767)
+        val wav = OpenCodeProtocol.encodeWav16kMono(pcm, pcm.size)
+        assertEquals(44 + 8, wav.size)
+        assertEquals("RIFF", wav.copyOfRange(0, 4).toString(Charsets.US_ASCII))
+        assertEquals("WAVE", wav.copyOfRange(8, 12).toString(Charsets.US_ASCII))
+
+        val model = OpenCodeModel("opencode", "whisper-large-v3-turbo", "Whisper Large v3 Turbo")
+        val withLang = OpenCodeProtocol.transcriptionRequestJson(model, wav, "en")
+        val parsedWithLang = ly.anoma.hex.words.StrictJson.parse(withLang) as ly.anoma.hex.words.Json.Obj
+        assertEquals("en", (parsedWithLang.members["language"] as ly.anoma.hex.words.Json.Str).value)
+        val modelObj = parsedWithLang.members["model"] as ly.anoma.hex.words.Json.Obj
+        assertEquals("opencode", (modelObj.members["providerID"] as ly.anoma.hex.words.Json.Str).value)
+        assertEquals("whisper-large-v3-turbo", (modelObj.members["id"] as ly.anoma.hex.words.Json.Str).value)
+        val audioObj = parsedWithLang.members["audio"] as ly.anoma.hex.words.Json.Obj
+        assertEquals("audio/wav", (audioObj.members["mime"] as ly.anoma.hex.words.Json.Str).value)
+        assertTrue((audioObj.members["data"] as ly.anoma.hex.words.Json.Str).value.isNotEmpty())
+
+        val autoLang = OpenCodeProtocol.transcriptionRequestJson(model, wav, null)
+        val parsedAuto = ly.anoma.hex.words.StrictJson.parse(autoLang) as ly.anoma.hex.words.Json.Obj
+        assertFalse(parsedAuto.members.containsKey("language"))
+
+        // Model list parsing: wrapped {"data":[...]} and bare array, skipping enabled: false.
+        val wrapped = OpenCodeProtocol.parseModelsResponse(
+            """{"data":[{"providerID":"opencode","id":"m1","name":"One","enabled":true},{"providerID":"opencode","id":"m2","name":"Off","enabled":false}]}"""
+        )
+        assertEquals(listOf(OpenCodeModel("opencode", "m1", "One")), wrapped)
+        val bare = OpenCodeProtocol.parseModelsResponse(
+            """[{"providerID":"opencode","id":"m1","name":"One"}]"""
+        )
+        assertEquals(listOf(OpenCodeModel("opencode", "m1", "One")), bare)
+
+        // Timeout: 20 s + clip length, capped at 90 s.
+        assertEquals(20_000, OpenCodeProtocol.transcriptionTimeoutMs(0))
+        assertEquals(25_000, OpenCodeProtocol.transcriptionTimeoutMs(5 * 16_000))
+        assertEquals(90_000, OpenCodeProtocol.transcriptionTimeoutMs(120 * 16_000))
+    }
+
+    @Test fun routedSpeechRespectsLabSwitchAndFallsBackOnErrorEmptyAndOverLength() {
+        val options = SpeechOptions(Style.Polished, DictationLanguage.English, clean = true, translate = false, automaticLanguage = false)
+        val autoOptions = options.copy(automaticLanguage = true)
+        val clip = ShortArray(16_000)
+
+        var localCalls = 0
+        val fakeLocal = object : Recognizer {
+            override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
+                localCalls++
+                return Heard("local text")
+            }
+        }
+
+        // Lab off: remote is never called.
+        var remoteCalls = 0
+        val offRemote = object : RemoteSpeech {
+            override fun active() = false
+            override fun transcribe(pcm: ShortArray, count: Int, language: String?, vocabulary: List<String>, job: Long): String? {
+                remoteCalls++; return "should not run"
+            }
+            override val fallbackNote = OPENCODE_FALLBACK_NOTE
+        }
+        val routedOff = RoutedSpeech(fakeLocal, offRemote)
+        assertEquals("local text", routedOff.decode(clip, clip.size, options, 1L).text)
+        assertEquals(0, remoteCalls)
+        assertEquals(1, localCalls)
+
+        // Lab on, remote succeeds: explicit language sent; automatic sends null; local not called.
+        val seenLangs = ArrayList<String?>()
+        val okRemote = object : RemoteSpeech {
+            override fun active() = true
+            override fun transcribe(pcm: ShortArray, count: Int, language: String?, vocabulary: List<String>, job: Long): String {
+                seenLangs += language; return "  remote text  "
+            }
+            override val fallbackNote = OPENCODE_FALLBACK_NOTE
+        }
+        val routedOk = RoutedSpeech(fakeLocal, okRemote)
+        val ok1 = routedOk.decode(clip, clip.size, options, 2L)
+        assertEquals("remote text", ok1.text)
+        assertNull(ok1.note)
+        routedOk.decode(clip, clip.size, autoOptions, 3L)
+        assertEquals(listOf("en", null), seenLangs)
+        assertEquals(1, localCalls)
+
+        // Failure (null / exception) and empty text fall back to local with fallbackNote.
+        for (response in listOf<() -> String?>({ null }, { "   " }, { throw RuntimeException("boom") })) {
+            val failRemote = object : RemoteSpeech {
+                override fun active() = true
+                override fun transcribe(pcm: ShortArray, count: Int, language: String?, vocabulary: List<String>, job: Long): String? = response()
+                override val fallbackNote = OPENCODE_FALLBACK_NOTE
+            }
+            val heard = RoutedSpeech(fakeLocal, failRemote).decode(clip, clip.size, options, 4L)
+            assertEquals("local text", heard.text)
+            assertEquals(OPENCODE_FALLBACK_NOTE, heard.note)
+        }
+
+        // Over 5 minutes (> MAX_REMOTE_SAMPLES) skips remote and falls back to local with fallbackNote.
+        var calledOnLong = false
+        val longRemote = object : RemoteSpeech {
+            override fun active() = true
+            override fun transcribe(pcm: ShortArray, count: Int, language: String?, vocabulary: List<String>, job: Long): String {
+                calledOnLong = true; return "too long"
+            }
+            override val fallbackNote = OPENCODE_FALLBACK_NOTE
+        }
+        val longHeard = RoutedSpeech(fakeLocal, longRemote).decode(ShortArray(1), MAX_REMOTE_SAMPLES + 1, options, 5L)
+        assertFalse(calledOnLong)
+        assertEquals("local text", longHeard.text)
+        assertEquals(OPENCODE_FALLBACK_NOTE, longHeard.note)
+    }
 }

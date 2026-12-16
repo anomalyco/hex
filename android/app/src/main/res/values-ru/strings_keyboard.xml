@@ -112,4 +112,7 @@
     <string name="keyboard_off">Выкл.</string>
     <string name="settings_auto_capitalisation">Заглавные автоматически</string>
     <string name="settings_auto_capitalisation_detail">Начинает предложения с заглавной буквы</string>
+    <string name="keyboard_note_opencode_fallback">OpenCode не ответил: расшифровано на этом телефоне</string>
+    <string name="opencode_bar_listening">OpenCode · Слушаю…</string>
+    <string name="opencode_bar_transcribing">OpenCode · Расшифровка</string>
 </resources>

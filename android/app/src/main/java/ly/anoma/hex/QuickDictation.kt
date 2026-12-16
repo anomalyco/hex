@@ -41,8 +41,9 @@ import androidx.compose.ui.unit.dp
 import ly.anoma.hex.keyboard.hexClip
 import ly.anoma.hex.keyboard.speechNote
 import ly.anoma.hex.speech.DictationPlace
-import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
+import ly.anoma.hex.speech.OpenCodeStore
+import ly.anoma.hex.speech.speechRecognizer
 import ly.anoma.hex.speech.OfflineScreen
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
@@ -135,11 +136,12 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(0.32f)
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.QuickSettings,
+        capture = MicCapture(applicationContext, speechRecognizer(applicationContext), DictationPlace.QuickSettings,
             update = { next, reason -> phase = next; note = speechNote(reason); window.keepAwake(next) },
             meter = {}, insert = { text, _, _, _ -> copy(text) })
+        val openCodeActive = OpenCodeStore(applicationContext).active
         setContent {
-            QuickSheet(phase, note, copied, micNeedsSettings, dismiss = { close(sound = true) }, primary = ::primary,
+            QuickSheet(phase, note, copied, micNeedsSettings, openCodeActive, dismiss = { close(sound = true) }, primary = ::primary,
                 settings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) })
         }
         // Back discards like Cancel, with Labs › Dictation sounds' cancel sound.
@@ -217,6 +219,7 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
 
 @androidx.compose.runtime.Composable
 private fun QuickSheet(phase: SpeechPhase, note: String?, copied: Boolean, micNeedsSettings: Boolean,
+                       openCodeActive: Boolean,
                        dismiss: () -> Unit, primary: () -> Unit, settings: () -> Unit) {
     val none = remember { MutableInteractionSource() }
     // A tap outside the sheet closes it, as Back does.
@@ -231,6 +234,8 @@ private fun QuickSheet(phase: SpeechPhase, note: String?, copied: Boolean, micNe
                     else -> null
                 }
                 if (line != null) Label(line, muted = note == null, size = 15, lines = 3, mod = Modifier.padding(horizontal = 4.dp))
+                if (openCodeActive) Label(stringResource(R.string.opencode_home_indicator), muted = true, size = 13,
+                    lines = 2, mod = Modifier.padding(horizontal = 4.dp))
                 if (copied && note != null) Label(stringResource(R.string.quick_copied), muted = true, size = 14,
                     lines = 2, mod = Modifier.padding(horizontal = 4.dp))
                 // Home's Dictate bar: the main action, and ✕ beside it.
