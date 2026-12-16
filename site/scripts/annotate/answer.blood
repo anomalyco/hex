@@ -1,0 +1,63 @@
+// After the show the six heads form a playable instrument. Stretch the
+// vowel of the last answer while keeping the formants in the throat:
+// move and overlap entire glottal pulses, never speed up the recording.
+// Source plane: mono “No.” from the voice reel. Result: a single key.
+namespace hexsfx
+
+@export("hex_answer")
+@budget(max_heap_allocs = 0)
+fn answer(mut tape: [f32], sr: f32, hz: f32) -> u32 {
+    let n = tape.len / 2
+    if !(sr >= 8000.0 && sr <= 192000.0) || !(hz >= 65.0 && hz <= 294.0) ||
+        2 * n != tape.len || !(n.to_f32() >= sr * 0.45 && n.to_f32() <= sr * 1.2) { return 1 }
+
+    // Milliseconds from the start of the take. An envelope is too coarse
+    // here: an error of half a period can cancel the next grain entirely.
+    let epochs: [f32; 25] = [
+        128.85, 134.75, 142.23, 149.27, 157.88, 164.33, 174.25, 181.71, 190.94,
+        199.52, 208.44, 217.25, 226.40, 235.88, 244.79, 254.73, 265.83, 276.00,
+        288.25, 300.40, 313.13, 325.19, 337.06, 350.65, 361.73,
+    ]
+    let mut i: u64 = 0
+    while i < n {
+        tape[n + i] = 0.0
+        i = i + 1
+    }
+    let ms = sr * 0.001
+    let mut cursor = 0.0
+    let mut at: u64 = 1
+    while cursor < n.to_f32() {
+        let u = cursor / n.to_f32()
+        // Attack /n/ normally, then hold the open /o/ before rounding off.
+        let aim = 131.0 + 102.0 * unit(u * 5.6) + 55.0 * u + 62.0 * raised((u - 0.72) * 3.58)
+        while at < 23 && epochs[at] + epochs[at + 1] < aim * 2.0 { at = at + 1 }
+        let natural = 0.5 * (epochs[at + 1] - epochs[at - 1]) * ms
+        let trem = 0.0047 * fast_sin01(5.23 * cursor / sr + 0.004 * hz)
+        let shift = 0.139 * fall(u * 7.0) - 0.079 * raised((u - 0.81) * 5.42) - 0.0046
+        let step = sr / (hz * (1.0 + trem + shift))
+        let width = (0.83 * natural + 0.17 * step).to_u64()
+        let origin = (epochs[at] * ms + 0.5).to_u64() - width
+        let gain = std.f32.sqrt(step / natural)
+        let mark = (cursor + 0.5).to_u64()
+        let mut j = if mark < width { width - mark } else { 0 }
+        while j <= 2 * width && mark + j < n + width {
+            let h = 0.5 - 0.5 * fast_sin01(0.25 + 0.5 * j.to_f32() / width.to_f32())
+            let k = n + mark + j - width
+            tape[k] = tape[k] + h * gain * tape[origin + j]
+            j = j + 1
+        }
+        cursor = cursor + step
+    }
+
+    let mut dc = CytomicSvf {}
+    i = 0
+    while i < n {
+        let u = i.to_f32() / (n - 1).to_f32()
+        let env = raised(u * 34.0) * raised((1.0 - u) * 3.61)
+        let x = filter(mut dc, tape[n + i], 39.0 / sr, 0.73).hp
+        tape[n + i] = env * 0.73 * tanh7(1.8 * x)
+        i = i + 1
+    }
+    finish(mut tape, n, n, sr, false)
+    0
+}

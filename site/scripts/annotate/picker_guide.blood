@@ -1,0 +1,77 @@
+namespace studio
+
+// Tabs and route tables share the same selection mask. Before a manual
+// selection, the platform sets the shortcuts shown by the static guide.
+@export("hex_picker_tab")
+@budget(max_heap_allocs = 0)
+fn picker_tab(platform: [u8], tab: i32) -> u32 {
+    if tab >= 32 { return 0 }
+    if tab >= 0 { return 1u32 << tab.to_u32() }
+    if platform.len >= 5 && platform[..5].eq(b"linux") { return 2 }
+    if platform.len >= 7 && platform[..7].eq(b"windows") { return 2 }
+    1
+}
+
+const picker_LIMIT: u32 = 19
+const picker_EXAMPLE: i32 = 0
+const picker_SHOW: i32 = 1
+const picker_RECEIPT: i32 = 2
+const picker_READY: i32 = 3
+const picker_PREVIOUS: i32 = 4
+const picker_NEXT: i32 = 5
+
+// The host keeps the latest packet decoded and owns the promises in a
+// ring of 19 archived slots. The reader sees oldest first, latest last.
+// State: page, count, ticket, read slot (zero = latest), oldest, show pages.
+@export("hex_picker_history")
+@budget(max_heap_allocs = 0)
+fn picker_history(mut book: [u32], event: i32, value: u32) -> i32 {
+    if book.len < 6 { return 0 }
+    let page = book[0]
+    let count = book[1]
+    let ticket = book[2]
+    let first = book[4]
+    if count > picker_LIMIT + 1 || page > count || first >= picker_LIMIT { return 0 }
+
+    // A later turn, send or reset invalidates an outstanding decode.
+    if event == picker_READY { return if ticket == value && count != 0 { 1 } else { 0 } }
+    let next = if ticket == 0xffffffffu32 { 1u32 } else { ticket + 1 }
+    if event == picker_EXAMPLE {
+        for i in 0..6 { book[i] = 0 }
+        book[2] = next
+        return 0
+    }
+    if event == picker_SHOW {
+        let slot: u32 = 0
+        if count == 0 { count = 1 }
+        else if value != 0 {
+            slot = 1 + (first + count - 1) % picker_LIMIT
+            if count > picker_LIMIT { book[4] = (first + 1) % picker_LIMIT }
+            else { count += 1 }
+        }
+        book[0] = count
+        book[1] = count
+        book[2] = next
+        book[3] = 0
+        book[5] = if count > 1 { 1 } else { 0 }
+        return slot.to_i32()
+    }
+
+    if count < 2 || page == 0 { return 0 }
+    let direction: i32 = 0
+    if event == picker_RECEIPT {
+        if page == count { return 0 }
+        direction = (count - page).to_i32()
+        page = count
+    } else if event == picker_PREVIOUS {
+        direction = -1
+        page = if page == 1 { count } else { page - 1 }
+    } else if event == picker_NEXT {
+        direction = 1
+        page = if page == count { 1 } else { page + 1 }
+    } else { return 0 }
+    book[0] = page
+    book[2] = next
+    book[3] = if page == count { 0 } else { 1 + (first + page - 1) % picker_LIMIT }
+    direction
+}

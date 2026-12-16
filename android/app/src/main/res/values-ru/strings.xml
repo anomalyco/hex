@@ -210,6 +210,7 @@
     <string name="hold_delay_short">Короткая</string>
     <string name="hold_delay_default">По умолчанию</string>
     <string name="hold_delay_long">Длинная</string>
+    <string name="hold_delay_custom">Своя</string>
     <string name="hold_delay_millis">%d мс</string>
     <string name="emoji_search">Поиск эмодзи</string>
     <string name="emoji_search_detail">Добавляет строку поиска в панель эмодзи: введите английское слово, например «laugh», чтобы найти эмодзи</string>
@@ -317,6 +318,9 @@
     <string name="key_vibration_detail">Вибрирует при нажатии клавиш с заданной вами силой вместо силы телефона. Учитывает вибрацию Hex и виброотклик системы</string>
     <string name="key_vibration_unsupported">Этот телефон не умеет менять силу вибрации, поэтому клавиши оставляют обычный отклик</string>
     <string name="key_vibration_percent">%1$d%%</string>
+    <string name="custom_height">Своя высота</string>
+    <string name="custom_height_detail" formatted="false">Задаёт высоту клавиш с шагом 1% вместо шагов «Высоты», чтобы точно совпасть с другой клавиатурой</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <string name="key_colors">Цвета клавиш</string>
     <string name="key_color">Цвет</string>
     <string name="key_color_black">Чёрный</string>

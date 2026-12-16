@@ -1,0 +1,75 @@
+namespace hexsfx
+
+@export("hex_sound_duration")
+fn sound_duration(id: u32) -> f64 {
+    if id < foley.WIRE { foley.duration(id) } else { 0.0 }
+}
+@export("hex_sound_trim")
+fn sound_trim(id: u32) -> f64 {
+    if id < foley.WIRE { foley.trim(id) } else { 0.0 }
+}
+@export("hex_sound_frames")
+fn sound_frames(id: u32, sr: f64) -> u32 { foley.frames(id, sr) }
+
+// Render directly into the caller's two planes. A wire is returned in
+// mono, every other sample is stereo. Zero means invalid input.
+@export("hex_sound_sample")
+@budget(max_heap_allocs = 0)
+fn sound_sample(mut dst: [f32], id: u32, take: u32, sr: f64, hz: f32) -> u32 {
+    let n = foley.frames(id, sr)
+    if n == 0 || dst.len != n.to_u64() * 2 { return 0 }
+    let rate = sr.to_f32()
+    if id < foley.WIRE {
+        if take >= 8 { return 0 }
+        let tuned = id == foley.GLASS || id == foley.COIN || id == foley.BRONZE || id == foley.FELT || id == foley.BASS
+        let pitch = if tuned { 1.0 } else { foley.DETUNE[take.to_u64()] }
+        if render_effect(mut dst, rate, id, pitch, foley.SEEDS[take.to_u64()]) != 0 { return 0 }
+        return n * 2
+    }
+    for i in 0..dst.len { dst[i] = 0.0 }
+    if id == foley.WIRE {
+        if overdub(mut dst, rate, 0, n, 1, hz, hz, 1.0, 0.0, 0.63, 43) != 0 { return 0 }
+        return n
+    }
+    // The voice has a dry centre. Keep only the returns from the hall.
+    dst[0] = 1.0
+    dst[n.to_u64()] = 1.0
+    if hall(mut dst, rate, 1.0) != 0 { return 0 }
+    for i in 0..(sr * 0.029).to_u64() {
+        dst[i] = 0.0
+        dst[n.to_u64()+i] = 0.0
+    }
+    n * 2
+}
+
+// A worker renders the longer sounds and one of each pitch, in play
+// order. Rows: instrument, take (MIDI key for a wire), sample rate, Hz.
+@export("hex_sound_prime")
+@budget(max_heap_allocs = 0)
+fn sound_prime(mut dst: [f64], sr: f64) -> u32 {
+    if !(sr >= 8000.0 && sr <= 192000.0) { return 0 }
+    let at = 0u64
+    for i in 0..foley.WIRE.to_u64() {
+        if foley.duration(i.to_u32()) >= 0.2 && at + 4 <= dst.len {
+            dst[at] = i.to_f64()
+            dst[at+1] = 0.0
+            dst[at+2] = sr
+            dst[at+3] = 0.0
+            at += 4
+        }
+    }
+    let seen: [bool; 128] = [false; 128]
+    // Fourteen changes, seven wires each.
+    for i in 0..98 {
+        let key = foley.wire_key((i / 7).to_u32(), (i % 7).to_u32())
+        if !seen[key.to_u64()] && at + 4 <= dst.len {
+            seen[key.to_u64()] = true
+            dst[at] = foley.WIRE.to_f64()
+            dst[at+1] = key
+            dst[at+2] = foley.WIRE_RATE
+            dst[at+3] = foley.frequency(key)
+            at += 4
+        }
+    }
+    at.to_u32()
+}

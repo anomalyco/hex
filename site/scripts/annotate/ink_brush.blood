@@ -1,0 +1,189 @@
+// Sparse density plates. Work is binned once per tape, so the browser
+// lends us one Canvas tile per call, not one buffer per nib impression.
+namespace pencil
+
+const TILE: u64 = 64
+const PIXELS: u64 = TILE * TILE
+copy struct Print { origin: Point, scale: f64, halo: f64 }
+copy struct Nib { x: f64, y: f64, a: f64, b: f64, radius: f64 }
+
+fn print_at(x: f64, y: f64, scale: f64, dpr: f64, surface: u32) -> Print {
+    Print { origin: point(x, y), scale, halo: if surface == 0 { 1.0 } else { 4.0 * dpr } }
+}
+
+priv fn nib(tape: [f64], i: u64, frame: Print) -> Nib {
+    let x = frame.origin.x + tape[i] * frame.scale
+    let y = frame.origin.y + tape[i + 1] * frame.scale
+    let k = frame.scale * tape[i + 7]
+    let a = tape[i + 2] * k
+    let b = tape[i + 3] * k
+    Nib { x, y, a, b, radius: std.f64.max(a, b) + frame.halo }
+}
+
+priv fn usable(p: Nib) -> bool {
+    p.x.abs() < 2.0e6 && p.y.abs() < 2.0e6 && p.a > 0.0 && p.b > 0.0 && p.radius > 0.0 && p.radius < 2048.0
+}
+
+@overflow(wrap)
+priv fn tile_hash(x: i32, y: i32) -> u64 {
+    ((x.to_u32() * 73856093u32) ^ (y.to_u32() * 19349663u32)).to_u64()
+}
+
+// Each record contains tx, ty, first and past-last stamp. Store the hash
+// slots after the records to preserve first-touch order on the canvas.
+fn jobs(mut out: [i32], tape: [f64], frame: Print) -> u32 {
+    let cap = out.len / 5
+    let table = 4 * cap
+    if cap < 2 { return 2 }
+    for i in table..table + cap { out[i] = 0 }
+    let count: u64 = 0
+    for i in 0..tape.len / STRIDE {
+        let p = nib(tape, i * STRIDE, frame)
+        if !usable(p) { continue }
+        let x0 = ((p.x - p.radius) / 64.0).floor().to_i32()
+        let y0 = ((p.y - p.radius) / 64.0).floor().to_i32()
+        let x1 = ((p.x + p.radius).ceil() / 64.0).floor().to_i32()
+        let y1 = ((p.y + p.radius).ceil() / 64.0).floor().to_i32()
+        for row in 0..(y1 - y0 + 1).to_u64() {
+            let ty = y0 + row.to_i32()
+            for column in 0..(x1 - x0 + 1).to_u64() {
+                let tx = x0 + column.to_i32()
+                let slot = tile_hash(tx, ty) % cap
+                loop {
+                    let key = out[table + slot]
+                    if key == 0 {
+                        if count + 1 >= cap { return (cap + 1).to_u32() }
+                        let k = count * 4
+                        out[k] = tx
+                        out[k + 1] = ty
+                        out[k + 2] = i.to_i32()
+                        out[k + 3] = (i + 1).to_i32()
+                        count += 1
+                        out[table + slot] = count.to_i32()
+                        break
+                    }
+                    let k = (key.to_u64() - 1) * 4
+                    if out[k] == tx && out[k + 1] == ty {
+                        out[k + 3] = (i + 1).to_i32()
+                        break
+                    }
+                    slot = (slot + 1) % cap
+                }
+            }
+        }
+    }
+    count.to_u32()
+}
+
+// The worn tip sits at a 35 degree wrist angle. Pressure above the
+// paper tooth deposits pigment; repeated passes add density. A separate
+// soft footprint takes the maximum pressure, including across seams.
+fn press(mut tile: [f32], tape: [f64], paper: [f32], tx: i32, ty: i32, dpr: f64, surface: u32, frame: Print) -> u32 {
+    let side = paper_side(dpr)
+    if tile.len < PIXELS * 2 || paper.len < side * side || surface > 2 { return 0 }
+    let paint = pigment(surface)
+    let bx = tx.to_f64() * 64.0
+    let by = ty.to_f64() * 64.0
+    let mask = (side / TILE - 1).to_i32()
+    let gx = (tx & mask).to_u64() * TILE
+    let gy = (ty & mask).to_u64() * TILE
+    let hit: u32 = 0
+    for j in 0..tape.len / STRIDE {
+        let i = j * STRIDE
+        let p = nib(tape, i, frame)
+        if !usable(p) { continue }
+        let xa = clamp((p.x - p.radius).floor() - bx, 0.0, 64.0).to_u64()
+        let ya = clamp((p.y - p.radius).floor() - by, 0.0, 64.0).to_u64()
+        let xb = clamp((p.x + p.radius).ceil() - bx + 1.0, 0.0, 64.0).to_u64()
+        let yb = clamp((p.y + p.radius).ceil() - by + 1.0, 0.0, 64.0).to_u64()
+        if xb <= xa || yb <= ya { continue }
+        let c = if tape[i + 6] == 2.0 { std.f64.cos(0.4) } else { std.f64.cos(-0.62) }
+        let s = if tape[i + 6] == 2.0 { std.f64.sin(0.4) } else { std.f64.sin(-0.62) }
+        let ia = 1.0 / p.a
+        let ib = 1.0 / p.b
+        let pressure = tape[i + 4]
+        let force = pressure * 1.3
+        let area = p.radius * p.radius
+        for y in ya..yb {
+            let dy = by + y.to_f64() + 0.5 - p.y
+            let row = y * TILE
+            let grain = (gy + y) * side + gx
+            for x in xa..xb {
+                let dx = bx + x.to_f64() + 0.5 - p.x
+                let u = (dx * c + dy * s) * ia
+                let v = (dy * c - dx * s) * ib
+                let r2 = u * u + v * v
+                let k = row + x
+                if paint.glow > 0.0 {
+                    let f = 1.0 - (dx * dx + dy * dy) / area
+                    if f > 0.0 {
+                        let halo = tile[PIXELS + k].to_f64()
+                        tile[PIXELS + k] = std.f64.max(halo, f * f * pressure).to_f32()
+                        hit = 1
+                    }
+                }
+                if r2 >= 1.0 { continue }
+                let tooth = paper[grain + x].to_f64() * paint.tooth
+                let q = (force * (1.0 - r2 * r2) - tooth - 0.03) * 5.0
+                if q <= 0.0 { continue }
+                tile[k] = (tile[k].to_f64() + std.f64.min(1.0, q) * 0.24).to_f32()
+                hit = 1
+            }
+        }
+    }
+    hit
+}
+
+priv fn density(tile: [f32], at: u64) -> f64 {
+    if tile.len >= PIXELS { tile[at].to_f64() } else { 0.0 }
+}
+priv fn colour_index(base: u64, d: f64) -> u64 { base + clamp(d * 256.0, 0.0, 1023.0).to_u64() }
+
+// A shadow can come from three adjacent tiles. Resolve each dirty tile
+// into one unpremultiplied RGBA ImageData, with no second blur on blit.
+fn upload(mut dst: [u8], tile: [f32], north: [f32], west: [f32], corner: [f32], colours: [u8], opacity: [f32], surface: u32, dpr: f64) -> u32 {
+    if dst.len < 4 * PIXELS || tile.len < 2 * PIXELS || colours.len < 9 * LOOKUP || opacity.len < 3 * LOOKUP || surface > 2 { return 1 }
+    if !(dpr > 0.0 && dpr <= 3.0) { return 1 }
+    let p = pigment(surface)
+    let base = LOOKUP * surface.to_u64()
+    let sx = (0.4 * dpr + 0.5).to_u64()
+    let sy = std.f64.max(1.0, 0.9 * dpr + 0.5).to_u64()
+    for y in 0..TILE {
+        let row = ((y + TILE - sy) % TILE) * TILE
+        for x in 0..TILE {
+            let i = y * TILE + x
+            let j = i * 4
+            let d = tile[i].to_f64()
+            let at = row + (x + TILE - sx) % TILE
+            let shadow = if x < sx {
+                if y < sy { density(corner, at) } else { density(west, at) }
+            } else if y < sy { density(north, at) } else { tile[at].to_f64() }
+            let bloom = tile[PIXELS + i].to_f64() * p.glow
+            if d <= 0.0 && shadow <= 0.0 && bloom == 0.0 {
+                dst[j] = 0
+                dst[j + 1] = 0
+                dst[j + 2] = 0
+                dst[j + 3] = 0
+                continue
+            }
+            let k = colour_index(base, d)
+            let a = opacity[k].to_f64()
+            let sa = p.shadow * opacity[colour_index(base, shadow)].to_f64()
+            let ink = a + sa * (1.0 - a)
+            let alpha = ink + bloom * (1.0 - ink)
+            if alpha <= 0.0 {
+                dst[j + 3] = 0
+                continue
+            }
+            let wa = a / alpha
+            let ws = (ink - a) / alpha
+            let wg = 1.0 - wa - ws
+            let tint = 2 * base + k
+            dst[j] = byte(colours[tint].to_f64() * wa + p.shade.r * ws + p.pale.r * wg)
+            dst[j + 1] = byte(colours[tint + LOOKUP].to_f64() * wa + p.shade.g * ws + p.pale.g * wg)
+            dst[j + 2] = byte(colours[tint + 2 * LOOKUP].to_f64() * wa + p.shade.b * ws + p.pale.b * wg)
+            dst[j + 3] = byte(alpha * 255.0)
+        }
+    }
+    0
+}

@@ -1,0 +1,382 @@
+// “One small correction” — a little piece for the cursor, in D.
+// The electricity in the classroom piano turns up again in the metal.
+namespace hexsfx.score
+
+// Instrument numbers at the overdub boundary.
+const PIANO: u32 = 0
+const PIZZ: u32 = 1
+const BASS: u32 = 2
+const BOW: u32 = 3
+const KICK: u32 = 4
+const SNARE: u32 = 5
+const BRUSH: u32 = 6
+const CHOIR: u32 = 7
+const METAL: u32 = 8
+const INHALE: u32 = 9
+const BRASS: u32 = 10
+const VALVE: u32 = 11
+
+copy struct Note {
+    part: u32 = 0, seed: u32 = 0
+    start: f64 = 0.0, stop: f64 = 0.0
+    hz: f64 = 0.0, to: f64 = 0.0
+    gain: f64 = 0.0, pan: f64 = 0.0, colour: f64 = 0.0
+}
+
+struct Score {
+    rate: f64
+    seed: u32 = 0x5b94d172
+    count: u64 = 0
+    notes: [Note; 1536] = [Note {}; 1536]
+}
+
+// Timing nudges and dynamics share this stream. The synth takes the seed
+// *after* the dynamic draw, so keep the parts in performance order.
+@overflow(wrap)
+fn Score.random(mut s: Score) -> f64 {
+    s.seed = s.seed * 1664525 + 1013904223
+    s.seed.to_f64() / 4294967296.0 - 0.5
+}
+
+fn samples(ms: f64, rate: f64) -> f64 { (ms - timing.BEGIN) * rate / 1000.0 }
+
+// Round the two endpoints independently. Rounding the duration would
+// slip a frame between notes sharing a downbeat.
+fn position(ms: f64, rate: f64) -> f64 {
+    if rate == 0.0 { ms } else { std.f64.round(samples(ms, rate)) }
+}
+
+fn frequency(key: f64) -> f64 { 440.0 * std.f64.exp2((key - 69.0) / 12.0) }
+
+fn Score.glide(mut s: Score, part: u32, at: f64, beats: f64, pitch: f64,
+    gain: f64, pan: f64, colour: f64, end: f64) {
+    let attack = timing.downbeat(at)
+    let limit = if at < 92.0 { timing.downbeat(92.0) }
+        else if at < 118.0 { timing.downbeat(118.0) } else { timing.cut() }
+    let release = std.f64.min(limit, timing.downbeat(at + beats))
+    if release <= attack { return }
+    let start = position(attack, s.rate)
+    let stop = position(release, s.rate)
+    let hz = frequency(pitch)
+    let to = if pitch == end { hz } else { frequency(end) }
+    let level = gain * (1.0 + s.random() * 0.06)
+    // Keep counting on overflow so both callers can reject a short score.
+    if s.count < s.notes.len {
+        s.notes[s.count] = Note { part, start, stop, hz, to, gain: level, pan, colour, seed: s.seed }
+    }
+    s.count += 1
+}
+
+fn Score.note(mut s: Score, part: u32, at: f64, beats: f64, pitch: f64, gain: f64, pan: f64, colour: f64) {
+    s.glide(part, at, beats, pitch, gain, pan, colour, pitch)
+}
+
+// Don't strike all the hammers on the same sample. The lead hand leans
+// into the bass hand, and both lift off together.
+fn Score.chord(mut s: Score, part: u32, at: f64, beats: f64, keys: [f64], gain: f64, colour: f64, spread: f64) {
+    for i in 0..keys.len {
+        let j = i.to_f64()
+        let delay = j * 0.026
+        let pan = spread * (2.0 * j / (keys.len - 1).to_f64() - 1.0)
+        s.note(part, at + delay, beats - delay, keys[i], gain * (1.0 - j * 0.045), pan, colour)
+    }
+}
+
+fn Score.puff(mut s: Score, at: f64, beats: f64, power: f64, pan: f64) {
+    s.glide(INHALE, at, beats, 86.0, power, pan, 0.44, 37.0)
+}
+
+fn Score.foot(mut s: Score, at: f64, power: f64, pitch: f64, touch: f64) {
+    s.note(KICK, at, 1.14, pitch, power, 0.0, touch)
+}
+
+// Someone can save a rule on the very first edit. Count them in with
+// the same four-note interval skeleton, before the brush comes in.
+fn count_in(mut s: Score) {
+    let pickups: [f64; 2] = [-26.0, -13.5]
+    let keys: [f64; 8] = [50.0, 57.0, 62.0, 66.0, 69.0, 64.0, 61.0, 57.0]
+    for b in pickups {
+        let lift = if b < -20.0 { 0.0 } else { 5.0 }
+        for i in 0..keys.len {
+            s.note(PIANO, b + i.to_f64() * 1.5, 3.84, keys[i] + lift,
+                0.098 - 0.023 * (i % 2).to_f64(), ((i % 3).to_f64() - 1.0) * 0.32, 0.33)
+        }
+        s.note(PIZZ, b, 2.5, 38.0 + lift, 0.105, 0.0, 0.53)
+        s.note(PIZZ, b + 6.0, 1.84, 45.0 + lift, 0.091, 0.0, 0.53)
+        let triad: [f64; 3] = [50.0 + lift, 54.0 + lift, 57.0 + lift]
+        s.chord(BOW, b + 6.0, 6.0, triad, 0.033, 0.46, 0.76)
+    }
+}
+
+// The bass player gets increasingly interested in the little offbeat
+// that drops the dark glasses.
+fn quartet(mut s: Score) {
+    for i in 0..14 {
+        let row = i.to_u32()
+        let b = timing.chord(row, 0)
+        let root = timing.chord(row, 1)
+        let keys: [f64; 4] = [timing.chord(row, 2), timing.chord(row, 3), timing.chord(row, 4), timing.chord(row, 5)]
+        let next = if row < 13 { timing.chord(row + 1, 0) } else { 36.0 }
+        let span = next - b
+        let shade = if b < 12.0 { 0.19 } else if b < 24.0 { 0.47 } else { 0.73 }
+        s.chord(PIANO, b, span + 0.42, keys, 0.072, shade, 0.54)
+        s.note(PIZZ, b, 1.84, root + 12.0, 0.095, -0.25, shade)
+        if b >= 8.0 { s.note(BASS, b, 1.28, root, 0.13, 0.0, shade) }
+        if b >= 12.0 && b < 32.0 {
+            s.note(BASS, b + 1.26, 0.59, root + 12.0, 0.079, 0.0, shade)
+            s.note(PIZZ, b + 1.56, 0.75, keys[2], 0.086, 0.38, shade)
+        }
+        if span == 4.0 {
+            s.note(PIANO, b + 1.55, 1.7, keys[2] + 12.0, 0.073, 0.29, 0.53)
+            s.note(PIZZ, b + 2.04, 1.6, root + 19.0, 0.103, 0.18, 0.53)
+            s.note(PIANO, b + 2.55, 1.84, keys[1] + 12.0, 0.064, -0.43, 0.53)
+            s.note(PIANO, b + 3.52, 1.28, keys[0] + 12.0, 0.054, 0.32, 0.53)
+        }
+    }
+    for i in 0..33 {
+        let b = i.to_f64()
+        let loud = if i < 9 { 0.59 } else { 1.0 }
+        let hit = b + 0.025 * s.random()
+        s.note(BRUSH, hit, 0.53, 97.0, loud * 0.066, -0.43, 0.89)
+        if i >= 7 { s.note(BRUSH, b + 0.56, 0.49, 97.0, loud * 0.042, -0.28, if i % 4 == 3 { 0.11 } else { 0.61 }) }
+        if i % 2 == 0 { s.foot(b, loud * 0.129, 32.0, 0.46) }
+        else if i >= 9 { s.note(SNARE, b + 0.024, 0.72, 58.0, loud * 0.08, 0.14, 0.53) }
+        if i % 4 == 3 && i > 12 { s.foot(b + 0.54, 0.074, 36.0, 0.46) }
+    }
+    let question: [f64; 5] = [74.0, 76.0, 78.0, 81.0, 76.0]
+    let rhythm: [f64; 5] = [0.0, 0.54, 1.5, 2.0, 3.54]
+    let starts: [f64; 4] = [0.0, 9.5, 17.5, 23.5]
+    let shifts: [f64; 4] = [0.0, -5.0, -12.0, -11.0]
+    for j in 0..starts.len {
+        for i in 0..question.len {
+            s.note(PIANO, starts[j] + rhythm[i], 2.56, question[i] + shifts[j],
+                if i == 3 { 0.121 } else { 0.087 }, -0.35 + 0.1 * i.to_f64(), 0.59)
+        }
+    }
+    let strings: [f64; 3] = [58.0, 62.0, 69.0]
+    s.chord(BOW, 25.0, 6.35, strings, 0.058, 0.46, 0.76)
+    s.glide(METAL, 29.6, 1.39, 62.0, 0.096, -0.35, 0.35, 74.0)
+    s.puff(30.0, 1.0, 0.10, 0.33)
+}
+
+// Pull the plug on the rhythm. Three widely spaced strings, a revolving
+// satellite, a floor a long way below the room we've just been in.
+fn orbit(mut s: Score) {
+    s.puff(32.0, 4.0, 0.22, -0.25)
+    let strings: [f64; 4] = [50.0, 57.0, 64.0, 69.0]
+    s.chord(BOW, 32.65, 5.25, strings, 0.061, 0.21, 0.76)
+    s.glide(METAL, 34.0, 2.0, 69.0, 0.055, 0.6, 0.2, 81.0)
+    s.foot(36.0, 0.242, 27.0, 0.14)
+    let changes: [f64; 30] = [
+        35.65, 26.0, 50.0, 57.0, 61.0, 64.0,
+        41.4,  34.0, 50.0, 53.0, 57.0, 64.0,
+        46.5,  28.0, 47.0, 52.0, 55.0, 59.0,
+        52.0,  31.0, 50.0, 55.0, 58.0, 62.0,
+        58.0,  27.0, 51.0, 55.0, 57.0, 62.0,
+    ]
+    for i in 0..5 {
+        let at = changes[6 * i]
+        let keys = changes[6 * i + 2..6 * i + 6]
+        s.chord(BOW, at, 8.8, keys, 0.056, 0.28, 0.76)
+        s.note(BRASS, at, 6.7, changes[6 * i + 1], 0.072, 0.0, 0.15)
+        s.note(CHOIR, at + 0.27, 6.25, keys[0], 0.075, -0.24, 0.1)
+        s.note(CHOIR, at + 1.82, 5.9, keys[2], 0.071, 0.45, 0.18)
+        for j in 0..6 {
+            let n = j.to_f64()
+            s.note(PIANO, at + n * 0.75, 3.05, keys[(j + 2) % 4] + 12.0,
+                0.064 - n * 0.004, 0.74 * std.f64.sin(n * 1.4 + at), 0.14)
+        }
+    }
+    let b: f64 = 47.0
+    while b < 64.0 {
+        let gain = 0.13 + 0.008 * (b - 47.0)
+        s.foot(b, gain, 29.0, 0.26)
+        s.foot(b + 0.37, gain * 0.52, 34.0, 0.57)
+        b += 2.0
+    }
+    s.glide(METAL, 48.0, 5.0, 38.0, 0.115, -0.35, 0.47, 62.0)
+    s.glide(BOW, 54.0, 9.2, 62.0, 0.077, 0.64, 0.72, 63.0)
+    s.glide(BOW, 54.0, 9.2, 69.0, 0.073, -0.64, 0.72, 68.0)
+    s.puff(60.0, 3.0, 0.19, 0.09)
+}
+
+// The same attacks raise the six singers' chins on stage. Clear the
+// entire pit for the last chord, down to the exposed voice on its left.
+fn round(mut s: Score) {
+    for i in 0..6 {
+        let seat = timing.solo(i.to_u32())
+        for j in 0..14 {
+            let t = timing.part(i.to_u32(), j.to_u32())
+            let solo = t.at >= 92.0
+            s.note(CHOIR, t.at, t.span, t.key, if solo { 0.159 } else { 0.096 }, seat.pan, seat.vowel)
+            if !solo { s.note(PIANO, t.at + 0.026, t.span + 0.45, t.key + 12.0, 0.043, seat.pan, 0.23) }
+        }
+    }
+    for i in 0..4 {
+        let root = timing.ROOTS[i]
+        for j in 0..6 {
+            let at = (64 + 6 * i + j).to_f64()
+            if j % 2 == 0 {
+                s.note(BASS, at, 1.41, root - 12.0 + (if j == 2 { 7.0 } else { 0.0 }), 0.127, 0.03, 0.29)
+            }
+            s.note(BRUSH, at + 0.6, 0.39, 86.0, 0.043, ((j % 2).to_f64() - 0.5) * 0.79, 0.27)
+            if j % 2 == 1 { s.note(PIZZ, at, 0.872, root + 19.0, 0.074, 0.43, 0.58) }
+            else { s.foot(at, 0.109, 33.0, 0.19) }
+        }
+    }
+    let run: [f64; 8] = [50.0, 57.0, 62.0, 66.0, 69.0, 74.0, 78.0, 81.0]
+    for i in 0..run.len {
+        s.note(PIANO, 88.0 + i.to_f64() * 0.467, 1.3, run[i], 0.078, 0.73 * std.f64.sin(i.to_f64()), 0.32)
+    }
+    s.puff(91.21, 0.789, 0.118, 0.09)
+}
+
+// On “Mine”, the skips in the round turn into a single heartbeat.
+fn heartbeat(mut s: Score) {
+    let intervals: [f64; 8] = [24.0, 31.0, 36.0, 37.0, 31.0, 36.0, 42.0, 37.0]
+    for i in 0..5 {
+        let b = 99.0 + 4.0 * i.to_f64()
+        let k = 31.0 + i.to_f64()
+        let tension = 0.68 + i.to_f64() * 0.079
+        let climb = 0.7 + 0.5 * tension
+        for j in 0..4 {
+            let on = b + j.to_f64()
+            if on >= 118.0 { break }
+            let back = j % 2 == 1
+            s.foot(on, (if back { 0.153 } else { 0.223 }) * climb, if back { 33.0 } else { 29.0 }, 0.44 + 0.51 * tension)
+            s.foot(on + 0.33, 0.099 * climb, 35.0, 0.55)
+            if back { s.note(SNARE, on, 0.92, 54.0, 0.098 + 0.053 * tension, 0.03, 0.46) }
+            s.note(BRUSH, on + 0.49, 0.57, 87.0, 0.088, 0.36 * (j.to_f64() - 1.5), 0.54)
+        }
+        let voices: [f64; 4] = [k + 24.0, k + 31.0, k + 36.0, k + 37.0]
+        s.chord(BOW, b, 4.83, voices, 0.069 * climb, 0.33 + 0.59 * tension, 0.76)
+        for j in 0..3 {
+            let hit = b + j.to_f64() * 1.5
+            s.note(BRASS, hit, if j == 0 { 1.6 } else { 0.95 }, if j == 2 { k + 12.0 } else { k }, 0.105 * climb, -0.03, tension)
+            s.note(BASS, hit, 0.81, k + 12.0, 0.106 * climb, 0.09, 0.53)
+        }
+        for j in 0..16 {
+            let beat = b + j.to_f64() / 4.0
+            if beat >= 118.0 { break }
+            let lift = j % 8 == 0 || j % 8 == 3 || j % 8 == 6
+            let pitch = k + intervals[j % 8] + (if j % 3 == 1 { 12.0 } else { 0.0 })
+            let side = 0.46 * std.f64.sin(beat * 2.1)
+            let hit = beat + s.random() * 0.018
+            s.note(PIZZ, hit, 0.67, pitch, (if lift { 0.094 } else { 0.056 }) * climb, side, 0.55 + 0.39 * tension)
+            if lift { s.note(PIANO, beat, 1.4, pitch - 12.0, 0.06, -side, 0.68) }
+        }
+        if b < 115.0 {
+            s.glide(VALVE, b + 0.12, 2.14, k + 34.0, 0.063, 0.6, 0.51, k + 23.0)
+            s.glide(VALVE, b + 2.66, 1.51, k + 29.0, 0.063, -0.56, 0.59, k + 42.0)
+        }
+    }
+    let accents: [f64; 3] = [99.0, 107.0, 114.0]
+    for beat in accents {
+        s.puff(beat - 1.25, 1.25, 0.196, -0.38)
+        s.foot(beat, 0.26, 25.0, 0.22)
+        s.glide(VALVE, beat, 1.69, 56.0, 0.16, 0.08, 0.7, 32.0)
+    }
+}
+
+// The last two chords of “Speak. It changes.” collapse into unison.
+fn unison(mut s: Score) {
+    for i in 0..7 {
+        let j = i.to_f64()
+        let x = j / 3.0 - 1.0
+        s.glide(CHOIR, 98.96 + j * 0.11, 11.92, 50.0 + j * 2.0, 0.10, x * 0.83, 0.8, 56.0 + j * 2.0)
+        s.glide(CHOIR, 106.7 + j * 0.04, 13.04, 54.0 + j * 2.0, 0.119, x * 0.84, 1.0, 62.0 + x * 0.09)
+        s.glide(METAL, 102.0 + j, 16.4 - j, 51.0 + j * 3.0, 0.046, x * 0.8, 0.82, 86.0 + x * 0.11)
+    }
+    let low: [f64; 3] = [31.0, 43.0, 50.0]
+    let lower: [f64; 4] = [26.0, 38.0, 45.0, 50.0]
+    let high: [f64; 4] = [62.0, 69.0, 74.0, 86.0]
+    s.chord(BRASS, 107.0, 1.99, low, 0.123, 0.77, 0.76)
+    s.chord(BRASS, 113.75, 5.0, lower, 0.144, 0.94, 0.76)
+    s.chord(BOW, 113.49, 7.2, high, 0.128, 0.9, 0.76)
+    s.puff(114.0, 4.0, 0.154, 0.16)
+
+    // The loose hinges turn past the left ear and seat on “God”.
+    s.glide(METAL, 43.28, 2.89, 73.0, 0.061, 0.38, 0.74, 56.0)
+    s.glide(VALVE, 44.04, 2.41, 52.0, 0.044, -0.39, 0.41, 43.0)
+    s.note(BRUSH, 48.28, 1.52, 72.0, 0.043, -0.29, 0.53)
+    s.note(PIZZ, 49.807, 0.593, 59.0, 0.17, 0.12, 0.96)
+    s.note(PIANO, 49.874, 1.917, 83.0, 0.103, 0.34, 0.53)
+    s.note(PIZZ, 50.052, 0.57, 71.0, 0.091, 0.59, 0.53)
+
+    // The key on the left opens a little late. Ceramic attack, then a
+    // baritone G on “Speak” and D on “changes”. Close the lid on D6.
+    s.glide(VALVE, 103.12, 2.17, 46.0, 0.084, -0.58, 0.81, 64.0)
+    s.note(PIZZ, 105.87, 0.61, 79.0, 0.088, -0.49, 0.81)
+    s.glide(CHOIR, 107.54, 2.53, 43.0, 0.108, -0.52, 0.88, 50.0)
+    s.glide(CHOIR, 113.437, 3.78, 50.0, 0.115, -0.54, 0.93, 38.0)
+    s.note(PIANO, 117.63, 0.37, 86.0, 0.126, -0.47, 0.53)
+}
+
+// A buffer catches on the last word. It skips first in halves, then
+// quarters, then comes back as the rhythm of the multiplication.
+fn multiply(mut s: Score) {
+    let skips: [f64; 7] = [0.0, 0.41, 0.72, 0.87, 1.02, 1.125, 1.23]
+    for j in 0..skips.len {
+        let at = 118.0 + skips[j]
+        s.glide(VALVE, at, 0.111, 64.0 - j.to_f64() * 2.0, 0.119, if j % 2 == 1 { 0.57 } else { -0.53 }, 0.81, 40.0)
+        s.note(PIANO, at, 0.185, 74.0, 0.087, -0.14, 0.91)
+    }
+    s.glide(METAL, 118.038, 1.38, 74.0, 0.11, 0.5, 0.77, 33.0)
+    let accents: [f64; 6] = [125.0, 130.0, 135.0, 141.25, 148.5, 157.0]
+    for at in accents {
+        s.puff(at - 0.826, 0.81, 0.145, -0.38)
+        s.foot(at, 0.218, 26.0, 0.24)
+        s.glide(METAL, at, 0.92, 77.0, 0.08, 0.62, 0.72, 39.0)
+    }
+
+    // Pull the same four intervals out of the keys one octave at a
+    // time. The timpani are the sound of the ridges coming up.
+    let bars: [f64; 14] = [124.0, 130.0, 135.0, 141.25, 148.5, 153.0, 157.0, 162.0, 166.0, 170.0, 174.0, 178.0, 182.0, 186.0]
+    let roots: [f64; 13] = [26.0, 23.0, 19.0, 26.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0]
+    for j in 0..roots.len {
+        let b = bars[j]
+        let root = roots[j]
+        let wet = std.f64.min(1.0, j.to_f64() / 8.0)
+        let span = bars[j + 1] - b
+        let stack: [f64; 5] = [root + 24.0, root + 31.0, root + 40.0, root + 47.0, root + 50.0]
+        s.chord(BOW, b, span + 0.5, stack, 0.044 + 0.036 * wet, 0.19 + 0.6 * wet, 0.76)
+        s.note(BRASS, b, span, root, 0.076 + 0.056 * wet, 0.047, 0.17 + 0.62 * wet)
+        if j >= 2 { s.chord(CHOIR, b + 0.06, span + 0.29, stack, 0.048 + 0.045 * wet, 0.31 + 0.67 * wet, 0.94) }
+        let step = if j < 2 { 0.75 } else if j < 6 { 0.5 } else { 0.25 }
+        let n: u64 = 0
+        while n.to_f64() * step < span - 0.07 {
+            let at = b + n.to_f64() * step
+            let pan = std.f64.sin(n.to_f64() * 1.586 + 2.3 * j.to_f64()) * 0.86
+            let pitch = stack[n % 5] + (if n % 3 == 1 { 12.0 } else { 0.0 })
+            s.note(PIZZ, at, 0.567, pitch, 0.048 + 0.041 * wet, pan, 0.37 + 0.5 * wet)
+            if n % 3 == 0 { s.note(PIANO, at, 1.1, pitch - 12.0, 0.076, -pan, 0.4 + 0.51 * wet) }
+            if j >= 3 && n % 4 == 0 {
+                s.foot(at, 0.205, 29.0, 0.64)
+                s.note(BASS, at, 0.94, root + 12.0, 0.113, 0.061, 0.48)
+            }
+            if j > 4 && n % 4 == 2 { s.note(SNARE, at, 0.744, 57.0, 0.075 + 0.044 * wet, pan * 0.37, 0.57) }
+            if j >= 8 && n % 2 == 1 { s.note(BRUSH, at, 0.29, 92.0, 0.076, pan, 0.73) }
+            n += 1
+        }
+    }
+    for i in 0..8 {
+        let j = i.to_f64()
+        let at = 165.0 + j * 0.31
+        let pan = (j / 7.0 - 0.5) * 1.61
+        s.glide(METAL, at, 186.0 - at, 38.0 + j * 4.0, 0.064, pan, 0.53, 98.0 - j * 2.0)
+        s.glide(CHOIR, at + 5.0, 181.0 - at, 57.0 + 3.0 * j, 0.085, -pan, 0.94, 62.0 + (j - 3.5) * 0.026)
+    }
+    s.puff(182.0, 4.0, 0.163, -0.42)
+    s.note(PIANO, 185.38, 0.62, 86.0, 0.141, 0.37, 0.83)
+}
+
+fn compose(mut s: Score) -> bool {
+    count_in(mut s)
+    quartet(mut s)
+    orbit(mut s)
+    round(mut s)
+    heartbeat(mut s)
+    unison(mut s)
+    multiply(mut s)
+    s.count <= s.notes.len
+}

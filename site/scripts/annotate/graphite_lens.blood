@@ -1,0 +1,64 @@
+// The five registration pins transfer a drawing to the solid head.
+// The board already applies roll. Here we turn, nod, then apply the
+// small lens magnification on the curved shell.
+namespace graphite
+
+copy struct Lens {
+    stretch: f64, sx: f64, pitch: f64, nod: f64, yaw: f64, turn: f64,
+    width: f64, taper: f64, x0: f64, y0: f64
+}
+
+fn lens(stretch: f64, pitch: f64, turn: f64, width: f64, taper: f64, x0: f64, y0: f64) -> Lens {
+    Lens { stretch, sx: sqrt(stretch), pitch: sin(pitch), nod: cos(pitch),
+           yaw: sin(turn), turn: cos(turn), width, taper, x0, y0 }
+}
+
+fn Lens.pin(l: Lens, x: f64, y: f64, stand: f64) -> Point {
+    let w = l.width*(1.0-l.taper*y)
+    let z = 0.853*(1.0-0.073*y)*sqrt(std.f64.max(0.001, 1.0-sq(x/w)-y*y)) + stand
+    let u = l.turn*x/l.sx + l.yaw*z
+    let v = l.turn*z - l.yaw*x/l.sx
+    let h = y*l.stretch
+    let k = 100.0/(1.0-0.111*(l.nod*v-l.pitch*h))
+    point(k*u*l.sx-l.x0, k*(l.nod*h+l.pitch*v)/l.stretch-l.y0)
+}
+
+// One marshalling layout for both expressions. The fields match
+// expression() in graphite.js, independent of the rig's storage.
+const FIELDS: u64 = 48
+copy struct Face {
+    x: f64, y: f64, r: f64, width: f64, taper: f64, stretch: f64, roll: f64,
+    spacing: f64, turn: f64, pitch: f64, gx: f64, gy: f64, pupil: f64, eyes: f64,
+    left: f64, right: f64, squint: f64, brow_l: f64, brow_r: f64,
+    angle_l: f64, angle_r: f64, arch_l: f64, arch_r: f64, open: f64,
+    wide: f64, round: f64, smile: f64, smirk: f64, flush: f64, solid: f64,
+    opacity: f64, pencil: f64, brows: f64, live: f64, role: f64, watch: f64,
+    shades: f64, song: f64, slant: f64, load: f64, released: bool,
+    dip: Wave, red: f64, green: f64, blue: f64
+}
+
+copy struct Wave { solid: f64, y: f64, m: f64, b: f64, c: f64 }
+
+fn face(a: [f64]) -> Face {
+    Face {
+        x: a[0], y: a[1], r: a[2], width: a[3], taper: a[4], stretch: a[5], roll: a[6],
+        spacing: a[7], turn: a[8], pitch: a[9], gx: a[10], gy: a[11], pupil: a[12], eyes: a[13],
+        left: a[14], right: a[15], squint: a[16], brow_l: a[17], brow_r: a[18],
+        angle_l: a[19], angle_r: a[20], arch_l: a[21], arch_r: a[22], open: easing.unit(a[23]),
+        wide: a[24], round: a[25], smile: a[26], smirk: a[27], flush: a[28], solid: a[29],
+        opacity: a[30], pencil: a[31], brows: a[32], live: a[33], role: a[34], watch: a[35],
+        shades: a[36], song: a[37], slant: a[38], load: a[39], released: a[40] != 0.0,
+        dip: Wave { solid: a[29], y: a[41], m: a[42], b: a[43], c: a[44] },
+        red: a[45], green: a[46], blue: a[47]
+    }
+}
+
+copy struct Expression { closed: f64, angle: f64, brow: f64, arch: f64 }
+
+fn Face.eye(a: Face, side: f64) -> Expression {
+    if side < 0.0 {
+        return Expression { closed: easing.unit(a.left), angle: a.angle_l, brow: a.brow_l, arch: a.arch_l }
+    }
+    let closed = if side == 0.0 { easing.unit(1.0-a.watch) } else { easing.unit(a.right) }
+    Expression { closed, angle: a.angle_r, brow: a.brow_r, arch: a.arch_r }
+}

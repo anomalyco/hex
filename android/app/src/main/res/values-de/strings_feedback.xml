@@ -1,0 +1,37 @@
+<resources>
+    <!-- Send feedback (German). -->
+    <string name="feedback_send_feedback">Feedback senden</string>
+    <string name="feedback_problem">Problem</string>
+    <string name="feedback_idea">Idee</string>
+    <string name="feedback_question">Frage</string>
+    <string name="feedback_other">Sonstiges</string>
+    <string name="feedback_subject">Betreff (optional)</string>
+    <string name="feedback_message">Was ist passiert, oder was wünschst du dir?</string>
+    <string name="feedback_count">%1$s von %2$s Zeichen</string>
+    <string name="feedback_pictures">Bilder</string>
+    <string name="feedback_add">Hinzufügen</string>
+    <string name="feedback_add_picture">Bild hinzufügen</string>
+    <string name="feedback_picture">Bild %1$d</string>
+    <string name="feedback_remove_picture">Bild %1$d entfernen</string>
+    <string name="feedback_window_note">Das erste Bild zeigt Hex so, wie es war, als du dies geöffnet hast. Ein Diktat auf der Startseite ist darin ausgeblendet.</string>
+    <string name="feedback_picture_unreadable">Dieses Bild konnte nicht geöffnet werden.</string>
+    <string name="feedback_email">E-Mail-Adresse für eine Antwort (optional)</string>
+    <string name="feedback_sends_email">Wenn du auf Senden tippst, sendet Hex deine Nachricht, die Bilder oben, deine E-Mail-Adresse, die Version von Hex sowie Sprache und Sprachmodell, mit denen es diktiert, Modell, Android-Version und Sprache deines Telefons, den Bildschirm, von dem aus du dies geöffnet hast, und eine zufällige Installations-ID, die deine Berichte zusammenhält, an das Feedback-Postfach von Anomaly (Bellhop). Nichts, was du anderswo diktierst oder tippst, wird gesendet.</string>
+    <string name="feedback_sends_anonymous">Wenn du auf Senden tippst, sendet Hex deine Nachricht, die Bilder oben, die Version von Hex sowie Sprache und Sprachmodell, mit denen es diktiert, Modell, Android-Version und Sprache deines Telefons und den Bildschirm, von dem aus du dies geöffnet hast, an das Feedback-Postfach von Anomaly (Bellhop). Ohne E-Mail-Adresse ist es anonym: Es wird keine Installations-ID gesendet, und es kann nicht beantwortet werden. Nichts, was du anderswo diktierst oder tippst, wird gesendet.</string>
+    <string name="feedback_send">Senden</string>
+    <string name="feedback_sending">Wird gesendet… %1$d%%</string>
+    <string name="feedback_retrying">Wird gesendet… neuer Versuch</string>
+    <string name="feedback_message_too_long">Die Nachricht ist zu lang. Bleib unter 20.000 Zeichen.</string>
+    <string name="feedback_pictures_too_large">Die Bilder sind zusammen zu groß. Entferne eines und versuch es noch einmal.</string>
+    <string name="feedback_invalid_email">Diese E-Mail-Adresse sieht nicht richtig aus. Korrigiere sie oder lösche sie, um ohne zu senden.</string>
+    <string name="feedback_offline">Senden fehlgeschlagen: Dein Telefon scheint offline zu sein. Deine Nachricht ist noch da; versuch es noch einmal, wenn du verbunden bist.</string>
+    <string name="feedback_too_large">Das ist zu groß zum Senden. Entferne ein Bild oder füge ein kleineres hinzu und versuch es noch einmal.</string>
+    <string name="feedback_unsupported_image">Eines der Bilder konnte nicht gelesen werden. Entferne es und versuch es noch einmal.</string>
+    <string name="feedback_try_later">Gerade zu viele Berichte. Versuch es in einer Weile noch einmal.</string>
+    <string name="feedback_unavailable">Feedback ist in dieser Version von Hex nicht verfügbar.</string>
+    <string name="feedback_failed">Dein Feedback konnte nicht gesendet werden. Versuch es in einer Weile noch einmal.</string>
+    <string name="feedback_thanks_title">Danke für dein Feedback</string>
+    <string name="feedback_thanks_email">Es ist beim Hex-Team. Wenn es antwortet, bekommst du eine E-Mail an %1$s und musst deine Adresse einmal über diese E-Mail bestätigen. Bisher wurde noch nichts gemailt.</string>
+    <string name="feedback_thanks_anonymous">Es ist beim Hex-Team. Du hast keine E-Mail-Adresse angegeben, daher wurde es anonym gesendet und kann nicht beantwortet werden.</string>
+    <string name="feedback_thanks">Es ist beim Hex-Team.</string>
+</resources>

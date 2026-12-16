@@ -1,0 +1,112 @@
+// The software globe. Bake the atlas address, terminator and rim once.
+// A turn only shifts the longitude lookup, at one tick per map column.
+namespace studio
+
+const set_pixels: u64 = 448 * 448
+const set_tissue_bytes: u64 = 512 * 512 * 4
+
+@export("hex_set_globe")
+@budget(max_heap_allocs = 0)
+fn set_globe(mut disk: [u8], mut places: [u32], mut lighting: [f32]) -> u32 {
+    if disk.len < 4 * set_pixels || places.len < set_pixels || lighting.len < 2 * set_pixels { return 1 }
+    for i in 0..set_pixels {
+        let x = ((i % 448).to_f64() + 0.5) / 224.0 - 1.0
+        let y = ((i / 448).to_f64() + 0.5) / 224.0 - 1.0
+        let d = 1.0 - x * x - y * y
+        let alpha = set_byte(255.0 * easing.unit(d * 117.0))
+        disk[4*i+3] = alpha
+        if alpha == 0 { continue }
+        let z = d.sqrt()
+        let u = 0.951*x - 0.31*y
+        let v = 0.31*x + 0.951*y
+        let polar = 0.975*v - 0.222*z
+        let lat = if polar.abs() > 1.0 { 0 } else { (256.0 + 163.0 * polar.asin()).floor().to_u32() }
+        let lon = (512.0 + 163.0 * std.f64.atan2(u, 0.222*v + 0.975*z)).floor().to_u32()
+        places[i] = (lat << 10) | (lon & 1023)
+        lighting[2*i] = (-0.79*x - 0.43*y + 0.418*z).to_f32()
+        lighting[2*i+1] = (1.0 - z).pow(2.17).to_f32()
+    }
+    0
+}
+
+// The three drawing parameters are followed by the last printed meridian
+// and material. 0: invisible, 1: reuse the image, 2: upload a new disk.
+@export("hex_set_world")
+@budget(max_heap_allocs = 0)
+fn set_world(mut view: [f64], mut disk: [u8], places: [u32], lighting: [f32],
+             coast: [u8], relief: [u8], r: f64, opacity: f64, live: f64, spin: f64) -> u32 {
+    if view.len < 5 || r < 0.1 || opacity <= 0.0 { return 0 }
+    let wet = easing.unit((live - 0.136) * 1.48)
+    view[0] = r / 100.0
+    view[1] = opacity * (1.0 - wet)
+    view[2] = opacity * wet
+    if wet == 1.0 || coast.len < 1024 * 512 * 4 || disk.len < 4 * set_pixels ||
+       places.len < set_pixels || lighting.len < 2 * set_pixels || !spin.is_finite() { return 1 }
+    let step = (1024.0 * spin + 0.5).floor()
+    let material: f64 = if relief.len >= set_tissue_bytes { 2.0 } else { 1.0 }
+    if view[3] == step && view[4] == material { return 1 }
+    view[3] = step
+    view[4] = material
+    let shift = (step - 1024.0 * (step / 1024.0).floor()).to_u64()
+    for i in 0..set_pixels {
+        let j = 4 * i
+        if disk[j+3] == 0 { continue }
+        let loc = places[i].to_u64()
+        let col = (loc + shift) & 1023
+        let row = (loc >> 10) & 511
+        let land = coast[4 * (row * 1024 + col)].to_f64() / 255.0
+        let q = 4 * (((row * 3 & 511) << 9) + (col * 2 & 511))
+        let air = lighting[2*i+1].to_f64()
+        let weather = if material == 2.0 { relief[q].to_f64() / 255.0 } else { 0.52 }
+        let cloud = easing.unit((weather - 0.576) * 4.1)
+        let terrain = if material == 2.0 { relief[(q*3 + 83) & 1048575].to_f64() / 252.0 } else { 0.41 }
+        let lat = (row.to_f64() - 256.0).abs()
+        let ice = easing.unit((lat + 11.0*weather - 198.0) / 32.0)
+        let dust = easing.unit(1.0 - (lat - 67.0).abs() / 25.0) * land
+        let shine = lighting[2*i].to_f64()
+        let day = easing.unit(shine*4.0 + 0.52)
+        let sun = day * (0.406 + 0.79*easing.unit(shine))
+        let cities = (1.0 - day) * land * easing.unit(6.0*(terrain - 0.66))
+        let white = sun * (196.0*cloud + 172.0*ice)
+        let diffuse = sun * (1.0 - 0.922*cloud) * (0.74 + 0.487*terrain)
+        disk[j] = set_byte(7.0 + white + diffuse*(7.0 + land*61.0 + 113.0*dust) + 34.0*air + 229.0*cities)
+        disk[j+1] = set_byte(10.0 + white + diffuse*(62.0 + land*26.0 + 31.0*dust) + 92.0*air + 147.0*cities)
+        disk[j+2] = set_byte(24.0 + white + diffuse*(124.0 - 93.0*land) + 191.0*air + 42.0*cities)
+    }
+    2
+}
+
+// Print the red envelope from the same height, capillary and normal
+// channels as the material under WebGL.
+@export("hex_set_skin")
+@budget(max_heap_allocs = 0)
+fn set_skin(mut out: [u8], pixels: [u8]) -> u32 {
+    if out.len < set_tissue_bytes || pixels.len < set_tissue_bytes { return 1 }
+    for j in 0..set_tissue_bytes / 4 {
+        let i = j * 4
+        let x = ((j % 512).to_f64() - 256.0) / 218.0
+        let y = ((j / 512).to_f64() - 256.0) / 218.0
+        let h = pixels[i].to_f64() / 255.0 - 0.5
+        let thread = pixels[i+1].to_f64() / 255.0
+        let d = 1.0 - x*x - y*y + 0.27*h
+        if d < 0.0 {
+            out[i] = 0
+            out[i+1] = 0
+            out[i+2] = 0
+            out[i+3] = 0
+            continue
+        }
+        let edge = 1.0 - d.sqrt()
+        let key = easing.unit(0.416 - 0.481*x - 0.336*y)
+        let soft = easing.unit(2.4*h + 0.6)
+        let u = x + 0.51 + (pixels[i+2].to_f64() - 128.0)*0.002
+        let v = y + 0.53 + (pixels[i+3].to_f64() - 128.0)*0.002
+        let bright = easing.unit(1.0 - (u*u + v*v).sqrt()*1.72)
+        let shine = 174.0*set_sq(set_sq(bright))*bright + 92.0*set_sq(set_sq(edge))*easing.unit(edge)
+        out[i] = set_byte(37.0 + (68.0 + 66.0*soft)*key + 164.0*set_sq(set_sq(edge)) + shine - 27.0*thread)
+        out[i+1] = set_byte(2.0 + shine*0.857 + 6.0*soft)
+        out[i+2] = set_byte(5.0 + shine*0.77 + 11.0*soft)
+        out[i+3] = set_byte(255.0*easing.unit(d*47.0))
+    }
+    0
+}

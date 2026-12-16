@@ -15,13 +15,14 @@ use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSSize, NSString};
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{menu_label as label, tr, tr_fill};
-use crate::desktop::tray_menu::ModelMenuEntry;
-use crate::transcription::models::{MODELS, TranscriptionModelId};
-use crate::transcription::preparation::PreparationStatus;
+use crate::transcription::models::TranscriptionModelId;
 
 mod dictate;
+mod model_menu;
 mod vocabulary_menu;
 
+use model_menu::model_from_tag;
+pub use model_menu::update_transcription;
 use vocabulary_menu::refresh_vocabulary;
 
 const IDLE_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-idle@2x.png");
@@ -637,7 +638,10 @@ struct StatusItemController {
     update_title: RefCell<String>,
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
-    model_items: Vec<(TranscriptionModelId, Retained<NSMenuItem>)>,
+    /// The Speech Model submenu and its model items, by tag
+    /// (`model_menu::update_transcription` rebuilds them).
+    models_menu: Retained<NSMenu>,
+    model_items: RefCell<Vec<(TranscriptionModelId, Retained<NSMenuItem>)>>,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -676,23 +680,6 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
-    let model_items = MODELS
-        .iter()
-        .enumerate()
-        .filter(|(_, model)| model.available())
-        .map(|(index, model)| {
-            let item = add_item(
-                &models,
-                &target,
-                model.name.as_ref(),
-                sel!(selectModel:),
-                mtm,
-            );
-            item.setTag(index as isize);
-            item.setHidden(true);
-            (model.id, item)
-        })
-        .collect();
     let model_empty = add_item(&models, &target, &no_models(), sel!(openModels:), mtm);
     model_empty.setEnabled(false);
     models.addItem(&NSMenuItem::separatorItem(mtm));
@@ -830,7 +817,8 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             update_title: RefCell::new(Row::Update.title().unwrap_or_default()),
             _menu: menu,
             target,
-            model_items,
+            models_menu: models,
+            model_items: RefCell::new(Vec::new()),
             model_empty,
             model_preparing,
             model_cancel,
@@ -892,45 +880,8 @@ fn add_item(
     item
 }
 
-fn model_from_tag(tag: isize) -> Option<TranscriptionModelId> {
-    MODELS
-        .get(usize::try_from(tag).ok()?)
-        .filter(|model| model.available())
-        .map(|model| model.id)
-}
-
 pub fn installed() -> bool {
     STATUS_ITEM.with(|controller| controller.borrow().is_some())
-}
-
-pub fn update_transcription(entries: &[ModelMenuEntry], status: &PreparationStatus) {
-    STATUS_ITEM.with(|controller| {
-        let controller = controller.borrow();
-        let Some(controller) = controller.as_ref() else {
-            return;
-        };
-        for (model, item) in &controller.model_items {
-            let entry = entries.iter().find(|entry| entry.model == *model);
-            item.setHidden(entry.is_none());
-            if let Some(entry) = entry {
-                item.setTitle(&NSString::from_str(&entry.title));
-                item.setState(if entry.selected { 1 } else { 0 });
-                item.setEnabled(entry.enabled);
-            }
-        }
-        controller.model_empty.setHidden(!entries.is_empty());
-        controller.model_preparing.setHidden(status.model.is_none());
-        controller.model_cancel.setHidden(status.model.is_none());
-        if let Some(model) = status.model {
-            controller
-                .model_preparing
-                .setTitle(&NSString::from_str(&tr_fill(
-                    "Preparing {}…",
-                    &crate::transcription::models::definition(model).name,
-                )));
-        }
-        controller.model_error.setHidden(status.error.is_none());
-    });
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -1808,18 +1759,6 @@ mod tests {
         );
         assert_eq!(add_vocabulary_term(), "Add Term…");
         assert_eq!(open_vocabulary(), "Open Vocabulary…");
-    }
-
-    #[test]
-    fn menu_tags_only_resolve_available_catalog_models() {
-        assert_eq!(model_from_tag(-1), None);
-        assert_eq!(model_from_tag(MODELS.len() as isize), None);
-        for (index, model) in MODELS.iter().enumerate() {
-            assert_eq!(
-                model_from_tag(index as isize),
-                model.available().then_some(model.id)
-            );
-        }
     }
 
     #[test]

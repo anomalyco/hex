@@ -1,0 +1,269 @@
+// The pen selects this printing of the page, then all of its copies.
+// The host becomes the sun; his grin travels down to the last flower.
+namespace closing
+
+priv const LIKENESS: f64 = 135.0
+priv const SUN: f64 = 141.25
+priv const PEAKS: f64 = 148.5
+priv const GRASS: f64 = 157.0
+
+// Revisions picked by hand land on a settled composition.
+priv fn manual(page: u32) -> f64 {
+    if (page & marks.MINE) == 0 { return -60.0 }
+    if (page & marks.GRASS) != 0 { return GRASS + 4.57 }
+    if (page & marks.MOUNTAINS) != 0 { return PEAKS + 4.57 }
+    if (page & marks.SUN) != 0 { return SUN + 4.57 }
+    if (page & marks.LIKENESS) != 0 { return LIKENESS + 4.57 }
+    -60.0
+}
+
+fn clock(mut f: [f64], page: u32, playing: bool, ms: f64) -> bool {
+    if (page & marks.RETRO) != 0 { return false }
+    let cut = timing.cut()
+    let b = if playing { timing.beat_at(std.f64.min(ms, cut)) } else { manual(page) }
+    let after = if playing { ms - cut } else { -1.0 }
+    if b < 118.0 || after >= timing.DISMISSAL { return false }
+    f[0] = b
+    f[1] = after
+    true
+}
+
+// Under reduced motion we hold each shot until its subject changes.
+// Before the first edit the browser uses no token; outside the show, -1.
+priv const SHOTS: [f64; 12] = [
+    timing.SELECT_START, 128.21, 129.64, 132.0, LIKENESS, SUN, PEAKS, GRASS, 160.02, 164.0, 166.52, 176.0,
+]
+priv const CODA: [f64; 8] = [
+    240.0, 6300.0, 7000.0, timing.CLUTCH - 415.0, timing.CLUTCH + 878.0,
+    timing.CLUTCH + 1471.0, timing.BURST + 620.0, timing.DISMISSAL - 1003.0,
+]
+
+fn still_frame(ms: f64) -> f64 {
+    let cut = timing.cut()
+    if ms >= cut + timing.DISMISSAL { return -1.0 }
+    if ms >= cut {
+        for i in 0..8 {
+            let at = CODA[7-i]
+            if ms - cut >= at { return at }
+        }
+        return 1.0
+    }
+    let b = timing.beat_at(ms)
+    for i in 0..12 {
+        let at = SHOTS[11-i]
+        if b >= at { return at }
+    }
+    0.0
+}
+
+fn curl(mut out: [f64], count: u64) {
+    for i in 0..count {
+        let u = 2.0 * i.to_f64() / (count - 1).to_f64() - 1.0
+        out[2*i] = 0.21 * (0.53 - u * u)
+        out[2*i+1] = -9.0 * u
+    }
+}
+
+copy struct Vista { w: f64, h: f64, k: f64, narrow: bool, x: f64, y: f64, r: f64 }
+copy struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+// Let the wrist cover the actual distance. Even a large screen should
+// expand smoothly while the page folds up behind the pen.
+priv fn marquee(mut f: [f64], v: Vista, q: Box, b: f64, still: bool) {
+    f[33] = 0.0
+    if b >= 134.97 { return }
+    // At this tempo 248 px/beat leaves room for the glide ramps without
+    // changing the selection by more than 12 px per 60 Hz frame. A wide
+    // page borrows time from the pickup instead of snapping to full size.
+    let width = 2.0 * std.f64.max(q.w, q.h) / v.k + 14.0
+    let reach = std.f64.max(v.w - 2.0 * q.w, v.h - 2.0 * q.h) / v.k - 26.0
+    let first = std.f64.max(1.36,width / 248.0)
+    let across = std.f64.max(1.86,reach / 248.0)
+    let lift = timing.SELECT_LIFT
+    let turn = std.f64.min(126.86,lift - across - 0.07)
+    let down = if still { timing.SELECT_START }
+        else { std.f64.max(121.37,std.f64.min(timing.SELECT_START,turn-first-0.38)) }
+    if b <= down { return }
+    let touch = if still { 1.0 } else { easing.smooth((b-down)/0.36) }
+    let open = if still { 1.0 } else { easing.glide(b-down, first) }
+    let all = if still { flag(b > 128.0) } else { easing.glide(b-std.f64.max(turn,down+first),across) }
+    let whole = if still { 0.0 } else { easing.glide(b - 130.19, 1.36) }
+    let left = easing.mix(q.x - q.w - 7.0 * v.k, 6.0 * v.k, all)
+    let top = easing.mix(q.y - q.h - 7.0 * v.k, 6.0 * v.k, all)
+    let right = easing.mix(q.x + q.w + 7.0 * v.k, v.w - 6.0 * v.k, all)
+    let bottom = easing.mix(q.y + q.h + 7.0 * v.k, v.h - 6.0 * v.k, all)
+    let x = easing.mix(left, right, open) / v.k
+    let y = easing.mix(top, bottom, open) / v.k
+    f[33] = if still { 1.0 } else { 2.0 }
+    f[34] = left / v.k
+    f[35] = top / v.k
+    f[36] = x - f[34]
+    f[37] = y - f[35]
+    f[38] = touch * (1.0 - 0.49 * whole) * (1.0 - easing.glide(b - 133.97, 1.0))
+    f[39] = x
+    f[40] = y
+    f[41] = 1.0 - easing.glide(b - lift + 0.19, 0.167)
+    f[42] = touch
+    f[43] = flag(b <= lift)
+}
+
+priv const SKIPS: [f64; 16] = [
+    118.0, 118.72, 119.231, 124.88, 128.13, 130.44, 135.03, 141.27,
+    148.56, 157.0, 164.34, 168.05, 173.12, 177.3, 181.14, 183.16,
+]
+
+priv fn rift(b: f64, surge: f64, fade: f64) -> f64 {
+    let fault = 0.0
+    for at in SKIPS {
+        let age = b - at
+        if age >= 0.0 && age < 1.09 {
+            let u = 1.0 - age / 1.09
+            fault = std.f64.max(fault, u * u * u)
+        }
+    }
+    std.f64.min(1.0, fault + 0.397 * surge + 0.58 * (fade * std.f64.PI).sin())
+}
+
+// 0: original, 1: I speak, 2: you smile, 3: he smiles.
+priv fn decree(day: f64, fade: f64, b: f64, after: f64) -> f64 {
+    if day == 0.0 || fade >= 0.5 { return 0.0 }
+    if after >= timing.CLUTCH - 415.0 { return 3.0 }
+    if b >= 164.0 { 2.0 } else { 1.0 }
+}
+
+const FRAME: u64 = 44
+fn world(mut f: [f64], v: Vista, q: Box, pointer: Point, scroll: f64, pulse: f64, flow: f64, still: bool) {
+    let b = f[0]
+    let after = f[1]
+    let c = Clock { t: b, still }
+    let fade = if still { 0.0 } else { easing.glide(after - timing.DISMISSAL + 391.0, 391.0) }
+    let fold = cue(c, 129.59, 3.85)
+    let grid = cue(c, 129.63, 0.62) * (1.0 - cue(c, LIKENESS, 1.98))
+    let day = cue(c, LIKENESS, 2.45)
+    let joy = cue(c, 166.52, 4.44)
+    let surge = if still { 0.0 } else { cue(c, 169.0, 8.42) * (1.0 - cue(c, 183.05, 2.95)) }
+    let focus = (if still { flag(after > 240.0) } else { easing.glide(after - 42.0, 1001.0) }) * (1.0 - fade)
+    let fault = if still { 0.0 } else { rift(b, surge, fade) }
+    let cells = 1.0 + fold * (if still { 2.0 } else { 6.42 })
+    f[2] = day
+    f[3] = grid
+    f[4] = cells
+    f[5] = cue(c, SUN, 2.03)
+    f[6] = cue(c, PEAKS, 4.1)
+    f[7] = cue(c, GRASS, 4.34)
+    f[8] = joy
+    f[9] = fault
+    f[10] = focus
+    f[11] = 1.0 - fade
+    f[12] = surge
+    f[13] = v.x - (if v.narrow { 0.118 * v.w } else { 0.016 * v.w }) * focus
+    f[14] = v.y - (if v.narrow { 0.015 } else { 0.034 }) * v.h * focus
+    f[15] = v.r
+    f[16] = if still { 0.0 } else { pulse }
+    f[17] = if still { 0.0 } else { flow }
+    f[18] = flag(!still && std.f64.is_finite(pointer.x))
+    f[19] = if still { 0.0 } else { easing.unit((b - 166.0) / 19.0) }
+    let px = if std.f64.is_finite(pointer.x) { pointer.x } else { 0.53 * v.w / v.k }
+    let py = if std.f64.is_finite(pointer.y) { pointer.y } else { 0.47 * v.h / v.k }
+    f[20] = px * v.k / v.w
+    f[21] = (py + scroll) * v.k / v.h
+
+    // State of the printing, the page-sized selection and its CSS effects.
+    f[22] = decree(day, fade, b, after)
+    f[23] = if b > 137.55 { 2.0 } else { flag(b > 123.0 && b < 137.55) }
+    let yank = if still { 0.0 } else { easing.glide(after - timing.CLUTCH - 210.0, 1324.0) * (1.0 - easing.glide(after - timing.BURST, 241.0)) }
+    f[24] = if still { 0.0 } else { easing.glide(after - timing.CLUTCH + 912.0, 865.0) * (1.0 - easing.glide(after - timing.BURST - 747.0, 1014.0)) }
+    f[25] = (18.7 * b).sin() * fault * 5.0
+    f[26] = fault * 4.4
+    f[27] = 1.0 / cells
+    // Change the actual heading and navigation in the valley of the
+    // dissolve, while both editions are out of sight.
+    let middle = timing.DISMISSAL - 195.5
+    let ink = if still { 1.0 } else { easing.smooth((after-middle).abs()/195.5) }
+    f[28] = (1.0-grid)*ink
+    f[29] = joy * (1.0 - 0.47 * focus) * (1.0 + 0.318 * surge + 2.21 * yank)
+    f[30] = if b > 176.0 { cue(c, 176.0, 6.8) } else { 0.0 }
+    f[31] = v.w / (2.0 * v.k)
+    f[32] = v.h / (2.0 * v.k)
+    marquee(mut f, v, q, b, still)
+}
+
+// The sun keeps the host's live delivery right through the takeover.
+priv fn sun(mut a: [f64], f: [f64], view: View, c: Clock) {
+    let inhale = cue(c, 156.93, 1.43) * (1.0 - cue(c, 160.02, 1.133))
+    let grin = cue(c, 160.02, 1.88)
+    let demand = cue(c, 164.0, 4.97)
+    let watch = if c.still { flag(f[1] > 0.0) } else { easing.glide(f[1] + 67.0, 667.0) }
+    let echo = f[12] * (0.5 + 0.5 * ((c.t - 170.0) * std.f64.PI).cos())
+    a[SOLID] = 1.0
+    a[SEAT] = 0.0
+    a[LIVE] = 0.0
+    a[FUSE] = 0.0
+    a[WATCH] = 0.0
+    a[BROWS] = 1.0
+    a[DEPTH] = 0.0
+    a[WIDTH] = 0.893
+    a[EYES] = 1.073 + 0.137 * demand
+    a[PUPIL] = 0.887 - 0.43 * demand
+    a[STRETCH] = 1.0
+    a[TURN] = easing.mix(0.26 * (f[20] - 0.75), if view.narrow { 0.192 } else { -0.083 }, watch)
+    a[PITCH] = easing.mix(0.165 * (f[21] - 0.27), 0.15, watch)
+    a[ROLL] = 0.0
+    a[GX] = easing.mix((f[20] - 0.6) * 1.35, if view.narrow { 0.79 } else { -0.44 }, watch)
+    a[GY] = easing.mix((f[21] - 0.36) * 1.17, if view.narrow { 0.49 } else { 0.89 }, watch)
+    a[OPEN] = easing.unit(a[OPEN] * (0.781 + 0.184 * a[ROUND]) + 0.193 * grin + 0.343 * echo - 0.173 * inhale - 0.156 * watch)
+    a[SMILE] = easing.mix(0.16 - 0.389 * inhale, 1.238, grin)
+    a[WIDE] = 0.233 + 0.73 * grin
+    a[SMIRK] = 0.0
+    a[GLINT] = 0.0
+    a[SHADES] = 0.0
+    a[DROP] = 0.13 + 0.03 * echo
+    a[BROW_L] = 0.43 + 0.19 * grin + 0.27 * inhale
+    a[BROW_R] = 0.38 + 0.21 * grin - 0.31 * inhale
+    a[LEFT] = a[LEFT] * 0.38 + 0.073
+    a[RIGHT] = a[RIGHT] * 0.38 + 0.073
+    a[ANGLE_L] = -0.182
+    a[ANGLE_R] = -0.204
+    a[RIM] = 1.0
+    a[KEY] = 1.674
+    a[FLUSH] = 0.0
+    order(mut a, f[1], c.still)
+    if f[2] > 0.0 {
+        a[X] = easing.mix(a[X], (f[13] - view.x) / view.d, f[11])
+        a[Y] = easing.mix(a[Y], (f[14] - view.y) / view.d, f[11])
+        a[R] = easing.mix(a[R], f[15] / view.d, f[11])
+    }
+}
+
+fn cast(f: [f64], mut host: [f64], mut kid: [f64], view: View, still: bool) {
+    sun(mut host, f, view, Clock { t: f[0], still })
+    let lift = f[30]
+    if lift <= 0.0 { return }
+    let after = f[1]
+    let dx = view.w * (if view.narrow { 0.751 } else { 0.626 })
+    let dy = view.h * (if view.narrow { 0.337 } else { 0.649 })
+    kid[X] = easing.mix(kid[X], (dx - view.x) / view.d, lift)
+    kid[Y] = easing.mix(kid[Y], (dy - view.y) / view.d, lift)
+    kid[R] = easing.mix(kid[R], f[15] * (0.089 + 0.713 * f[10]) / view.d, lift)
+    kid[ANGLE_L] = -0.47
+    kid[ANGLE_R] = -0.59
+    kid[SMILE] = -0.536 + 0.48 * easing.glide(after - 7162.0, 344.0)
+    kid[LIVE] = 0.0
+    kid[FUSE] = 0.0
+    kid[WATCH] = 0.0
+    kid[DEPTH] = 0.0
+    kid[BROWS] = 1.0
+    kid[PUPIL] = 0.94
+    kid[WIDTH] = 0.894
+    kid[OPEN] *= 0.897
+    if !still && after > 0.0 {
+        let appeal = easing.glide(after - 3391.0, 163.0) * (1.0 - easing.glide(after - 5095.0, 151.0))
+        let fear = easing.glide(after - 4990.0, 202.0) * (1.0 - easing.glide(after - 7054.0, 317.0))
+        kid[GX] = easing.mix(easing.mix(kid[GX], 0.254, appeal), if view.narrow { -0.992 } else { 0.416 }, fear)
+        kid[GY] = easing.mix(easing.mix(kid[GY], 0.978, appeal), -0.799, fear)
+        kid[TURN] = easing.mix(kid[TURN], 0.049, appeal)
+        if view.narrow { kid[TURN] -= 0.339 * fear }
+    }
+    kid[RIM] = 2.0
+    kid[OPACITY] = lift
+}

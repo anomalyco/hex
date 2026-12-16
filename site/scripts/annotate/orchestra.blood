@@ -1,0 +1,279 @@
+// The orchestra for the self-editing website. Same oscillators, ladder,
+// state-variable filters and stereo planes as the little sounds in Hex.
+// Build with hex_sfx.blood. A worker plays this score once into memory;
+// the audio thread only reads the performance.
+namespace hexsfx
+
+// The string is displaced, not struck with white noise. A fractional delay
+// and a lossy bridge keep a short pluck in tune all the way down to D1.
+priv fn string(mut out: [f32], start: u64, n: u64, hz: f32, rate: f32, shade: f32, l: f32, r: f32) {
+    let mut wire: [f32; 4096] = [0.0; 4096]
+    let period = rate / hz
+    let damping = 0.45 - shade * 0.21
+    let lag = period - damping
+    let taps = lag.to_u64()
+    let frac = lag - taps.to_f32()
+    let pick = 0.13 + 0.20 * shade
+    let loss = fast_exp(-(3.1 + 0.9 * shade) / hz)
+    let mut lower = CytomicSvf {}
+    let mut upper = CytomicSvf {}
+    let mut previous = 0.0
+    let mut i: u64 = 0
+    let plane = out.len / 2
+    while i < n {
+        let t = i.to_f32() / rate
+        let z = i + 4096 - taps
+        let carried = wire[z & 4095] * (1.0 - frac) + wire[(z - 1) & 4095] * frac
+        let u = i.to_f32() / period
+        let next = if i < taps {
+            (if u < pick { u / pick } else { (1.0 - u) / (1.0 - pick) }) - 0.5
+        } else { loss * (carried * (1.0 - damping) + previous * damping) }
+        previous = carried
+        wire[i & 4095] = next
+        let diff = next - wire[(i + 4096 - (0.37 * period).to_u64()) & 4095]
+        let body = 0.18 * filter(mut lower, diff, 184.0 / rate, 3.0).bp +
+            0.075 * filter(mut upper, diff, 495.0 / rate, 2.7).bp
+        let env = raised(t * 390.0) * raised((n - i - 1).to_f32() * 15.0 / rate)
+        let sample = (0.99 * diff + body) * env
+        let a = start + i
+        out[a] = out[a] + l * sample
+        out[a + plane] = out[a + plane] + r * sample
+        i = i + 1
+    }
+}
+
+// Overdub one written note, in frames from the start of the two planes.
+// `to` is a pitch, not an amplitude. Every section uses the same taper
+// for bar-line cuts, so the final chord can stop dead without a click.
+@export("hex_overdub")
+@budget(max_heap_allocs = 0)
+fn export_overdub(mut out: [f32], sr: f32, offset: u32, frames: u32, part: u32, hz: f32, to: f32, level: f32, pan: f32, shade: f32, seed: u32) -> u32 {
+    overdub(mut out, sr, offset, frames, part, hz, to, level, pan, shade, seed)
+}
+
+@budget(max_heap_allocs = 0)
+fn overdub(mut out: [f32], sr: f32, offset: u32, frames: u32, part: u32, hz: f32, to: f32, level: f32, pan: f32, shade: f32, seed: u32) -> u32 {
+    let total = out.len / 2
+    let n = frames.to_u64()
+    let start = offset.to_u64()
+    if out.len != total * 2 || n < 4 || start + n > total || part > 11 ||
+        !(sr >= 24000.0 && sr <= 48000.0) || !(hz >= 18.0 && hz <= 3200.0) ||
+        !(to >= 18.0 && to <= 3200.0) || !(level >= 0.0 && level <= 2.0) ||
+        !(pan >= -1.0 && pan <= 1.0) || !(shade >= 0.0 && shade <= 1.0) { return 1 }
+    let dt = 1.0 / sr
+    let scale = 1.0 / (n - 1).to_f32()
+    let l = level * std.f32.sqrt(1.0 - pan)
+    let r = level * std.f32.sqrt(1.0 + pan)
+    if part == 1 {
+        string(mut out, start, n, hz, sr, shade, l, r)
+        return 0
+    }
+    let mut rng = seed | 1u32
+    let v = xorshift32(mut rng)
+    let tune = 1.0 + 0.0023 * v
+    let mut f1 = CytomicSvf {}
+    let mut f2 = CytomicSvf {}
+    let mut f3 = CytomicSvf {}
+    let mut f4 = CytomicSvf {}
+    let mut lp = ZdfLadder4 {}
+    let mut a = 0.0
+    let mut b = 0.17 + 0.12 * v
+    let mut c = 0.51
+    let mut pulse = 0.0
+    let mut j = 0u64
+    while j < n {
+        let t = j.to_f32() * dt
+        let u = j.to_f32() * scale
+        let left = (n - 1 - j).to_f32() * dt
+        let noise = xorshift32(mut rng)
+        let freq = hz + (to - hz) * u * u * (3.0 - 2.0 * u)
+        let mut m = 0.0
+        let mut s = 0.0
+        if part == 0 {
+            // A felted electric piano: two tines and the damped inharmonic
+            // modes of a struck bar, with a short wooden knock on the key.
+            a = wrap(a + dt * freq)
+            b = wrap(b + dt * freq * (1.0025 + 0.001 * v))
+            c = wrap(c + dt * freq * 2.013)
+            let tap = filter(mut f1, noise, 1800.0 * dt, 1.4).bp
+            let ring = fast_exp(-t * 4.2)
+            let bell = 0.135 * shade * fast_sin01(c) * ring
+            let tine = fast_sin01(a + bell)
+            let other = fast_sin01(b + 0.65 * bell)
+            let dim = fast_exp(-t * (1.94 - 0.47 * shade))
+            m = (0.59 * tine + 0.27 * other + 0.075 * ring * fast_sin01(t * freq * 4.003)) * dim
+            m = m + 0.38 * tap * fast_exp(-92.0 * t)
+            s = 0.22 * (tine - other) * dim
+        } else if part == 2 {
+            // A picked, muted bass; open the ladder as the page takes off.
+            let step = dt * freq * (1.0 + 0.069 * fast_exp(-49.0 * t))
+            let saw = blep_saw(mut a, step)
+            let other = blep_saw(mut b, step * 1.006)
+            let reed = 0.53 * saw + 0.26 * other - 0.12 * blep_saw(mut c, 2.0 * step)
+            let tone = freq * (2.3 + (3.5 + 17.0 * shade) * fast_exp(-t * 16.0))
+            let bite = ladder(mut lp, reed, tone * dt)
+            m = (0.76 * fast_sin01(a) + 0.91 * bite) * raised(left * 14.0) * (0.74 + 0.26 * fall(u))
+        } else if part == 3 {
+            // Opposed bows. Slow independent vibrato, a small scoop, and
+            // the string noise following the pressure rather than the pitch.
+            let bow = raised(u * 3.7) * raised((1.0 - u) * 3.2)
+            let vib = fast_sin01(t * (4.81 + v * 0.61) + v) * 0.0058 * bow
+            let step = dt * freq * (1.0 - 0.019 * fast_exp(-t * 14.0) + vib)
+            let x = blep_saw(mut a, step * tune)
+            let y = blep_saw(mut b, step * (1.005 + 0.005 * shade - 0.87 * vib))
+            let z = blep_saw(mut c, step * (0.9959 - 1.1 * vib))
+            let cut = (620.0 + 1480.0 * shade + 890.0 * bow) * dt
+            let body = filter(mut f1, 0.47 * x + 0.32 * y + 0.27 * z + 0.027 * noise, cut, 0.74).lp
+            let bridge = filter(mut f2, x * 0.4 + y * 0.6, 1180.0 * dt, 1.7).bp
+            m = (0.84 * body + 0.115 * bridge - 0.24 * fast_sin01(a)) * bow
+            s = 0.21 * (z - y) * bow
+        } else if part == 4 {
+            // The foot pedal is slowly replaced by a double heartbeat.
+            let falling = fast_exp(-t * (21.0 + 13.0 * shade))
+            a = wrap(a + dt * freq * (1.0 + 2.35 * falling))
+            let skin = filter(mut f1, noise, (824.0 + 2300.0 * shade) * dt, 0.88).bp
+            let core = fast_sin01(a) + 0.18 * falling * fast_sin01(a * 2.0)
+            m = tanh7(core * (1.5 + 0.64 * shade)) * fast_exp(-t * (7.5 + 6.0 * shade))
+                + 0.50 * skin * fast_exp(-t * 91.0)
+        } else if part == 5 {
+            // Wood and a wire brushing the rim.
+            let rattle = filter(mut f1, noise, (1840.0 + 1860.0 * shade) * dt, 0.85).bp
+            let stick = filter(mut f2, noise, 4790.0 * dt, 0.76).hp
+            let pitch = t * freq + 0.6 * (1.0 - fast_exp(-36.0 * t))
+            m = (0.61 * fast_sin01(pitch) + 0.19 * fast_sin01(pitch * 1.581)) * fast_exp(-t * 25.0)
+                + (1.14 * rattle + 0.45 * stick) * fast_exp(-t * (14.0 + 13.0 * shade))
+            s = 0.21 * (stick - rattle) * fast_exp(-t * 17.0)
+        } else if part == 6 {
+            let metal = filter(mut f1, noise, (5100.0 + 1450.0 * v) * dt, 1.6).bp
+            let rim = filter(mut f2, metal, 4600.0 * dt, 0.91).hp
+            m = (0.28 * metal + rim) * fast_exp(-t * (12.0 + 53.0 * shade))
+        } else if part == 7 {
+            // Three throats in slight disagreement; the shared vowel opens
+            // from oo to ah. Pressure and pitch have separate rates.
+            let bloom = raised(u * 4.5) * raised((1.0 - u) * 3.9)
+            let vowel = 0.75 * shade + 0.25 * bloom
+            let rate = freq * (1.0 + 0.007 * fast_sin01(4.79 * t + v) * bloom) * dt
+            let x = blep_saw(mut a, rate * tune)
+            let y = blep_saw(mut b, rate * (0.989 - 0.002 * v))
+            let z = blep_saw(mut c, rate * (1.008 + 0.004 * v))
+            let breath = (x + 0.74 * y + 0.63 * z) * 0.46 + 0.05 * noise
+            let lo = filter(mut f1, breath, (310.0 + 464.0 * vowel) * dt, 4.8).bp
+            let mid = filter(mut f2, breath, (821.0 + 366.0 * vowel) * dt, 6.8).bp
+            let air = filter(mut f3, breath, (2357.0 + 235.0 * vowel) * dt, 8.3).bp
+            m = 0.82 * tanh7(0.53 * lo + 0.20 * mid + 0.075 * air - 0.23 * fast_sin01(a)) * bloom
+            s = 0.16 * (z - y) * bloom
+        } else if part == 8 {
+            // Inharmonic bowed metal. The same three ratios turn up in
+            // the upper partials of the friendly classroom bell.
+            let pos = u * u * (3.0 - 2.0 * u)
+            let trem = fast_sin01(5.2 * t + v)
+            a = wrap(a + dt * freq * (1.0 + trem * 0.009))
+            b = wrap(b + dt * freq * 2.013)
+            c = wrap(c + dt * freq * 4.003)
+            let p1 = fast_sin01(a + 0.21 * pos * fast_sin01(b))
+            let p2 = fast_sin01(b + 0.09 * fast_sin01(c))
+            let hiss = filter(mut f1, noise, 3400.0 * dt, 1.2).bp
+            m = (0.5 * p1 + 0.26 * p2 + 0.15 * hiss) * pos * (0.75 + 0.21 * trem)
+            s = (p1 - p2) * 0.19 * pos
+        } else if part == 9 {
+            // Suck the room in towards the downbeat.
+            let env = raised(u)
+            let centre = freq * dt
+            let x = filter(mut f1, noise, centre, 2.7).bp
+            let y = filter(mut f2, xorshift32(mut rng), centre * 1.28, 2.5).bp
+            m = (x + y) * env * (0.41 + shade)
+            s = (x - y) * env * 0.44
+        } else if part == 10 {
+            // The low reeds get a little too much air at the climax.
+            let env = raised(t * 12.0) * raised(left * 5.2)
+            let step = dt * freq
+            let x = blep_saw(mut a, step * tune)
+            let y = blep_saw(mut b, step * 0.992)
+            let z = blep_saw(mut c, step * 1.9974)
+            let cut = (220.0 + 1550.0 * shade * env + 0.64 * freq) * dt
+            let brassy = filter(mut f1, x + 0.59 * y + 0.33 * z, cut, 0.85).lp
+            m = tanh7(brassy - 0.31 * fast_sin01(a)) * env
+            s = filter(mut f2, x - y, cut, 0.68).lp * env * 0.21
+        } else {
+            // Small valves opening and sealing in the folds. Ring noise
+            // through two resonators with opposed, pressure-dependent sweeps.
+            let speed = (17.0 + 23.0 * u + 9.0 * fast_sin01(3.7 * t)) * dt
+            pulse = wrap(pulse + speed)
+            let flex = fall(pulse * 1.86) + 0.11
+            let cut = (freq + 305.0 * flex) * dt
+            let x = filter(mut f1, noise * flex, cut, 8.2).bp
+            let y = filter(mut f2, noise * flex, (1.95 - 0.8 * flex) * cut, 7.6).bp
+            let v1 = filter(mut f3, x, cut * 1.015, 2.4).bp
+            let v2 = filter(mut f4, y, cut * 0.71, 0.85).lp
+            m = tanh7(v1 + v2) * raised(u * 6.0) * raised((1.0 - u) * 2.1)
+            s = (x - y) * 0.22
+        }
+        let env = raised(t * (if part == 4 || part == 6 { 2600.0 } else { 635.0 })) *
+            raised(left * (if part == 0 || part == 2 { 16.0 } else { 63.0 }))
+        let idx = start + j
+        out[idx] = out[idx] + (m + s) * env * l
+        out[total + idx] = out[total + idx] + (m - s) * env * r
+        j = j + 1
+    }
+    0
+}
+
+// A single room for the sections, not a separate echo on each note. The
+// four delay lines feed an orthogonal butterfly. Roll off the returns;
+// keep the bass, pencil and spoken line right up against the glass.
+@export("hex_hall")
+@budget(max_heap_allocs = 0)
+fn export_hall(mut out: [f32], sr: f32, drive: f32) -> u32 {
+    hall(mut out, sr, drive)
+}
+
+@budget(max_heap_allocs = 0)
+fn hall(mut out: [f32], sr: f32, drive: f32) -> u32 {
+    let n = out.len / 2
+    if n < 4 || out.len != 2 * n || !(sr >= 24000.0 && sr <= 48000.0) ||
+        !(drive > 0.0 && drive <= 8.0) { return 1 }
+    let dt = 1.0 / sr
+    let mut room: [f32; 16384] = [0.0; 16384]
+    let d1 = (sr * 0.03117).to_u64() | 1
+    let d2 = (sr * 0.04051).to_u64() | 1
+    let d3 = (sr * 0.05177).to_u64() | 1
+    let d4 = (sr * 0.06731).to_u64() | 1
+    let mut a = 0.0
+    let mut b = 0.0
+    let mut c = 0.0
+    let mut d = 0.0
+    let mut bassL = CytomicSvf {}
+    let mut bassR = CytomicSvf {}
+    let mut sendL = CytomicSvf {}
+    let mut sendR = CytomicSvf {}
+    let mut bandL = CytomicSvf {}
+    let mut bandR = CytomicSvf {}
+    let cut = tan_pi(5100.0 / sr)
+    let mut i = 0u64
+    while i < n {
+        let dryL = filter(mut bassL, out[i], 28.0 * dt, 0.72).hp
+        let dryR = filter(mut bassR, out[n + i], 28.0 * dt, 0.72).hp
+        let l = filter(mut sendL, dryL, 235.0 * dt, 0.73).hp
+        let r = filter(mut sendR, dryR, 235.0 * dt, 0.73).hp
+        let j = i + 4096
+        let x = pole(mut a, room[(j - d1) & 4095], cut)
+        let y = pole(mut b, room[4096 + ((j - d2) & 4095)], cut)
+        let z = pole(mut c, room[8192 + ((j - d3) & 4095)], cut)
+        let w = pole(mut d, room[12288 + ((j - d4) & 4095)], cut)
+        let k = i & 4095
+        room[k] = l + 0.407 * (x + y + z + w)
+        room[k + 4096] = -r + 0.401 * (x - y + z - w)
+        room[k + 8192] = (l + r) * 0.37 + 0.391 * (x + y - z - w)
+        room[k + 12288] = (r - l) * 0.63 + 0.384 * (x - y - z + w)
+        let left = dryL + 0.137 * (x + 0.67 * z - 0.38 * y - w)
+        let right = dryR + 0.137 * (0.8 * z - y + 0.42 * x + w)
+        // Leave a broad pocket at the intelligibility peak for the narrator.
+        let ml = left - 0.215 * filter(mut bandL, left, 2300.0 * dt, 0.79).bp
+        let mr = right - 0.215 * filter(mut bandR, right, 2300.0 * dt, 0.79).bp
+        let env = 0.76 * raised(i.to_f32() * dt * 27.0) * raised((n - 1 - i).to_f32() * dt * 42.0)
+        out[i] = env * tanh7(drive * ml)
+        out[n + i] = env * tanh7(drive * mr)
+        i = i + 1
+    }
+    0
+}

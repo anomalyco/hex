@@ -1,0 +1,183 @@
+// One sampling clock for the face, the six singers, the key and the room.
+// All persistent state belongs to the calling stage. Positions are in stage
+// units; projection into either canvas happens after this performance.
+namespace puppet
+
+copy struct Clock {
+    t: f64, ms: f64, beat: f64, after: f64, orbit: f64,
+    pulse: f64, swell: f64, hush: f64, scored: bool, still: bool,
+}
+
+copy struct Look { x: f64, y: f64 }
+copy struct Place { x: f64, y: f64, r: f64 }
+copy struct Earth { x: f64, y: f64, r: f64, spin: f64, pitch: f64, clouds: f64, live: f64, opacity: f64 }
+
+copy struct Mood {
+    held: f64, disbelief: f64, wink: f64, address: f64, wonder: f64,
+    contact: f64, studying: bool, attention: f64,
+}
+
+@derive(std.Default)
+copy struct Cast {
+    typo: f64, name: f64, solid: f64, shades: f64, chrome: f64, friends: f64, sound: f64,
+    space: f64, planet: f64, together: f64, near: f64, merge: f64, mine: f64, flight: bool,
+    x: f64, y: f64, gx: f64, gy: f64, ink: f64, flush: f64, graft: f64,
+    kick: f64, stretch: f64, jump: f64,
+}
+
+@derive(std.Default)
+copy struct Face {
+    x: f64, y: f64, r: f64, stretch: f64, roll: f64, turn: f64, pitch: f64,
+    gx: f64, gy: f64, pupil: f64, eyes: f64, left: f64, right: f64, squint: f64,
+    brow_l: f64, brow_r: f64, angle_l: f64, angle_r: f64, arch_l: f64, arch_r: f64,
+    brows: f64, open: f64, wide: f64, round: f64, smile: f64, smirk: f64, drop: f64,
+    watch: f64, fuse: f64, live: f64, depth: f64, key: f64, song: f64,
+    red: f64, green: f64, blue: f64,
+    solid: f64, flush: f64, slant: f64, press: f64, slip: f64, shades: f64, glint: f64, seat: f64,
+    dip0: f64, dip1: f64, dip2: f64, dip3: f64,
+    width: f64, role: f64, seed: f64, opacity: f64, heavy: f64, resist: f64, cord: f64,
+}
+
+// Hold on the last beat through the awkward silence and the meeting afterward.
+// Light follows both hits immediately; tissue exhales into the offbeat.
+fn score(elapsed: f64, ms: f64, running: bool, still: bool) -> Clock {
+    let t = if still { 0.0 } else { elapsed }
+    if !running || still {
+        return Clock { t, ms, beat: -60.0, after: -1.0, orbit: 0.0,
+                       pulse: 0.0, swell: 0.0, hush: 0.0, scored: false, still }
+    }
+    let cut = timing.cut()
+    let beat = timing.beat_at(std.f64.min(cut, ms))
+    let after = ms - cut
+    let volume = ramp(beat, 5.0, 15.0) * fall(beat, 94.35, 95.5) + ramp(beat, 98.84, 99.62)
+    let age = beat - std.f64.floor(beat)
+    let echo = if beat >= 47.0 { 0.41 * bump(age, 0.57, 0.125) } else { 0.0 }
+    let struck = bump(age, 0.2, 0.15) * easing.smooth(age * 8.0) + echo
+    let drive = volume * (0.34 + 0.66 * ramp(beat, 54.0, 87.0)) * fall(after, 0.0, 140.0)
+    let swell = drive * square(0.5 + 0.5 * cos(2.0 * std.f64.PI * (age - 0.242)))
+    Clock { t, ms, beat, after, orbit: 0.0, pulse: struck * drive, swell,
+            hush: ramp(after, 0.0, 670.0), scored: true, still }
+}
+
+fn mood(mut s: [f64], step: Step, cue: u32, mark: f64, beat: f64, pressing: bool, studying: bool) -> Mood {
+    let auto = cue == marks.ID_AUTO
+    let held = follow(mut s, 10, step, if auto { 1.0 } else { 0.0 }, 0.46)
+    let disbelief = held * phrase(mark, 100.0, 1403.0, 244.0)
+    let address = held * ramp(mark, 806.0, 1427.0)
+    let wonder = bump(beat, 51.26, 1.916)
+    let attention = if auto {
+        phrase(mark, 575.0, 1676.0, 211.0)
+    } else if cue == marks.ID_SOLID {
+        phrase(mark, 274.0, 1431.0, 243.0)
+    } else { 0.0 }
+    let wink = if auto {
+        bump(mark, 601.0, 68.0)
+    } else if cue == marks.ID_NAME {
+        bump(mark, 1814.0, 64.0)
+    } else { 0.0 }
+    let contact = follow(mut s, 8, step, if pressing { 1.0 } else { 0.0 }, 0.252)
+    Mood { held, disbelief, wink, address, wonder, contact, studying, attention }
+}
+
+priv fn see(mut aim: Look, x: f64, y: f64, k: f64) {
+    aim.x = easing.mix(aim.x, x, k)
+    aim.y = easing.mix(aim.y, y, k)
+}
+
+// Until the discovery, the visitor's pen takes precedence. With the music
+// gone he scans the room, then notices one hesitation.
+priv fn direction(gaze: Look, planet: f64, cue: u32, mark: f64, c: Clock, attention: f64) -> Look {
+    let reading = !c.still && mark < 0.0 && mark > -607.0
+    let aim = if reading { Look { x: 0.0, y: 0.0 } } else { gaze }
+    if cue == marks.ID_AUTO { see(mut aim, 0.0, -0.046, attention) }
+    if cue == marks.ID_SOLID { see(mut aim, 0.03, -0.863, attention * 0.69) }
+    see(mut aim, -0.817, easing.mix(-0.694, 0.657, planet), phrase(c.beat, 37.93, 49.88, 1.34))
+    see(mut aim, 0.0, -0.023, phrase(c.beat, 49.06, 55.92, 1.13))
+    see(mut aim, -0.78, 0.638, phrase(c.beat, 55.13, 95.98, 1.84))
+    see(mut aim, 0.037, -0.017, ramp(c.beat, 94.17, 95.14))
+    see(mut aim, 0.843, -0.35, phrase(c.after, 2148.0, 3253.0, 228.0))
+    see(mut aim, -0.46, 0.542, phrase(c.after, 3290.0, 4510.0, 232.0))
+    see(mut aim, -0.948, 0.635, phrase(c.after, 4808.0, 6522.0, 176.0))
+    see(mut aim, 0.33, -0.18, ramp(c.after, 6920.0, 7430.0))
+    aim
+}
+
+fn has(page: u32, bit: u32) -> bool { (page & bit) != 0 }
+priv fn flag(page: u32, bit: u32) -> f64 { if has(page, bit) { 1.0 } else { 0.0 } }
+
+// The state holds spring pairs by channel. Only the gaze, voice width and
+// centre start away from zero. Slots 62..65 keep the orbit epoch and pencil.
+fn start(mut s: [f64]) {
+    for i in 0..65 { s[i] = 0.0 }
+    s[0] = -0.57
+    s[2] = 0.14
+    s[4] = -0.57
+    s[6] = 0.14
+    s[18] = 0.23
+    s[26] = -4.0
+    s[28] = 100.0
+}
+
+fn channels(mut s: [f64], step: Step, page: u32, gaze: Look, cue: u32,
+            mark: f64, mood: Mood, mut c: Clock) -> Cast {
+    let p: Cast = std.Default.default()
+    p.typo = follow(mut s, 36, step, flag(page, marks.TYPO), 0.51)
+    p.name = follow(mut s, 38, step, flag(page, marks.NAME), 0.61)
+    let solid = follow(mut s, 40, step, flag(page, marks.SOLID), 1.206)
+    p.solid = std.f64.pow(easing.unit((solid - 0.199) / 0.759), 1.443)
+    p.shades = track(mut s, 42, step, flag(page, marks.SHADES), 0.703, 0.142)
+    p.chrome = follow(mut s, 44, step, flag(page, marks.CHROME), 1.52)
+    p.friends = track(mut s, 46, step, flag(page, marks.FRIENDS), 1.05, 0.04)
+    p.sound = follow(mut s, 48, step, flag(page, marks.SOUND), 0.94)
+    p.space = follow(mut s, 50, step, flag(page, marks.SPACE), 1.32)
+    p.planet = follow(mut s, 52, step, flag(page, marks.PLANET), 1.58)
+    p.together = follow(mut s, 54, step, flag(page, marks.TOGETHER), 1.34)
+    p.near = follow(mut s, 56, step, flag(page, marks.NEAR), 1.08)
+    p.merge = follow(mut s, 58, step, flag(page, marks.MERGE), 1.49)
+    p.mine = follow(mut s, 60, step, flag(page, marks.MINE), 1.83)
+    let blush = if cue == marks.ID_TYPO && mark > 924.0 { 1.0 } else { 0.0 }
+    p.flush = follow(mut s, 12, step, blush, 0.422)
+    p.flight = has(page, marks.PLANET)
+    let typo = has(page, marks.TYPO)
+    s[64] = if step.still { flag(page, marks.TYPO) } else { easing.unit(s[64] + (if typo { step.dt } else { -step.dt })) }
+    let aim = direction(gaze, p.planet, cue, mark, c, mood.attention)
+    p.x = follow(mut s, 0, step, aim.x, 0.427)
+    p.y = follow(mut s, 2, step, aim.y, 0.398)
+    p.gx = follow(mut s, 4, step, aim.x, 0.176)
+    p.gy = follow(mut s, 6, step, aim.y, 0.179)
+    p.ink = mood.contact
+    // The chord hangs until "Mine." The tendons arrive before the downbeat.
+    if has(page, marks.MINE) && c.beat >= 99.0 { p.mine = easing.glide(c.beat - 99.0, 3.79) }
+    p.graft = std.f64.max(p.mine, ramp(c.beat, 95.51, 99.34) * p.merge)
+    if has(page, marks.SPACE) {
+        if s[63] == 0.0 {
+            s[62] = c.t
+            s[63] = 1.0
+        }
+    } else if p.space == 0.0 { s[63] = 0.0 }
+    if s[63] != 0.0 { c.orbit = c.t - s[62] }
+    p
+}
+
+// Keep one moving centre. "Ship it" can return directly from the choir
+// without detouring through orbit, even if it interrupts the descent.
+fn position(mut s: [f64], step: Step, page: u32, beat: f64) -> Place {
+    let mine = Place { x: 0.0, y: -1.0, r: 44.0 }
+    let merge = Place { x: 101.0, y: -96.0, r: 40.0 }
+    let target = if has(page, marks.MINE) { mine }
+        else if has(page, marks.MERGE) { merge }
+        else if has(page, marks.PLANET) { Place { x: 96.0, y: -94.0, r: 44.0 } }
+        else if has(page, marks.SPACE) { Place { x: 30.0, y: 12.0, r: 86.0 } }
+        else { Place { x: 0.0, y: -4.0, r: 100.0 } }
+    let friends = has(page, marks.FRIENDS) && !has(page, marks.PLANET)
+    let x = follow(mut s, 24, step, target.x, 1.19)
+    let y = follow(mut s, 26, step, target.y, 1.157)
+    let r = follow(mut s, 28, step, target.r - (if friends { 27.0 } else { 0.0 }), 1.186)
+    if has(page, marks.MINE) && beat >= 99.0 {
+        let u = easing.glide(beat - 99.0, 3.22)
+        let bow = sin(std.f64.PI * u)
+        return Place { x: easing.mix(merge.x, mine.x, u) - 6.0 * bow,
+                       y: easing.mix(merge.y, mine.y, u) - 4.0 * bow, r: easing.mix(merge.r, mine.r, u) }
+    }
+    Place { x, y, r }
+}

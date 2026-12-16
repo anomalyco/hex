@@ -54,7 +54,7 @@ pub(in crate::rune_ui) fn annotate_scene(ui: &mut Ui) {
 }
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
-    crate::rune_ui::scroll_body(p.k, "screenshots-scroll", dev_page(ui, p))
+    crate::rune_ui::settings_body(p, "screenshots-scroll", dev_page(ui, p))
 }
 
 pub(super) fn body(ui: &Ui, p: Paint) -> El {
@@ -827,8 +827,9 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     tap(&mut rt, "screenshot-window-transparent");
     assert!(!rt.state.settings.screenshots.window_wallpaper);
 
-    tap(&mut rt, "screenshot-freeze-screen");
     assert!(rt.state.settings.screenshots.freeze_screen);
+    tap(&mut rt, "screenshot-freeze-screen");
+    assert!(!rt.state.settings.screenshots.freeze_screen);
     tap(&mut rt, "screenshot-window-shadow");
     assert!(rt.state.settings.screenshots.window_shadow);
 }

@@ -1,0 +1,19 @@
+// Web Animations consumes complete tracks. Compute the spring segment once
+// per axis, then sample its closed form at the compositor's keyframe times.
+namespace layout
+
+fn sine(x: f64) -> f64 { std.f64.sin(std.f64.PI * x) }
+
+// Four words per track: count, duration and delay in ms, first sample.
+fn track(mut out: [f64], slot: u64, n: u64, ms: f64, delay: f64, first: u64) {
+    let at = 4 * slot
+    out[at] = n.to_f64()
+    out[at+1] = ms
+    out[at+2] = delay
+    out[at+3] = first.to_f64()
+}
+fn heat(mut out: [f64], at: u64, u: f64) {
+    out[at] = 241.0 + 14.0 * u
+    out[at+1] = 239.0 - 134.0 * u
+    out[at+2] = 235.0 - 146.0 * u
+}

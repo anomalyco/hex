@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import ly.anoma.hex.keyboard.CustomHeight
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
@@ -274,10 +275,31 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var height: KeyboardHeight
         get() = KeyboardHeight.of(prefs.getString(HEIGHT, null))
         set(value) { prefs.edit().putString(HEIGHT, value.key).apply() }
+    /** Labs › Keyboard › Custom height: the rows at [customHeightPercent] of Normal's step instead of [height]'s (#4077).
+     * Off by default. */
+    var customHeight: Boolean
+        get() = prefs.getBoolean(CUSTOM_HEIGHT, false)
+        set(value) { prefs.edit().putBoolean(CUSTOM_HEIGHT, value).apply() }
+    /** Labs › Keyboard › Custom height's slider, [CustomHeight.MIN]–[CustomHeight.MAX]%: the chosen [height]'s until it
+     * is moved, and kept while the lab is off. */
+    var customHeightPercent: Int
+        get() = CustomHeight.clamp(prefs.getInt(CUSTOM_HEIGHT_PERCENT, height.percent))
+        set(value) { prefs.edit().putInt(CUSTOM_HEIGHT_PERCENT, CustomHeight.clamp(value)).apply() }
+    /** The rows' step as a share of Normal's: [height]'s, or the slider's with the lab on. */
+    val heightShare: Float get() = if (customHeight) customHeightPercent / 100f else height.share
     /** Labs › Keyboard › Hold delay: Default (today's timing) until another step is chosen. */
     var holdDelay: HoldDelay
         get() = HoldDelay.of(prefs.getString(HOLD_DELAY, null))
         set(value) { prefs.edit().putString(HOLD_DELAY, value.key).apply() }
+    /** Labs › Keyboard › Hold delay › Custom's slider, [HoldDelay.CUSTOM_MIN]–[HoldDelay.CUSTOM_MAX] ms (#4070); kept
+     * while another step is chosen. */
+    var holdDelayCustom: Int
+        get() = HoldDelay.clampCustom(prefs.getInt(HOLD_DELAY_CUSTOM, HoldDelay.Custom.millis.toInt()))
+        set(value) { prefs.edit().putInt(HOLD_DELAY_CUSTOM, HoldDelay.clampCustom(value)).apply() }
+    /** How long a key is held before its accents or symbols show, at the chosen [holdDelay]. */
+    val holdKeysMillis: Long get() = holdDelay.keys(holdDelayCustom)
+    /** How long the space bar is held before its hold acts, from Android's [system] touch-and-hold delay. */
+    fun holdSpaceMillis(system: Long): Long = holdDelay.space(system, holdDelayCustom)
     /** Labs › Keyboard › Key colors: the keys in [keyColor]'s colours, off by default. */
     var keyColors: Boolean
         get() = prefs.getBoolean(KEY_COLORS, false)
@@ -357,7 +379,10 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
         const val VOICE_BAR_FIRST = "voiceBarFirst"
         const val HEIGHT = "keyboardHeight"
+        const val CUSTOM_HEIGHT = "customKeyboardHeight"
+        const val CUSTOM_HEIGHT_PERCENT = "customKeyboardHeightPercent"
         const val HOLD_DELAY = "holdDelay"
+        const val HOLD_DELAY_CUSTOM = "holdDelayCustom"
         const val HEX_KEY_LEFT = "hexKeyLeft"
         const val HOLD_SPACE = "holdSpace"
         const val VOLUME_IN_MENU = "volumeInMenu"

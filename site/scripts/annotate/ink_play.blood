@@ -1,0 +1,246 @@
+// Pressure and position on a prepared guide. Cursors belong to a playback,
+// not its cached plan: several clocks can write the same figure at once.
+namespace pencil
+
+copy struct Cursor { stamp: u64, speck: u64 }
+copy struct Layout { center: Point, scale: Point }
+copy struct Touch { p: Point, pr: f64, i: u64 }
+
+priv fn position(path: [f64], r: Run, t: f64) -> f64 {
+    if t >= r.duration { return (r.n - 1).to_f64() }
+    let a: u64 = 0
+    let b = r.n - 1
+    while b - a > 1 {
+        let m = (a + b) / 2
+        if path[r.start + 4 * m + 3] <= t { a = m } else { b = m }
+    }
+    let start = path[r.start + 4 * a + 3]
+    let span = path[r.start + 4 * b + 3] - start
+    a.to_f64() + (if span > 0.0 { (t - start) / span } else { 0.0 })
+}
+
+priv fn touch(path: [f64], r: Run, pos: f64) -> Touch {
+    let u = clamp(pos, 0.0, (r.n - 1).to_f64())
+    let i = u.to_u64()
+    let a = r.start + 4 * i
+    let b = r.start + 4 * after(i, 1, r.n)
+    let f = u - i.to_f64()
+    let p = point(easing.mix(path[a], path[b], f), easing.mix(path[a + 1], path[b + 1], f))
+    Touch { p, pr: easing.mix(path[a + 2], path[b + 2], f), i }
+}
+
+priv fn fleck(path: [f64], r: Run, k: u64, scale: f64) -> Point {
+    let i = path[k].to_u64()
+    let p = at(path, r.start, i)
+    let a = at(path, r.start, before(i, 2))
+    let b = at(path, r.start, after(i, 2, r.n))
+    let len = distance(a, b)
+    let d: f64 = if len > 0.0 { len } else { 1.0 }
+    let tx = (b.x - a.x) / d
+    let ty = (b.y - a.y) / d
+    let off = MAJOR * scale * r.nib * path[k + 2] * 1.15
+    let x = p.x - ty * off * path[k + 1] + tx * path[k + 3] * scale
+    let y = p.y + tx * off * path[k + 1] + ty * path[k + 3] * scale
+    point(x, y)
+}
+
+priv fn lay(mut dst: [f64], mut count: u64, path: [f64], r: Run, cursor: Cursor, pos: f64) -> Cursor {
+    let s = path[1]
+    let limit = std.f64.min(pos, (r.n - 1).to_f64())
+    let next = cursor
+    while next.stamp.to_f64() * SPACING * s <= limit {
+        let p = next.stamp.to_f64() * SPACING * s
+        let mark = touch(path, r, p)
+        let size = (0.7 + 0.36 * std.f64.min(mark.pr, 1.15)) * s * r.nib
+        let a = MAJOR * size
+        let b = MINOR * size
+        stamp(mut dst, mut count, mark.p, a, b, mark.pr, 0.0, 0.0)
+        if next.stamp == 0 {
+            stamp(mut dst, mut count, mark.p, a * 0.8, b * 0.8, std.f64.min(1.25, mark.pr * 1.2), 0.0, 0.0)
+        }
+        next.stamp += 1
+        while next.speck < r.n / 34 {
+            let k = r.start + 4 * (r.n + next.speck)
+            if !(path[k] >= 0.0 && path[k] <= p) { break }
+            let at = fleck(path, r, k, s)
+            stamp(mut dst, mut count, at, 0.75 * s, 0.6 * s, 0.95, 0.0, 2.0)
+            next.speck += 1
+        }
+    }
+    next
+}
+
+priv fn cursor_at(state: [f64], index: u64) -> Cursor {
+    Cursor { stamp: state[index].to_u64(), speck: state[index + 1].to_u64() }
+}
+
+priv fn on_page(frame: Layout, p: Point) -> Point {
+    point(frame.center.x + p.x * frame.scale.x, frame.center.y + p.y * frame.scale.y)
+}
+
+// The second underline doubles back from the flick. The nib leaves the
+// page during this short wrist move, then lands at the far end.
+priv fn advance(mut state: [f64], path: [f64], mut dst: [f64], time: f64, frame: Layout) -> u64 {
+    let count: u64 = 0
+    let tip = on_page(frame, at(path, HEADER, 0))
+    let contact = 0.0
+    let lean = 0.0
+    for part in 0..path[7].to_u64() {
+        let r = run(path, part)
+        let local = time - r.at
+        if local < 0.0 {
+            if r.gap > 0.0 && time >= 0.0 {
+                let span = r.gap * r.rate
+                let u = easing.glide(local + span, span)
+                tip = arc(tip, on_page(frame, at(path, r.start, 0)), u, path[1])
+                tip.x += 4.0 * path[1] * 4.0 * u * (1.0 - u)
+            }
+            break
+        }
+        let pos = position(path, r, local / r.rate)
+        let next = lay(mut dst, mut count, path, r, cursor_at(state, part * 2), pos)
+        state[part * 2] = next.stamp.to_f64()
+        state[part * 2 + 1] = next.speck.to_f64()
+        let mark = touch(path, r, pos)
+        tip = on_page(frame, mark.p)
+        let k = before(mark.i, 7)
+        let a = before(k, 4)
+        lean = 4.5 * (path[r.start + 4 * k] - path[r.start + 4 * a]) / std.f64.max(1.0, (k - a).to_f64())
+        contact = easing.unit(mark.pr) * easing.unit(local / 53.0) * easing.unit((r.duration * r.rate - local) / 59.0)
+    }
+    state[5] = tip.x
+    state[6] = tip.y
+    state[7] = contact
+    state[8] = lean * contact
+    count
+}
+
+// Draw, hesitate, rub the same grain backwards, then hand the pencil back.
+priv fn objection(mut state: [f64], age: f64) -> f64 {
+    let back = easing.glide(age - 1251.0, 392.0)
+    state[9] = easing.glide(age + 546.0, 532.0) * (1.0 - back)
+    state[10] = easing.smooth((age - 544.0) / 158.0) * (1.0 - easing.smooth((age - 776.0) / 156.0)) * (age * 0.065).sin()
+    state[11] = if back > 0.0 { 1.0 } else { 0.0 }
+    0.694 * easing.glide(age, 634.0) * (1.0 - easing.glide(age - 824.0, 408.0))
+}
+
+fn release(calm: bool) -> f64 { if calm { 160.0 } else { 420.0 } }
+
+// Playback packet: 0..4 cursors and amount, 5..11 nib and acting,
+// 12..16 blit transform, 17 visibility (-1 retires), 18 moving, 19 rewind.
+// The page stages the packet and commits it only when all stamps fit.
+fn tick(mut state: [f64], path: [f64], mut dst: [f64], now: f64, start: f64, lifted: f64, center: Point, box: Point, calm: bool, borrowed: bool, live: bool) -> u32 {
+    if state.len < 20 || !valid(path) { return 0 }
+    let fading = std.f64.is_finite(lifted)
+    let span = release(calm)
+    if fading && now - lifted >= span {
+        state[17] = -1.0
+        return 0
+    }
+    let duration = path[2]
+    let age = now - start
+    let sx: f64 = if path[3] > 0.0 { box.x / path[3] } else { 1.0 }
+    let sy: f64 = if path[4] > 0.0 { box.y / path[4] } else { 1.0 }
+    state[19] = 0.0
+    if borrowed {
+        let amount: f64 = if calm { 0.694 } else { objection(mut state, age) }
+        if amount < state[4] {
+            for i in 0..4 { state[i] = 0.0 }
+            state[19] = 1.0
+        }
+        state[4] = amount
+        age = if amount > 0.0 { amount * duration } else { -1.0 }
+    }
+    let count: u64 = 0
+    if !fading {
+        let time = if calm && !borrowed && age >= 0.0 { duration } else { age }
+        count = advance(mut state, path, mut dst, time, Layout { center, scale: point(sx, sy) })
+    }
+    state[18] = if age < (if calm { 160.0 } else { duration }) || fading { 1.0 } else { 0.0 }
+    state[17] = if age < 0.0 { 0.0 } else { 1.0 }
+    let out = if fading { easing.unit((now - lifted) / span) } else { 0.0 }
+    let left = 1.0 - out
+    let alpha = if calm { easing.fade(age / 1000.0) * (1.0 - easing.fade(out * 0.16)) } else { left * left }
+    let absorb = if calm { 1.0 } else { 1.0 - 0.14 * (1.0 - left * left * left) }
+    state[12] = center.x
+    state[13] = center.y
+    state[14] = (if live && !borrowed { 0.3 } else { 1.0 }) * alpha
+    state[15] = sx * absorb
+    state[16] = sy * absorb
+    count.to_u32()
+}
+
+// The controls are on a separate clock and paper. First the type lands,
+// then the same hand points out the problem with the sentence.
+fn write(mut state: [f64], path: [f64], mut dst: [f64], dt: f64, delay: f64, canvas: Point) -> u32 {
+    if state.len < 20 || !valid(path) { return 0 }
+    let arrow = path[0] == ARROW.to_f64()
+    state[4] += dt
+    let age = state[4] - (if arrow { delay } else { 432.0 })
+    let active = if arrow { age >= 0.0 } else { age > 0.0 }
+    state[17] = if active { 1.0 } else { 0.0 }
+    state[18] = if age < (if arrow { 441.0 } else { 544.0 }) { 1.0 } else { 0.0 }
+    if !active { return 0 }
+    state[12] = if arrow { 0.0 } else { canvas.x / 2.0 }
+    state[13] = if arrow { 0.0 } else { canvas.y / 2.0 }
+    let count: u64 = 0
+    for i in 0..path[7].to_u64() {
+        let r = run(path, i)
+        let local = age - i.to_f64() * 257.0
+        if local < 0.0 { break }
+        let u = if arrow { easing.glide(local, if i == 0 { 232.0 } else { 184.0 }) } else { easing.unit(age / 544.0) }
+        let next = lay(mut dst, mut count, path, r, cursor_at(state, i * 2), position(path, r, u * r.duration))
+        state[i * 2] = next.stamp.to_f64()
+        state[i * 2 + 1] = next.speck.to_f64()
+    }
+    count.to_u32()
+}
+
+// Freeze the point of contact in the crop's device pixels, keeping a
+// pen-up at each new strip. Untimed specks are pigment, never gestures.
+priv fn step(mut dst: [f64], mut count: u64, elapsed: f64, x: f64, y: f64, first: bool) {
+    let i = 1 + 4 * count
+    count += 1
+    if i + 4 > dst.len { return }
+    dst[i] = elapsed
+    dst[i + 1] = x
+    dst[i + 2] = y
+    dst[i + 3] = if first { 1.0 } else { 0.0 }
+}
+
+fn trail(mut dst: [f64], tape: [f64], visitor: bool, elapsed: f64, origin: Point, k: f64, center: Point, box: Point) -> u32 {
+    if dst.len == 0 { return 0 }
+    let t = elapsed
+    let count: u64 = 0
+    if visitor {
+        let last = 0.0
+        let n: u64 = 0
+        for j in 0..tape.len / STRIDE {
+            let at = j * STRIDE
+            if tape[at + 6] != 0.0 { continue }
+            let time = tape[at + 5]
+            if n > 0 { t += clamp(time - last, 0.19, 51.0) }
+            if n % 3 == 0 {
+                step(mut dst, mut count, t, k * (tape[at] - origin.x), k * (tape[at + 1] - origin.y), n == 0)
+            }
+            last = time
+            n += 1
+        }
+    } else if valid(tape) {
+        for part in 0..tape[7].to_u64() {
+            let r = run(tape, part)
+            let i: u64 = 0
+            while i < r.n {
+                let at = r.start + i * 4
+                let time = elapsed + r.at + tape[at + 3] * r.rate
+                let x = k * (center.x - origin.x + tape[at] * box.x / tape[3])
+                let y = k * (center.y - origin.y + tape[at + 1] * box.y / tape[4])
+                step(mut dst, mut count, time, x, y, i == 0)
+                i += 2
+            }
+        }
+        t += tape[2]
+    }
+    dst[0] = t + 72.0
+    count.to_u32()
+}

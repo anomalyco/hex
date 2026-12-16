@@ -953,7 +953,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     }
     let mut content = page(p, "content").child(card(p, "enable", top_rows(ui, p, &view)));
     if !enabled {
-        return super::scroll_body(p.k, "annotate-settings-scroll", content);
+        return super::settings_body(p, "annotate-settings-scroll", content);
     }
     if view.scrawl_running {
         content = content.child(scrawl_running(p, &view));
@@ -972,8 +972,8 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if cfg!(target_os = "macos") {
         content = content.child(section(p, "advanced", tr("Recording"), more_rows(ui, p)));
     }
-    super::scroll_body(
-        p.k,
+    super::settings_body(
+        p,
         "annotate-settings-scroll",
         content.child(how_it_works(ui, p)),
     )

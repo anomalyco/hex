@@ -1,0 +1,139 @@
+// Browser boundary for the last movement. All slices are caller-owned.
+namespace studio
+
+@export("hex_closing_closeup")
+@budget(max_heap_allocs = 0)
+fn closing_closeup(mut a: [f64], mut mask: [f64], w: f64, h: f64, narrow: u32,
+                   x: f64, y: f64, d: f64, t: f64, still: u32) -> u32 {
+    if a.len < closing.FACE || mask.len < 32 || d <= 0.0 { return 0 }
+    let view = closing.View { w, h, narrow: narrow != 0, x, y, d }
+    let c = closing.Clock { t, still: still != 0 }
+    if closing.closeup(mut a, mut mask, view, c) { 1 } else { 0 }
+}
+
+@export("hex_closing_handles")
+@budget(max_heap_allocs = 0)
+fn closing_handles(mut out: [f64], x: f64, y: f64, r: f64, ms: f64, k: f64,
+                   open: f64, smile: f64, stretch: f64, wide: f64, slant: f64, smirk: f64) {
+    if out.len < 17 || k <= 0.0 || stretch <= 0.0 { return }
+    closing.handles(mut out, x, y, r, ms, k, open, smile, stretch, wide, slant, smirk)
+}
+
+@export("hex_closing_clock")
+@budget(max_heap_allocs = 0)
+fn closing_clock(mut f: [f64], page: u32, playing: u32, ms: f64) -> u32 {
+    if f.len < closing.FRAME { return 0 }
+    if closing.clock(mut f, page, playing != 0, ms) { 1 } else { 0 }
+}
+
+@export("hex_closing_still")
+@budget(max_heap_allocs = 0)
+fn closing_still(playing: u32, ms: f64) -> f64 {
+    if playing == 0 { -1.0 } else { closing.still_frame(ms) }
+}
+
+@export("hex_closing_curl")
+@budget(max_heap_allocs = 0)
+fn closing_curl(mut out: [f64], decree: u32, n: u32) -> u32 {
+    if decree < 2 || n < 2 || out.len < 2 * n.to_u64() { return 0 }
+    closing.curl(mut out, n.to_u64())
+    1
+}
+
+@export("hex_closing_world")
+@budget(max_heap_allocs = 0)
+fn closing_world(mut f: [f64], w: f64, h: f64, k: f64, narrow: u32, x: f64, y: f64, r: f64,
+                 qx: f64, qy: f64, qw: f64, qh: f64, px: f64, py: f64, scroll: f64,
+                 pulse: f64, flow: f64, still: u32) {
+    if f.len < closing.FRAME || w <= 0.0 || h <= 0.0 || k <= 0.0 { return }
+    let v = closing.Vista { w, h, k, narrow: narrow != 0, x, y, r }
+    let q = closing.Box { x: qx, y: qy, w: qw, h: qh }
+    closing.world(mut f, v, q, closing.Point { x: px, y: py }, scroll, pulse, flow, still != 0)
+}
+
+@export("hex_closing_cast")
+@budget(max_heap_allocs = 0)
+fn closing_cast(f: [f64], mut sun: [f64], mut kid: [f64], w: f64, h: f64, narrow: u32,
+                x: f64, y: f64, d: f64, still: u32) {
+    if f.len < closing.FRAME || sun.len < closing.FACE || kid.len < closing.FACE || d <= 0.0 { return }
+    let view = closing.View { w, h, narrow: narrow != 0, x, y, d }
+    closing.cast(f, mut sun, mut kid, view, still != 0)
+}
+
+@export("hex_closing_revision")
+@budget(max_heap_allocs = 0)
+fn closing_revision(mut s: [f64], notes: [u32], page: u32, changed: u32, previous: u32, known: u32, still: u32) -> u32 {
+    if s.len < closing.REFUGE || notes.len <= marks.ID_SHIP.to_u64() { return 0 }
+    if closing.revision(mut s, notes, page, changed != 0, previous != 0, known != 0, still != 0) { 1 } else { 0 }
+}
+
+@export("hex_closing_measure")
+@budget(max_heap_allocs = 0)
+fn closing_measure(mut s: [f64], x: f64, y: f64, h: f64, px: f64, py: f64, scroll: f64) {
+    if s.len >= closing.REFUGE { closing.measure(mut s, x, y, h, px, py, scroll) }
+}
+
+@export("hex_closing_distress")
+@budget(max_heap_allocs = 0)
+fn closing_distress(mut out: [f64]) -> u32 {
+    if out.len < closing.STAMPS * 5 { return 0 }
+    closing.distress(mut out)
+    closing.STAMPS.to_u32()
+}
+
+@export("hex_closing_witness")
+@budget(max_heap_allocs = 0)
+fn closing_witness(mut s: [f64], mut a: [f64], mut host: [f64], dt: f64, x: f64, y: f64, d: f64,
+                   offset: f64, after: f64, playing: u32, listening: u32, near: u32, focus: u32, kept: u32, still: u32) {
+    if s.len < closing.REFUGE || a.len < closing.FACE || host.len < closing.FACE || d <= 0.0 { return }
+    let v = closing.Visitor {
+        playing: playing != 0, listening: listening != 0, near: near != 0,
+        focus: focus != 0, kept: kept != 0, still: still != 0,
+    }
+    closing.witness(mut s, mut a, mut host, dt, x, y, d, offset, after, v)
+}
+
+@export("hex_closing_orbit")
+@budget(max_heap_allocs = 0)
+fn closing_orbit(mut s: [f64], dt: f64, t: f64, born: f64, x: f64, y: f64, still: u32) -> u32 {
+    if s.len < 8 { return 0 }
+    if closing.orbit(mut s, dt, t, born, closing.Point { x, y }, still != 0) { 1 } else { 0 }
+}
+
+@export("hex_closing_paper")
+@budget(max_heap_allocs = 0)
+fn closing_paper(mut out: [f64], r: f64, pitch: f64) {
+    if out.len < 5 { return }
+    out[0] = r * 1.61
+    out[1] = closing.flag(pitch > 0.19)
+    out[2] = pitch.cos()
+    out[3] = -2.5 * r
+    out[4] = 5.0 * r
+}
+
+@export("hex_closing_porcelain")
+@budget(max_heap_allocs = 0)
+fn closing_porcelain(mut sheet: [f64]) -> u32 {
+    if sheet.len < closing.HEADER + closing.SITES * closing.STRIDE { return 0 }
+    closing.porcelain(mut sheet)
+}
+
+@export("hex_closing_bevels")
+@budget(max_heap_allocs = 0)
+fn closing_bevels(sheet: [f64], count: u32, mut mesh: [f32]) -> u32 {
+    let n = count.to_u64()
+    if n > closing.SITES || sheet.len < closing.HEADER + n * closing.STRIDE { return 0 }
+    closing.bevels(sheet, n, mut mesh)
+}
+
+@export("hex_closing_dust")
+@budget(max_heap_allocs = 0)
+fn closing_dust(age: f64) -> u32 { if age > 0.0 { 456 } else { 0 } }
+
+@export("hex_closing_flakes")
+@budget(max_heap_allocs = 0)
+fn closing_flakes(mut sheet: [f64], count: u32, x: f64, y: f64, r: f64, age: f64) {
+    let n = count.to_u64()
+    if n > closing.SITES || sheet.len < closing.HEADER + n * closing.STRIDE { return }
+    closing.flakes(mut sheet, n, x, y, r, age)
+}

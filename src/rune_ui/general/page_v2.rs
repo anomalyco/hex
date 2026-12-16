@@ -5,7 +5,7 @@
 //! their keys, so a row a lab adds lands in its group without a second copy.
 use super::*;
 use crate::rune_ui::controls::section;
-use crate::rune_ui::{platform_settings as os, scroll_body};
+use crate::rune_ui::{platform_settings as os, settings_body};
 
 /// Labs › New settings window: General groups its rows by job, with plainer
 /// names and one-click controls.
@@ -183,7 +183,7 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         }
     }
     content = content.children(agents);
-    scroll_body(p.k, "scroll", content)
+    settings_body(p, "scroll", content)
 }
 
 /// Settings search under the lab: the group a General row sits in.

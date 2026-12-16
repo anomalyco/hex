@@ -152,10 +152,6 @@ impl RecordOption {
     }
 }
 
-/// Requests a frozen still for session `id` on `display_id` with `frame`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) type FreezeDisplay = fn(u64, u32, [f64; 4]) -> u64;
-
 /// The unified capture bar's state inside [`PickerState`].
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone)]
@@ -178,9 +174,6 @@ pub(crate) struct Bar {
     /// Whether this session's timer is armed. Session-local, starts false, and
     /// stays as set while the bar switches purpose.
     pub timer_armed: bool,
-    /// Requests a frozen still for session `id` on `display_id`; `None` when
-    /// screen freeze is off.
-    pub freeze_display: Option<FreezeDisplay>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -223,12 +216,12 @@ impl PickerState {
         mode: Mode,
         screen_label: &'static str,
         bar: Option<Bar>,
+        frozen: Vec<super::FrozenDisplay>,
         tx: &mut rune::Tx,
     ) {
         self.session_id = id;
         self.menu_open = false;
-        self.frozen = None;
-        self.freeze_token = 0;
+        self.frozen = frozen;
         self.shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -246,11 +239,6 @@ impl PickerState {
         // the host's poll cannot advance its fade in this same update/frame.
         if self.unified.is_some() {
             super::poll(self, self.now, tx);
-            // A rapid reopen can reuse the same placement while the previous
-            // picker is closing. The new session still needs its own pixels.
-            if self.freeze_token == 0 {
-                self.request_freeze();
-            }
         } else {
             self.restage();
         }
@@ -353,27 +341,17 @@ impl super::PickerOverlay {
         id: u64,
         opened: std::time::Instant,
         fast_path: bool,
+        frozen: Vec<super::FrozenDisplay>,
         prepare: impl FnOnce() -> Option<(Mode, &'static str, Option<Bar>)> + Send + 'static,
     ) {
         self.overlay.update(move |s, tx| {
             let Some((mode, screen_label, bar)) = prepare() else {
                 return;
             };
-            s.open_session(id, mode, screen_label, bar, tx);
+            s.open_session(id, mode, screen_label, bar, frozen, tx);
             tracing::info!(target: "hex::screenshots",
                 open_ms = opened.elapsed().as_secs_f64() * 1000.0,
                 fast_path, placed = s.aim.is_some(), "screenshot picker staged");
-        });
-    }
-
-    /// Shows the display frozen for session `id` and capture `token` behind
-    /// the picker only while it is still the current display's request.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_frozen_if(&self, id: u64, token: u64, frozen: super::FrozenDisplay) {
-        self.overlay.update(move |s, tx| {
-            if s.accept_frozen(id, token, frozen) {
-                tx.instant();
-            }
         });
     }
 
@@ -386,6 +364,9 @@ impl super::PickerOverlay {
                 return;
             }
             s.want = None;
+            // Commit the close even if another open is queued in this poll.
+            // Otherwise the next session can inherit the old aim and drag.
+            s.follow(tx);
             tx.wake_after(Duration::ZERO);
         });
     }
@@ -458,7 +439,6 @@ impl super::PickerOverlay {
                 if let Some(pointer) = s.aim.as_ref().and_then(|a| a.pointer) {
                     s.camera.set(s.pointer_offset(pointer));
                 }
-                s.request_freeze();
                 s.dock_bar();
                 tx.animated();
             }
@@ -478,7 +458,7 @@ impl super::PickerOverlay {
     /// The active picker display's target (`CaptureTarget::Display { at }`),
     /// if a display is staged.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn display_target(&self) -> Option<crate::capture_host::CaptureTarget> {
+    pub(crate) fn display_target(&self) -> Option<super::PickerDisplay> {
         self.shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())

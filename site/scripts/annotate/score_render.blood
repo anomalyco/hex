@@ -1,0 +1,60 @@
+// The page reads the score in milliseconds. At a device rate the same
+// pass writes ready-to-play arguments for the hex_overdub export.
+namespace hexsfx
+
+fn score_valid_rate(rate: f64) -> bool { rate >= 24000.0 && rate <= 48000.0 }
+
+@export("hex_score_frames")
+@budget(max_heap_allocs = 0)
+fn score_frames(rate: f64) -> u32 { score_length(rate) }
+
+priv fn score_length(rate: f64) -> u32 {
+    if !score_valid_rate(rate) { return 0 }
+    std.f64.ceil(hexsfx.score.samples(timing.cut(), rate)).to_u32()
+}
+
+// Empty slice: query capacity in notes. Rate zero: start and stop in
+// milliseconds. At a sample rate: offset and duration in whole frames.
+@export("hex_score_notes")
+@budget(max_heap_allocs = 0)
+fn score_notes(mut out: [f64], rate: f64) -> u32 {
+    if rate != 0.0 && !score_valid_rate(rate) { return 0 }
+    let s = hexsfx.score.Score { rate }
+    if out.len == 0 { return s.notes.len.to_u32() }
+    if !hexsfx.score.compose(mut s) || out.len < s.count * 9 { return 0 }
+    for i in 0..s.count {
+        let k = i * 9
+        let n = s.notes[i]
+        out[k] = n.start
+        out[k + 1] = if rate == 0.0 { n.stop } else { n.stop - n.start }
+        out[k + 2] = n.part.to_f64()
+        out[k + 3] = n.hz
+        out[k + 4] = n.to
+        out[k + 5] = n.gain
+        out[k + 6] = n.pan
+        out[k + 7] = n.colour
+        out[k + 8] = n.seed.to_f64()
+    }
+    s.count.to_u32()
+}
+
+// The complete performance is a single worker call. Compose in f64, quantize
+// the two endpoints of each note, then mix directly into the stereo planes.
+@export("hex_score_render")
+@budget(max_heap_allocs = 0)
+fn score_render(mut out: [f32], rate: f64, drive: f32) -> u32 {
+    if !score_valid_rate(rate) || !(drive > 0.0 && drive <= 8.0) { return 1 }
+    if out.len != 2 * score_length(rate).to_u64() { return 1 }
+    let s = hexsfx.score.Score { rate }
+    if !hexsfx.score.compose(mut s) { return 1 }
+    for i in 0..out.len { out[i] = 0.0 }
+    for i in 0..s.count {
+        let n = s.notes[i]
+        let frames = (n.stop - n.start).to_u32()
+        if overdub(mut out, rate.to_f32(), n.start.to_u32(), frames, n.part, n.hz.to_f32(),
+            n.to.to_f32(), n.gain.to_f32(), n.pan.to_f32(), n.colour.to_f32(), n.seed) != 0 {
+            return 1
+        }
+    }
+    hall(mut out, rate.to_f32(), drive)
+}

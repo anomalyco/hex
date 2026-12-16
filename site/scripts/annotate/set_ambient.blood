@@ -1,0 +1,238 @@
+// The back plane is a static Blood print. Keep the moving stars, voice
+// and reflected light probe in the very same projection as the harp.
+namespace studio
+
+const set_rows: u64 = 49
+const set_columns: u64 = 193
+const set_fibres: u64 = set_rows * set_columns
+const set_stars: u64 = 378
+const set_motes: u64 = 216
+const set_geometry: u64 = set_columns + 4*set_rows
+
+@export("hex_set_dust")
+@budget(max_heap_allocs = 0)
+fn set_dust(mut stars: [f64], mut geometry: [f64]) {
+    if stars.len < 4*set_stars || geometry.len < set_geometry { return }
+    let seed: u32 = 6264
+    for i in 0..set_stars {
+        let k = 4*i
+        stars[k] = set_random(mut seed)
+        stars[k+1] = set_random(mut seed)
+        stars[k+2] = set_sq(set_random(mut seed))
+        stars[k+3] = set_random(mut seed)*std.f64.TAU
+    }
+    for j in 0..set_columns { geometry[j] = 2.0*j.to_f64()/(set_columns-1).to_f64()-1.0 }
+    for i in 0..set_rows {
+        let k = set_columns + 4*i
+        let a = i.to_f64()*0.085 - 2.04
+        let f = i.to_f64()/(set_rows-1).to_f64()
+        geometry[k] = a.sin().to_f32().to_f64()
+        geometry[k+1] = a.cos().to_f32().to_f64()
+        geometry[k+2] = f*2.0-1.0
+        geometry[k+3] = (f*std.f64.PI).sin()
+    }
+}
+
+fn set_cosmos(mut out: [f64], stars: [f64], t: f64, cx: f64, cy: f64, d: f64, w: f64, h: f64,
+              pw: f64, ph: f64, space: f64, mine: f64, eye_x: f64, eye_y: f64) {
+    let scale = (w/1310.0).max(h/990.0) * (0.84 + 0.16*space)
+    let a = scale*pw
+    let b = scale*ph
+    out[0] = space*(1.0-0.67*mine)
+    out[1] = (w-a).max((cx-0.62*a-eye_x*6.0).min(0.0))
+    out[2] = (h-b).max((cy-0.453*b-eye_y*5.0).min(0.0))
+    out[3] = a
+    out[4] = b
+    let flare = d*285.0*0.00087
+    let step = (0.76*space + 0.24)*(1.0 - 0.132*mine)
+    for i in 0..set_stars {
+        let k = 5 + i*5
+        let z = stars[i*4+2]
+        let phase = stars[i*4+3]
+        let x = cx + step*(w*stars[4*i]-cx) - z*(eye_x*19.0 + (t*0.27+phase).sin()*6.0)
+        let y = cy + step*(h*stars[4*i+1]-cy) - z*(eye_y*14.0 + (t*0.18+phase).sin()*7.0)
+        let blink = 0.73 + 0.22*(t*1.36+phase).sin() + 0.05*(6.2*t+phase).sin()
+        let r = ((0.18 + z*1.66)*flare).max(0.6)
+        out[k+3] = space*blink*(0.65+0.34*z)*(1.0-0.84*mine)
+        if z > 0.86 {
+            let width = r*easing.mix(7.0,22.0,set_sq(set_sq(z*z*z)))
+            out[k] = x - width*0.5
+            out[k+1] = y - width*0.5
+            out[k+2] = width
+            out[k+4] = 2.0
+        } else {
+            out[k] = x
+            out[k+1] = y
+            out[k+2] = r
+            out[k+4] = if phase > 4.6 { 1.0 } else { 0.0 }
+        }
+    }
+}
+
+// Flags: clear the strings, keep the plane, draw space, project the voice.
+// With hardware the mesh draws the caustics. Only the seven playable
+// wires and the out-of-focus light behind the drum need a Canvas pass.
+@export("hex_set_air")
+@budget(max_heap_allocs = 0)
+fn set_air(mut f: [f64], mut sky: [f64], stars: [f64], geometry: [f64],
+           t: f64, cx: f64, cy: f64, d: f64, w: f64, h: f64, pw: f64, ph: f64,
+           space: f64, sound: f64, mine: f64, eye_x: f64, eye_y: f64,
+           voice: f64, pulse: f64, hardware: u32, born: f64) -> u32 {
+    if f.len < 10 + 5*set_rows || sky.len < 5 + 5*set_stars || stars.len < 4*set_stars ||
+       geometry.len < set_geometry || !(d > 0.0) || !t.is_finite() { return 1 }
+    let wave = sound*(1.0-space)
+    let flags: u32 = if wave < 0.001 { 1 } else { 0 }
+    if space < 0.001 && wave < 0.001 { return flags }
+    flags = flags | 2
+    if space > 0.001 {
+        flags = flags | 4
+        set_cosmos(mut sky,stars,t,cx,cy,d,w,h,pw,ph,space,mine,eye_x,eye_y)
+    }
+    if !(wave > 0.001) { return flags }
+    let energy = voice+0.149*pulse
+    let amount = easing.unit(wave)
+    let soft = if hardware != 0 { amount*easing.unit((born-0.46)/0.44) } else { amount }
+    let height = d*283.0
+    f[0] = amount
+    f[1] = soft
+    f[2] = height
+    f[3] = soft*(0.238+0.397*energy)
+    f[4] = soft*0.102
+    f[5] = soft*0.045
+    f[6] = soft*0.027
+    f[7] = energy
+    f[8] = voice+0.139*pulse
+    let k: u64 = 10
+    for i in 0..set_rows {
+        let wire = i % 8 == 0
+        if hardware != 0 && !wire { continue }
+        let depth = geometry[set_columns+4*i+3]
+        f[k] = (set_columns*i).to_f64()
+        f[k+1] = (i.to_f64()/(set_rows-1).to_f64()*5.99).floor()
+        f[k+2] = if wire { 1.0 } else { 0.0 }
+        f[k+3] = soft*(0.135+0.206*depth+(if wire { 0.37 } else { 0.0 }))
+        f[k+4] = (1.0/height).max(if wire { 0.00236 } else { 0.00116 })
+        k += 5
+    }
+    f[9] = k.to_f64()
+    flags | 8
+}
+
+// Two independent 72 Hz histories of [stamp, amplitude, 48 samples].
+// Fill missed ticks in seconds, including on a skipped display frame.
+fn set_slot(tick: f64) -> u64 { (tick - (tick/48.0).floor()*48.0).to_u64() % 48 }
+
+fn set_delay(mut s: [f64], k: u64, now: f64, amplitude: f64) {
+    let stamp = s[k]
+    if now < stamp || now-stamp >= 48.0 {
+        for i in 0..48 { s[k+2+i] = amplitude.to_f32().to_f64() }
+    } else {
+        let first = stamp.floor() + 1.0
+        for i in 0..48 {
+            let tick = first + i.to_f64()
+            if tick > now { break }
+            let v = easing.mix(s[k+1],amplitude,(tick-stamp)/(now-stamp))
+            s[k+2+set_slot(tick)] = v.to_f32().to_f64()
+        }
+    }
+    s[k] = now
+    s[k+1] = amplitude
+}
+
+fn set_sample(s: [f64], k: u64, at: f64) -> f64 {
+    let a = at.floor()
+    let j = set_slot(a)
+    easing.mix(s[k+2+j],s[k+2+(j+1)%48],at-a).to_f32().to_f64()
+}
+
+// Layer the two travelling harmonics, delayed voice and finger pressure
+// before the harp tests a strike. The mesh keeps a depth per fibre.
+@export("hex_set_fold")
+@budget(max_heap_allocs = 0)
+fn set_fold(mut path: [f32], mut grid: [f32], mut history: [f64], geometry: [f64],
+            field: [f32], heat: [f32], frame: [f64], t: f64, air: f64, ready: u32) {
+    if path.len != set_fibres || grid.len < 4*set_fibres || history.len < 100+set_columns ||
+       geometry.len < set_geometry || field.len < set_fibres || heat.len < set_columns || frame.len < 9 { return }
+    let now = t*72.0
+    set_delay(mut history,0,now,frame[7])
+    set_delay(mut history,50,now,air)
+    for j in 0..set_columns {
+        let x = geometry[j]
+        let at = now - 1.0 - (x.abs()-0.258).max(0.0)*52.0
+        let a = set_sample(history,0,at)
+        let high = set_sample(history,50,at)
+        let hot = heat[j].to_f64()
+        history[100+j] = a
+        let arch = 1.0-x*x*x*x
+        let spin = x*9.43 + (t*0.895+x*5.26).sin()*1.291 - t*1.28
+        let width = arch*(0.073 + 0.067*a + 0.031*high)
+        let s = spin.sin()
+        let c = spin.cos()
+        let lead = (14.8*x.abs()-t*3.51+x*0.74).sin()
+        let rasp = 0.036*high*(32.4*x.abs()-t*6.81).sin()
+        let span = 0.94 + 1.01*a + 0.14*hot
+        for i in 0..set_rows {
+            let k = i*set_columns+j
+            let u = set_columns+4*i
+            let v = geometry[u+2]
+            let f = if ready != 0 { path[k].to_f64() } else { lead*0.093*arch }
+            let y = width*(s*geometry[u]+c*geometry[u+1])
+            let z = width*(c*geometry[u]-s*geometry[u+1])
+            let motion = f*span + y + arch*(rasp*(0.62-0.47*v)+0.063*a*lead)
+            let lift = motion/(1.0+4.59*motion*motion).sqrt()+field[k].to_f64()
+            path[k] = lift.to_f32()
+            grid[4*k+1] = (z+0.034*v*lead-0.048*f).to_f32()
+            grid[4*k+2] = (a+0.26*hot).to_f32()
+            grid[4*k+3] = (high+0.36*hot).to_f32()
+        }
+    }
+}
+
+// The finger may have pinned a string since projection. Reflect exactly
+// those new edges, spine and energy in the glass, lacquer and loose dust.
+@export("hex_set_reflect")
+@budget(max_heap_allocs = 0)
+fn set_reflect(mut grid: [f32], mut trace: [u8], mut dust: [f64], path: [f32], history: [f64],
+               heat: [f32], stars: [f64], frame: [f64], t: f64) {
+    if grid.len < 4*set_fibres || trace.len < 4*set_columns || dust.len < 5*set_motes ||
+       path.len < set_fibres || history.len < 100+set_columns || heat.len < set_columns ||
+       stars.len < 4*set_motes || frame.len < 3 { return }
+    for j in 0..set_columns {
+        let low: f64 = 1.0
+        let high: f64 = -1.0
+        for i in 0..set_rows {
+            let k = i*set_columns+j
+            let y = path[k]
+            grid[4*k] = y
+            low = low.min(y.to_f64())
+            high = high.max(y.to_f64())
+        }
+        let middle = path[(set_rows/2)*set_columns+j].to_f64()
+        trace[4*j] = (255.0*easing.unit(low+0.5)).to_u8()
+        trace[4*j+1] = (255.0*easing.unit(middle+0.5)).to_u8()
+        trace[4*j+2] = (255.0*easing.unit(high+0.5)).to_u8()
+        trace[4*j+3] = (255.0*easing.unit(history[100+j]+heat[j].to_f64())).to_u8()
+    }
+    let px = 1.0/frame[2]
+    for i in 0..set_motes {
+        let z = stars[i*4+2]
+        let age = (stars[i*4]+t*(0.167+0.27*z)).fract()
+        let sign: f64 = if i % 2 == 1 { 1.0 } else { -1.0 }
+        let x = sign*(0.215 + 0.764*age)
+        let u = (x+1.0)*0.5*(set_columns-1).to_f64()
+        let j = u.floor().to_u64()
+        if j+1 >= set_columns { continue }
+        let k = i%set_rows*set_columns+j
+        let energy = history[100+j]
+        let travel = 0.28*(stars[i*4+1]-0.5)*age*(1.0+energy)
+        let y = easing.mix(path[k].to_f64(),path[k+1].to_f64(),u-j.to_f64()) + travel + 0.016*(stars[i*4+3]+t*0.47).sin()
+        let r = (0.66*px).max(0.00054 + 0.00081*z + 0.00072*energy)
+        let halo = z > 0.663
+        let size = if halo { 6.0*r } else { r }
+        dust[5*i] = x-size
+        dust[5*i+1] = y-size
+        dust[5*i+2] = 2.0*size
+        dust[5*i+3] = frame[1]*(std.f64.PI*age).sin()*(0.134+0.637*z)
+        dust[5*i+4] = if halo { 1.0 } else { 0.0 }
+    }
+}

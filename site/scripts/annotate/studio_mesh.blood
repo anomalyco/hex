@@ -1,0 +1,92 @@
+namespace studio
+
+// Group, material (indices in mesh.js's GLSL labels), meridians, parallels,
+// side. Every level keeps an exact meridian and a sample at each apex.
+copy struct StudioPanel { group: u64, part: u32, w: u32, h: u32, side: i32 }
+priv const studio_panels: [StudioPanel; 24] = [
+    StudioPanel { group:0, part:0, w:172, h:128, side:0 },
+    StudioPanel { group:0, part:1, w:44, h:38, side:-1 },
+    StudioPanel { group:0, part:2, w:44, h:16, side:-1 },
+    StudioPanel { group:0, part:3, w:44, h:13, side:-1 },
+    StudioPanel { group:0, part:4, w:44, h:18, side:-1 },
+    StudioPanel { group:0, part:1, w:44, h:38, side:1 },
+    StudioPanel { group:0, part:2, w:44, h:16, side:1 },
+    StudioPanel { group:0, part:3, w:44, h:13, side:1 },
+    StudioPanel { group:0, part:4, w:44, h:18, side:1 },
+    StudioPanel { group:1, part:5, w:44, h:14, side:0 },
+    StudioPanel { group:1, part:6, w:64, h:10, side:-1 },
+    StudioPanel { group:1, part:6, w:56, h:10, side:1 },
+    StudioPanel { group:1, part:7, w:36, h:18, side:0 },
+    StudioPanel { group:2, part:1, w:44, h:38, side:0 },
+    StudioPanel { group:2, part:2, w:44, h:16, side:0 },
+    StudioPanel { group:2, part:3, w:44, h:13, side:0 },
+    StudioPanel { group:3, part:8, w:74, h:22, side:0 },
+    StudioPanel { group:4, part:9, w:78, h:30, side:0 },
+    StudioPanel { group:4, part:10, w:90, h:16, side:0 },
+    StudioPanel { group:4, part:11, w:28, h:16, side:0 },
+    StudioPanel { group:5, part:12, w:84, h:16, side:0 },
+    StudioPanel { group:5, part:13, w:32, h:26, side:-1 },
+    StudioPanel { group:5, part:13, w:32, h:26, side:1 },
+    StudioPanel { group:6, part:14, w:42, h:28, side:0 },
+]
+
+priv fn studio_even(n: u32, scale: f64, floor: u64) -> u64 {
+    let count = 2 * std.f64.ceil(scale * n.to_f64() * 0.5).to_u64()
+    if count < floor { floor } else { count }
+}
+
+// Seven contiguous draw ranges (count, byte offset), followed by the
+// destination spans and arguments for the existing hex_chart entry.
+@export("hex_studio_mesh")
+@budget(max_heap_allocs = 0)
+fn studio_mesh(mut plan: [i32], small: u32) -> u32 {
+    if plan.len < 16 + 9 * 24 { return 1 }
+    let scale: f64 = if small == 0 { 1.0 } else { 0.477 }
+    let v: u64 = 0
+    let i: u64 = 0
+    for j in 0..16 { plan[j] = 0 }
+    for j in 0..24 {
+        let panel = studio_panels[j]
+        let w = studio_even(panel.w, scale, 6)
+        let h = studio_even(panel.h, scale, 4)
+        let floats = 4 * (w+1) * (h+1)
+        let count = 6 * w * h
+        let slot = 2 + panel.group * 2
+        if plan[slot] == 0 { plan[slot+1] = (2*i).to_i32() }
+        plan[slot] += count.to_i32()
+        let k = 16 + 9*j
+        plan[k] = (4*v).to_i32()
+        plan[k+1] = floats.to_i32()
+        plan[k+2] = (2*i).to_i32()
+        plan[k+3] = count.to_i32()
+        plan[k+4] = (v/4).to_i32()
+        plan[k+5] = w.to_i32()
+        plan[k+6] = h.to_i32()
+        plan[k+7] = panel.part.to_i32()
+        plan[k+8] = panel.side
+        v += floats
+        i += count
+    }
+    plan[0] = v.to_i32()
+    plan[1] = i.to_i32()
+    0
+}
+
+// Low seven bits select contiguous draw ranges. The glasses remain a
+// separate mesh during their flight, even after leaving the host's ear.
+@export("hex_studio_fit")
+@budget(max_heap_allocs = 0)
+fn studio_fit(radius: f64,
+    role: i32, live: f64, open: f64, watch: f64, released: u32, shades: f64, solid: f64) -> u32 {
+    let flags: u32 = if radius < 135.0 { 128 } else { 0 }
+    if solid < 0.999 { flags |= 256 }
+    if role < 0 { return flags | 8 }
+    flags |= 1
+    if open > 0.018 { flags |= 2 }
+    if watch > 0.001 { flags |= 4 }
+    if released == 0 && (shades > 0.001 || role == 1) { flags |= 8 }
+    if role == 3 || (role > 1 && role <= 4 && live < 0.843) {
+        flags |= 1u32 << (2 + role.to_u32())
+    }
+    flags
+}

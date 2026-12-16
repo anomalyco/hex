@@ -245,9 +245,8 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let mut bar = row()
         .key("chips")
         .px(CHIP_BAR_PX)
-        // As much room under the chips as over them, so the first heading
-        // doesn't crowd the row.
-        .py(super::super::list_detail::BODY_TOP)
+        .pt(tune!(p, title_gap, super::super::list_detail::BODY_TOP))
+        .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();

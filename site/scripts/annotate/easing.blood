@@ -1,0 +1,66 @@
+// Page geometry, the seven faces, the props and the ink share these curves.
+// Times and geometry are f64. Only the sampler itself uses native Rune f32.
+namespace easing
+
+fn unit(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+fn smooth(x: f64) -> f64 {
+    let t = unit(x)
+    t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
+fn fade(seconds: f64) -> f64 { smooth(seconds / 0.16) }
+
+fn tanh(x: f64) -> f64 {
+    let e = std.f64.exp(-2.0 * x.abs())
+    let y = (1.0 - e) / (1.0 + e)
+    if x < 0.0 { -y } else { y }
+}
+
+// A constant-speed run with two cosine velocity ramps. This keeps a long
+// move's peak velocity bounded and lands at rest on the spoken word.
+priv const RAMP: f64 = 0.28
+priv fn rise(t: f64) -> f64 {
+    (t - RAMP / std.f64.PI * std.f64.sin(std.f64.PI * t / RAMP)) / (2.0 * (1.0 - RAMP))
+}
+fn glide(age: f64, duration: f64) -> f64 {
+    let t = unit(age / duration)
+    if t < RAMP { return rise(t) }
+    if t > 1.0 - RAMP { return 1.0 - rise(1.0 - t) }
+    (t - RAMP * 0.5) / (1.0 - RAMP)
+}
+
+// A keyframe track samples one segment many times. Bring the spring to an
+// exact endpoint in the final quarter for contacts with a deadline.
+copy struct Spring { span: f64, segment: ui.motion.Segment }
+
+fn spring(span: f64, bounce: f64) -> Spring {
+    let s = ui.motion.Spring { duration: (span * 0.85).to_f32(), bounce: bounce.to_f32() }
+    Spring { span, segment: ui.motion.segment(s, 0.0, 0.0, 1.0) }
+}
+fn settle(s: Spring, age: f64) -> f64 {
+    if age <= 0.0 { return 0.0 }
+    if age >= s.span { return 1.0 }
+    let x = ui.motion.pose(s.segment, age.to_f32()).x.to_f64()
+    mix(x, 1.0, smooth(4.0 * age / s.span - 3.0))
+}
+
+// Retarget a live spring without losing either its position or velocity.
+fn follow(mut state: [f64], i: u64, dt: f64, target: f64, duration: f32, bounce: f32, still: bool) -> f64 {
+    let x = state[i]
+    let v = state[i+1]
+    if still || (target - x).abs() + v.abs() < 0.0001 {
+        state[i] = target
+        state[i+1] = 0.0
+    } else {
+        let s = ui.motion.Spring { duration, bounce }
+        let p = ui.motion.sample(s, x.to_f32(), v.to_f32(), target.to_f32(), dt.to_f32())
+        state[i] = p.x.to_f64()
+        state[i+1] = p.v.to_f64()
+    }
+    state[i]
+}

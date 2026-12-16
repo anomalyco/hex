@@ -1,0 +1,131 @@
+namespace graphite
+
+// Surface tension on the leading edge. The clip, the shavings and the
+// specular lip on the solid shell all follow these same three lobes.
+priv fn bell(t: f64) -> f64 { std.f64.exp(-t*t) }
+fn Wave.edge(w: Wave, x: f64) -> f64 {
+    let u = x/100.0
+    let t = w.solid
+    let run = 0.138*bell((u+0.42-0.37*t)*7.5)+0.091*bell((u-0.422)*12.0)-0.088*bell((u+0.627)*9.0)
+    (w.y+u*(w.m+u*(w.b+u*w.c))+4.0*t*(1.0-t)*run)*100.0
+}
+
+fn mask(mut sheet: [f64], mut at: u64, w: Wave, above: bool) {
+    let far = if above { -180.0 } else { 180.0 }
+    let offset = if above { 0.0 } else { 2.7 }
+    put(mut sheet, mut at, [MASK,160.0,-157.0,far])
+    for i in 0..158 {
+        let x = -157.0+2.0*i.to_f64()
+        put(mut sheet, mut at, [x,w.edge(x)-offset])
+    }
+    put(mut sheet, mut at, [157.0,far])
+}
+
+fn undercut(mut sheet: [f64], mut at: u64, w: Wave) {
+    put(mut sheet, mut at, [UNDERCUT,147.0])
+    for i in 0..147 {
+        let x = -110.0+1.5*i.to_f64()
+        put(mut sheet, mut at, [x,w.edge(x)])
+    }
+}
+
+// Rest position, hop, twist, spin, lifetime and size are fixed at
+// print time. Their clock is the wavefront, so Undo retraces the fall.
+const FLAKES: u64 = 144*8
+fn flakes(mut out: [f64]) {
+    let r = 6984u32
+    for i in 0..144 {
+        let angle = 2.4*i.to_f64()
+        let p = rim(angle,random(mut r)*2.0,0.0)
+        let hop = 9.0+random(mut r)*21.0
+        let k = i*8
+        out[k] = p.x
+        out[k+1] = p.y
+        out[k+2] = hop*cos(angle)
+        out[k+3] = hop*(sin(angle)-1.17)
+        out[k+4] = 2.0*std.f64.PI*random(mut r)
+        out[k+5] = 11.0*(random(mut r)-0.5)
+        out[k+6] = 21.0+58.0*random(mut r)
+        out[k+7] = if i%11 != 0 { 0.47+random(mut r)*2.36 } else { 4.6+random(mut r)*6.53 }
+    }
+}
+
+fn scatter(mut sheet: [f64], mut at: u64, w: Wave, f: [f64]) {
+    if w.solid < 0.001 || w.solid > 0.999 { return }
+    put(mut sheet, mut at, [SAVE,SHAVINGS])
+    for i in 0..144 {
+        let k = i*8
+        let t = (w.edge(f[k])-f[k+1]+2.0)/f[k+6]
+        if t < 0.0 || t >= 1.0 { continue }
+        let u = t*(2.0-t)
+        let angle = f[k+4]+f[k+5]*u
+        let width = (0.72+0.28*cos(6.0*t))*f[k+7]
+        let x = f[k]+u*f[k+2]
+        let y = f[k+1]+u*f[k+3]+19.0*t*t
+        let dx = width*cos(angle)
+        let dy = width*sin(angle)
+        let ink = if i%19 == 0 { 0xf55e49ffu32 } else if i%3 != 0 { CHALK } else { 0xc5ad92ff }
+        put(mut sheet, mut at, [SHAVING,ink.to_f64(),0.861*sin(std.f64.PI*std.f64.pow(t,0.73)),0.27+0.39*sqrt(width),
+                               x,y,x+0.63*dx-0.27*dy,y+0.43*dy+0.27*dx,x+dx,y+dy])
+    }
+    put(mut sheet, mut at, [RESTORE])
+}
+
+priv fn bounce(s: f64, start: f64, span: f64) -> f64 {
+    let u = easing.unit((s-start)/span)
+    4.0*u*(1.0-u)
+}
+
+// He loses the pencil behind his ear. It tips onto its point, skids
+// through its own shadow, and only then does the ferrule hit the page.
+fn skitter(mut sheet: [f64], mut at: u64, a: Face, t: f64) {
+    let s = a.pencil
+    let drift = easing.smooth((s-0.251)/0.561)
+    let stud = easing.smooth((s-0.331)/0.436)
+    let hit = easing.unit((s-0.096)/0.245)
+    let flip = bounce(s,0.764,0.152)+0.295*bounce(s,0.916,0.082)
+    let tip = bounce(s,0.341,0.159)+0.213*bounce(s,0.50,0.061)
+    let turn = 0.316+0.025*sin(t*1.82+0.63)-0.047*a.roll+0.082*a.pitch
+    let angle = easing.mix(turn,1.499,stud*stud)-0.053*flip
+    let length = 0.923-0.193*drift
+    let centre = easing.mix(84.3+2.0*a.turn,3.71-a.x,drift)
+    let x = centre-100.0*length*sin(angle)
+    let y = easing.mix(3.6+100.0*length*cos(angle),130.23-a.y,hit*hit)-tip*5.17
+    put(mut sheet, mut at, [SAVE,MOVE,x,y])
+    if s > 0.341 {
+        put(mut sheet, mut at, [SAVE,MOVE,0.0,tip*5.17+0.511,ROTATE,-0.078,SKID,drift])
+        if x < 48.0 {
+            drag(mut sheet, mut at, 0xff5b42ff,1.24,78.0,-1.13,0.31,23.0,1.27,48.0-x,-0.93)
+            for i in 0..28 {
+                let f = i.to_f64()
+                let u = 0.5+0.5*sin(f*4.75)
+                let ink = if i%3 == 0 { 0xffd4b555u32 } else { 0xff704991 }
+                rect(mut sheet, mut at, ink, (48.0-x)*u,1.14+3.26*sin(24.0*f),0.327+0.77*u,0.46+0.68*cos(f).abs())
+            }
+        }
+        put(mut sheet, mut at, [RESTORE])
+    }
+    put(mut sheet, mut at, [ROTATE,std.f64.PI+angle,SCALE,1.0,length,PENCIL,RESTORE])
+}
+
+// Three held drawings of the exclamation marks, on twos during a take.
+fn emphasis(mut sheet: [f64], mut at: u64, t: f64, pressing: f64) {
+    let cel = if pressing > 0.043 { (std.f64.floor(t*12.0).to_i64()%3).to_f64() } else { 0.0 }
+    for j in 0..3 {
+        let f = j.to_f64()
+        let theta = -1.226+f*0.216+0.014*pressing*sin(cel+f*1.84)
+        let urge = easing.unit(1.62*pressing-f*0.216)
+        let length = (if j == 1 { 22.0 } else { 14.0 })*(1.0+0.39*urge)
+        let p = rim(theta,5.37+0.45*cos(t*1.83+f)+2.0*urge,f)
+        let dx = length*cos(theta)
+        let dy = length*sin(theta)
+        let width = if j == 1 { 2.77 } else { 1.83 }
+        drag(mut sheet, mut at, PAPER,width,f+cel,p.x,p.y,p.x+dx*0.54,p.y+dy*0.59,p.x+dx,p.y+dy)
+        if urge > 0.0 {
+            alpha(mut sheet, mut at, urge*0.61)
+            drag(mut sheet, mut at, 0xff8061ff,1.46,71.0+f,p.x+0.27*dx+2.0,p.y+dy*0.28+2.0,
+                 p.x+0.7*dx+1.0,p.y+0.68*dy+2.0,p.x+dx+0.71,p.y+dy+2.6)
+            alpha(mut sheet, mut at, 1.0)
+        }
+    }
+}

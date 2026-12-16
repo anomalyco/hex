@@ -641,8 +641,8 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
         .grow(1.0)
         .shrink()
         .px(ld::HANG)
-        .child(super::faded_body(
-            p.k,
+        .child(ld::pane_scroll(
+            p,
             "captures-scroll",
             super::lists::source_list(list),
             FADE,

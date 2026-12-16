@@ -1,0 +1,225 @@
+// One compact strip list for the GL mesh and its Canvas understudy.
+// Preserve order within the list: an eye belongs to a seed, not a slot.
+namespace studio
+
+copy struct SetRoot { x: f64, y: f64, r: f64, size: f64, bloom: f64, time: f64 }
+
+fn set_strand(mut p: [f32], mut used: u64,
+              ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64,
+              base: f64, end: f64, growth: f64, seed: f64, strength: f64, orange: f64, curl: f64, voltage: f64) {
+    if growth <= 0.001 || strength <= 0.001 || used + 16 > p.len { return }
+    let k = used
+    p[k] = ax.to_f32()
+    p[k+1] = ay.to_f32()
+    p[k+2] = dx.to_f32()
+    p[k+3] = dy.to_f32()
+    p[k+4] = bx.to_f32()
+    p[k+5] = by.to_f32()
+    p[k+6] = cx.to_f32()
+    p[k+7] = cy.to_f32()
+    p[k+8] = base.to_f32()
+    p[k+9] = end.to_f32()
+    p[k+10] = set_ease(easing.unit(growth)).to_f32()
+    p[k+11] = seed.to_f32()
+    p[k+12] = strength.to_f32()
+    p[k+13] = orange.to_f32()
+    p[k+14] = curl.to_f32()
+    p[k+15] = voltage.to_f32()
+    used = k + 16
+}
+
+fn set_at(a: f64, b: f64, c: f64, d: f64, u: f64) -> f64 {
+    let v = 1.0 - u
+    a*v*v*v + 3.0*u*v*(b*v + c*u) + d*u*u*u
+}
+
+fn set_tangent(a: f64, b: f64, c: f64, d: f64, u: f64) -> f64 {
+    let v = 1.0 - u
+    v*v*(b-a) + 2.0*u*v*(c-b) + u*u*(d-c)
+}
+
+// Each fork leaves on the parent's tangent, when the tip reaches it.
+// The finer capillaries peel off and meet the same cubic a little later.
+fn set_branches(mut p: [f32], mut used: u64, o: SetRoot, span: f64) {
+    for j in 0..13 {
+        let phase = j.to_f64() * 2.39996
+        let seed = (j.to_f64() * 0.754877).fract()
+        let turn = phase + 0.27*o.bloom + 0.023*(0.74*o.time + phase).sin()
+        let dx = turn.cos()
+        let dy = turn.sin()
+        let length = (span * (0.53 + 0.12*(phase*4.0).sin())).min(o.r * (4.13 + seed*4.7))
+        let curl = 0.21 + 0.14*(phase*3.0).cos() + 0.06*(0.63*o.time + phase).sin()
+        let age = easing.unit((o.bloom - 0.34*seed) * 1.58)
+        let ax = o.x + dx*o.r*0.59
+        let ay = o.y + dy*o.r*0.59
+        let bx = o.x + length*(0.32*dx - curl*dy)
+        let by = o.y + length*(0.32*dy + curl*dx)
+        let cx = o.x + length*(0.56*dx + 0.07*dy)
+        let cy = o.y + length*(0.56*dy - 0.07*dx)
+        let ex = o.x + length*dx
+        let ey = o.y + length*dy
+        let root = o.size*(5.51 + 6.2*seed)
+        for i in 0..5 {
+            let u = 0.21 + 0.558*(i.to_f64() + 0.58*seed)/5.0
+            let life = easing.unit((set_ease(age) - u)*2.76)
+            if life == 0.0 { continue }
+            let x = set_at(ax,bx,cx,ex,u)
+            let y = set_at(ay,by,cy,ey,u)
+            let sign: f64 = if i % 2 == 0 { 1.0 } else { -1.0 }
+            let q = sign * (0.46 + 0.21*(phase + i.to_f64()).cos())
+            let l = length*(0.67 - 0.38*u)
+            set_strand(mut p, mut used, x,y,
+                x + 0.319*set_tangent(ax,bx,cx,ex,u), y + 0.319*set_tangent(ay,by,cy,ey,u),
+                x + l*(0.48*dx - q*dy), y + l*(0.48*dy + q*dx),
+                x + l*(dx - q*0.69*dy), y + l*(dy + q*0.69*dx),
+                root*(1.0-u)*0.49, 0.17, life, seed+i.to_f64()*0.064, 0.57+0.17*seed, 0.19, o.size*1.24, 0.72)
+            if i % 2 == 0 {
+                let next = (u + 0.239).min(0.991)
+                let x1 = set_at(ax,bx,cx,ex,next)
+                let y1 = set_at(ay,by,cy,ey,next)
+                let mx = x1 - x
+                let my = y1 - y
+                let wind = q*(0.27 + 0.087*(o.time*1.176 + phase + 5.0*i.to_f64()).sin())
+                set_strand(mut p, mut used, x,y,
+                    x + 0.24*mx + my*wind, y + 0.24*my - mx*wind,
+                    x + 0.818*mx + 0.913*my*wind, y + 0.818*my - 0.913*mx*wind, x1,y1,
+                    root*(1.0-u)*0.29, o.size*0.274, easing.unit((set_ease(age)-u)/0.267),
+                    seed+i.to_f64()*0.29, 0.713, 0.48, o.size*0.38, 0.71)
+            }
+        }
+        set_strand(mut p, mut used, ax,ay,bx,by,cx,cy,ex,ey,root,0.49,age,
+                   seed,0.93,0.24+0.28*seed,o.size*1.74,0.87)
+    }
+}
+
+// Heavy connections to measured landmarks, each with two return fibres.
+fn set_tethers(mut p: [f32], mut used: u64, o: SetRoot, ties: [f64], motion: f64) {
+    for i in 0..ties.len / 5 {
+        let k = 5*i
+        let dx = ties[k]
+        let dy = ties[k+1]
+        let vx = dx-o.x
+        let vy = dy-o.y
+        let side = ties[k+3]
+        let phase = o.time*0.46 + i.to_f64()*0.48
+        let age = easing.unit((o.bloom*2.49 - ties[k+4])*1.07)
+        let bow = side*(0.224 + 0.07*phase.sin()*motion)
+        let slack = -side*(0.128 + 0.052*phase.cos()*motion)
+        for n in 0..3 {
+            let j = 2 - n
+            let flank: f64 = if j == 0 { 0.0 } else if j == 1 { 0.046 } else { -0.041 }
+            let bend = bow + flank
+            let drop = slack - flank*0.75
+            let thick = o.size*ties[k+2]*(if j == 0 { 2.32 } else { 0.464 })
+            set_strand(mut p, mut used, o.x,o.y,
+                o.x + 0.32*vx - vy*bend, o.y + 0.32*vy + vx*bend,
+                o.x + 0.676*vx - drop*vy, o.y + 0.676*vy + drop*vx, dx,dy,
+                thick, thick*0.27, age - 0.028*j.to_f64(), i.to_f64()*0.196 + j.to_f64()*0.251,
+                if j == 0 { 1.0 } else { 0.867 }, if j == 0 { 0.67 } else { 0.39 }, o.size*1.2, 1.17)
+        }
+    }
+}
+
+// Cut each cubic at its growth parameter and project the little audience
+// from the unchanged, full-length branch. This pass is Canvas-only.
+fn set_threads(mut ink: [f64], p: [f32], count: u64, witnesses: u64, company: f64, px: f64, py: f64) {
+    for j in 0..count {
+        let i = j*16
+        let k = j*18
+        let x = p[i].to_f64()
+        let y = p[i+1].to_f64()
+        let dx = p[i+2].to_f64()
+        let dy = p[i+3].to_f64()
+        let bx = p[i+4].to_f64()
+        let by = p[i+5].to_f64()
+        let cx = p[i+6].to_f64()
+        let cy = p[i+7].to_f64()
+        let base = p[i+8].to_f64()
+        let t = p[i+10].to_f64()
+        let u = 1.0 - t
+        let v = u*u
+        ink[k] = x
+        ink[k+1] = y
+        ink[k+2] = x*u + bx*t
+        ink[k+3] = y*u + by*t
+        ink[k+4] = v*x + 2.0*t*u*bx + t*t*cx
+        ink[k+5] = v*y + 2.0*t*u*by + t*t*cy
+        ink[k+6] = v*u*x + 3.0*(v*t*bx + u*t*t*cx) + t*t*t*dx
+        ink[k+7] = v*u*y + 3.0*(v*t*by + u*t*t*cy) + t*t*t*dy
+        ink[k+8] = base
+        ink[k+9] = (p[i+9].to_f64()*0.47).max(0.7)
+        ink[k+10] = p[i+12].to_f64()
+        ink[k+11] = if p[i+13].to_f64() > 0.44 { 1.0 } else { 0.0 }
+        ink[k+14] = 0.0
+        if j >= witnesses || company == 0.0 { continue }
+        let a = 0.23 + 0.58*(0.5 + 0.5*(p[i+11].to_f64()*671.0).sin())
+        let ex = set_at(x,bx,cx,dx,a)
+        let ey = set_at(y,by,cy,dy,a)
+        let r = company*base*1.34
+        let tx = if px.is_finite() { px } else { x }
+        let ty = if py.is_finite() { py } else { y }
+        let aim = std.f64.atan2(ty-ey,tx-ex)
+        ink[k+12] = ex
+        ink[k+13] = ey
+        ink[k+14] = r
+        ink[k+15] = ex + 0.29*r*aim.cos()
+        ink[k+16] = ey + 0.29*r*aim.sin()
+        ink[k+17] = 0.61*r
+    }
+}
+
+@export("hex_set_network")
+@budget(max_heap_allocs = 0)
+fn set_network(mut points: [f32], mut uniforms: [f64], mut ink: [f64], people: [f64], ties: [f64],
+               w: f64, h: f64, x: f64, y: f64, d: f64,
+               ex: f64, ey: f64, radius: f64, graft: f64, mine: f64, voice: f64,
+               t: f64, beat: f64, pulse: f64, hush: f64, after: f64, px: f64, py: f64) -> u32 {
+    if graft < 0.002 || radius < 1.0 || uniforms.len < 14 || people.len > 480 || ties.len > 800 { return 0 }
+    let x0 = x + ex*d
+    let y0 = y + ey*d
+    let size = d.max(0.74).min(3.3)
+    let used: u64 = 0
+    // The tips touch the separate heads on "Mine", before the roots pull.
+    for j in 0..people.len / 3 {
+        let u = x + d*people[j*3]
+        let v = y + d*people[j*3+1]
+        let cord = people[j*3+2]
+        let vx = u-x0
+        let vy = v-y0
+        let sign: f64 = if j % 2 == 1 { 1.0 } else { -1.0 }
+        let turn = sign*(0.181 + 0.29*(1.0-cord))
+        set_strand(mut points, mut used, x0+0.53*vx,y0+0.53*vy,
+            x0+0.767*vx-vy*turn, y0+0.767*vy+vx*turn,
+            u-0.19*vx+vy*turn, v-0.19*vy-vx*turn, u,v,
+            size*8.2,size*3.7,cord,j.to_f64()*0.286,1.0,0.8,size,0.7)
+    }
+    let reach = easing.unit((beat-98.46)/9.17)
+    let bloom = mine*(if beat < 0.0 { 1.0 } else { 0.456 + 0.544*reach })
+    let origin = SetRoot { x:x0, y:y0, r:radius*d, size, bloom, time:t }
+    set_branches(mut points, mut used, origin, std.f64.hypot(w,h))
+    let witnesses = used/16
+    set_tethers(mut points, mut used, origin, ties, 1.0-0.76*hush)
+    if used == 0 { return 0 }
+    let company = easing.unit((beat-99.64)/12.64)*(1.0-set_ease(easing.unit((after-43.0)/327.0)))
+    let count = used/16
+    if ink.len != 0 {
+        if ink.len < count*18 { return 0 }
+        set_threads(mut ink,points,count,witnesses,company,px,py)
+    }
+    // tick, stageLight, hear, cycle, instance count for the eye pass.
+    uniforms[0] = t
+    uniforms[1] = (beat-60.0)*std.f64.PI
+    uniforms[2] = pulse
+    uniforms[3] = mine
+    uniforms[4] = x0
+    uniforms[5] = y0
+    uniforms[6] = d
+    uniforms[7] = company
+    uniforms[8] = if px.is_finite() { px } else { x0 }
+    uniforms[9] = if py.is_finite() { py } else { y0 }
+    uniforms[10] = voice
+    uniforms[11] = set_ease(easing.unit((beat-103.0)/3.62))*(1.0-set_ease(easing.unit(after/229.0)))
+    uniforms[12] = easing.unit((beat-109.7)/3.7)
+    uniforms[13] = if company > 0.0 { witnesses.to_f64() } else { 0.0 }
+    count.to_u32()
+}

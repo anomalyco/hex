@@ -56,6 +56,7 @@ pub(super) static SEARCH_ICON: &Icon = &rune_theme_opencode::icons::MAGNIFYING_G
 /// `list` (a [`list_column`]), a hairline divider, and the detail filling
 /// the panel to its right and bottom edges.
 pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
+    let inset = tune!(p, detail_pad, DETAIL_X);
     col().key(key).grow(1.0).shrink().min_h(0.0).child(
         row()
             .key("split")
@@ -69,10 +70,10 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
                     .key("detail-card")
                     .grow(1.0)
                     .shrink()
-                    .min_w(DETAIL_X + METRICS.reading_w + DETAIL_END)
-                    .pl(DETAIL_X)
+                    .min_w(inset + METRICS.reading_w + DETAIL_END)
+                    .pl(inset)
                     .pr(DETAIL_END)
-                    .pt(BODY_TOP)
+                    .pt(tune!(p, title_gap, BODY_TOP))
                     .clip_soft(0.0)
                     .child(detail),
             ),
@@ -88,7 +89,7 @@ fn hairline(p: Paint, key: &str) -> El {
 pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> El {
     col()
         .key("list-column")
-        .w(METRICS.list_w)
+        .w(tune!(p, list_w, METRICS.list_w))
         .shrink()
         .min_w(0.0)
         .h_full()
@@ -96,7 +97,7 @@ pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> E
             col()
                 .key("search-row")
                 .px(LIST_X)
-                .pt(BODY_TOP)
+                .pt(tune!(p, title_gap, BODY_TOP))
                 .child(search),
         )
         .child(super::faded_body(
@@ -126,7 +127,7 @@ pub(super) fn group(p: Paint, key: &str, label: &str, first: bool) -> El {
         .level(3)
         .font(p.k.ty.small_medium)
         .color(p.muted())
-        .px(ROW_X)
+        .px(tune!(p, list_px, ROW_X))
         .pt(if first { 0.0 } else { 16.0 })
         .pb(6.0)
 }
@@ -219,7 +220,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
     };
     let words = col()
         .key("words")
-        .gap(2.0)
+        .gap(tune!(p, list_gap, 2.0))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -231,7 +232,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
                 .child(
                     text(item.title.clone())
                         .key("title")
-                        .font(p.item_title(item.selected))
+                        .font(tune!(p, list_font, row_type, p.item_title(item.selected)))
                         .color(p.text())
                         .grow(1.0)
                         .shrink()
@@ -250,26 +251,27 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
         );
     // The icon in its own column, centred on the title's line,
     // so the title and the lines under it share one left edge.
-    let mut row_el = row()
+    let size = tune!(p, list_icon, LEADING_ICON);
+    let mut row_el = pickable!(ListRow, row())
         .key(item.key)
         .role("listitem")
         .label(item.title)
         .description(described)
-        .min_h(METRICS.item_h)
-        .px(ROW_X)
-        .py(8.0)
+        .min_h(tune!(p, list_h, METRICS.item_h))
+        .px(tune!(p, list_px, ROW_X))
+        .py(super::lists::list_padding(p))
         .gap(LEADING_GAP)
         .items_start()
-        .radius(p.k.radius.md)
+        .radius(tune!(p, list_radius, corner, p.k.radius.md))
         .hover(c.hover)
         .hover_group()
         .children(leading.map(|glyph| {
             el().key("leading")
-                .w(LEADING_ICON)
+                .w(size)
                 .h(p.k.ty.ui_medium.line_px())
                 .center()
                 .child(
-                    icon(glyph, LEADING_ICON)
+                    icon(glyph, size)
                         .key("leading-icon")
                         .color(if item.selected {
                             c.icon_accent
@@ -419,8 +421,8 @@ pub(super) fn card_heading(p: Paint, title: &str) -> El {
         .key("detail-title")
         .role("heading")
         .level(2)
-        .font(CARD_HEADING)
-        .color(p.text())
+        .font(tune!(p, detail_font, view_type, CARD_HEADING))
+        .color(tune!(p, detail_ink, heading_color, p.text()))
         .wrap()
 }
 
@@ -429,8 +431,8 @@ pub(super) fn card_title(p: Paint, title: &str) -> El {
         .key("detail-title")
         .role("heading")
         .level(2)
-        .font(p.display())
-        .color(p.text())
+        .font(tune!(p, detail_font, view_type, p.display()))
+        .color(tune!(p, detail_ink, heading_color, p.text()))
         .wrap()
 }
 
@@ -452,14 +454,15 @@ pub(super) fn card_scroll(p: Paint, key: &str, content: El) -> El {
 pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom: bool) -> El {
     // The viewport spans the detail's whole width, so its bar runs down the
     // panel's right edge; the content keeps the detail's inset.
+    let inset = tune!(p, detail_pad, DETAIL_X);
     faded_body_sticky(
         p.k,
         key,
-        content.pl(DETAIL_X).pr(DETAIL_END),
+        content.pl(inset).pr(DETAIL_END),
         LIST_FADE,
         stick_bottom,
     )
-    .ml(-DETAIL_X)
+    .ml(-inset)
     .mr(-DETAIL_END)
 }
 
@@ -477,6 +480,20 @@ pub(super) const SHEET_FADE: (f32, f32) = (4.0, 24.0);
 /// pads itself horizontally.
 pub(super) fn scroll_body(k: &rune_kit::Kit, key: &str, content: El) -> El {
     faded_body(k, key, content, SCROLL_FADE)
+}
+
+/// Settings groups start below a fixed pane header. Keep extra spacing
+/// inside the scroller and never fade over the first group at rest.
+pub(super) fn settings_body(p: Paint, key: &str, content: El) -> El {
+    pane_scroll(p, key, content, SCROLL_FADE)
+}
+
+/// The Capture list has its own edge fades. Keep the original inset until
+/// the shared title gap is explicitly edited.
+pub(super) fn pane_scroll(p: Paint, key: &str, content: El, (top, bottom): (f32, f32)) -> El {
+    let gap = tune!(p, title_gap, top);
+    let fade = gap.min(top);
+    faded_body(p.k, key, content.mt(gap - fade), (fade, bottom))
 }
 
 /// A [`scroll_body`] with its own top and bottom fades, and a scroll bar to
@@ -585,24 +602,30 @@ pub(super) fn empty_state(
     title: &str,
     hint: Option<&str>,
 ) -> El {
-    col()
+    let badge = 48.0 + tune!(p, badge_delta, 0.0);
+    pickable!(Empty, col())
         .key(key)
         .grow(1.0)
         .shrink()
         .center()
-        .gap(4.0)
+        .gap(4.0 + tune!(p, empty_gap, 0.0))
         .pb(METRICS.section_gap * 2.0)
         .child(
             el().key("badge")
-                .size(48.0, 48.0)
+                .size(badge, badge)
                 .mb(12.0)
-                .radius(p.k.radius.lg)
+                .radius(tune!(p, badge_radius, corner, p.k.radius.lg))
                 .fill(p.k.c.layer_01)
                 .center()
-                .child(icon(glyph, 24.0).key("icon").color(p.k.c.icon_muted))
+                .child(icon(glyph, badge / 2.0).key("icon").color(p.k.c.icon_muted))
                 .a11y_hidden(),
         )
-        .child(text(title).key("title").font(p.title()).color(p.text()))
+        .child(
+            text(title)
+                .key("title")
+                .font(tune!(p, empty_type, view_type, p.title()))
+                .color(p.text()),
+        )
         .children(hint.map(|hint| {
             text(hint)
                 .key("hint")
@@ -610,7 +633,7 @@ pub(super) fn empty_state(
                 .color(p.muted())
                 .align(Align::Center)
                 .wrap()
-                .w(METRICS.copy_w)
+                .w(METRICS.copy_w + tune!(p, hint_delta, 0.0))
         }))
 }
 

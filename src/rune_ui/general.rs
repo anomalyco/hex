@@ -1206,7 +1206,7 @@ pub(super) fn disclosure_link(
         .min_h(super::METRICS.row_h_compact)
         .px(8.0)
         // Bleed the fill past the heading, keeping the words above the rows.
-        .ml(super::METRICS.row_px - 8.0)
+        .ml(tune!(p, heading_pad, super::METRICS.row_px) - 8.0)
         .gap(4.0)
         .center_y()
         .self_start()
@@ -1219,8 +1219,8 @@ pub(super) fn disclosure_link(
         .child(
             text(label)
                 .key("title")
-                .font(p.strong())
-                .color(c.text_muted),
+                .font(tune!(p, heading_font, heading_type, p.strong()))
+                .color(tune!(p, heading_ink, heading_color, c.text_muted)),
         )
         .child(
             // The chevrons Labs' groups fold with.

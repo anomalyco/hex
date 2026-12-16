@@ -1,0 +1,135 @@
+// A drag, pen contact and Shift-hover all feed one brush. The host holds
+// the ink and instrument handles. The hand owns their routing, including
+// the click that browsers synthesize after a captured drag.
+namespace studio
+
+// The first five slots are the pointer id, x, y, time and pressure.
+priv const gesture_down: u64 = 5
+priv const gesture_shifted: u64 = 6
+priv const gesture_playing: u64 = 7
+priv const gesture_wire: u64 = 8
+priv const gesture_writing: u64 = 9
+priv const gesture_block: u64 = 10
+priv const gesture_tap: u64 = 11
+priv const gesture_size: u64 = 12
+
+@export("hex_gesture_press")
+@budget(max_heap_allocs = 0)
+fn gesture_press(hand: [f64], hover: u32, primary: u32, buttons: u32,
+                 blocked: u32, shift: u32, mouse: u32) -> u32 {
+    if hand.len < gesture_size || primary == 0 || buttons != 0 || blocked != 0 { return 0 }
+    if hover != 0 && (hand[gesture_down] != 0.0 || shift == 0 || mouse == 0) { return 0 }
+    // A real press commits the Shift stroke before taking a new origin.
+    if hand[gesture_shifted] != 0.0 { 2 } else { 1 }
+}
+
+@export("hex_gesture_origin")
+@budget(max_heap_allocs = 0)
+fn gesture_origin(mut hand: [f64], id: f64, x: f64, y: f64, at: f64, pressure: f64,
+                  hover: u32, shift: u32, pen: u32, part: u32, control: u32, singer: u32) -> u32 {
+    if hand.len < gesture_size { return 0 }
+    hand[0] = id
+    hand[1] = x
+    hand[2] = y
+    hand[3] = at
+    hand[4] = pressure
+    hand[gesture_down] = 1.0
+    hand[gesture_shifted] = hover.to_f64()
+    hand[gesture_playing] = 0.0
+    hand[gesture_wire] = 0.0
+    hand[gesture_tap] = if part != 0 && pen == 0 && shift == 0 && hover == 0 { 1.0 } else { 0.0 }
+    if hover != 0 { return 0 }
+    hand[gesture_block] = 0.0
+    if shift != 0 { return 0 }
+    // A fingertip can pluck a wire in the margin. A singer can take
+    // that same press; contacting a wire never holds up a recording.
+    let route: u32 = if part == 0 && pen == 0 && control == 0 { 1 } else { 0 }
+    if singer != 0 { route | 2 } else { route }
+}
+
+@export("hex_gesture_bind")
+@budget(max_heap_allocs = 0)
+fn gesture_bind(mut hand: [f64], wire: u32, playing: u32, writing: u32) -> u32 {
+    if hand.len < gesture_size || hand[gesture_down] == 0.0 { return 0 }
+    if writing != 0 {
+        hand[gesture_writing] = 1.0
+        return 0
+    }
+    hand[gesture_playing] = playing.to_f64()
+    hand[gesture_wire] = wire.to_f64()
+    playing
+}
+
+@export("hex_gesture_held")
+@budget(max_heap_allocs = 0)
+fn gesture_held(hand: [f64]) -> u32 {
+    if hand.len < gesture_size || hand[gesture_down] == 0.0 || hand[gesture_wire] != 0.0 { return 0 }
+    if hand[gesture_shifted] == 0.0 || hand[gesture_writing] != 0.0 || hand[gesture_playing] != 0.0 { 1 } else { 0 }
+}
+
+// Ignore, lift Shift, play, draw, begin, begin with capture. Wait for
+// the tap to resolve before claiming a clickable part as a stroke. A
+// quick release can drift across a few letters. A deliberate drag
+// crosses the larger radius immediately; Shift and pen keep fine control.
+@export("hex_gesture_move")
+@budget(max_heap_allocs = 0)
+fn gesture_move(mut hand: [f64], id: f64, shift: u32, x: f64, y: f64, pressure: f64, at: f64) -> u32 {
+    if hand.len < gesture_size || hand[gesture_down] == 0.0 || id != hand[0] { return 0 }
+    if hand[gesture_shifted] != 0.0 && shift == 0 { return 1 }
+    if hand[gesture_playing] != 0.0 { return 2 }
+    if hand[gesture_writing] != 0.0 { return 3 }
+    let slop = if hand[gesture_tap] != 0.0 {
+        easing.mix(24.0, 10.0, easing.smooth((at - hand[3] - 80.0) / 70.0))
+    } else { 4.0 }
+    if std.f64.hypot(x - hand[1], y - hand[2]) < slop { return 0 }
+    if !(hand[4] > 0.0) { hand[4] = pressure }
+    if hand[gesture_shifted] != 0.0 { 4 } else { 5 }
+}
+
+// The release sample belongs to the live gesture. Do not feed that
+// sample on a cancellation or turn an otherwise stationary tap into ink.
+@export("hex_gesture_tail")
+@budget(max_heap_allocs = 0)
+fn gesture_tail(hand: [f64], id: f64) -> u32 {
+    if hand.len < gesture_size || hand[gesture_down] == 0.0 || id != hand[0] { return 0 }
+    gesture_sinks(hand)
+}
+
+priv fn gesture_sinks(hand: [f64]) -> u32 {
+    let sinks: u32 = 0
+    if hand[gesture_playing] != 0.0 { sinks |= 2 }
+    if hand[gesture_writing] != 0.0 { sinks |= 4 }
+    sinks
+}
+
+// End on pointer up, pointer cancel, Shift release or unconditional
+// cancellation. Retire the hand before calling back into the transport.
+@export("hex_gesture_end")
+@budget(max_heap_allocs = 0)
+fn gesture_end(mut hand: [f64], reason: u32, id: f64) -> u32 {
+    if hand.len < gesture_size || hand[gesture_down] == 0.0 || reason > 3 { return 0 }
+    if reason < 2 && id != hand[0] { return 0 }
+    if reason == 2 && hand[gesture_shifted] == 0.0 { return 0 }
+    let command = gesture_sinks(hand) | 1
+    if hand[gesture_playing] != 0.0 { hand[gesture_block] = 1.0 }
+    if hand[gesture_writing] != 0.0 { hand[gesture_block] = 1.0 - hand[gesture_shifted] }
+    if reason == 1 || reason == 3 { command |= 8 }
+    for i in gesture_down..gesture_block { hand[i] = 0.0 }
+    command
+}
+
+@export("hex_gesture_click")
+@budget(max_heap_allocs = 0)
+fn gesture_click(mut hand: [f64], detail: u32, link: u32, blocked: u32,
+                 dial: u32, singer: u32, part: u32) -> i32 {
+    if hand.len < gesture_size { return 0 }
+    // Keyboard clicks carry no detail and do not consume the suppression.
+    if hand[gesture_block] != 0.0 && detail != 0 {
+        hand[gesture_block] = 0.0
+        return -1
+    }
+    if link != 0 || blocked != 0 { return 0 }
+    if dial != 0 { return -2 }
+    if singer != 0 { return -3 }
+    if part == 0 { marks.PART_GROUND.to_i32() } else { part.to_i32() }
+}

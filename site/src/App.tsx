@@ -82,7 +82,7 @@ export default function App() {
             {shout.phase === "started" && <SoundToggle muted={shout.muted} onToggle={shout.toggleMuted} />}
             <GitHubLink />
           </div>
-          {/* Left and Right move between the two links, as on the platform tabs; Enter follows the link. */}
+          {/* Left and Right move between the three links, as on the platform tabs; Enter follows the link. */}
           <nav
             className="install__os section-switch"
             aria-label="Hex"
@@ -101,6 +101,7 @@ export default function App() {
               Dictation
             </a>
             <a href={`${import.meta.env.BASE_URL}meetings/`}>Meetings</a>
+            <a href={`${import.meta.env.BASE_URL}annotate/`}>Annotate</a>
           </nav>
         </header>
 

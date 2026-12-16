@@ -1,0 +1,236 @@
+namespace studio
+
+// Decide what remains visible behind the portraits before asking the sky
+// or the dial-up compositor to paint. Both can supply inputs to the next pass.
+@export("hex_studio_ground")
+@budget(max_heap_allocs = 0)
+fn studio_ground(mut s: [f64], v: [f64], mut out: [f64], ready: u32, guest: u32, survivor: u32,
+    cracked: u32, shell: f64, grid: f64, day: f64, end: f64, space: f64, chrome: f64) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 24 || v[2] <= 0.0 { return }
+    let mirror = stagecraft.page(s, marks.RETRO)
+    let covered = grid == 1.0 || (day > 0.0 && end == 1.0)
+    let solo = survivor != 0 && (cracked == 0 || shell >= 0.0)
+    if chrome <= 0.054 { s[stagecraft.COOLING] = 0.0 }
+    let cast = (stagecraft.page(s, marks.CHROME) || s[stagecraft.COOLING] != 0.0) && stagecraft.page(s, marks.NAME) && !mirror
+    s[stagecraft.SOLO] = stagecraft.flag(solo)
+    s[stagecraft.COVERED] = stagecraft.flag(covered)
+    out[0] = stagecraft.flag(ready != 0 || (guest == 0 && !solo))
+    out[1] = stagecraft.flag(cast)
+    out[2] = v[8]/301.0
+    out[3] = v[7]*0.5
+    out[4] = v[8]*(0.477+s[stagecraft.LIFT]/v[2])
+    out[5] = easing.unit(1.0-space)
+    out[6] = stagecraft.flag(space < 0.999 && !mirror)
+    out[7] = stagecraft.flag(!covered)
+    out[8] = stagecraft.flag(mirror)
+    out[9] = s[stagecraft.T]-s[stagecraft.CARRIER]
+    out[10] = stagecraft.flag(!mirror && !covered)
+    out[11] = if s[stagecraft.QUIET] != 0.0 || s[stagecraft.HAS_BIRTH] == 0.0 { 2.0 }
+        else { s[stagecraft.T]-s[stagecraft.BIRTH] }
+}
+
+// Display list consumed in order by stage.js. Citizen commands carry a
+// seat number, even for invisible actors: each owns a stable depth slice.
+priv const studio_begin: u32 = 1
+priv const studio_cloth: u32 = 2
+priv const studio_far_ring: u32 = 3
+priv const studio_near_ring: u32 = 4
+priv const studio_reflect: u32 = 5
+priv const studio_threads: u32 = 6
+priv const studio_planet: u32 = 7
+priv const studio_citizen: u32 = 8
+priv const studio_hero: u32 = 9
+priv const studio_measure: u32 = 10
+priv const studio_title: u32 = 11
+priv const studio_landscape: u32 = 12
+priv const studio_model: u32 = 13
+priv const studio_homepage: u32 = 14
+priv const studio_cosmos: u32 = 15
+priv const studio_paper: u32 = 16
+priv const studio_flat_citizen: u32 = 17
+priv const studio_flat_hero: u32 = 18
+priv const studio_guest: u32 = 19
+priv const studio_glasses: u32 = 20
+priv const studio_scenery: u32 = 21
+priv const studio_flat_solo: u32 = 22
+priv const studio_lift: u32 = 23
+priv const studio_bite: u32 = 24
+priv const studio_chorus_key: u32 = 25
+priv const studio_release: u32 = 26
+priv const studio_tear: u32 = 27
+priv const studio_solo: u32 = 28
+
+priv fn studio_emit(mut list: [u32], code: u32) {
+    let n = list[0] + 1
+    list[n.to_u64()] = code
+    list[0] = n
+}
+
+priv fn studio_hardware(mut list: [u32], mirror: bool, covered: bool, fronts: u32,
+    survivor: i32, hero: bool, title: bool, printing: bool, world: bool, cloth: bool) {
+    studio_emit(mut list, studio_begin)
+    if cloth { studio_emit(mut list, studio_cloth) }
+    if mirror {
+        for side in 0..2 {
+            studio_emit(mut list, if side == 0 { studio_far_ring } else { studio_near_ring })
+            for i in 0..6 {
+                if ((fronts >> i.to_u32()) & 1) == side.to_u32() {
+                    studio_emit(mut list, studio_citizen)
+                    studio_emit(mut list, i.to_u32())
+                }
+            }
+            if side == 0 { studio_emit(mut list, studio_hero) }
+        }
+        studio_emit(mut list, studio_reflect)
+    } else if !covered {
+        studio_emit(mut list, studio_threads)
+        studio_emit(mut list, studio_planet)
+        for i in 0..6 {
+            if survivor != i.to_i32() {
+                studio_emit(mut list, studio_citizen)
+                studio_emit(mut list, i.to_u32())
+            }
+        }
+        if hero { studio_emit(mut list, studio_hero) }
+    }
+    if title && !covered {
+        if printing { studio_emit(mut list, studio_measure) }
+        studio_emit(mut list, studio_title)
+    }
+    if world { studio_emit(mut list, studio_landscape) }
+}
+
+priv fn studio_software(mut list: [u32], mirror: bool, covered: bool, solid: bool, space: bool,
+    guest: bool, survivor: i32, satellite: bool, world: bool, solo: bool) {
+    if mirror || solid || space {
+        studio_emit(mut list, studio_model)
+        if mirror {
+            studio_emit(mut list, studio_homepage)
+        } else if !covered {
+            if space { studio_emit(mut list, studio_cosmos) }
+            studio_emit(mut list, studio_paper)
+            for i in 0..6 {
+                if i.to_i32() == survivor { continue }
+                if i == 5 && guest {
+                    studio_emit(mut list, studio_guest)
+                } else {
+                    studio_emit(mut list, studio_flat_citizen)
+                    studio_emit(mut list, i.to_u32())
+                }
+            }
+            studio_emit(mut list, studio_flat_hero)
+            if satellite { studio_emit(mut list, studio_glasses) }
+        }
+    }
+    if world {
+        studio_emit(mut list, studio_scenery)
+        if solo { studio_emit(mut list, studio_flat_solo) }
+    }
+}
+
+@export("hex_studio_scene")
+@budget(max_heap_allocs = 0)
+fn studio_scene(mut s: [f64], v: [f64], mut out: [f64], mut list: [u32],
+    ready: u32, embossed: u32, printing: u32, cloth: u32, world: u32, survivor: i32, fronts: u32,
+    guest: u32, radius: f64, solid: f64, hero: f64, load: f64, sound: f64, space: f64, beat: f64,
+    satellite: u32, altitude: f64, size: f64, turn: f64, pitch: f64, press: f64, open: f64) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 24 || list.len < 32 { return 0 }
+    let mirror = stagecraft.page(s, marks.RETRO)
+    let covered = s[stagecraft.COVERED] != 0.0
+    let solo = s[stagecraft.SOLO] != 0.0
+    let playable = s[stagecraft.PAUSED] == 0.0 && s[stagecraft.QUIET] == 0.0 && cloth != 0
+        && out[11] > 1.0 && sound > 0.96 && space < 0.05 && beat < 36.0
+    s[stagecraft.PLAYABLE] = stagecraft.flag(playable)
+    list[0] = 0
+    if ready != 0 {
+        out[12] = sound*(1.0-space)
+        out[13] = if v[79] != 0.0 { v[18] } else { v[9] }
+        out[14] = if v[79] != 0.0 { v[19] } else { v[10]+s[stagecraft.LIFT]*v[4] }
+        out[15] = stagecraft.flag(solid < 0.999)
+        studio_hardware(mut list, mirror, covered, fronts, survivor, hero > 0.001 || load > 0.006,
+            embossed != 0 && out[1] != 0.0, printing != 0, world != 0, cloth != 0)
+    } else {
+        out[16] = stagecraft.flag(altitude < 0.0)
+        out[17] = size*0.01
+        out[18] = 67.0*turn
+        out[19] = 74.0*pitch-11.0
+        studio_software(mut list, mirror, covered, hero > 0.001, space > 0.001,
+            guest != 0 && radius > 0.01, survivor, satellite != 0, world != 0, solo)
+    }
+    // Raise only the face of the key. Respect the space on both sides
+    // and give the GL and paper mouths precisely the same edge.
+    if !covered && press > 0.001 && v[77] > 0.0 && stagecraft.page(s, marks.HUGE) {
+        let force = press*(0.48+0.52*open)
+        let raise = std.f64.min(v[78],v[76]*0.21)*force
+        out[20] = force
+        out[21] = raise
+        out[22] = -raise/v[4]
+        studio_emit(mut list, studio_lift)
+        studio_emit(mut list, if ready != 0 { studio_bite } else { studio_chorus_key })
+    } else {
+        studio_emit(mut list, studio_release)
+    }
+    if world != 0 && ready != 0 {
+        studio_emit(mut list, studio_tear)
+        if solo { studio_emit(mut list, studio_solo) }
+    }
+    list[0]
+}
+
+priv fn studio_locate(mut out: [f64], j: u64, view: stagecraft.Camera, lift: f64, x: f64, y: f64, r: f64) {
+    out[j] = stagecraft.round(x*view.d*4.0)/4.0
+    out[j+1] = stagecraft.round((y*view.d-view.h*0.023+lift)*4.0)/4.0
+    out[j+2] = stagecraft.round(r*10.0)/1000.0
+}
+
+// Project hit targets through the same lens as the art. The hero can
+// leave his perch entirely when Earth comes forward.
+@export("hex_studio_finish")
+@budget(max_heap_allocs = 0)
+fn studio_finish(mut s: [f64], v: [f64], mut out: [f64], scroll: f64, day: f64,
+    x: f64, y: f64, r: f64, ex: f64, ey: f64, er: f64, gx: f64, gy: f64, gr: f64) {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 10 { return }
+    let view = stagecraft.camera(v)
+    let lift = s[stagecraft.LIFT]
+    studio_locate(mut out, 0, view, lift, x, y, r)
+    studio_locate(mut out, 3, view, lift, ex, ey, er)
+    out[6] = stagecraft.flag(stagecraft.page(s, marks.SPACE) && day == 0.0)
+    out[7] = view.x+(gx-0.706*gr)*view.d
+    out[8] = view.y-scroll+(gy+0.243*gr)*view.d+lift
+    out[9] = stagecraft.flag(s[stagecraft.QUIET] == 0.0 && s[stagecraft.PAUSED] == 0.0)
+    s[stagecraft.FOCUS] = x*view.d
+    s[stagecraft.FOCUS+1] = y*view.d+lift
+    s[stagecraft.STALE] = 0.0
+}
+
+// The software understudy may need a small plate of its own while
+// crossing the page. Both paths use the same skull and mask transform.
+@export("hex_studio_flat")
+@budget(max_heap_allocs = 0)
+fn studio_flat(s: [f64], v: [f64], mut out: [f64], guest: u32, x: f64, y: f64, r: f64,
+    stretch: f64, turn: f64, pitch: f64, live: f64, opacity: f64, solid: f64) -> u32 {
+    if s.len < stagecraft.STATE || v.len < stagecraft.LAYOUT || out.len < 10 { return 0 }
+    let flags: u32 = 0
+    if guest != 0 {
+        if r < 0.01 || opacity == 0.0 { return 0 }
+        let k = 256.0/(2.78*r)
+        out[4] = 2.78*r*v[3]
+        out[5] = v[0]+x*v[3]
+        out[6] = v[1]+y*v[3]+s[stagecraft.LIFT]
+        out[7] = k
+        out[8] = 128.0-x*k
+        out[9] = 128.0-y*k
+        flags |= 8
+    }
+    if opacity <= 0.002 || solid <= 0.001 { return flags }
+    flags |= 1
+    if solid < 0.999 { flags |= 2 }
+    out[0] = r/100.0
+    out[1] = 1.0/std.f64.sqrt(stretch)
+    if live > 0.5 {
+        flags |= 4
+        out[2] = turn*0.494
+        out[3] = pitch*0.713
+    }
+    flags
+}

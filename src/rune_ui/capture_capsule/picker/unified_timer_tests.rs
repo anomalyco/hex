@@ -159,7 +159,14 @@ fn timer_armed_survives_purpose_switches_and_new_sessions_start_unarmed() {
     staged.timer_armed = true;
     let mut state = PickerState::still(classic::aim(Mode::Area, [200.0, 200.0]), false);
     let mut tx = rune::Tx::default();
-    state.open_session(9, Mode::Area, "Full screen", Some(staged), &mut tx);
+    state.open_session(
+        9,
+        Mode::Area,
+        "Full screen",
+        Some(staged),
+        Vec::new(),
+        &mut tx,
+    );
     assert!(
         !state.unified.as_ref().unwrap().timer_armed,
         "a new session always starts unarmed"

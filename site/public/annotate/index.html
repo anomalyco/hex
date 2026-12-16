@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hex Annotate</title>
+<meta name="description" content="Draw on your screen as you talk. Hex pairs your words with marked screenshots for your coding agent.">
+<meta name="theme-color" content="#101011">
+<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="inter.woff2?v=4" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="serif.woff2?v=4" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="studio.wasm?v=5" as="fetch" crossorigin>
+<link rel="preload" href="annotate-sfx.wasm?v=8" as="fetch" crossorigin>
+<link rel="modulepreload" href="annotate.js?v=39">
+<link rel="stylesheet" href="page.css?v=37">
+<link rel="stylesheet" href="controls.css?v=37">
+<link rel="stylesheet" href="guide.css?v=36">
+<noscript><style>
+  #tools, #art, .interactive, #sound, .draw-here, .download-row { display:none }
+  #studio #page { display: block; width: min(90%, 46rem); }
+  #studio .no-js { display: block; }
+  .no-js h1 { font: 570 clamp(3rem,7vw,6rem)/1.05 "Inter Variable",sans-serif; letter-spacing:-.065em }
+</style></noscript>
+</head>
+<body>
+<a class="skip" href="#mx-how">Skip the demo</a>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- Asymmetric glyphs centre their ink with the viewBox origin. -->
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
+    <symbol id="i-play" viewBox="-1 0 24 24"><path d="m7 4 12 8-12 8Z" fill="currentColor"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 16.4 16.5 3.9a2.5 2.5 0 0 1 3.6 3.6L7.6 20H4Zm10.6-10.6 3.6 3.6M4 16.4 7.6 20"/></symbol>
+    <symbol id="i-undo" viewBox="0 1 24 24"><path d="M9.5 4.5 4 10l5.5 5.5M4.8 10h9.7a5.5 5.5 0 1 1 0 11h-2.3"/></symbol>
+    <symbol id="i-redo" viewBox="0 1 24 24"><path d="m14.5 4.5 5.5 5.5-5.5 5.5M19.2 10H9.5a5.5 5.5 0 1 0 0 11h2.3"/></symbol>
+    <symbol id="i-restart" viewBox="-1 -1 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1.3 7M3 4v6h6"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 5.5 18 18M6.5 18H18V6.5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M5.5 18 18 5.5M6.5 5.5H18V17"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18m-13 0 1-3h6l1 3m-11 0 1.5 15h11L19 6M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></symbol>
+    <symbol id="i-up" viewBox="0 -1.5 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+    <symbol id="i-speaker" viewBox="1 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13-1a5.8 5.8 0 0 1 0 8m2.75-11a9.4 9.4 0 0 1 0 14"/></symbol>
+    <symbol id="i-silent" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0 6 6m0-6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-crop" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5m12-4a3 3 0 1 0-6 0 3 3 0 1 0 6 0"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5 9 17.5 20 6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path id="dl-tip" d="M12 3v12m-4.8-4.8L12 15l4.8-4.8"/><path id="dl-tray" d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+    <symbol id="i-option" viewBox="0 0 24 24"><path d="M2 5h5l9 14h6M15 5h7"/></symbol>
+    <symbol id="i-shift" viewBox="0 0 24 24"><path d="M7.5 20.5V13H2L12 3l10 10h-5.5v7.5Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5h6l2 2h10v13H3Z"/></symbol>
+    <symbol id="i-chat" viewBox="0 -1 24 24"><path d="M3 4h18v13h-6l-3 4-3-4H3Z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3c5.5 4.5 5.5 13.5 0 18-5.5-4.5-5.5-13.5 0-18Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM15.4 15.4 22 22"/></symbol>
+    <symbol id="i-enter" viewBox="0 1 24 24"><path d="M20 5v10H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" stroke="none" fill="currentColor"/></symbol>
+    <symbol id="i-opencode" viewBox="0 0 16 16"><path d="M6 7h4v4H6z" fill="currentColor" stroke="none" opacity=".48"/><path d="M3 2h10v12H3zM5 4v8h6V4z" fill-rule="evenodd" fill="currentColor" stroke="none"/></symbol>
+  </defs>
+</svg>
+<main>
+  <section id="studio" class="night" aria-label="Try Hex Annotate" data-look="" data-phase="ready">
+    <div class="paper" aria-hidden="true"></div>
+    <canvas id="field" aria-hidden="true"></canvas>
+    <nav class="top" aria-label="Hex">
+      <a class="mark" href="/hex/" aria-label="Hex home">
+        <svg aria-hidden="true" viewBox="0 0 64 64"><path d="M32 4 57 18.5v27L32 60 7 45.5v-27Z"/><path d="M32 15 48 24.25v15.5L32 49l-16-9.25v-15.5Z"/><path fill="currentColor" d="m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"/></svg>
+        Hex<span class="section">Annotate</span>
+      </a>
+      <div class="revisions" id="history" role="group" aria-label="Edit history" hidden>
+        <button class="ib" id="undo" aria-label="Undo edit" title="Undo edit" aria-keyshortcuts="Meta+Z Control+Z"><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
+        <button class="ib" id="redo" aria-label="Redo edit" title="Redo edit" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"><svg aria-hidden="true"><use href="#i-redo"/></svg></button>
+        <button class="ib" id="reset" aria-label="Reset edits" title="Reset edits"><svg aria-hidden="true"><use href="#i-restart"/></svg></button>
+      </div>
+      <div class="links">
+        <a href="#mx-how">How it works <svg aria-hidden="true"><use href="#i-more"/></svg></a>
+        <a href="https://github.com/anomalyco/hex">GitHub <svg aria-hidden="true"><use href="#i-external"/></svg></a>
+        <button class="ib" id="sound" aria-label="Mute demo" title="Mute demo"><svg aria-hidden="true"><use href="#i-speaker"/></svg></button>
+      </div>
+      <div class="recorder" id="recorder" hidden>
+        <span class="lamp"></span><time id="time">0:00</time>
+        <span class="mode"><svg aria-hidden="true"><use href="#i-pen"/></svg> Annotate</span>
+        <svg aria-hidden="true"><use href="#i-crop"/></svg>
+        <button class="ib" id="stop" title="Skip to review" aria-label="Skip to review"><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
+        <button class="ib" id="discard" title="Cancel recording" aria-label="Cancel recording"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </nav>
+
+    <!-- These are the actual headings, link and illustration the visitor edits. -->
+    <div id="work">
+      <div id="page">
+        <div class="intro">
+          <div class="no-js">
+            <h1>Draw as you talk.</h1>
+            <p class="blurb">Hex Annotate pairs your words with marked screenshots. Paste them into a coding agent or send them to an OpenCode session.</p>
+            <a class="dl" href="#download"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#dl-tip"/><use href="#dl-tray"/></svg><span class="label">Download Hex</span></a>
+          </div>
+          <h1 class="interactive">
+            <button class="title" data-edit="title" aria-description="Play demo">
+              <span class="rough"><span class="line">This <span id="spelling">web<span id="pair"><span id="stem"><span class="shaft">i</span><span id="point" aria-hidden="true"></span></span><span>s</span></span>te<canvas id="scrawl" width="1" height="1" aria-hidden="true"></canvas></span></span> <span class="line">kind of <span id="last">sucks.</span></span></span>
+              <span class="final"><span class="line">Speak<span class="full-stop">.</span></span> <span class="line">It changes<span class="full-stop">.</span></span></span>
+              <span class="web1"><span class="line">Welcome to</span> <span class="line">Hex Online!</span></span>
+            </button>
+          </h1>
+          <p class="interactive blurb" id="description">
+            <button data-edit="copy" aria-description="Play demo">
+              <span class="rough">Draw while you talk. Hex sends your marks and your words to OpenCode in one prompt.</span>
+              <span class="final">Hold <kbd id="dictate">Option</kbd>, speak, then let go. Hex types what you said into any app, right on your computer.</span>
+              <span class="example">Circle a typo. Point to a button. Hex puts both screenshots and your words in one message.</span>
+              <span class="explicit">Click in a text field. Hold <kbd id="key-name">Option</kbd> while you speak, then release it to paste your words.</span>
+              <span class="web1">The last voice on the World Wide Web.<br>Best viewed at 800 × 600.</span>
+            </button>
+          </p>
+          <div class="download-row" data-x64="/hex/download/windows-x64-setup" data-arm="/hex/download/windows-arm64-setup" data-linux="/hex/linux">
+            <a class="dl" id="dl" data-edit="link" href="/hex/download/macos-arm64-dmg"><span class="key-face" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use class="plunger" href="#dl-tip"/><use href="#dl-tray"/></svg><span class="label">Download Hex</span></a>
+            <button class="counter" id="dial" aria-label="Call everyone" aria-description="Play the dial-up chorus" title="Call everyone on Earth"><canvas width="124" height="51" aria-hidden="true"></canvas></button>
+          </div>
+        </div>
+        <div id="art">
+          <canvas id="portrait" aria-hidden="true"></canvas>
+          <button data-edit="face" id="mascot" aria-label="Play demo"></button>
+          <button data-edit="earth" id="earth" aria-label="Edit the Earth" hidden></button>
+        </div>
+      </div>
+      <button id="guest" data-edit="guest" hidden aria-label="Give this guy some friends" aria-description="Rescue the singer in headphones behind the first period in Speak."></button>
+      <button class="sr-only draw-here" data-edit="ground" hidden>Edit the background</button>
+      <div class="retro-strip" aria-hidden="true"><span>UNDER RECONSTRUCTION</span></div>
+    </div>
+
+    <canvas id="bodies" aria-hidden="true"></canvas>
+    <div id="tools" aria-label="Demo controls" role="group">
+      <div id="bar">
+        <button id="reprise" title="Play your drawing" hidden><svg aria-hidden="true"><use href="#i-play"/></svg><span>Play your drawing</span></button>
+        <canvas id="wave" width="208" height="146" aria-hidden="true"></canvas>
+        <span id="progress" aria-hidden="true"></span>
+        <button id="preview" aria-controls="sheet" aria-expanded="false" aria-label="Inspect the marked screenshot and transcript" title="View capture" hidden>
+          <canvas id="thumb" aria-hidden="true"></canvas><span id="count" hidden></span>
+        </button>
+        <div id="message">
+          <p id="phrase">Circle “webiste” or press Play.</p>
+          <span id="confirmed" aria-hidden="true"><svg aria-hidden="true"><use href="#i-check"/></svg><span></span></span>
+        </div>
+        <button id="shortcut" class="primary" aria-keyshortcuts="Alt+Shift+S"><svg aria-hidden="true"><use href="#i-play"/></svg> <span>Play demo</span></button>
+        <button id="finish" class="primary" title="Skip to review" aria-label="Skip to review" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg> Review</button>
+        <button class="primary" id="transport" aria-label="Pause automatic edits" hidden>
+          <svg aria-hidden="true"><use href="#i-pause"/></svg><span>Pause</span>
+        </button>
+        <canvas id="go" aria-hidden="true"></canvas>
+        <div id="dispatch" hidden>
+          <button id="send" class="primary" aria-describedby="phrase" aria-label="Send to OpenCode"><svg aria-hidden="true"><use href="#i-opencode"/></svg><span>Send<span> to OpenCode</span></span></button>
+          <button class="primary" id="accept" aria-haspopup="dialog" hidden><span>Always send<span> here</span>…</span></button>
+        </div>
+        <button id="choose" class="ib" aria-haspopup="dialog" title="Choose a session or paste" aria-label="Choose a session or paste" hidden><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button id="skip-rule" class="ib" title="Not now" aria-label="Not now" hidden><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+        <button id="more" class="ib" aria-controls="options" aria-expanded="false" title="More actions" aria-label="More actions" hidden><svg aria-hidden="true"><use href="#i-dots"/></svg></button>
+        <span id="revert" aria-hidden="true" hidden><span>Undo</span></span>
+      </div>
+      <div id="options" hidden>
+        <a id="receipt" href="#capture-log"><svg aria-hidden="true"><use href="#i-check"/></svg><span></span></a>
+        <button id="always" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-opencode"/></svg>Always send here…</button>
+        <button id="rule" aria-haspopup="dialog"></button>
+        <button id="reply" aria-keyshortcuts="Shift+/" title="Draw HELP (?)" hidden><svg aria-hidden="true"><use href="#i-pen"/></svg>Draw HELP</button>
+        <button id="exit"></button>
+      </div>
+      <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+    </div>
+    <div class="sr-only" role="status" id="announcement"></div>
+  </section>
+</main>
+<footer class="site-footer">
+  <nav class="wrap" aria-label="More about Hex"><a href="/hex/">Hex</a><a href="/hex/meetings/">Meetings</a><a href="/hex/mcp">MCP</a><a href="/hex/changelog">Changelog</a><a href="/hex/mac">Mac</a><a href="/hex/windows">Windows</a><a href="/hex/linux">Linux</a><a href="https://github.com/anomalyco/hex">GitHub</a><a href="/hex/privacy">Privacy</a><span class="aside">This demo uses recorded speech and local edits. It never accesses your microphone or connects to a real session.</span></nav>
+  <div class="copyright"><img src="footer-signature.svg" alt="" aria-hidden="true" width="163" height="64"><p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p></div>
+</footer>
+<script type="module" src="annotate.js?v=39" onerror="document.documentElement.dataset.static=''"></script>
+</body>
+</html>

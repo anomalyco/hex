@@ -235,12 +235,22 @@ class InsertionTest {
         assertEquals(HoldDelay.Default, HoldDelay.of("unknown"))
         assertEquals(KeyboardMetrics.HOLD_MS, HoldDelay.Default.millis)
         for (system in listOf(400L, 1000L, 1500L)) assertEquals(system, HoldDelay.Default.space(system))
-        assertEquals(listOf(150L, 200L, 300L, 500L), HoldDelay.entries.map { it.millis })
+        assertEquals(listOf(150L, 200L, 300L, 500L, 300L), HoldDelay.entries.map { it.millis })
         assertEquals(200L, HoldDelay.VeryShort.space(400))
         assertEquals(266L, HoldDelay.Short.space(400))
         assertEquals(666L, HoldDelay.Long.space(400))
         for (step in HoldDelay.entries) assertEquals(step, HoldDelay.of(step.key))
         for (step in HoldDelay.entries) assertTrue(step.space(400) > step.millis)
+        // Custom (#4070): Gboard's 100–700 ms in steps of 10; the other steps ignore the slider.
+        assertEquals(130L, HoldDelay.Custom.keys(130))
+        assertEquals(100L, HoldDelay.Custom.keys(40))
+        assertEquals(700L, HoldDelay.Custom.keys(900))
+        assertEquals(130L, HoldDelay.Custom.keys(127))
+        assertEquals(150L, HoldDelay.VeryShort.keys(130))
+        assertEquals(173L, HoldDelay.Custom.space(400, 130))
+        assertEquals(133L, HoldDelay.Custom.space(400, 100))
+        for (ms in HoldDelay.CUSTOM_MIN..HoldDelay.CUSTOM_MAX step HoldDelay.CUSTOM_STEP)
+            assertTrue(HoldDelay.Custom.space(400, ms) > HoldDelay.Custom.keys(ms))
     }
     @Test fun aCursorSlideStepsOverWholeCharacters() {
         val moves = ArrayList<Int>()
@@ -743,6 +753,21 @@ class InsertionTest {
         val rows = KeyRows.of(375f, landscape = false)
         for (step in KeyboardHeight.entries) assertEquals(rows.gap, step.of(rows).gap, 0.001f)
         assertEquals(rows, KeyboardHeight.Normal.of(rows))
+    }
+    @Test fun customHeightSpansTheNamedStepsInWholePercents() {
+        // Labs › Keyboard › Custom height (#4077): every named step is on the slider, at its ends Extra short and tall.
+        assertEquals(KeyboardHeight.ExtraShort.percent, CustomHeight.MIN)
+        assertEquals(KeyboardHeight.ExtraTall.percent, CustomHeight.MAX)
+        assertEquals(listOf(75, 83, 92, 100, 108, 117, 125), KeyboardHeight.entries.map { it.percent })
+        assertEquals(CustomHeight.MIN, CustomHeight.clamp(10))
+        assertEquals(CustomHeight.MAX, CustomHeight.clamp(400))
+        assertEquals(105, CustomHeight.clamp(105))
+        // Gboard 18.6 on a 384 dp phone: 53 dp rows over Normal's 50.3, the 10 dp gap kept.
+        val rows = KeyRows.of(384f, landscape = false)
+        val gboard = KeyboardHeight.scaled(rows, 1.05f)
+        assertEquals(52.8f, gboard.pitch, 0.1f)
+        assertEquals(rows.gap, gboard.gap, 0.001f)
+        for (step in KeyboardHeight.entries) assertEquals(step.of(rows), KeyboardHeight.scaled(rows, step.share))
     }
     @Test fun heldKeysOfferGboardsOptions() {
         assertEquals(listOf("3", "e", "è", "é"), LetterFeedback.holds('e', "en", KeyboardLetters.digit(0, 2)).take(4))

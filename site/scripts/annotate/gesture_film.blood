@@ -1,0 +1,83 @@
+// The album and a single screenshot use the same framing rules. All
+// rectangles are in print pixels, independent of the CSS size on the page.
+namespace gesturefilm
+
+copy struct Rect { x: f64, y: f64, w: f64, h: f64 }
+copy struct Shot { target: Rect, crop: Rect }
+
+fn rect(a: [f64], i: u64) -> Rect {
+    Rect { x: a[i], y: a[i+1], w: a[i+2], h: a[i+3] }
+}
+
+fn put(mut a: [f64], i: u64, r: Rect) {
+    a[i] = r.x
+    a[i+1] = r.y
+    a[i+2] = r.w
+    a[i+3] = r.h
+}
+
+fn contain(w: f64, h: f64, scale: f64, width: f64, height: f64) -> Rect {
+    Rect { x: (width - w*scale)/2.0, y: (height - h*scale)/2.0, w: w*scale, h: h*scale }
+}
+
+fn distance(cell: Rect, x: f64, y: f64) -> f64 {
+    let dx = std.f64.max(0.0, std.f64.max(cell.x - x, x - cell.x - cell.w))
+    let dy = std.f64.max(0.0, std.f64.max(cell.y - y, y - cell.y - cell.h))
+    std.f64.hypot(dx, dy)
+}
+
+fn close_up(width: f64, height: f64, w: f64, h: f64, px: f64, track: [f64], word: Rect) -> Shot {
+    let whole = Rect { x: 0.0, y: 0.0, w, h }
+    if track.len == 0 {
+        return Shot { target: Rect { x: 0.0, y: 0.0, w: width, h: height }, crop: whole }
+    }
+    let left = w
+    let top = h
+    let right: f64 = 0.0
+    let bottom: f64 = 0.0
+    for i in 0..track.len / 3 {
+        let x = track[3*i + 1]
+        let y = track[3*i + 2]
+        left = std.f64.min(left, x)
+        right = std.f64.max(right, x)
+        top = std.f64.min(top, y)
+        bottom = std.f64.max(bottom, y)
+    }
+    // Keep the misspelling intact, but only for strokes that fit around
+    // that word alone. A mark across two lines gets the wide shot.
+    if word.w > 0.0 && word.h > 0.0 {
+        let margin = word.h * 0.1
+        let x = word.x - margin
+        let y = word.y - word.h * 0.043
+        let cw = word.w + margin * 2.0
+        let ch = word.h * 1.086
+        if left > x && right < x+cw && top > y && bottom < y+ch {
+            let fit = std.f64.min(width/cw, height/ch)
+            return Shot { target: contain(cw, ch, fit, width, height), crop: Rect { x, y, w: cw, h: ch } }
+        }
+    }
+    // An underline needs headroom for the type it refers to.
+    if right-left > 3.6*(bottom-top) { top = std.f64.max(0.0, top - 32.0*px) }
+    let fit = std.f64.min(width/(right-left+38.0*px), height/(bottom-top+36.0*px))
+    let zoom = std.f64.min(fit, std.f64.min(2.25*width/w, 2.5*height/h))
+    let target = Rect {
+        x: (width - (right+left)*zoom)/2.0, y: (height - (bottom+top)*zoom)/2.0,
+        w: w*zoom, h: h*zoom,
+    }
+    Shot { target, crop: whole }
+}
+
+// Interpolate the screen-space edges of the plate and its aperture
+// separately. Mixing source rectangles would stretch the letters in flight.
+fn camera(mut frame: [f64], cell: Rect, target: Rect, crop: Rect, w: f64, u: f64) {
+    let x = easing.mix(cell.x, target.x, u)
+    let y = easing.mix(cell.y, target.y, u)
+    frame[2] = u
+    frame[3] = x
+    frame[4] = y
+    frame[5] = easing.mix(cell.w, target.w, u)
+    frame[6] = easing.mix(cell.h, target.h, u)
+    frame[7] = x - crop.x*target.w/crop.w*u
+    frame[8] = y - crop.y*target.h/crop.h*u
+    frame[9] = easing.mix(cell.w/w, target.w/crop.w, u)
+}

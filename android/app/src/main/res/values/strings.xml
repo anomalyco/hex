@@ -1,8 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
-    <!-- Hex's interface is in English, Simplified Chinese (values-zh-rCN), as iPhone Hex's is, Turkish (values-tr)
-         and Russian (values-ru). German, Spanish, French, Italian and Norwegian have only the emoji picker's titles, so
-         lint is told not to expect the rest there (MissingTranslation); every string here has a Chinese, a Turkish and
-         a Russian one. -->
+    <!-- Hex's interface is in English, Simplified Chinese (values-zh-rCN), as iPhone Hex's is, Turkish (values-tr),
+         Russian (values-ru) and German (values-de). Spanish, French, Italian and Norwegian have only the emoji picker's
+         titles, so lint is told not to expect the rest there (MissingTranslation); every string here has a Chinese, a
+         Turkish, a Russian and a German one. -->
     <string name="app_name" translatable="false">Hex</string>
     <string name="full_keyboard">Full keyboard</string>
     <string name="voice_only">Voice only</string>
@@ -231,6 +231,7 @@
     <string name="hold_delay_short">Short</string>
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>
+    <string name="hold_delay_custom">Custom</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji search</string>
     <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
@@ -331,6 +332,9 @@
     <string name="key_vibration_detail">Vibrates keypresses at the strength you set instead of the phone’s. Follows Haptics and touch feedback</string>
     <string name="key_vibration_unsupported">This phone can’t change vibration strength, so keys keep the default tap</string>
     <string name="key_vibration_percent">%1$d%%</string>
+    <string name="custom_height">Custom height</string>
+    <string name="custom_height_detail" formatted="false">Sets the keys’ height in 1% steps instead of Height’s steps, to match another keyboard exactly</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <!-- Labs › Keyboard › Key colors, iPhone Hex's words. -->
     <string name="key_colors">Key colors</string>
     <string name="key_color">Color</string>

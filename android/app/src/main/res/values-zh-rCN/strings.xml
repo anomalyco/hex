@@ -205,6 +205,7 @@
     <string name="hold_delay_short">短</string>
     <string name="hold_delay_default">默认</string>
     <string name="hold_delay_long">长</string>
+    <string name="hold_delay_custom">自定义</string>
     <string name="hold_delay_millis">%d 毫秒</string>
     <string name="emoji_search">表情符号搜索</string>
     <string name="emoji_search_detail">在表情符号面板中添加搜索栏：输入英文单词（例如“laugh”）即可查找表情符号</string>
@@ -300,6 +301,9 @@
     <string name="key_vibration_detail">按你设定的强度振动按键，而不是手机的默认强度。仍遵循触感反馈和触摸反馈设置</string>
     <string name="key_vibration_unsupported">这部手机无法调整振动强度，按键保持默认振动</string>
     <string name="key_vibration_percent">%1$d%%</string>
+    <string name="custom_height">自定义高度</string>
+    <string name="custom_height_detail" formatted="false">以 1% 为步长设置按键高度，而不是使用“高度”的档位，以便与其他键盘完全一致</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <string name="key_colors">按键颜色</string>
     <string name="key_color">颜色</string>
     <string name="key_color_black">黑色</string>

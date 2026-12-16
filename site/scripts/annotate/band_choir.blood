@@ -1,0 +1,170 @@
+namespace studio
+
+// One bank of springs per choir. Header: pan, live, reset, last singer,
+// reply pitch/time/lag, followed by six hero springs. Each singer keeps
+// the last onset, the last bow, the pan and seven (position, speed) pairs.
+const band_singers: u64 = 20
+const band_voice_size: u64 = 17
+const band_choir_size: u64 = band_singers + 6 * band_voice_size
+const band_hero_size: u64 = 9
+const band_actor_size: u64 = 20
+
+@export("hex_band_live")
+fn band_live(mut s: [f64], live: u32) -> u32 {
+    if s.len < band_choir_size || (s[1] != 0.0) == (live != 0) { return 0 }
+    s[1] = live.to_f64()
+    s[2] = 1.0
+    s[3] = 0.0
+    for i in 0..6 {
+        let k = band_singers + i * band_voice_size
+        s[k] = -10000.0
+        s[k+1] = -10000.0
+    }
+    1
+}
+
+// Do not steal digits while the visitor is in a field, in a sheet or
+// using a system shortcut. Enabled voices are indexed clockwise from 1.
+@export("hex_band_key")
+fn band_shortcut(s: [f64], key: u32, blocked: u32, ready: u32) -> i32 {
+    if s.len < band_choir_size || s[1] == 0.0 || key < 1 || key > 6 || blocked != 0 || ready == 0 { return -1 }
+    key.to_i32() - 1
+}
+
+@export("hex_band_hush")
+fn band_hush(mut s: [f64]) {
+    if s.len >= band_choir_size { s[4] = 0.0 }
+}
+
+// A key is audible immediately. One gesture can retrigger a pitch much
+// faster than he can bow. Reduced motion holds one pose instead.
+@export("hex_band_sing")
+fn band_sing(mut s: [f64], key: u32, now: f64, reply: u32, quiet: u32) -> i32 {
+    if s.len < band_choir_size || key >= 6 { return -1 }
+    if reply != 0 {
+        let previous = if s[4] != 0.0 { s[5] } else { -10000.0 }
+        s[4] = (key + 1).to_f64()
+        s[5] = now
+        s[6] = now - previous
+        s[0] = 0.0
+        return if quiet != 0 { 467 } else { 0 }
+    }
+    s[4] = 0.0
+    if s[1] == 0.0 { return -1 }
+    s[3] = (key + 1).to_f64()
+    let k = band_singers + key.to_u64() * band_voice_size
+    if now - s[k] > 541.0 { s[k+1] = now }
+    s[k] = now
+    s[0] = s[k+2]
+    if quiet != 0 { 471 } else { 0 }
+}
+
+fn band_track(mut s: [f64], k: u64, duration: f32, dt: f64, target: f64, still: bool) -> f64 {
+    easing.follow(mut s, k, dt, target, duration, 0.0, still)
+}
+
+fn band_vowel(t: f64) -> f64 {
+    easing.glide(t - 9.0, 143.0) * (1.0 - easing.glide(t - 201.0, 194.0))
+}
+
+// A new /n/ can start with the previous vowel still in the room.
+// Articulate both, while one breath carries the phrase.
+fn band_imitate(mut s: [f64], mut a: [f64], now: f64, dt: f64, still: bool) -> f64 {
+    let t = if s[4] != 0.0 { now - s[5] } else { 1000.0 }
+    if t > 982.0 { s[4] = 0.0 }
+    let on = if s[4] != 0.0 { 1.0 } else { 0.0 }
+    let wave = std.f64.max(band_vowel(t), band_vowel(t + s[6] * on))
+    let shape = if still { on } else { wave }
+    let breath = if still { on } else { 1.0 - easing.glide(t - 298.0, 267.0) }
+    let inflection = (s[4] - 3.5) * 0.4 * on
+    let u = band_track(mut s, 8, 0.137, dt, shape, still)
+    let held = band_track(mut s, 10, 0.421, dt, breath, still)
+    let high = band_track(mut s, 12, 0.312, dt, inflection, still)
+    a[0] = easing.mix(a[0], 0.0, held)
+    a[1] = easing.mix(a[1], -0.09, held)
+    a[2] = easing.mix(a[2], 0.753, u)
+    a[3] = easing.mix(a[3], 0.94, u)
+    a[4] -= 0.612 * held
+    a[5] += held * (0.44 - 0.28 * high)
+    a[6] += held * (0.326 + 0.62 * high)
+    if !still {
+        a[7] += 0.108 * high * held
+        a[8] += held * (0.082 + 0.041 * high)
+    }
+    held
+}
+
+// The next five fields after each actor's pose are hover, hold and
+// the three values for the superimposed keyboard hit target.
+@export("hex_band_choir")
+@budget(max_heap_allocs = 0)
+fn band_choir(mut s: [f64], mut a: [f64], now: f64, delta: f64, quiet: u32, d: f64, offset: f64) {
+    if s.len < band_choir_size || a.len < band_hero_size + 6 * band_actor_size { return }
+    if s[1] == 0.0 || !(s[3] >= 0.0 && s[3] <= 6.0) { return }
+    let still = quiet != 0
+    // Rest every idle spring before the next appearance.
+    let dt = if s[2] != 0.0 { 2.0 } else { delta }
+    s[2] = 0.0
+    let last = s[3].to_u64()
+    let active = if last == 0 { 0 } else { last - 1 }
+    let who = band_hero_size + active * band_actor_size
+    let lead = band_singers + active * band_voice_size
+    let listen = if last == 0 || still { 0.0 } else { 1.0 - easing.glide(now - s[lead] - 485.0, 482.0) }
+    let look = band_track(mut s, 14, 0.238, dt, listen, still)
+    let tx = if last == 0 { 0.0 } else { a[who] * 0.009 }
+    let ty = if last == 0 { 0.0 } else { a[who+1] * 0.009 }
+    a[0] = easing.mix(a[0], band_track(mut s, 16, 0.216, dt, tx, still), look)
+    a[1] = easing.mix(a[1], band_track(mut s, 18, 0.218, dt, ty, still), look)
+    a[6] += 0.441 * look
+    a[4] -= 0.687 * look
+    a[2] *= 1.0 - 0.87 * look
+    let echo = band_imitate(mut s, mut a, now, dt, still)
+
+    for i in 0..6 {
+        let k = band_singers + i * band_voice_size
+        let j = band_hero_size + i * band_actor_size
+        let x = a[j]
+        let y = a[j+1]
+        s[k+2] = x * 0.0061
+        if a[j+16] != 0.0 {
+            a[j+8] = 0.734
+            a[j+11] = 0.877
+            a[j+7] = 0.841
+        } else if !still {
+            let t = (now - s[k]) / 1000.0
+            let first = (now - s[k+1]) / 1000.0
+            let note = easing.glide(first, 0.128) * (1.0 - easing.glide(t - 0.294, 0.254))
+            let press = (easing.glide(first, 0.157) * std.f64.PI).sin()
+            let bow = easing.glide(first, 0.313) * (1.0 - easing.glide(t - 0.224, 0.482))
+            let sing = band_track(mut s, k+3, 0.136, dt, note, false)
+            let lift = band_track(mut s, k+5, 0.23, dt, a[j+15], false)
+            let recoil = band_track(mut s, k+7, 0.143, dt, press, false)
+            let answer = band_track(mut s, k+9, 0.234, dt, bow, false)
+            let gx = easing.mix(a[j+3], 0.0, easing.unit(lift + sing))
+            let gy = easing.mix(a[j+4], 0.0, easing.unit(lift + sing))
+            if last != 0 && i != active {
+                let notice = listen * easing.glide(now - s[lead+1] - i.to_f64() * 16.0, 219.0)
+                gx = easing.mix(gx, easing.tanh((a[who] - x) / 90.0), notice)
+                gy = easing.mix(gy, easing.tanh((a[who+1] - y) / 86.0), notice)
+            }
+            a[j+3] = band_track(mut s, k+11, 0.193, dt, easing.mix(gx, -x * 0.008, echo), false)
+            a[j+4] = band_track(mut s, k+13, 0.193, dt, easing.mix(gy, -y * 0.008, echo), false)
+            a[j+2] = a[j+2] * (1.0 + 0.089 * lift + 0.145 * answer)
+            a[j+1] = a[j+1] + (3.91 * recoil - 6.74 * answer)
+            a[j+5] = a[j+5] + (0.12 * sing - 0.179 * recoil)
+            let rock = answer * (17.0 * first).sin()
+            a[j+6] = a[j+6] + (0.076 * band_track(mut s, k+15, 0.147, dt, rock, false))
+            a[j+7] = 0.813 * sing
+            a[j+8] = easing.mix(a[j+8], 0.716, sing)
+            a[j+9] = a[j+9] + (0.297 * sing)
+            a[j+10] = a[j+10] + (lift * 0.39 - 0.48 * sing)
+            a[j+11] = a[j+11] + (0.974 * sing)
+            a[j+12] = a[j+12] + (0.28 * lift + 0.54 * sing)
+            a[j+13] = a[j+13] + (0.37 * sing)
+            a[j+14] = a[j+14] + (0.16 * lift)
+        }
+        a[j+17] = x * d
+        a[j+18] = a[j+1] * d + offset
+        a[j+19] = std.f64.max(1.0, a[j+2] * d / 22.0)
+    }
+}

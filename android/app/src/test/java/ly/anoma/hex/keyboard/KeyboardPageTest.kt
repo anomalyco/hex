@@ -144,6 +144,15 @@ class KeyboardPageTest {
         assertEquals(listOf("$"), LetterFeedback.holds('d', "en", null, symbolsOnLetters = true))
     }
 
+    @Test fun spanishEnyeHoldsGboardsSlash() {
+        // Gboard's Español home row ends in ñ, which holds the / its ?123 page draws there.
+        assertEquals("/", LetterFeedback.letterSymbol('ñ')?.toString())
+        assertEquals("/", LetterFeedback.letterSymbol('Ñ')?.toString())
+        assertEquals(listOf("/") + LetterFeedback.options('ñ', "es"),
+            LetterFeedback.holds('ñ', "es", null, symbolsOnLetters = true))
+        assertEquals(LetterFeedback.options('ñ', "es"), LetterFeedback.holds('ñ', "es", null))
+    }
+
     /** Every symbol the letters page shows in a key's corner with both labs on, exactly as KeyPlaneView
      * resolves it: its digit, else its letter symbol. */
     private fun letterHints(shown: KeyboardPage): List<Char> = shown.lines.flatMapIndexed { row, line ->

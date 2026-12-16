@@ -1,0 +1,479 @@
+/* The button, cue and housing share a corner centre. Split the inset
+   evenly on either side of the cue, including on the compact bar. */
+#tools {
+  --control-size: 3.25rem;
+  --control-radius: 12px;
+  --inset: 10px;
+  --corner: calc(var(--control-radius) + var(--inset));
+  --bar-size: calc(var(--control-size) + 2 * var(--inset));
+  --cue-stroke: 2px;
+  --cue-gap: calc((var(--inset) - var(--cue-stroke)) / 2);
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--bar-size);
+  grid-template-columns: minmax(0, 1fr);
+  z-index: 5;
+  margin: 0 auto max(1.5rem, 8.5svh, env(safe-area-inset-bottom));
+  width: min(40.5rem, 100% - 2 * var(--gutter));
+  --surface: #1d1d1f;
+}
+#bar {
+  display: flex;
+  min-height: var(--bar-size);
+  align-self: end;
+  align-items: center;
+  --gap: 1rem;
+  gap: var(--gap);
+  width: 100%;
+  position: relative;
+  padding: var(--inset);
+  border-radius: var(--corner);
+  background: linear-gradient(175deg, #28282a, #222224 33%, var(--surface) 84%);
+  box-shadow: inset 0 1px 0 #ffffff17, inset 0 0 0 1px #ffffff15, 0 0 0 1px #0004, 0 2px 5px #0004, 0 12px 35px -5px #0008;
+}
+/* An automatic print borrows the meter's exact slot. The same line
+   stays on screen over its arrival and dismissal. */
+#wave, #studio[data-auto] #preview { flex: none; width: 4rem; }
+#wave { height: 2.82rem; max-height: var(--control-size); }
+#reprise {
+  min-width: var(--control-size); gap: 1rem;
+  color: #86fae6; font-weight: 530;
+}
+#reprise:not([data-heard]) { flex: 1; justify-content: start; padding-left: var(--icon-inset); }
+#reprise span { color: var(--paper); }
+#reprise:hover { background: #ffffff0c; }
+#studio:not([data-phase="ready"]) #reprise, #reprise[data-heard] span,
+[data-phase="ready"] #reprise:not([hidden]) ~ #wave,
+[data-phase="ready"] #reprise:not([hidden],[data-heard]) ~ #message { display: none; }
+.title:has(.manuscript) { position: relative; }
+.manuscript { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#message { flex: 1; min-width: 0; position: relative; }
+#confirmed { position: absolute; inset: 0; display: flex; gap: .44em; align-items: center; opacity: 0; pointer-events: none; font-weight: 505; }
+#phrase {
+  font-size: 1.08rem;
+  font-weight: 485;
+  letter-spacing: -.026em;
+  line-height: 1.32;
+  text-wrap: pretty;
+  transform-origin: left;
+}
+#phrase span { transition: color .11s; }
+.prev-line { position: absolute; pointer-events: none; }
+.prev-line.receipt { display: flex; align-items: center; }
+.prev-line.receipt svg { color: #97ecd3; }
+:is(#phrase,.prev-line) .next { color: #949498; }
+#bar button, #revert, .sheet-head .ib, .sheet-foot button { border-radius: var(--control-radius); }
+:where(#tools) :focus-visible { outline-offset: var(--cue-gap); }
+#tools .ib::before { inset: 0; border-radius: inherit; }
+#bar button, #revert { height: var(--control-size); }
+/* Centre an end icon where it would sit in a square button. */
+.primary, #reprise {
+  --icon-size: 1.2em;
+  --icon-inset: calc((var(--control-size) - var(--icon-size)) / 2);
+}
+:is(.primary, #reprise) svg:not([width]) { width: var(--icon-size); height: var(--icon-size); }
+.primary {
+  flex: none;
+  font-size: 1rem;
+  font-weight: 590;
+  letter-spacing: -.032em;
+  padding: 0 1.25rem;
+  gap: .5rem;
+  background: linear-gradient(180deg,#fff, #eeedea);
+  box-shadow: 0 1.5px 2px #0004, 0 2px 5px #0003, inset 0 0 0 1px #fff, inset 0 -1px 2.5px #0002;
+  color: #17171a;
+  white-space: nowrap;
+  transition: filter .13s, transform .16s var(--snap);
+}
+.primary svg:not([width]) { stroke-width: 2.08; }
+.primary:hover { filter: brightness(1.08); }
+.primary:active { transform: scale(.969); filter: brightness(.94); transition-duration: .06s; }
+#shortcut, #finish, #send, #transport { padding-left: var(--icon-inset); }
+#finish { box-shadow: inset 0 0 0 1px #ffffff15; background: #ffffff0c; color: #ececed; }
+#finish svg { color: var(--red); }
+#dispatch { display: flex; flex: none; }
+#send { --icon-size: 1.27em; padding-right: 1rem; }
+#bar .ib { color: #d7d6da; }
+#bar .ib, #revert { width: var(--control-size); }
+#bar .ib, #revert, #transport { margin-left: calc(var(--inset) - var(--gap)); }
+#revert { display: flex; align-items: center; justify-content: center; font-size: .86rem; }
+#choose svg:not([width]) { width: 1.1rem; height: 1.1rem; }
+#tools:has([data-sheet="choose"][open]) #choose svg { transform: rotate(180deg); }
+#go { display: none; width: 3.5rem; height: 2.2rem; object-fit: contain; }
+[data-phase="review"] #go { display: block; }
+#tools dialog .short { display: none; }
+#preview {
+  flex: none;
+  position: relative;
+  width: 4.25rem;
+  background: #111113;
+  box-shadow: 0 0 0 1px #ffffff1f;
+  transition: box-shadow .14s;
+}
+#preview:hover { box-shadow: 0 0 0 1px #ffffff85; }
+#thumb { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+#count {
+  position: absolute; right: -4px; top: -4px;
+  min-width: 18px; padding-inline: 4px; border-radius: 9px;
+  font-size: .6875rem; line-height: 18px; font-weight: 650; font-variant-numeric: tabular-nums;
+  background: var(--paper); color: #101011; box-shadow: 0 1px 4px #0008;
+}
+/* Receipts and transport actions are in a disclosure, out of the way
+   of the next delivery. The actual desktop shortcuts live in the guide. */
+#options {
+  position: absolute; bottom: calc(100% + var(--inset)); right: 0;
+  padding: var(--inset); min-width: 12.65rem; max-width: 100%;
+  font-size: .94rem; font-weight: 490; border-radius: var(--corner);
+  background: #202023; box-shadow: inset 0 0 0 1px #ffffff18, 0 6px 24px #000a;
+  transform-origin: right bottom;
+}
+#options :is(a,button) {
+  display: flex; align-items: center; gap: .5rem; justify-content: flex-start;
+  padding-inline: var(--inset); border-radius: var(--control-radius); min-height: 44px; width: 100%;
+}
+#options[data-leaving] > [data-listed] { display: flex !important; }
+#options[data-leaving] > :not([data-listed]) { display: none; }
+#options :is(a,button):hover { background: #ffffff0e; }
+#receipt { color: var(--muted); }
+#receipt svg, #confirmed svg { color: #97ecd3; stroke-width: 2.25; }
+#tools dialog[data-sheet="choose"] .sheet-foot { justify-content: space-between; }
+#tools [data-action="paste"] { justify-content: start; gap: .5rem; padding-inline: var(--inset); }
+#tools [data-action="paste"]:hover { background: #ffffff0a; }
+#tools dialog [data-action="discard"] { color: var(--muted); }
+#tools dialog [data-action="discard"]:hover { color: var(--red); }
+.keys kbd { font-weight: 530; }
+.keys kbd svg:not([width]) { width: 1.07em; height: 1.07em; }
+
+/* Keep the small recorder's hit targets flush and inset the hover faces. */
+.recorder {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%;
+  align-items: center; display: flex; height: 44px;
+  background: #161616; box-shadow: inset 0 0 0 1px #ffffff20, 0 3px 18px #0006;
+  padding-left: 12px; border-radius: 14px;
+  font-size: .92rem; font-weight: 560; letter-spacing: -.02em;
+}
+.lamp { display: block; width: 8px; height: 8px; border-radius: 50%; background: #de6967; box-shadow: 0 0 8px #ff787780; }
+#time { margin: 0 12px 0 8px; font-variant-numeric: tabular-nums; }
+.mode { background: #a3beff; display: inline-flex; align-items: center; height: 28px; padding-inline: 8px 10px; gap: 4px; border-radius: 6px; color: #161616; }
+.mode svg:not([width]) { width: 1em; height: 1em; stroke-width: 2.14; }
+.recorder > svg:not([width]) { height: 16px; width: 16px; margin-inline: 12px 0; color: #b9b9b9; }
+.recorder:has(#stop[hidden]) { padding-right: 8px; }
+.recorder .ib { border-radius: inherit; }
+.recorder .ib::before { inset: 6px; }
+#discard { color: #aeaeae; }
+
+/* The session picker and rule sheet grow out of the same control.
+   On short screens the list, never the action row, scrolls. */
+#tools dialog {
+  color: #ededee;
+  background: #19191b;
+  border-radius: var(--corner);
+  box-shadow: inset 0 0 0 1px #ffffff17, 0 3px 15px #0005, 0 24px 85px #000b;
+  border: 0;
+  padding: 0;
+  width: min(23rem, 100%);
+  max-height: min(71svh, 38rem);
+  overflow: visible;
+  overscroll-behavior: contain;
+  margin: 0;
+  position: absolute;
+  inset: auto 0 calc(100% + var(--inset)) auto;
+  font-size: .925rem;
+  line-height: 1.4;
+  transform-origin: right bottom;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#tools dialog:is([open],[data-leaving]) { display: flex; flex-direction: column; }
+#tools dialog[data-sheet="capture"], #tools dialog[data-sheet="paste"] { width: min(31rem, 100%); inset-inline: 0; margin-inline: auto; transform-origin: center bottom; }
+.sheet-head, .sheet-foot { display: flex; flex: none; align-items: center; gap: .5rem; padding: var(--inset); }
+.sheet-head { padding-left: calc(2 * var(--inset)); }
+.sheet-head .ib { margin-left: auto; color: var(--muted); }
+#tools .sheet-head h2 { text-wrap: balance; font-size: 1rem; line-height: 1.2; font-weight: 570; }
+.sheet-body { overscroll-behavior: contain; padding: 0 var(--inset) var(--inset); overflow: auto; min-height: 0; }
+.sheet-body :is(h3, .caption) { font-size: .808rem; line-height: 1.45; font-weight: 520; color: #a6a6ac; margin: .75rem var(--inset) .5rem; }
+.sheet-body h3:first-child { margin-top: 0; }
+.sheet-body [data-group] + [data-group] { margin-top: .75rem; }
+.sheet-body .caption { font-weight: 440; text-wrap: pretty; margin-block: .5rem .25rem; }
+.sheet-body :is(button, .rule-row) {
+  display: flex; align-items: center;
+  width: 100%; justify-content: flex-start; min-height: 44px; padding: .5rem var(--inset);
+  gap: .75rem; border-radius: var(--control-radius); font-weight: 525; text-align: left;
+}
+.sheet-body button:focus-visible { outline-offset: -2px; }
+.sheet-body button:hover { background-color: #ffffff0b; }
+.sheet-body button:active, .sheet-body .rule-row { background-color: #ffffff19; }
+.sheet-body small { display: block; font-weight: 455; color: var(--muted); font-size: .83rem; }
+.sheet-body :is(button, .rule-row) > :last-child { margin-left: auto; }
+.sheet-body button small:has(svg) { display: flex; align-items: center; gap: .4rem; }
+.sheet-body button[data-session] small svg { width: .95rem; }
+.sheet-body svg:not([width]) { width: 1.14rem; height: 1.14rem; color: #b2b2b3; }
+.sheet-foot {
+  justify-content: flex-end; background: #ffffff08;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+.sheet-foot button { min-height: 44px; }
+.sheet-foot .primary { --control-size: 44px; font-size: .92rem; padding-inline: 1rem; }
+.sheet-foot .primary:has(svg) { padding-right: var(--icon-inset); }
+.sheet-foot .quiet { padding-inline: .75rem; color: #c2c2c6; }
+.query { display: flex; align-items: center; gap: .5rem; background: #0c0c0e; box-shadow: inset 0 0 0 1px var(--rule); color: #adadb2; padding: 0 var(--inset); border-radius: var(--control-radius); margin-bottom: .75rem; }
+.query:focus-within { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.query input { font-size: 1rem; background: transparent; outline: 0; border: 0; color: #eee; height: 44px; min-width: 0; flex: 1; }
+.sheet-body figure {
+  --mat: 6px;
+  margin: 0; box-shadow: inset 0 0 0 1px #ffffff0c; background-color: #101011;
+  padding: var(--mat); border-radius: var(--control-radius);
+}
+.sheet-body figure :is(canvas, .take) { border-radius: calc(var(--control-radius) - var(--mat)); }
+.sheet-body figure canvas { display: block; width: 100%; object-fit: contain; max-height: 34svh; }
+.sheet-body figcaption { padding: .5rem .25rem .25rem; line-height: 1.52; }
+.sheet-body figcaption p + p { margin-top: .5rem; }
+#tools dialog[data-sheet="capture"] figcaption { margin-top: .5rem; padding: 0; }
+:is(#tools dialog,.packet) .take {
+  min-height: 44px; padding: .375rem .5rem; gap: .625rem;
+  font-size: .91rem; line-height: 1.39; font-weight: 460; text-wrap: pretty;
+}
+.take b {
+  display: grid; place-items: center; border-radius: 50%;
+  font-size: .712rem; line-height: 1; font-weight: 625; font-variant-numeric: tabular-nums;
+  flex: 0 0 1.23rem; height: 1.23rem; color: #171719; background: #ebe9e5;
+}
+:is(#tools dialog,.packet) .take svg { margin-right: .15rem; width: .99rem; height: .99rem; }
+#tools dialog[data-sheet="capture"] canvas { cursor: pointer; }
+:is(#tools dialog,.packet) .take.linked, :is(#tools dialog,.packet) .take[aria-pressed="true"] { background-color: #ffffff08; }
+:is(#tools dialog,.packet) .take[aria-pressed="true"] svg { color: #ff7969; }
+.take .next { color: #97979b; }
+.attachment {
+  position: fixed; pointer-events: none; z-index: 3; background: #111112; border-radius: 8px;
+  transform-origin: center; box-shadow: 0 0 0 1px #ffffff28, 0 4px 12px #0004;
+}
+/* The first contact sheet lifts out of the bar. Keep the outside
+   edges registered, including when the text wraps on a phone. */
+#tools:has(dialog:is([open],[data-leaving])[data-sheet="capture"]) #bar { z-index: 1; }
+#tools dialog[data-sheet="capture"] {
+  width: 100%; bottom: calc(100% - var(--corner));
+  border-radius: var(--corner) var(--corner) 0 0;
+  padding-bottom: var(--corner);
+}
+#tools dialog[data-sheet="paste"] figure { --mat: var(--inset); }
+#tools dialog[data-sheet="capture"] .take { font-size: .88rem; letter-spacing: -.016em; }
+[data-phase="review"] #phrase { font-size: 1rem; text-wrap: balance; }
+[data-phase="review"] #bar { --gap: .75rem; }
+/* Keep both the narrator's face and the two numbered crops visible
+   while he nudges the viewer. Taller contact sheets can still scroll. */
+@media (min-width: 611px), (min-width: 541px) and (max-height: 548px) {
+  #tools dialog[data-sheet="capture"] figure:has(.take:nth-child(2):last-child) {
+    display: grid; grid-template-columns: 52fr 48fr; align-items: center; gap: .5rem;
+  }
+  #tools dialog[data-sheet="capture"] figcaption { margin: 0; }
+  #tools dialog[data-sheet="capture"] figure > * { min-width: 0; }
+}
+@media (max-width: 740px) {
+  #tools { --control-size: 3rem; --control-radius: 10px; --inset: 8px; }
+  #bar { --gap: .75rem; }
+  [data-phase="review"] #bar { --gap: var(--inset); }
+  [data-phase="review"] #go { width: 2rem; }
+  [data-phase="review"] #preview { width: 3rem; }
+  [data-phase="review"] #phrase { font-size: .92rem; }
+  #send { padding-right: .75rem; gap: .25rem; font-size: .92rem; }
+}
+@media (max-width: 1110px) {
+  [data-phase="recording"]:not([data-auto]) .revisions { visibility: hidden; }
+}
+@media (max-width: 900px) {
+  [data-phase="recording"]:not([data-auto]) :is(.links a, .mark, .revisions) { visibility: hidden; }
+}
+@media (max-width: 435px) {
+  #recorder { left: 0; translate: 0 -50%; }
+  #recorder > svg { display: none; }
+}
+@media (max-width: 358px) {
+  #recorder { padding-inline-start: .5rem; }
+  #recorder .mode svg { display: none; }
+  #time { margin-right: .5rem; }
+}
+@media (max-height: 740px) {
+  #tools { margin-bottom: max(4.8svh, env(safe-area-inset-bottom)); }
+  #tools dialog { max-height: min(100svh - 9.5rem, 32rem); }
+}
+@media (max-width: 610px) {
+  #tools { margin-bottom: max(1rem, 5.4svh, env(safe-area-inset-bottom)); }
+  .primary { padding-inline: 1rem; font-size: .92rem; }
+  #wave, #studio[data-auto] #preview { width: 3rem; }
+  #wave { height: 2.17rem; }
+  #message, #phrase { font-size: clamp(.89rem,3.86vw,1rem); line-height: 1.25; }
+  #shortcut { gap: .375rem; }
+  #finish { padding-inline: .75rem; }
+  #finish svg { display: none; }
+  #preview { width: 3rem; }
+  #revert { font-size: .79rem; }
+  [data-phase="review"] #message, #tools dialog .wide { display: none; }
+  #tools dialog .short { display: inline; }
+  #go { flex: 1; max-width: 4rem; min-width: 1.25rem; margin-inline: auto; }
+  #tools dialog .take { font-size: .875rem; }
+  [data-phase="offer"] #wave { display: none; }
+  [data-phase="offer"] #message { margin-left: .25rem; }
+  [data-phase="offer"] #phrase { font-size: .855rem; }
+  #tools dialog [data-action="paste"] { font-size: .86rem; letter-spacing: -.025em; }
+}
+@media (max-height: 720px) and (max-width: 540px) {
+  #tools { margin-bottom: max(3.9svh,env(safe-area-inset-bottom)); }
+}
+@media (max-width: 404px) {
+  #bar #send { font-size: .89rem; padding-inline: .625rem; }
+  #bar #send svg { display: none; }
+}
+@media (max-width: 375px) {
+  #bar { --gap: .5rem; }
+  #wave, #studio[data-auto] #preview { width: 44px; }
+  #wave { height: 2rem; }
+  #shortcut { padding-inline: 1rem; }
+  #shortcut svg { display: none; }
+  #finish { font-size: .86rem; padding-inline: .6rem; }
+  #phrase { font-size: .86rem; }
+  #bar #accept { font-size: .84rem; }
+}
+@media (max-width: 358px) {
+  #tools { --control-size: 44px; }
+  [data-phase="offer"] #message { margin-left: 0; }
+  #send span span { display: none; }
+  [data-phase="review"] #preview { width: 44px; }
+  #tools .sheet-head h2 .short { font-size: .88rem; }
+  #go { max-width: 2rem; }
+  #tools dialog [data-action="paste"] svg { display: none; }
+  #bar #shortcut { padding-inline: .625rem; }
+}
+/* Stack the print above its thumbnail on a short screen. The rule
+   fits both endpoints side by side above the Save button. */
+@media (min-width: 541px) and (max-height: 548px) {
+  #tools {
+    --control-size: 44px;
+    --inset: 8px;
+    --control-radius: 10px;
+    --floor: max(3.8svh, env(safe-area-inset-bottom));
+    --room: calc(100svh - var(--floor) - var(--bar-size) - var(--inset) - max(var(--inset), env(safe-area-inset-top)));
+    margin-bottom: var(--floor);
+  }
+  #phrase { line-height: 1.25; }
+  #tools dialog { max-height: var(--room); }
+  #tools dialog[data-sheet="capture"] { max-height: calc(var(--room) + var(--corner) + var(--inset)); }
+  #tools dialog[data-sheet="capture"] .take { padding: .125rem .375rem; font-size: .83rem; }
+  #tools dialog[data-sheet="rule"] { width: min(100%, 34rem); }
+  #tools dialog[data-sheet="rule"] .sheet-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto 1fr auto;
+    grid-auto-flow: column;
+    column-gap: var(--inset);
+  }
+  #tools dialog[data-sheet="rule"] h3 { margin-block: 0 .25rem; }
+  #tools dialog[data-sheet="rule"] .rule-row { padding-block: .25rem; }
+  #tools dialog[data-sheet="rule"] .caption { grid-row: 3; grid-column: 1 / -1; margin-block: .5rem 0; }
+}
+@media (min-width: 541px) and (max-height: 460px) {
+  #tools dialog[data-sheet="capture"] { inset-inline: 0 auto; width: 56%; margin: 0; transform-origin: left bottom; }
+  #tools dialog[data-sheet="capture"] figure:has(.take:nth-child(2):last-child) { display: block; }
+  #tools dialog[data-sheet="capture"] figcaption { margin-top: .25rem; }
+  #tools dialog[data-sheet="capture"] figure canvas { max-height: clamp(48px, 87svh - 13rem, 103px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tools *, .recorder * { transition: none; }
+}
+
+#transport { --icon-size: 1.05rem; }
+#studio:is([data-lesson],[data-auto]) #transport {
+  order: 2;
+  background-image: none;
+  background-color: #f8f8f6;
+  transition: background-color .21s, color .19s, box-shadow .2s, transform .16s var(--snap);
+}
+@media (max-width: 448px) {
+  #accept { padding-inline: .6rem; }
+  #accept span span { display: none; }
+}
+#studio[data-dissent] .hx-pointer path { stroke: #91fff3; }
+#studio[data-dissent] .hx-pointer .ptr { filter: drop-shadow(0 0 5px #15ebc480) drop-shadow(0 2px 3px #0009); }
+#studio[data-dissent] .hx-inkc { z-index: 6; }
+#studio[data-dissent] .hx-pointer { z-index: 7; }
+#progress { display: none; }
+#studio:is([data-lesson],[data-auto]) #progress {
+  display: block;
+  position: absolute;
+  inset-inline: var(--corner);
+  top: 0;
+  height: 2px;
+  pointer-events: none;
+  transform-origin: left;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, transparent, #fa685d78 30%, #ff847a);
+}
+@media (max-width: 610px) {
+  #transport { min-width: var(--control-size); padding: 0; }
+  #transport span { display: none; }
+}
+
+/* During playback the demonstration hand gets the same Send button.
+   The visitor keeps a separate, stationary pause target to its right. */
+#studio[data-lesson] #transport { min-width: var(--control-size); padding: 0; }
+#studio[data-lesson] #transport span, [data-lesson] #go { display: none; }
+#studio[data-lesson] #dispatch { margin-left: auto; }
+#studio:is([data-lesson],[data-auto]) .hx-pointer { z-index: 7; }
+#studio[data-lesson] :is([data-action="save"], #send, #accept) { transition: none; }
+@media (max-width: 436px) {
+  [data-lesson][data-phase="review"] #send span span { display: none; }
+}
+/* Pulse the light, not the outline. Stretching a wide label and a
+   square button by the same percentage gives them different gaps. */
+[data-next] { position: relative; }
+[data-next]::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: calc(-1 * var(--cue-gap));
+  border-radius: calc(var(--control-radius) + var(--cue-gap));
+  box-shadow: 0 0 0 var(--cue-stroke) #ff8776, 0 0 10px #ff604e85;
+  opacity: .71;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-next]::after {
+    animation: beckon 1.88s cubic-bezier(.24,.65,.37,1) infinite;
+  }
+  @keyframes beckon {
+    0%, 80%, 100% { opacity: 0; }
+    28% { opacity: .97; }
+  }
+}
+#studio[data-paused] [data-next]::after, [data-next]:is(:active, :focus-visible)::after { animation: none; opacity: 0; }
+#tools dialog [inert], #bar [inert] { cursor: default; }
+#tools dialog[data-sheet="choose"] button[inert] { color: #afafb4; }
+#studio[data-lesson]:not([data-paused]) #transport,
+#studio[data-lesson] #send:not([data-next]),
+#studio[data-playground] #shortcut { background: #ffffff0e; box-shadow: none; color: var(--paper); }
+#studio[data-lesson] #transport:hover, #studio[data-playground] #shortcut:hover { background: #ffffff20; }
+#studio[data-lesson] #choose[data-next] { background: var(--paper); color: #17171a; }
+#studio #tools dialog[data-guided] [data-action="close"] { visibility: hidden; }
+#studio #tools dialog[data-guided][data-sheet="choose"] .query { display: none; }
+
+/* A retiring slot stays painted and inert until its exit completes. */
+#studio [data-leaving] {
+  display: var(--display) !important;
+  visibility: visible !important;
+  pointer-events: none;
+  transform: var(--pose, none);
+  scale: var(--pressure, none);
+}
+#studio #tools :is(.primary,.ib)[data-leaving] {
+  color: var(--color);
+  background: var(--face);
+  box-shadow: var(--shadow);
+  transition: none;
+}
+#studio [data-parked] {
+  position: absolute;
+  inset: var(--slot);
+  width: var(--width);
+  height: var(--height);
+  margin: 0;
+}
+#dispatch[hidden]:has([data-leaving]) { display: contents !important; }
