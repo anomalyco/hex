@@ -46,7 +46,7 @@ pub(in crate::rune_ui) fn shortcut_rows(
             let restore = move |ui: &mut Ui| s::restore_default(ui, target, default.clone());
             let reset = if p.rows_v2 {
                 rune_kit::Button::new(tr("Reset"))
-                    .variant(rune_kit::ButtonVariant::Neutral)
+                    .variant(rune_kit::ButtonVariant::GhostMuted)
                     .leading_with(|color| {
                         rune::icon(&rune_theme_opencode::icons::RESET, controls::METRICS.icon)
                             .color(color)
