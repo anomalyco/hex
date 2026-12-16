@@ -3,7 +3,7 @@
 //! opens every matching group without changing the saved disclosures.
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::super::Ui;
 use super::super::controls::{self, DESCRIPTION, METRICS, Paint, PushSize, segmented_tx};
@@ -367,7 +367,7 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
     } else {
         format!("lab-card-{}", lab.id())
     };
-    let switch = Switch::new(entry.on)
+    let switch = controls::switch(entry.on)
         .label(entry.title)
         .hide_label()
         .disabled(entry.locked)

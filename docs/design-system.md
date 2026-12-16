@@ -180,7 +180,8 @@ the inner shape is free and takes its component's own token.
 | Capsule chip, inset 4 | 10 | `radius.xl` | `14 - 4` (compile-time assert) |
 | Capsule row, inset 6 | 8 | `radius.lg` | `14 - 6` (compile-time assert) |
 | Capsule push button, inset 8 | 6 | `radius.md` | `14 - 8` (compile-time assert) |
-| Dot, knob, switch | `h / 2` | pill | |
+| Switch track, thumb | 4, 2 | `Switch::web()` | 24 × 16 track, 12 × 12 thumb inset 2 pt |
+| Dot, knob | `h / 2` | pill | |
 
 Agent prompts have the same icon size, title weight and text column as the
 settings above them. Each is a two-line row. Its hover sits 4 pt inside the
