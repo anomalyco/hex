@@ -27,6 +27,17 @@ impl Tool {
         Tool::Crop,
     ];
 
+    pub(super) fn shortcut(self) -> &'static str {
+        match self {
+            Self::Pen => "P",
+            Self::Arrow => "A",
+            Self::Box => "B",
+            Self::Text => "T",
+            Self::Redact => "R",
+            Self::Crop => "C",
+        }
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Tool::Pen => "Pen",

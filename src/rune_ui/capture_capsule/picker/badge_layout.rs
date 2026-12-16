@@ -16,6 +16,43 @@ struct Measured {
 }
 
 impl BadgeLayout {
+    /// Aim's pointer is already in display-local points, regardless of
+    /// Retina scale or the display's origin in the global desktop.
+    pub(super) fn cursor(
+        &mut self,
+        purpose: super::unified::Purpose,
+        [x, y]: [f32; 2],
+        size: [f32; 2],
+    ) -> super::Badge {
+        use super::{
+            Anchor, BADGE_MARGIN, Badge, place_badge,
+            unified::{Purpose, READOUT_GAP, READOUT_H, READOUT_PX, readout_style},
+        };
+        use crate::desktop::i18n::tr;
+
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        let label = match purpose {
+            Purpose::Shot => format!("{px}, {py}"),
+            Purpose::Record => format!("{} · {px}, {py}", tr("Record")),
+            Purpose::Text => "OCR".into(),
+        };
+        let max = (size[0] - 2.0 * (BADGE_MARGIN + READOUT_PX)).max(0.0);
+        let (text, width) = self.get(&label, readout_style(), max);
+        let w = width + 2.0 * READOUT_PX;
+        let [left, top] = place_badge(
+            [x, y, 0.0, 0.0],
+            [w, READOUT_H],
+            size,
+            Anchor::Pointer([x, y]),
+            READOUT_GAP,
+        );
+        Badge {
+            rect: [left, top, w, READOUT_H],
+            key: "size".into(),
+            text: text.to_owned(),
+        }
+    }
+
     pub(super) fn get(&mut self, source: &str, style: TextStyle, max: f32) -> (&str, f32) {
         if !self
             .0

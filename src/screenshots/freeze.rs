@@ -109,7 +109,20 @@ fn bounded(
     }
 }
 
-pub(super) fn open(id: u64, ready: impl FnOnce(Opening) + Copy + Send + 'static) {
+fn still_options(
+    exclude: capture_core::Exclusions,
+    hide_desktop_icons: bool,
+) -> capture_core::ScreenshotOptions {
+    capture_core::ScreenshotOptions::new(exclude)
+        .with_cursor(false)
+        .with_hide_desktop_icons(hide_desktop_icons)
+}
+
+pub(super) fn open(
+    id: u64,
+    hide_desktop_icons: bool,
+    ready: impl FnOnce(Opening) + Copy + Send + 'static,
+) {
     let deadline = std::time::Instant::now() + OPEN_BUDGET;
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-freeze".into())
@@ -126,15 +139,12 @@ pub(super) fn open(id: u64, ready: impl FnOnce(Opening) + Copy + Send + 'static)
                     .find_map(|s| s.try_lock().ok())
                     .ok_or_else(|| anyhow::anyhow!("display captures still pending"))?;
                 let displays = scrawl_capture::screens::displays();
-                let exclusions = super::take::exclusions();
+                let options = still_options(super::take::exclusions(), hide_desktop_icons);
+                // One snapshot and one opt-in predicate for every frozen display.
+                let session = capture_core::ScreenshotSession::open()?;
                 capture_displays(&displays, |display| {
                     anyhow::ensure!(super::front().picker_waiting(id), "picker closed");
-                    Ok(capture_core::screenshot_with(
-                        &capture_core::Source::Display(display),
-                        &exclusions,
-                        None,
-                        false,
-                    )?)
+                    Ok(session.capture(&capture_core::Source::Display(display), &options)?)
                 })
             });
             if super::front().picker_waiting(id) {
@@ -221,6 +231,20 @@ mod tests {
             scale: 2.0,
             safe_top: 0.0,
         }
+    }
+
+    #[test]
+    fn frozen_displays_share_the_opt_in_icon_exclusion() {
+        let excluded = capture_core::Exclusions {
+            windows: vec![7],
+            apps: Vec::new(),
+        };
+        let hidden = still_options(excluded.clone(), true);
+        assert!(hidden.hide_desktop_icons);
+        assert!(!hidden.cursor);
+        assert_eq!(hidden.long_edge, None);
+        assert_eq!(hidden.exclude, excluded);
+        assert!(!still_options(capture_core::Exclusions::default(), false).hide_desktop_icons);
     }
 
     #[test]

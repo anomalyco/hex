@@ -230,7 +230,6 @@ impl Feed {
 pub(super) static FEED: Feed = Feed::new();
 
 /// The current capture snapshot.
-#[cfg(target_os = "macos")]
 pub fn snapshot() -> CaptureSnapshot {
     FEED.snapshot()
 }
@@ -398,6 +397,15 @@ impl Outcomes {
         self.unfinished
             .iter()
             .any(|unfinished| unfinished.bundle == bundle && unfinished.clip)
+    }
+
+    /// Whether `bundle` has no unsettled outcome left: its collector or
+    /// finisher already settled it.
+    pub(super) fn is_settled(&self, bundle: &Path) -> bool {
+        !self
+            .unfinished
+            .iter()
+            .any(|unfinished| unfinished.bundle == bundle)
     }
 
     pub(super) fn stopped(&mut self, bundle: &Path, end: End) {

@@ -3,14 +3,13 @@
 //!
 //! Reduce Motion keeps the tint and the fades and drops every move.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use rune::Tx;
 
 use super::flight::{self, Flight};
 use super::trash_zone::{self, Pull};
-use super::{Cards, Lent, card_size};
+use super::{Cards, Lent};
 use crate::rune_hud::spring::{MORPH, REDUCED_FADE, Spec, Spring};
 
 /// The zone following how near the card is: quick, and never past it.
@@ -224,7 +223,9 @@ impl Trash {
 
 impl Cards {
     pub(super) fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.file_drag = Some(id);
         self.drag_began_with(id, tx, crate::labs::unified_capture());
+        tx.wake_after(Duration::ZERO);
     }
 
     /// Card `id` was picked up: with Labs › Unified capture on, the zone
@@ -245,13 +246,17 @@ impl Cards {
         #[cfg(not(target_os = "macos"))]
         let pointer = None;
         self.dragging = Some(id);
-        self.trash.begin(trash_zone::rect(self.screen));
+        self.trash.begin(self.zone());
         trash_zone::publish(id, path, self.trash.zone(), card, pointer);
         tx.animated();
         tx.wake_after(Duration::ZERO);
     }
 
     pub(super) fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
+        if self.file_drag == Some(id) {
+            self.file_drag = None;
+            tx.wake_after(Duration::ZERO);
+        }
         if self.dragging == Some(id) {
             if trash_zone::is_swallowing(id) {
                 // `performDragOperation:` accepted this drop; keep the card
@@ -268,25 +273,26 @@ impl Cards {
     /// The zone moved with the stack to another display mid-drag.
     pub(super) fn republish_trash(&mut self) {
         if let Some(id) = self.dragging
-            && let Some(card) = self.get(id).map(|card| card.flight.target())
+            && let Some((_, card)) = self.slots().into_iter().find(|(at, _)| *at == id)
         {
-            self.trash.zone = trash_zone::rect(self.screen);
+            self.trash.zone = self.zone();
             trash_zone::relocate(id, self.trash.zone, card);
         }
     }
 
     /// The zone takes card `id`, let go over it with its drag picture at
-    /// `from`: the card leaves the stack for good and its picture goes into
-    /// the bin. Its file, for the caller to move to the Trash.
+    /// `from`. Only the drag picture leaves; the card awaits confirmation.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-    pub(super) fn swallow(&mut self, id: u64, from: [f32; 4], tx: &mut Tx) -> Option<PathBuf> {
+    pub(super) fn swallow(&mut self, id: u64, from: [f32; 4], tx: &mut Tx) {
         trash_zone::finish_swallow(id);
-        let card = self.remove(id)?;
-        self.trash
-            .take(id, card.shot.image.clone(), card_size(&card.shot), from);
+        self.drag_ended(id, tx);
+        let Some(card) = self.get(id) else { return };
+        let [_, _, w, h] = card.flight.rect();
+        let image = card.shot.image.clone();
+        self.trash.take(id, image, (w, h), from);
+        self.ask_delete(id, tx);
         tx.animated();
         tx.wake_after(Duration::ZERO);
-        Some(card.shot.path)
     }
 
     /// One poll of the zone, `dt` seconds on; returns `(changed, next_wake)`
@@ -322,7 +328,7 @@ impl Cards {
     /// `held`, gripping the card.
     pub(super) fn drag_still(&mut self, id: u64, held: bool) {
         self.dragging = Some(id);
-        self.trash.begin(trash_zone::rect(self.screen));
+        self.trash.begin(self.zone());
         let on = if held { 1.0 } else { 0.0 };
         for spring in [
             &mut self.trash.near,

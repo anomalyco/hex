@@ -65,6 +65,12 @@ pub(crate) enum ShortcutTarget {
     Cancel,
     /// Labs › Screenshots.
     Screenshot,
+    /// Labs › Screenshots' window shortcut.
+    ScreenshotWindow,
+    /// Labs › Screenshots' full screen shortcut.
+    ScreenshotScreen,
+    /// Labs › Screenshots' history shortcut.
+    ScreenshotHistory,
     /// Labs › Screenshots' record shortcut.
     ScreenshotRecord,
     /// Labs › Screenshots' text shortcut (dev builds).

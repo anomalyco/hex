@@ -3820,34 +3820,12 @@ fn labs_groups_fold_and_remember_it() {
     assert_eq!(rt.state.settings.labs.groups.get("models"), Some(&true));
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn a_saved_record_shortcut_shows_and_clears_while_annotate_is_off() {
-    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
-    rt.update(|ui, _| {
-        ui.settings.labs.screenshots = true;
-        ui.settings.capture.enabled = false;
-        ui.settings.screenshots.record_hotkey =
-            Some(crate::app_settings::HotkeyBinding::screenshot_default());
-        ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
-    });
-    settle(&mut rt);
-    assert!(rt.find("needs-annotate").is_some());
-    assert!(
-        rt.find("clear-screenshot-record-shortcut").is_some(),
-        "the key it holds stays visible and can be freed"
-    );
-    tap(&mut rt, "clear-screenshot-record-shortcut");
-    assert_eq!(rt.state.settings.screenshots.record_hotkey, None);
-    assert!(rt.find("clear-screenshot-record-shortcut").is_none());
-}
-
 /// Labs › Screenshots' saves folder: the row's label is the folder, a picked
 /// one is saved and shown, a cancel changes nothing, a chooser that
 /// couldn't open says why, and the last failed save names the folder it
 /// failed into (not the one chosen since) until another pick clears it. The
 /// dialog itself never opens here: a test would wait on a real panel.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", hex_capture))]
 #[test]
 fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     use crate::rune_ui::labs::screenshots::apply_chosen_folder;
@@ -3857,6 +3835,8 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     // inherits a note.
     crate::screenshots::clear_save_error();
 
+    // Stable keeps the folder controls inline on the Lab card.
+    let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-labs-screenshots", true, (980.0, 4000.0));
     assert_eq!(rt.state.settings.screenshots.folder, None);
     let shown = element(&rt, "choose-screenshot-folder")
@@ -3945,7 +3925,7 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     crate::screenshots::clear_save_error();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", hex_capture))]
 #[test]
 fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     use crate::rune_ui::labs::screenshots::apply_chosen_folder;
@@ -3957,6 +3937,8 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
     let target = root.join("Pictures").join("Hex");
 
+    // Stable keeps the folder controls inline on the Lab card.
+    let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-labs-screenshots", true, (860.0, 4000.0));
     let card = element(&rt, "lab-card-screenshots").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
@@ -3993,18 +3975,14 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Each OS shows only its labs, and a group with none of them hides.
+/// Each OS shows only its labs. Discover gives featured cards their own
+/// section, so only the remaining cards need a group heading.
 #[test]
 fn labs_groups_follow_each_os() {
-    let cards = |rt: &Runtime<Ui>| -> Vec<String> {
+    let cards = |rt: &Runtime<Ui>, prefix: &str| -> Vec<String> {
         rt.elements()
             .into_iter()
-            .filter_map(|e| {
-                let key = e.key?;
-                key.strip_prefix("lab-card-")
-                    .or_else(|| key.strip_prefix("lab-featured-"))
-                    .map(str::to_string)
-            })
+            .filter_map(|e| e.key?.strip_prefix(prefix).map(str::to_string))
             .collect()
     };
     let cases: [(&str, &[&str], &[&str]); 3] = [
@@ -4027,15 +4005,31 @@ fn labs_groups_follow_each_os() {
     for (scene, shows, hides) in cases {
         let mut rt = runtime(scene, true, (980.0, 4000.0));
         unfold_labs(&mut rt);
-        let shown = cards(&rt);
+        let grouped = cards(&rt, "lab-card-");
+        let featured = cards(&rt, "lab-featured-");
+        for id in &featured {
+            assert!(!grouped.contains(id), "{scene}: {id} appears twice");
+        }
+        let shown = |id: &str| grouped.iter().chain(&featured).any(|card| card == id);
+        assert_eq!(
+            shown(crate::labs::Feature::ScreenRecording.name()),
+            cfg!(hex_capture),
+            "{scene}: screen recording follows the capture build"
+        );
+        if scene != "mac-labs" {
+            assert!(
+                !shown(crate::labs::Feature::Screenshots.name()),
+                "{scene}: stills remain macOS-only"
+            );
+        }
         for id in shows {
-            assert!(shown.contains(&id.to_string()), "{scene} shows {id}");
+            assert!(shown(id), "{scene} shows {id}");
         }
         for id in hides {
-            assert!(!shown.contains(&id.to_string()), "{scene} hides {id}");
+            assert!(!shown(id), "{scene} hides {id}");
         }
         for group in crate::labs::Group::ALL {
-            let any = shown.iter().any(|id| {
+            let any = grouped.iter().any(|id| {
                 crate::labs::Feature::from_name(id)
                     .map_or(crate::labs::Group::Annotate, |feature| feature.group())
                     == group
@@ -4046,6 +4040,15 @@ fn labs_groups_follow_each_os() {
                 "{scene}: {} shows only with a lab",
                 group.id()
             );
+        }
+        // Filtering returns even a featured-only lab to its own group.
+        #[cfg(hex_capture)]
+        {
+            rt.update(|ui, _| ui.lab_store.group = Some(crate::labs::Group::Annotate));
+            settle(&mut rt);
+            assert!(rt.find("group-annotate").is_some(), "{scene}");
+            assert!(rt.find("lab-card-screen-recording").is_some(), "{scene}");
+            assert!(cards(&rt, "lab-featured-").is_empty(), "{scene}");
         }
     }
     let rt = runtime("windows-labs", true, (980.0, 4000.0));

@@ -682,7 +682,11 @@ pub(super) fn canvas_menu(s: &mut Editor, press: PointerEvent, fit: f32, tx: &mu
     }
     menu = menu.item(PopupItem::new(
         "save",
-        tr(if is_shot { "Save" } else { "Export" }),
+        if is_shot {
+            tr("Save as…")
+        } else {
+            tr("Export")
+        },
     ));
     if has_source {
         menu = menu.item(PopupItem::new("reveal", tr("Show in Finder")));

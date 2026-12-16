@@ -294,6 +294,9 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start a hands-free dictation and long-press again to finish; the dictation shortcut can finish it too, and a long press finishes a hands-free dictation the shortcut started. Clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)"
             }
+            Self::ScreenRecording => {
+                "Record the screen with its own shortcut, audio and delivery settings, independent of Annotate and Screenshots (labs.screen_recording, macOS, Windows, Linux)"
+            }
             Self::ScreenshotAutoClose => {
                 "With Screenshots on, each shot's or recording's card in the corner closes by itself once it has rested five seconds with the pointer off it, no note on it, and not open in the editor; moving the pointer onto a card holds it, and the count starts again when the pointer leaves. The file is already saved, and Restore Last Capture brings a closed card back. Off, cards stay until you close them (macOS)"
             }

@@ -9,8 +9,15 @@ use crate::desktop::i18n::tr;
 
 /// The file on the clipboard, and a shot's picture with it. Card `id`
 /// says what was copied once the clipboard has it, or that it wasn't.
-pub(super) fn copy(path: PathBuf, recording: bool, overlay: Option<OverlayHandle<Cards>>, id: u64) {
+pub(super) fn copy(
+    path: PathBuf,
+    recording: bool,
+    overlay: Option<OverlayHandle<Cards>>,
+    id: u64,
+    lease: Option<super::Lease>,
+) {
     spawn("hex-card-copy", move || {
+        let _lease = lease;
         #[cfg(target_os = "macos")]
         let copied = crate::screenshots::save::copy_saved(&path, recording);
         #[cfg(not(target_os = "macos"))]
@@ -20,8 +27,8 @@ pub(super) fn copy(path: PathBuf, recording: bool, overlay: Option<OverlayHandle
         };
         let note = match copied {
             Ok(()) => copied_note(recording),
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not copy the capture");
+            Err(_) => {
+                tracing::warn!("could not copy the capture");
                 tr("Couldn't copy")
             }
         };
@@ -111,32 +118,77 @@ pub(crate) fn open_in_preview(path: PathBuf) {
     });
 }
 
+/// Bind destructive commands to the file first handed to this card.
+/// Never follow symlinks or accept a directory, even a renamed one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Identity {
+    #[cfg(unix)]
+    inode: (u64, u64, i64, i64),
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl Identity {
+    pub(super) fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let m = path.symlink_metadata().ok()?;
+        if !m.is_file() || path.to_str().is_none() {
+            return None;
+        }
+        Some(Self {
+            #[cfg(unix)]
+            inode: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            modified: m.modified().ok()?,
+            len: m.len(),
+        })
+    }
+}
+
+pub(super) fn checked_trash(
+    path: &Path,
+    expected: Option<Identity>,
+    trash: impl FnOnce(&Path) -> bool,
+) -> bool {
+    expected.is_some() && Identity::read(path) == expected && trash(path)
+}
+
+pub(super) fn delete(
+    path: PathBuf,
+    identity: Option<Identity>,
+    overlay: OverlayHandle<Cards>,
+    id: u64,
+) -> bool {
+    std::thread::Builder::new()
+        .name("hex-card-trash".into())
+        .spawn(move || {
+            let ok = checked_trash(&path, identity, move_to_trash);
+            overlay.update(move |s, tx| s.deleted(id, ok, tx));
+        })
+        .is_ok()
+}
+
+/// Legacy history also calls this for annotation bundles.
 pub(crate) fn trash(path: PathBuf) {
     spawn("hex-card-trash", move || {
-        #[cfg(target_os = "macos")]
-        match crate::screenshots::save::trash(&path) {
-            Ok(()) => {
-                crate::history::captures::forget(&path);
-                crate::history::annotations::forget(&path);
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not trash the capture");
-                crate::feedback::play(crate::feedback::Tone::Error);
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        match crate::meeting::move_to_trash(&path) {
-            Ok(()) => {
-                crate::history::captures::forget(&path);
-                #[cfg(hex_capture)]
-                crate::history::annotations::forget(&path);
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not trash the capture");
-                crate::feedback::play(crate::feedback::Tone::Error);
-            }
+        if !move_to_trash(&path) {
+            tracing::warn!("could not trash the capture");
+            crate::feedback::play(crate::feedback::Tone::Error);
         }
     });
+}
+
+fn move_to_trash(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let moved = crate::screenshots::save::trash(path).is_ok();
+    #[cfg(not(target_os = "macos"))]
+    let moved = crate::meeting::move_to_trash(path).is_ok();
+    if moved {
+        crate::history::captures::forget(path);
+        #[cfg(hex_capture)]
+        crate::history::annotations::forget(path);
+    }
+    moved
 }
 
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {

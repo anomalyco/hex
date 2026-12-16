@@ -458,6 +458,7 @@ pub fn log_launch() {
         screen_vocabulary = crate::app_settings::screen_vocabulary(),
         learn_from_corrections = crate::app_settings::learn_from_corrections(),
         cursor_context = cursor_context(),
+        screen_recording = screen_recording(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
         "labs"
@@ -1187,6 +1188,7 @@ mod tests {
             opencode_in_wsl: true,
             typed_text: true,
             live_text: true,
+            screen_recording: true,
             ..LabsSettings::default()
         };
         let bank = encode(&labs);
@@ -1200,6 +1202,7 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
+        assert_eq!(bank.is_on(Feature::ScreenRecording), cfg!(hex_capture));
     }
 
     #[test]
@@ -1330,7 +1333,9 @@ mod tests {
 
         for key in [
             "screenshots.hotkey",
-            "screenshots.record_hotkey",
+            "screenshots.window_hotkey",
+            "screenshots.screen_hotkey",
+            "screenshots.history_hotkey",
             "screenshots.text_hotkey",
             "screenshots.folder",
             "screenshots.format",
@@ -1342,6 +1347,21 @@ mod tests {
             "screenshots.window_shadow",
             "screenshots.copy_only",
             "screenshots.image_1x",
+            "screenshots.history_enabled",
+            "screenshots.history_days",
+            "screenshots.cursor_info",
+            "screenshots.hide_desktop_icons",
+            "screenshots.toolbar_position",
+            "screenshots.stack_corner",
+            "screenshots.save_file",
+            "screenshots.copy_file",
+            "screenshots.quick_access",
+            "screenshots.destination",
+        ] {
+            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+        }
+        for key in [
+            "screenshots.record_hotkey",
             "screenshots.scale_to_1x",
             "screenshots.max_resolution",
             "screenshots.frame_rate",
@@ -1352,9 +1372,45 @@ mod tests {
             "screenshots.record_kind",
             "screenshots.record_microphone",
             "screenshots.record_system_audio",
+            "screenshots.record_save_file",
+            "screenshots.record_quick_access",
+            "screenshots.record_copy_file",
+            "screenshots.record_open_editor",
         ] {
-            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+            assert_eq!(
+                Feature::for_settings_key(key),
+                Some(Feature::ScreenRecording)
+            );
         }
+    }
+
+    #[test]
+    fn screen_recording_is_independent_of_screenshots_and_annotate() {
+        let feature = Feature::ScreenRecording;
+        assert_eq!(feature.name(), "screen-recording");
+        assert_eq!(feature.settings_key(), "labs.screen_recording");
+        assert_eq!(feature.group(), Group::Annotate);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(hex_capture));
+        assert_eq!(feature.added(), 20261215);
+        assert_eq!(
+            feature.extra_settings_keys().len(),
+            15,
+            "recording keys belong to the independent Recording Lab"
+        );
+
+        let base = LabsSettings::default();
+        apply(&LabsSettings {
+            screen_recording: true,
+            screenshots: false,
+            ..base.clone()
+        });
+        assert_eq!(screen_recording(), cfg!(hex_capture));
+        assert!(!screenshots());
+        apply(&base);
+        assert!(!screen_recording());
     }
 
     #[test]

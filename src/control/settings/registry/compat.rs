@@ -65,6 +65,20 @@ pub const NEEDS: &[(&str, &str)] = &[
     ("keyboard_model_switching.", "keyboard_model_switching"),
     ("enable_on_launch", "listener_control"),
     ("share_dictation_shortcut", "share_shortcut"),
+    // Screen recording controls whose backend is ScreenCaptureKit or the
+    // video editor on macOS; Windows and Linux record with fixed encoding
+    // and audio sources and save directly to `screenshots.folder`.
+    ("screenshots.scale_to_1x", "recording_options"),
+    ("screenshots.max_resolution", "recording_options"),
+    ("screenshots.frame_rate", "recording_options"),
+    ("screenshots.quality", "recording_options"),
+    ("screenshots.record_codec", "recording_options"),
+    ("screenshots.export_size", "recording_options"),
+    ("screenshots.export_folder", "recording_options"),
+    ("screenshots.record_kind", "recording_options"),
+    ("screenshots.record_system_audio", "recording_options"),
+    ("screenshots.record_quick_access", "recording_options"),
+    ("screenshots.record_open_editor", "recording_options"),
 ];
 
 /// The capability `key` needs, if any.

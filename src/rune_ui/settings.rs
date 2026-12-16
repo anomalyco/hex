@@ -993,7 +993,7 @@ pub(super) enum Prompt {
     Saving,
 }
 
-const RECORDER_HEIGHT: f32 = 28.0;
+pub(super) const RECORDER_HEIGHT: f32 = 28.0;
 /// Between the recorder's edge and a keycap at that edge.
 const RECORDER_CAP_INSET: f32 = 3.0;
 /// How far held keys that overflow the recorder fade out, and the room
@@ -1040,6 +1040,12 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot => "screenshot-hotkey",
         #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotWindow => "screenshot-window-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotScreen => "screenshot-screen-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotHistory => "screenshot-history-hotkey",
+        #[cfg(any(target_os = "macos", hex_capture))]
         ShortcutTarget::ScreenshotRecord => "screenshot-record-hotkey",
         #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotText => "screenshot-text-hotkey",

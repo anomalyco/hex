@@ -755,18 +755,32 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
     .keywords("capture hotkey keybind screen");
     c.add(
         pane,
-        "screenshot-record-shortcut",
+        "screenshot-window-shortcut",
         shortcuts,
-        tr_both("Record screen"),
+        tr_both("Capture window"),
     )
-    .keywords("video recording hotkey keybind screen");
+    .keywords("window screenshot hotkey keybind");
+    c.add(
+        pane,
+        "screenshot-screen-shortcut",
+        shortcuts,
+        tr_both("Capture full screen"),
+    )
+    .keywords("display screenshot monitor hotkey keybind");
+    c.add(
+        pane,
+        "screenshot-history-shortcut",
+        shortcuts,
+        tr_both("Show screenshot history"),
+    )
+    .keywords("archive overlay hotkey keybind");
     c.add(
         pane,
         "screenshot-text-shortcut",
         shortcuts,
         tr_both("Copy text"),
     )
-    .keywords("copy text select area screen hotkey keybind");
+    .keywords("ocr copy text select area screen hotkey keybind");
     let capture = Some(tr("Capture"));
     c.add(pane, "screenshot-timer", capture, tr_both("Timer delay"))
         .about(tr("Optional in the capture picker; Off hides the button"))
@@ -778,21 +792,90 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
         tr_both("Freeze screen"),
     )
     .keywords("freeze pause still display");
+    c.add(
+        pane,
+        "screenshot-toolbar",
+        capture,
+        tr_both("Toolbar position"),
+    )
+    .keywords("picker top bottom center hide");
+    c.add(
+        pane,
+        "screenshot-cursor-info",
+        capture,
+        tr_both("Show cursor coordinates and selection size"),
+    )
+    .keywords("pointer dimensions width height");
+    c.add(
+        pane,
+        "screenshot-hide-desktop-icons",
+        capture,
+        tr_both("Hide desktop icons"),
+    )
+    .keywords("finder wallpaper");
     let after = Some(tr("After capture"));
     let copy_only = ui.settings.screenshots.copy_only;
     let copy = c.add(pane, "screenshot-copy-only", after, tr_both("Copy only"));
     if copy_only {
         copy.about(tr("No file, History, or card"));
     } else {
-        c.add(pane, "screenshot-folder", after, tr_both("Saves to"))
-            .keywords("folder destination directory location");
+        let s = &ui.settings.screenshots;
+        c.add(pane, "screenshot-save-file", after, tr_both("Save file"))
+            .keywords("screenshot export folder");
+        c.add(pane, "screenshot-copy-file", after, tr_both("Copy file"))
+            .keywords("clipboard paste screenshot image");
         c.add(
             pane,
-            "screenshot-auto-close",
+            "screenshot-quick-access",
             after,
-            tr_both("Auto-close screenshot cards"),
+            tr_both("Show quick access"),
         )
-        .keywords("dismiss close thumbnail auto close");
+        .keywords("thumbnail card preview screenshot");
+        c.add(
+            pane,
+            "screenshot-destination",
+            after,
+            tr_both("Open automatically"),
+        )
+        .keywords("screenshot destination pin markup editor");
+        if s.save_file {
+            c.add(pane, "screenshot-folder", after, tr_both("Saves to"))
+                .keywords("folder destination directory location");
+        }
+        if s.quick_access {
+            let quick = Some(tr("Quick access"));
+            c.add(
+                pane,
+                "screenshot-corner",
+                quick,
+                tr_both("Quick access corner"),
+            )
+            .keywords("screenshot thumbnail stack left right bottom top");
+            c.add(
+                pane,
+                "screenshot-auto-close",
+                quick,
+                tr_both("Auto-close screenshot cards"),
+            )
+            .keywords("dismiss close thumbnail auto close");
+        }
+        let history = Some(tr("History"));
+        c.add(
+            pane,
+            "screenshot-history-enabled",
+            history,
+            tr_both("Keep screenshot history"),
+        )
+        .keywords("local private archive retention days clear delete remove");
+        if s.history_enabled {
+            c.add(
+                pane,
+                "screenshot-history-days",
+                history,
+                tr_both("Keep for"),
+            )
+            .keywords("screenshot retention expiry days");
+        }
     }
     let image = Some(tr("Image"));
     c.add(
@@ -832,22 +915,79 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
         tr_both("Window shadow"),
     )
     .keywords("shadow drop window");
-    if ui.settings.capture_on() {
-        let recording = Some(tr("Recording"));
-        c.add(
-            pane,
-            "scale-to-1x",
-            recording,
-            tr_both("Scale Retina to 1x"),
-        )
-        .keywords("retina resolution pixels scale recording");
-        c.add(pane, "max-resolution", recording, tr_both("Max resolution"))
-            .keywords("resolution size limit recording");
-        c.add(pane, "frame-rate", recording, tr_both("Frame rate"))
-            .keywords("fps frames per second recording");
-        c.add(pane, "codec", recording, tr_both("Codec"))
-            .keywords("video encoding recording");
-        c.add(pane, "quality", recording, tr_both("Quality"))
-            .keywords("recording video quality");
+}
+
+#[cfg(all(test, target_os = "macos", hex_capture))]
+#[test]
+fn capture_search_tracks_visible_controls_and_independent_recording() {
+    let mut ui = crate::rune_ui::mac_fixture();
+    labs::screenshots::scene(&mut ui);
+    ui.settings.capture.enabled = false;
+    let has = |ui: &Ui, key: &'static str| {
+        entries(ui)
+            .iter()
+            .any(|entry| entry.link == Link::Setting(Pane::Screenshots, key))
+    };
+    assert!(has(&ui, "screenshot-window-shortcut"));
+    assert!(has(&ui, "screenshot-history-enabled"));
+    assert!(!has(&ui, "screenshot-history-days"));
+    ui.settings.screenshots.history_enabled = true;
+    assert!(has(&ui, "screenshot-history-days"));
+    ui.settings.screenshots.copy_only = true;
+    assert!(!has(&ui, "screenshot-history-enabled"));
+    assert!(!has(&ui, "screenshot-destination"));
+    ui.settings.labs.screenshots = false;
+    assert!(!has(&ui, "screenshot-window-shortcut"));
+    let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
+    for query in [
+        "record screen",
+        "video editor",
+        "recording codec",
+        "recording shortcut",
+    ] {
+        assert!(
+            entries(&ui)
+                .iter()
+                .any(|entry| entry.link == link && rank::hit(entry, query).is_some()),
+            "{query}"
+        );
+    }
+    ui.settings.labs.screenshots = true;
+    let _stable = crate::dev_build::pretend_stable();
+    assert!(!has(&ui, "screenshot-text-shortcut"));
+    assert!(!has(&ui, "screenshot-toolbar"));
+    assert_eq!(
+        entries(&ui).iter().any(|entry| entry.link == link),
+        Feature::ScreenRecording.audience().reaches(false)
+    );
+}
+
+#[cfg(all(test, hex_capture))]
+#[test]
+fn portable_recording_search_only_names_supported_controls() {
+    use crate::rune_ui::accessibility_tests::runtime;
+    let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
+    for scene in ["linux-labs-recording", "windows-labs-recording"] {
+        let mut rt = runtime(scene);
+        for enabled in [false, true] {
+            rt.state.settings.labs.screen_recording = enabled;
+            let all = entries(&rt.state);
+            let entry = all
+                .iter()
+                .find(|entry| entry.link == link)
+                .expect("recording card");
+            for query in [
+                "record screen",
+                "recording shortcut",
+                "recording folder",
+                "recording microphone",
+                "stop recording",
+            ] {
+                assert!(rank::hit(entry, query).is_some(), "{scene}: {query}");
+            }
+            for query in ["codec", "video editor", "retina"] {
+                assert!(rank::hit(entry, query).is_none(), "{scene}: {query}");
+            }
+        }
     }
 }

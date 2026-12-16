@@ -6,6 +6,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use super::Shot;
 use crate::app_settings::{ExportSize, RecordingQuality};
@@ -53,6 +54,16 @@ pub(crate) enum Grip {
     Playhead,
 }
 
+/// A durable movie exported from this recording, keyed by its edit state.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SavedMovie {
+    pub(super) path: PathBuf,
+    pub(super) trim: Option<[u64; 2]>,
+    pub(super) shrink: Option<Shrink>,
+}
+
+pub(super) type SavedMovies = Arc<Mutex<Vec<SavedMovie>>>;
+
 /// A recording open in the editor.
 pub(crate) struct Clip {
     pub(crate) movie: PathBuf,
@@ -86,6 +97,10 @@ pub(crate) struct Clip {
     /// unknown), for the export's estimate.
     pub(crate) bytes: u64,
     pub(crate) pixels: [u32; 2],
+    /// Keep temporary media alive until after the player drops.
+    pub(super) guard: Option<std::sync::Arc<dyn Send + Sync>>,
+    /// Durable exports already written for this open recording.
+    pub(super) saved_movies: SavedMovies,
 }
 
 impl Clip {
@@ -112,7 +127,20 @@ impl Clip {
             moved: false,
             bytes: 0,
             pixels: [0, 0],
+            guard: None,
+            saved_movies: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Hold the source even while the decoder is probing it. On failure
+    /// there is no clip to inherit the lease, so it drops here.
+    pub(super) fn decode_with_guard(
+        guard: Option<std::sync::Arc<dyn Send + Sync>>,
+        decode: impl FnOnce() -> anyhow::Result<Self>,
+    ) -> anyhow::Result<Self> {
+        let mut clip = decode()?;
+        clip.guard = guard;
+        Ok(clip)
     }
 
     /// The frame above the filmstrip. Prefers the full-resolution `poster`
@@ -159,6 +187,8 @@ impl Clip {
         }
         loaded.poster = poster;
         loaded.player = self.player.take();
+        loaded.guard = self.guard.take().or(loaded.guard);
+        loaded.saved_movies = self.saved_movies.clone();
         loaded.live = self.live;
         loaded.moved = self.moved;
         loaded.playing = self.playing;

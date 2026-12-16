@@ -42,7 +42,7 @@ const REDUCED: Spring =
 /// How small it grows from when opened directly (without a card zoom).
 const ENTER_SCALE: f32 = 0.96;
 /// Toolbar icon buttons at Regular (24 points) leave the 560-point panel
-/// room for six tools, undo and redo, Copy, Save, Send to…, Annotate, and ✕.
+/// room for six tools, undo and redo, Copy, Send to…, Narrate, and ✕.
 const TOOLBAR_ICON: ControlSize = ControlSize::Regular;
 
 /// The type of a text mark, `size` points.
@@ -274,7 +274,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     )
 }
 
-/// The tools on the left; a note, Copy, Save, Send to…, and ✕ on the
+/// The tools on the left; a note, Copy, Send to…, and ✕ on the
 /// right. Its empty middle moves the panel. A recording has the span kept
 /// and the size it exports at, with that size's estimate, in place of the
 /// tools; while a shrink runs, the button pressed shows how far it is.
@@ -305,6 +305,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
                 .control_size(TOOLBAR_ICON)
                 .label(tr(tool.name()))
                 .help(tr(tool.name()))
+                .shortcut(tool.shortcut())
                 .expanded(s.tool == tool)
                 .on_press(move |s: &mut Editor| s.pick(tool))
                 .build(k)
@@ -344,30 +345,26 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
     if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
         bar = bar.child(push(
             k,
-            Button::new(tr("Annotate"))
+            Button::new(tr("Narrate"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
         ));
     }
-    // A recording's size is picked beside it, so its save says what it does.
-    let save = if s.clip.is_some() {
-        tr("Export")
-    } else {
-        tr("Save")
-    };
-    bar.child(push(
+    bar = bar.child(push(
         k,
         Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
             .variant(ButtonVariant::Contrast)
             .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
-    ))
-    .child(push(
-        k,
-        Button::new(pressed_label(s, Pressed::Save, save))
-            .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
-    ))
-    .child(push(
+    ));
+    if s.clip.is_some() {
+        bar = bar.child(push(
+            k,
+            Button::new(pressed_label(s, Pressed::Save, tr("Export")))
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
+        ));
+    }
+    bar.child(push(
         k,
         Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
             .variant(ButtonVariant::Ghost)

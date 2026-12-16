@@ -357,6 +357,10 @@ pub struct LabsSettings {
     /// The screenshot shortcut takes an area or a window (macOS); its
     /// shortcut and folder are `screenshots.*`.
     pub screenshots: bool,
+    /// Records the screen independently of Annotate and Screenshots, with its
+    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
+    /// capture builds; Labs › Screen recording).
+    pub screen_recording: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -851,6 +855,7 @@ impl Default for LabsSettings {
             gnome_annotate: false,
             annotate_pointer_screen: false,
             screenshots: false,
+            screen_recording: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,

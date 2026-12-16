@@ -14,6 +14,7 @@
 use hound as _;
 
 mod av_writer;
+mod desktop_icons;
 mod error;
 mod final_frame_hold;
 mod manifest;
@@ -39,6 +40,9 @@ pub use plan::{
     AudioPlan, CursorDrawing, Encoder, Exclusions, HEVC_QUALITY, MANIFEST_NAME, MIC_WARMUP, Mic,
     Names, Plan, Rect, Source, SourcePlan,
 };
-pub use screenshot::{Image, screenshot, screenshot_with};
+pub use screenshot::{
+    Image, ScreenshotOptions, ScreenshotSession, screenshot, screenshot_with,
+    screenshot_with_options,
+};
 pub use session::{Finished, Finishing, Recording};
 pub use time::{HostTime, MediaTime, Timebase};

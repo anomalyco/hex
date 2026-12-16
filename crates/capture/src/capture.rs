@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use crate::log::scrawl_log;
 use crate::model::{
     CaptureMode, InteractionEvent, RgbaFrame, SCALE, Stroke, TargetFrame, TargetInfo,
 };
@@ -14,7 +13,9 @@ use crate::model::{
 #[path = "capture/candidates.rs"]
 mod candidates;
 mod finish;
+mod host;
 pub use candidates::CandidateBuffer;
+pub use host::{ChannelHost, Host, OwnWindows};
 #[cfg(target_os = "macos")]
 #[path = "capture/macos_recording.rs"]
 mod macos_recording;
@@ -184,51 +185,6 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct OwnWindows {
-    /// Window IDs excluded from ScreenCaptureKit / Windows.Graphics.Capture recordings.
-    pub excluded: Vec<u32>,
-    /// Click-through window IDs (such as the ink overlay) ignored when checking whether a click
-    /// landed on the host's own UI.
-    pub passthrough: Vec<u32>,
-    /// Set, the recording shows the host's own windows.
-    pub recorded: Arc<AtomicBool>,
-}
-
-/// What the host provides. Every method has a default except `emit`; `emit` and `log` must return
-/// without blocking.
-pub trait Host: Send + Sync + 'static {
-    fn emit(&self, event: Event);
-    fn log(&self, line: &str) {
-        scrawl_log(line);
-    }
-    fn metric(&self, name: &str, ms: f64) {
-        crate::log::record_metric(name, ms);
-    }
-    fn clipboard(&self) -> Option<&dyn crate::handoff::Clipboard> {
-        None
-    }
-    fn own_windows(&self) -> OwnWindows {
-        OwnWindows::default()
-    }
-}
-
-pub struct ChannelHost {
-    sender: flume::Sender<Event>,
-}
-
-impl ChannelHost {
-    pub fn new(sender: flume::Sender<Event>) -> Self {
-        Self { sender }
-    }
-}
-
-impl Host for ChannelHost {
-    fn emit(&self, event: Event) {
-        let _ = self.sender.try_send(event);
-    }
-}
-
 pub trait ConfigSource: Send + Sync {
     fn engine_config(&self) -> Result<crate::handoff::EngineConfig>;
 }
@@ -393,6 +349,9 @@ pub(crate) struct Sampler {
     pub portal_token: PortalToken,
     #[cfg_attr(any(target_os = "windows", target_os = "linux"), allow(dead_code))]
     pub excluded_window_ids: Arc<Mutex<Vec<u32>>>,
+    /// Excluded even when `own_windows_recorded` shows Hex's overlays.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub always_excluded: Arc<Mutex<Vec<u32>>>,
     #[cfg_attr(any(target_os = "windows", target_os = "linux"), allow(dead_code))]
     pub own_windows_recorded: Arc<AtomicBool>,
     pub started_at: Instant,
@@ -429,6 +388,7 @@ impl ScreenCaptureSession {
             video_output_path,
             excluded_window_ids,
             Arc::default(),
+            Arc::default(),
             CANDIDATE_BUDGET_BYTES,
             MovieQuality::Compact,
             PortalToken::None,
@@ -442,6 +402,7 @@ impl ScreenCaptureSession {
         target: TargetInfo,
         video_output_path: Option<PathBuf>,
         excluded_window_ids: Arc<Mutex<Vec<u32>>>,
+        always_excluded: Arc<Mutex<Vec<u32>>>,
         own_windows_recorded: Arc<AtomicBool>,
         budget_bytes: usize,
         movie_quality: MovieQuality,
@@ -478,6 +439,7 @@ impl ScreenCaptureSession {
                     movie_quality,
                     portal_token,
                     excluded_window_ids,
+                    always_excluded,
                     own_windows_recorded,
                     started_at,
                     #[cfg(target_os = "macos")]
@@ -1711,6 +1673,7 @@ impl Engine {
                     target.clone(),
                     Some(video_path),
                     Arc::clone(&telemetry.excluded_window_ids),
+                    Arc::clone(&own.always_excluded),
                     Arc::clone(&own.recorded),
                     engine_cfg.candidate_budget_bytes(),
                     req.movie,
@@ -2261,6 +2224,7 @@ mod tests {
                 },
             },
             None,
+            Arc::default(),
             Arc::default(),
             Arc::default(),
             1 << 20,

@@ -1,5 +1,5 @@
 //! The unified capture bar's Options (macOS): how a recording is made, in a
-//! panel that opens under the bar, and the bar's button for it, which names
+//! panel that opens beside the bar, and the bar's button for it, which names
 //! whatever makes the recording smaller than the display shows.
 
 use rune::{Cursor, El, SpringPair, Transition, Tx, col, el, row, text};
@@ -167,13 +167,24 @@ fn panel_size() -> (f32, f32) {
     )
 }
 
-/// The Options, centred under the bar: each a row of a name and its choices.
+fn panel_top(top: f32, bottom: bool, display_h: f32, h: f32) -> f32 {
+    let below = top + CAPSULE.island_h + DROP;
+    let above = top - DROP - h;
+    let max = (display_h - h - MARGIN).max(MARGIN);
+    if bottom || (below > max && above >= MARGIN) {
+        above.clamp(MARGIN, max)
+    } else {
+        below.clamp(MARGIN, max)
+    }
+}
+
+/// The Options, centred horizontally and opening inward from either edge.
 pub(super) fn popover(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
-    let [display_w, _] = s.scene.size;
+    let [display_w, display_h] = s.scene.size;
     let (w, h) = panel_size();
     let x = ((display_w - w) * 0.5).max(MARGIN).round();
-    let y = s.bar_place.top() + CAPSULE.island_h + DROP;
+    let y = panel_top(s.bar_place.top(), s.bar_place.bottom(), display_h, h);
     let options = bar.options;
     let [resolution, max_resolution, frame_rate, codec, quality] = names();
 

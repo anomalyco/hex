@@ -449,6 +449,9 @@ pub(super) fn validate_hotkey(
             | ShortcutTarget::Meeting
             | ShortcutTarget::Cancel
             | ShortcutTarget::Screenshot
+            | ShortcutTarget::ScreenshotWindow
+            | ShortcutTarget::ScreenshotScreen
+            | ShortcutTarget::ScreenshotHistory
             | ShortcutTarget::ScreenshotRecord
             | ShortcutTarget::ScreenshotText
     ) && binding.key.is_none()
@@ -1488,6 +1491,33 @@ mod tests {
         );
         let chord = HotkeyBinding::paste_last_default();
         assert_eq!(validate_hotkey(ShortcutTarget::PasteLast, &chord), Ok(()));
+    }
+
+    #[test]
+    fn screenshot_shortcuts_need_a_key() {
+        let modifiers_only = HotkeyBinding {
+            modifiers: crate::app_settings::HotkeyModifiers::option_command(),
+            key: None,
+        };
+        for target in [
+            ShortcutTarget::Screenshot,
+            ShortcutTarget::ScreenshotWindow,
+            ShortcutTarget::ScreenshotScreen,
+            ShortcutTarget::ScreenshotHistory,
+            ShortcutTarget::ScreenshotRecord,
+            ShortcutTarget::ScreenshotText,
+        ] {
+            assert_eq!(
+                validate_hotkey(target, &modifiers_only),
+                Err(tr("Add a key")),
+                "{target:?}"
+            );
+            assert_eq!(
+                validate_hotkey(target, &HotkeyBinding::screenshot_default()),
+                Ok(()),
+                "{target:?}"
+            );
+        }
     }
 
     const LEFT_OPTION: u64 = 0x0008_0020;

@@ -296,7 +296,8 @@ impl Editor {
             }
             zoom.landed = Some(now);
             zoom.arrived = zoom.way == Way::In;
-            if zoom.way == Way::Out && !zoom.gone {
+            if zoom.way == Way::Out {
+                // A retired card can still hold the editor's file lease.
                 lend(zoom.card, Lent::No);
             }
         }

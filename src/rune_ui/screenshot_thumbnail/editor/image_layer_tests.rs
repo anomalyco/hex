@@ -26,6 +26,36 @@ fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn cardless_markup_owns_the_decoded_pixels_and_has_no_return_target() {
+    let pixel = [17, 23, 99, 255];
+    let shot = super::export::decode_bytes(&solid_png(4, 3, pixel)).unwrap();
+    let mut editor = Editor {
+        file: Some("old.png".into()),
+        words: "old words".into(),
+        zoom: Some(super::zoom::Zoom::new(super::From {
+            card: 42,
+            rect: [0.0, 0.0, 32.0, 24.0],
+            reduced: false,
+        })),
+        listen: super::Listen::Transcribing,
+        waiting: Some(super::Dest {
+            session: "old".into(),
+            name: "old".into(),
+            folder: None,
+        }),
+        ..Editor::default()
+    };
+    editor.load(shot, [960.0, 640.0]);
+    assert!(editor.on && editor.zoom.is_none() && editor.source().is_none());
+    assert!(editor.words.is_empty() && editor.narration.is_none());
+    assert_eq!(editor.listen, super::Listen::Idle);
+    assert!(editor.waiting.is_none());
+    assert_eq!(editor.picture().unwrap().rgba.as_slice(), pixel.repeat(12));
+    assert!(!editor.zoom_out());
+    assert!(super::open_markup(b"invalid").is_err());
+}
+
 fn decoded_solid(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
     DecodedImage {
         width,
