@@ -28,7 +28,6 @@ impl Board for Clipboard {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.utf8-plain-text".into(),
                 data: self.text.borrow().as_bytes().to_vec(),
-                flags: 0,
             }]],
         })
     }
