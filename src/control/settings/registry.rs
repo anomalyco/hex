@@ -313,6 +313,46 @@ pub(super) const KEYS: &[Key] = &[
         "Hex records these as you switch models",
     ),
     key(
+        "remote_transcription.backend",
+        Kind::Choice(&["local", "console"]),
+        "General's speech source: local (the default) or OpenCode Console (with labs.console_dictation)",
+    ),
+    key(
+        "remote_transcription.console.provider_key",
+        Kind::Text,
+        "The Console provider key selected in General's speech model picker (with labs.console_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.model_id",
+        Kind::Text,
+        "The Console model ID selected in General's speech model picker (with labs.console_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.variant",
+        Kind::Text,
+        "The Console reasoning variant for that model (with labs.console_dictation); empty means the model's default",
+    ),
+    key(
+        "remote_transcription.console.api",
+        Kind::Choice(&["chat", "transcription"]),
+        "The Console API the selected model uses (with labs.console_dictation): chat or transcription",
+    ),
+    key(
+        "remote_transcription.include_screenshot",
+        Kind::Bool,
+        "Allow a screenshot in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.include_clipboard",
+        Kind::Bool,
+        "Allow clipboard text in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.include_hotwords",
+        Kind::Bool,
+        "Allow canonical Vocabulary hotwords in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
         "vocabulary_boost",
         Kind::Choice(&["off", "light", "normal", "strong"]),
         "How readily transcription swaps heard words for a vocabulary term",
@@ -418,6 +458,18 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Json,
         "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
          of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
+        "labs.console_dictation",
+        Kind::Bool,
+        "Labs: OpenCode Console for dictation and annotated screen recordings; shows the Console card in \
+         General's speech model picker and allows Console dictation",
+    ),
+    key(
+        "labs.annotate_console",
+        Kind::Bool,
+        "Labs: secondary switch inside OpenCode Console; full Annotate screen captures use the OpenCode \
+         Console model and send annotated frames with the audio",
     ),
     key(
         "labs.vocabulary_menu",

@@ -4,7 +4,7 @@
 //! picker, the update, Enable / Disable Hex, Quit Hex). Each tray maps a picked [`TrayCommand`]
 //! onto its own runtime.
 
-use crate::app_settings::AppSettings;
+use crate::app_settings::{AppSettings, remote_transcription_enabled};
 use crate::transcription::models::{
     ModelDefinition, TranscriptionModelId, all_models, language_name,
 };
@@ -18,24 +18,85 @@ pub(crate) struct ModelMenuEntry {
     pub(crate) enabled: bool,
 }
 
+/// The tray's OpenCode Console row: General's Console card is a speech
+/// source without a `TranscriptionModelId`, so the menu names and checks it
+/// on its own.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ConsoleMenuEntry {
+    pub(crate) title: String,
+    pub(crate) selected: bool,
+    pub(crate) enabled: bool,
+}
+
+/// Whether the menu can select Console without setup: a saved local session
+/// and both halves of the saved model pair. No network, token refresh, or
+/// catalog read.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn console_menu_ready(settings: &AppSettings, signed_in: bool) -> bool {
+    let console = &settings.remote_transcription.console;
+    signed_in && !console.provider_key.is_empty() && !console.model_id.is_empty()
+}
+
+/// The Console row: checked and named after its model while Console dictates,
+/// and left clickable when it is selected without a usable sign-in or pair so
+/// that choosing it opens the Console card.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn console_menu_entry(settings: &AppSettings, signed_in: bool) -> ConsoleMenuEntry {
+    let selected = remote_transcription_enabled(settings);
+    let console = &settings.remote_transcription.console;
+    let configured = !console.provider_key.is_empty() && !console.model_id.is_empty();
+    ConsoleMenuEntry {
+        title: if selected && configured {
+            format!("OpenCode Console · {}", console.model_id)
+        } else {
+            "OpenCode Console".to_owned()
+        },
+        selected,
+        enabled: !selected || !console_menu_ready(settings, signed_in),
+    }
+}
+
+/// A local model row while `console` dictates: no local checkmark, but the
+/// retained local model stays clickable so choosing it returns to Local.
+/// Preparing still disables every local row.
+pub(crate) fn local_menu_state(
+    saved: bool,
+    enabled: bool,
+    console: bool,
+    preparing: bool,
+) -> (bool, bool) {
+    (
+        saved && !console,
+        enabled || (console && saved && !preparing),
+    )
+}
+
 /// The available models `installed` reports downloaded, each with its
-/// remembered language. None can be picked while one is `preparing`, and
-/// the selected one never can.
+/// remembered language. None can be picked while one is `preparing`; while
+/// Console dictates, no local model is checked and the retained one returns
+/// to Local.
 pub(crate) fn model_menu_entries(
     settings: &AppSettings,
     preparing: bool,
     installed: impl Fn(&ModelDefinition, &str) -> bool,
 ) -> Vec<ModelMenuEntry> {
+    let console = remote_transcription_enabled(settings);
     all_models()
         .into_iter()
         .filter(|model| model.available())
         .filter_map(|model| {
             let selection = settings.transcription_for_model(model.id);
-            installed(&model, &selection.language).then(|| ModelMenuEntry {
-                model: model.id,
-                title: format!("{} · {}", model.name, language_name(&selection.language)),
-                selected: model.id == settings.transcription.model,
-                enabled: !preparing && model.id != settings.transcription.model,
+            installed(&model, &selection.language).then(|| {
+                let saved = model.id == settings.transcription.model;
+                let (selected, enabled) =
+                    local_menu_state(saved, !preparing && !saved, console, preparing);
+                ModelMenuEntry {
+                    model: model.id,
+                    title: format!("{} · {}", model.name, language_name(&selection.language)),
+                    selected,
+                    enabled,
+                }
             })
         })
         .collect()
@@ -282,6 +343,135 @@ mod tests {
             "preparing must not mark the candidate selected"
         );
         assert!(model_menu_entries(&settings, false, |_, _| false).is_empty());
+    }
+
+    #[test]
+    fn console_menu_entry_is_checked_and_named_only_while_console_runs() {
+        let mut settings = AppSettings::default();
+        let local = console_menu_entry(&settings, true);
+        assert_eq!(local.title, "OpenCode Console");
+        assert!(!local.selected);
+        assert!(local.enabled);
+
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Console;
+        let lab_off = console_menu_entry(&settings, true);
+        assert!(!lab_off.selected, "Lab off projects Console back to Local");
+
+        settings.labs.console_dictation = true;
+        let empty = console_menu_entry(&settings, true);
+        assert_eq!(empty.title, "OpenCode Console");
+        assert!(empty.selected);
+        assert!(empty.enabled, "no saved model still opens the Console card");
+
+        settings.remote_transcription.console.provider_key = "opencode".into();
+        settings.remote_transcription.console.model_id = "audio-general".into();
+        let selected = console_menu_entry(&settings, true);
+        assert_eq!(selected.title, "OpenCode Console · audio-general");
+        assert!(selected.selected);
+        assert!(!selected.enabled, "the selected Console row is in use");
+    }
+
+    #[test]
+    fn console_menu_needs_a_signed_in_saved_model() {
+        let mut settings = AppSettings::default();
+        assert!(!console_menu_ready(&settings, true));
+        settings.remote_transcription.console.provider_key = "opencode".into();
+        assert!(
+            !console_menu_ready(&settings, true),
+            "a provider without a model cannot dictate"
+        );
+        settings.remote_transcription.console.model_id = "audio-general".into();
+        assert!(!console_menu_ready(&settings, false), "signed out");
+        assert!(console_menu_ready(&settings, true));
+    }
+
+    #[test]
+    fn a_local_model_stays_clickable_while_console_dictates() {
+        let mut settings = AppSettings::default();
+        settings.remember_transcription(TranscriptionSelection::default());
+        let installed = |model: &ModelDefinition, _: &str| {
+            matches!(
+                model.id,
+                TranscriptionModelId::ParakeetUnifiedEnglish
+                    | TranscriptionModelId::WhisperLargeV3Turbo
+            )
+        };
+        let local = model_menu_entries(&settings, false, installed);
+        let saved = local
+            .iter()
+            .find(|entry| entry.model == settings.transcription.model)
+            .expect("the saved local model is installed");
+        assert!(saved.selected, "Local checks the saved local model");
+        assert!(!saved.enabled, "the saved local model is already in use");
+
+        settings.labs.console_dictation = true;
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Console;
+        let console = model_menu_entries(&settings, false, installed);
+        let saved = console
+            .iter()
+            .find(|entry| entry.model == settings.transcription.model)
+            .expect("the saved local model is installed");
+        assert!(
+            console.iter().all(|entry| !entry.selected),
+            "Console must not leave a local model checked"
+        );
+        assert!(
+            saved.enabled,
+            "choosing it returns to the retained local model"
+        );
+        assert!(
+            model_menu_entries(&settings, true, installed)
+                .iter()
+                .all(|entry| !entry.enabled),
+            "a preparation still disables every local row"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn console_leaves_no_local_model_checked_in_the_tray() {
+        use crate::desktop::host::DesktopUpdateStatus;
+        let mut settings = AppSettings::default();
+        settings.remember_transcription(TranscriptionSelection::default());
+        settings.labs.console_dictation = true;
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Console;
+        let models = model_menu_entries(&settings, false, |model, _| {
+            model.id == settings.transcription.model
+        });
+        let view = TrayView::new(true, None, &DesktopUpdateStatus::Current, models);
+        let items: Vec<_> = view
+            .menu()
+            .into_iter()
+            .flat_map(|item| match item {
+                rune::TrayItem::Submenu { items, .. } => items,
+                _ => Vec::new(),
+            })
+            .collect();
+        let rows: Vec<(String, bool, bool)> = items
+            .into_iter()
+            .filter_map(|item| match item {
+                rune::TrayItem::Check {
+                    id,
+                    label,
+                    enabled,
+                    checked,
+                } if id.starts_with("model:") => Some((label, checked, enabled)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the saved local model is still listed");
+        assert!(
+            !rows[0].1,
+            "Console must not check a local model: {}",
+            rows[0].0
+        );
+        assert!(
+            rows[0].2,
+            "choosing the retained local model returns to Local"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

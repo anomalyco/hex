@@ -1347,6 +1347,19 @@
       ],
       "summary": "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through.",
       "title": "Sign in to proxies with Windows"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "console-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Use OpenCode Console for dictation and annotated screen recordings",
+      "title": "OpenCode Console"
     }
   ]
 }

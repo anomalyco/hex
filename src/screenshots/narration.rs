@@ -19,17 +19,20 @@ static OVER: Mutex<Option<Arc<editor::Narration>>> = Mutex::new(None);
 static ARMED: AtomicBool = AtomicBool::new(false);
 
 /// A dictation started: only claim it for the screenshot editor when the user
-/// explicitly armed it from the editor's microphone button.
-pub(crate) fn started() {
+/// explicitly armed it from the editor's microphone button. The returned bool
+/// is this Start's only editor snapshot.
+pub(crate) fn started() -> bool {
     if !ARMED.swap(false, Ordering::AcqRel) {
         *OVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return;
+        return false;
     }
     let request = crate::labs::screenshots().then(editor::narration).flatten();
+    let active = request.is_some();
     *OVER.lock().unwrap_or_else(|e| e.into_inner()) = request.clone();
     if let Some(request) = request {
         editor::listen(request, Listen::Recording);
     }
+    active
 }
 
 /// The dictation was discarded or cancelled: nothing lands.

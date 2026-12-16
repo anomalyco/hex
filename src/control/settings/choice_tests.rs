@@ -11,10 +11,11 @@ use crate::app_settings::{
     DictationStyle, ExportSize, HotkeyKey, HotkeySlot, IndicatorPosition,
     KEEP_MICROPHONE_OPEN_SECONDS, MaxResolution, MeetingIndicatorCorner, MeetingPolicy,
     MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingCodec, RecordingQuality,
-    SCREENSHOT_FRAME_RATES, SCREENSHOT_HISTORY_DAYS, SCREENSHOT_TIMER_SECONDS, ScreenshotCorner,
-    ScreenshotDestination, ScreenshotFormat, ScreenshotToolbar, TranscriptionDevice,
-    UNLOAD_IDLE_MINUTES, UpdateChannel,
+    RemoteTranscriptionBackend, SCREENSHOT_FRAME_RATES, SCREENSHOT_HISTORY_DAYS,
+    SCREENSHOT_TIMER_SECONDS, ScreenshotCorner, ScreenshotDestination, ScreenshotFormat,
+    ScreenshotToolbar, TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
 };
+use crate::console::RemoteModelApi;
 
 fn test_rules() -> ShortcutRules {
     ShortcutRules {
@@ -154,6 +155,8 @@ fn every_choice_key_matches_its_enum_serde_names() {
                 .collect(),
             "chinese_script" => serde_names(&ChineseScript::ALL),
             "transcription_device" => serde_names(&TranscriptionDevice::ALL),
+            "remote_transcription.backend" => serde_names(&RemoteTranscriptionBackend::ALL),
+            "remote_transcription.console.api" => serde_names(&RemoteModelApi::ALL),
             "indicator_position" => serde_names(&IndicatorPosition::ALL),
             "updates.channel" => serde_names(&UpdateChannel::ALL),
             #[cfg(hex_capture)]

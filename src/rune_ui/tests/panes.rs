@@ -4431,6 +4431,58 @@ fn a_managed_lock_holds_the_drop_transcribe_lab_off() {
     );
 }
 
+/// The OpenCode Console lab owns the annotations switch as a secondary row
+/// inside its card: hidden while the lab is off, off and disabled with the
+/// managed note under DisableAnnotate while the top-level lab stays usable.
+#[test]
+fn console_annotations_switch_sits_inside_the_console_lab() {
+    use crate::policy::{Lock, Policy};
+    let mut rt = runtime("mac-labs", true, (980.0, 2600.0));
+    open_labs(&mut rt);
+    assert!(
+        rt.find("console-annotations").is_none(),
+        "hidden while the merged lab is off"
+    );
+    rt.state.settings.labs.console_dictation = true;
+    refresh(&mut rt);
+    assert!(
+        rt.find("console-annotations").is_some(),
+        "shown inside the card while on"
+    );
+    tap_lab(&mut rt, "console-annotations");
+    assert!(rt.state.settings.labs.annotate_console);
+    tap_lab(&mut rt, "console-annotations");
+    assert!(!rt.state.settings.labs.annotate_console);
+
+    rt.state.settings.labs.annotate_console = true;
+    let _locked = Policy::forced_for_test(Policy::default().with(Lock::Annotate));
+    refresh(&mut rt);
+    assert!(
+        rt.find("lab-console-dictation").is_some(),
+        "top-level card stays usable"
+    );
+    assert!(
+        rt.find("console-annotations").is_some(),
+        "secondary switch still shows"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Managed by your organization"),
+        "secondary switch says why it is off"
+    );
+    tap_lab(&mut rt, "console-annotations");
+    assert!(
+        rt.state.settings.labs.annotate_console,
+        "the managed secondary switch is disabled"
+    );
+    tap_lab(&mut rt, "lab-console-dictation");
+    assert!(
+        !rt.state.settings.labs.console_dictation,
+        "top-level switch remains usable under DisableAnnotate"
+    );
+}
+
 #[test]
 fn an_installed_driver_keeps_the_voice_filter_on() {
     let mut rt = runtime("mac-voice-filter", true, (980.0, 1400.0));

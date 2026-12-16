@@ -2,19 +2,26 @@
 //! live typing or clipboard insertion, Paste last dictation, and History,
 //! driven by the shared output policy in `crate::dictation::modes::output`.
 
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use color_eyre::Result;
 use color_eyre::eyre::eyre;
 
+use crate::control::PrintedTranscript;
 use crate::dictation::modes::output::{
-    DeliveryInput, DeliveryOutcome, EMPTY_PROCESSED_ERROR, InsertPlan, InsertResult, OutputAdapter,
-    OutputTarget, deliver, resolve_paste_last,
+    DeliveryInput, DeliveryOutcome, EMPTY_PROCESSED_ERROR, EMPTY_TRANSCRIPT_ERROR, InsertPlan,
+    InsertResult, OutputAdapter, OutputTarget, PreparedTranscript, deliver, prepare_transcript,
+    resolve_paste_last,
 };
 use crate::dictation::paste_last::LastDictation;
 use crate::linux::clipboard::Selection;
 use crate::linux::paste::LinuxPaster;
+use crate::transcription::PendingTranscription;
+use crate::transcription::remote_worker::RemoteWorker;
+
+use super::{Job, JobTranscript, OutputKind, OutputResult};
 
 /// What happens to a transcript before and after it is pasted: the modes
 /// that process it and the history that keeps it. The host shares it
@@ -40,6 +47,186 @@ pub(super) fn paste_last(
         .as_mut()
         .map_err(|error| eyre!("{error:#}"))?
         .paste_dictation(last.text(), false, last.standalone())
+}
+
+/// Builds and queues one Console request on the output worker. A requested
+/// attachment that failed is a failed transcription, so nothing is sent
+/// without it.
+pub(super) fn submit_remote(
+    capture: crate::transcription::remote::RemoteCapture,
+    samples: Vec<f32>,
+    remote: &Mutex<Option<RemoteWorker>>,
+    stop: &AtomicBool,
+) -> Box<dyn PendingTranscription> {
+    let request = match capture.request(samples, crate::dictation::attachment::FINISH_WAIT_CAP) {
+        Ok(request) => request,
+        Err(error) => return Box::new(crate::transcription::FailedTranscription(error)),
+    };
+    let submitted = {
+        let mut worker = remote.lock().unwrap_or_else(|error| error.into_inner());
+        if stop.load(Ordering::Acquire) {
+            Err(crate::transcription::remote::failure("dictation stopped"))
+        } else {
+            if worker.is_none() {
+                let started = crate::console::shared()
+                    .and_then(RemoteWorker::start)
+                    .map_err(crate::transcription::remote::failure);
+                match started {
+                    Ok(started) => *worker = Some(started),
+                    Err(error) => {
+                        return Box::new(crate::transcription::FailedTranscription(error));
+                    }
+                }
+            }
+            worker
+                .as_ref()
+                .expect("the remote worker was started")
+                .submit(request)
+        }
+    };
+    match submitted {
+        Ok(pending) => Box::new(pending),
+        Err(error) => Box::new(crate::transcription::FailedTranscription(error)),
+    }
+}
+
+/// Waits for one submitted dictation, prepares and delivers its transcript,
+/// and answers any print request on the output worker, the owner of the
+/// clipboard, History, and Paste last dictation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn process_job(
+    job: Box<Job>,
+    remote: &Mutex<Option<RemoteWorker>>,
+    stop: &AtomicBool,
+    paster: &mut Result<LinuxPaster>,
+    output_settings: &DictationOutput,
+    last_dictation: &mut Option<LastDictation>,
+) -> OutputResult {
+    let Job {
+        transcript,
+        context,
+        audio_ms,
+        language,
+        recording,
+        mut print,
+        flavour,
+        mut typing,
+        by_shortcut,
+        stop_phrase,
+        salvaged,
+    } = *job;
+    let kind = if print.is_some() {
+        OutputKind::Printed
+    } else {
+        OutputKind::Dictation
+    };
+    let started = Instant::now();
+    let mut stop_phrase_only = false;
+    let mut latency_ms = 0_u32;
+    let result = (|| -> Result<String> {
+        let transcript: Box<dyn PendingTranscription> = match transcript {
+            JobTranscript::Local(transcript) => Box::new(transcript),
+            JobTranscript::Remote { capture, samples } => {
+                submit_remote(capture, samples, remote, stop)
+            }
+        };
+        let transcribed = transcript.wait().map_err(|error| eyre!(error))?;
+        let inference_ms = started.elapsed().as_millis() as u64;
+        latency_ms = inference_ms.min(u64::from(u32::MAX)) as u32;
+        tracing::info!(
+            source = transcribed.source.label(),
+            finish_ms = transcribed.finish_ms,
+            audio_ms,
+            "transcribed Linux dictation"
+        );
+        let target = match OutputTarget::from_flavour(flavour, kind == OutputKind::Printed) {
+            OutputTarget::Paste if salvaged => OutputTarget::CopyOnlyPaste,
+            OutputTarget::RawPaste if salvaged => OutputTarget::RawCopyOnlyPaste,
+            target => target,
+        };
+        let text = match prepare_transcript(transcribed.text, stop_phrase.as_deref(), target) {
+            PreparedTranscript::StopPhraseOnly => {
+                if let Some(session) = typing.take() {
+                    session.cancel();
+                }
+                if let Some(print) = print.take() {
+                    print.send(PrintedTranscript::NoSpeech);
+                }
+                stop_phrase_only = true;
+                return Ok(String::new());
+            }
+            PreparedTranscript::Empty => {
+                if let Some(session) = typing.take() {
+                    session.cancel();
+                }
+                if let Some(print) = print.take() {
+                    print.send(PrintedTranscript::NoSpeech);
+                }
+                return Err(eyre!(EMPTY_TRANSCRIPT_ERROR));
+            }
+            PreparedTranscript::Ready(text) => text,
+        };
+        let clipboard = paster.as_ref().ok().map(LinuxPaster::clipboard);
+        let mut insert = |text: &str, plan: InsertPlan| -> Result<InsertResult> {
+            let paster = paster.as_mut().map_err(|error| eyre!("{error:#}"))?;
+            match plan {
+                InsertPlan::CopyOnly => {
+                    paster.copy(text)?;
+                    Ok(InsertResult {
+                        sent: false,
+                        copied: true,
+                    })
+                }
+                InsertPlan::Paste { send, standalone } => {
+                    paster.paste_dictation(text, flavour.terminal_paste(), standalone)?;
+                    if send {
+                        paster.press_return()?;
+                    }
+                    Ok(InsertResult {
+                        sent: send,
+                        copied: false,
+                    })
+                }
+            }
+        };
+        let mut context = context.finish();
+        context.transcription_model = transcribed.model;
+        context.heard_language = transcribed.language;
+        output_settings.deliver(
+            text,
+            target,
+            &language,
+            (!target.is_print()).then_some(&mut insert as Insert<'_>),
+            clipboard,
+            last_dictation,
+            audio_ms,
+            inference_ms,
+            started,
+            recording,
+            typing,
+            context,
+            by_shortcut,
+        )
+    })()
+    .map_err(|error| format!("{error:#}"));
+    if let Some(print) = print {
+        print.send(match &result {
+            Ok(text) if text.trim().is_empty() => PrintedTranscript::NoSpeech,
+            Ok(text) => PrintedTranscript::Text(text.clone()),
+            Err(error) => PrintedTranscript::Failed(error.clone()),
+        });
+    }
+    tracing::info!(
+        audio_ms,
+        elapsed_ms = started.elapsed().as_millis(),
+        "completed Linux dictation job"
+    );
+    OutputResult {
+        kind,
+        result,
+        stop_phrase_only,
+        latency_ms,
+    }
 }
 
 struct LinuxOutputAdapter<'a, 'b> {

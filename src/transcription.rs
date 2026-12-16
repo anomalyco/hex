@@ -21,6 +21,7 @@ pub(crate) mod gguf_session;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) mod gpu_health;
 pub(crate) mod hf_endpoint;
+pub(crate) mod hotwords;
 pub(crate) mod keyboard_model_switching;
 pub(crate) mod languages;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -36,12 +37,43 @@ pub(crate) mod preparation;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(crate) mod prompt_echo;
 pub(crate) mod readiness;
+pub(crate) mod remote;
+pub(crate) mod remote_worker;
 pub(crate) mod service;
 pub(crate) mod speech_detector;
 pub(crate) mod stream;
 pub(crate) mod stream_tuning;
 pub(crate) mod subtitle_credits;
 pub(crate) mod transcript;
+
+/// A local or remote transcription whose result is waited on once by the
+/// dictation worker holding it, either the inference worker or the output
+/// worker. Implementations consume the pending value so each submission is
+/// waited once.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) trait PendingTranscription: Send + 'static {
+    fn wait(self: Box<Self>) -> Result<engine::Transcribed, String>;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl PendingTranscription for engine::PendingTranscript {
+    fn wait(self: Box<Self>) -> Result<engine::Transcribed, String> {
+        (*self).wait()
+    }
+}
+
+/// A submission that failed before a backend could accept it. It still
+/// travels through the ordered output pipeline instead of killing capture.
+/// Only Linux builds one; Windows waits on a Console capture's own request.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct FailedTranscription(pub String);
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl PendingTranscription for FailedTranscription {
+    fn wait(self: Box<Self>) -> Result<engine::Transcribed, String> {
+        Err(self.0)
+    }
+}
 
 #[cfg(target_os = "macos")]
 use color_eyre::eyre::Result;

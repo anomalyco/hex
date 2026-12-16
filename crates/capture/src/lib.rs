@@ -6,6 +6,7 @@ pub use scrawl_router::{
 };
 
 pub mod agent_context;
+pub mod annotated_context;
 pub mod audio;
 pub mod autocrop;
 pub mod ax;
@@ -26,6 +27,7 @@ pub mod pipeline;
 pub mod recover;
 pub mod render;
 pub mod retention;
+pub mod scale;
 pub mod screens;
 pub mod sketch;
 pub mod slim_zip;

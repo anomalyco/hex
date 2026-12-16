@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Placement, Select, SelectAppearance};
+use rune_kit::Placement;
 
 #[cfg(target_os = "macos")]
 use super::controls::icon_button;
@@ -32,6 +32,7 @@ mod model_switch;
 pub(in crate::rune_ui) mod my_languages;
 mod page;
 mod page_v2;
+mod select;
 mod shortcuts;
 
 /// Labs › More dictation shortcuts (macOS): General's extra shortcut rows.
@@ -40,6 +41,7 @@ mod extra_shortcuts;
 
 pub(super) use self::page::{pane, shows_keep_audio};
 pub(super) use self::page_v2::{rows_v2, search_copy, search_group, v2_copy};
+pub(super) use self::select::{quiet_select, quiet_select_sized, quiet_select_width};
 pub(super) use self::shortcuts::shortcut_rows;
 
 // ---------------------------------------------------------------------------
@@ -53,6 +55,7 @@ fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 /// groups.
 fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use super::platform_settings::{SIDES, picked_side, side_binding};
+    let console = crate::app_settings::remote_transcription_enabled(&ui.settings);
     let model = transcription_models::definition(ui.settings.transcription.model);
     let mut rows = Vec::<CardRow>::new();
     if ui.records_shortcuts() {
@@ -147,14 +150,20 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
             rows.push(row.into());
         }
     }
-    rows.push(language_row(ui, p, layer).into());
+    if let Some(row) = language_row(ui, p, layer) {
+        rows.push(row.into());
+    }
     rows.extend(chinese::rows(ui, p, layer));
     rows.extend(my_languages::rows(ui, p, layer));
     let picker_button = value_button(
         p,
         "transcription-control",
         tr("Speech model"),
-        model.name.as_ref(),
+        if console {
+            "OpenCode Console"
+        } else {
+            model.name.as_ref()
+        },
         &rune_theme_opencode::icons::CHEVRON_RIGHT,
         super::picker::open,
     );
@@ -219,6 +228,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
             };
             (Some(description), controls.child(picker_button))
         }
+        (None, _) if console => (
+            Some((super::picker::console::general_summary(ui), p.muted())),
+            picker_button,
+        ),
         (None, _) => (s::transcription_status(ui, p), picker_button),
     };
 
@@ -240,6 +253,9 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
 /// Hex can't listen yet. Fixtures that name no installed models say nothing,
 /// so their rows never depend on this machine's models.
 pub(super) fn missing_model(ui: &Ui) -> Option<crate::desktop::onboarding::ModelProgress> {
+    if crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        return None;
+    }
     if !ui.live() && ui.picker.installed.is_none() {
         return None;
     }
@@ -349,8 +365,12 @@ fn pause_browser_rows(ui: &Ui, p: Paint) -> Vec<El> {
 }
 
 /// The dictation language, always offered above Speech model so any language
-/// is one pick away even while a single-language model runs.
-fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+/// is one pick away even while a single-language model runs, and absent while
+/// OpenCode Console is selected because the local language no longer applies.
+fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
+    if crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        return None;
+    }
     let selection = &ui.settings.transcription;
     let codes = super::picker::language_choices(ui);
     let labels: Vec<&'static str> = codes
@@ -376,14 +396,14 @@ fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         layer,
     );
     let fallback = super::picker::fallback_note(ui);
-    icon_row(
+    Some(icon_row(
         p,
         "transcription-language",
         &LANGUAGES,
         v2_copy(rows_v2(ui), tr("Dictation language"), tr("Language")),
         fallback.as_deref(),
         control,
-    )
+    ))
 }
 
 /// The microphone with the input it resolves to, why another input stands
@@ -1380,49 +1400,6 @@ pub(super) fn pick_select(
         layer,
     )
 }
-
-/// [`pick_select`] for rows made at run time, opened as `menu`. Labels are
-/// owned so a card can build them from its own choices.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn quiet_select(
-    ui: &Ui,
-    p: Paint,
-    menu: Menu,
-    key: String,
-    name: &str,
-    labels: Vec<String>,
-    selected: usize,
-    pick: impl Fn(&mut Ui, usize) + 'static,
-    layer: &mut Vec<El>,
-) -> El {
-    let choices = labels.clone();
-    let pick = std::rc::Rc::new(pick);
-    let current = labels.get(selected).cloned().unwrap_or_default();
-    let open = ui.open == Some(menu);
-    Select::new(key.clone(), &labels)
-        .appearance(SelectAppearance::Inline)
-        .current(labels.get(selected).map(String::as_str))
-        .open(open)
-        .placement(Placement::BottomEnd)
-        .on_close(|ui: &mut Ui| ui.open = None)
-        .on_choose(move |ui: &mut Ui, value: &str, _: &mut rune::Tx| {
-            ui.open = None;
-            if let Some(index) = choices.iter().position(|label| label == value) {
-                pick(ui, index);
-            }
-        })
-        .build(p.k, layer)
-        .on_press(super::controls::revealing_press(
-            open,
-            format!("{key}-content"),
-            Some(format!("option{selected}")),
-            move |ui: &mut Ui| s::toggle_menu(ui, menu),
-        ))
-        .label(name)
-        .a11y_value(current)
-        .mr(-8.0)
-}
-
 /// The inset of an unbound shortcut's "Off" inside its button.
 const OFF_PX: f32 = 8.0;
 

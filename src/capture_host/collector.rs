@@ -44,6 +44,10 @@ pub(super) fn collect(
     words_cancel: transcribe_cpp::CancelToken,
 ) {
     let bundle = bundle.to_path_buf();
+    let phone = start
+        .as_ref()
+        .is_ok_and(|start| matches!(&start.target, scrawl_capture::capture::Target::Phone { .. }));
+    let console_annotate = !clip && !phone && crate::labs::annotate_console();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let capture = engine.start(start)?;
@@ -70,7 +74,7 @@ pub(super) fn collect(
     } else {
         Timeline::new(t0, bundle.join("audio.wav"))
     };
-    if !clip && !silent {
+    if !clip && !silent && !console_annotate {
         timeline.roll_words(words_cancel);
     }
     // A Screenshots recording goes to its card, never the router.

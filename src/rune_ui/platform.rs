@@ -91,6 +91,8 @@ pub(super) struct Capabilities {
     pub(super) cli_link: bool,
     /// ScreenCaptureKit encoding, independent audio sources and movie delivery actions.
     pub(super) recording_options: bool,
+    /// Console dictation can capture the frontmost window without a picker.
+    pub(super) remote_screenshot: bool,
 }
 
 impl Capabilities {
@@ -118,6 +120,7 @@ impl Capabilities {
         airpods_direct_capture: true,
         cli_link: false,
         recording_options: false,
+        remote_screenshot: true,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -144,6 +147,7 @@ impl Capabilities {
         airpods_direct_capture: false,
         cli_link: true,
         recording_options: true,
+        remote_screenshot: cfg!(hex_capture),
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -170,6 +174,7 @@ impl Capabilities {
         airpods_direct_capture: false,
         cli_link: false,
         recording_options: false,
+        remote_screenshot: true,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -1066,7 +1071,7 @@ const DIFFERENCES: &[(&str, Difference)] = &[
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 22] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 23] {
         let Self {
             os: _,
             meetings,
@@ -1091,6 +1096,7 @@ impl Capabilities {
             airpods_direct_capture,
             cli_link,
             recording_options,
+            remote_screenshot,
         } = self;
         [
             ("meetings", meetings),
@@ -1115,6 +1121,7 @@ impl Capabilities {
             ("airpods_direct_capture", airpods_direct_capture),
             ("cli_link", cli_link),
             ("recording_options", recording_options),
+            ("remote_screenshot", remote_screenshot),
         ]
     }
 }

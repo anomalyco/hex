@@ -435,6 +435,11 @@ impl WindowsDesktopHost {
             self.report_switch_error(&error);
             return;
         }
+        // The shortcut switches between local models, so it leaves Console
+        // before preparing the other one.
+        if !self.choose_local() {
+            return;
+        }
         self.manual_choice();
         self.checking = false;
         self.pending_swap = Some(plan.other);
@@ -452,22 +457,65 @@ impl WindowsDesktopHost {
         }
     }
 
+    /// A model chosen by its memorable name in the tray or by a hex command
+    /// is a local choice: save the local source before preparing it, or
+    /// Console would prepare a model nothing runs.
     fn choose_model(&mut self, model: TranscriptionModelId, language: String) {
         self.manual_choice();
         self.checking = false;
+        if !self.choose_local() {
+            return;
+        }
         let selection = crate::transcription::models::TranscriptionSelection { model, language };
         self.start_preparation(selection, false);
     }
 
+    /// Whether this settings snapshot sends hotkey dictations to Console.
+    fn remote_enabled(&self) -> bool {
+        crate::app_settings::remote_transcription_enabled(&self.settings)
+    }
+
+    /// Saves the local speech model as the source, keeping both saved model
+    /// pairs, so an explicit local choice leaves Console instead of being
+    /// prepared behind it. A failed save keeps Console and shows the error
+    /// where a failed switch does.
+    fn choose_local(&mut self) -> bool {
+        use crate::app_settings::RemoteTranscriptionBackend;
+        if !self.remote_enabled() {
+            return true;
+        }
+        let mut candidate = self.settings.clone();
+        candidate.remote_transcription.backend = RemoteTranscriptionBackend::Local;
+        match self.settings.update(&candidate) {
+            Ok(saved) => {
+                self.apply_settings(&saved);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not save the local speech model");
+                self.preparation.set_error(Some(format!("{error:#}")));
+                false
+            }
+        }
+    }
+
     /// Starts a preparation that isn't a swap, dropping any swap it
-    /// supersedes so that swap's way back can never commit.
+    /// supersedes so that swap's way back can never commit. Returns whether
+    /// it started: Console runs no local model, so an automatic switch
+    /// leaves that to its caller.
     fn start_preparation(
         &mut self,
         selection: crate::transcription::models::TranscriptionSelection,
         installed_only: bool,
-    ) {
+    ) -> bool {
+        // Only automatic switching reaches this while Console dictates; an
+        // explicit local choice saves Local first (choose_local).
+        if self.remote_enabled() {
+            return false;
+        }
         self.pending_swap = None;
         self.preparation.start(selection, installed_only);
+        true
     }
 
     /// A layout change not yet polled counts as before this choice, so it
@@ -536,8 +584,15 @@ impl WindowsDesktopHost {
                 self.app_switcher.cancel_applying();
             }
             self.checking = false;
-            self.start_preparation(selection, true);
-            self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+            if self.start_preparation(selection, true) {
+                self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+            } else {
+                // Console runs no local model: settle the layout switch
+                // without loading one or replacing the saved pair, so no
+                // automatic preparation stays pending.
+                self.keyboard_switcher.cancel_applying();
+                self.pending_swap = None;
+            }
         } else {
             // The current model stays, but an older manual preparation must
             // not replace it.
@@ -597,8 +652,13 @@ impl WindowsDesktopHost {
             self.keyboard_switcher.cancel_applying();
         }
         self.checking = false;
-        self.start_preparation(selection, true);
-        self.automatic_preparation = Some(AutomaticSwitch::App);
+        if self.start_preparation(selection, true) {
+            self.automatic_preparation = Some(AutomaticSwitch::App);
+        } else {
+            // Console runs no local model: settle the app switch without
+            // loading one or replacing the saved pair.
+            self.app_switcher.cancel_applying();
+        }
     }
 
     fn model_ready(&self) -> bool {
@@ -633,7 +693,8 @@ impl WindowsDesktopHost {
             return;
         }
         let selection = self.runtime_selection();
-        if !self.model_ready() {
+        // Console needs no local model: Hex starts and asks it for the text.
+        if !self.remote_enabled() && !self.model_ready() {
             // Only a preparation for the selected model (its check, or a
             // download of it) is worth waiting for. Anything else keeps the
             // old answer and is left running.
@@ -794,12 +855,21 @@ impl WindowsDesktopHost {
         }
         let model_changed = previous.transcription.model != current.transcription.model
             || previous.transcription.language != current.transcription.language;
+        let remote_changed =
+            crate::app_settings::remote_transcription_enabled(&previous) != self.remote_enabled();
         // A running listener applies them in place, so listening never stops
-        // for a settings change.
+        // for a settings change, except when leaving Console without a ready
+        // local model: stop cleanly so refresh() checks the file or marks
+        // ModelRequired.
         if let Some(listener) = &self.listener {
-            let _ = listener.updates.send(Box::new(current.clone()));
-        } else if model_changed && self.listen_when_ready {
-            // A listener waiting for a model starts once one is chosen.
+            if remote_changed && !self.remote_enabled() && !self.model_ready() {
+                self.signal_stop(ListenerStatus::Disabling);
+            } else {
+                let _ = listener.updates.send(Box::new(current.clone()));
+            }
+        } else if (model_changed || remote_changed) && self.listen_when_ready {
+            // A listener waiting for a model starts once one is chosen or
+            // Console becomes available.
             self.start();
         }
     }

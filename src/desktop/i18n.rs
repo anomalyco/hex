@@ -59,6 +59,7 @@ mod only_my_languages;
 mod paste_dictation_audio;
 mod paste_inspector;
 mod portuguese;
+mod remote_transcription;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -409,6 +410,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
+        remote_transcription::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())
 }
@@ -718,6 +720,7 @@ mod tests {
         include_str!("../rune_ui/general/extra_shortcuts.rs"),
         include_str!("../rune_ui/general/page.rs"),
         include_str!("../rune_ui/general/page_v2.rs"),
+        include_str!("../rune_ui/general/shortcuts.rs"),
         include_str!("../rune_ui/find_popover.rs"),
         include_str!("../rune_ui/find_popover/catalog.rs"),
         include_str!("../rune_ui/find_popover/rank.rs"),
@@ -730,7 +733,11 @@ mod tests {
         include_str!("../rune_ui/labs.rs"),
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
+        include_str!("../rune_ui/labs/console.rs"),
+        include_str!("../rune_ui/picker/console.rs"),
+        include_str!("../rune_ui/picker/console/selection.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
+        include_str!("../rune_ui/labs/live_text.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
         include_str!("../rune_ui/labs/recording.rs"),
         include_str!("../rune_ui/labs/screenshots/actions.rs"),

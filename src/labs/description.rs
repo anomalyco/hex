@@ -388,6 +388,9 @@ impl Feature {
             Self::WindowsProxySignIn => {
                 "When an HTTP proxy answers a model download, update check, or transformation fetch with 407 and offers Negotiate or NTLM, Hex signs in to that proxy as the signed-in Windows user (Kerberos or NTLM, as Windows chooses) and retries the CONNECT, like a browser or PowerShell's -ProxyUseDefaultCredentials. Only the proxy receives the sign-in, never the destination; nothing is stored or logged, and certificate checks are unchanged. A proxy URL with its own user name, an HTTPS proxy, and a proxy that doesn't ask are handled as before (Windows)"
             }
+            Self::ConsoleDictation => {
+                "Add OpenCode Console as a speech model source in General's picker (every OS), and optionally transcribe full Annotate screen recordings with the chosen Console model, sending the narration audio and annotated frames with your ink as image context. The model must accept images for annotations. Screenshots clips and phone captures stay local. Turning it off returns dictation and Annotate to your local transcribers without erasing your saved Console choice or sign-in; turning it back on restores it"
+            }
         }
     }
 }

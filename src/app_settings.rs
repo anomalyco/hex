@@ -27,6 +27,7 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod remote_transcription;
 mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
@@ -52,6 +53,7 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
+pub use remote_transcription::*;
 #[allow(unused_imports)]
 #[cfg(test)]
 pub use screenshots::SCREENSHOT_HISTORY_DAYS;
@@ -393,6 +395,8 @@ pub struct AppSettings {
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
+    /// General's Local/OpenCode Console card, Console model, and context choices.
+    pub remote_transcription: RemoteTranscriptionSettings,
     pub keyboard_model_switching: KeyboardModelSwitching,
     pub dictation_processing: DictationProcessingSettings,
     /// Retired Voice Action settings, kept untouched in `settings.json`.
@@ -490,6 +494,7 @@ const MIGRATIONS: &[&str] = &[
     SCREENSHOT_FREEZE_MIGRATION,
     screenshots::SCREEN_RECORDING_LAB_MIGRATION,
     labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
+    labs::ANNOTATE_CONSOLE_MERGE_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -559,6 +564,7 @@ impl Default for AppSettings {
             learn_from_corrections: dictation_defaults::default_learn_from_corrections(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
+            remote_transcription: RemoteTranscriptionSettings::default(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
             dictation_processing: DictationProcessingSettings::default(),
             retired_voice_action: None,
@@ -916,6 +922,7 @@ impl AppSettings {
         crate::labs::apply(&self.labs);
         #[cfg(target_os = "macos")]
         crate::translate::configure(self);
+        remote_transcription::apply_runtime(self);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
         {
@@ -1072,6 +1079,7 @@ impl AppSettings {
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
         self.migrate_sidebar_search_lab();
+        self.migrate_annotate_console_lab();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1337,17 +1345,10 @@ pub fn pause_browser_media() -> bool {
     PAUSE_BROWSER_MEDIA.load(Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MicrophonePolicy {
-    pub release_while_idle: bool,
-}
-
-pub fn microphone_policy() -> MicrophonePolicy {
-    let policy = MICROPHONE_POLICY.load(Ordering::Acquire);
-    MicrophonePolicy {
-        release_while_idle: policy != 0,
-    }
-}
+#[allow(unused_imports)]
+pub use microphone_key::MicrophonePolicy;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use microphone_key::microphone_policy;
 
 /// Where the recording HUD appears, as last saved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1808,6 +1809,39 @@ mod tests {
         assert!(!settings.labs.history_stats);
         assert!(settings.labs.yearly_stats.is_none());
         assert!(AppSettings::default().has_migration(labs::YEARLY_STATS_MERGE_MIGRATION));
+    }
+
+    /// The retired OpenCode Console annotations top-level lab is a
+    /// secondary switch inside OpenCode Console now: a saved annotations
+    /// switch turns the merged lab on once, and a later choice sticks.
+    #[test]
+    fn retired_annotate_console_becomes_console_dictation_once() {
+        let migrated = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
+            settings.apply_one_time_migrations_with(|_| true);
+            assert!(settings.has_migration(labs::ANNOTATE_CONSOLE_MERGE_MIGRATION));
+            settings.labs
+        };
+        let annotations = migrated(r#"{"labs":{"annotate_console":true}}"#);
+        assert!(annotations.console_dictation);
+        assert!(annotations.annotate_console);
+        let off = migrated(r#"{"labs":{"annotate_console":false}}"#);
+        assert!(!off.console_dictation);
+        assert!(!off.annotate_console);
+        let dictation_only = migrated(r#"{"labs":{"console_dictation":true}}"#);
+        assert!(dictation_only.console_dictation);
+        assert!(!dictation_only.annotate_console);
+        assert!(!migrated("{}").console_dictation);
+
+        // A later choice turning the merged lab off sticks.
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"labs":{"console_dictation":false,"annotate_console":true},"migrations":["annotate-console-merge"]}"#,
+        )
+        .unwrap();
+        settings.apply_one_time_migrations_with(|_| true);
+        assert!(!settings.labs.console_dictation);
+        assert!(settings.labs.annotate_console);
+        assert!(AppSettings::default().has_migration(labs::ANNOTATE_CONSOLE_MERGE_MIGRATION));
     }
 
     #[test]

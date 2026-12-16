@@ -10,9 +10,11 @@
 use std::collections::VecDeque;
 mod held_model;
 mod model_lease;
+mod partials;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
+mod shutdown;
 mod slot;
 mod streaming;
 mod yielding;
@@ -21,6 +23,8 @@ pub(crate) use held_model::{
     HeldModel, held, timestamp_level, transcribe_clip, transcribe_clip_timed,
 };
 pub(crate) use model_lease::{dictation_transcribing, wait_for_dictation_transcription};
+pub use partials::Partial;
+pub(crate) use partials::Partials;
 pub use pause_chunks::PauseChunks;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use pause_chunks::trim_leading_silence;
@@ -201,59 +205,6 @@ pub(crate) enum Command {
     Shutdown,
 }
 
-/// A live stream's text so far, as the model reports it after each feed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Partial {
-    /// The prefix the model has committed; it only grows within one stream.
-    pub stable: String,
-    /// The model's volatile hypothesis after `stable`.
-    pub tentative: String,
-}
-
-/// One stream's latest partial text, shared between the worker that
-/// publishes it and the stream's owner. Each stream has its own, so a new
-/// capture never reads an older one's text.
-#[derive(Clone, Default)]
-pub(crate) struct Partials(Arc<Mutex<Published>>);
-
-#[derive(Default)]
-struct Published {
-    /// Bumped by each change, so an owner can tell what it has not seen.
-    seq: u64,
-    partial: Option<Partial>,
-}
-
-impl Partials {
-    /// Publishes `partial`; returns whether it changed the text.
-    pub(crate) fn publish(&self, partial: Partial) -> bool {
-        let mut published = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if published.partial.as_ref() == Some(&partial) {
-            return false;
-        }
-        published.seq += 1;
-        published.partial = Some(partial);
-        true
-    }
-
-    fn latest(&self) -> Option<Partial> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .partial
-            .clone()
-    }
-
-    /// The latest partial when it is newer than `seen`, which it advances.
-    fn newer_than(&self, seen: &mut u64) -> Option<Partial> {
-        let published = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if published.seq <= *seen {
-            return None;
-        }
-        *seen = published.seq;
-        published.partial.clone()
-    }
-}
-
 /// One finish request as the worker sees it: its own cancellation, so a
 /// timeout aborts this job and never a later capture, and its reply.
 pub(crate) struct Job {
@@ -295,6 +246,8 @@ pub enum Source {
     /// with the final tail chunk at release.
     Chunked,
     Offline,
+    /// A whole clip transcribed by OpenCode Console, never a local stream.
+    Remote,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
 }
@@ -305,6 +258,7 @@ impl Source {
             Self::Stream => "stream",
             Self::Chunked => "chunked",
             Self::Offline => "offline",
+            Self::Remote => "remote",
             Self::Fallback(_) => "fallback",
         }
     }
@@ -1066,26 +1020,6 @@ fn padded_whole_clip(
     clip
 }
 
-impl Drop for TranscriptionEngine {
-    fn drop(&mut self) {
-        self.running.stop();
-        // A live stream's sender may outlive the engine; stop explicitly.
-        let _ = self.commands.send(Command::Shutdown);
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        let deadline = Instant::now() + self.deadlines.shutdown;
-        while !thread.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        if thread.is_finished() {
-            let _ = thread.join();
-        } else {
-            tracing::error!("transcription engine did not stop in time; leaving it running");
-        }
-    }
-}
-
 struct Worker {
     /// Explicit lifecycle of the owned model: empty, loaded, parked, or
     /// reload-failed.
@@ -1567,6 +1501,7 @@ mod tests {
         assert_eq!(Source::Stream.label(), "stream");
         assert_eq!(Source::Chunked.label(), "chunked");
         assert_eq!(Source::Offline.label(), "offline");
+        assert_eq!(Source::Remote.label(), "remote");
         assert_eq!(Source::Fallback("x".into()).label(), "fallback");
     }
 

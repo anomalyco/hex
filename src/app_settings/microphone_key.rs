@@ -16,6 +16,9 @@
 //! shortcuts matches it. Everything else stays macOS's.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use std::sync::atomic::Ordering;
+
+use super::MICROPHONE_POLICY;
 use super::hotkeys::MICROPHONE_KEY_CODE;
 
 /// What the microphone key is for at this press.
@@ -100,6 +103,20 @@ impl MicrophoneKey {
     pub(crate) fn clear(&mut self) {
         self.taken = None;
     }
+}
+
+/// Whether a released microphone stays open while idle.
+pub fn microphone_policy() -> MicrophonePolicy {
+    let policy = MICROPHONE_POLICY.load(Ordering::Acquire);
+    MicrophonePolicy {
+        release_while_idle: policy != 0,
+    }
+}
+
+/// How the microphone behaves between dictations, as last saved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MicrophonePolicy {
+    pub release_while_idle: bool,
 }
 
 #[cfg(test)]

@@ -49,11 +49,42 @@ impl LinuxDesktopHost {
         })
     }
 
+    /// Whether listening can start: Console needs no local model, while
+    /// Local needs its saved model ready (or checked, below).
+    pub(super) fn transcription_ready(&self) -> bool {
+        crate::app_settings::remote_transcription_enabled(&self.settings)
+            || crate::desktop::onboarding::model_ready(&self.settings.transcription)
+    }
+
+    /// An explicit local model choice also selects Local as the speech
+    /// source. Save that first, so the running listener and the next launch
+    /// agree with the preparation.
+    pub(super) fn choose_local_source(&mut self) -> Result<()> {
+        if !crate::app_settings::remote_transcription_enabled(&self.settings) {
+            return Ok(());
+        }
+        let settings = super::save::save_with(|settings| {
+            settings.remote_transcription.backend =
+                crate::app_settings::RemoteTranscriptionBackend::Local;
+        })?;
+        self.adopt_settings(settings);
+        Ok(())
+    }
+
     /// Starts a preparation, or queues it behind the worker it supersedes so
     /// two models never load at once. A newer choice cancels a running swap
     /// and starts only once that load exits; a switch never cancels a
     /// download or check someone else started and is refused instead.
     pub(super) fn request_transcription(&mut self, request: PendingPreparation) -> Result<()> {
+        if crate::app_settings::remote_transcription_enabled(&self.settings) && request.automatic {
+            // Console is the selected source: an automatic keyboard or app
+            // switch would only load a local model nothing uses. Settle the
+            // layout switch without loading a model or replacing the saved
+            // pair. Explicit choices, the model-switch shortcut included, save
+            // the Local backend first and so arrive with Console deselected.
+            self.keyboard_switcher.cancel_applying();
+            return Ok(());
+        }
         let definition = match crate::transcription::models::validate(&request.selection) {
             Ok(definition) => definition,
             // The row and the page say why instead of waiting on a download
@@ -186,6 +217,14 @@ impl LinuxDesktopHost {
         let Some(pending) = self.pending_preparation.take() else {
             return;
         };
+        // Console was selected while this waited; never load a local model
+        // behind its back.
+        if crate::app_settings::remote_transcription_enabled(&self.settings) {
+            if pending.automatic {
+                self.keyboard_switcher.cancel_applying();
+            }
+            return;
+        }
         match crate::transcription::models::validate(&pending.selection) {
             Ok(definition) => self.start_transcription(pending, definition),
             Err(error) => self.transcription_error = Some(format!("{error:#}")),
@@ -231,6 +270,13 @@ impl LinuxDesktopHost {
             return;
         }
         self.manual_choice();
+        // The swap shortcut asks for a local model explicitly: save Local
+        // before preparing it, and leave Console selected if that save fails.
+        if let Err(error) = self.choose_local_source() {
+            tracing::warn!(%error, "could not save the local speech model");
+            self.transcription_error = Some(format!("{error:#}"));
+            return;
+        }
         let request = PendingPreparation {
             selection: plan.to.clone(),
             installed_only: true,
@@ -277,6 +323,47 @@ impl LinuxDesktopHost {
     pub(super) fn note_model_check_failure(&mut self) {
         if self.listen_when_ready && !self.is_running() && self.status == ListenerStatus::Enabling {
             self.status = ListenerStatus::CouldNotEnable;
+        }
+    }
+
+    /// Reconciles the listener after `adopt_settings` updates `self.settings`.
+    /// Turning Labs › OpenCode Console dictation on starts a listener that was
+    /// waiting on a local model; turning it off without a ready local model
+    /// stops the running listener so `finish_stopped_listener` checks any
+    /// local file or marks `ModelRequired`.
+    pub(super) fn reconcile_adopted_listener(&mut self, was_valid: bool, was_remote: bool) {
+        let is_remote = crate::app_settings::remote_transcription_enabled(&self.settings);
+        let remote_changed = was_remote != is_remote;
+        if let Some(listener) = &self.listener {
+            if remote_changed && !is_remote && !self.transcription_ready() {
+                listener.stop();
+                self.status = ListenerStatus::Disabling;
+            } else {
+                listener.update(super::ListenerUpdate::Settings(Box::new(
+                    self.settings.clone(),
+                )));
+            }
+        } else if self.listen_when_ready && (!was_valid || remote_changed) {
+            self.start();
+        }
+    }
+
+    /// Finalizes a finished listener worker; if `listen_when_ready` is still
+    /// set after a clean stop (such as leaving Console with no local model),
+    /// re-enters `start()` to check the local model or mark `ModelRequired`.
+    pub(super) fn finish_stopped_listener(&mut self, listener: super::Listener) {
+        let recheck = self.status == ListenerStatus::Disabling && self.listen_when_ready;
+        match listener.finish() {
+            Ok(()) => {
+                self.status = ListenerStatus::Disabled;
+                if recheck {
+                    self.start();
+                }
+            }
+            Err(error) => {
+                self.status = ListenerStatus::CouldNotEnable;
+                self.error = Some(error);
+            }
         }
     }
 }

@@ -1,12 +1,13 @@
 //! Shared listener helpers extracted from `src/linux/dictation.rs` so the
 //! listener loop stays small and self-contained.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use color_eyre::Result;
+use color_eyre::eyre::eyre;
 
 use crate::app_settings::AppSettings;
 use crate::audio::linger::MicrophoneLinger;
@@ -24,14 +25,37 @@ pub(super) const PENDING_RELEASE_TIMEOUT: Duration = Duration::from_millis(1_200
 pub(super) struct OutputWorker {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) worker: Option<thread::JoinHandle<()>>,
+    /// The Console worker it starts on first use. Shutting it down before
+    /// joining output keeps exit bounded: an HTTP exchange can outlast the
+    /// listener otherwise.
+    pub(super) remote: Arc<Mutex<Option<crate::transcription::remote_worker::RemoteWorker>>>,
+}
+
+impl OutputWorker {
+    pub(super) fn shutdown(&mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        let remote = self
+            .remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(mut remote) = remote {
+            remote.shutdown();
+        }
+        if self
+            .worker
+            .take()
+            .is_some_and(|worker| worker.join().is_err())
+        {
+            return Err(eyre!("Linux dictation worker panicked"));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for OutputWorker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.shutdown();
     }
 }
 
@@ -179,7 +203,11 @@ pub(super) fn active_state(recording: bool, pending: usize) -> VoiceState {
 /// Logs a failed dictation or paste with the sound set's error sound.
 pub(super) fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
     feedback::play(Tone::Error);
-    events.dictation(DictationPhase::Failed(error.into()), "")?;
+    let error = error.into();
+    if error.starts_with("Remote transcription") {
+        crate::rune_ui::live_text::show_failure(&error);
+    }
+    events.dictation(DictationPhase::Failed(error), "")?;
     Ok(())
 }
 
@@ -271,6 +299,7 @@ pub(super) struct Finishing {
     pub(super) released: Instant,
     /// Labs › Stop phrase: the words that ended this capture, when they did.
     pub(super) stop_phrase: Option<String>,
+    pub(super) remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 /// Starts collecting a release's tail. A release that will be transcribed
@@ -298,6 +327,7 @@ pub(super) fn begin_finishing(
         by_shortcut: false,
         released: Instant::now(),
         stop_phrase: None,
+        remote: None,
     }
 }
 

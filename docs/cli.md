@@ -189,10 +189,16 @@ down. To also pick the microphone, turn on the lab and have the pedal run `hex d
 
 `dictation cancel` discards the recording in any shortcut mode: nothing is
 transcribed, pasted, or saved to History, and dictations already transcribing
-finish. With nothing recording it answers `unchanged`. In Toggle mode the
-cancel shortcut (`cancel_hotkey`, Escape by default) does the same; on Wayland,
-bind `hex dictation cancel` to a key in the desktop instead (#786, #1022).
-`meetings cancel` doesn't exist because Hex has no way to discard a
+finish. With nothing recording it answers `unchanged`.
+
+The Cancel binding (`cancel_hotkey`, Escape by default) discards the recording
+in Toggle (Tap) mode. Hold mode has no cancel binding by default (releasing
+the hold transcribes and pastes); while Labs › Cancel in any mode
+(`labs.cancel_any_mode`, off by default) is on, the binding also discards a
+held or double-tap-locked capture, though macOS still lets Escape cancel a
+held capture past its hold threshold. On Wayland, bind `hex dictation cancel`
+to a key in the desktop instead (#786, #1022): the desktop owns global keys
+there. `meetings cancel` doesn't exist because Hex has no way to discard a
 meeting recording.
 
 `onboarding reset` (or `onboarding restart`) opens the window on the
@@ -576,11 +582,13 @@ The CLI reads the owner-only discovery file
 `~/Library/Application Support/hex/local-api.json` (`HEX_APPLICATION_SUPPORT_DIR`
 overrides the folder), checks that its pid is alive, and sends one
 `POST /control` to `127.0.0.1:<port>` with `Authorization: Bearer <token>`.
-The route is always on in the macOS desktop app; the headless `hex service`
-doesn't offer it. Linux and Windows Hex publish the same local API (the
-discovery file lives in `~/.local/share/hex` and `%APPDATA%\hex`) for
-transcription and `/streams`, but answer `/control` with
-`404 control-unavailable` until their hosts carry the commands.
+The route is on in the desktop apps on macOS, Linux, and Windows, and in
+Linux's headless `hex service` (which runs the same app without a window); the
+transcription-only `hex service` on macOS and Windows, and `service --embedded`
+everywhere, doesn't offer it (`404 control-unavailable`). Linux and Windows
+Hex publish the same local API (the discovery file lives in
+`~/.local/share/hex` and `%APPDATA%\hex`) and answer `/control` through the
+shared `control::host` adapter.
 
 - Request bodies are JSON up to 64 KiB; replies are at most 1 MiB.
 - The app answers within 10 s (`504 control-timeout` otherwise); the CLI waits
@@ -898,6 +906,14 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
+- Inside Labs › OpenCode Console (`labs.console_dictation`), the secondary
+  **OpenCode Console annotations** switch (`labs.annotate_console`, off by
+  default) lets full Annotate captures (including replay) use the OpenCode
+  Console model chosen in General and send annotated frames as image context;
+  Screenshots clips and phone captures stay local. It requires
+  `labs.console_dictation` to be on and is locked by `DisableAnnotate`,
+  `DisableOpenCodeProcessing`, and `DisableLabs` (the latter two also lock the
+  merged Lab).
 - Annotate exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),

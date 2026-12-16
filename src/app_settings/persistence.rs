@@ -492,6 +492,7 @@ impl AppSettings {
         // A file from before Yearly stats merged keeps its choice too.
         saved.migrate_yearly_stats_lab();
         saved.migrate_sidebar_search_lab();
+        saved.migrate_annotate_console_lab();
         let mut written = self.clone();
         policy.keep_saved(&mut written, &saved);
         Cow::Owned(written)

@@ -57,6 +57,7 @@ use crate::rune_hud::DictationIndicatorUi;
 use crate::rune_ui::{Destination, Ui};
 
 mod activation;
+mod clipboard;
 mod control;
 mod launch;
 mod main_menu;
@@ -66,6 +67,7 @@ pub(crate) mod status_item;
 mod wake;
 
 use activation::{observe_activation, reopen_on_activation};
+use clipboard::spawn_clipboard_copy;
 use launch::{
     LaunchWindow, at_launch, launched_as_login_item, observe_launch, remember,
     take_ignored_launch_activation,
@@ -159,6 +161,7 @@ impl RuntimeHandle {
             &request,
             Request::ChooseModel { .. }
                 | Request::SelectInstalledModel(_)
+                | Request::SelectConsoleModel
                 | Request::UseInstalledSelection(_)
                 | Request::CancelModel
                 | Request::ReloadSettings
@@ -349,8 +352,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .flatten();
     // A file that only awaits its pinned check is here, and macOS runs it as
     // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is.
-    let setup_ready = crate::desktop::onboarding::launch_ready(&settings.transcription);
+    // permission still is. Console runs no local model, so its setup is ready
+    // without one; the microphone and Accessibility still gate it.
+    let setup_ready = runtime::launch_ready(&settings);
     crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
     let onboarding_completed = crate::desktop::onboarding::completion_recorded();
     let history = match crate::history::History::open_default(settings.history_retention) {
@@ -919,28 +923,6 @@ pub(crate) fn open_paste_history() {
 pub(crate) fn open_routing_rules() {
     with_window(|window| show(window, Destination::RoutingRules));
 }
-
-fn spawn_clipboard_copy(
-    what: &'static str,
-    render: impl FnOnce() -> Result<String> + Send + 'static,
-) {
-    let spawned = thread::Builder::new()
-        .name("hex-meeting-copy".into())
-        .spawn(move || {
-            let copied = objc2::rc::autoreleasepool(|_| {
-                let markdown = render()?;
-                arboard::Clipboard::new()?.set_text(markdown)?;
-                Ok::<(), color_eyre::Report>(())
-            });
-            if let Err(error) = copied {
-                tracing::warn!(%error, "could not copy {what}");
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not spawn worker to copy {what}");
-    }
-}
-
 fn bring_forward(window: &rune::AppHandle<Ui>) {
     // An open window always shows the Dock icon: hiding it
     // would deactivate Hex and drop the window behind other apps.
@@ -1046,6 +1028,7 @@ impl Pump {
                     &published.preparation,
                 );
             }
+            crate::macos_rune::status_item::update_console(&published.settings);
             crate::macos_rune::status_item::update_paste_last(&published.settings);
             crate::macos_rune::status_item::update_software(&published.update_status);
             crate::macos_rune::status_item::update_pause();
@@ -1076,6 +1059,10 @@ impl Pump {
             crate::macos_rune::status_item::update_pause();
             if let Some(published) = &self.last_published {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
+                // Signing in or out and the Console card's model change the
+                // saved settings without the local model menu, so the row
+                // follows the file while the menu is open.
+                crate::macos_rune::status_item::update_console(&published.settings);
             }
             self.open_menu_at = now + MEETING_MENU_REFRESH;
         }
@@ -1125,6 +1112,24 @@ impl Pump {
             }
             StatusItemAction::SelectModel(model) => {
                 let _ = self.runtime.send(Request::SelectInstalledModel(model));
+            }
+            // Signing in and picking a Console model happen on General's
+            // Console card; switching to an empty one would only fail the
+            // next dictation. Ignore while the Lab is off without touching Console.
+            StatusItemAction::SelectConsoleModel => {
+                let Some(published) = self.runtime.published() else {
+                    return;
+                };
+                if !crate::app_settings::console_dictation_available(&published.settings) {
+                    return;
+                }
+                if crate::macos_rune::status_item::console_menu_ready(&published.settings) {
+                    if let Err(error) = self.runtime.send(Request::SelectConsoleModel) {
+                        tracing::warn!(%error, "could not select OpenCode Console");
+                    }
+                } else {
+                    show(&self.window, Destination::Models);
+                }
             }
             StatusItemAction::CancelModelPreparation => {
                 let _ = self.runtime.send(Request::CancelModel);

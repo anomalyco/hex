@@ -1336,6 +1336,31 @@ fn a_managed_lock_saves_a_retired_yearly_stats_choice_as_dictation_stats() {
     );
     assert!(saved["labs"].get("yearly_stats").is_none());
 }
+/// A file whose annotations switch predates the merge keeps both choices
+/// under a managed lock: the lock enforces the merged lab and secondary
+/// switch off in memory, but the save writes the migrated values back.
+#[test]
+fn a_managed_lock_saves_a_retired_annotations_choice_under_merged_console() {
+    use crate::policy::{Lock, Policy};
+    let policy = Policy::default().with(Lock::Annotate);
+    let file = SettingsFile::new(br#"{"labs":{"annotate_console":true}}"#);
+    let (mut settings, _) = AppSettings::read_managed_from(&file.path, policy).unwrap();
+    assert!(
+        settings.labs.console_dictation,
+        "annotations turn the merged lab on"
+    );
+    assert!(
+        !settings.labs.annotate_console,
+        "DisableAnnotate reads only the secondary switch off"
+    );
+
+    settings.sound_effects = false;
+    settings.write_managed_to(&file.path, policy).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+    assert_eq!(saved["labs"]["console_dictation"], json!(true));
+    assert_eq!(saved["labs"]["annotate_console"], json!(true));
+}
+
 /// Labs › Model switch shortcut saves both selections in one write: the saved
 /// other model becomes the one that runs, and the one that ran becomes the
 /// way back. A reload sees the same pair.

@@ -782,6 +782,10 @@ pub fn listen(
             microphone_revision = next_microphone_revision;
         }
         let (next_revision, selection) = crate::app_settings::transcription_selection();
+        // A Console capture never uses the local model, but meetings,
+        // Annotate, and the local API still do: a saved selection change
+        // reloads it for them, on demand. Only the launch parks the engine
+        // when Console is selected.
         if next_revision != transcription_revision && dictation_worker.reload(selection).is_ok() {
             transcription_revision = next_revision;
         }
@@ -2319,6 +2323,7 @@ mod tests {
                 released_at,
                 FinishTail::After(Duration::ZERO),
                 true,
+                false,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));
                     Ok(crate::parakeet::DictationJobId::for_test(1))

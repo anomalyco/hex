@@ -27,6 +27,10 @@ pub(crate) enum Request {
     },
     /// The menu bar's model list: only installed models, never a download.
     SelectInstalledModel(TranscriptionModelId),
+    /// The menu bar's OpenCode Console row: select Console without touching
+    /// the retained local pair or starting a local preparation. Its login and
+    /// saved model were checked before this request.
+    SelectConsoleModel,
     /// `hex model use`: this exact selection, installed only, never a download.
     UseInstalledSelection(TranscriptionSelection),
     /// Labs › Model switch shortcut, or `hex model switch`: swap the dictation

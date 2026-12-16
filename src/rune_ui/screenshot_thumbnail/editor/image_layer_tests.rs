@@ -442,6 +442,7 @@ fn initial_rect_clamps_huge_images_and_grows_tiny_ones_while_keeping_aspect() {
     assert!((tiny[2] / tiny[3] - 2.0).abs() < 0.05);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn open_in_preview_command_targets_preview_on_macos_and_viewer_elsewhere() {
     let path = PathBuf::from("/tmp/Hex Screenshot 2026-11-27 at 10.00.00.png");

@@ -483,6 +483,15 @@ pub struct LabsSettings {
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
     pub auto_languages: Vec<String>,
+    /// General's speech model picker offers an OpenCode Console card,
+    /// listener dictations may use the signed-in Console model, and full
+    /// Annotate screen captures may use it when `annotate_console` is also
+    /// on (every OS; Labs › OpenCode Console).
+    pub console_dictation: bool,
+    /// Secondary Labs › OpenCode Console switch: full Annotate screen
+    /// captures use the signed-in OpenCode Console model and send annotated
+    /// frames with the audio (every OS).
+    pub annotate_console: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -641,7 +650,22 @@ pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 /// its sidebar field is part of the one lab now.
 pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
 
+/// The retired OpenCode Console annotations top-level lab is now a
+/// secondary switch inside OpenCode Console.
+pub(super) const ANNOTATE_CONSOLE_MERGE_MIGRATION: &str = "annotate-console-merge";
+
 impl AppSettings {
+    /// A saved `labs.annotate_console` reads into `labs.console_dictation`
+    /// once, so someone who had annotations on keeps a working Annotate
+    /// Console flow under the merged lab. A later choice sticks.
+    pub(super) fn migrate_annotate_console_lab(&mut self) {
+        if !self.has_migration(ANNOTATE_CONSOLE_MERGE_MIGRATION) {
+            self.labs.console_dictation |= self.labs.annotate_console;
+            self.migrations
+                .push(ANNOTATE_CONSOLE_MERGE_MIGRATION.into());
+        }
+    }
+
     /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
     /// someone who had the inline search on keeps it without a second
     /// switch. A later choice sticks.
@@ -826,6 +850,8 @@ impl Default for LabsSettings {
             new_settings_window_agents_done: false,
             translate: false,
             auto_languages: Vec::new(),
+            console_dictation: false,
+            annotate_console: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

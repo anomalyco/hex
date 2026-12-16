@@ -205,6 +205,10 @@ static SIGNATURE_SAME_LINE: AtomicBool = AtomicBool::new(false);
 static CLIPBOARD_PHRASE_TEXT: LazyLock<RwLock<String>> =
     LazyLock::new(|| RwLock::new(crate::dictation::clipboard_phrase::DEFAULT_PHRASE.to_owned()));
 
+/// Whether OpenCode Console annotations, the secondary switch inside
+/// `Feature::ConsoleDictation`, is on.
+static ANNOTATE_CONSOLE: AtomicBool = AtomicBool::new(false);
+
 /// The style each normal dictation is written as, read only while
 /// `Feature::DictationStyle` is on.
 static DICTATION_STYLE_CHOICE: LazyLock<RwLock<DictationStyle>> =
@@ -353,6 +357,12 @@ fn store_all(settings: &LabsSettings) {
     HUD_BOTTOM_GAP.store(hud_gap_points(settings), Ordering::Release);
     CAPS_LOCK_SLOW_BLINK.store(
         settings.caps_lock_light == CapsLockLight::SlowBlink && reaches(Feature::CapsLockDictation),
+        Ordering::Release,
+    );
+    ANNOTATE_CONSOLE.store(
+        settings.annotate_console
+            && reaches(Feature::ConsoleDictation)
+            && !policy.locks(crate::policy::Lock::Annotate),
         Ordering::Release,
     );
     *YOLO_MODE_APPS
@@ -1018,6 +1028,62 @@ mod tests {
             Feature::for_settings_key("labs.horizon_typing"),
             Some(feature)
         );
+    }
+
+    #[test]
+    fn console_dictation_owns_the_annotations_companion_key_and_merged_title() {
+        let feature = Feature::ConsoleDictation;
+        assert_eq!(feature.name(), "console-dictation");
+        assert_eq!(feature.settings_key(), "labs.console_dictation");
+        assert_eq!(feature.title(), "OpenCode Console");
+        assert_eq!(feature.group(), Group::Models);
+        assert_eq!(feature.extra_settings_keys(), ["labs.annotate_console"]);
+        assert_eq!(
+            Feature::for_settings_key("labs.annotate_console"),
+            Some(feature)
+        );
+        assert_eq!(Feature::from_name("annotate-console"), None);
+    }
+
+    #[test]
+    fn annotate_console_gate_requires_both_switches() {
+        apply(&LabsSettings::default());
+        assert!(!annotate_console());
+        apply(&LabsSettings {
+            annotate_console: true,
+            ..LabsSettings::default()
+        });
+        assert!(
+            !annotate_console(),
+            "the secondary switch needs the merged lab"
+        );
+        apply(&LabsSettings {
+            console_dictation: true,
+            ..LabsSettings::default()
+        });
+        assert!(console_dictation());
+        assert!(!annotate_console());
+        apply(&LabsSettings {
+            console_dictation: true,
+            annotate_console: true,
+            ..LabsSettings::default()
+        });
+        assert!(console_dictation());
+        assert!(annotate_console());
+        #[cfg(target_os = "linux")]
+        {
+            let _forced = crate::policy::Policy::forced_for_test(
+                crate::policy::Policy::default().with(crate::policy::Lock::Annotate),
+            );
+            apply(&LabsSettings {
+                console_dictation: true,
+                annotate_console: true,
+                ..LabsSettings::default()
+            });
+            assert!(console_dictation(), "DisableAnnotate leaves dictation on");
+            assert!(!annotate_console(), "DisableAnnotate turns annotations off");
+        }
+        apply(&LabsSettings::default());
     }
 
     #[test]

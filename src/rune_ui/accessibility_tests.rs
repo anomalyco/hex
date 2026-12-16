@@ -278,6 +278,28 @@ fn settings_switches_say_whether_they_are_on() {
     assert_eq!(on(&node(&rt, "microphone-mode")), !release);
 }
 
+/// The Console card's Hotwords switch is named, described, off by default,
+/// and flips through accessibility without touching the model choice.
+#[test]
+fn console_hotwords_switch_says_whether_it_is_on() {
+    let mut rt = runtime("mac-picker-console");
+    let before = rt.state.settings.remote_transcription.console.clone();
+    let row = node(&rt, "remote-include-hotwords");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "Hotwords");
+    assert_eq!(
+        row["description"].as_str(),
+        Some("Include canonical Vocabulary hotwords with each remote dictation")
+    );
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("remote-include-hotwords", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.remote_transcription.include_hotwords);
+    assert_eq!(rt.state.settings.remote_transcription.console, before);
+    assert!(states(&node(&rt, "remote-include-hotwords")).contains(&"checked"));
+}
+
 /// A choice reads as what it chooses, with the current choice as its value.
 #[test]
 fn choices_name_what_they_choose_and_read_their_value() {

@@ -18,6 +18,18 @@ fn start_with_hud(
     Ok(accepted)
 }
 
+fn remote_for_hotkey(
+    narration: bool,
+    remote: impl FnOnce() -> Option<crate::transcription::remote::RemoteCapture>,
+) -> Option<crate::transcription::remote::RemoteCapture> {
+    // Screenshot narration is an Annotate path, never a Console path. Decide
+    // before opening the audio stream or any attachment worker.
+    if narration {
+        return None;
+    }
+    remote()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_hotkey_action(
     action: HotkeyAction,
@@ -37,9 +49,23 @@ pub(super) fn handle_hotkey_action(
 ) -> Result<bool> {
     match action {
         HotkeyAction::Start => {
-            if !start_with_hud(indicator, || dictation.start(action_at))? {
-                return Ok(false);
+            // One editor snapshot chooses both narration and the backend. Do
+            // not let a later editor change route this capture to Console.
+            let narration = crate::screenshots::narration::started();
+            let hotword_mode = picked_mode.clone();
+            let remote = remote_for_hotkey(narration, || {
+                let hotword_context = context.hotword_context(hotword_mode);
+                crate::transcription::remote::RemoteCapture::start_current_with_context(
+                    &hotword_context,
+                )
+            });
+            dictation.set_hotkey_remote(remote.is_some());
+            let accepted = start_with_hud(indicator, || dictation.start(action_at));
+            if !matches!(accepted, Ok(true)) {
+                crate::screenshots::narration::ended();
+                return accepted;
             }
+            worker.begin_hotkey(remote);
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
             // the tone its cold press deferred.
@@ -66,8 +92,6 @@ pub(super) fn handle_hotkey_action(
                 feedback::play_provisional_start();
             }
             worker.prepare_paste();
-            #[cfg(hex_capture)]
-            crate::screenshots::narration::started();
             events.dictation(DictationPhase::Started, "")?;
             emit_state(events, true, device)
         }
@@ -98,6 +122,7 @@ pub(super) fn handle_hotkey_action(
             .map(drop)
         }
         HotkeyAction::Discard(_) | HotkeyAction::Cancel | HotkeyAction::CancelShortcut => {
+            worker.cancel_hotkey();
             context.cancel();
             feedback::retract_start();
             #[cfg(hex_capture)]
@@ -210,6 +235,7 @@ pub(super) fn finish_hotkey_dictation(
                 action_at,
                 tail,
                 retain_diagnostics,
+                worker.remote_pinned(),
                 // Narration lands on its screenshot either way, never pasted.
                 |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
                 device,
@@ -485,6 +511,10 @@ pub(super) fn paste_last(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(hex_capture)]
+    use crate::app_settings::{ConsoleTranscriptionSettings, RemoteTranscriptionSettings};
+    #[cfg(hex_capture)]
+    use crate::parakeet::TranscriptionTarget;
 
     /// The HUD comes up before the start waits on the microphone's audio
     /// through the press, so its first frame never waits on input latency.
@@ -533,5 +563,47 @@ mod tests {
             caps_lock.pattern_for_test(),
             crate::caps_lock_dictation::LedPattern::Off
         );
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn narration_print_and_raw_print_never_start_remote_capture() {
+        for raw in [false, true] {
+            let target = if raw {
+                TranscriptionTarget::RawPrint
+            } else {
+                TranscriptionTarget::Print
+            };
+            assert!(matches!(
+                target,
+                TranscriptionTarget::Print | TranscriptionTarget::RawPrint
+            ));
+            // The remote factory must remain unevaluated for either Print
+            // target, so no session request or attachment collector starts.
+            assert!(
+                super::remote_for_hotkey(true, || {
+                    panic!("narration must not create a RemoteCapture")
+                })
+                .is_none()
+            );
+        }
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn ordinary_print_keeps_the_selected_remote_backend() {
+        let settings = RemoteTranscriptionSettings {
+            console: ConsoleTranscriptionSettings {
+                provider_key: "opencode".into(),
+                model_id: "fixture-audio".into(),
+                variant: "high".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let remote = super::remote_for_hotkey(false, || {
+            crate::transcription::remote::RemoteCapture::start_selected(true, &settings)
+        });
+        assert!(remote.is_some());
     }
 }

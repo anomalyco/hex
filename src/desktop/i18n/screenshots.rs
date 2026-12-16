@@ -87,6 +87,7 @@ pub(super) fn entries(
             super::sound_server::FRENCH,
             super::translate_lab::FRENCH,
             super::screenshot_workflow::FRENCH,
+            super::remote_transcription::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -152,6 +153,7 @@ pub(super) fn entries(
             super::sound_server::PORTUGUESE,
             super::translate_lab::PORTUGUESE,
             super::screenshot_workflow::PORTUGUESE,
+            super::remote_transcription::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -217,6 +219,7 @@ pub(super) fn entries(
             super::sound_server::RUSSIAN,
             super::translate_lab::RUSSIAN,
             super::screenshot_workflow::RUSSIAN,
+            super::remote_transcription::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -282,6 +285,7 @@ pub(super) fn entries(
             super::sound_server::HUNGARIAN,
             super::translate_lab::HUNGARIAN,
             super::screenshot_workflow::HUNGARIAN,
+            super::remote_transcription::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -313,6 +317,7 @@ pub(super) fn entries(
             super::speaker_names::TURKISH,
             super::model_switch::TURKISH,
             super::confirm_cancel::TURKISH,
+            super::remote_transcription::TURKISH,
             super::chinese_output::TURKISH,
             super::cohere_v2::TURKISH,
             super::unified_capture::TURKISH,

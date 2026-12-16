@@ -669,14 +669,17 @@ stop finishes. A shortcut press also finishes a recording a command started.
 
 In **Tap** mode, a **Cancel** shortcut (Escape by default) throws away the
 recording: nothing is pasted or saved, and dictations already transcribing
-still finish. On X11, Hex grabs that key only while a recording runs, so it
-works normally everywhere else; a modified Escape such as Ctrl+Escape grabs
-only that chord, so plain Escape still reaches the focused app. On Wayland a desktop shortcut would hold the
-key all the time, so Hex binds nothing; bind `hex dictation cancel` to a key in
-your desktop's keyboard shortcuts instead. `hex dictation cancel` works in any
-mode. In the Hold modes there is no cancel: every dictation finishes and pastes.
-On KDE, Hex removes the Cancel dictation shortcut older builds asked for,
-so its key returns to your applications.
+still finish. Hold mode has no cancel binding by default (releasing the hold
+transcribes and pastes); while Labs › Cancel in any mode
+(`labs.cancel_any_mode`, off by default) is on, the Cancel shortcut also
+discards a held or double-tap-locked recording. While the binding is active,
+Hex grabs that key on X11 only while a recording runs, so it works normally
+everywhere else; a modified Escape such as Ctrl+Escape grabs only that chord,
+so plain Escape still reaches the focused app. On Wayland a desktop shortcut
+would hold the key all the time, so Hex binds nothing; bind `hex dictation
+cancel` to a key in your desktop's keyboard shortcuts instead. The command
+works in any mode. On KDE, Hex removes the Cancel dictation shortcut older
+builds asked for, so its key returns to your applications.
 
 Shortcuts need a non-modifier key. Modifier-only shortcuts, such as Super
 alone, are not supported on Linux.
@@ -789,6 +792,54 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   opt-in clipboard restore above, the opt-in call recording controls
   below, and the opt-in Annotate overlays below. Transcript text travels on stdin, not command-line
   arguments.
+- General's OpenCode Console card has a separate, default-off **Screenshot**
+  opt-in for one dictation. It captures only the focused window into
+  memory as a JPEG of at most 2 MiB, with a 1280-pixel long edge and the
+  attachment's two-second finish cap; no temporary file or clipboard entry
+  is produced, and no output/full-screen frame is captured. The user-approved
+  backend matrix is deliberately narrower than "Wayland": X11 uses
+  `_NET_ACTIVE_WINDOW` plus `XGetImage`; Sway 1.12+, river, wayfire, and labwc
+  use only their foreign-toplevel and image-copy protocols; KDE uses KWin's
+  `org.kde.KWin.ScreenShot2` active-window method.
+  Sway versions before 1.12 and compositors without those protocols return
+  Unsupported. GNOME on Wayland, Hyprland, niri, and unknown Wayland
+  desktops return Unsupported; GNOME's private Shell method is restricted to
+  trusted core components and can write a file or the clipboard, while the
+  generic portal has no non-interactive active-window target. None of these
+  paths opens a picker or falls back to a portal or a whole display. Any Empty,
+  Unsupported, PermissionDenied, TimedOut, or Failed result stops the Console
+  request instead of sending audio without the requested image. X11's and
+  Sway's backend budgets are 1.2 seconds and KDE's is 1.5 seconds, each below
+  the shared cap.
+- General's OpenCode Console card also has a separate, default-off
+  **Hotwords** switch. It sends only canonical Vocabulary terms pinned at
+  capture start from the active mode and shared Vocabulary; Linux has no
+  Words on screen reader, so no screen terms join. It does not change Local
+  dictation or programmatic `/dictations`.
+- KDE Plasma 6.7 authorizes that KWin method only for desktop entries that
+  declare `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`.
+  Packaged launchers and the direct installer's
+  `~/.local/share/applications/anomaly.hex.desktop` carry that declaration;
+  Hex's launcher repair preserves it too. Plasma 6.8 no longer requires the
+  declaration but remains compatible with it. The autostart entry does not
+  need it.
+
+  Automated coverage uses synthetic frames, pure dispatch/error-mapping tests,
+  and headless UI scenes. Real checks on 2026-11-29 covered headless Sway 1.12
+  on wlroots 0.20.2 (native xdg_toplevel pixels, long-edge scaling, focus
+  changes, and clipboard text/image/mixed/empty), Xvfb + i3 X11 (window pixels,
+  the i3 frame, and clipboard text/image; the xclip binary-served-as-`STRING`
+  guard was fixed and passed 156/156 checks), and KWin 6.7.5 on a virtual output
+  (ScreenShot2 `NoAuthorized` without the desktop entry, capture with it,
+  alpha unpremultiply, scaling, and ext-data-control clipboard snapshot and
+  restore). A physical Sway session also captured an XWayland window's BGR888
+  shm frame and reached Console with HTTP 200, covering the packed 24-bit
+  BGR888 decode path. Limits: KWin 6.8, other wlroots compositors, HiDPI and
+  multi-output, GNOME on Wayland (still Unsupported), and macOS screenshots
+  remain unverified; see [windows.md](windows.md) for the 2026-11-30 Windows
+  10 LTSC 21H2 WARP verification and its limits. Two windows with the same
+  `(app_id, title)` still fail closed without a request; GNOME Wayland returns
+  Unsupported without a request or portal prompt.
 - The overlay uses layer-shell. Without it (GNOME), only the HUD opens on
   XWayland as an override-redirect, click-through window that never takes
   focus. The meeting capsules take clicks, so there a call offer opens the

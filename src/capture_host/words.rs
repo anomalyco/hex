@@ -2,6 +2,7 @@
 //! in-memory samples for a short capture, or `audio.wav` read in pieces for a
 //! streamed one.
 
+mod console;
 pub(super) mod rolling;
 
 use std::path::Path;
@@ -95,6 +96,41 @@ impl Transcriber for ChosenTranscriber {
             crate::app_settings::CaptureTranscriber::Apple => {
                 self.hex().transcribe_wav(wav_path, duration_ms)
             }
+        }
+    }
+
+    fn wants_annotation_context(&self) -> bool {
+        crate::labs::annotate_console()
+    }
+
+    fn transcribe_with_context(
+        &self,
+        audio: &RecordedAudio,
+        context: Option<&scrawl_capture::transcribe::AnnotationContext>,
+    ) -> anyhow::Result<Option<TranscriptData>> {
+        if crate::labs::annotate_console() {
+            match console::transcribe_audio(audio, context) {
+                Ok(transcript) => Ok(transcript),
+                Err(error) => Ok(Some(console::failed_transcript(error))),
+            }
+        } else {
+            self.transcribe(audio)
+        }
+    }
+
+    fn transcribe_wav_with_context(
+        &self,
+        wav_path: &Path,
+        duration_ms: u64,
+        context: Option<&scrawl_capture::transcribe::AnnotationContext>,
+    ) -> anyhow::Result<Option<TranscriptData>> {
+        if crate::labs::annotate_console() {
+            match console::transcribe_wav(wav_path, context) {
+                Ok(transcript) => Ok(transcript),
+                Err(error) => Ok(Some(console::failed_transcript(error))),
+            }
+        } else {
+            self.transcribe_wav(wav_path, duration_ms)
         }
     }
 }

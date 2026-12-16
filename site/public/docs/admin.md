@@ -16,8 +16,8 @@ launch; a changed profile applies after Hex relaunches.
 | Key | Effect |
 | --- | --- |
 | `DisableMeetings` | No meeting detection, recording, transcription, or notes. Meetings recorded before stay readable with `hex meetings` and `hex mcp`. |
-| `DisableAnnotate` | Annotate (captures) is off. |
-| `DisableOpenCodeProcessing` | No OpenCode requests: mode rewrites, meeting notes and titles, and sending captures to OpenCode sessions. |
+| `DisableAnnotate` | Annotate (captures) is off; OpenCode Console annotations are off while Console dictation stays available. |
+| `DisableOpenCodeProcessing` | No OpenCode requests: mode rewrites, meeting notes and titles, the OpenCode Console lab (dictation and annotations), and sending captures to OpenCode sessions. |
 | `DisableTransforms` | No transforms at all, built in or from `hex.config.ts`; the config is never loaded. |
 | `RestrictTransformsToLoopback` | Transforms stay on, but `fetch` reaches only this Mac and `node:child_process` (`exec`, `execFile`) is refused. Every host name, redirects included, must resolve to loopback addresses only (`127.0.0.0/8`, `::1`); the check runs on the resolved addresses Hex connects to, and the system proxy is bypassed. Use it with a local, authenticated model proxy. |
 | `DisableLabs` | Every Labs feature is off. |
