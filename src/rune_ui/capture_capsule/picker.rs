@@ -404,7 +404,7 @@ impl Scene {
             Mode::Screen | Mode::Iphone => screen(),
         };
         if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
-            && kind != Kind::Area
+            && (kind != Kind::Area || purpose == unified::Purpose::Text)
         {
             return Self {
                 on: true,
@@ -688,11 +688,7 @@ impl PickerState {
             }
         }
         let look = self.look();
-        let cursor = self
-            .unified
-            .as_ref()
-            .filter(|bar| bar.controls.cursor_info)
-            .map(unified::Bar::shown_purpose);
+        let cursor = self.unified.as_ref().and_then(unified::Bar::cursor_purpose);
         let mut scene = Scene::labelled_with(
             aim,
             self.rest,

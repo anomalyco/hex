@@ -88,7 +88,7 @@ catalog! { v2;
     "Groups", if v2 { "shortcut" } else { "basics" } => {
         section_gap: points("Gap between groups", METRICS.section_gap + if v2 { 4.0 } else { 0.0 }, 4.0, 48.0),
         label_gap: points("Heading to group gap", if v2 { 12.0 } else { METRICS.label_gap }, 0.0, 24.0),
-        title_gap: points("Gap below view title", super::list_detail::BODY_TOP, 0.0, 48.0),
+        title_gap: points("Gap below view title", super::list_detail::TITLE_GAP, 0.0, 48.0),
         group_radius: corner("Group radius"),
         group_fill: Knob::choice("Group fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         divider_ink: Knob::choice("Divider color", &["Muted", "Weak", "Base", "Hidden"], 0),

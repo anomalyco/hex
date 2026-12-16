@@ -993,7 +993,7 @@ pub(super) enum Prompt {
     Saving,
 }
 
-const RECORDER_HEIGHT: f32 = 28.0;
+pub(super) const RECORDER_HEIGHT: f32 = 28.0;
 /// Between the recorder's edge and a keycap at that edge.
 const RECORDER_CAP_INSET: f32 = 3.0;
 /// How far held keys that overflow the recorder fade out, and the room

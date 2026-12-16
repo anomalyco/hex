@@ -211,6 +211,11 @@ impl Bar {
         }
     }
 
+    pub(super) fn cursor_purpose(&self) -> Option<Purpose> {
+        let purpose = self.shown_purpose();
+        (self.controls.cursor_info || purpose == Purpose::Text).then_some(purpose)
+    }
+
     pub(super) fn has_toolbar(&self) -> bool {
         self.controls.position != crate::app_settings::ScreenshotToolbar::None
             && (self.controls.stills || self.controls.recording)
@@ -771,12 +776,13 @@ pub(super) fn finish_view(
             .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
     };
-    let layer = if over_bar && bar_state.controls.cursor_info {
+    let cursor = bar_state.cursor_purpose().is_some();
+    let layer = if over_bar && cursor {
         layer
     } else {
         let badge = super::badge_pill(gp, &s.badge, &s.badge_alpha, reduced, Look::Unified);
         // Keep the readout attached to the pointer while the target springs.
-        layer.child(if bar_state.controls.cursor_info {
+        layer.child(if cursor {
             badge.motion(Spring::NONE)
         } else {
             badge

@@ -26,7 +26,7 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
         [-840.0, -20.0],
         &mut tx,
     ));
-    assert_eq!(s.badge.text, "Screenshot · 120, 80");
+    assert_eq!(s.badge.text, "120, 80");
     assert_eq!(s.aim().unwrap().pointer, Some([120.0, 80.0]));
     assert_eq!(
         s.aim().unwrap().shortcut(),
@@ -34,14 +34,6 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
             at: [-1680.0, -40.0]
         })
     );
-    for (purpose, name) in [(Purpose::Record, "Record"), (Purpose::Text, "OCR")] {
-        if purpose == Purpose::Text && !text_enabled() {
-            continue;
-        }
-        s.unified.as_mut().unwrap().purpose = purpose;
-        s.restage();
-        assert_eq!(s.badge.text, format!("{name} · 120, 80"));
-    }
     s.dragged(Phase::Down, [120.0, 80.0], false, &mut tx);
     s.dragged(Phase::Move, [320.0, 180.0], false, &mut tx);
     assert_eq!(s.badge.text, "200 × 100");
@@ -53,6 +45,33 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
     );
     s.dragged(Phase::Up, [320.0, 180.0], false, &mut tx);
     assert!(s.lifecycle.is_picked());
+}
+
+#[test]
+fn cursor_badges_follow_the_capture_purpose_while_aiming_and_dragging() {
+    for (purpose, label, drag) in [
+        (Purpose::Shot, "120, 80", "200 × 100"),
+        (Purpose::Record, "Record · 120, 80", "200 × 100"),
+        (Purpose::Text, "OCR", "OCR"),
+    ] {
+        if purpose == Purpose::Text && !text_enabled() {
+            continue;
+        }
+        for cursor_info in [false, true] {
+            let mut bar = sample_bar(purpose, true);
+            bar.controls.cursor_info = cursor_info;
+            let mut s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
+            let visible = cursor_info || purpose == Purpose::Text;
+            assert_eq!(
+                s.scene.badge.as_ref().map(|b| b.text.as_str()),
+                visible.then_some(label)
+            );
+            let mut tx = Tx::default();
+            s.dragged(Phase::Down, [120.0, 80.0], false, &mut tx);
+            s.dragged(Phase::Move, [320.0, 180.0], false, &mut tx);
+            assert_eq!(s.badge.text, drag);
+        }
+    }
 }
 
 #[test]
@@ -73,6 +92,12 @@ fn cursor_flips_at_every_corner_and_hides_over_controls() {
     }
     s.unified.as_mut().unwrap().over = true;
     assert!(runtime(s, false).presented("badge").is_none());
+    if text_enabled() {
+        let mut bar = sample_bar(Purpose::Text, true);
+        bar.over = true;
+        let s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
+        assert!(runtime(s, false).presented("badge").is_none());
+    }
 }
 
 #[test]

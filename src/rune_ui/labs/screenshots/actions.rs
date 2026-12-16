@@ -232,3 +232,49 @@ pub(super) fn output_rows(ui: &Ui, p: Paint, media: Media) -> Vec<El> {
     }
     rows
 }
+
+#[test]
+fn editing_a_screenshot_shortcut_keeps_the_following_row_in_place() {
+    use crate::app_settings::HotkeyKey;
+    use crate::rune_ui::settings::{Capture, cancel_capture};
+
+    let mut rt = screenshots_pane_runtime();
+    let bounds = |rt: &rune::Runtime<Ui>| {
+        let row = rt.presented("screenshot-window-shortcut").unwrap().0;
+        let next = rt.presented("screenshot-screen-shortcut").unwrap().0;
+        (row[3], next[1])
+    };
+    let off = bounds(&rt);
+    tap(&mut rt, "screenshot-window-hotkey");
+    assert!(matches!(rt.state.capture, Capture::Listening { .. }));
+    let listening = bounds(&rt);
+    tap(&mut rt, "screenshot-window-hotkey");
+    assert!(matches!(rt.state.capture, Capture::Idle));
+    let cancelled = bounds(&rt);
+
+    rt.update(|ui, _| {
+        let mut binding = ui.settings.screenshots.hotkey.clone();
+        binding.key = Some(HotkeyKey {
+            code: 26,
+            label: "7".into(),
+        });
+        ui.settings.screenshots.window_hotkey = Some(binding);
+        ui.capture = Capture::Saved {
+            target: ShortcutTarget::ScreenshotWindow,
+            until: None,
+        };
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let saved = bounds(&rt);
+    rt.update(|ui, _| cancel_capture(ui));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let assigned = bounds(&rt);
+    tap(&mut rt, "clear-screenshot-window-shortcut");
+    assert!(rt.state.settings.screenshots.window_hotkey.is_none());
+    let cleared = bounds(&rt);
+    assert_eq!([listening, cancelled, saved, assigned, cleared], [off; 5]);
+}

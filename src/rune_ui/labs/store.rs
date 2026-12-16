@@ -245,7 +245,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let mut bar = row()
         .key("chips")
         .px(CHIP_BAR_PX)
-        .pt(tune!(p, title_gap, super::super::list_detail::BODY_TOP))
+        .pt(tune!(p, title_gap, super::super::list_detail::TITLE_GAP))
         .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));

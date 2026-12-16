@@ -30,12 +30,12 @@ impl BadgeLayout {
         };
         use crate::desktop::i18n::tr;
 
-        let name = match purpose {
-            Purpose::Shot => tr("Screenshot"),
-            Purpose::Record => tr("Record"),
-            Purpose::Text => "OCR",
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        let label = match purpose {
+            Purpose::Shot => format!("{px}, {py}"),
+            Purpose::Record => format!("{} · {px}, {py}", tr("Record")),
+            Purpose::Text => "OCR".into(),
         };
-        let label = format!("{name} · {}, {}", x.round() as i32, y.round() as i32);
         let max = (size[0] - 2.0 * (BADGE_MARGIN + READOUT_PX)).max(0.0);
         let (text, width) = self.get(&label, readout_style(), max);
         let w = width + 2.0 * READOUT_PX;

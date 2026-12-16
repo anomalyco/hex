@@ -1448,12 +1448,17 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
                     let caps = s::shortcut_caps(binding, false);
                     page_v2::shortcut_keys(p, &caps)
                 }
-                None => row().key("off").h(24.0).px(OFF_PX).center().child(
-                    text(tr("Off"))
-                        .key("label")
-                        .font(value_font(p))
-                        .color(p.faint()),
-                ),
+                None => row()
+                    .key("off")
+                    .h(s::RECORDER_HEIGHT)
+                    .px(OFF_PX)
+                    .center()
+                    .child(
+                        text(tr("Off"))
+                            .key("label")
+                            .font(value_font(p))
+                            .color(p.faint()),
+                    ),
             };
             row()
                 .key("face")
