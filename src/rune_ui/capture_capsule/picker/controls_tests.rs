@@ -198,6 +198,49 @@ fn none_unmounts_the_entire_toolbar_and_keeps_window_picking() {
     assert!(rt.state.lifecycle.is_picked());
 }
 
+#[test]
+fn direct_picker_hides_the_toolbar_without_hit_regions() {
+    for position in [
+        ScreenshotToolbar::Top,
+        ScreenshotToolbar::Bottom,
+        ScreenshotToolbar::Center,
+    ] {
+        let mut bar = sample_bar(Purpose::Shot, true);
+        bar.controls.position = position;
+        bar.show_toolbar = false;
+        bar.options_open = true;
+        bar.over = true;
+        let mut s = unified_state(aim(Mode::Window, [500.0, 300.0]), bar);
+        assert!(!s.unified.as_ref().unwrap().has_toolbar());
+        assert!(!s.options_open() && !s.unified_menu_open() && !s.bar_visible());
+        s.dock_bar();
+        let mut rt = runtime(s, false);
+        for key in [
+            "unified-bar",
+            "unified-island",
+            "close",
+            "purpose",
+            "shot",
+            "text",
+            "timer",
+            "record-options",
+            "options-scrim",
+        ] {
+            assert!(rt.presented(key).is_none(), "{position:?}: {key}");
+        }
+        // Hiding the toolbar for a direct capture leaves the saved position
+        // intact so a later regular launch shows it there.
+        let bar = rt.state.unified.as_ref().unwrap();
+        assert!(!bar.show_toolbar && bar.controls.position == position);
+        // A click where the toolbar would rest picks the window instead of
+        // hitting an invisible toolbar control.
+        rt.pointer_down(720.0, 24.0);
+        rt.pointer_up(720.0, 24.0);
+        rt.frame(0.016);
+        assert!(rt.state.lifecycle.is_picked(), "{position:?}");
+    }
+}
+
 /// Additional stills for the existing HEX_UNIFIED_PICKER_SNAPS fixture.
 pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Bar); 3] {
     let mut bottom = sample_bar(Purpose::Record, true);

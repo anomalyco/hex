@@ -32,13 +32,15 @@ pub enum HotkeySlot {
     TerminalPaste,
     /// Toggle mode's cancel shortcut.
     Cancel,
-    /// Labs › Screenshots (macOS).
+    /// Labs › Screenshots' Open capture toolbar shortcut (macOS).
     Screenshot,
     /// Labs › Screen recording's record shortcut (capture builds, independent
     /// Lab).
     ScreenshotRecord,
     /// Labs › Screenshots' text shortcut (macOS, dev builds).
     ScreenshotText,
+    /// Labs › Screenshots' direct area shortcut (macOS, dev builds).
+    ScreenshotArea,
     /// Labs › Screenshots' window picker shortcut (macOS, dev builds).
     ScreenshotWindow,
     /// Labs › Screenshots' direct full-screen shortcut (macOS, dev builds).
@@ -190,11 +192,24 @@ impl HotkeySlot {
             reserved_against: |s, _| cfg!(target_os = "macos") && s.labs.screenshots,
         },
         SlotDescriptor {
+            slot: Self::ScreenshotArea,
+            key: "screenshots.area_hotkey",
+            get: |s| s.screenshots.area_hotkey.as_ref(),
+            set: |s, b| s.screenshots.area_hotkey = Some(b),
+            reset: |s| s.screenshots.area_hotkey = HotkeyBinding::screenshot_area_default(),
+            clear: Some(|s| s.screenshots.area_hotkey = None),
+            // Developer-build optional shortcuts count as in use only while
+            // their Lab is on in a dev build.
+            reserved_against: |s, _| {
+                cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
+            },
+        },
+        SlotDescriptor {
             slot: Self::ScreenshotWindow,
             key: "screenshots.window_hotkey",
             get: |s| s.screenshots.window_hotkey.as_ref(),
             set: |s, b| s.screenshots.window_hotkey = Some(b),
-            reset: |s| s.screenshots.window_hotkey = None,
+            reset: |s| s.screenshots.window_hotkey = HotkeyBinding::screenshot_window_default(),
             clear: Some(|s| s.screenshots.window_hotkey = None),
             // Developer-build optional shortcuts count as in use only while
             // their Lab is on in a dev build.
@@ -207,7 +222,7 @@ impl HotkeySlot {
             key: "screenshots.screen_hotkey",
             get: |s| s.screenshots.screen_hotkey.as_ref(),
             set: |s, b| s.screenshots.screen_hotkey = Some(b),
-            reset: |s| s.screenshots.screen_hotkey = None,
+            reset: |s| s.screenshots.screen_hotkey = HotkeyBinding::screenshot_screen_default(),
             clear: Some(|s| s.screenshots.screen_hotkey = None),
             reserved_against: |s, _| {
                 cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
@@ -218,7 +233,7 @@ impl HotkeySlot {
             key: "screenshots.history_hotkey",
             get: |s| s.screenshots.history_hotkey.as_ref(),
             set: |s, b| s.screenshots.history_hotkey = Some(b),
-            reset: |s| s.screenshots.history_hotkey = None,
+            reset: |s| s.screenshots.history_hotkey = HotkeyBinding::screenshot_history_default(),
             clear: Some(|s| s.screenshots.history_hotkey = None),
             reserved_against: |s, _| {
                 cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
@@ -229,7 +244,13 @@ impl HotkeySlot {
             key: "screenshots.record_hotkey",
             get: |s| s.screenshots.record_hotkey.as_ref(),
             set: |s, b| s.screenshots.record_hotkey = Some(b),
-            reset: |s| s.screenshots.record_hotkey = None,
+            reset: |s| {
+                s.screenshots.record_hotkey = if cfg!(target_os = "macos") {
+                    Some(HotkeyBinding::screenshot_record_default())
+                } else {
+                    None
+                };
+            },
             clear: None,
             // The independent Screen recording Lab owns the record shortcut:
             // while it is on it reserves against every other active shortcut,
@@ -532,6 +553,7 @@ pub fn check_shortcut_policy(
             HotkeySlot::Screenshot
                 | HotkeySlot::ScreenshotRecord
                 | HotkeySlot::ScreenshotText
+                | HotkeySlot::ScreenshotArea
                 | HotkeySlot::ScreenshotWindow
                 | HotkeySlot::ScreenshotScreen
                 | HotkeySlot::ScreenshotHistory

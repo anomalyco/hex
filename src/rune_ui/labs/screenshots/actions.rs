@@ -235,10 +235,14 @@ pub(super) fn output_rows(ui: &Ui, p: Paint, media: Media) -> Vec<El> {
 
 #[test]
 fn editing_a_screenshot_shortcut_keeps_the_following_row_in_place() {
-    use crate::app_settings::HotkeyKey;
     use crate::rune_ui::settings::{Capture, cancel_capture};
 
     let mut rt = screenshots_pane_runtime();
+    let window = rt.state.settings.screenshots.window_hotkey.clone().unwrap();
+    rt.update(|ui, _| ui.settings.screenshots.window_hotkey = None);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let bounds = |rt: &rune::Runtime<Ui>| {
         let row = rt.presented("screenshot-window-shortcut").unwrap().0;
         let next = rt.presented("screenshot-screen-shortcut").unwrap().0;
@@ -253,12 +257,7 @@ fn editing_a_screenshot_shortcut_keeps_the_following_row_in_place() {
     let cancelled = bounds(&rt);
 
     rt.update(|ui, _| {
-        let mut binding = ui.settings.screenshots.hotkey.clone();
-        binding.key = Some(HotkeyKey {
-            code: 26,
-            label: "7".into(),
-        });
-        ui.settings.screenshots.window_hotkey = Some(binding);
+        ui.settings.screenshots.window_hotkey = Some(window);
         ui.capture = Capture::Saved {
             target: ShortcutTarget::ScreenshotWindow,
             until: None,

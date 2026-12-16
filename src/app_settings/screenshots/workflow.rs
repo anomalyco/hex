@@ -150,8 +150,9 @@ impl super::ScreenshotSettings {
     /// until graduated: stable keeps their saved values in the file but uses
     /// the defaults at capture time.
     pub(super) fn restore_dev_defaults(&self) -> Self {
-        let defaults = Self::default();
+        let defaults = Self::stable_defaults();
         let mut settings = self.clone();
+        settings.area_hotkey = defaults.area_hotkey;
         settings.window_hotkey = defaults.window_hotkey;
         settings.screen_hotkey = defaults.screen_hotkey;
         settings.history_hotkey = defaults.history_hotkey;
@@ -218,7 +219,7 @@ impl super::ScreenshotSettings {
             still.history_days = normalize_history_days(still.history_days);
             still
         } else {
-            let defaults = Self::default();
+            let defaults = Self::stable_defaults();
             let mut still = self.restore_dev_defaults();
             still.format = defaults.format;
             still.jpeg_quality = defaults.jpeg_quality;
@@ -248,6 +249,15 @@ impl AppSettings {
             return None;
         }
         binding.filter(|binding| !self.hotkey_in_use(slot, binding))
+    }
+
+    /// Captures an area directly, without opening the capture toolbar
+    /// (developer builds, macOS, with Labs › Screenshots on).
+    pub fn active_screenshot_area_hotkey(&self) -> Option<&HotkeyBinding> {
+        self.active_dev_screenshot_hotkey(
+            HotkeySlot::ScreenshotArea,
+            self.screenshots.area_hotkey.as_ref(),
+        )
     }
 
     /// Opens a highlighted window picker (developer builds, macOS, with Labs ›
@@ -304,6 +314,15 @@ impl AppSettings {
     }
 }
 
+/// The direct area shortcut while Labs › Screenshots takes it (macOS,
+/// developer builds).
+pub fn screenshot_area_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_AREA_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// The window-picker shortcut while Labs › Screenshots takes it (macOS,
 /// developer builds).
 pub fn screenshot_window_hotkey() -> Option<RuntimeHotkey> {
@@ -339,6 +358,12 @@ pub fn screen_recording_on() -> bool {
 }
 
 pub(super) fn apply_workflow_screenshots(settings: &AppSettings) {
+    *SCREENSHOT_AREA_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_area_hotkey()
+        .map(HotkeyBinding::runtime);
     *SCREENSHOT_WINDOW_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -359,6 +384,7 @@ pub(super) fn apply_workflow_screenshots(settings: &AppSettings) {
         .map(HotkeyBinding::runtime);
 }
 
+static SCREENSHOT_AREA_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_WINDOW_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_SCREEN_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_HISTORY_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();

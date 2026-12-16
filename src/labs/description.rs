@@ -169,7 +169,7 @@ impl Feature {
                 "On GNOME, show Annotate's recording controls and drawing over your screen, through XWayland while XWayland is running; Esc can't stop drawing there, so use the pen button or let go of a held Annotate key"
             }
             Self::Screenshots => {
-                "Take a screenshot of an area or a window with a shortcut (Command-Shift-4 by default): copied, saved, and shown in the corner"
+                "Open the capture toolbar with a shortcut (Control-Option-Command-1 by default in dev builds, Command-Shift-4 in stable builds) to take a screenshot of an area or a window: copied, saved, and shown in the corner"
             }
             Self::CopyCaptureZip => {
                 "A finished Annotate capture copies as one zip file, without the video or audio."

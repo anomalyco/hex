@@ -124,6 +124,23 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         }
     }
     c.all.extend(labs::search_entries(ui).map(Entry::from));
+    // With the dev pane off, the shortcuts lead to its Lab switch.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if crate::dev_build::is_dev_build()
+        && !ui.settings.labs.screenshots
+        && let Some(entry) = c
+            .all
+            .iter_mut()
+            .find(|entry| entry.link == Link::Lab(labs::Lab::Feature(Feature::Screenshots)))
+    {
+        entry.about = format!(
+            "{} open capture toolbar capture area region selection {} {}",
+            entry.about,
+            tr("Open capture toolbar"),
+            tr("Capture area")
+        )
+        .into();
+    }
     c.all
 }
 
@@ -750,9 +767,16 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
         pane,
         "screenshot-shortcut",
         shortcuts,
-        tr_both("Screenshot"),
+        tr_both("Open capture toolbar"),
     )
-    .keywords("capture hotkey keybind screen");
+    .keywords("screenshot capture hotkey keybind screen");
+    c.add(
+        pane,
+        "screenshot-area-shortcut",
+        shortcuts,
+        tr_both("Capture area"),
+    )
+    .keywords("region selection partial screenshot hotkey keybind");
     c.add(
         pane,
         "screenshot-window-shortcut",
@@ -937,6 +961,15 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
     assert!(!has(&ui, "screenshot-history-enabled"));
     assert!(!has(&ui, "screenshot-destination"));
     ui.settings.labs.screenshots = false;
+    assert!(!has(&ui, "screenshot-area-shortcut"));
+    for query in ["open capture toolbar", "capture area"] {
+        assert!(
+            entries(&ui).iter().any(|entry| entry.link
+                == Link::Lab(labs::Lab::Feature(Feature::Screenshots))
+                && rank::hit(entry, query).is_some()),
+            "{query}"
+        );
+    }
     assert!(!has(&ui, "screenshot-window-shortcut"));
     let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
     for query in [
@@ -954,6 +987,8 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
     }
     ui.settings.labs.screenshots = true;
     let _stable = crate::dev_build::pretend_stable();
+    assert!(!has(&ui, "screenshot-shortcut"));
+    assert!(!has(&ui, "screenshot-area-shortcut"));
     assert!(!has(&ui, "screenshot-text-shortcut"));
     assert!(!has(&ui, "screenshot-toolbar"));
     assert_eq!(

@@ -113,6 +113,8 @@ enum Target {
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     Screenshot,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
+    ScreenshotArea,
+    #[cfg_attr(not(hex_capture), allow(dead_code))]
     ScreenshotWindow,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     ScreenshotScreen,
@@ -133,6 +135,7 @@ impl Target {
             Self::Meeting => "meeting",
             Self::Translate => "translate",
             Self::Screenshot => "screenshot",
+            Self::ScreenshotArea => "screenshot-area",
             Self::ScreenshotWindow => "screenshot-window",
             Self::ScreenshotScreen => "screenshot-screen",
             Self::ScreenshotHistory => "screenshot-history",
@@ -179,6 +182,7 @@ fn carbon_chord(binding: RuntimeHotkey) -> Option<(u16, u32)> {
 #[derive(Clone, Copy, Debug, Default)]
 struct ScreenshotHotkeys {
     shot: Option<RuntimeHotkey>,
+    area: Option<RuntimeHotkey>,
     window: Option<RuntimeHotkey>,
     screen: Option<RuntimeHotkey>,
     history: Option<RuntimeHotkey>,
@@ -197,6 +201,7 @@ fn chords(hotkeys: RuntimeHotkeys, screenshots: ScreenshotHotkeys) -> Vec<Chord>
         (Target::Meeting, hotkeys.meeting),
         (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshots.shot),
+        (Target::ScreenshotArea, screenshots.area),
         (Target::ScreenshotWindow, screenshots.window),
         (Target::ScreenshotScreen, screenshots.screen),
         (Target::ScreenshotHistory, screenshots.history),
@@ -482,6 +487,11 @@ fn screenshot_hotkeys() -> ScreenshotHotkeys {
         } else {
             None
         },
+        area: if stills {
+            crate::app_settings::screenshot_area_hotkey()
+        } else {
+            None
+        },
         window: if stills {
             crate::app_settings::screenshot_window_hotkey()
         } else {
@@ -575,6 +585,7 @@ fn deliver(chord: Chord, down: bool) {
     match chord.target {
         #[cfg(hex_capture)]
         Target::Screenshot
+        | Target::ScreenshotArea
         | Target::ScreenshotWindow
         | Target::ScreenshotScreen
         | Target::ScreenshotHistory
@@ -821,6 +832,7 @@ mod tests {
         };
         let screenshots = ScreenshotHotkeys {
             shot: Some(chord(1)),
+            area: Some(chord(8)),
             window: Some(chord(2)),
             screen: Some(chord(3)),
             history: Some(chord(4)),
@@ -831,12 +843,14 @@ mod tests {
             paste_last: Some(chord(7)),
             ..RuntimeHotkeys::default()
         };
+        assert_eq!(Target::ScreenshotArea.name(), "screenshot-area");
         let targets: Vec<Target> = chords(hotkeys, screenshots)
             .iter()
             .map(|chord| chord.target)
             .collect();
         for expected in [
             Target::Screenshot,
+            Target::ScreenshotArea,
             Target::ScreenshotWindow,
             Target::ScreenshotScreen,
             Target::ScreenshotHistory,
@@ -857,7 +871,7 @@ mod tests {
             1,
             "unrelated active commands keep their secure-input fallback"
         );
-        assert_eq!(targets.len(), 7);
+        assert_eq!(targets.len(), 8);
     }
 
     #[test]

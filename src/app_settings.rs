@@ -60,9 +60,10 @@ pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
     RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, SCREENSHOT_TIMER_SECONDS,
     ScreenshotCorner, ScreenshotDestination, ScreenshotFormat, ScreenshotSettings,
-    ScreenshotToolbar, screen_recording_on, screenshot_annotate_hotkey, screenshot_history_hotkey,
-    screenshot_hotkey, screenshot_record_hotkey, screenshot_screen_hotkey, screenshot_settings,
-    screenshot_text_hotkey, screenshot_window_hotkey,
+    ScreenshotToolbar, screen_recording_on, screenshot_annotate_hotkey, screenshot_area_hotkey,
+    screenshot_history_hotkey, screenshot_hotkey, screenshot_record_hotkey,
+    screenshot_screen_hotkey, screenshot_settings, screenshot_text_hotkey,
+    screenshot_window_hotkey,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
@@ -421,9 +422,8 @@ pub struct AppSettings {
     pub experimental: ExperimentalSettings,
     /// The Labs features' own switches (`crate::labs`).
     pub labs: LabsSettings,
-    /// Labs › Screenshots' shortcut and folder on macOS, and screen
-    /// recording's shortcut, folder and delivery choices on macOS, Windows
-    /// and Linux.
+    /// Labs › Screenshots' and screen recording's shortcuts, folder and
+    /// delivery choices on macOS, Windows and Linux.
     pub screenshots: ScreenshotSettings,
     /// Start listening when Hex opens (Windows and Linux, where the
     /// listener can be off).

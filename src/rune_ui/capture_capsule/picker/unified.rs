@@ -180,6 +180,9 @@ impl Controls {
 pub(crate) struct Bar {
     pub purpose: Purpose,
     pub controls: Controls,
+    /// Whether this session shows the toolbar. Direct capture shortcuts keep
+    /// it hidden without changing the saved position preference.
+    pub show_toolbar: bool,
     pub annotate: bool,
     pub microphone: String,
     pub microphones: Option<Vec<String>>,
@@ -217,7 +220,8 @@ impl Bar {
     }
 
     pub(super) fn has_toolbar(&self) -> bool {
-        self.controls.position != crate::app_settings::ScreenshotToolbar::None
+        self.show_toolbar
+            && self.controls.position != crate::app_settings::ScreenshotToolbar::None
             && (self.controls.stills || self.controls.recording)
     }
 }
@@ -478,6 +482,46 @@ impl super::PickerOverlay {
                 }
                 s.dock_bar();
                 tx.animated();
+            }
+        });
+    }
+
+    /// Sets the bar's purpose and whether this session shows the toolbar,
+    /// atomically, when `current()` still holds on the main thread. A direct
+    /// capture shortcut hides it here without touching saved settings; the
+    /// capture-toolbar shortcut brings it back under the saved position.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn set_bar_picker_if(
+        &self,
+        id: u64,
+        purpose: Purpose,
+        show_toolbar: bool,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id != id || !current() {
+                return;
+            }
+            let Some(bar) = &mut s.unified else {
+                return;
+            };
+            let purpose_changed = bar.purpose != purpose;
+            let toolbar_changed = bar.show_toolbar != show_toolbar;
+            if !purpose_changed && !toolbar_changed {
+                return;
+            }
+            bar.purpose = purpose;
+            bar.show_toolbar = show_toolbar;
+            s.close_options_off_record();
+            s.restage();
+            if let Some(pointer) = s.aim.as_ref().and_then(|a| a.pointer) {
+                s.camera.set(s.pointer_offset(pointer));
+            }
+            s.dock_bar();
+            if purpose_changed {
+                tx.animated();
+            } else {
+                tx.instant();
             }
         });
     }

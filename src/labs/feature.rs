@@ -200,6 +200,7 @@ define_features! {
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
     Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
         "screenshots.hotkey",
+        "screenshots.area_hotkey",
         "screenshots.window_hotkey",
         "screenshots.screen_hotkey",
         "screenshots.history_hotkey",

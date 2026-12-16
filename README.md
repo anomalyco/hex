@@ -28,12 +28,16 @@ it pastes.
 - Annotate records the screen while you draw and talk, on macOS, Linux and
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
 - Turn on Labs › Screenshots on macOS to save and copy a still image.
-  If macOS or another shortcut uses ⌘⇧4, choose a different shortcut in
-  the Lab. Press your shortcut and drag to select an area, or press Space
-  and click a window. In macOS dev builds, assign **Capture window**
-  (opens a window picker: click a window to capture it, or press Escape to
-  cancel) and **Capture full screen** (takes the display under the pointer)
-  shortcuts too; both start unbound. Click the thumbnail to edit. To hide
+  In stable builds, press ⌘⇧4 and drag to select an area, or press Space
+  and click a window. If macOS uses that shortcut, choose another in the Lab.
+  In macOS dev builds, **Open capture toolbar** defaults to ⌃⌥⌘1.
+  To skip the toolbar, press ⌃⌥⌘2 and drag to **Capture area**, ⌃⌥⌘4
+  and click to **Capture window**, or ⌃⌥⌘5 to **Capture full screen**
+  on the display under the pointer. **Copy text** (⌃⌥⌘3) also skips the
+  toolbar and shows only **OCR** beside the pointer. Press Escape to cancel
+  a selection. Hex keeps your saved shortcuts.
+
+  Click the thumbnail to edit. To hide
   details, select **Redact** and drag over them, then use **Copy**,
   **Send to…**, or **Save as…** (⌘S or the canvas context menu; stills no
   longer show a **Save** button in the toolbar). Still tools also have
@@ -91,15 +95,16 @@ it pastes.
   the oldest items first when history exceeds 500 screenshots or 512 MiB. Saved exports
   are separate and are never deleted when history expires or is cleared.
   History covers stills only, not text recognition, recordings, or narrated
-  Annotate captures. The **Show screenshot history** shortcut (unbound by
-  default) opens a floating panel with the newest screenshot selected:
+  Annotate captures. **Show screenshot history** (⌃⌥⌘6 by default)
+  opens a floating panel with the newest screenshot selected:
   arrow keys navigate, Return opens markup, Esc or ⌘W closes, and **Copy**,
   **Annotate**, and the **More** menu offer **Pin to screen**, **Save
   as…**, and **Remove from history…**. Shortening retention asks before
   removing older items; turning history off stops collecting and offers to
   clear private history without touching saved files.
 - On macOS, Labs › Screen recording (off by default) records the screen with
-  its own **Record screen** shortcut and settings, independent of
+  its own **Record screen** shortcut (⌃⌥⌘7 in dev builds, ⇧⌘5 in stable)
+  and settings, independent of
   Screenshots and Annotate. Upgrades where recording was already available
   under Screenshots keep it on with the saved shortcut and preferences;
   otherwise it starts off. In dev builds, **After recording** offers **Save
@@ -129,7 +134,7 @@ it pastes.
   If saving or adding audio fails, Hex keeps the private recording bundle
   for recovery; bundles older than 24 hours are removed at startup and
   hourly while any remain.
-- To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
+- To copy text in a macOS dev build, press ⌃⌥⌘3 or choose **Text** in
   the picker, then drag across the text. Apple Vision recognizes it on
   your Mac without a separate installation. Hex copies the text without
   saving an image or adding it to History. An empty or failed recognition

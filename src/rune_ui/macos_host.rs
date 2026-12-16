@@ -449,6 +449,7 @@ pub(super) fn validate_hotkey(
             | ShortcutTarget::Meeting
             | ShortcutTarget::Cancel
             | ShortcutTarget::Screenshot
+            | ShortcutTarget::ScreenshotArea
             | ShortcutTarget::ScreenshotWindow
             | ShortcutTarget::ScreenshotScreen
             | ShortcutTarget::ScreenshotHistory
@@ -1501,6 +1502,7 @@ mod tests {
         };
         for target in [
             ShortcutTarget::Screenshot,
+            ShortcutTarget::ScreenshotArea,
             ShortcutTarget::ScreenshotWindow,
             ShortcutTarget::ScreenshotScreen,
             ShortcutTarget::ScreenshotHistory,

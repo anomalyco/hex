@@ -1,17 +1,17 @@
-//! Direct window and display shortcuts, their permission-helper resumes, and
-//! the history toggle. The picker's explicit timer is preserved through the
-//! picker itself; a configured timer duration alone never delays a direct
-//! display capture.
+//! Direct capture area, window, text, and display shortcuts, their
+//! permission-helper resumes, and the history toggle. Direct pickers hide the
+//! toolbar for their session without changing the saved toolbar preference;
+//! the picker's explicit timer is preserved through the picker itself, while a
+//! configured timer duration alone never delays a direct display capture.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::OVERLAYS;
-use super::picker::{self, Intent, Purpose};
+use super::picker::{DirectRequest, Intent, Launch, Purpose};
 use super::timer;
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureNeed, CaptureTarget};
-use crate::rune_ui::capture_capsule::flow::Mode;
 
 /// The newest direct full screen request, so an older permission check can
 /// never fire after another shortcut or a cancel.
@@ -22,9 +22,17 @@ static SCREEN_AFTER_PERMISSION: AtomicBool = AtomicBool::new(false);
 /// The armed picker timer delay a refused full screen shortcut resumes with;
 /// zero means immediate.
 static SCREEN_AFTER_PERMISSION_DELAY: AtomicU32 = AtomicU32::new(0);
+/// A picker request refused for missing permission, keeping its latest
+/// purpose, mode, and launch style for the permission helper's return.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Pending {
+    intent: Intent,
+    launch: Launch,
+}
+
 /// The latest picker request refused for missing permission, to resume with
 /// its latest purpose and mode when the permission helper returns.
-static PERMISSION_RESUME: Mutex<Option<Intent>> = Mutex::new(None);
+static PERMISSION_RESUME: Mutex<Option<Pending>> = Mutex::new(None);
 
 /// Which picker request the permission helper is returning to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,12 +70,12 @@ fn take_pending_delay() -> Option<u32> {
     (delay > 0).then_some(delay)
 }
 
-/// Remembers the latest denied picker intent so the helper resume opens the
-/// same purpose and mode rather than the initial request's stale values.
-pub(super) fn await_permission(intent: Intent) {
+/// Remembers the latest denied picker intent and launch style so the helper
+/// resume opens the same picker rather than the initial request's stale values.
+pub(super) fn await_permission(intent: Intent, launch: Launch) {
     *PERMISSION_RESUME
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(intent);
+        .unwrap_or_else(|error| error.into_inner()) = Some(Pending { intent, launch });
 }
 
 fn resume_matches(resume: Resume, intent: Intent) -> bool {
@@ -79,11 +87,11 @@ fn resume_matches(resume: Resume, intent: Intent) -> bool {
     )
 }
 
-fn matching_resume(pending: Option<Intent>, resume: Resume) -> Option<Intent> {
-    pending.filter(|intent| resume_matches(resume, *intent))
+fn matching_resume(pending: Option<Pending>, resume: Resume) -> Option<Pending> {
+    pending.filter(|pending| resume_matches(resume, pending.intent))
 }
 
-fn take_matching_resume(resume: Resume) -> Option<Intent> {
+fn take_matching_resume(resume: Resume) -> Option<Pending> {
     let pending = PERMISSION_RESUME
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -107,7 +115,7 @@ pub(super) fn resume_after_permission(resume: Resume) -> Option<bool> {
     if !scrawl_capture::capture::screen_capture_usable(false) {
         return None;
     }
-    match pending.purpose {
+    match pending.intent.purpose {
         Purpose::Record => {
             if !crate::app_settings::screen_recording_on()
                 || crate::capture_host::snapshot().recording.is_some()
@@ -121,45 +129,77 @@ pub(super) fn resume_after_permission(resume: Resume) -> Option<bool> {
             }
         }
     }
-    Some(super::open_picker(pending.purpose, pending.mode, true))
+    Some(super::open_picker(
+        pending.intent.purpose,
+        pending.intent.mode,
+        true,
+        pending.launch,
+    ))
+}
+
+/// Applies a direct capture shortcut to the open picker, if any: switches it
+/// to `purpose` and optional `mode`, hiding the toolbar for this session.
+fn apply_direct(purpose: Purpose, mode: Option<RecordKind>) -> Option<bool> {
+    let request = {
+        let mut state = super::front();
+        state.request_direct(purpose, mode)
+    }?;
+    match request {
+        DirectRequest::Asking => Some(true),
+        DirectRequest::Ready { id, unified, .. } => {
+            if unified {
+                super::unified::sync_picker_bar(id, purpose, Launch::Direct);
+            }
+            if let Some(mode) = mode {
+                super::show_mode(id, mode.into_mode());
+            }
+            Some(true)
+        }
+    }
+}
+
+/// Opens the direct area picker, or switches an open still picker to an area
+/// without its toolbar. Safe from any thread; true when a picker is pending or
+/// showing.
+pub(super) fn open_area() -> bool {
+    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+        return false;
+    }
+    timer::cancel();
+    invalidate();
+    if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Area)) {
+        return opened;
+    }
+    super::open_picker(Purpose::Shot, RecordKind::Area, false, Launch::Direct)
 }
 
 /// Opens the highlighted window picker, or switches an open still picker to
-/// a window. Safe from any thread; true when a window picker is pending or
-/// showing.
+/// a window without its toolbar. Safe from any thread; true when a window
+/// picker is pending or showing.
 pub(super) fn open_window() -> bool {
     if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
         return false;
     }
     timer::cancel();
     invalidate();
-    let mut state = super::front();
-    match state.request_window() {
-        Some(picker::WindowRequest::Asking) => true,
-        Some(picker::WindowRequest::Ready {
-            id,
-            unified,
-            purpose_changed,
-        }) => {
-            if purpose_changed
-                && unified
-                && let Some(overlays) = OVERLAYS.get()
-            {
-                overlays
-                    .picker
-                    .set_bar_purpose_if(id, Purpose::Shot, move || {
-                        super::front().picker_current(id)
-                    });
-            }
-            drop(state);
-            super::show_mode(id, Mode::Window);
-            true
-        }
-        None => {
-            drop(state);
-            super::open_picker(Purpose::Shot, RecordKind::Window, false)
-        }
+    if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Window)) {
+        return opened;
     }
+    super::open_picker(Purpose::Shot, RecordKind::Window, false, Launch::Direct)
+}
+
+/// Opens the direct Copy text picker, or switches an open still picker to it
+/// without its toolbar. Keeps the current scope when switching an open picker.
+pub(super) fn open_text() -> bool {
+    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+        return false;
+    }
+    timer::cancel();
+    invalidate();
+    if let Some(opened) = apply_direct(Purpose::Text, None) {
+        return opened;
+    }
+    super::open_picker(Purpose::Text, RecordKind::Area, false, Launch::Direct)
 }
 
 /// The full screen shortcut: captures the display under the pointer at once,
@@ -242,10 +282,9 @@ pub(super) fn toggle_history() {
 
 #[cfg(test)]
 mod tests {
-    use super::super::picker::{Front, Intent, Purpose, Timing};
-    use super::{Resume, matching_resume};
-    use crate::app_settings::RecordKind;
-    use crate::app_settings::ScreenshotSettings;
+    use super::super::picker::{Front, Intent, Launch, Purpose, Timing};
+    use super::{Pending, Resume, matching_resume};
+    use crate::app_settings::{RecordKind, ScreenshotSettings};
 
     #[test]
     fn direct_display_is_immediate_unless_a_picker_timer_was_armed() {
@@ -285,17 +324,26 @@ mod tests {
 
     #[test]
     fn permission_resume_requires_the_latest_purpose_and_mode_kind() {
-        let window = Intent {
-            purpose: Purpose::Shot,
-            mode: RecordKind::Window,
+        let window = Pending {
+            intent: Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Window,
+            },
+            launch: Launch::Toolbar,
         };
-        let record = Intent {
-            purpose: Purpose::Record,
-            mode: RecordKind::Window,
+        let record = Pending {
+            intent: Intent {
+                purpose: Purpose::Record,
+                mode: RecordKind::Window,
+            },
+            launch: Launch::Toolbar,
         };
-        let text = Intent {
-            purpose: Purpose::Text,
-            mode: RecordKind::Area,
+        let text = Pending {
+            intent: Intent {
+                purpose: Purpose::Text,
+                mode: RecordKind::Area,
+            },
+            launch: Launch::Direct,
         };
         assert_eq!(
             matching_resume(Some(window), Resume::Screenshot),
@@ -307,7 +355,12 @@ mod tests {
             Some(record)
         );
         assert_eq!(matching_resume(Some(record), Resume::Screenshot), None);
-        assert_eq!(matching_resume(Some(text), Resume::Text), Some(text));
+        assert_eq!(
+            matching_resume(Some(text), Resume::Text),
+            Some(text),
+            "a direct capture keeps its no-toolbar launch across permission resume"
+        );
         assert_eq!(matching_resume(Some(text), Resume::Screenshot), None);
+        assert_eq!(text.launch, Launch::Direct);
     }
 }

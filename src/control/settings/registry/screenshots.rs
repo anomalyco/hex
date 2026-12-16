@@ -8,15 +8,16 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     key(
         "screenshots.hotkey",
         Kind::Shortcut(HotkeySlot::Screenshot),
-        "Labs: the screenshot shortcut, command+shift+4 by default: drag an area, or \
-         press space to pick a window (macOS, with labs.screenshots)",
+        "Labs: opens the capture toolbar; control+option+command+1 by default in dev builds, \
+         command+shift+4 in stable builds (macOS, with labs.screenshots)",
     ),
     optional(
         "screenshots.record_hotkey",
         Kind::Shortcut(HotkeySlot::ScreenshotRecord),
-        "Labs: starts or stops a screen recording; command+shift+5 by default on macOS and \
-         unbound by default on Windows and Linux, none turns it off (with \
-         labs.screen_recording, independent of Annotate and Screenshots)",
+        "Labs: starts or stops a screen recording; control+option+command+7 by default in \
+         macOS dev builds, command+shift+5 in stable macOS builds, and unbound by default on \
+         Windows and Linux; none turns it off (with labs.screen_recording, independent of \
+         Annotate and Screenshots)",
     ),
     Key {
         key: "screenshots.text_hotkey",
@@ -24,7 +25,15 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         optional: true,
         read_only: None,
         dev_build: true,
-        about: "Dev: copies on-screen text with OCR, command+shift+2 by default; none turns it off",
+        about: "Dev: copies on-screen text with OCR, control+option+command+3 by default; none turns it off (macOS, dev builds)",
+    },
+    Key {
+        key: "screenshots.area_hotkey",
+        kind: Kind::Shortcut(HotkeySlot::ScreenshotArea),
+        optional: true,
+        read_only: None,
+        dev_build: true,
+        about: "Dev: captures an area directly, without opening the capture toolbar; control+option+command+2 by default, none turns it off (macOS, dev builds)",
     },
     Key {
         key: "screenshots.window_hotkey",
@@ -32,7 +41,7 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         optional: true,
         read_only: None,
         dev_build: true,
-        about: "Dev: opens a highlighted window picker; unbound by default, none turns it off (macOS, dev builds)",
+        about: "Dev: opens a highlighted window picker; control+option+command+4 by default, none turns it off (macOS, dev builds)",
     },
     Key {
         key: "screenshots.screen_hotkey",
@@ -40,7 +49,7 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         optional: true,
         read_only: None,
         dev_build: true,
-        about: "Dev: captures the display under the pointer at once; unbound by default, none turns it off (macOS, dev builds)",
+        about: "Dev: captures the display under the pointer at once; control+option+command+5 by default, none turns it off (macOS, dev builds)",
     },
     Key {
         key: "screenshots.history_hotkey",
@@ -48,7 +57,7 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         optional: true,
         read_only: None,
         dev_build: true,
-        about: "Dev: toggles the private screenshot history overlay; unbound by default, none turns it off (macOS, dev builds)",
+        about: "Dev: toggles the private screenshot history overlay; control+option+command+6 by default, none turns it off (macOS, dev builds)",
     },
     optional(
         "screenshots.folder",

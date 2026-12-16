@@ -63,8 +63,10 @@ pub(crate) enum ShortcutTarget {
     ExtraDictation(usize),
     /// Toggle mode's cancel shortcut.
     Cancel,
-    /// Labs › Screenshots.
+    /// Opens the capture toolbar.
     Screenshot,
+    /// Captures a selected area directly (dev builds).
+    ScreenshotArea,
     /// Labs › Screenshots' window shortcut.
     ScreenshotWindow,
     /// Labs › Screenshots' full screen shortcut.

@@ -1333,6 +1333,7 @@ mod tests {
 
         for key in [
             "screenshots.hotkey",
+            "screenshots.area_hotkey",
             "screenshots.window_hotkey",
             "screenshots.screen_hotkey",
             "screenshots.history_hotkey",

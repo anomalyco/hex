@@ -54,6 +54,10 @@ fn the_microphone_key_needs_its_labs_toggle() {
     // annotated session, after Hex's session tap has already taken the press.
     for target in [
         ShortcutTarget::Screenshot,
+        ShortcutTarget::ScreenshotArea,
+        ShortcutTarget::ScreenshotWindow,
+        ShortcutTarget::ScreenshotScreen,
+        ShortcutTarget::ScreenshotHistory,
         ShortcutTarget::ScreenshotRecord,
         ShortcutTarget::ScreenshotText,
     ] {

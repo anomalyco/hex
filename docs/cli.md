@@ -911,17 +911,22 @@ support this lab.
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
 - Screenshots exposes `screenshots.*` keys (stills on macOS; the grouped
-  options and new still behavior are dev-build features): `screenshots.hotkey`
-  (command+shift+4 by default), `screenshots.window_hotkey`,
-  `screenshots.screen_hotkey`, and `screenshots.history_hotkey` (unbound by
-  default), `screenshots.text_hotkey` (OCR, command+shift+2 by default in
-  dev builds), `screenshots.folder`, `screenshots.format` (`png` or
+  options and new still behavior are dev-build features). In macOS dev
+  builds the defaults use `control+option+command` plus a number:
+  1 for `screenshots.hotkey` (Open capture toolbar), 2 for
+  `screenshots.area_hotkey`, 3 for `screenshots.text_hotkey` (OCR),
+  4 for `screenshots.window_hotkey`, 5 for `screenshots.screen_hotkey`,
+  and 6 for `screenshots.history_hotkey`. In stable builds
+  `screenshots.hotkey` defaults to `command+shift+4`.
+  Other settings include `screenshots.folder`, `screenshots.format` (`png` or
   `jpeg`), `screenshots.jpeg_quality`, `screenshots.freeze_screen`,
   `screenshots.timer_seconds` (0, 2, 3, 5, or 10),
   `screenshots.window_wallpaper`, `screenshots.window_padding`,
   `screenshots.window_shadow`, `screenshots.image_1x`,
   `screenshots.toolbar_position` (`top` (default), `bottom`, `center`, or
   `none`), `screenshots.cursor_info`, and `screenshots.hide_desktop_icons`.
+  The area, window, full-screen and text shortcuts bypass the toolbar
+  without changing its saved position.
 - Screenshots' still outputs are `screenshots.save_file` (on by default),
   `screenshots.copy_file` (on by default), `screenshots.quick_access` (on by
   default), and `screenshots.destination` (`none` (default), `markup`, or
@@ -936,7 +941,8 @@ support this lab.
 - Labs › Screen recording (`labs.screen_recording`, macOS, Windows and Linux,
   off by default; `hex labs on screen-recording`) is independent of
   `labs.screenshots` and `capture.enabled`. Its shortcut is
-  `screenshots.record_hotkey`: command+shift+5 by default on macOS, unbound
+  `screenshots.record_hotkey`: `control+option+command+7` by default in
+  macOS dev builds, `command+shift+5` in stable macOS builds, unbound
   by default on Windows and Linux, and `none` clears it. Start and stop
   from the Lab card or that shortcut. Recordings save to
   `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and

@@ -194,6 +194,40 @@ fn top(all: &[Entry], query: &str) -> Option<Link> {
     rank(all, query).first().map(|e| e.link)
 }
 
+#[cfg(all(target_os = "macos", hex_capture))]
+#[test]
+fn capture_shortcuts_focus_their_own_recorders_without_editing() {
+    let mut rt = runtime("mac-screenshots");
+    let before = rt.state.settings.clone();
+    let all = entries(&rt.state);
+    for (title, key, recorder, alias) in [
+        (
+            "Open capture toolbar",
+            "screenshot-shortcut",
+            "screenshot-hotkey",
+            "screenshot",
+        ),
+        (
+            "Capture area",
+            "screenshot-area-shortcut",
+            "screenshot-area-hotkey",
+            "region hotkey",
+        ),
+    ] {
+        let link = Link::Setting(Pane::Screenshots, key);
+        assert_eq!(top(&all, title), Some(link));
+        let entry = all.iter().find(|entry| entry.link == link).unwrap();
+        assert_eq!(entry.section, Some(tr("Shortcuts")));
+        assert!(rank::hit(entry, alias).is_some());
+        rt.update(move |ui, tx| assert!(reveal(ui, tx, link)));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(focus(&rt).unwrap_or_default().ends_with(recorder));
+        assert!(rt.state.capture == settings::Capture::Idle);
+        assert!(rt.state.settings == before);
+    }
+}
+
 #[test]
 fn old_names_and_other_words_find_their_rows() {
     let rt = runtime("mac-settings");

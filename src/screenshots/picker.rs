@@ -16,6 +16,22 @@ pub(super) struct Intent {
     pub(super) mode: RecordKind,
 }
 
+/// How a picker session was opened: the capture-toolbar shortcut shows the
+/// toolbar according to the saved preference; direct capture shortcuts hide it
+/// for that session only.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Launch {
+    #[default]
+    Toolbar,
+    Direct,
+}
+
+impl Launch {
+    pub(super) fn shows_toolbar(self) -> bool {
+        matches!(self, Self::Toolbar)
+    }
+}
+
 /// The picker snapshots its preferences at open. Arming is session-local,
 /// never a change to the saved delay.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -63,13 +79,13 @@ pub(super) enum ToolbarClose {
     ClosedShown,
 }
 
-/// What the dedicated window shortcut did to the state machine.
+/// What a direct capture shortcut did to the state machine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum WindowRequest {
+pub(super) enum DirectRequest {
     /// The picker is still waiting for permission or its frozen frame; its
-    /// staged session will open in window mode when ready.
+    /// staged session will open with the latest direct intent when ready.
     Asking,
-    /// The picker is ready on screen and now aims at windows.
+    /// The picker is ready on screen and now aims at the direct request.
     Ready {
         id: u64,
         unified: bool,
@@ -105,6 +121,7 @@ enum State {
         freezing: bool,
         id: u64,
         intent: Intent,
+        launch: Launch,
     },
     PickerReady {
         id: u64,
@@ -113,6 +130,7 @@ enum State {
         unified: bool,
         annotate: bool,
         menu_open: bool,
+        launch: Launch,
     },
     ToolbarLoading {
         id: u64,
@@ -166,7 +184,17 @@ impl Front {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn begin_picker(&mut self, purpose: Purpose, mode: RecordKind) -> Option<u64> {
+        self.begin_picker_with(purpose, mode, Launch::Toolbar)
+    }
+
+    pub(super) fn begin_picker_with(
+        &mut self,
+        purpose: Purpose,
+        mode: RecordKind,
+        launch: Launch,
+    ) -> Option<u64> {
         if self.state != State::Closed {
             return None;
         }
@@ -176,6 +204,7 @@ impl Front {
             freezing: false,
             id,
             intent: Intent { purpose, mode },
+            launch,
         };
         Some(id)
     }
@@ -248,13 +277,52 @@ impl Front {
         }
     }
 
-    /// Refuses pending session `id`, returning its latest purpose and mode
+    /// Refuses pending session `id`, returning its latest intent and launch
     /// before clearing the asking state. `None` when it was already cancelled
     /// or superseded, so stale completions never report or resume.
-    pub(super) fn deny_picker(&mut self, id: u64) -> Option<Intent> {
+    pub(super) fn deny_picker_with(&mut self, id: u64) -> Option<(Intent, Launch)> {
         let intent = self.picker_asking_intent(id)?;
+        let launch = self.picker_launch()?;
         self.state = State::Closed;
-        Some(intent)
+        Some((intent, launch))
+    }
+
+    /// Refuses pending session `id`, returning its latest purpose and mode.
+    #[cfg(test)]
+    pub(super) fn deny_picker(&mut self, id: u64) -> Option<Intent> {
+        self.deny_picker_with(id).map(|(intent, _)| intent)
+    }
+
+    /// Whether the open or asking picker session shows the toolbar: the
+    /// capture-toolbar shortcut honors the saved preference, direct capture
+    /// shortcuts hide it for their own session.
+    pub(super) fn picker_launch(&self) -> Option<Launch> {
+        match self.state {
+            State::PickerAsking { launch, .. } | State::PickerReady { launch, .. } => Some(launch),
+            _ => None,
+        }
+    }
+
+    /// Changes the current session's launch style, returning its id and
+    /// whether it changed. `None` with no picker open or asking.
+    pub(super) fn picker_set_launch(&mut self, launch: Launch) -> Option<(u64, bool)> {
+        match &mut self.state {
+            State::PickerAsking {
+                id,
+                launch: current,
+                ..
+            }
+            | State::PickerReady {
+                id,
+                launch: current,
+                ..
+            } => {
+                let changed = *current != launch;
+                *current = launch;
+                Some((*id, changed))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn picker_permission(
@@ -267,6 +335,7 @@ impl Front {
         let State::PickerAsking {
             id: current,
             mut intent,
+            launch,
             ..
         } = self.state
         else {
@@ -294,6 +363,7 @@ impl Front {
             unified,
             annotate: unified && annotate,
             menu_open: false,
+            launch,
         };
         PermissionOutcome::Allowed(intent)
     }
@@ -507,12 +577,17 @@ impl Front {
         Some(*id)
     }
 
-    /// The dedicated window shortcut: switches a still picker (classic or
-    /// unified) to a window, or a unified recording picker when stills are
-    /// available, without discarding a pending permission or frozen frame.
-    pub(super) fn request_window(&mut self) -> Option<WindowRequest> {
+    /// A direct capture shortcut: switches an open still picker (classic or
+    /// unified), or a unified recording picker when stills are available, to
+    /// `purpose` and optional `mode`, hiding the toolbar for this session
+    /// without discarding a pending permission or frozen frame.
+    pub(super) fn request_direct(
+        &mut self,
+        purpose: Purpose,
+        mode: Option<RecordKind>,
+    ) -> Option<DirectRequest> {
         match &mut self.state {
-            State::PickerAsking { intent, .. } => {
+            State::PickerAsking { intent, launch, .. } => {
                 let still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
                 let unified_record = intent.purpose == Purpose::Record
                     && crate::labs::unified_capture()
@@ -520,32 +595,45 @@ impl Front {
                 if !still && !unified_record {
                     return None;
                 }
-                intent.purpose = Purpose::Shot;
-                intent.mode = RecordKind::Window;
-                Some(WindowRequest::Asking)
+                intent.purpose = purpose;
+                if let Some(mode) = mode {
+                    intent.mode = mode;
+                }
+                *launch = Launch::Direct;
+                Some(DirectRequest::Asking)
             }
             State::PickerReady {
                 id,
                 intent,
                 unified,
                 menu_open: false,
+                launch,
                 ..
             } => {
-                let was_shot = intent.purpose == Purpose::Shot;
-                let was_still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
+                let was_purpose = intent.purpose;
+                let was_still = matches!(was_purpose, Purpose::Shot | Purpose::Text);
                 if !was_still && (!*unified || !crate::labs::screenshots()) {
                     return None;
                 }
-                intent.purpose = Purpose::Shot;
-                intent.mode = RecordKind::Window;
-                Some(WindowRequest::Ready {
+                intent.purpose = purpose;
+                if let Some(mode) = mode {
+                    intent.mode = mode;
+                }
+                *launch = Launch::Direct;
+                Some(DirectRequest::Ready {
                     id: *id,
                     unified: *unified,
-                    purpose_changed: !was_shot,
+                    purpose_changed: was_purpose != purpose,
                 })
             }
             _ => None,
         }
+    }
+
+    /// The dedicated window shortcut: opens or switches to the window picker.
+    #[cfg(test)]
+    pub(super) fn request_window(&mut self) -> Option<DirectRequest> {
+        self.request_direct(Purpose::Shot, Some(RecordKind::Window))
     }
 
     /// Cancels an open still picker (shot or text) without touching a
@@ -577,6 +665,7 @@ impl Front {
                         purpose: Purpose::Record,
                         ..
                     },
+                ..
             }
             | State::PickerReady {
                 id,
@@ -1104,7 +1193,8 @@ mod tests {
     fn window_shortcut_switches_an_asking_and_ready_picker_without_a_second_session() {
         let mut front = Front::new();
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
-        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(front.request_window(), Some(DirectRequest::Asking));
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
         // Still the same permission wait: no new session replaced it.
         assert_eq!(front.open(|| false), Open::PickerAsking);
         assert_eq!(
@@ -1117,7 +1207,7 @@ mod tests {
         assert_eq!(front.open(|| false), Open::Picker);
         assert_eq!(
             front.request_window(),
-            Some(WindowRequest::Ready {
+            Some(DirectRequest::Ready {
                 id,
                 unified: true,
                 purpose_changed: false,
@@ -1134,7 +1224,7 @@ mod tests {
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         assert!(front.begin_freeze(id));
         assert_eq!(front.open(|| false), Open::Freezing);
-        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(front.request_window(), Some(DirectRequest::Asking));
         assert_eq!(front.open(|| false), Open::Freezing);
         assert_eq!(
             front.picker_permission(id, true, false, true),
@@ -1209,7 +1299,7 @@ mod tests {
             })
         );
         // Window request while waiting switches purpose/mode for reporting/resume.
-        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(front.request_window(), Some(DirectRequest::Asking));
         assert_eq!(
             front.picker_asking_intent(id),
             Some(Intent {
@@ -1241,7 +1331,7 @@ mod tests {
         // An OCR request can be superseded by the window shortcut while asking.
         let mut front = Front::new();
         let ocr = front.begin_picker(Purpose::Text, RecordKind::Area).unwrap();
-        assert_eq!(front.request_window(), Some(WindowRequest::Asking));
+        assert_eq!(front.request_window(), Some(DirectRequest::Asking));
         assert_eq!(
             front.picker_asking_intent(ocr),
             Some(Intent {
@@ -1280,5 +1370,110 @@ mod tests {
             })
         );
         assert_eq!(front.deny_picker(next), None);
+    }
+
+    #[test]
+    fn direct_idle_launch_keeps_direct_through_permission() {
+        let mut front = Front::new();
+        let id = front
+            .begin_picker_with(Purpose::Shot, RecordKind::Area, Launch::Direct)
+            .unwrap();
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
+        assert_eq!(
+            front.picker_permission(id, true, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: RecordKind::Area,
+            })
+        );
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
+
+        // A refused direct open remembers Direct for the permission helper's
+        // return, so it does not turn into a toolbar picker.
+        let mut refused = Front::new();
+        let id = refused
+            .begin_picker_with(Purpose::Text, RecordKind::Area, Launch::Direct)
+            .unwrap();
+        assert_eq!(
+            refused.deny_picker_with(id),
+            Some((
+                Intent {
+                    purpose: Purpose::Text,
+                    mode: RecordKind::Area,
+                },
+                Launch::Direct,
+            ))
+        );
+        assert_eq!(refused.picker_launch(), None);
+    }
+
+    #[test]
+    fn direct_shortcuts_switch_the_picker_and_regular_launch_restores_toolbar() {
+        crate::labs::apply(&crate::app_settings::LabsSettings {
+            screenshots: true,
+            ..Default::default()
+        });
+        let mut front = Front::new();
+        let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
+        front.picker_permission(id, true, true, true);
+        assert_eq!(front.picker_launch(), Some(Launch::Toolbar));
+
+        // Direct shortcuts hide the toolbar on the existing session.
+        assert_eq!(
+            front.request_direct(Purpose::Shot, Some(RecordKind::Area)),
+            Some(DirectRequest::Ready {
+                id,
+                unified: true,
+                purpose_changed: false,
+            })
+        );
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
+        assert_eq!(
+            front.request_direct(Purpose::Shot, Some(RecordKind::Window)),
+            Some(DirectRequest::Ready {
+                id,
+                unified: true,
+                purpose_changed: false,
+            })
+        );
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
+        assert_eq!(front.picker_toggle(), Some((id, RecordKind::Area)));
+        assert_eq!(front.picker_toggle(), Some((id, RecordKind::Window)));
+
+        // Direct text keeps the current scope and changes purpose.
+        assert_eq!(
+            front.request_direct(Purpose::Text, None),
+            Some(DirectRequest::Ready {
+                id,
+                unified: true,
+                purpose_changed: true,
+            })
+        );
+        assert_eq!(front.picker_launch(), Some(Launch::Direct));
+        assert_eq!(front.picker_toggle(), Some((id, RecordKind::Area)));
+
+        // The regular capture-toolbar shortcut shows the toolbar again on the
+        // same session, honoring the saved preference rather than a new one.
+        assert_eq!(front.picker_set_launch(Launch::Toolbar), Some((id, true)));
+        assert_eq!(front.picker_launch(), Some(Launch::Toolbar));
+        assert_eq!(front.picker_set_launch(Launch::Toolbar), Some((id, false)));
+        assert_eq!(front.picker_take(), Some((id, Purpose::Text)));
+
+        // A unified recording picker can become a direct stills picker.
+        let mut record = Front::new();
+        let id = record
+            .begin_picker(Purpose::Record, RecordKind::Window)
+            .unwrap();
+        record.picker_permission(id, true, true, true);
+        assert_eq!(
+            record.request_direct(Purpose::Shot, Some(RecordKind::Area)),
+            Some(DirectRequest::Ready {
+                id,
+                unified: true,
+                purpose_changed: true,
+            })
+        );
+        assert_eq!(record.picker_launch(), Some(Launch::Direct));
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
     }
 }

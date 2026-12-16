@@ -3,7 +3,7 @@
 //! handles its actions and keys, claims its place in the overlay dock, and
 //! hands off Shift-to-Annotate.
 
-use super::picker::{Chord, Open, PermissionOutcome, Purpose};
+use super::picker::{Chord, Launch, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
@@ -89,6 +89,7 @@ pub(super) fn stage_session(
                 }
             };
             let is_unified = state.is_unified();
+            let launch = state.picker_launch().unwrap_or_default();
             super::shift::set_dragging(false);
             OPTIONS_OPEN.store(false, Ordering::Release);
             let (bar, screen_label, load_mics) = if is_unified {
@@ -101,6 +102,7 @@ pub(super) fn stage_session(
                     Some(Bar {
                         purpose: intent.purpose,
                         controls,
+                        show_toolbar: launch.shows_toolbar(),
                         annotate,
                         options: RecordOptions::of(&settings),
                         options_open: false,
@@ -163,7 +165,7 @@ pub(super) fn spawn_microphone_load(id: u64) {
 
 /// Re-snapshots the unified bar's independent stills, recording, and Annotate
 /// controls for session `id` if it is still current.
-fn sync_bar_controls(id: u64) {
+fn sync_bar_controls(id: u64, launch: Launch) {
     if let Some(overlays) = super::OVERLAYS.get() {
         overlays.picker.update_bar_if(
             id,
@@ -171,6 +173,7 @@ fn sync_bar_controls(id: u64) {
             move |bar| {
                 let settings = crate::app_settings::screenshot_settings();
                 bar.controls = Controls::of(&settings);
+                bar.show_toolbar = launch.shows_toolbar();
                 bar.annotate = annotate_available();
             },
         );
@@ -205,10 +208,11 @@ pub(super) fn reconcile_picker(state: &mut super::picker::Front, unified_on: boo
             }
             return None;
         }
+        let launch = state.picker_launch().unwrap_or_default();
         let front_id = state.reconcile_unified_annotate(controls.recording);
         let id = front_id.or_else(|| *SESSION.lock().unwrap_or_else(|error| error.into_inner()));
         let id = id?;
-        sync_bar_controls(id);
+        sync_bar_controls(id, launch);
         *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = Some(id);
         return controls.recording.then_some(id);
     }
@@ -240,6 +244,18 @@ fn show_purpose(id: u64, purpose: Purpose) {
         overlays
             .picker
             .set_bar_purpose_if(id, purpose, move || super::front().picker_current(id));
+    }
+}
+
+/// Keeps the visible unified bar's purpose and toolbar visibility in step with
+/// the controller for session `id`.
+pub(super) fn sync_picker_bar(id: u64, purpose: Purpose, launch: Launch) {
+    if let Some(overlays) = super::OVERLAYS.get() {
+        overlays
+            .picker
+            .set_bar_picker_if(id, purpose, launch.shows_toolbar(), move || {
+                super::front().picker_current(id)
+            });
     }
 }
 
@@ -366,10 +382,26 @@ pub(super) fn chord(purpose: Purpose) {
         return;
     }
     let mut state = super::front();
-    match chord_step(&mut state, purpose, can_record, remember_record_kind) {
-        Some(Chord::Scope(id, pick)) => show_scope(id, pick),
-        Some(Chord::Purpose(id)) => show_purpose(id, purpose),
-        None => {}
+    let Some((id, scope)) =
+        chord_step(&mut state, purpose, can_record, remember_record_kind).map(|step| match step {
+            Chord::Scope(id, pick) => (id, Some(pick)),
+            Chord::Purpose(id) => (id, None),
+        })
+    else {
+        return;
+    };
+    let launch_changed = state
+        .picker_set_launch(Launch::Toolbar)
+        .is_some_and(|(changed_id, changed)| changed_id == id && changed);
+    match scope {
+        Some(pick) => {
+            show_scope(id, pick);
+            if launch_changed {
+                sync_picker_bar(id, purpose, Launch::Toolbar);
+            }
+        }
+        None if launch_changed => sync_picker_bar(id, purpose, Launch::Toolbar),
+        None => show_purpose(id, purpose),
     }
 }
 

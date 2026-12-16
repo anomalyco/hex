@@ -437,7 +437,7 @@ pub fn apply(
         {
             return Err(ControlError::new(
                 "shortcut-in-use",
-                "The screenshot shortcut is already in use; set screenshots.hotkey to another \
+                "The capture toolbar shortcut is already in use; set screenshots.hotkey to another \
                  shortcut first",
             ));
         }
@@ -973,6 +973,65 @@ mod tests {
         );
     }
 
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn area_hotkey_conflicts_with_active_shortcuts_and_clears_with_none() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+
+        let error = apply(
+            &settings,
+            "screenshots.area_hotkey",
+            &format_hotkey(&settings.dictation_hotkey),
+            &rules(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "shortcut-in-use");
+
+        let change = apply(
+            &settings,
+            "screenshots.area_hotkey",
+            "command+shift+0",
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.screenshots.area_hotkey.is_some());
+        let error = apply(
+            &change.settings,
+            "screenshots.window_hotkey",
+            "command+shift+0",
+            &rules(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "shortcut-in-use");
+
+        let cleared = apply(
+            &change.settings,
+            "screenshots.area_hotkey",
+            "none",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(cleared.settings.screenshots.area_hotkey, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn dev_capture_default_collision_blocks_enabling_the_lab_until_free() {
+        if !crate::dev_build::is_dev_build() {
+            return;
+        }
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = false;
+        // A saved shortcut already owns the dev toolbar default chord.
+        settings.raw_dictation_hotkey = Some(settings.screenshots.hotkey.clone());
+        let error = apply(&settings, "labs.screenshots", "on", &rules()).unwrap_err();
+        assert_eq!(error.code, "shortcut-in-use");
+        settings.raw_dictation_hotkey = None;
+        let change = apply(&settings, "labs.screenshots", "on", &rules()).unwrap();
+        assert!(change.settings.labs.screenshots);
+    }
+
     fn rules() -> ShortcutRules {
         ShortcutRules {
             key_named: |name| match name.to_ascii_lowercase().as_str() {
@@ -1262,7 +1321,7 @@ mod tests {
             assert_eq!(saved.pointer(&path), Some(&Value::Bool(true)), "{name}");
         }
 
-        // The text shortcut records command+shift+2, and `none` turns it off.
+        // The text shortcut records a chosen chord, and `none` turns it off.
         let text = apply(
             &settings,
             "screenshots.text_hotkey",
@@ -1319,12 +1378,14 @@ mod tests {
             settings.capture.enabled = false;
         }
         for (name, raw, code) in [
+            ("screenshots.area_hotkey", "command+shift+0", 48),
             ("screenshots.window_hotkey", "command+shift+7", 55),
             ("screenshots.screen_hotkey", "command+shift+8", 56),
             ("screenshots.history_hotkey", "command+shift+9", 57),
         ] {
             let change = apply(&settings, name, raw, &rules()).unwrap();
             let binding = match name {
+                "screenshots.area_hotkey" => change.settings.screenshots.area_hotkey.as_ref(),
                 "screenshots.window_hotkey" => change.settings.screenshots.window_hotkey.as_ref(),
                 "screenshots.screen_hotkey" => change.settings.screenshots.screen_hotkey.as_ref(),
                 "screenshots.history_hotkey" => change.settings.screenshots.history_hotkey.as_ref(),
@@ -1506,6 +1567,7 @@ mod tests {
         {
             let _stable = crate::dev_build::pretend_stable();
             for name in [
+                "screenshots.area_hotkey",
                 "screenshots.window_hotkey",
                 "screenshots.screen_hotkey",
                 "screenshots.history_hotkey",
@@ -2226,7 +2288,12 @@ mod tests {
             "{}",
             error.message
         );
-        for name in ["cancel_hotkey", "screenshots.hotkey"] {
+        for name in [
+            "cancel_hotkey",
+            "screenshots.hotkey",
+            "screenshots.area_hotkey",
+            "screenshots.window_hotkey",
+        ] {
             let error = apply(&settings, name, "microphone", &rules()).unwrap_err();
             assert_eq!(error.code, "invalid-value", "{name}");
             assert!(error.message.contains("mic key"), "{}", error.message);
@@ -2243,13 +2310,15 @@ mod tests {
         );
         // Screenshots never take it: their keys are read after Hex's session
         // tap has taken the press.
-        let error = apply(&on, "screenshots.hotkey", "microphone", &rules()).unwrap_err();
-        assert_eq!(error.code, "invalid-value");
-        assert!(
-            error.message.contains("mic key") && error.message.contains("screenshot"),
-            "{}",
-            error.message
-        );
+        for name in ["screenshots.hotkey", "screenshots.area_hotkey"] {
+            let error = apply(&on, name, "microphone", &rules()).unwrap_err();
+            assert_eq!(error.code, "invalid-value", "{name}");
+            assert!(
+                error.message.contains("mic key") && error.message.contains("screenshot"),
+                "{name}: {}",
+                error.message
+            );
+        }
         let off = apply(&change.settings, "labs.microphone_key", "off", &rules()).unwrap();
         assert_eq!(off.settings.dictation_hotkey, HotkeyBinding::default());
     }

@@ -79,6 +79,7 @@ pub(in crate::rune_ui) fn portal_grant(
         ShortcutTarget::ScreenshotRecord => return None,
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot
+        | ShortcutTarget::ScreenshotArea
         | ShortcutTarget::ScreenshotWindow
         | ShortcutTarget::ScreenshotScreen
         | ShortcutTarget::ScreenshotHistory
