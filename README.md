@@ -37,6 +37,13 @@ it pastes.
   toolbar and shows only **OCR** beside the pointer. Press Escape to cancel
   a selection. Hex keeps your saved shortcuts.
 
+  To use Apple's keys instead, go to **Capture → Screenshots → Shortcuts**
+  and choose **Set up…** beside **Use macOS screenshot shortcuts**.
+  Confirm to use ⇧⌘3 for full screen, ⇧⌘4 for area and ⇧⌘5 for the toolbar.
+  The matching macOS shortcuts stay off when Hex quits. Choose **Restore…**
+  in the same row to bring back your previous macOS and Hex bindings.
+  Hex keeps any shortcuts you changed after setup.
+
   Click the thumbnail to edit. To hide
   details, select **Redact** and drag over them, then use **Copy**,
   **Send to…**, or **Save as…** (⌘S or the canvas context menu; stills no

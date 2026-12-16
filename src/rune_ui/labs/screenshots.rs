@@ -5,6 +5,7 @@ mod actions;
 mod audio;
 mod history;
 mod stills;
+mod system;
 
 pub(in crate::rune_ui) use super::recording::apply_chosen_folder;
 use super::recording::{folder_controls, options};
@@ -36,6 +37,7 @@ pub(in crate::rune_ui) struct FolderChoice {
     pub(super) pending: Option<Pending>,
     shorter_history: Option<u32>,
     clear: history::Clear,
+    system: system::State,
     output_error: Option<Media>,
     /// Why the last chooser, folder open, or settings save failed, until
     /// another is tried.
@@ -122,6 +124,7 @@ fn dev_page(ui: &Ui, p: Paint) -> El {
         ),
         text_shortcut(ui, p),
     ];
+    shortcuts.extend(system::rows(ui, p));
     if crate::screenshots::system_takes_shortcut() {
         shortcuts.push(system_shortcut_notice(p, true));
     }
@@ -364,6 +367,7 @@ fn auto_close(ui: &Ui, p: Paint) -> El {
 pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     audio::refresh(ui);
     let mut changed = ui.screenshot_folder.clear.poll();
+    changed |= system::poll(ui);
     if ui.pane != Pane::Screenshots || ui.labs_open || ui.settings.screenshots.copy_only {
         ui.screenshot_folder.shorter_history = None;
         if matches!(ui.screenshot_folder.clear, history::Clear::Confirm) {
@@ -807,6 +811,7 @@ fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
     assert!(stable.find("choose-screenshot-folder").is_some());
     assert!(stable.find("screenshot-hotkey").is_some());
     assert!(stable.find("screenshot-area-shortcut").is_none());
+    assert!(stable.find("macos-screenshot-shortcuts").is_none());
     assert!(
         stable.find("screenshot-auto-close").is_none(),
         "stable keeps the auto-close setting on its own card"
