@@ -818,9 +818,9 @@ in-keyboard dictation stays on device. While enabled with a chosen speech model,
 dictations (in-app Dictate, Action Button / Control Center / Shortcuts, and keyboard warm sessions
 or hand-offs) send their temporary 16 kHz mono WAV through a single seam in
 `DictationController.finishRecording()` and run the returned text through `DictationPipeline`.
-Any failure (network, timeout `min(20 + clip, 90)` s, billing/quota, empty text) or recording
-over 5 minutes falls back to on-device transcription so no dictation is lost, and Forget deletes
-the Keychain token. While active, Home shows a persistent "Transcribing with OpenCode · not on
+Silent recordings are never sent. Any failure (network, timeout `min(20 + clip, 90)` s,
+billing/quota, empty text) or recording over 5 minutes falls back to on-device transcription so no
+dictation is lost, and Forget deletes the Keychain token. While active, Home shows a persistent "Transcribing with OpenCode · not on
 this iPhone" line beside Dictate. Camera scanning and physical-device LAN/OpenTunnel calls are not
 exercised in the simulator.
 

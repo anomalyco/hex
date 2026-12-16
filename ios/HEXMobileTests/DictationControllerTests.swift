@@ -4988,7 +4988,7 @@ final class OpenCodeTranscriptionTests: XCTestCase {
         }
     }
 
-    private func writeMinimalWAV(to url: URL, durationSeconds: Double = 0.5) throws {
+    private func writeMinimalWAV(to url: URL, durationSeconds: Double = 0.5, silent: Bool = false) throws {
         let sampleRate: UInt32 = 16_000
         let channels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
@@ -5020,7 +5020,17 @@ final class OpenCodeTranscriptionTests: XCTestCase {
         data.append(Data("data".utf8))
         var ds = dataSize.littleEndian
         data.append(Data(bytes: &ds, count: 4))
-        data.append(Data(count: Int(dataSize)))
+        if silent {
+            data.append(Data(count: Int(dataSize)))
+        } else {
+            var pcm = Data(capacity: Int(dataSize))
+            for i in 0..<Int(numSamples) {
+                let sample = Int16(sin(2.0 * Double.pi * 440.0 * Double(i) / Double(sampleRate)) * 8_000.0)
+                var le = sample.littleEndian
+                pcm.append(Data(bytes: &le, count: 2))
+            }
+            data.append(pcm)
+        }
         try data.write(to: url)
     }
 
@@ -5328,5 +5338,46 @@ final class OpenCodeTranscriptionTests: XCTestCase {
         XCTAssertEqual(controller.transcript, "Fallback from iphone.")
         let localCalls2 = await transcriber.transcribedURLs.count
         XCTAssertEqual(localCalls2, 1)
+    }
+
+    func testSilentClipIsNeverSentAndLeavesNoFailureNote() async throws {
+        let store = OpenCodeTranscriptionStore(
+            defaults: defaults,
+            keychain: keychain,
+            client: stubClient()
+        )
+
+        OpenCodeStubProtocol.install { request in
+            let url = request.url!
+            if url.path == "/auth/connect/silent-code" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"token":"tok-silent","deviceName":"Studio"}"#.utf8))
+            }
+            if url.path == "/api/info" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"hostname":"studio","urls":[]}"#.utf8))
+            }
+            if url.path == "/api/model" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"data":[{"providerID":"opencode","id":"whisper-large-v3-turbo","name":"Whisper Large v3 Turbo","enabled":true}]}"#.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        try await store.pair(payload: OpenCodePairingPayload(code: "silent-code", urls: [URL(string: "https://server.invalid")!], name: "Studio"))
+        store.selectModel(OpenCodeTranscriptionModel(providerID: "opencode", id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo"))
+        store.setEnabled(true)
+
+        let silentWAV = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-silent-(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: silentWAV) }
+        try writeMinimalWAV(to: silentWAV, durationSeconds: 1.0, silent: true)
+
+        OpenCodeStubProtocol.reset()
+        OpenCodeStubProtocol.install { _ in
+            XCTFail("Silent recording must never be sent to OpenCode")
+            throw URLError(.cancelled)
+        }
+
+        let result = await store.transcribeIfEnabled(audioURL: silentWAV, duration: 1.0, explicitLanguage: "en-US")
+        XCTAssertNil(result)
+        XCTAssertNil(store.lastFailure, "Silent clip must not show a failure note on the Labs page")
+        XCTAssertTrue(OpenCodeStubProtocol.requests.isEmpty)
     }
 }

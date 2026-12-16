@@ -230,11 +230,22 @@ final class OpenCodeTranscriptionStore {
         let client = self.client
 
         do {
-            let encoded = try await Task.detached(priority: .userInitiated) {
-                try OpenCodeAudioEncoder.wavData(from: audioURL, reportedDuration: duration)
+            let encoded: (data: Data, duration: TimeInterval)? = try await Task.detached(priority: .userInitiated) {
+                let wav = try OpenCodeAudioEncoder.wavData(from: audioURL, reportedDuration: duration)
+                let samples = try CohereNanoFrontend.loadAudio16kMono(from: audioURL)
+                if CohereNanoFrontend.isSilent(samples[...]) {
+                    return nil
+                }
+                return wav
             }.value
 
             try Task.checkCancellation()
+
+            guard let encoded else {
+                // Silent recording: never upload and record no failure note; the on-device
+                // engine handles it and ends quietly as usual.
+                return nil
+            }
 
             let result = try await client.transcribe(
                 urls: urls,
