@@ -39,54 +39,93 @@ pub(crate) enum OpenCodeFeature {
     Transformation,
     /// Meetings › Settings › Summaries' model picker.
     MeetingSummary,
+    /// Labs › Transcribe with OpenCode's speech model picker.
+    Transcription,
+}
+
+pub(crate) enum UnavailableState<'a> {
+    Loading,
+    NotRunning,
+    Failed(&'a str),
 }
 
 pub(crate) fn opencode_unavailable_copy(
     state: &ModelCatalogState,
     feature: OpenCodeFeature,
 ) -> Option<OpenCodeUnavailableCopy> {
-    let meeting = matches!(feature, OpenCodeFeature::MeetingSummary);
     match state {
-        ModelCatalogState::Loading => Some(OpenCodeUnavailableCopy {
+        ModelCatalogState::Loading => Some(unavailable_copy(UnavailableState::Loading, feature)),
+        ModelCatalogState::NotRunning => {
+            Some(unavailable_copy(UnavailableState::NotRunning, feature))
+        }
+        ModelCatalogState::Failed(error) => {
+            Some(unavailable_copy(UnavailableState::Failed(error), feature))
+        }
+        ModelCatalogState::Loaded(_) => None,
+    }
+}
+
+pub(crate) fn unavailable_copy(
+    state: UnavailableState<'_>,
+    feature: OpenCodeFeature,
+) -> OpenCodeUnavailableCopy {
+    match state {
+        UnavailableState::Loading => OpenCodeUnavailableCopy {
             reason: tr("Checking for OpenCode"),
             title: tr("Checking for OpenCode"),
-            description: if meeting {
-                tr("Summary models show once Hex connects to OpenCode.")
-            } else {
-                tr("OpenCode transformation will be available after Hex connects to OpenCode.")
+            description: match feature {
+                OpenCodeFeature::MeetingSummary => {
+                    tr("Summary models show once Hex connects to OpenCode.")
+                }
+                OpenCodeFeature::Transcription => {
+                    tr("Speech models show once Hex connects to OpenCode.")
+                }
+                OpenCodeFeature::Transformation => {
+                    tr("OpenCode transformation will be available after Hex connects to OpenCode.")
+                }
             },
             error: None,
             can_retry: false,
             retry_label: tr("Retry"),
             can_open_setup: false,
-        }),
-        ModelCatalogState::NotRunning => Some(OpenCodeUnavailableCopy {
+        },
+        UnavailableState::NotRunning => OpenCodeUnavailableCopy {
             reason: tr("OpenCode isn't running"),
             title: tr("OpenCode isn't running"),
-            description: if meeting {
-                tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
-            } else {
-                tr("Install or start OpenCode to transform dictated text.")
+            description: match feature {
+                OpenCodeFeature::MeetingSummary => {
+                    tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
+                }
+                OpenCodeFeature::Transcription => {
+                    tr("Start OpenCode to choose a speech model. Hex keeps the saved one.")
+                }
+                OpenCodeFeature::Transformation => {
+                    tr("Install or start OpenCode to transform dictated text.")
+                }
             },
             error: None,
             can_retry: true,
             retry_label: tr("Check again"),
             can_open_setup: true,
-        }),
-        ModelCatalogState::Failed(error) => Some(OpenCodeUnavailableCopy {
+        },
+        UnavailableState::Failed(error) => OpenCodeUnavailableCopy {
             reason: tr("OpenCode is unavailable"),
             title: tr("OpenCode is unavailable"),
-            description: tr("Hex could not load the OpenCode model catalog."),
-            error: Some(error.clone()),
+            description: match feature {
+                OpenCodeFeature::Transcription => {
+                    tr("Hex could not load the OpenCode speech models.")
+                }
+                _ => tr("Hex could not load the OpenCode model catalog."),
+            },
+            error: Some(error.to_owned()),
             can_retry: true,
             retry_label: tr("Retry"),
             can_open_setup: false,
-        }),
-        ModelCatalogState::Loaded(_) => None,
+        },
     }
 }
 
-fn bounded_opencode_error(error: &str) -> String {
+pub(crate) fn bounded_opencode_error(error: &str) -> String {
     if error.len() <= MAX_OPENCODE_ERROR_BYTES {
         return error.into();
     }

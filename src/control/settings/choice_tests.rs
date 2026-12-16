@@ -156,6 +156,10 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "transcription_device" => serde_names(&TranscriptionDevice::ALL),
             "indicator_position" => serde_names(&IndicatorPosition::ALL),
             "updates.channel" => serde_names(&UpdateChannel::ALL),
+            "remote.kind" => crate::app_settings::REMOTE_KINDS
+                .iter()
+                .map(|kind| (*kind).to_owned())
+                .collect(),
             #[cfg(hex_capture)]
             "capture.transcriber" => serde_names(&crate::app_settings::CaptureTranscriber::ALL),
             other => panic!(

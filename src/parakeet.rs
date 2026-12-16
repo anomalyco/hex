@@ -21,11 +21,12 @@ use crate::history::History;
 use crate::history::HistoryKind;
 use crate::paste::{PasteMode, Paster};
 use crate::transcription::WarmTranscriber;
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::gguf_session::{OfflineGgufSession, output_truncated};
 use crate::transcription::models::{
     TranscriptionModelId, TranscriptionSelection, model_path, validate,
 };
+use crate::transcription::opencode_remote::DictationTranscript;
 
 pub struct Parakeet {
     session: OfflineGgufSession,
@@ -91,7 +92,7 @@ struct InferenceJob {
     job_id: DictationJobId,
     control: Arc<JobControl>,
     submitted_at: Instant,
-    transcript: PendingTranscript,
+    transcript: DictationTranscript,
     audio_ms: u64,
     prepare_ms: u128,
     target: TranscriptionTarget,
@@ -538,9 +539,15 @@ impl DictationWorker {
             })
             .map_err(|error| error.to_string())
         });
-        let transcript = engine
-            .finish_with_chunks(stream, pause_chunks, samples, offline)
-            .map_err(|_| "dictation worker is unavailable")?;
+        let transcript = DictationTranscript::submit(
+            engine,
+            target.inserts(),
+            stream,
+            pause_chunks,
+            samples,
+            &language,
+            offline,
+        )?;
         let (recording, paste_audio) = match copied {
             Some(audio) => {
                 if retain_audio {

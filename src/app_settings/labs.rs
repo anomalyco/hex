@@ -586,6 +586,9 @@ pub struct LabsSettings {
     /// The Modes editor joins the sidebar: every mode's apps, corrections,
     /// OpenCode rewrite, and transformations.
     pub modes_editor: bool,
+    /// Send finished dictations to the configured remote server (`remote`)
+    /// instead of the on-device speech model (every OS, off by default).
+    pub remote_transcription: bool,
     /// Settings › Labs' groups opened or closed by hand, by `labs::Group`
     /// id; a group not here is open while it holds a lab that's on.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -851,6 +854,7 @@ impl Default for LabsSettings {
             clipboard_phrase_text: crate::dictation::clipboard_phrase::DEFAULT_PHRASE.to_owned(),
             hold_through_keys: false,
             modes_editor: false,
+            remote_transcription: false,
             gnome_meeting_capsules: false,
             gnome_annotate: false,
             annotate_pointer_screen: false,

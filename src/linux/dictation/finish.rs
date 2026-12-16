@@ -2,6 +2,7 @@
 //! the audio a shortcut dictation heard before its microphone stopped (#3939).
 //! Split from [`super`] to keep it under the source cap.
 
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use crate::desktop::events::{DictationPhase, EventLog};
 use crate::dictation::{DictationCapture, DictationClip, Finish};
 use crate::feedback;
 use crate::transcription::engine::TranscriptionEngine;
+use crate::transcription::opencode_remote::DictationTranscript;
 
 use super::typing::CaptureTyping;
 use super::{Job, OutputJob, fail};
@@ -41,7 +43,7 @@ pub(super) fn submit_capture(
     capture: &mut DictationCapture,
     ended_at: CaptureInstant,
     tail: Duration,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     events: &mut EventLog,
     pending: &mut usize,
@@ -113,7 +115,7 @@ pub(super) enum Salvaged {
 pub(super) fn salvage_capture(
     capture: &mut DictationCapture,
     through: CaptureInstant,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     events: &mut EventLog,
     pending: &mut usize,
@@ -149,7 +151,7 @@ pub(super) fn salvage_capture(
 fn queue_clip(
     mut clip: DictationClip,
     job: ClipJob,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     pending: &mut usize,
 ) -> Result<Queued> {
@@ -168,8 +170,16 @@ fn queue_clip(
         ));
     }
     let recording = crate::history::Recording::keep(&samples);
+    let transcript = DictationTranscript::submit(
+        engine,
+        job.print.is_none(),
+        stream,
+        pause_chunks,
+        samples,
+        &language,
+    )?;
     let job = OutputJob::Dictation(Box::new(Job {
-        transcript: engine.finish(stream, pause_chunks, samples)?,
+        transcript,
         context: job.context,
         audio_ms,
         language,

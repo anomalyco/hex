@@ -40,6 +40,25 @@ pub(super) fn backup_microphone_lab(ui: &mut Ui) {
     ui.lab_store.search = rune::TextEdit::new("Backup".to_owned());
 }
 
+pub(super) fn remote_transcription_lab(ui: &mut Ui) {
+    labs_with_some_on(ui);
+    ui.settings.labs.remote_transcription = true;
+    ui.settings.remote.kind = Some(crate::app_settings::REMOTE_KIND_OPENCODE.to_owned());
+    ui.settings.remote.model = "opencode/whisper-large-v3-turbo".into();
+    ui.lab_store.remote_transcription = labs::opencode_transcription::State::fixture_loaded();
+    ui.lab_store.search = rune::TextEdit::new("Transcribe with".to_owned());
+    ui.open = Some(Menu::Pick("remote-transcription-model"));
+}
+
+pub(super) fn remote_transcription_lab_offline(ui: &mut Ui) {
+    labs_with_some_on(ui);
+    ui.settings.labs.remote_transcription = true;
+    ui.settings.remote.kind = Some(crate::app_settings::REMOTE_KIND_OPENCODE.to_owned());
+    ui.settings.remote.model = "opencode/whisper-large-v3-turbo".into();
+    ui.lab_store.remote_transcription = labs::opencode_transcription::State::fixture_not_running();
+    ui.lab_store.search = rune::TextEdit::new("Transcribe with".to_owned());
+}
+
 pub(super) fn labs_with_some_on(ui: &mut Ui) {
     *ui = mac_fixture();
     for feature in [

@@ -387,8 +387,40 @@ impl Service {
         deadline: Duration,
         cancelled: &AtomicBool,
     ) -> Result<Response> {
+        self.request_with_connect_timeout(
+            method,
+            path,
+            body,
+            directory,
+            CONNECT_DEADLINE,
+            deadline,
+            cancelled,
+        )
+    }
+
+    /// Like [`Self::request`], with an explicit TCP connect timeout separate
+    /// from the overall request `deadline`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request_with_connect_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        directory: Option<&Path>,
+        connect_timeout: Duration,
+        deadline: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Response> {
         let scoped = directory.is_some();
-        let result = self.request_inner(method, path, body, directory, deadline, cancelled);
+        let result = self.request_inner(
+            method,
+            path,
+            body,
+            directory,
+            connect_timeout,
+            deadline,
+            cancelled,
+        );
         if scoped
             && let Some(wsl) = &self.wsl
             && match &result {
@@ -401,12 +433,14 @@ impl Service {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_inner(
         &self,
         method: &str,
         path: &str,
         body: Option<&[u8]>,
         directory: Option<&Path>,
+        connect_timeout: Duration,
         deadline: Duration,
         cancelled: &AtomicBool,
     ) -> Result<Response> {
@@ -454,7 +488,7 @@ impl Service {
         }
         head.push_str("\r\n");
         let mut stream =
-            TcpStream::connect_timeout(&self.address, remaining().min(CONNECT_DEADLINE))
+            TcpStream::connect_timeout(&self.address, remaining().min(connect_timeout))
                 .map_err(|_| eyre!(NOT_RUNNING))?;
         // Non-blocking, so a service that stops reading or answering can't hold
         // the request past cancellation or the deadline. Returning drops the
@@ -701,7 +735,7 @@ fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

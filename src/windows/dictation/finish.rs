@@ -18,7 +18,7 @@ pub(super) fn submit_capture(
     capture: &mut DictationCapture,
     ended_at: CaptureInstant,
     tail: Duration,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     events: &mut EventLog,
     pending: &mut usize,
@@ -86,7 +86,7 @@ pub(super) enum Salvaged {
 pub(super) fn salvage_capture(
     capture: &mut DictationCapture,
     through: CaptureInstant,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     events: &mut EventLog,
     pending: &mut usize,
@@ -139,7 +139,7 @@ enum Queued {
 fn queue_clip(
     mut clip: crate::dictation::DictationClip,
     job: ClipJob,
-    engine: &TranscriptionEngine,
+    engine: &Arc<TranscriptionEngine>,
     jobs: &SyncSender<OutputJob>,
     pending: &mut usize,
 ) -> Result<Queued> {
@@ -158,9 +158,17 @@ fn queue_clip(
         ));
     }
     let recording = crate::history::Recording::keep(&samples);
+    let transcript = DictationTranscript::submit(
+        engine,
+        job.print.is_none(),
+        stream,
+        pause_chunks,
+        samples,
+        &language,
+    )?;
     let job = OutputJob::Dictation(Box::new(Job {
         context: job.context,
-        transcript: engine.finish(stream, pause_chunks, samples)?,
+        transcript,
         audio_ms,
         language,
         recording,

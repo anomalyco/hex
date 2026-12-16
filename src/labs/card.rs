@@ -136,6 +136,7 @@ impl Feature {
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::Translate => "Translate",
+            Self::RemoteTranscription => "Transcribe with OpenCode",
         }
     }
 
@@ -517,6 +518,9 @@ impl Feature {
                 "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
             }
             Self::Translate => "Translate your speech into another language.",
+            Self::RemoteTranscription => {
+                "Not on-device. With this on, your dictation recordings are sent to your OpenCode server and the speech model you pick there, and billed to your OpenCode balance. If OpenCode can't answer, Hex transcribes on this computer instead."
+            }
         }
     }
 }

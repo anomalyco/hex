@@ -821,6 +821,14 @@ pub fn translate() -> bool {
     feature_on(Feature::Translate)
 }
 
+/// Labs › Transcribe with OpenCode: finished dictations are sent to the
+/// configured remote server (`remote`) ahead of the on-device speech model,
+/// falling back to on-device if it cannot answer (every OS; read as each
+/// finished dictation submits and runs).
+pub fn remote_transcription() -> bool {
+    feature_on(Feature::RemoteTranscription)
+}
+
 /// Labs › Clipboard phrase: a spoken phrase inside a normal dictation becomes
 /// the clipboard's text in double quotes before it is pasted, kept in
 /// History, and remembered for Paste Last (every OS; read as each output

@@ -385,6 +385,9 @@ impl Feature {
                 "In Toggle mode, the press that stops a dictation keeps the audio up to that press and starts transcribing at once, instead of listening a moment longer (up to 0.6 s while speech continues) for a last word. Text can appear sooner, but a press made while still speaking cuts off the end. Holding the shortcut under Tap or hold, Hold mode, the stop phrase, and meetings are unchanged (macOS)"
             }
             Self::Translate => "Translate your speech into another language.",
+            Self::RemoteTranscription => {
+                "Not on-device. Send finished dictation clips (up to 5 minutes) to your running OpenCode server and the speech model chosen in remote.model (remote.kind opencode), billed to your OpenCode balance. Live text, meetings, Annotate, History retries, and local API requests stay on-device. If OpenCode isn't running, fails, returns empty text, or misses its deadline, Hex transcribes the clip on this computer instead"
+            }
         }
     }
 }

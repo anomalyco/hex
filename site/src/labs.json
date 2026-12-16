@@ -1336,6 +1336,19 @@
       ],
       "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
       "title": "Leave dictation out of meetings"
+    },
+    {
+      "added": "2026-12-16",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "remote-transcription",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Not on-device. With this on, your dictation recordings are sent to your OpenCode server and the speech model you pick there, and billed to your OpenCode balance. If OpenCode can't answer, Hex transcribes on this computer instead.",
+      "title": "Transcribe with OpenCode"
     }
   ]
 }

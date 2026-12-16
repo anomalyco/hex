@@ -17,9 +17,10 @@ use crate::desktop::events::{
 };
 use crate::dictation::service::{DictationQueue, Effect, MICROPHONE_LOST, ServiceDictations};
 use crate::dictation::{DictationCapture, Finish, POST_RELEASE_TAIL, ReleaseWait};
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::local_transcriber::LocalTranscriber;
 use crate::transcription::models::TranscriptionSelection;
+use crate::transcription::opencode_remote::DictationTranscript;
 use crate::windows::input::WindowsHotkey;
 use crate::windows::input::{HotkeyAction, WindowsHotkeyMonitor};
 use crate::windows::paste::WindowsPaster;
@@ -63,7 +64,7 @@ pub fn wake() {
 
 struct Job {
     context: crate::windows::context::PendingContext,
-    transcript: PendingTranscript,
+    transcript: DictationTranscript,
     audio_ms: u64,
     /// The language the model was asked for at submission.
     language: String,

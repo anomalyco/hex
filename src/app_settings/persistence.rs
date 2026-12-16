@@ -216,6 +216,7 @@ impl AppSettings {
                 return None;
             }
         };
+        super::remote::apply_remote(&settings.remote);
         crate::labs::apply(&settings.labs);
         super::chinese::apply_chinese_output(settings.chinese_script, settings.cjk_spacing);
         super::dictation_defaults::apply_dictation_defaults(&settings);
