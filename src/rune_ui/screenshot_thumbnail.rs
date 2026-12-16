@@ -1,6 +1,7 @@
 //! Recent captures stack inward from the selected display corner.
-//! Each stays until dismissed, or with Labs › Auto-close
-//! screenshot cards on, until it has sat [`AUTO_CLOSE_S`] untouched. A click
+//! Each stays until dismissed, or with auto-close on (on by default in dev
+//! builds, Labs › Auto-close screenshot cards in stable), until it has sat
+//! [`AUTO_CLOSE_S`] untouched. A click
 //! opens one in the editor, a drag carries its file out, ✕ closes it, and
 //! a right-click offers the rest. While the pointer is on a card, its keys work
 //! (`screenshots::key` takes them in the session tap): ⌘C copies, ⌘S shows
@@ -84,9 +85,9 @@ const LEAVE_S: f64 = 0.26;
 /// How long a note such as "Copied" shows on its card.
 const NOTE_S: f64 = 1.6;
 /// How long a resting card waits, with the pointer off it, no note on it and
-/// not open in the editor, before it closes itself while Labs › Auto-close
-/// screenshot cards is on: about as long as macOS's own floating thumbnail.
-const AUTO_CLOSE_S: f64 = 5.0;
+/// not open in the editor, before it closes itself while auto-close is on: long enough to come back to a shot, short enough
+/// that cards don't pile up in the corner.
+const AUTO_CLOSE_S: f64 = 30.0;
 /// The recording pill's height, inside the card's bottom-left corner.
 const PILL_H: f32 = 24.0;
 
@@ -644,8 +645,9 @@ fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
     step(s, now, tx, crate::labs::screenshot_auto_close())
 }
 
-/// One poll of the cards at `now`; `auto_close` is Labs › Auto-close
-/// screenshot cards, read each poll so turning it off keeps every card.
+/// One poll of the cards at `now`; `auto_close` is
+/// `labs::screenshot_auto_close`, read each poll so turning it off keeps
+/// every card.
 fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;
     let dt = flight::tick(&mut s.stepped, now);

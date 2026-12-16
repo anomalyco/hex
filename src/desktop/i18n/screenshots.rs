@@ -392,7 +392,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("No image on clipboard", ["Brak obrazu w schowku", "剪贴板中没有图片", "クリップボードに画像がありません", "Kein Bild in der Zwischenablage", "No hay ninguna imagen en el portapapeles", "У буфері обміну немає зображення"]),
     ("Couldn't paste image", ["Nie udało się wkleić obrazu", "无法粘贴图片", "画像を貼り付けられませんでした", "Bild konnte nicht eingefügt werden", "No se pudo pegar la imagen", "Не вдалося вставити зображення"]),
     ("Auto-close screenshot cards", ["Automatycznie zamykaj karty zrzutów ekranu", "自动关闭截图卡片", "スクリーンショットのカードを自動で閉じる", "Bildschirmfoto-Karten automatisch schließen", "Cerrar automáticamente las tarjetas de capturas", "Автоматично закривати картки знімків екрана"]),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", ["Zamyka każdą kartę zrzutu w rogu po pięciu sekundach, chyba że wskaźnik jest na niej", "角落里的每张截图卡片在五秒后自动关闭，除非指针停在上面", "隅のスクリーンショットのカードを、ポインタが乗っていなければ5秒後に自動で閉じます", "Schließt jede Bildschirmfoto-Karte in der Ecke nach fünf Sekunden von selbst, außer der Zeiger liegt darauf", "Cierra cada tarjeta de captura de la esquina a los cinco segundos, salvo que el puntero esté sobre ella", "Закриває кожну картку знімка в куті через п’ять секунд, якщо на ній немає вказівника"]),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", ["Zamyka każdą kartę zrzutu w rogu po 30 sekundach, chyba że wskaźnik jest na niej", "角落里的每张截图卡片在 30 秒后自动关闭，除非指针停在上面", "隅のスクリーンショットのカードを、ポインタが乗っていなければ30秒後に自動で閉じます", "Schließt jede Bildschirmfoto-Karte in der Ecke nach 30 Sekunden von selbst, außer der Zeiger liegt darauf", "Cierra cada tarjeta de captura de la esquina a los 30 segundos, salvo que el puntero esté sobre ella", "Закриває кожну картку знімка в куті через 30 секунд, якщо на ній немає вказівника"]),
 ];
 
 #[rustfmt::skip]
@@ -427,7 +427,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("No image on clipboard", "Aucune image dans le presse-papiers"),
     ("Couldn't paste image", "Impossible de coller l’image"),
     ("Auto-close screenshot cards", "Fermer automatiquement les vignettes de capture"),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Ferme chaque vignette de capture dans le coin au bout de cinq secondes, sauf si le pointeur est dessus"),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", "Ferme chaque vignette de capture dans le coin au bout de 30 secondes, sauf si le pointeur est dessus"),
     ("Windows wants your OK in Startup Apps first.", "Windows veut d'abord votre accord dans Applications au démarrage."),
 ];
 
@@ -463,7 +463,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("No image on clipboard", "Nenhuma imagem na área de transferência"),
     ("Couldn't paste image", "Não foi possível colar a imagem"),
     ("Auto-close screenshot cards", "Fechar cartões de captura automaticamente"),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Fecha cada cartão de captura no canto após cinco segundos, a menos que o ponteiro esteja sobre ele"),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", "Fecha cada cartão de captura no canto após 30 segundos, a menos que o ponteiro esteja sobre ele"),
     ("Windows wants your OK in Startup Apps first.", "O Windows quer seu OK primeiro em Aplicativos de inicialização."),
 ];
 
@@ -499,7 +499,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("No image on clipboard", "В буфере обмена нет изображения"),
     ("Couldn't paste image", "Не удалось вставить изображение"),
     ("Auto-close screenshot cards", "Автоматически закрывать карточки снимков"),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Закрывает каждую карточку снимка в углу через пять секунд, если на ней нет указателя"),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", "Закрывает каждую карточку снимка в углу через 30 секунд, если на ней нет указателя"),
     ("Windows wants your OK in Startup Apps first.", "Windows сначала хочет вашего согласия в Приложениях автозагрузки."),
 ];
 
@@ -536,7 +536,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("No image on clipboard", "Nincs kép a vágólapon"),
     ("Couldn't paste image", "Nem sikerült beilleszteni a képet"),
     ("Auto-close screenshot cards", "Képernyőkép-kártyák automatikus bezárása"),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Öt másodperc után bezárja a sarokban lévő képernyőkép-kártyákat, hacsak nincs rajtuk a mutató"),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", "30 másodperc után bezárja a sarokban lévő képernyőkép-kártyákat, hacsak nincs rajtuk a mutató"),
     ("Windows wants your OK in Startup Apps first.", "A Windows előbb az Ön jóváhagyását kéri az Indítópult alkalmazásoknál."),
 ];
 
@@ -572,6 +572,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("No image on clipboard", "Panoda görüntü yok"),
     ("Couldn't paste image", "Görüntü yapıştırılamadı"),
     ("Auto-close screenshot cards", "Ekran görüntüsü kartlarını otomatik kapat"),
-    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Köşedeki her ekran görüntüsü kartını, işaretçi üzerinde değilse beş saniye sonra kendiliğinden kapatır"),
+    ("Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it", "Köşedeki her ekran görüntüsü kartını, işaretçi üzerinde değilse 30 saniye sonra kendiliğinden kapatır"),
     ("Windows wants your OK in Startup Apps first.", "Windows önce Başlangıç Uygulamaları'nda onayınızı istiyor."),
 ];

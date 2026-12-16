@@ -432,7 +432,7 @@ impl Feature {
                 "Record an area, a window or an entire screen with optional audio"
             }
             Self::ScreenshotAutoClose => {
-                "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
+                "Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
