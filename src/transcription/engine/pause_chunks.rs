@@ -389,9 +389,11 @@ pub(super) fn take_usable(
 /// Whether a pause chunk or the tail after the last one goes to the decoder.
 /// The speech detector alone misses short, soft last words ("they can't
 /// be", "way too token heavy") on a few hundred milliseconds of audio, and a
-/// skipped tail drops them from the dictation. Audio with any frame at
-/// speech level is decoded; only a piece that is quiet by both measures is
-/// skipped. `unheard` is [`detector_heard_nothing`] for the same samples.
+/// skipped tail drops them from the dictation. Audio with a voiced run at
+/// speech level ([`VOICED_RUN_FRAMES`]) is decoded; only a piece that is
+/// quiet by both measures is skipped. A key click in a quiet room lasts a
+/// frame or two, and decoding it alone lets Whisper invent text (#4097).
+/// `unheard` is [`detector_heard_nothing`] for the same samples.
 fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
     !unheard || speech_level(samples)
 }
@@ -413,14 +415,24 @@ pub(super) fn drop_silence_phrase(unheard: bool, text: String) -> String {
     }
 }
 
-/// Whether any frame rises to speech over the piece's own noise floor.
+/// Consecutive 20 ms speech-level frames (100 ms) a piece the detector heard
+/// nothing in needs before it is decoded: shorter than a spoken syllable,
+/// longer than a key click.
+const VOICED_RUN_FRAMES: usize = 5;
+
+/// Whether a run of [`VOICED_RUN_FRAMES`] frames rises to speech over the
+/// piece's own noise floor.
 fn speech_level(samples: &[f32]) -> bool {
     let mut frames = SpeechFrames::default();
-    samples
-        .as_chunks::<FRAME_SAMPLES>()
-        .0
-        .iter()
-        .any(|frame| frames.classify(frame).speech)
+    let mut run = 0;
+    samples.as_chunks::<FRAME_SAMPLES>().0.iter().any(|frame| {
+        run = if frames.classify(frame).speech {
+            run + 1
+        } else {
+            0
+        };
+        run >= VOICED_RUN_FRAMES
+    })
 }
 
 /// Trims excess leading silence before the first non-quiet frame down to
@@ -1383,6 +1395,13 @@ mod tests {
         assert!(worth_decoding_alone(&tail));
         // Room noise alone the detector hears nothing in stays skipped.
         assert!(!worth_decoding_alone(&noise(800, -60.0, &mut seed)));
+        // So does a key click or two in it (#4097).
+        let mut clicks = noise(300, -60.0, &mut seed);
+        for _ in 0..3 {
+            clicks.extend(noise(40, -30.0, &mut seed));
+            clicks.extend(noise(100, -60.0, &mut seed));
+        }
+        assert!(!worth_decoding_alone(&clicks));
         let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
         assert!(worth_decoding_alone(&noise(800, -60.0, &mut seed)));
     }
