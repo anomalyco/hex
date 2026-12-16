@@ -225,7 +225,7 @@ define_features! {
         "screenshots.quick_access",
         "screenshots.destination"
     ];
-    ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, MACOS, 20261215, extra: [
+    ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
         "screenshots.record_hotkey",
         "screenshots.scale_to_1x",
         "screenshots.max_resolution",
@@ -395,7 +395,7 @@ impl Feature {
                     false
                 }
             }
-            Self::ScreenRecording => cfg!(all(target_os = "macos", hex_capture)),
+            Self::ScreenRecording => cfg!(hex_capture),
             _ => self.oses().contains(&Os::CURRENT),
         }
     }

@@ -358,8 +358,8 @@ pub struct LabsSettings {
     /// shortcut and folder are `screenshots.*`.
     pub screenshots: bool,
     /// Records the screen independently of Annotate and Screenshots, with its
-    /// own shortcut, settings and start/stop flow (macOS; Labs › Screen
-    /// recording).
+    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
+    /// capture builds; Labs › Screen recording).
     pub screen_recording: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).

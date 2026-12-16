@@ -178,7 +178,7 @@ mod tests {
         let mut rt = recording();
         assert!(rt.find("record-save-file").is_some());
         assert!(rt.find("screenshot-corner").is_some());
-        assert!(recording_terms(String::new()).contains("clipboard"));
+        assert!(crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         assert!(
             !microphones(&rt.state)
                 .iter()
@@ -233,7 +233,7 @@ mod tests {
             assert!(rt.find(key).is_none(), "{key}");
         }
         assert!(rt.find("choose-recording-folder").is_some());
-        assert!(!recording_terms(String::new()).contains("clipboard"));
+        assert!(!crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         pick(&mut rt, MIC, RECORD_MICROPHONE_NONE);
         tap(&mut rt, "record-system-audio");
         let s = &rt.state.settings.screenshots;

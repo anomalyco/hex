@@ -14,8 +14,9 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     optional(
         "screenshots.record_hotkey",
         Kind::Shortcut(HotkeySlot::ScreenshotRecord),
-        "Labs: starts or stops a screen recording; command+shift+5 by default, none turns \
-         it off (macOS, with labs.screen_recording, independent of Annotate and Screenshots)",
+        "Labs: starts or stops a screen recording; command+shift+5 by default on macOS and \
+         unbound by default on Windows and Linux, none turns it off (with \
+         labs.screen_recording, independent of Annotate and Screenshots)",
     ),
     Key {
         key: "screenshots.text_hotkey",
@@ -52,7 +53,8 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     optional(
         "screenshots.folder",
         Kind::Path,
-        "Labs: folder screenshots are saved to; none uses ~/Pictures/Hex (macOS)",
+        "Labs: folder screenshots and screen recordings are saved to; none uses ~/Pictures/Hex \
+         (macOS, Windows, Linux)",
     ),
     key(
         "screenshots.scale_to_1x",
@@ -106,7 +108,7 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "screenshots.record_microphone",
         Kind::Text,
         "Labs: the microphone a screen recording keeps: none, default (the one dictation \
-         uses, the default), or an input device's name (macOS)",
+         uses, the default), or on macOS an input device's name (macOS, Windows, Linux)",
     ),
     key(
         "screenshots.record_system_audio",
@@ -212,7 +214,8 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     dev(
         "screenshots.record_save_file",
         Kind::Bool,
-        "Save a recording as a movie file in screenshots.folder; on by default (macOS, dev builds)",
+        "Save a recording as a movie file in screenshots.folder; on by default and required on \
+         Windows and Linux (macOS, Windows, Linux, dev builds)",
     ),
     dev(
         "screenshots.record_quick_access",
@@ -222,7 +225,8 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     dev(
         "screenshots.record_copy_file",
         Kind::Bool,
-        "Copy a recording's movie file when it finishes; off by default (macOS, dev builds)",
+        "Copy a recording's movie file when it finishes; off by default (macOS, Windows, Linux, \
+         dev builds)",
     ),
     dev(
         "screenshots.record_open_editor",

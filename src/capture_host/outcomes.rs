@@ -230,7 +230,6 @@ impl Feed {
 pub(super) static FEED: Feed = Feed::new();
 
 /// The current capture snapshot.
-#[cfg(target_os = "macos")]
 pub fn snapshot() -> CaptureSnapshot {
     FEED.snapshot()
 }

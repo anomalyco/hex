@@ -12,6 +12,8 @@ mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
 mod keys;
+#[cfg(hex_capture)]
+pub(super) mod recording;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(super) mod screenshots;
 mod signature;
@@ -123,6 +125,8 @@ pub(super) enum Tab {
 /// What the Labs store shows: its search, tab, and chip.
 #[derive(Default)]
 pub(super) struct Store {
+    #[cfg(hex_capture)]
+    recording: recording::State,
     pub(super) search: TextEdit,
     pub(super) tab: Tab,
     /// The chip selected: only this group's labs show.
@@ -556,12 +560,16 @@ pub(super) struct SearchEntry {
 }
 
 pub(super) fn search_entries(ui: &Ui) -> impl Iterator<Item = SearchEntry> {
-    find_cards(ui).map(|row| SearchEntry::from(&row))
+    find_cards(ui).map(move |row| SearchEntry::for_card(&row, ui.platform.caps.recording_options))
 }
 
-impl From<&Row> for SearchEntry {
-    fn from(row: &Row) -> Self {
+impl SearchEntry {
+    fn for_card(row: &Row, advanced: bool) -> Self {
         let (english, english_about) = match row.lab {
+            Lab::Feature(Feature::ScreenRecording) if !advanced => (
+                Feature::ScreenRecording.title(),
+                "Record the screen under the pointer",
+            ),
             Lab::Feature(feature) => (feature.title(), feature.summary()),
             #[cfg(hex_capture)]
             Lab::Annotate => (
@@ -570,11 +578,12 @@ impl From<&Row> for SearchEntry {
             ),
         };
         let about = row.about.clone();
-        #[cfg(all(target_os = "macos", hex_capture))]
+        #[cfg(hex_capture)]
         let about = match row.lab {
             Lab::Feature(Feature::ScreenRecording) => {
-                screenshots::recording_terms(about.into_owned()).into()
+                recording::terms(about.into_owned(), advanced).into()
             }
+            #[cfg(target_os = "macos")]
             Lab::Feature(Feature::Screenshots) if !row.on && crate::dev_build::is_dev_build() => {
                 format!(
                     "{} {} {} {} {} {} ocr pin markup desktop icons toolbar cursor shortcut",
@@ -633,6 +642,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
                 && Feature::UnifiedCapture.card_owner() == feature
             {
                 tr("Use unified capture to take screenshots or copy text").into()
+            } else if feature == Feature::ScreenRecording && !caps.recording_options {
+                tr("Record the screen under the pointer").into()
             } else {
                 tr(feature.summary()).into()
             },
@@ -836,8 +847,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
-            #[cfg(hex_capture)]
-            rows.push(row(Feature::ScreenRecording, Some(&CAMERA)));
             // Dev gathers the screenshot companions under the Screenshots
             // card; stable keeps a card for each.
             #[cfg(hex_capture)]
@@ -859,6 +868,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
                 rows.push(row(Feature::AnnotateArrowSuggestions, Some(&KEYBOARD)));
             }
         }
+    }
+    #[cfg(hex_capture)]
+    if Feature::ScreenRecording.on_this_os() {
+        rows.push(row(Feature::ScreenRecording, Some(&CAMERA)));
     }
     // The ISO section key, left of 1, may be a shortcut with no modifier
     // (Labs › § key alone, Linux and macOS).
@@ -1312,8 +1325,8 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         Lab::Feature(Feature::DropTranscribe) => Some(super::drop_transcribe::card(p)),
         #[cfg(all(target_os = "macos", hex_capture))]
         Lab::Feature(Feature::Screenshots) => Some(screenshots::body(ui, p)),
-        #[cfg(all(target_os = "macos", hex_capture))]
-        Lab::Feature(Feature::ScreenRecording) => Some(screenshots::recording_card(ui, p)),
+        #[cfg(hex_capture)]
+        Lab::Feature(Feature::ScreenRecording) => Some(recording::card(ui, p)),
         _ => None,
     }
 }

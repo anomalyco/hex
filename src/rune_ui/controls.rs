@@ -1222,7 +1222,7 @@ pub(super) fn button_enabled(
 }
 
 /// An icon-only Secondary button the height of [`button`].
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", hex_capture))]
 pub(super) fn icon_button(
     p: Paint,
     key: &str,

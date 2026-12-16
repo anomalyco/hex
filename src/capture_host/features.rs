@@ -138,9 +138,8 @@ impl CaptureHost {
         recording_staging_parent(support)
     }
 
-    /// Installs recording's idempotent staging sweep, called when recording
-    /// begins or after delivery keeps a failed staging bundle.
-    #[cfg(target_os = "macos")]
+    /// Installs the shared staging sweep, called when recording begins or
+    /// after delivery keeps a failed staging bundle, on every platform.
     pub(crate) fn set_recording_staging_hook(hook: fn()) {
         let _ = STAGING_SWEEP_HOOK.set(hook);
     }
@@ -153,7 +152,7 @@ impl CaptureHost {
 
     /// A fresh owner-only staging parent for screen recordings, apart from
     /// Annotate's captures folder; its `.clip-staging` leaf is bounded by
-    /// `screenshots::recording`'s abandoned-staging sweep after failed mux/save.
+    /// the shared `capture_host::staging` sweep after failed mux/save.
     pub(super) fn clip_staging_dir(&self) -> color_eyre::Result<PathBuf> {
         Self::nudge_recording_staging_sweep();
         if let Some(dir) = &self.captures_dir {

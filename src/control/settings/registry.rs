@@ -793,7 +793,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.screen_recording",
         Kind::Bool,
-        "Labs: record the screen with screenshots.record_hotkey, encoding and delivery settings, independent of Annotate and Screenshots (macOS)",
+        "Labs: record the screen with screenshots.record_hotkey and its delivery settings, independent of Annotate and Screenshots (macOS, Windows, Linux); encoding and system-audio options are macOS only",
     ),
     key(
         "labs.annotate_replay",

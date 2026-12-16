@@ -825,6 +825,154 @@ mod tests {
         assert_eq!(error.code, "shortcut-in-use");
     }
 
+    #[test]
+    #[cfg(hex_capture)]
+    fn screen_recording_shortcut_validation_and_capture_off_independence() {
+        let mut settings = AppSettings::default();
+        settings.capture.enabled = false;
+        settings.labs.screenshots = false;
+        settings.labs.screen_recording = true;
+        settings.screenshots.record_hotkey = None;
+
+        let change = apply(
+            &settings,
+            "screenshots.record_hotkey",
+            "control+shift+r",
+            &rules(),
+        )
+        .unwrap();
+        let record = change.settings.screenshots.record_hotkey.clone().unwrap();
+        assert_eq!(
+            change.settings.active_screenshot_record_hotkey(),
+            Some(&record)
+        );
+
+        // While Screen recording is on, Annotate cannot take the record chord.
+        let error = apply(
+            &change.settings,
+            "capture.hotkey",
+            &format_hotkey(&record),
+            &rules(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "shortcut-in-use");
+
+        // A record chord on Annotate's saved shortcut is allowed off macOS
+        // while Annotate is off, and is refused once Annotate is on.
+        let annotate_chord = HotkeyBinding {
+            modifiers: crate::app_settings::HotkeyModifiers {
+                option: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            key: Some(HotkeyKey {
+                code: u16::from(b's'),
+                label: "S".into(),
+            }),
+        };
+        let mut annotate_off = settings.clone();
+        annotate_off.capture.hotkey = annotate_chord.clone();
+        annotate_off.screenshots.record_hotkey = Some(annotate_chord.clone());
+        if cfg!(target_os = "macos") {
+            let error = apply(
+                &annotate_off,
+                "screenshots.record_hotkey",
+                &format_hotkey(&annotate_chord),
+                &rules(),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "shortcut-in-use");
+        } else {
+            assert_eq!(
+                annotate_off.active_screenshot_record_hotkey(),
+                Some(&annotate_chord)
+            );
+            let mut annotate_on = annotate_off.clone();
+            annotate_on.capture.enabled = true;
+            let error = apply(
+                &annotate_on,
+                "screenshots.record_hotkey",
+                &format_hotkey(&annotate_chord),
+                &rules(),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "shortcut-in-use");
+            assert_eq!(annotate_on.active_screenshot_record_hotkey(), None);
+        }
+
+        // With the Lab off, a saved record shortcut holds no key.
+        let mut off = change.settings;
+        off.labs.screen_recording = false;
+        assert!(!off.hotkey_in_use(HotkeySlot::Dictation, &record));
+        assert!(off.active_screenshot_record_hotkey().is_none());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn portable_recording_rejects_turning_save_off_and_keeps_the_lab_fixable() {
+        let settings = AppSettings::default();
+        let error = unavailable("screenshots.record_quick_access").expect("macOS only");
+        assert_eq!(error.code, "unsupported");
+
+        // Save off is refused even with Copy file and Quick access enabled.
+        let mut other_outputs = settings.clone();
+        other_outputs.screenshots.record_copy_file = true;
+        other_outputs.screenshots.record_quick_access = true;
+        let error = apply(
+            &other_outputs,
+            "screenshots.record_save_file",
+            "off",
+            &rules(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid-value");
+        assert!(
+            error.message.contains("needs Save file on"),
+            "{}",
+            error.message
+        );
+
+        // An imported save-off preference leaves the Lab visible and the
+        // shortcut inactive until Save is turned on to fix it.
+        let mut imported = settings;
+        imported.screenshots.record_save_file = false;
+        imported.labs.screenshots = false;
+        imported.labs.screen_recording = true;
+        imported.screenshots.record_hotkey =
+            Some(crate::app_settings::HotkeyBinding::screenshot_record_default());
+        assert!(imported.screen_recording_on());
+        assert!(imported.active_screenshot_record_hotkey().is_none());
+        let fixed = apply(&imported, "screenshots.record_save_file", "on", &rules()).unwrap();
+        assert!(fixed.settings.screenshots.record_save_file);
+        assert!(fixed.settings.active_screenshot_record_hotkey().is_some());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn portable_recording_microphone_accepts_none_or_default_and_rejects_devices() {
+        let settings = AppSettings::default();
+        for (raw, expected) in [
+            ("none", crate::app_settings::RECORD_MICROPHONE_NONE),
+            ("default", crate::app_settings::RECORD_MICROPHONE_DEFAULT),
+        ] {
+            let change = apply(&settings, "screenshots.record_microphone", raw, &rules()).unwrap();
+            assert_eq!(change.settings.screenshots.record_microphone, expected);
+        }
+        let error = apply(
+            &settings,
+            "screenshots.record_microphone",
+            "USB Microphone",
+            &rules(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid-value");
+        assert!(
+            error.message.contains("dictation microphone or none"),
+            "{}",
+            error.message
+        );
+    }
+
     fn rules() -> ShortcutRules {
         ShortcutRules {
             key_named: |name| match name.to_ascii_lowercase().as_str() {
@@ -1195,7 +1343,6 @@ mod tests {
             ("screenshots.save_file", "off", false),
             ("screenshots.copy_file", "off", false),
             ("screenshots.quick_access", "off", false),
-            ("screenshots.record_save_file", "off", false),
             ("screenshots.record_quick_access", "off", false),
             ("screenshots.record_copy_file", "on", true),
             ("screenshots.record_open_editor", "on", true),
@@ -1207,6 +1354,11 @@ mod tests {
                 Some(&Value::Bool(expected)),
                 "{name}"
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let change = apply(&settings, "screenshots.record_save_file", "off", &rules()).unwrap();
+            assert!(!change.settings.screenshots.record_save_file);
         }
 
         for raw in ["1", "3", "7", "30"] {
@@ -1294,7 +1446,8 @@ mod tests {
 
         let recording = apply(&settings, "labs.screen_recording", "on", &rules()).unwrap();
         assert!(recording.settings.labs.screen_recording);
-        assert!(recording.settings.screenshots.record_hotkey.is_some());
+        let has_record_default = recording.settings.screenshots.record_hotkey.is_some();
+        assert_eq!(has_record_default, cfg!(target_os = "macos"));
         assert!(!recording.settings.labs.screenshots);
         #[cfg(hex_capture)]
         assert!(!recording.settings.capture_on());

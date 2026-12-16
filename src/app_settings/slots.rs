@@ -34,7 +34,8 @@ pub enum HotkeySlot {
     Cancel,
     /// Labs › Screenshots (macOS).
     Screenshot,
-    /// Labs › Screen recording's record shortcut (macOS, independent Lab).
+    /// Labs › Screen recording's record shortcut (capture builds, independent
+    /// Lab).
     ScreenshotRecord,
     /// Labs › Screenshots' text shortcut (macOS, dev builds).
     ScreenshotText,
@@ -232,10 +233,9 @@ impl HotkeySlot {
             clear: None,
             // The independent Screen recording Lab owns the record shortcut:
             // while it is on it reserves against every other active shortcut,
-            // including Annotate's capture shortcuts; while off it holds no
-            // key against other shortcuts (Annotate's own slots still count it
-            // against the record shortcut itself on macOS).
-            reserved_against: |s, _| cfg!(target_os = "macos") && s.screen_recording_on(),
+            // including Annotate's active capture shortcuts; while off it
+            // holds no key against other shortcuts.
+            reserved_against: |s, _| s.screen_recording_on(),
         },
         SlotDescriptor {
             slot: Self::ScreenshotText,
@@ -416,8 +416,9 @@ impl AppSettings {
     /// other slot reserved against `slot` (each active Labs › More dictation
     /// shortcuts row included). The two capture shortcuts never share a key,
     /// on or off, since turning captures on can't pull them apart. A saved
-    /// Screenshots record shortcut and Annotate's capture shortcuts never
-    /// share a key while the Lab is on, whether Annotate is on or off.
+    /// Screenshots record shortcut never shares a key with Annotate's active
+    /// capture shortcuts, and on macOS it never shares one with Annotate's
+    /// saved capture shortcuts either, whether the Lab or Annotate is on.
     /// Screenshots' text shortcut never holds a key against another
     /// shortcut: a saved one wins and the text shortcut waits for a free
     /// key.

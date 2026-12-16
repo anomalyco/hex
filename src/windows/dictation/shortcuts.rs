@@ -67,6 +67,7 @@ pub(super) struct Shortcuts {
     pub(super) second_dictation_hotkey: Option<WindowsHotkey>,
     pub(super) model_switch_hotkey: Option<WindowsHotkey>,
     pub(super) meeting_hotkey: Option<WindowsHotkey>,
+    pub(super) screen_recording_hotkey: Option<WindowsHotkey>,
     pub(super) annotate_hotkey: Option<WindowsHotkey>,
     pub(super) cancel_hotkey: Option<WindowsHotkey>,
     pub(super) cancel_any_mode: bool,
@@ -88,6 +89,7 @@ impl Shortcuts {
             second_dictation_hotkey: config.second_dictation_hotkey.clone(),
             model_switch_hotkey: config.model_switch_hotkey.clone(),
             meeting_hotkey: config.meeting_hotkey.clone(),
+            screen_recording_hotkey: config.screen_recording_hotkey.clone(),
             annotate_hotkey: config.annotate_hotkey.clone(),
             cancel_hotkey: config.cancel_hotkey.clone(),
             cancel_any_mode: config.cancel_any_mode,
@@ -110,6 +112,7 @@ impl Shortcuts {
             self.second_dictation_hotkey.clone(),
             self.model_switch_hotkey.clone(),
             self.meeting_hotkey.clone(),
+            self.screen_recording_hotkey.clone(),
             self.annotate_hotkey.clone(),
             self.cancel_hotkey.clone(),
             self.cancel_any_mode,
@@ -118,5 +121,47 @@ impl Shortcuts {
             self.shortcut_mode,
             self.share_dictation_shortcut,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_settings::{AppSettings, HotkeyBinding, ScreenshotSettings};
+    use crate::windows::dictation::WindowsDictationConfig;
+    use crate::windows::input::WindowsHotkey;
+
+    #[test]
+    fn screen_recording_registers_only_while_its_lab_is_on() {
+        let binding = HotkeyBinding::screenshot_record_default();
+        let mut settings = AppSettings {
+            screenshots: ScreenshotSettings {
+                record_hotkey: Some(binding.clone()),
+                ..ScreenshotSettings::default()
+            },
+            ..AppSettings::default()
+        };
+        let registered = |settings: &AppSettings| {
+            Shortcuts::from_config(&WindowsDictationConfig::from_settings(settings))
+                .screen_recording_hotkey
+                .clone()
+        };
+
+        settings.labs.screen_recording = false;
+        settings.labs.screenshots = true;
+        settings.capture.enabled = true;
+        assert!(
+            registered(&settings).is_none(),
+            "the lab off registers nothing, even with Annotate and Screenshots on"
+        );
+
+        // Independent of Annotate and Labs › Screenshots.
+        settings.labs.screen_recording = true;
+        settings.labs.screenshots = false;
+        settings.capture.enabled = false;
+        assert_eq!(registered(&settings), Some(WindowsHotkey::from(&binding)));
+
+        settings.labs.screen_recording = false;
+        assert!(registered(&settings).is_none());
     }
 }

@@ -114,6 +114,21 @@ it pastes.
   If saving or combining audio and video fails, Hex keeps the private
   recording bundle for recovery. It checks for bundles older than 24 hours
   at startup and hourly while any remain.
+- On Windows and Linux, turn on Labs › Screen recording (off by default) to
+  record independently of Annotate and Screenshots. Use **Start recording**
+  and **Stop recording** on the Lab card, or assign a shortcut in the Lab;
+  the shortcut starts unbound. On Windows, and on Linux under X11, Hex
+  records the display under the pointer; on Wayland it goes through the
+  desktop's ScreenCast portal to choose a screen. Hex saves the recording as
+  an MP4 in **Saves to** (default `<Pictures>/Hex`). **Microphone** offers
+  **None** or **Same as dictation**; with a microphone, Hex adds the audio
+  to the MP4 as AAC when it can and otherwise saves a matching `.wav`
+  file beside the MP4. In dev builds, **Copy file** copies the saved MP4 to
+  the clipboard after saving; saving is required. Windows and Linux have no
+  quick-access cards, video editor, encoding settings, or computer audio.
+  If saving or adding audio fails, Hex keeps the private recording bundle
+  for recovery; bundles older than 24 hours are removed at startup and
+  hourly while any remain.
 - To copy text in a macOS dev build, press ⌘⇧2 or choose **Text** in
   the picker, then drag across the text. Apple Vision recognizes it on
   your Mac without a separate installation. Hex copies the text without

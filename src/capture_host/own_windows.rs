@@ -100,6 +100,7 @@ static ALWAYS_EXCLUDED: LazyLock<Arc<Mutex<Vec<u32>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
 /// Replaces a pin-exclusion list with exactly `pins`, clearing closed pins.
+#[cfg(any(test, target_os = "macos"))]
 pub(super) fn set_excluded(target: &Mutex<Vec<u32>>, pins: Vec<u32>) {
     *target.lock().unwrap_or_else(|error| error.into_inner()) = pins;
 }

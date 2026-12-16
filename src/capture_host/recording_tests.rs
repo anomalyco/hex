@@ -26,6 +26,38 @@ fn feature_off(reply: ControlReply) -> bool {
     matches!(reply, ControlReply::Error { code, .. } if code == "feature-off")
 }
 
+fn recording_snapshot(clip: bool) -> CaptureSnapshot {
+    CaptureSnapshot {
+        generation: 1,
+        recording: Some(RecordingCapture {
+            bundle: PathBuf::from("/tmp/record.scrawl"),
+            since: CaptureInstant::now(),
+            screen: true,
+            target: TargetKind::Pointer,
+            worked: false,
+            clip,
+        }),
+        finishing: Vec::new(),
+        last: None,
+        phone: None,
+    }
+}
+
+#[test]
+fn recording_toggle_stops_a_clip_but_leaves_annotate_alone() {
+    assert!(matches!(
+        recording_toggle_control(&CaptureSnapshot::default()),
+        Some(CaptureControl::Command(CaptureCommand::Clip(
+            CaptureTarget::Pointer
+        )))
+    ));
+    assert!(matches!(
+        recording_toggle_control(&recording_snapshot(true)),
+        Some(CaptureControl::Scrawl(ScrawlCaptureAction::Stop))
+    ));
+    assert!(recording_toggle_control(&recording_snapshot(false)).is_none());
+}
+
 #[test]
 fn pinned_windows_replace_and_clear_always_excluded_ids() {
     use super::own_windows::set_excluded;
@@ -230,6 +262,91 @@ fn toggle_stops_an_active_clip_without_starting_a_second_recorder() {
     assert_eq!(last.stage, "done");
     assert_eq!(engine.starts.lock().unwrap().len(), 1, "no second recorder");
     host.shutdown(&audio);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn turning_off_annotate_keeps_a_clip_and_stops_its_services() {
+    let dir = temp_dir("clip-annotate-off");
+    let audio = FakeTimeline::default();
+    let engine = FakeEngine::new(Arc::new(FakeTranscriber));
+    let mut host = with_features(
+        engine.clone(),
+        &dir,
+        Features {
+            annotate: true,
+            recording: true,
+        },
+    );
+    assert!(host.routes.is_some());
+    let bundle = report(host.command(CaptureCommand::Clip(CaptureTarget::Pointer), &audio))
+        .bundle
+        .unwrap();
+    host.set_features(
+        Features {
+            annotate: false,
+            recording: true,
+        },
+        &audio,
+    );
+    host.sync_annotate_services().unwrap();
+    assert!(host.active.is_some(), "the clip keeps recording");
+    assert!(host.routes.is_none(), "Annotate routing stops");
+    assert!(host.retention.is_none(), "Annotate retention stays off");
+    audio.feed(
+        160,
+        host.active.as_ref().unwrap().t0 + Duration::from_millis(10),
+    );
+    assert!(report(host.control(ScrawlCaptureAction::Stop, &audio)).changed);
+    let last = wait_for_last(&mut host, &audio, &bundle, true);
+    assert_eq!(last.stage, "done");
+    assert!(
+        lock(&host.outcomes)
+            .last
+            .as_ref()
+            .is_some_and(|last| last.route.is_none()),
+        "a clip written after Annotate turns off stays unrouted"
+    );
+    host.shutdown(&audio);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn recording_only_clips_cancel_and_shut_down_cleanly() {
+    let dir = temp_dir("clip-cancel");
+    let audio = FakeTimeline::default();
+    let engine = FakeEngine::new(Arc::new(FakeTranscriber));
+    let mut host = with_features(
+        engine.clone(),
+        &dir,
+        Features {
+            annotate: false,
+            recording: true,
+        },
+    );
+    let first = report(host.command(CaptureCommand::Clip(CaptureTarget::Pointer), &audio))
+        .bundle
+        .unwrap();
+    assert!(first.exists());
+    assert!(report(host.control(ScrawlCaptureAction::Cancel, &audio)).changed);
+    let cancelled = wait_for_last(&mut host, &audio, &first, true);
+    assert_eq!(cancelled.stage, "cancelled");
+    assert!(!first.exists());
+    let second = report(host.command(CaptureCommand::Clip(CaptureTarget::Pointer), &audio))
+        .bundle
+        .unwrap();
+    assert!(second.exists());
+    host.shutdown(&audio);
+    assert!(!second.exists());
+    assert_eq!(engine.starts.lock().unwrap().len(), 2);
+    assert!(
+        lock(&host.outcomes)
+            .last
+            .as_ref()
+            .is_some_and(|last| last.bundle == second
+                && last.stage == scrawl_capture::capture::Stage::Cancelled),
+        "shutdown cancels the clip and settles it"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

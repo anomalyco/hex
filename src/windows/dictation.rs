@@ -126,6 +126,9 @@ pub struct WindowsDictationConfig {
     pub model_switch_hotkey: Option<WindowsHotkey>,
     /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
     pub meeting_hotkey: Option<WindowsHotkey>,
+    /// Labs › Screen recording shortcut, while its Lab is on and it is bound:
+    /// toggles the standalone recording, independent of Annotate.
+    pub screen_recording_hotkey: Option<WindowsHotkey>,
     /// The Annotate key, while Annotate is on.
     pub annotate_hotkey: Option<WindowsHotkey>,
     /// The cancel shortcut; none in Hold mode without Labs › Cancel in any
@@ -195,6 +198,13 @@ impl WindowsDictationConfig {
                 .active_model_switch_hotkey()
                 .map(WindowsHotkey::from),
             meeting_hotkey: settings.active_meeting_hotkey().map(WindowsHotkey::from),
+            screen_recording_hotkey: if settings.screen_recording_on() {
+                settings
+                    .active_screenshot_record_hotkey()
+                    .map(WindowsHotkey::from)
+            } else {
+                None
+            },
             annotate_hotkey: settings
                 .capture_on()
                 .then(|| WindowsHotkey::from(&settings.capture.hotkey)),
@@ -859,6 +869,11 @@ pub fn run(
                 }
                 HotkeyAction::Meeting => {
                     crate::meeting::toggle_from_shortcut();
+                }
+                HotkeyAction::ScreenRecording => {
+                    if crate::app_settings::screen_recording_on() {
+                        let _ = crate::capture_host::toggle_screen_recording();
+                    }
                 }
                 HotkeyAction::PasteLast if phase.is_idle() => {
                     submit_paste_last(

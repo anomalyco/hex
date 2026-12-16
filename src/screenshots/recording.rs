@@ -12,10 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use super::after_capture::{self, MoviePlan, MoviePoster, MovieWrite};
+use crate::capture_host::staging;
 use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
-
-mod staging;
 
 /// Startup cleanup hook for `screenshots.rs` (next to
 /// `artifact::reconcile_startup()`): bounds abandoned failed recording
@@ -60,7 +59,7 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     let plan = MoviePlan::from_settings(&settings);
     anyhow::ensure!(plan.any_action(), "no recording output is enabled");
     let save_requested = plan.save;
-    let staging = is_clip_staging(bundle);
+    let in_staging = staging::is_clip_staging(bundle);
     let sound = sound(bundle);
     // Read the recorded area before possibly cleaning up the staging bundle.
     let (display_id, screen, capture) = recorded_area(bundle);
@@ -117,12 +116,12 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         );
     }
     let remove_staging = staging_can_be_removed(
-        staging,
+        in_staging,
         save_requested,
         report.export.is_some(),
         report.mux_failed,
     );
-    if remove_staging && std::fs::remove_dir_all(bundle).is_err() {
+    if remove_staging && staging::remove_staging_bundle(bundle).is_err() {
         tracing::warn!(
             artifact = %report.artifact_id,
             code = "staging_cleanup_failed",
@@ -133,19 +132,10 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         artifact = %report.artifact_id,
         saved = report.export.is_some(),
         mux_failed = report.mux_failed,
-        staging_kept = staging && !remove_staging,
+        staging_kept = in_staging && !remove_staging,
         "recording delivered"
     );
     Ok(())
-}
-
-/// Whether `bundle` is Annotate's staging package rather than a durable
-/// Annotate capture. Only staging is ever removed here.
-fn is_clip_staging(bundle: &Path) -> bool {
-    bundle
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .is_some_and(|name| name == ".clip-staging")
 }
 
 /// The staging bundle holds the original movie and its separate audio tracks.
@@ -370,17 +360,6 @@ mod tests {
         assert!(staging_can_be_removed(true, false, false, false));
         assert!(staging_can_be_removed(true, true, true, false));
         assert!(!staging_can_be_removed(false, true, true, false));
-    }
-
-    #[test]
-    fn only_a_clip_staging_parent_is_treated_as_staging() {
-        assert!(is_clip_staging(Path::new(
-            "annotations/.clip-staging/recording"
-        )));
-        assert!(!is_clip_staging(Path::new(
-            "annotations/125000.hexannotation"
-        )));
-        assert!(!is_clip_staging(Path::new("recording")));
     }
 
     #[test]

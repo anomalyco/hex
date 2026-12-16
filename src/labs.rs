@@ -1188,6 +1188,7 @@ mod tests {
             opencode_in_wsl: true,
             typed_text: true,
             live_text: true,
+            screen_recording: true,
             ..LabsSettings::default()
         };
         let bank = encode(&labs);
@@ -1201,6 +1202,7 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
+        assert_eq!(bank.is_on(Feature::ScreenRecording), cfg!(hex_capture));
     }
 
     #[test]
@@ -1389,12 +1391,9 @@ mod tests {
         assert_eq!(feature.settings_key(), "labs.screen_recording");
         assert_eq!(feature.group(), Group::Annotate);
         assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
         assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(all(target_os = "macos", hex_capture))
-        );
+        assert_eq!(feature.on_this_os(), cfg!(hex_capture));
         assert_eq!(feature.added(), 20261215);
         assert_eq!(
             feature.extra_settings_keys().len(),
@@ -1408,10 +1407,7 @@ mod tests {
             screenshots: false,
             ..base.clone()
         });
-        assert_eq!(
-            screen_recording(),
-            cfg!(all(target_os = "macos", hex_capture))
-        );
+        assert_eq!(screen_recording(), cfg!(hex_capture));
         assert!(!screenshots());
         apply(&base);
         assert!(!screen_recording());

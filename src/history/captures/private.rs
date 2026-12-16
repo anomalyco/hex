@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(ArchiveRetention::from_days(7), ArchiveRetention::Week);
         assert_eq!(ArchiveRetention::from_days(30), ArchiveRetention::Month);
         assert_eq!(ArchiveRetention::from_days(99), ArchiveRetention::Week);
-        assert_eq!(ArchivePolicy::default().enabled, false);
+        assert!(!ArchivePolicy::default().enabled);
         assert_eq!(ArchivePolicy::default().days, 7);
     }
 

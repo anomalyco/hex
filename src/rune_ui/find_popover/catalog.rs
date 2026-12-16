@@ -961,3 +961,33 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
         Feature::ScreenRecording.audience().reaches(false)
     );
 }
+
+#[cfg(all(test, hex_capture))]
+#[test]
+fn portable_recording_search_only_names_supported_controls() {
+    use crate::rune_ui::accessibility_tests::runtime;
+    let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
+    for scene in ["linux-labs-recording", "windows-labs-recording"] {
+        let mut rt = runtime(scene);
+        for enabled in [false, true] {
+            rt.state.settings.labs.screen_recording = enabled;
+            let all = entries(&rt.state);
+            let entry = all
+                .iter()
+                .find(|entry| entry.link == link)
+                .expect("recording card");
+            for query in [
+                "record screen",
+                "recording shortcut",
+                "recording folder",
+                "recording microphone",
+                "stop recording",
+            ] {
+                assert!(rank::hit(entry, query).is_some(), "{scene}: {query}");
+            }
+            for query in ["codec", "video editor", "retina"] {
+                assert!(rank::hit(entry, query).is_none(), "{scene}: {query}");
+            }
+        }
+    }
+}

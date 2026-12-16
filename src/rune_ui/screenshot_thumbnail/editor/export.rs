@@ -628,7 +628,11 @@ mod tests {
         assert_eq!((shot.size, shot.scale), ([8, 2], 2.0));
         assert_eq!(shot.rgba.len(), 8 * 2 * 4);
         assert!(
-            shot.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255),
+            shot.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
             "the JPEG has no transparency"
         );
     }

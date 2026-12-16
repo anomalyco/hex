@@ -726,6 +726,7 @@ mod tests {
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
+        include_str!("../rune_ui/labs/recording.rs"),
         include_str!("../rune_ui/labs/screenshots/actions.rs"),
         include_str!("../rune_ui/labs/screenshots/history.rs"),
         include_str!("../rune_ui/labs/screenshots/stills.rs"),

@@ -86,11 +86,14 @@ pub(crate) use microphone::recording_level;
 #[cfg(target_os = "macos")]
 pub(crate) mod paste_source;
 mod permissions;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod portable_delivery;
 mod replay;
 pub(crate) mod routing;
 #[cfg(target_os = "macos")]
 mod screen_access;
 mod sink;
+pub(crate) mod staging;
 mod timeline;
 mod wav_file;
 mod words;
@@ -108,7 +111,6 @@ pub use drawing::{
 };
 #[cfg(test)]
 use outcomes::Feed;
-#[cfg(target_os = "macos")]
 pub use outcomes::snapshot;
 use outcomes::{CaptureEnd, LIVE_OUTCOMES, Outcomes, SharedOutcomes, lock};
 pub use outcomes::{CaptureSnapshot, SettledCapture, watch};
@@ -338,8 +340,8 @@ pub enum CaptureCommand {
     /// Starts an Annotate capture triggered by holding Shift in Labs › Unified capture.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     StartShift(CaptureTarget),
-    /// Labs › Screenshots' recording: goes to [`on_clip_written`] instead of clipboard/router.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A screen recording: delivered to the screenshots card on macOS or
+    /// `portable_delivery::written` elsewhere, never copied or routed.
     Clip(CaptureTarget),
     /// Looks for a cabled iPhone off the listener's thread ([`CaptureSnapshot::phone`]).
     FindPhone,
@@ -978,6 +980,8 @@ impl CaptureHost {
         engine: Option<Arc<TranscriptionEngine>>,
         environment: &Environment,
     ) -> Option<Self> {
+        #[cfg(not(target_os = "macos"))]
+        staging::startup();
         let features = Features::current();
         if !features.any() {
             return None;
@@ -1402,6 +1406,13 @@ impl CaptureHost {
             CaptureCommand::Clip(target) => {
                 if let Err(reply) = self.require_recording() {
                     return reply;
+                }
+                #[cfg(not(target_os = "macos"))]
+                if !crate::app_settings::screenshot_settings().record_save_file {
+                    return ControlReply::error(
+                        "disabled",
+                        "Enable Save file to record the screen",
+                    );
                 }
                 self.begin(now, audio, target, None, true, false)
             }
@@ -2332,6 +2343,36 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
     receive
 }
 
+/// Toggles independent screen recording from any thread: stops an active
+/// recording clip, or starts one on the display under the pointer. An
+/// Annotate capture or replay is refused rather than stopped, and the
+/// recording feature must be on. Returns whether the command reached the
+/// listener; the capture snapshot reports what happened next.
+pub fn toggle_screen_recording() -> bool {
+    if !crate::app_settings::screen_recording_on() {
+        return false;
+    }
+    let Some(control) = recording_toggle_control(&snapshot()) else {
+        return false;
+    };
+    send_to_listener(control).is_ok()
+}
+
+/// The control [`toggle_screen_recording`] sends for `current`: Stop for a
+/// recording clip, a new clip when nothing records, and nothing while
+/// Annotate or a replay owns the active recording.
+fn recording_toggle_control(current: &CaptureSnapshot) -> Option<CaptureControl> {
+    match &current.recording {
+        Some(recording) if recording.clip => {
+            Some(CaptureControl::Scrawl(ScrawlCaptureAction::Stop))
+        }
+        Some(_) => None,
+        None => Some(CaptureControl::Command(CaptureCommand::Clip(
+            CaptureTarget::Pointer,
+        ))),
+    }
+}
+
 impl ShortcutActivity {
     /// What a press asks for on Linux and Windows while nothing records: it
     /// records at once. A press while recording is a tap or a hold, decided
@@ -2628,9 +2669,12 @@ fn finish_captures(
                         route: None,
                     },
                 );
+                #[cfg(target_os = "macos")]
                 if let Some(written) = CLIP_WRITTEN.get() {
                     written(bundle);
                 }
+                #[cfg(not(target_os = "macos"))]
+                portable_delivery::written(bundle);
             }
             Ok(written) => {
                 tracing::info!(

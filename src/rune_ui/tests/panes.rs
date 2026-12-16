@@ -3975,18 +3975,14 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Each OS shows only its labs, and a group with none of them hides.
+/// Each OS shows only its labs. Discover gives featured cards their own
+/// section, so only the remaining cards need a group heading.
 #[test]
 fn labs_groups_follow_each_os() {
-    let cards = |rt: &Runtime<Ui>| -> Vec<String> {
+    let cards = |rt: &Runtime<Ui>, prefix: &str| -> Vec<String> {
         rt.elements()
             .into_iter()
-            .filter_map(|e| {
-                let key = e.key?;
-                key.strip_prefix("lab-card-")
-                    .or_else(|| key.strip_prefix("lab-featured-"))
-                    .map(str::to_string)
-            })
+            .filter_map(|e| e.key?.strip_prefix(prefix).map(str::to_string))
             .collect()
     };
     let cases: [(&str, &[&str], &[&str]); 3] = [
@@ -4009,22 +4005,31 @@ fn labs_groups_follow_each_os() {
     for (scene, shows, hides) in cases {
         let mut rt = runtime(scene, true, (980.0, 4000.0));
         unfold_labs(&mut rt);
-        let shown = cards(&rt);
+        let grouped = cards(&rt, "lab-card-");
+        let featured = cards(&rt, "lab-featured-");
+        for id in &featured {
+            assert!(!grouped.contains(id), "{scene}: {id} appears twice");
+        }
+        let shown = |id: &str| grouped.iter().chain(&featured).any(|card| card == id);
         assert_eq!(
-            shown
-                .iter()
-                .any(|id| id == crate::labs::Feature::ScreenRecording.name()),
-            scene == "mac-labs" && cfg!(all(target_os = "macos", hex_capture)),
-            "{scene}: screen recording requires the macOS capture host"
+            shown(crate::labs::Feature::ScreenRecording.name()),
+            cfg!(hex_capture),
+            "{scene}: screen recording follows the capture build"
         );
+        if scene != "mac-labs" {
+            assert!(
+                !shown(crate::labs::Feature::Screenshots.name()),
+                "{scene}: stills remain macOS-only"
+            );
+        }
         for id in shows {
-            assert!(shown.contains(&id.to_string()), "{scene} shows {id}");
+            assert!(shown(id), "{scene} shows {id}");
         }
         for id in hides {
-            assert!(!shown.contains(&id.to_string()), "{scene} hides {id}");
+            assert!(!shown(id), "{scene} hides {id}");
         }
         for group in crate::labs::Group::ALL {
-            let any = shown.iter().any(|id| {
+            let any = grouped.iter().any(|id| {
                 crate::labs::Feature::from_name(id)
                     .map_or(crate::labs::Group::Annotate, |feature| feature.group())
                     == group
@@ -4035,6 +4040,15 @@ fn labs_groups_follow_each_os() {
                 "{scene}: {} shows only with a lab",
                 group.id()
             );
+        }
+        // Filtering returns even a featured-only lab to its own group.
+        #[cfg(hex_capture)]
+        {
+            rt.update(|ui, _| ui.lab_store.group = Some(crate::labs::Group::Annotate));
+            settle(&mut rt);
+            assert!(rt.find("group-annotate").is_some(), "{scene}");
+            assert!(rt.find("lab-card-screen-recording").is_some(), "{scene}");
+            assert!(cards(&rt, "lab-featured-").is_empty(), "{scene}");
         }
     }
     let rt = runtime("windows-labs", true, (980.0, 4000.0));

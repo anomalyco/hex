@@ -1,4 +1,5 @@
-//! Bounded cleanup of abandoned `.clip-staging` recording bundles.
+//! Shared bounded cleanup of abandoned `.clip-staging` recording bundles
+//! for macOS, Linux and Windows.
 //!
 //! Failed muxing or saving keeps the staging bundle as the only copy with
 //! audio for a 24 hour recovery window. A startup hook and an hourly worker
@@ -15,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 /// How long a failed recording bundle remains recoverable before its
 /// staging copy is removed.
-pub(super) const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// Background sweep cadence while any staging bundle remains.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -23,10 +24,10 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 static DELIVERING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Keeps a staging bundle protected from the sweeper until delivery ends.
-pub(super) struct DeliveryLive(PathBuf);
+pub(crate) struct DeliveryLive(PathBuf);
 
 impl DeliveryLive {
-    pub(super) fn protect(path: PathBuf) -> Self {
+    pub(crate) fn protect(path: PathBuf) -> Self {
         DELIVERING
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -54,14 +55,16 @@ fn production_root() -> Option<PathBuf> {
 
 /// The production startup hook: installs the sweep nudge used when a new
 /// recording starts, then sweeps any preexisting abandoned staging bundles.
-pub(super) fn startup() {
+/// Called on macOS by `screenshots::recording::cleanup_abandoned_startup` and
+/// on Linux/Windows by `capture_host::staging::startup`.
+pub(crate) fn startup() {
     crate::capture_host::CaptureHost::set_recording_staging_hook(ensure_sweeper);
     ensure_sweeper();
 }
 
 /// Starts the hourly sweeper if a staging root exists and has candidate
 /// bundle directories; otherwise does no work and leaves no worker behind.
-pub(super) fn ensure_sweeper() {
+pub(crate) fn ensure_sweeper() {
     if SWEEPING
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -105,8 +108,8 @@ pub(super) fn ensure_sweeper() {
 
 /// Called after a recording delivery ends. A kept failure's 24 hour window
 /// starts now; then the bounded worker sweeps while any staging entries exist.
-pub(super) fn after_delivery(bundle: &Path) {
-    if !super::is_clip_staging(bundle) {
+pub(crate) fn after_delivery(bundle: &Path) {
+    if !is_clip_staging(bundle) {
         return;
     }
     if is_real_dir(bundle) {
@@ -128,6 +131,14 @@ pub(super) fn start_recovery_window(bundle: &Path) {
     }
 }
 
+/// Whether `bundle` sits directly under a `.clip-staging` parent leaf.
+pub(crate) fn is_clip_staging(bundle: &Path) -> bool {
+    bundle
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| name == ".clip-staging")
+}
+
 /// A staging bundle is a real directory (never a symlink) named like
 /// `<unix-ms>-<128 random bits>.hexannotation`.
 fn is_bundle_name(name: &str) -> bool {
@@ -142,6 +153,35 @@ fn is_bundle_name(name: &str) -> bool {
         && stamp.bytes().all(|byte| byte.is_ascii_digit())
         && random.len() == 32
         && random.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Only a real `.clip-staging` bundle directory with the capture host's
+/// bundle name may be removed; symlinks, exports and other paths are refused.
+pub(crate) fn is_staging_bundle(bundle: &Path) -> bool {
+    let Some(parent) = bundle.parent() else {
+        return false;
+    };
+    if parent.file_name().and_then(|name| name.to_str()) != Some(".clip-staging") {
+        return false;
+    }
+    is_real_dir(parent)
+        && is_real_dir(bundle)
+        && bundle
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_bundle_name)
+}
+
+/// Removes a verified staging bundle only; returns an error for non-staging
+/// paths or a failed removal.
+pub(crate) fn remove_staging_bundle(bundle: &Path) -> std::io::Result<()> {
+    if !is_staging_bundle(bundle) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a recording staging bundle",
+        ));
+    }
+    fs::remove_dir_all(bundle)
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -192,23 +232,18 @@ fn live_bundles() -> Vec<PathBuf> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    #[cfg(target_os = "macos")]
-    {
-        let snapshot = crate::capture_host::snapshot();
-        if let Some(recording) = snapshot.recording {
-            live.push(recording.bundle);
-        }
-        for finishing in snapshot.finishing {
-            live.push(finishing.bundle);
-        }
+    let snapshot = crate::capture_host::snapshot();
+    if let Some(recording) = snapshot.recording {
+        live.push(recording.bundle);
     }
+    live.extend(snapshot.finishing.into_iter().map(|clip| clip.bundle));
     live
 }
 
 /// Deletes staging bundle directories in `root` at least `RECOVERY_WINDOW`
 /// old at `now`, skipping `live` bundles, symlinks and non-bundle entries.
 /// Returns the number of bundle directories removed.
-pub(super) fn sweep_root(root: &Path, now: SystemTime, live: &[PathBuf]) -> usize {
+fn sweep_root(root: &Path, now: SystemTime, live: &[PathBuf]) -> usize {
     if !is_real_dir(root) {
         return 0;
     }
@@ -388,6 +423,54 @@ mod tests {
             1
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_cleanup_requires_a_real_staging_bundle_name() {
+        let base = temp_root("names");
+        let staging = base.join(".clip-staging");
+        let real = staging.join(bundle_name(1_700_000_000_000));
+        fs::create_dir_all(&real).unwrap();
+        assert!(is_clip_staging(&real));
+        assert!(is_staging_bundle(&real));
+        remove_staging_bundle(&real).unwrap();
+        assert!(!real.exists());
+        let ordinary = base.join("ordinary.hexannotation");
+        fs::create_dir_all(&ordinary).unwrap();
+        assert!(!is_staging_bundle(&ordinary));
+        assert!(remove_staging_bundle(&ordinary).is_err());
+        assert!(ordinary.is_dir());
+        let invalid_name = staging.join("not-a-staging-bundle.hexannotation");
+        fs::create_dir_all(&invalid_name).unwrap();
+        assert!(!is_staging_bundle(&invalid_name));
+        assert!(!is_clip_staging(Path::new(
+            "annotations/125000.hexannotation"
+        )));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_cleanup_refuses_symlinked_directories() {
+        use std::os::unix::fs::symlink;
+        let base = temp_root("symlink-names");
+        let real_staging = base.join("real").join(".clip-staging");
+        let bundle = real_staging.join(bundle_name(1_700_000_000_000));
+        fs::create_dir_all(&bundle).unwrap();
+        let linked_parent = base.join("linked");
+        fs::create_dir_all(&linked_parent).unwrap();
+        symlink(&real_staging, linked_parent.join(".clip-staging")).unwrap();
+        assert!(!is_staging_bundle(
+            &linked_parent
+                .join(".clip-staging")
+                .join(bundle_name(1_700_000_000_000))
+        ));
+        let linked_bundle = real_staging.join(bundle_name(1_700_000_000_001));
+        symlink(&bundle, &linked_bundle).unwrap();
+        assert!(!is_staging_bundle(&linked_bundle));
+        assert!(remove_staging_bundle(&linked_bundle).is_err());
+        assert!(bundle.is_dir());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

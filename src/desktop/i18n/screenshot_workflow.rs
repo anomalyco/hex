@@ -64,6 +64,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Text copy cancelled.", ["Anulowano kopiowanie tekstu.", "文本复制已取消。", "テキストのコピーをキャンセルしました。", "Kopieren des Texts abgebrochen.", "Se canceló la copia del texto.", "Копіювання тексту скасовано."]),
     ("restart Hex to start recording", ["uruchom ponownie Hex, aby rozpocząć nagrywanie", "重启 Hex 以开始录制", "Hex を再起動して収録を開始", "Hex neu starten, um mit der Aufnahme zu beginnen", "reinicia Hex para empezar a grabar", "перезапустіть Hex, щоб почати запис"]),
     ("Record an area, a window or an entire screen with optional audio", ["Nagraj obszar, okno lub cały ekran z opcjonalnym dźwiękiem", "录制区域、窗口或整个屏幕，并可选录制音频", "範囲、ウインドウ、全画面を、音声の有無を選んで収録できます", "Einen Bereich, ein Fenster oder den ganzen Bildschirm mit optionalem Ton aufnehmen", "Graba un área, una ventana o toda la pantalla con audio opcional", "Записувати область, вікно або весь екран із необов’язковим звуком"]),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", ["Jeśli nie można dodać dźwięku do wideo, Hex zapisze go w osobnym pliku WAV", "如果无法将音频添加到视频，Hex 会将其保存为单独的 WAV 文件", "音声を動画に追加できない場合、Hex は別の WAV ファイルとして保存します", "Wenn Audio nicht zum Video hinzugefügt werden kann, speichert Hex es als separate WAV-Datei", "Si no se puede añadir el audio al video, Hex lo guarda como un archivo WAV separado", "Якщо звук не вдається додати до відео, Hex зберігає його як окремий файл WAV"]),
 ];
 
 /// French, for the strings above.
@@ -128,6 +129,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Text copy cancelled.", "Copie du texte annulée."),
     ("restart Hex to start recording", "redémarrez Hex pour commencer l’enregistrement"),
     ("Record an area, a window or an entire screen with optional audio", "Enregistrer une zone, une fenêtre ou tout l’écran, avec ou sans audio"),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Si l’audio ne peut pas être ajouté à la vidéo, Hex l’enregistre dans un fichier WAV séparé"),
 ];
 
 /// Brazilian Portuguese, for the strings above.
@@ -192,6 +194,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Text copy cancelled.", "Cópia do texto cancelada."),
     ("restart Hex to start recording", "reinicie o Hex para começar a gravar"),
     ("Record an area, a window or an entire screen with optional audio", "Gravar uma área, uma janela ou a tela inteira com áudio opcional"),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Se não for possível adicionar o áudio ao vídeo, o Hex o salva em um arquivo WAV separado"),
 ];
 
 /// Russian, for the strings above.
@@ -256,6 +259,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Text copy cancelled.", "Копирование текста отменено."),
     ("restart Hex to start recording", "перезапустите Hex, чтобы начать запись"),
     ("Record an area, a window or an entire screen with optional audio", "Записывать область, окно или весь экран с необязательным звуком"),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Если звук не удаётся добавить к видео, Hex сохраняет его в отдельном WAV-файле"),
 ];
 
 /// Hungarian, for the strings above.
@@ -320,6 +324,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Text copy cancelled.", "A szöveg másolása megszakítva."),
     ("restart Hex to start recording", "indítsa újra a Hexet a felvétel megkezdéséhez"),
     ("Record an area, a window or an entire screen with optional audio", "Terület, ablak vagy teljes képernyő rögzítése opcionális hanggal"),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Ha a hang nem adható a videóhoz, a Hex külön WAV-fájlba menti"),
 ];
 
 /// Turkish, for the strings above.
@@ -384,4 +389,5 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Text copy cancelled.", "Metin kopyalama iptal edildi."),
     ("restart Hex to start recording", "kayda başlamak için Hex'i yeniden başlatın"),
     ("Record an area, a window or an entire screen with optional audio", "Bir alanı, bir pencereyi veya tüm ekranı isteğe bağlı sesle kaydet"),
+    ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Ses videoya eklenemezse Hex sesi ayrı bir WAV dosyası olarak kaydeder"),
 ];

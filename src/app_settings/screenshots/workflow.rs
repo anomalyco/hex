@@ -172,6 +172,41 @@ impl super::ScreenshotSettings {
         settings
     }
 
+    /// Options only macOS's capture backend honors: encoding, system audio,
+    /// capture kind, quick-access cards and the video editor. Windows and
+    /// Linux use their fixed backend output and save directly to `folder`,
+    /// so read these defaults at capture time while keeping saved values on
+    /// disk. The explicit save-file choice is preserved: an imported Save off
+    /// preference must never turn into a silent save.
+    pub(super) fn restore_unsupported_recording_defaults(&self) -> Self {
+        if cfg!(target_os = "macos") {
+            return self.clone();
+        }
+        let defaults = Self::default();
+        let mut settings = self.clone();
+        settings.scale_to_1x = defaults.scale_to_1x;
+        settings.max_resolution = defaults.max_resolution;
+        settings.frame_rate = defaults.frame_rate;
+        settings.quality = defaults.quality;
+        settings.record_codec = defaults.record_codec;
+        settings.record_system_audio = defaults.record_system_audio;
+        settings.record_kind = defaults.record_kind;
+        settings.record_quick_access = false;
+        settings.export_size = defaults.export_size;
+        settings.export_folder = defaults.export_folder;
+        settings.record_open_editor = defaults.record_open_editor;
+        settings.record_microphone = if self
+            .record_microphone
+            .trim()
+            .eq_ignore_ascii_case(super::RECORD_MICROPHONE_NONE)
+        {
+            super::RECORD_MICROPHONE_NONE.into()
+        } else {
+            super::RECORD_MICROPHONE_DEFAULT.into()
+        };
+        settings
+    }
+
     /// Apply dev-only choices at capture time without changing saved preferences.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn for_still(&self) -> Self {
@@ -255,14 +290,15 @@ impl AppSettings {
         )
     }
 
-    /// Whether Labs › Screen recording can record: macOS and its own Lab on,
-    /// independent of Annotate and Labs › Screenshots.
+    /// Whether Labs › Screen recording can record: a capture build and its
+    /// own Lab on, independent of Annotate and Labs › Screenshots.
     pub fn screenshot_recording_available(&self) -> bool {
         self.screen_recording_on()
     }
 
-    /// Whether Labs › Screen recording is on: macOS and its own Lab switch,
-    /// never inherited from Annotate or Labs › Screenshots.
+    /// Whether Labs › Screen recording is on: its own Lab switch on a capture
+    /// build (macOS, Windows or Linux), never inherited from Annotate or Labs
+    /// › Screenshots.
     pub fn screen_recording_on(&self) -> bool {
         crate::labs::Feature::ScreenRecording.saved_on(self)
     }
@@ -295,10 +331,11 @@ pub fn screenshot_history_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// Whether Labs › Screen recording is on in the running app: macOS and its own
-/// runtime gate, independent of Annotate and Labs › Screenshots.
+/// Whether Labs › Screen recording is on in the running app: its own runtime
+/// gate on a capture build (macOS, Windows or Linux), independent of Annotate
+/// and Labs › Screenshots.
 pub fn screen_recording_on() -> bool {
-    cfg!(target_os = "macos") && crate::labs::screen_recording()
+    cfg!(hex_capture) && crate::labs::screen_recording()
 }
 
 pub(super) fn apply_workflow_screenshots(settings: &AppSettings) {

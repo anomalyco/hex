@@ -421,7 +421,9 @@ pub struct AppSettings {
     pub experimental: ExperimentalSettings,
     /// The Labs features' own switches (`crate::labs`).
     pub labs: LabsSettings,
-    /// Labs › Screenshots' shortcut and folder (macOS).
+    /// Labs › Screenshots' shortcut and folder on macOS, and screen
+    /// recording's shortcut, folder and delivery choices on macOS, Windows
+    /// and Linux.
     pub screenshots: ScreenshotSettings,
     /// Start listening when Hex opens (Windows and Linux, where the
     /// listener can be off).
@@ -2067,37 +2069,42 @@ mod tests {
         };
         settings.capture.replay_hotkey = Some(replay.clone());
         settings.screenshots.record_hotkey = Some(record.clone());
-        if cfg!(target_os = "macos") {
-            // With Screen recording off, every Mac's saved record shortcut
-            // doesn't hold Annotate's keys; turning Screen recording on clears
-            // one Annotate took.
-            assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
-            assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
-            // The record check counts Annotate's saved shortcuts the same
-            // way.
-            assert!(settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &settings.capture.hotkey));
-            assert!(settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &replay));
-            // Another shortcut only sees the record key while the independent
-            // Screen recording Lab is on.
-            assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-            settings.labs.screenshots = true;
-            assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-            assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
-            assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
-            settings.labs.screen_recording = true;
-            assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-            // With Screen recording on, Annotate's checks count it, Annotate
-            // on or off.
-            assert!(settings.hotkey_in_use(HotkeySlot::Capture, &record));
-            assert!(settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
-            settings.capture.enabled = true;
-            assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-        } else {
-            assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
-            assert!(
-                !settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &settings.capture.hotkey)
-            );
-        }
+        // With Screen recording off, the saved record shortcut doesn't hold
+        // Annotate's keys; turning Screen recording on clears one Annotate
+        // took.
+        assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
+        assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
+        // The record check counts Annotate's saved capture shortcut while
+        // Annotate is on, and on macOS always because its tap isn't filtered
+        // at runtime; replay is macOS-only.
+        assert_eq!(
+            settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &settings.capture.hotkey),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &replay),
+            cfg!(target_os = "macos")
+        );
+        // Another shortcut only sees the record key while the independent
+        // Screen recording Lab is on.
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
+        settings.labs.screenshots = true;
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
+        assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
+        assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
+        settings.labs.screen_recording = true;
+        assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
+        // With Screen recording on, Annotate's checks count it, Annotate on
+        // or off.
+        assert!(settings.hotkey_in_use(HotkeySlot::Capture, &record));
+        assert!(settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
+        settings.capture.enabled = true;
+        assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
+        assert!(settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &settings.capture.hotkey));
+        assert_eq!(
+            settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &replay),
+            cfg!(target_os = "macos")
+        );
     }
 
     /// A settings file saved before the record shortcut and Annotate's
@@ -2149,8 +2156,11 @@ mod tests {
             );
             lab.labs.screen_recording = true;
             assert!(lab.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
+            assert_eq!(loaded.screenshots.record_hotkey, None);
+        } else {
+            // Replay is macOS-only; its saved chord cannot claim a portable shortcut.
+            assert_eq!(loaded.screenshots.record_hotkey.as_ref(), Some(&replay));
         }
-        assert_eq!(loaded.screenshots.record_hotkey, None);
         assert!(!loaded.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
 
         // Any other chord stays saved.
@@ -2255,6 +2265,55 @@ mod tests {
         let cleared = legacy(true, true, serde_json::Value::Null);
         assert!(cleared.labs.screen_recording);
         assert!(cleared.screenshots.record_hotkey.is_none());
+    }
+
+    #[test]
+    #[cfg(all(not(target_os = "macos"), hex_capture))]
+    fn non_mac_screen_recording_ignores_legacy_migration_and_keeps_shortcut_with_annotate_off() {
+        let dir = TestSettingsDir::new("screen-recording-portable");
+        let migration = screenshots::SCREEN_RECORDING_LAB_MIGRATION;
+
+        // A legacy file with both old switches on still starts the Lab off.
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy["labs"]["screenshots"] = serde_json::json!(true);
+        legacy["capture"]["enabled"] = serde_json::json!(true);
+        legacy["labs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("screen_recording");
+        legacy["migrations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|id| id.as_str() != Some(migration));
+        fs::write(&dir.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = AppSettings::load_from(&dir.path).unwrap();
+        assert!(
+            !loaded.labs.screen_recording,
+            "the Mac legacy migration never enables recording here"
+        );
+        assert!(!loaded.screen_recording_on());
+
+        // With Annotate off, a configured record shortcut on Annotate's saved
+        // chord still loads and takes effect; with Annotate on, it is cleared.
+        let chord = HotkeyBinding::capture_default();
+        let mut portable = AppSettings::default();
+        portable.capture.enabled = false;
+        portable.labs.screenshots = false;
+        portable.labs.screen_recording = true;
+        portable.screenshots.record_hotkey = Some(chord.clone());
+        fs::write(&dir.path, serde_json::to_vec(&portable).unwrap()).unwrap();
+        let loaded = AppSettings::load_from(&dir.path).unwrap();
+        assert!(loaded.screen_recording_on());
+        assert_eq!(loaded.screenshots.record_hotkey, Some(chord.clone()));
+        assert_eq!(loaded.active_screenshot_record_hotkey(), Some(&chord));
+        assert!(!loaded.capture_on());
+
+        let mut annotate_on = portable;
+        annotate_on.capture.enabled = true;
+        fs::write(&dir.path, serde_json::to_vec(&annotate_on).unwrap()).unwrap();
+        let loaded = AppSettings::load_from(&dir.path).unwrap();
+        assert_eq!(loaded.screenshots.record_hotkey, None);
+        assert!(loaded.capture_on());
     }
 
     /// Labs › Transform typed text: its binding takes effect only on Linux

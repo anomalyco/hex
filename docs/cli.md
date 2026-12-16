@@ -910,8 +910,8 @@ support this lab.
   recordings, Hex's captures included, show its overlays). Capture shortcuts
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
-- Screenshots exposes `screenshots.*` keys (macOS; the grouped options and
-  new still behavior are dev-build features): `screenshots.hotkey`
+- Screenshots exposes `screenshots.*` keys (stills on macOS; the grouped
+  options and new still behavior are dev-build features): `screenshots.hotkey`
   (command+shift+4 by default), `screenshots.window_hotkey`,
   `screenshots.screen_hotkey`, and `screenshots.history_hotkey` (unbound by
   default), `screenshots.text_hotkey` (OCR, command+shift+2 by default in
@@ -933,20 +933,32 @@ support this lab.
   stills only and never deletes saved exports. `screenshots.copy_only` (off
   by default) copies a still as image bytes only without a file,
   quick-access card, or history.
-- Labs › Screen recording (`labs.screen_recording`, macOS, off by default;
-  `hex labs on screen-recording`) is independent of `labs.screenshots` and
-  `capture.enabled`. Its shortcut is `screenshots.record_hotkey`
-  (command+shift+5 by default), and its dev-build outputs are
-  `screenshots.record_save_file` (on by default),
-  `screenshots.record_copy_file` (off by default),
+- Labs › Screen recording (`labs.screen_recording`, macOS, Windows and Linux,
+  off by default; `hex labs on screen-recording`) is independent of
+  `labs.screenshots` and `capture.enabled`. Its shortcut is
+  `screenshots.record_hotkey`: command+shift+5 by default on macOS, unbound
+  by default on Windows and Linux, and `none` clears it. Start and stop
+  from the Lab card or that shortcut. Recordings save to
+  `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and
+  Linux). `screenshots.record_microphone` is `none` (None) or `default`
+  (Same as dictation), plus an input device's name on macOS.
+- On macOS, recording's dev-build outputs are `screenshots.record_save_file`
+  (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and
   `screenshots.record_open_editor` (off by default), with at least one
   enabled; encoding choices stay `screenshots.scale_to_1x`,
   `screenshots.max_resolution`, `screenshots.frame_rate` (`30` or `60`),
   `screenshots.record_codec` (`h264` or `hevc`), `screenshots.quality`
   (`high`, `medium`, or `low`), `screenshots.export_size`,
-  `screenshots.record_kind`, `screenshots.record_microphone`, and
-  `screenshots.record_system_audio`.
+  `screenshots.record_kind`, and `screenshots.record_system_audio`.
+- On Windows and Linux, `screenshots.record_save_file` (on by default) is
+  required and saves the MP4 to `screenshots.folder`;
+  `screenshots.record_copy_file` (off by default, dev builds only) copies
+  the saved movie to the clipboard after saving. Hex embeds Same as
+  dictation audio as AAC when available, otherwise writes a matching `.wav`
+  beside the MP4. Quick-access cards are not offered there, and
+  `screenshots.record_open_editor`, the encoding choices above, and
+  `screenshots.record_system_audio` are macOS-only.
 - `meetings.retention` is `day`, `week`, `month`, `forever`, or `none` (the
   default: meetings recorded since the default began are kept 7 days, and
   older ones stay until you choose). Hex moves meetings that ended longer
