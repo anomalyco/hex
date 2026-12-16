@@ -20,6 +20,10 @@ AVX2) can still build from source. Set `HEX_X86_BASELINE=ivybridge` and
 for `./scripts/install-linux.sh`; a missing flag fails the build with the full
 value. After switching between this build and a normal one, run
 `cargo clean -p transcribe-cpp-sys` first, so ggml is configured from scratch.
+For an older processor with SSE4.2 but no AVX (for example Westmere or
+Nehalem), set `HEX_X86_BASELINE=westmere` and
+`TRANSCRIBE_CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_F16C=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF"`
+instead; that build only asks for SSE4.2 at startup.
 Such a build is slower on newer CPUs, is not an official release, and never
 self-updates, because every official artifact targets x86-64-v3 and would not
 start on that processor.

@@ -141,6 +141,15 @@ $env:HEX_X86_BASELINE = "ivybridge"
 cargo build --release
 ```
 
+For an older x64 PC with SSE4.2 but no AVX (for example Westmere or Nehalem),
+use `westmere` instead; that build only asks for SSE4.2 at startup:
+
+```powershell
+$env:TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_F16C=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF"
+$env:HEX_X86_BASELINE = "westmere"
+cargo build --release
+```
+
 A missing flag fails the build with the full value. After switching between this
 build and a normal one, run `cargo clean -p transcribe-cpp-sys` first, so ggml
 is configured from scratch. Such a build is not an official release, is slower

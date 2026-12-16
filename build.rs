@@ -164,22 +164,48 @@ fn check_windows_split() {
 }
 
 /// `HEX_X86_BASELINE=ivybridge` builds ggml for Ivy Bridge (2012: SSE4.2, AVX,
-/// F16C) instead of the releases' x86-64-v3, for source builds below the release
-/// floor (docs/linux.md, docs/windows.md). Unset, empty, and `v3` keep the
-/// release baseline exactly as CI builds it; any other target ignores the switch.
+/// F16C) and `HEX_X86_BASELINE=westmere` for Westmere/Nehalem (2008-2010:
+/// SSE4.2 only) instead of the releases' x86-64-v3, for source builds below the
+/// release floor (docs/linux.md, docs/windows.md). Unset, empty, and `v3` keep
+/// the release baseline exactly as CI builds it; any other target ignores the
+/// switch.
+///
+/// Both baselines set `hex_x86_ivybridge`, which means "below the release
+/// floor" (no published artifact would start, so the updater stays off);
+/// `westmere` also sets `hex_x86_westmere`, which lowers the startup CPU floor.
 fn x86_baseline() {
     println!("cargo::rustc-check-cfg=cfg(hex_x86_ivybridge)");
+    println!("cargo::rustc-check-cfg=cfg(hex_x86_westmere)");
     println!("cargo:rerun-if-env-changed=HEX_X86_BASELINE");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_CMAKE_ARGS");
-    const RECOMMENDED: &str = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_F16C=ON -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF";
     let baseline = std::env::var("HEX_X86_BASELINE").ok();
-    match baseline.as_deref() {
+    // Exactly each build's baseline: the OFF flags keep newer instructions out,
+    // and the ON flags stop a stale CMake cache from keeping an old setting.
+    let flags: &[&str] = match baseline.as_deref() {
         None | Some("" | "v3") => return,
-        Some("ivybridge") => {}
+        Some("ivybridge") => &[
+            "-DGGML_NATIVE=OFF",
+            "-DGGML_SSE42=ON",
+            "-DGGML_AVX=ON",
+            "-DGGML_F16C=ON",
+            "-DGGML_AVX2=OFF",
+            "-DGGML_BMI2=OFF",
+            "-DGGML_FMA=OFF",
+        ],
+        Some("westmere") => &[
+            "-DGGML_NATIVE=OFF",
+            "-DGGML_SSE42=ON",
+            "-DGGML_AVX=OFF",
+            "-DGGML_F16C=OFF",
+            "-DGGML_AVX2=OFF",
+            "-DGGML_BMI2=OFF",
+            "-DGGML_FMA=OFF",
+        ],
         Some(other) => panic!(
-            "HEX_X86_BASELINE={other} is not a baseline; use `v3` (the release baseline), `ivybridge`, or leave it unset"
+            "HEX_X86_BASELINE={other} is not a baseline; use `v3` (the release baseline), `ivybridge`, `westmere`, or leave it unset"
         ),
-    }
+    };
+    let name = baseline.as_deref().unwrap_or_default();
     if !matches!(
         std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
         Ok("linux" | "windows")
@@ -189,26 +215,20 @@ fn x86_baseline() {
     }
     let cmake = std::env::var("TRANSCRIBE_CMAKE_ARGS").unwrap_or_default();
     let arguments = cmake.split_whitespace().collect::<Vec<_>>();
-    // Exactly this build's baseline: no AVX2, BMI2, or FMA (the OFF flags), and
-    // no stale CMake cache leaving AVX or F16C off (the ON flags).
-    for flag in [
-        "-DGGML_NATIVE=OFF",
-        "-DGGML_SSE42=ON",
-        "-DGGML_AVX=ON",
-        "-DGGML_F16C=ON",
-        "-DGGML_AVX2=OFF",
-        "-DGGML_BMI2=OFF",
-        "-DGGML_FMA=OFF",
-    ] {
+    let recommended = flags.join(" ");
+    for flag in flags {
         assert!(
-            arguments.contains(&flag),
-            "HEX_X86_BASELINE=ivybridge needs `{flag}` in TRANSCRIBE_CMAKE_ARGS, or ggml keeps \
+            arguments.contains(flag),
+            "HEX_X86_BASELINE={name} needs `{flag}` in TRANSCRIBE_CMAKE_ARGS, or ggml keeps \
              its previous CPU baseline: Hex would crash on the processor this build is for, or \
              crawl on it.\n\
-             Set TRANSCRIBE_CMAKE_ARGS=\"{RECOMMENDED}\""
+             Set TRANSCRIBE_CMAKE_ARGS=\"{recommended}\""
         );
     }
     println!("cargo::rustc-cfg=hex_x86_ivybridge");
+    if name == "westmere" {
+        println!("cargo::rustc-cfg=hex_x86_westmere");
+    }
 }
 
 /// The version Hex reports (`HEX_BUILD_VERSION`): the crate version, which
