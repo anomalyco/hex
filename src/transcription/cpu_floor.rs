@@ -5,11 +5,12 @@
 //! anything that could reach ggml; Hex's own Rust is compiled for the
 //! baseline x86-64, so this check itself runs anywhere.
 //!
-//! An opt-in source build can target Ivy Bridge (2012: SSE4.2, AVX, F16C)
-//! instead of x86-64-v3, with `HEX_X86_BASELINE=ivybridge` and the matching
-//! `TRANSCRIBE_CMAKE_ARGS` (`build.rs` refuses `HEX_X86_BASELINE=ivybridge`
-//! unless `TRANSCRIBE_CMAKE_ARGS` carries the matching flags; docs/linux.md
-//! and docs/windows.md). Such a build is not an official release, is slower on
+//! An opt-in source build can target Ivy Bridge (2012: SSE4.2, AVX, F16C) or
+//! Westmere (2010: SSE4.2 only) instead of x86-64-v3, with
+//! `HEX_X86_BASELINE=ivybridge` or `HEX_X86_BASELINE=westmere` and the matching
+//! `TRANSCRIBE_CMAKE_ARGS` (`build.rs` refuses either baseline unless
+//! `TRANSCRIBE_CMAKE_ARGS` carries its flags; docs/linux.md and
+//! docs/windows.md). Such a build is not an official release, is slower on
 //! newer CPUs, and never self-updates.
 //!
 //! `--version` and `--help` stay available on any CPU: installers and the
@@ -34,9 +35,18 @@ const IVYBRIDGE: Floor = Floor {
     message: "Hex needs a 2012 or newer processor (Intel Ivy Bridge / AMD Piledriver or later) with AVX and F16C. This PC's processor isn't supported.",
 };
 
-/// The floor this build detects, both lists stay visible to the test below.
+/// `HEX_X86_BASELINE=westmere`: Westmere/Nehalem and newer, with SSE4.2 only.
+const WESTMERE: Floor = Floor {
+    features: &["sse4.2"],
+    message: "Hex needs a 2010 or newer processor (Intel Westmere / AMD Bulldozer or later) with SSE4.2. This PC's processor isn't supported.",
+};
+
+/// The floor this build detects; every list stays visible to the test below.
+/// A `westmere` build also sets `hex_x86_ivybridge`, so it is checked first.
 const fn floor() -> &'static Floor {
-    if cfg!(hex_x86_ivybridge) {
+    if cfg!(hex_x86_westmere) {
+        &WESTMERE
+    } else if cfg!(hex_x86_ivybridge) {
         &IVYBRIDGE
     } else {
         &V3
@@ -141,13 +151,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_release_floor_is_x86_64_v3_and_the_switch_drops_to_ivy_bridge() {
+    fn the_release_floor_is_x86_64_v3_and_the_switches_drop_below_it() {
         assert_eq!(V3.features, ["avx2", "bmi2", "fma", "f16c"].as_slice());
         assert_eq!(IVYBRIDGE.features, ["sse4.2", "avx", "f16c"].as_slice());
+        assert_eq!(WESTMERE.features, ["sse4.2"].as_slice());
         assert!(V3.message.contains("AVX2"));
         assert!(IVYBRIDGE.message.contains("F16C"));
+        assert!(WESTMERE.message.contains("SSE4.2"));
         assert_ne!(V3.message, IVYBRIDGE.message);
-        #[cfg(hex_x86_ivybridge)]
+        assert_ne!(IVYBRIDGE.message, WESTMERE.message);
+        #[cfg(hex_x86_westmere)]
+        assert_eq!(floor().features, WESTMERE.features);
+        #[cfg(all(hex_x86_ivybridge, not(hex_x86_westmere)))]
         assert_eq!(floor().features, IVYBRIDGE.features);
         #[cfg(not(hex_x86_ivybridge))]
         assert_eq!(floor().features, V3.features);
