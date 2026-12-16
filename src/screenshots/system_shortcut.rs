@@ -6,6 +6,8 @@
 //! They live in `com.apple.symbolichotkeys`'s `AppleSymbolicHotKeys`, one
 //! entry per ID; an ID with no entry is on with its default chord.
 
+pub(crate) mod replacement;
+
 use crate::app_settings::RuntimeHotkey;
 
 /// One symbolic hot key as `AppleSymbolicHotKeys` holds it.
@@ -135,7 +137,7 @@ fn read() -> Vec<(u32, Entry)> {
 /// Opens Keyboard › Keyboard Shortcuts in System Settings, where
 /// Screenshots' shortcuts are turned off.
 pub(crate) fn open_settings() {
-    let opened = std::process::Command::new("/usr/bin/open")
+    let opened = crate::desktop::background_process::command("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
         .spawn();
     if let Err(error) = opened {
