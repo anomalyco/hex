@@ -70,6 +70,7 @@ final class DictationController {
     private let learnedDictationCorrections: @MainActor (String?) -> [DictationCorrection]
     let audio: any AudioManaging
     let keyboardBridge: KeyboardBridge
+    private let openCodeStore: OpenCodeTranscriptionStore
     private let fileManager: FileManager
     let now: () -> TimeInterval
     private let liveActivity = LiveActivityCoordinator()
@@ -221,16 +222,18 @@ final class DictationController {
         languageSettings: LanguageSettings = LanguageSettings(),
         multilingualDownload: ParakeetUltraDownload? = nil,
         downloadNetwork: SpeechModelDownloadNetwork? = nil,
-        engineSettings: @escaping () -> EngineSettings = { EngineSettings.current() }
+        engineSettings: @escaping () -> EngineSettings = { EngineSettings.current() },
+        openCodeStore: OpenCodeTranscriptionStore = .shared
     ) {
         // Before anything reads them: Parakeet's files live in the App Group now.
         SpeechModelStore.moveLegacyDownloads()
         let resolvedBridge = keyboardBridge ?? KeyboardBridge()
-        let resolvedAudio = audio ?? SystemAudioManager()
+        let resolvedAudio = audio ?? Self.defaultAudioManager()
         let initialTranscriber = transcriber ?? ParakeetTranscriber()
 
         self.audio = resolvedAudio
         self.keyboardBridge = resolvedBridge
+        self.openCodeStore = openCodeStore
         self.transcriber = initialTranscriber
         self.transcriberFactory = transcriberFactory ?? Self.defaultTranscriber
         self.multilingualDownload = multilingualDownload ?? ParakeetUltraDownload()
@@ -626,6 +629,7 @@ final class DictationController {
         let effectiveStyle = styleOverride ?? style
         let usesCleanup = cleanupSettings.isEnabled
         let language = transcriptionLanguageID
+        let explicitDictationLanguage = dictationLanguage
         let activeEngine = engine
         let preferences = DictationPipeline.Preferences.current(
             style: effectiveStyle,
@@ -699,7 +703,8 @@ final class DictationController {
                     engine: activeEngine,
                     sharesHeard: sharesHeard,
                     copyToPasteboard: copyToPasteboard,
-                    language: language
+                    language: language,
+                    explicitDictationLanguage: explicitDictationLanguage
                 )
                 if warmSession.isSuspendedOnInterruption {
                     setWarmSession(warmSession.clearingInterruption())
@@ -781,16 +786,41 @@ final class DictationController {
             let transcribeStarted = Date()
 
             do {
-                let rawText = try await activeTranscriber.transcribe(
-                    captureURL,
-                    vocabulary: session.preferences.recognitionHints
-                )
-                guard let self, self.jobGeneration == captureGeneration, !Task.isCancelled else {
-                    return
+                guard let self else { return }
+                let rawText: String
+                let transcriptLanguage: String
+                let stageEngineName: String
+                if let remote = await self.transcribeRemotelyIfEnabled(
+                    audioURL: captureURL,
+                    duration: finalDuration,
+                    explicitLanguage: session.explicitDictationLanguage
+                ) {
+                    guard self.jobGeneration == captureGeneration, !Task.isCancelled else {
+                        return
+                    }
+                    rawText = remote.text
+                    transcriptLanguage = Self.resolvedRemoteTranscriptLanguage(
+                        remoteLanguage: remote.language,
+                        explicitLanguage: session.explicitDictationLanguage,
+                        fallback: session.language
+                    )
+                    stageEngineName = "OpenCode"
+                } else {
+                    guard self.jobGeneration == captureGeneration, !Task.isCancelled else {
+                        return
+                    }
+                    rawText = try await activeTranscriber.transcribe(
+                        captureURL,
+                        vocabulary: session.preferences.recognitionHints
+                    )
+                    guard self.jobGeneration == captureGeneration, !Task.isCancelled else {
+                        return
+                    }
+                    transcriptLanguage = await activeTranscriber.lastTranscriptLanguage ?? session.language
+                    stageEngineName = self.engineName
                 }
                 // The steps in-keyboard dictation runs too, plus Apple Intelligence's cleanup,
                 // in the language the transcript came out in.
-                let transcriptLanguage = await activeTranscriber.lastTranscriptLanguage ?? session.language
                 let pipeline = DictationPipeline(
                     preferences: session.preferences,
                     language: transcriptLanguage
@@ -839,7 +869,7 @@ final class DictationController {
                 if keyboardJobID != nil {
                     let dictationStages: DictationStages? = TypingLogSettings().isEnabled
                         ? DictationStages(
-                            engine: self.engineName,
+                            engine: stageEngineName,
                             language: self.transcriptionLanguage,
                             style: session.preferences.style.rawValue,
                             recordedMS: Int((finalDuration * 1000).rounded()),
@@ -896,6 +926,52 @@ final class DictationController {
                 self.resumePendingHandoffIfReady()
             }
         }
+    }
+
+    /// Single seam choosing remote transcription (Labs › Transcribe with OpenCode) or
+    /// on-device speech: returns a transcript when remote succeeds, or nil to transcribe on
+    /// this iPhone as usual.
+    private func transcribeRemotelyIfEnabled(
+        audioURL: URL,
+        duration: TimeInterval,
+        explicitLanguage: String?
+    ) async -> (text: String, language: String?)? {
+        guard let result = await openCodeStore.transcribeIfEnabled(
+            audioURL: audioURL,
+            duration: duration,
+            explicitLanguage: explicitLanguage
+        ) else {
+            return nil
+        }
+        return (result.text, result.language)
+    }
+
+    private nonisolated static func resolvedRemoteTranscriptLanguage(
+        remoteLanguage: String?,
+        explicitLanguage: String?,
+        fallback: String
+    ) -> String {
+        if let explicitLanguage, !explicitLanguage.isEmpty {
+            return explicitLanguage
+        }
+        guard let remoteLanguage, !remoteLanguage.isEmpty else {
+            return fallback
+        }
+        let remoteBase = Locale(identifier: remoteLanguage).language.languageCode?.identifier.lowercased()
+        let fallbackBase = Locale(identifier: fallback).language.languageCode?.identifier.lowercased()
+        if let remoteBase, remoteBase == fallbackBase {
+            return fallback
+        }
+        return remoteLanguage
+    }
+
+    private static func defaultAudioManager() -> any AudioManaging {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = SimulatorAudioFixtureManager.fromLaunchArguments() {
+            return fixture
+        }
+        #endif
+        return SystemAudioManager()
     }
 
     /// The cleanup experiment's one pass, before formatting. Any failure keeps the raw text.
