@@ -1875,6 +1875,7 @@ mod tests {
     #[test]
     fn a_model_that_cannot_stream_transcribes_the_whole_clip_after_release() {
         let (engine, commands) = TranscriptionEngine::for_test_without_streaming();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut capture = DictationCapture::new(16_000);
