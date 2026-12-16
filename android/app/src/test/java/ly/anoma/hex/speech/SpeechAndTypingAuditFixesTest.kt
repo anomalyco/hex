@@ -281,7 +281,7 @@ class SpeechAndTypingAuditFixesTest {
     @Test fun routedSpeechRespectsLabSwitchAndFallsBackOnErrorEmptyAndOverLength() {
         val options = SpeechOptions(Style.Polished, DictationLanguage.English, clean = true, translate = false, automaticLanguage = false)
         val autoOptions = options.copy(automaticLanguage = true)
-        val clip = ShortArray(16_000)
+        val clip = ShortArray(16_000) { if (it % 2 == 0) 2000 else -2000 }
 
         var localCalls = 0
         val fakeLocal = object : Recognizer {
@@ -347,5 +347,27 @@ class SpeechAndTypingAuditFixesTest {
         assertFalse(calledOnLong)
         assertEquals("local text", longHeard.text)
         assertEquals(OPENCODE_FALLBACK_NOTE, longHeard.note)
+
+        // Silent, sub-threshold (−48 dBFS), and too-short (< 250 ms) clips make zero remote requests
+        // and fall through to on-device with no "OpenCode didn't answer" note.
+        var silentRemoteCalls = 0
+        val guardRemote = object : RemoteSpeech {
+            override fun active() = true
+            override fun transcribe(pcm: ShortArray, count: Int, language: String?, vocabulary: List<String>, job: Long): String {
+                silentRemoteCalls++; return "Thank you."
+            }
+            override val fallbackNote = OPENCODE_FALLBACK_NOTE
+        }
+        val routedGuard = RoutedSpeech(fakeLocal, guardRemote)
+        for (quietClip in listOf(
+            ShortArray(16_000),                      // all zeros
+            ShortArray(16_000) { 30 },               // below −48 dBFS
+            ShortArray(3_000) { 2000 },              // shorter than 250 ms
+        )) {
+            val heard = routedGuard.decode(quietClip, quietClip.size, options, 6L)
+            assertEquals("local text", heard.text)
+            assertNull("silent clip must not show OpenCode fallback note", heard.note)
+        }
+        assertEquals(0, silentRemoteCalls)
     }
 }

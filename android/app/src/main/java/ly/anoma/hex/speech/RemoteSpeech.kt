@@ -1,9 +1,32 @@
 package ly.anoma.hex.speech
 
 import android.content.Context
+import kotlin.math.sqrt
 
 /** Five minutes at 16 kHz mono: longer clips stay on the phone rather than uploading. */
 internal const val MAX_REMOTE_SAMPLES = 5 * 60 * 16_000
+
+/** Defense-in-depth silence check matching MicCapture's −48 dBFS ([VOICED_RMS]), 250 ms minimum duration and
+ * 100 ms voiced threshold (evaluated in 20 ms blocks so trimmed clips never drop at block boundaries). */
+internal fun hasVoicedAudio(pcm: ShortArray, count: Int, rate: Int = 16_000): Boolean {
+    val n = count.coerceAtMost(pcm.size)
+    if (n < rate / 4) return false
+    val block = rate / 50 // 20 ms
+    var voiced = 0
+    var at = 0
+    while (at < n) {
+        val end = minOf(at + block, n)
+        val len = end - at
+        var energy = 0.0
+        for (i in at until end) energy += pcm[i].toDouble() * pcm[i]
+        if (sqrt(energy / len) / 32768.0 > VOICED_RMS) {
+            voiced += len
+            if (voiced >= rate / 10) return true
+        }
+        at = end
+    }
+    return false
+}
 
 /** One small seam for a remote speech backend: 16 kHz mono PCM16 audio, explicit dictation language
  * (null when Automatic), and vocabulary hints in; raw transcript text or null out when it cannot answer. */
@@ -31,6 +54,9 @@ internal class RoutedSpeech(private val local: Recognizer, private val remote: R
 
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         if (!remote.active()) return local.decode(pcm, count, options, job)
+        if (count in 1..MAX_REMOTE_SAMPLES && !hasVoicedAudio(pcm, count)) {
+            return local.decode(pcm, count, options, job)
+        }
         if (count in 1..MAX_REMOTE_SAMPLES) {
             val language = if (options.automaticLanguage) null else options.spoken.code
             val text = try {
