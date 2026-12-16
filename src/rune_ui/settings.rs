@@ -1040,6 +1040,8 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot => "screenshot-hotkey",
         #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotArea => "screenshot-area-hotkey",
+        #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotWindow => "screenshot-window-hotkey",
         #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotScreen => "screenshot-screen-hotkey",

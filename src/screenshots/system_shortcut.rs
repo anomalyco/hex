@@ -149,7 +149,7 @@ mod tests {
     use crate::app_settings::HotkeyBinding;
 
     fn command_shift_4() -> RuntimeHotkey {
-        HotkeyBinding::screenshot_default().runtime()
+        HotkeyBinding::screenshot_stable_default().runtime()
     }
 
     #[test]

@@ -88,9 +88,16 @@ fn dev_page(ui: &Ui, p: Paint) -> El {
         setting_row(
             p,
             "screenshot-shortcut",
-            tr("Screenshot"),
+            tr("Open capture toolbar"),
             None,
             capture_control(ui, p),
+        ),
+        shortcut(
+            ui,
+            p,
+            "screenshot-area-shortcut",
+            tr("Capture area"),
+            ShortcutTarget::ScreenshotArea,
         ),
         shortcut(
             ui,
@@ -798,6 +805,8 @@ fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
         "stable keeps its inline card rows"
     );
     assert!(stable.find("choose-screenshot-folder").is_some());
+    assert!(stable.find("screenshot-hotkey").is_some());
+    assert!(stable.find("screenshot-area-shortcut").is_none());
     assert!(
         stable.find("screenshot-auto-close").is_none(),
         "stable keeps the auto-close setting on its own card"
@@ -811,6 +820,109 @@ fn pick(rt: &mut rune::Runtime<Ui>, key: &str, id: &str) {
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
+}
+
+#[test]
+fn fresh_capture_shortcuts_show_their_numbered_keycaps() {
+    let rt = screenshots_pane_runtime();
+    for (key, digit) in [
+        ("screenshot-hotkey", "1"),
+        ("screenshot-area-hotkey", "2"),
+        ("screenshot-text-hotkey", "3"),
+        ("screenshot-window-hotkey", "4"),
+        ("screenshot-screen-hotkey", "5"),
+        ("screenshot-history-hotkey", "6"),
+    ] {
+        assert_capture_keys(&rt, key, digit);
+    }
+}
+
+#[cfg(test)]
+fn assert_capture_keys(rt: &rune::Runtime<Ui>, key: &str, digit: &str) {
+    let caps: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.split('/').any(|part| part == key))
+        .filter_map(|e| e.text)
+        .collect();
+    assert_eq!(caps, ["⌃", "⌥", "⌘", digit], "{key}");
+}
+
+#[test]
+fn capture_area_is_optional_and_independent_of_the_toolbar() {
+    use crate::app_settings::HotkeyKey;
+    use crate::rune_ui::{accessibility_tests::node, settings};
+
+    let mut rt = screenshots_pane_runtime();
+    let toolbar = rt.state.settings.screenshots.hotkey.clone();
+    let window = rt.state.settings.screenshots.window_hotkey.clone().unwrap();
+    let target = ShortcutTarget::ScreenshotArea;
+    let clear = "clear-screenshot-area-shortcut";
+    assert_eq!(
+        node(&rt, "screenshot-shortcut")["name"],
+        tr("Open capture toolbar")
+    );
+    assert_eq!(
+        node(&rt, "screenshot-area-shortcut")["name"],
+        tr("Capture area")
+    );
+    let y = |key: &str| rt.presented(key).unwrap().0[1];
+    assert!(y("screenshot-shortcut") < y("screenshot-area-shortcut"));
+    assert!(y("screenshot-area-shortcut") < y("screenshot-window-shortcut"));
+    assert!(rt.state.settings.active_screenshot_area_hotkey().is_some());
+    assert_eq!(node(&rt, clear)["name"], tr("Clear shortcut"));
+    tap(&mut rt, clear);
+    assert!(rt.state.settings.screenshots.area_hotkey.is_none());
+    assert!(rt.find("screenshot-area-hotkey/content/face/off").is_some());
+    assert!(rt.find(clear).is_none());
+    assert!(settings::can_turn_off(target));
+    tap(&mut rt, "screenshot-hotkey");
+    assert!(matches!(
+        rt.state.capture,
+        settings::Capture::Listening {
+            target: ShortcutTarget::Screenshot,
+            ..
+        }
+    ));
+    tap(&mut rt, "screenshot-area-hotkey");
+    assert!(matches!(
+        rt.state.capture,
+        settings::Capture::Listening {
+            target: ShortcutTarget::ScreenshotArea,
+            ..
+        }
+    ));
+    assert_eq!(
+        settings::validate(&rt.state.settings, target, &toolbar),
+        Err(tr("Already in use"))
+    );
+    assert_eq!(
+        settings::validate(&rt.state.settings, target, &window),
+        Err(tr("Already in use"))
+    );
+    let mut area = toolbar.clone();
+    area.key = Some(HotkeyKey {
+        code: 28,
+        label: "8".into(),
+    });
+    rt.update(|ui, _| settings::restore_default(ui, target, area.clone()));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.settings.active_screenshot_area_hotkey(),
+        Some(&area)
+    );
+    assert_eq!(node(&rt, clear)["name"], tr("Clear shortcut"));
+    tap(&mut rt, clear);
+    assert!(rt.state.settings.screenshots.area_hotkey.is_none());
+    assert!(rt.state.settings.active_screenshot_area_hotkey().is_none());
+    assert!(rt.find(clear).is_none());
+    assert_eq!(rt.state.settings.screenshots.hotkey, toolbar);
+    assert_eq!(
+        rt.state.settings.active_screenshot_window_hotkey(),
+        Some(&window)
+    );
 }
 
 #[test]
@@ -909,6 +1021,7 @@ fn recording_card_works_without_screenshots_or_annotate() {
     assert!(rt.find("screenshot-record-shortcut").is_none());
     tap(&mut rt, "lab-screen-recording");
     assert!(rt.state.settings.labs.screen_recording);
+    assert_capture_keys(&rt, "screenshot-record-hotkey", "7");
     for key in [
         "toggle-screen-recording",
         "screenshot-record-shortcut",
@@ -951,9 +1064,8 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
         ui.settings.labs.screenshots = false;
         ui.settings.capture.enabled = false;
         ui.settings.labs.screen_recording = true;
-        // Reuse the area chord: the disabled Screenshots Lab must release it.
-        ui.settings.screenshots.record_hotkey =
-            Some(crate::app_settings::HotkeyBinding::screenshot_default());
+        // The disabled Screenshots Lab must release its area chord.
+        ui.settings.screenshots.record_hotkey = ui.settings.screenshots.area_hotkey.clone();
         ui.lab_store.group = Some(crate::labs::Feature::ScreenRecording.group());
     });
     rt.frame(0.0);

@@ -52,6 +52,8 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot => HotkeySlot::Screenshot,
         #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotArea => HotkeySlot::ScreenshotArea,
+        #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotWindow => HotkeySlot::ScreenshotWindow,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotScreen => HotkeySlot::ScreenshotScreen,
@@ -101,6 +103,8 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         #[cfg(target_os = "macos")]
         HotkeySlot::Screenshot => ShortcutTarget::Screenshot,
         #[cfg(target_os = "macos")]
+        HotkeySlot::ScreenshotArea => ShortcutTarget::ScreenshotArea,
+        #[cfg(target_os = "macos")]
         HotkeySlot::ScreenshotWindow => ShortcutTarget::ScreenshotWindow,
         #[cfg(target_os = "macos")]
         HotkeySlot::ScreenshotScreen => ShortcutTarget::ScreenshotScreen,
@@ -120,6 +124,7 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // dictation shortcut's rules.
         #[cfg(not(target_os = "macos"))]
         HotkeySlot::Screenshot
+        | HotkeySlot::ScreenshotArea
         | HotkeySlot::ScreenshotWindow
         | HotkeySlot::ScreenshotScreen
         | HotkeySlot::ScreenshotHistory
@@ -139,8 +144,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn screenshot_window_screen_and_history_targets_map_to_their_slots() {
+    fn screenshot_shortcut_targets_map_to_their_slots() {
         for (target, slot) in [
+            (ShortcutTarget::Screenshot, HotkeySlot::Screenshot),
+            (ShortcutTarget::ScreenshotArea, HotkeySlot::ScreenshotArea),
             (
                 ShortcutTarget::ScreenshotWindow,
                 HotkeySlot::ScreenshotWindow,

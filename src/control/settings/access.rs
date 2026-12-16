@@ -162,6 +162,7 @@ mod tests {
                 "screenshots.copy_only",
                 "screenshots.image_1x",
                 "screenshots.text_hotkey",
+                "screenshots.area_hotkey",
                 "screenshots.window_hotkey",
                 "screenshots.screen_hotkey",
                 "screenshots.history_hotkey",
@@ -365,6 +366,7 @@ mod tests {
                 // Still-image options remain macOS-only.
                 for name in [
                     "screenshots.hotkey",
+                    "screenshots.area_hotkey",
                     "screenshots.format",
                     "screenshots.save_file",
                     "screenshots.copy_file",

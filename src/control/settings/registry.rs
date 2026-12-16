@@ -788,7 +788,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.screenshots",
         Kind::Bool,
-        "Labs: screenshots.hotkey (command+shift+4) drags out an area or, after space, picks a window; the image is copied and saved to screenshots.folder (macOS)",
+        "Labs: screenshots.hotkey (control+option+command+1 in dev builds, command+shift+4 in stable) opens the capture toolbar; the image is copied and saved to screenshots.folder (macOS)",
     ),
     key(
         "labs.screen_recording",

@@ -77,6 +77,7 @@ fn empty_mics() -> Vec<String> {
 pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
     Bar {
         purpose,
+        show_toolbar: true,
         controls: super::unified::Controls {
             stills: true,
             recording: annotate,
