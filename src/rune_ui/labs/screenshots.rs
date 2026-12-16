@@ -8,7 +8,7 @@ mod stills;
 use std::path::{Path, PathBuf};
 
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use super::super::controls::{
     self, ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, folder_label, icon_button,
@@ -385,8 +385,7 @@ fn switch_row(p: Paint, key: &str, label: &str, on: bool, flip: impl Fn(&mut Ui)
     if p.rows_v2 {
         return toggle_row(p, key, label, None, on, flip);
     }
-    let switch = Switch::new(on)
-        .control_size(ControlSize::Mini)
+    let switch = controls::switch(on)
         .label(label)
         .hide_label()
         .on_toggle(flip)

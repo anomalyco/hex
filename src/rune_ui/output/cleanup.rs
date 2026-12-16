@@ -4,7 +4,9 @@
 use rune::{El, row, text};
 
 use super::super::Ui;
-use super::super::controls::{DESCRIPTION, METRICS, Paint, icon_row, icon_toggle_row};
+use super::super::controls::{
+    DESCRIPTION, METRICS, Paint, disabled_row_switch, icon_row, icon_toggle_row,
+};
 use super::super::icons::ERASER;
 use super::section;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -59,12 +61,7 @@ pub(super) fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
         );
         return section(p, "clean-up-output", tr("Cleanup"), vec![toggle]);
     };
-    let switch = rune_kit::Switch::new(false)
-        .disabled(true)
-        .build(p.k)
-        .key("switch")
-        .focusable(false)
-        .a11y_hidden();
+    let switch = disabled_row_switch(p);
     let blocked = icon_row(
         p,
         "clean-up-what-i-say",
