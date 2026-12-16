@@ -49,6 +49,7 @@ struct ContentView: View {
     var homeRequests = 0
     @State private var setupMonitor = KeyboardSetupMonitor()
     @State private var keyboardSpeech = KeyboardSpeechPreparation()
+    @State private var openCodeStore = OpenCodeTranscriptionStore.shared
     @State private var onboardingPage = OnboardingProgress.launchPage
     @State private var settingsPath = SettingsSnapshotFixture.initialPath
     /// Settings › Dictation opened from the speech model card: it starts at that card's row.
@@ -323,7 +324,22 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             headerRow
 
-            stageBar
+            VStack(alignment: .leading, spacing: 8) {
+                stageBar
+
+                if openCodeStore.isActiveForDictation {
+                    HStack(spacing: 7) {
+                        HexStatusDot(color: HexTheme.warmMic, size: 6)
+                        Text("Transcribing with OpenCode · not on this iPhone")
+                            .font(.footnote)
+                            .foregroundStyle(HexTheme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 6)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("home-opencode-active-notice")
+                }
+            }
 
             if hasTranscript {
                 transcriptCard

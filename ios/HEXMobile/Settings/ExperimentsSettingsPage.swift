@@ -13,6 +13,8 @@ struct ExperimentsSettingsPage: View {
     @State private var adaptiveTouchStatus = AdaptiveTouchStatus.sessionOnly
     @State private var confirmingTouchReset = false
     @State private var signatureDraft = SignatureSettings().signedText
+    @State private var showingOpenCodeTranscription = false
+    @State private var openCodeStore = OpenCodeTranscriptionStore.shared
 
     private func toggleBinding(_ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> Binding<Bool> {
         Binding(
@@ -183,6 +185,37 @@ struct ExperimentsSettingsPage: View {
                     DictationController.shared.cohereNanoChanged()
                     revision += 1
                 }
+            }
+
+            SettingsDivider()
+
+            Button {
+                showingOpenCodeTranscription = true
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsRowLabel(
+                        title: String(localized: "Transcribe with OpenCode"),
+                        detail: String(localized: "Not on-device. Sends app dictations to your OpenCode server and bills your balance. Keyboard dictation stays on this iPhone.")
+                    )
+                    Spacer(minLength: 8)
+                    if openCodeStore.isActiveForDictation {
+                        Text("On")
+                            .font(.subheadline)
+                            .foregroundStyle(HexTheme.textMuted)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(HexTheme.textMuted)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(minHeight: 54)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("labs-opencode-transcription-row")
+            .navigationDestination(isPresented: $showingOpenCodeTranscription) {
+                OpenCodeSettingsPage(store: openCodeStore)
             }
         }
     }

@@ -4,5 +4,11 @@
 /* The speech recognition permission prompt. */
 "NSSpeechRecognitionUsageDescription" = "Hex 使用 Apple 的设备端语音识别将你说的话转换为文字。你说的任何内容都不会发送到服务器。";
 
+/* The camera permission prompt, used only to scan an OpenCode pairing QR code. */
+"NSCameraUsageDescription" = "Hex 仅使用相机扫描 OpenCode 配对二维码。";
+
+/* The local network permission prompt for connecting to a local OpenCode server. */
+"NSLocalNetworkUsageDescription" = "开启“使用 OpenCode 转录”后，Hex 会连接到你本地网络上的 OpenCode 服务器。";
+
 /* The kind of file Hex opens: a Hex words file (.hexwords). */
 "Hex words file" = "Hex 词语文件";
