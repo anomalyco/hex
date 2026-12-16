@@ -4651,6 +4651,14 @@ impl Drop for Goldens {
     }
 }
 
+#[test]
+fn shortcut_reset_goldens() {
+    let _goldens = Goldens::collect();
+    for dark in [true, false] {
+        check_golden("mac-settings-rows-reset", dark, PANE_SIZE);
+    }
+}
+
 /// Every pane in both appearances; General at its full height.
 #[test]
 fn goldens() {
