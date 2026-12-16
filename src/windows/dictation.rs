@@ -351,6 +351,8 @@ pub fn run(
     let worker_paste_with_shift = paste_with_shift.clone();
     let worker_activity = hotkey.activity.clone();
     let capture_modes = mode_runtime.clone();
+    let output_stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = output_stop.clone();
     let worker = thread::Builder::new()
         .name("windows-dictation-output".into())
         .spawn(move || {
@@ -364,6 +366,7 @@ pub fn run(
                         &last_dictation,
                         &mode_runtime,
                         transformations.as_ref(),
+                        &worker_stop,
                     ),
                     OutputJob::PasteLast => process_paste_last(&mut paster, &last_dictation),
                 };
@@ -1266,6 +1269,7 @@ pub fn run(
     emit_state(&mut events, VoiceState::Stopping, &device_label)?;
     drop(hotkey);
     drop(input);
+    output_stop.store(true, Ordering::Release);
     drop(jobs);
     // Accepted jobs still wait on the engine, so it stops after them.
     if worker.join().is_err() {

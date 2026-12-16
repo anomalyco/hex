@@ -260,7 +260,10 @@ pub(crate) fn run(
             let mut stop_phrase_only = false;
             let mut latency_ms = 0_u32;
             let result = (|| -> Result<String> {
-                let transcribed = job.transcript.wait().map_err(|error| eyre!(error))?;
+                let transcribed = job
+                    .transcript
+                    .wait(&worker_stop)
+                    .map_err(|error| eyre!(error))?;
                 let inference_ms = started.elapsed().as_millis() as u64;
                 latency_ms = inference_ms.min(u64::from(u32::MAX)) as u32;
                 tracing::info!(

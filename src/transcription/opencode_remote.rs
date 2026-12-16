@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -81,9 +81,11 @@ impl DictationTranscript {
     pub(crate) fn submit(
         engine: &Arc<TranscriptionEngine>,
         allow_remote: bool,
-        stream: Option<crate::transcription::engine::LiveStream>,
-        pause_chunks: Option<crate::transcription::engine::PauseChunks>,
-        samples: Vec<f32>,
+        (stream, pause_chunks, samples): (
+            Option<crate::transcription::engine::LiveStream>,
+            Option<crate::transcription::engine::PauseChunks>,
+            Vec<f32>,
+        ),
         language: &str,
         offline: crate::transcription::engine::Offline,
     ) -> Result<Self, &'static str> {
@@ -131,7 +133,7 @@ impl DictationTranscript {
         }
     }
 
-    pub(crate) fn wait(self) -> Result<Transcribed, String> {
+    pub(crate) fn wait(self, cancelled: &AtomicBool) -> Result<Transcribed, String> {
         match self {
             Self::Local(pending) => pending.wait(),
             Self::Remote {
@@ -142,10 +144,15 @@ impl DictationTranscript {
                 #[cfg(target_os = "macos")]
                 offline,
             } => {
+                let stopping = || {
+                    cancelled.load(Ordering::Acquire) || crate::desktop::process_exit::quitting()
+                };
+                if stopping() {
+                    return Err("transcription was cancelled".into());
+                }
                 let deadline = transcription_deadline(samples.len());
-                let cancelled = AtomicBool::new(false);
                 if let Some(remote) =
-                    transcribe_dictation(&samples, &language, &vocabulary, deadline, &cancelled)
+                    transcribe_dictation(&samples, &language, &vocabulary, deadline, cancelled)
                 {
                     return Ok(Transcribed {
                         model: None,
@@ -154,6 +161,10 @@ impl DictationTranscript {
                         source: Source::OpenCode,
                         finish_ms: remote.finish_ms,
                     });
+                }
+                // Do not start a fresh on-device fallback while shutting down.
+                if stopping() {
+                    return Err("transcription was cancelled".into());
                 }
                 #[cfg(target_os = "macos")]
                 let pending = engine

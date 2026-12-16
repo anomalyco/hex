@@ -3,6 +3,7 @@
 //! History, and Paste Last's text, driven by `crate::dictation::modes::output`.
 
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use color_eyre::eyre::Result;
@@ -80,6 +81,7 @@ pub(super) fn process_dictation_job(
     last_dictation: &Mutex<Option<LastDictation>>,
     mode_runtime: &std::sync::RwLock<crate::dictation::modes::ModeRuntime>,
     transformations: &crate::personal_commands::TransformationClient,
+    stop: &AtomicBool,
 ) -> JobResult {
     let started = Instant::now();
     let target = match OutputTarget::from_flavour(job.flavour, job.print.is_some()) {
@@ -92,7 +94,7 @@ pub(super) fn process_dictation_job(
     let inference_started = Instant::now();
     let mut transcription_model = None;
     let mut heard_language = None;
-    let transcription = job.transcript.wait().map(|transcribed| {
+    let transcription = job.transcript.wait(stop).map(|transcribed| {
         tracing::info!(
             source = transcribed.source.label(),
             finish_ms = transcribed.finish_ms,
