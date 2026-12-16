@@ -360,7 +360,7 @@ fn list(settings: &AppSettings) -> String {
             },
             feature.audience().name(),
             if feature == Feature::Screenshots && Feature::UnifiedCapture.card_owner() == feature {
-                "Use unified capture for screenshots and recordings. Set labs.screenshot_auto_close to close cards after 30 seconds"
+                "Use unified capture for screenshots and recordings. Cards close after 30 seconds; set screenshots.auto_close off to keep them"
             } else {
                 feature.description()
             },
