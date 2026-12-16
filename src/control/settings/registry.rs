@@ -873,7 +873,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.meeting_exclude_dictation",
         Kind::Bool,
-        "Labs: while a meeting records, Hex's microphone goes silent in the recording while you dictate and comes back when the dictation ends; a microphone muted by hand stays muted, and the call's own audio keeps recording (macOS)",
+        "Labs: while a meeting records, Hex's microphone goes silent in the recording while you dictate and comes back when the dictation ends; a microphone muted by hand stays muted, and the call's own audio keeps recording (macOS and Windows)",
     ),
     key(
         "labs.meeting_microphone_mute",

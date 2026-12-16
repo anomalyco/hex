@@ -717,8 +717,13 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
-            // macOS's dictation marks its captures for the meeting track.
+        }
+        // The macOS and Windows dictation loops both mark their captures for
+        // the meeting track.
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             rows.push(row(Feature::MeetingExcludeDictation, None));
+        }
+        if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingRadar, None));
         }
         // macOS's status item shows the elapsed time beside the mark.

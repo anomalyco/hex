@@ -380,8 +380,9 @@ pub fn run(
     let mut job_ids = std::collections::VecDeque::new();
     // A local API client's dictation, and its transcripts as they finish.
     let mut service = ServiceDictations::default();
-    // Whether the client's dictation records, shown on the HUD.
-    let mut service_recording = false;
+    // The client's dictation while it records, shown on the HUD; its marker
+    // leaves it out of a meeting (Labs › Leave dictation out of meetings).
+    let mut service_recording: Option<crate::audio::capture_marker::CaptureMarker> = None;
     let (service_results, service_finished) = mpsc::channel::<(u64, Result<String, String>)>();
     events.emit(&VoiceEvent::SessionStarted {
         timestamp_ms: now_ms(),
@@ -551,6 +552,7 @@ pub fn run(
                 by_shortcut,
                 stop_phrase,
                 return_to,
+                marker: _marker,
             }) = phase.take_finishing()
             else {
                 unreachable!("checked above");
@@ -827,6 +829,7 @@ pub fn run(
                         // its words, which the job removes.
                         stop_phrase: finish_phrase,
                         return_to: active.return_to,
+                        marker: active.marker,
                         context: if capture.would_transcribe(occurred_at) {
                             crate::windows::context::begin_capture(
                                 !active.flavour.raw()
@@ -992,7 +995,7 @@ pub fn run(
                 UPDATE_INTERVAL
             },
             crate::audio::capture_idle(
-                phase.is_recording() || service_recording || timeline.wants_audio(),
+                phase.is_recording() || service_recording.is_some() || timeline.wants_audio(),
                 phase.is_pending() || service.is_starting(),
                 phase.is_finishing(),
             ),
@@ -1046,7 +1049,7 @@ pub fn run(
                     emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
                     continue;
                 }
-                if service_recording {
+                if service_recording.is_some() {
                     if let Some(indicator) = &indicator {
                         indicator.meter(&samples);
                     }
@@ -1326,7 +1329,7 @@ fn resolve_device_name(query: &str) -> Result<String> {
 
 /// Starts a client's dictation, which counts at once (no hold threshold),
 /// and answers its start. A client that already gave up gets no recording.
-/// True when it records.
+/// The capture's marker when it records.
 fn start_service_capture(
     capture: &mut DictationCapture,
     service: &mut ServiceDictations,
@@ -1334,17 +1337,17 @@ fn start_service_capture(
     indicator: Option<&crate::rune_hud::HudSender>,
     started_at: CaptureInstant,
     sample_rate: u32,
-) -> bool {
+) -> Option<crate::audio::capture_marker::CaptureMarker> {
     capture.start_programmatic_at(started_at);
     if !service.started(sample_rate) {
         capture.cancel();
-        return false;
+        return None;
     }
     suppressor.suppress();
     if let Some(indicator) = indicator {
         indicator.send(crate::rune_hud::HudEvent::Started);
     }
-    true
+    Some(crate::audio::capture_marker::CaptureMarker::new())
 }
 
 /// Drops what is left of a client's ended dictation (its finish already took
@@ -1353,11 +1356,11 @@ fn end_service_capture(
     capture: &mut DictationCapture,
     suppressor: &crate::windows::audio_control::AudioSuppressor,
     indicator: Option<&crate::rune_hud::HudSender>,
-    recording: &mut bool,
+    recording: &mut Option<crate::audio::capture_marker::CaptureMarker>,
 ) {
     capture.cancel();
     suppressor.restore();
-    if std::mem::take(recording)
+    if recording.take().is_some()
         && let Some(indicator) = indicator
     {
         indicator.send(crate::rune_hud::HudEvent::Cancelled);

@@ -376,8 +376,8 @@ pub struct LabsSettings {
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
-    /// out of the meeting's track; the call's audio keeps recording (macOS;
-    /// Labs › Leave dictation out of meetings, issue 4036).
+    /// out of the meeting's track; the call's audio keeps recording (macOS and
+    /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
     pub meeting_exclude_dictation: bool,
     /// Hide the elapsed-time timer beside Hex's icon in the menu bar while a
     /// meeting records; the recording icon and the timer inside the menu stay

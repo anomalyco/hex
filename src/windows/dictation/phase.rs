@@ -6,6 +6,7 @@
 //! cancelling a capture structurally drops every field instead of leaving stale
 //! state for a later capture.
 
+use crate::audio::capture_marker::CaptureMarker;
 use crate::control::PrintReply;
 use crate::dictation::{DictationFlavour, ReleaseWait};
 use crate::windows::context::PendingContext;
@@ -31,6 +32,9 @@ pub(super) struct ActiveCapture {
     pub(super) start_tone_played: bool,
     /// Labs › Stop phrase: this capture's detector, fresh for every capture.
     pub(super) stop_phrase: crate::dictation::stop_phrase::Detector,
+    /// Marks the capture until its clip is submitted or cancelled, so Labs ›
+    /// Leave dictation out of meetings silences the meeting's microphone.
+    pub(super) marker: CaptureMarker,
 }
 
 /// A release whose capture is still collecting its post-release tail.
@@ -45,6 +49,9 @@ pub(super) struct Finishing {
     pub(super) stop_phrase: Option<String>,
     /// The window in front when the capture started.
     pub(super) return_to: Option<CaptureWindow>,
+    /// The capture's marker, held through the tail until the clip is
+    /// submitted.
+    pub(super) marker: CaptureMarker,
 }
 
 /// The shortcut/command capture's lifecycle on the Windows listener loop.
@@ -99,6 +106,7 @@ impl CapturePhase {
             feedback_started,
             start_tone_played,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
+            marker: CaptureMarker::new(),
         });
     }
 
@@ -134,6 +142,7 @@ impl CapturePhase {
             feedback_started,
             start_tone_played: feedback_started,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
+            marker: CaptureMarker::new(),
         });
         Some(feedback_started)
     }
@@ -245,6 +254,7 @@ mod tests {
             by_shortcut: active.by_shortcut,
             stop_phrase: None,
             return_to: active.return_to,
+            marker: active.marker,
         });
         assert!(phase.is_finishing());
         assert!(!phase.is_recording());
@@ -293,6 +303,7 @@ mod tests {
             by_shortcut: true,
             stop_phrase: None,
             return_to: window,
+            marker: CaptureMarker::new(),
         }
     }
 
