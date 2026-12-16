@@ -138,6 +138,8 @@ pub struct ScreenshotSettings {
     pub copy_file: bool,
     /// Shows quick-access cards for still screenshots.
     pub quick_access: bool,
+    /// Asks before moving a quick-access card's file to Trash (off by default).
+    pub confirm_delete: bool,
     /// Where a still screenshot opens automatically (none by default).
     pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
@@ -226,6 +228,7 @@ impl ScreenshotSettings {
             save_file: true,
             copy_file: true,
             quick_access: true,
+            confirm_delete: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
@@ -1358,6 +1361,7 @@ mod tests {
         assert_eq!(defaults.stack_corner, ScreenshotCorner::BottomLeft);
         assert!(defaults.save_file && defaults.copy_file && defaults.quick_access);
         assert_eq!(defaults.destination, ScreenshotDestination::None);
+        assert!(!defaults.confirm_delete);
         assert!(defaults.record_save_file && defaults.record_quick_access);
         assert!(!defaults.record_copy_file && !defaults.record_open_editor);
 
@@ -1454,6 +1458,7 @@ mod tests {
             save_file: false,
             copy_file: false,
             quick_access: false,
+            confirm_delete: true,
             destination: ScreenshotDestination::Markup,
             record_save_file: false,
             record_quick_access: false,
@@ -1465,6 +1470,7 @@ mod tests {
         assert_eq!(json["screen_hotkey"], serde_json::Value::Null);
         assert_eq!(json["toolbar_position"], "center");
         assert_eq!(json["stack_corner"], "top_left");
+        assert_eq!(json["confirm_delete"], true);
         assert_eq!(json["destination"], "markup");
         assert_eq!(
             serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
@@ -1481,6 +1487,7 @@ mod tests {
         assert_eq!(legacy.toolbar_position, ScreenshotToolbar::Top);
         assert_eq!(legacy.stack_corner, ScreenshotCorner::BottomLeft);
         assert_eq!(legacy.destination, ScreenshotDestination::None);
+        assert!(!legacy.confirm_delete);
         assert_eq!(legacy.history_days, 7);
         assert!(legacy.save_file && legacy.copy_file && legacy.quick_access);
         assert!(legacy.record_save_file && legacy.record_quick_access);
@@ -1690,6 +1697,7 @@ mod tests {
     fn effective_screenshot_settings_preserves_portable_save_off_and_clears_quick_access() {
         let saved = ScreenshotSettings {
             area_hotkey: Some(HotkeyBinding::screenshot_default()),
+            confirm_delete: true,
             record_save_file: false,
             record_quick_access: true,
             record_copy_file: true,
@@ -1699,6 +1707,8 @@ mod tests {
         let dev = effective_screenshot_settings(saved, true);
         assert!(stable.area_hotkey.is_none());
         assert!(dev.area_hotkey.is_some());
+        assert!(!stable.confirm_delete);
+        assert!(dev.confirm_delete);
         if cfg!(target_os = "macos") {
             assert!(stable.record_save_file);
             assert!(stable.record_quick_access);

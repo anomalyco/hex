@@ -1357,6 +1357,7 @@ mod tests {
                 "screenshots.copy_only",
                 "screenshots.image_1x",
                 "screenshots.text_hotkey",
+                "screenshots.confirm_delete",
             ] {
                 let error = unavailable(name).expect(name);
                 assert_eq!(error.code, "unsupported", "{name}");
@@ -1404,6 +1405,7 @@ mod tests {
             ("screenshots.save_file", "off", false),
             ("screenshots.copy_file", "off", false),
             ("screenshots.quick_access", "off", false),
+            ("screenshots.confirm_delete", "on", true),
             ("screenshots.record_quick_access", "off", false),
             ("screenshots.record_copy_file", "on", true),
             ("screenshots.record_open_editor", "on", true),
@@ -1580,6 +1582,7 @@ mod tests {
                 "screenshots.save_file",
                 "screenshots.copy_file",
                 "screenshots.quick_access",
+                "screenshots.confirm_delete",
                 "screenshots.destination",
                 "screenshots.record_save_file",
                 "screenshots.record_quick_access",

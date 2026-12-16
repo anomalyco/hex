@@ -165,6 +165,7 @@ impl super::ScreenshotSettings {
         settings.save_file = defaults.save_file;
         settings.copy_file = defaults.copy_file;
         settings.quick_access = defaults.quick_access;
+        settings.confirm_delete = defaults.confirm_delete;
         settings.destination = defaults.destination;
         settings.record_save_file = defaults.record_save_file;
         settings.record_quick_access = defaults.record_quick_access;

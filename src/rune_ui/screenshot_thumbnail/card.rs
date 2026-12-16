@@ -188,7 +188,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool) -> El {
         .on_press(move |s: &mut Cards, tx: &mut Tx| s.act(id, CardKey::Edit, tx))
         .on_secondary_press(move |s: &mut Cards, press, tx| {
             s.menu = Some(id);
-            menu(id, recording, press, tx)
+            menu(id, recording, s.confirm_delete, press, tx)
         })
         .drag_out(move |s: &Cards| {
             if s.deletion.is_some() {
@@ -213,7 +213,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool) -> El {
             tx.wake_after(std::time::Duration::ZERO);
         });
     let shell = if active && (card.note.is_none() || h >= 2. * CAPSULE.row_h) {
-        shell.child(actions(p, id, recording, w, h))
+        shell.child(actions(p, id, recording, w, h, s.confirm_delete))
     } else {
         shell
     };
@@ -245,7 +245,16 @@ fn edit_label(recording: bool) -> &'static str {
     }
 }
 
-fn actions(p: Paint, id: u64, recording: bool, w: f32, h: f32) -> El {
+fn delete_label(confirm_delete: bool) -> &'static str {
+    if confirm_delete {
+        tr("Delete…")
+    } else {
+        tr("Delete")
+    }
+}
+
+fn actions(p: Paint, id: u64, recording: bool, w: f32, h: f32, confirm_delete: bool) -> El {
+    let delete = delete_label(confirm_delete);
     let side = CAPSULE.close;
     let pad = CAPSULE.chip_inset;
     let width = side * if recording { 4. } else { 5. } + 2. * pad;
@@ -263,7 +272,7 @@ fn actions(p: Paint, id: u64, recording: bool, w: f32, h: f32) -> El {
     }
     for (key, label, icon, action) in [
         ("copy", tr("Copy"), &icons::COPY, CardKey::Copy),
-        ("delete", tr("Delete…"), &icons::TRASH, CardKey::Trash),
+        ("delete", delete, &icons::TRASH, CardKey::Trash),
         ("dismiss", tr("Dismiss"), &icons::CLOSE, CardKey::Close),
         ("edit", edit_label(recording), &icons::EDIT, CardKey::Edit),
         ("pin", tr("Pin to screen"), &PIN, CardKey::Pin),
@@ -290,7 +299,7 @@ fn actions(p: Paint, id: u64, recording: bool, w: f32, h: f32) -> El {
 }
 
 /// The card's right-click menu.
-fn menu(id: u64, recording: bool, press: rune::PointerPress, tx: &mut Tx) {
+fn menu(id: u64, recording: bool, confirm_delete: bool, press: rune::PointerPress, tx: &mut Tx) {
     let mut menu = PopupMenu::new().item(PopupItem::new("edit", edit_label(recording)));
     if !recording {
         menu = menu
@@ -302,7 +311,7 @@ fn menu(id: u64, recording: bool, press: rune::PointerPress, tx: &mut Tx) {
         .item(PopupItem::new("reveal", tr("Show in Finder")))
         .separator()
         .item(PopupItem::new("close", tr("Dismiss")))
-        .item(PopupItem::new("trash", tr("Delete…")));
+        .item(PopupItem::new("trash", delete_label(confirm_delete)));
     tx.popup_menu(menu, press, move |s: &mut Cards, picked, tx| {
         s.menu = None;
         tx.wake_after(std::time::Duration::ZERO);

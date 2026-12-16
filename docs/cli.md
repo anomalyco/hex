@@ -930,7 +930,9 @@ support this lab.
 - Screenshots' still outputs are `screenshots.save_file` (on by default),
   `screenshots.copy_file` (on by default), `screenshots.quick_access` (on by
   default), and `screenshots.destination` (`none` (default), `markup`, or
-  `pin`); at least one action must stay usable. `screenshots.stack_corner`
+  `pin`); at least one action must stay usable.
+  `screenshots.confirm_delete` (off by default) asks before moving a
+  quick-access card's file to Trash. `screenshots.stack_corner`
   places quick-access cards at `bottom_left` (default), `bottom_right`,
   `top_left`, or `top_right`. Its opt-in private history is
   `screenshots.history_enabled` (off by default) with

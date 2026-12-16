@@ -128,15 +128,24 @@ fn capture_starts_on_the_shutter_even_when_an_older_flight_is_running() {
 #[test]
 fn deletion_waits_for_confirmation_and_the_matching_success() {
     let mut s = stack(BottomLeft);
+    assert!(!s.confirm_delete);
+    s.confirm_delete = true;
     let id = s.cards[1].id;
     let mut tx = Tx::default();
     s.act(id, CardKey::Trash, &mut tx);
-    assert!(!s.deletion.unwrap().pending);
+    let d = s.deletion.unwrap();
+    assert!(!d.pending && d.confirming);
+    let paint = crate::rune_ui::controls::Paint::new(true, 1.0);
+    assert!(
+        s.confirmation(paint).is_some(),
+        "the opt-in alertdialog opens before deleting"
+    );
     s.cancel_delete(&mut tx);
     assert!(s.deletion.is_none() && s.get(id).is_some());
+    assert!(s.confirmation(paint).is_none());
     s.act(id, CardKey::Trash, &mut tx);
     // No overlay worker in this fixture: launch fails and the card stays.
-    s.confirm_delete(id, &mut tx);
+    s.confirm_delete_file(id, &mut tx);
     assert!(s.deletion.is_none() && s.get(id).unwrap().note.is_some());
     s.act(id, CardKey::Trash, &mut tx);
     s.deletion.as_mut().unwrap().pending = true;
@@ -153,6 +162,124 @@ fn deletion_waits_for_confirmation_and_the_matching_success() {
     s.deleted(id, true, &mut tx);
     assert!(s.get(id).is_none());
     assert!(s.closed.iter().all(|c| c.id != id));
+}
+
+#[test]
+fn default_off_delete_dispatches_at_once_and_discards_on_success() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    s.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let mut tx = Tx::default();
+    s.act(id, CardKey::Trash, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let d = s.deletion.expect("pending delete");
+    assert!(d.id == id && d.pending && !d.confirming);
+    assert!(
+        s.confirmation(crate::rune_ui::controls::Paint::new(true, 1.0))
+            .is_none(),
+        "no confirmation dialog opens"
+    );
+    assert!(s.get(id).is_some(), "the card waits for deleted()");
+
+    // A second trigger while pending does nothing.
+    s.act(id, CardKey::Trash, &mut tx);
+    s.ask_delete(id, &mut tx);
+    s.act(id, CardKey::Close, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(s.get(id).is_some());
+
+    // Another card's completion is ignored.
+    s.deleted(id + 1, true, &mut tx);
+    assert!(s.deletion.is_some() && s.get(id).is_some());
+
+    s.deleted(id, true, &mut tx);
+    assert!(s.deletion.is_none() && s.get(id).is_none());
+    assert!(s.closed.iter().all(|card| card.id != id));
+}
+
+#[test]
+fn default_off_delete_failure_keeps_the_card_and_shows_the_note() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // A worker failure after the delete started.
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    s.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let mut tx = Tx::default();
+    s.act(id, CardKey::Trash, &mut tx);
+    assert!(s.deletion.unwrap().pending);
+    s.deleted(id, false, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(s.deletion.is_none());
+    let card = s.get(id).expect("the card stays after a failed delete");
+    assert_eq!(
+        card.note.as_ref().map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+
+    // The worker could not start at all.
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    s.delete_with = Some(Box::new(|_| false));
+    s.act(id, CardKey::Trash, &mut tx);
+    assert!(s.deletion.is_none());
+    let card = s.get(id).expect("the card stays when launch fails");
+    assert_eq!(
+        card.note.as_ref().map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+}
+
+#[test]
+fn delete_controls_name_when_confirmation_is_on_or_off() {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|child| find(child, key))
+    }
+
+    for (confirm_delete, label) in [(false, "Delete"), (true, "Delete…")] {
+        let mut cards = Cards::one(shot([40, 100]), false);
+        cards.confirm_delete = confirm_delete;
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            cards,
+            card::view,
+            PREVIEW,
+            rune::Env {
+                system_dark: true,
+                scale: 2.,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("card-1", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        let button = find(&tree, "card-1-delete")
+            .unwrap_or_else(|| panic!("no delete button for confirm_delete={confirm_delete}"));
+        assert_eq!(button["name"].as_str(), Some(label));
+    }
 }
 
 #[test]

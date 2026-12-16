@@ -150,7 +150,7 @@ fn dev_page(ui: &Ui, p: Paint) -> El {
                 p,
                 "quick-access",
                 tr("Quick access"),
-                vec![corner(ui, p), auto_close(ui, p)],
+                vec![corner(ui, p), auto_close(ui, p), confirm_delete(ui, p)],
             ));
         }
         page = page.child(controls::section(
@@ -356,6 +356,21 @@ fn auto_close(ui: &Ui, p: Paint) -> El {
             ui.update(|settings| {
                 settings.labs.screenshot_auto_close = !settings.labs.screenshot_auto_close;
             });
+        },
+    )
+}
+
+/// Screenshot card deletion, under Quick access in dev builds: ask before
+/// moving a card's file to Trash (off by default).
+fn confirm_delete(ui: &Ui, p: Paint) -> El {
+    toggle_row(
+        p,
+        "screenshot-confirm-delete",
+        tr("Confirm before deleting"),
+        None,
+        ui.settings.screenshots.confirm_delete,
+        |ui| {
+            ui.update(|settings| settings.screenshots.confirm_delete ^= true);
         },
     )
 }
@@ -692,6 +707,7 @@ fn screenshot_copy_only_hides_the_folder_and_auto_close() {
     let mut rt = screenshots_pane_runtime();
     assert!(rt.find("screenshot-folder").is_some());
     assert!(rt.find("screenshot-auto-close").is_some());
+    assert!(rt.find("screenshot-confirm-delete").is_some());
     assert!(!rt.state.settings.screenshots.copy_only);
 
     tap(&mut rt, "screenshot-copy-only");
@@ -699,6 +715,7 @@ fn screenshot_copy_only_hides_the_folder_and_auto_close() {
     assert!(rt.find("screenshot-folder").is_none());
     assert!(rt.find("choose-screenshot-folder").is_none());
     assert!(rt.find("screenshot-auto-close").is_none());
+    assert!(rt.find("screenshot-confirm-delete").is_none());
     assert!(
         rt.find("screenshot-copy-only/copy/description").is_some(),
         "Copy only explains there is no file, History entry, or card"
@@ -709,6 +726,7 @@ fn screenshot_copy_only_hides_the_folder_and_auto_close() {
     assert!(rt.find("screenshot-folder").is_some());
     assert!(rt.find("choose-screenshot-folder").is_some());
     assert!(rt.find("screenshot-auto-close").is_some());
+    assert!(rt.find("screenshot-confirm-delete").is_some());
     assert!(rt.find("screenshot-copy-only/copy/description").is_none());
 }
 
@@ -943,6 +961,9 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
     }
     tap(&mut rt, "screenshot-cursor-info");
     tap(&mut rt, "screenshot-hide-desktop-icons");
+    assert!(!rt.state.settings.screenshots.confirm_delete);
+    tap(&mut rt, "screenshot-confirm-delete");
+    assert!(rt.state.settings.screenshots.confirm_delete);
     pick(
         &mut rt,
         "screenshot-toolbar-control",

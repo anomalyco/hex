@@ -262,6 +262,9 @@ pub(crate) struct Cards {
     /// Oldest first; the last is nearest the corner.
     cards: Vec<Entry>,
     layout: stack::Layout,
+    /// Ask before moving a card's file to Trash, synced from the saved
+    /// screenshot settings whenever the stack is positioned or reconciled.
+    confirm_delete: bool,
     #[cfg(target_os = "macos")]
     observer: Option<stack_host::DisplayObserver>,
     // The open editor can outlive an overflowed card.
@@ -294,6 +297,10 @@ pub(crate) struct Cards {
     /// Whether Reduce Motion is on, as the view last saw it.
     reduced: Cell<bool>,
     overlay: Option<OverlayHandle<Cards>>,
+    #[cfg(test)]
+    /// Stands in for the filesystem worker in tests: true leaves the deletion
+    /// pending for `deleted`, false fails to start it.
+    delete_with: Option<Box<dyn FnMut(u64) -> bool + Send>>,
 }
 
 impl Cards {
