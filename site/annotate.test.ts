@@ -882,9 +882,29 @@ test("/hex/annotate redirects to its trailing-slash address", async () => {
   expect(response.headers.get("Location")).toBe("https://anoma.ly/hex/annotate/?x=1")
 })
 
-test("the landing page links Annotate in the header, and every agent file and the sitemap name it", () => {
+test("every page links Annotate exactly once in the shared header, and every agent file and the sitemap name it", () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8")
   expect(read("./src/App.tsx").match(/annotate\/`\}>\s*Annotate/g)?.length).toBe(1)
+  expect(read("./public/meetings/index.html").match(/href="\/hex\/annotate\/"/g)?.length).toBe(1)
+  const annotate = read("./public/annotate/index.html")
+  expect(annotate.match(/href="\/hex\/annotate\/"/g)?.length).toBe(1)
+  expect(annotate).toContain('<nav class="install__os section-switch" aria-label="Hex" data-at="annotate"')
+  expect(annotate).toContain('<a href="/hex/annotate/" aria-current="page">Annotate</a>')
+  expect(annotate).toContain('<a href="/hex/">Dictation</a>')
+  expect(annotate).toContain('<a href="/hex/meetings/">Meetings</a>')
+  expect(annotate).toContain('<a class="skip" href="#mx-how">Skip the demo</a>')
+  expect(annotate).toContain('class="anomaly-nav-home"')
+  expect(annotate).toContain('class="anomaly-github"')
+  expect(annotate).toContain("M32.000000000,1.750000000")
+  // The official build passes the header through, and its shell keeps the guide behind Skip the demo while hiding the
+  // demo's own header copies (the old mark, GitHub text link and How it works link).
+  const built = finishAnnotate(html, "https://anoma.ly/hex")
+  expect(built.split('<header class="header hex-shell" id="header">').length - 1).toBe(1)
+  expect(built.match(/href="\/hex\/annotate\/"/g)?.length).toBe(1)
+  expect(built).toContain('class="skip" href="#mx-how">Skip the demo</a>')
+  const shell = read("./public/annotate/shell.css")
+  expect(shell).toMatch(/#studio \.top \.mark, #studio \.top \.links a\[href\^="https:"\] \{ display: none; \}/)
+  expect(shell).toMatch(/#studio \.top \.links a\[href="#mx-how"\] \{ display: none; \}/)
   expect(read("./public/sitemap.xml")).toContain("<loc>__ORIGIN__/annotate/</loc>")
   for (const file of ["./public/llms.txt", "./public/llms-full.txt", "./public/skill.md"]) expect(read(file)).toContain("https://anoma.ly/hex/annotate/")
   expect(read("./scripts/build.ts")).toContain("scripts/annotate/build.ts")

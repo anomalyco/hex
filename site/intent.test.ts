@@ -217,7 +217,7 @@ test("every page draws Hex's real mark: the Hex lockup from the nav kit, with no
   expect(favicon).toContain("M32.000000000,1.750000000")
   const nav = read("./src/nav.ts")
   for (const part of gone) expect({ part, nav: nav.includes(part) }).toEqual({ part, nav: false })
-  for (const file of ["./src/nav.ts", "./src/labs.ts", "./public/meetings/index.html"]) {
+  for (const file of ["./src/nav.ts", "./src/labs.ts", "./public/meetings/index.html", "./public/annotate/index.html"]) {
     expect(read(file)).toContain("M32.000000000,1.750000000")
     expect(read(file)).not.toContain("M26.3 69.5")
   }

@@ -15,6 +15,7 @@ import { INDEX_PATH, type Lab, renderIndex, renderLab, pagePath } from "./src/la
 import { LINUX_PATH, renderLinux } from "./src/linux"
 import { MAC_PATH, renderMac } from "./src/mac"
 import { renderMcp } from "./src/mcp"
+import { finishAnnotate } from "./src/annotate-page"
 import { finishMeetings } from "./src/meetings-page"
 import { ANOMALY_NAV } from "./src/nav"
 import { render } from "./src/prerender"
@@ -48,6 +49,7 @@ const HOME = render()
 // The showcase's own header is the Meetings page's (another agent's); only its
 // footer is this repository's one.
 const MEETINGS = finishMeetings(read("./public/meetings/index.html"), ORIGIN)
+const ANNOTATE = finishAnnotate(read("./public/annotate/index.html"), ORIGIN)
 // The kit's script, then the script of the logo's menu (a right-click on the lockup copies the brand's files as SVG).
 const KIT_SCRIPTS = '<script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>\n<script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>'
 
@@ -73,14 +75,43 @@ test("every generated page carries the shared header and footer exactly once", (
   expect(HOME).toContain('<a href="/hex/" aria-current="page">Hex</a>')
   expect(HOME).toContain('All rights reserved. · <a href="/hex/privacy">Privacy</a>')
   expect(MEETINGS.split('<nav class="anomaly-nav"').length - 1).toBe(1)
+  expect(ANNOTATE.split('<nav class="anomaly-nav"').length - 1).toBe(1)
   // Hex has no Anomaly A, divider or product switcher: on every page the row starts with the lockup, and nothing of the three is left in the page.
-  for (const [path, html] of [...STATIC, ["/hex/", HOME], ["/hex/meetings/", MEETINGS]]) {
+  for (const [path, html] of [...STATIC, ["/hex/", HOME], ["/hex/meetings/", MEETINGS], ["/hex/annotate/", ANNOTATE]]) {
     for (const part of ["anomaly-nav-a", "anomaly-nav-mark", "anomaly-nav-bar", "anomaly-switcher"]) expect({ path, part, there: html.includes(part) }).toEqual({ path, part, there: false })
     expect({ path, lockupFirst: /<nav class="anomaly-nav" aria-label="Anomaly" data-anomaly-nav(?: data-avoid)? data-ground="soft"><span class="anomaly-nav-ground" aria-hidden="true">(?:<i><\/i>){5}<\/span><a class="anomaly-nav-home" href="\/hex\/"/.test(html) }).toEqual({ path, lockupFirst: true })
   }
   expect(MEETINGS.split('class="anomaly-github"').length - 1).toBe(1)
   expect(MEETINGS.split(siteFooter("/hex/meetings/")).length - 1).toBe(1)
   expect(MEETINGS).toContain('<a href="/hex/meetings/" aria-current="page">Meetings</a>')
+  expect(ANNOTATE.split('class="anomaly-github"').length - 1).toBe(1)
+  expect(ANNOTATE).toContain('<a href="/hex/annotate/" aria-current="page">Annotate</a>')
+  // Three-tab switch, in order, on Dictation, Meetings and Annotate: one current tab, one Annotate link in the header.
+  for (const [path, at, html, current] of [
+    ["/hex/", "dictation", HOME, '<a aria-current="page">Dictation</a>'],
+    ["/hex/meetings/", "meetings", MEETINGS, '<a href="/hex/meetings/" aria-current="page">Meetings</a>'],
+    ["/hex/annotate/", "annotate", ANNOTATE, '<a href="/hex/annotate/" aria-current="page">Annotate</a>'],
+  ] as const) {
+    const start = html.indexOf('<nav class="install__os section-switch"')
+    expect({ path, switch: start >= 0 }).toEqual({ path, switch: true })
+    const nav = html.slice(start, html.indexOf("</nav>", start) + 6).replace(/\s+/g, " ")
+    expect({ path, at: nav.includes(`data-at="${at}"`) }).toEqual({ path, at: true })
+    if (path !== "/hex/") {
+      expect(nav).toMatch(/<a href="\/hex\/"(?: aria-current="page")?>Dictation<\/a>/)
+      expect(nav).toMatch(/<a href="\/hex\/meetings\/"(?: aria-current="page")?>Meetings<\/a>/)
+      expect(nav).toMatch(/<a href="\/hex\/annotate\/"(?: aria-current="page")?>Annotate<\/a>/)
+      expect(nav.match(/href="\/hex\/annotate\/"/g)?.length).toBe(1)
+    } else {
+      // The dev/test render has no Vite BASE_URL; the source names the same three pages under it.
+      const app = read("./src/App.tsx")
+      expect(app).toContain('<a href={import.meta.env.BASE_URL} aria-current="page">')
+      expect(app).toContain("href={`${import.meta.env.BASE_URL}meetings/`}>Meetings</a>")
+      expect(app).toContain("href={`${import.meta.env.BASE_URL}annotate/`}>Annotate</a>")
+    }
+    expect(nav.match(/aria-current="page"/g)?.length).toBe(1)
+    expect(nav).toContain(current)
+    expect(nav.match(/>Annotate</g)?.length).toBe(1)
+  }
 })
 
 test("the header's and footer's stylesheets load once on every page", () => {
@@ -97,8 +128,10 @@ test("the header's and footer's stylesheets load once on every page", () => {
   // The change between Dictation and Meetings: one stylesheet, linked by both, and both switches have the pill it slides.
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="%BASE_URL%switch.css" />')
   expect(MEETINGS.split('<link rel="stylesheet" href="/hex/switch.css">').length - 1).toBe(1)
-  expect(HOME).toContain('<nav class="install__os section-switch" aria-label="Hex" data-at="dictation"><i class="section-switch__pill" aria-hidden="true"></i>')
+  expect(ANNOTATE.split('<link rel="stylesheet" href="/hex/switch.css">').length - 1).toBe(1)
+  expect(HOME).toMatch(/<nav class="install__os section-switch" aria-label="Hex" data-at="dictation"[^>]*><i class="section-switch__pill" aria-hidden="true"><\/i>/)
   expect(MEETINGS).toMatch(/data-at="meetings" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
+  expect(ANNOTATE).toMatch(/data-at="annotate" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
   expect(read("./public/switch.css")).toContain("@view-transition")
   // The white flash (Chrome 152 draws the old page's picture of a WebGPU canvas as opaque white): each page's stage is a part of its own in the change
   // in every phase, outside every media query, and its old picture is never shown. A rewrite of switch.css lost these rules once (10 December 2026).
@@ -126,9 +159,11 @@ test("the surfaces are one grey family on every page: the home page's tokens are
 test("the logo's menu: every page loads its script after the kit's, and the lockup link says it has a menu", () => {
   expect(MEETINGS.split(KIT_SCRIPTS).length - 1).toBe(1)
   expect(MEETINGS.split("anomaly-brand-menu.js").length - 1).toBe(1)
+  expect(ANNOTATE.split(KIT_SCRIPTS).length - 1).toBe(1)
+  expect(ANNOTATE.split("anomaly-brand-menu.js").length - 1).toBe(1)
   // The home page makes both script elements after hydration: the kit's, then the menu's with its manifest set before it is added.
   expect(read("./src/main.tsx")).toMatch(/document\.head\.append\(navigation\)\n[^\n]*\nconst brandMenu = document\.createElement\("script"\)\nbrandMenu\.src = `\$\{import\.meta\.env\.BASE_URL\}brand\/anomaly-nav\/anomaly-brand-menu\.js`\nbrandMenu\.dataset\.manifest = "brand-menu-hex\.json"\ndocument\.head\.append\(brandMenu\)/)
-  for (const html of [ANOMALY_NAV, MEETINGS]) expect(html.split('<a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" aria-haspopup="menu"').length - 1).toBe(1)
+  for (const html of [ANOMALY_NAV, MEETINGS, ANNOTATE]) expect(html.split('<a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" aria-haspopup="menu"').length - 1).toBe(1)
   // The three files of the menu and the brand files its manifest names are in the site. Hex lists each ink as its own card: the logo and the
   // lockup in black, then in white; no wordmark and no Black / White card.
   const manifest = JSON.parse(read("./public/brand/anomaly-nav/brand-menu-hex.json")) as { ink: boolean; rows: { kind: string; ink: string; file: string }[] }

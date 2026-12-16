@@ -1,17 +1,18 @@
-/* The change between Dictation (/hex/) and Meetings (/hex/meetings/): two documents, one soft change in place. Both pages
-   link this file (index.html; src/meetings-page.ts adds it to the Meetings page at build), so the rules below cannot
-   drift between them. It is a real navigation: without view transitions the pages change at once, as before.
+/* The change between Dictation (/hex/), Meetings (/hex/meetings/) and Annotate (/hex/annotate/): three documents,
+   one soft change in place. All three pages link this file (index.html; src/meetings-page.ts and the Annotate page
+   add it at build), so the switch rules below cannot drift between them. It is a real navigation: without view
+   transitions the pages change at once, as before.
 
    What happens, in about 400 ms:
    - the header (the lockup and the GitHub mark) holds still: the old page's picture of it stays up until the
      end, so nothing in it flickers while the new page's marks load;
-   - the switch's frame cross-fades its two labels and its pill slides to the other side (the switch's place and
-     size on a phone are below, with the pill's: one set of rules for both pages);
+   - the switch's frame cross-fades its three labels and its pill slides to the active tab (the switch's place and
+     size on a phone are below, with the pill's: one set of rules for all three pages);
    - the head: the old one goes quickly (and shrinks a hair), the new one comes in behind it (from a hair larger), so
-     the two outlines are never both there at strength;
+     the two outlines are never both there at strength (Dictation and Meetings; Annotate has its own page);
    - the headline, then the paragraph, then what is under it: the old fades out (140 ms), the new fades in 80 ms
      later (260 ms) and rises 7 px, each block 40 ms after the one above it;
-   - the page's ground is #070707 on both pages and does not change. */
+   - the Dictation and Meetings ground is #070707 and does not change. */
 
 @view-transition {
   navigation: auto;
@@ -243,13 +244,13 @@ html #page > .hero > .join {
   view-transition-name: anomaly-switch;
 }
 
-/* The switch's pill: its own element, so it can slide from one label to the other across the two documents. The frame
-   is a grid of two equal columns with 0.25rem round and between them. */
+/* The switch's pill: its own element, so it can slide from one label to the other across the documents. The frame
+   is a grid of three equal columns (Dictation, Meetings, Annotate) with 0.25rem round and between them. */
 .section-switch__pill {
   position: absolute;
   top: 0.25rem;
   bottom: 0.25rem;
-  width: calc(50% - 0.375rem);
+  width: calc((100% - 1rem) / 3);
   border-radius: 0.55rem;
   /* (The surfaces' cool family, src/tones.ts: its --ground-tint, as a plain value for both pages.) */
   background: rgba(227, 236, 255, 0.1059);
@@ -262,6 +263,10 @@ html #page > .hero > .join {
 }
 
 .section-switch[data-at="meetings"] .section-switch__pill {
+  left: calc(0.5rem + (100% - 1rem) / 3);
+}
+
+.section-switch[data-at="annotate"] .section-switch__pill {
   right: 0.25rem;
 }
 
@@ -455,11 +460,16 @@ main#page > #stage {
    drawn (its ::after; the links are wider than 44 px): the focus ring is the link's own, so it follows what is drawn.
    (html in the selectors: the pages' own rules for the switch are not always before these.) */
 @media (max-width: 40rem) {
+  /* (Three tabs: 15.375rem wide, or what is between the lockup and what stands at the right if that is less. --sw-right
+     is where that starts, from the right edge: the GitHub mark, 48 px; a button beside it, the show's mute button or
+     the Annotate demo's, 88 px.) */
   html .install__os.section-switch {
-    --sw: 10.25rem;
+    --sw-right: 48px;
+    --sw-most: 15.375rem;
+    --sw: min(var(--sw-most), calc(100vw - var(--lockup-end) - 12px - var(--sw-right) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
     --lockup-end: 77.8px;
     --sw-from: calc(var(--lockup-end) + 12px + env(safe-area-inset-left, 0px) + var(--sw) / 2);
-    --sw-to: calc(100% - 48px - env(safe-area-inset-right, 0px) - var(--sw) / 2);
+    --sw-to: calc(100% - var(--sw-right) - env(safe-area-inset-right, 0px) - var(--sw) / 2);
     position: fixed;
     z-index: 41;
     top: calc(28px + env(safe-area-inset-top, 0px));
@@ -496,7 +506,7 @@ main#page > #stage {
   html .section-switch .section-switch__pill {
     top: 0.1875rem;
     bottom: 0.1875rem;
-    width: calc(50% - 0.25rem);
+    width: calc((100% - 0.625rem) / 3);
     border-radius: 0.5rem;
   }
 
@@ -505,17 +515,22 @@ main#page > #stage {
   }
 
   html .section-switch[data-at="meetings"] .section-switch__pill {
+    left: calc(0.3125rem + (100% - 0.625rem) / 3);
+  }
+
+  html .section-switch[data-at="annotate"] .section-switch__pill {
     right: 0.1875rem;
   }
 
-  html .page[data-phase="started"] .install__os.section-switch {
-    --sw-to: calc(100% - 88px - env(safe-area-inset-right, 0px) - var(--sw) / 2);
+  html .page[data-phase="started"] .install__os.section-switch,
+  html .install__os.section-switch[data-at="annotate"] {
+    --sw-right: 88px;
   }
 }
 
 @media (max-width: 26.875rem) {
   html .install__os.section-switch {
-    --sw: 9.25rem;
+    --sw-most: 13.5rem;
     border-radius: 0.6rem;
   }
 
@@ -544,5 +559,13 @@ main#page > #stage {
 
   html .install__os.section-switch {
     --lockup-end: 36.8px;
+  }
+}
+
+/* 374 px and narrower: three labels and a button beside the GitHub mark leave each tab about 58 px, so the type is
+   12 px (always, so that it does not change when the show starts). */
+@media (max-width: 23.375rem) {
+  html .install__os.section-switch a {
+    font-size: 0.75rem;
   }
 }
