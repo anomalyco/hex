@@ -1132,6 +1132,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Quiet", "Doux"),
     ("Record 5s", "Enregistrer 5 s"),
     ("Reset", "Réinitialiser"),
+    ("Reset to {}", "Rétablir {}"),
     ("Robot", "Robot"),
     ("Room", "Pièce"),
     ("Room tone", "Bruit d'ambiance"),

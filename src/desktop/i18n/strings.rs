@@ -979,6 +979,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Quiet", ["Cichy", "轻声", "小声", "Leise", "Suave", "Тихий"]),
     ("Record 5s", ["Nagraj 5 s", "录制 5 秒", "5秒録音", "5 Sek. aufnehmen", "Grabar 5 s", "Записати 5 с"]),
     ("Reset", ["Resetuj", "重置", "リセット", "Zurücksetzen", "Restablecer", "Скинути"]),
+    ("Reset to {}", ["Przywróć {}", "重置为 {}", "{} に戻す", "Auf {} zurücksetzen", "Restablecer a {}", "Відновити {}"]),
     ("Robot", ["Robot", "机器人", "ロボット", "Roboter", "Robot", "Робот"]),
     ("Room", ["Pogłos", "房间混响", "ルーム残響", "Raumklang", "Sala", "Кімната"]),
     ("Room tone", ["Szum pokoju", "环境底噪", "ルームトーン", "Raumton", "Tono ambiental", "Фоновий шум приміщення"]),

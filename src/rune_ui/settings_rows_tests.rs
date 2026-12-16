@@ -116,6 +116,49 @@ fn headings_sit_on_their_groups_edge_in_the_figma_type() {
 }
 
 #[test]
+fn shortcut_reset_keeps_the_row_still_and_names_the_default() {
+    use crate::app_settings::HotkeyBinding;
+
+    let mut rt = runtime("mac-settings-rows-reset", PANE);
+    let off = rect(&rt, "paste-last");
+    let reset = element(&rt, "restore-paste-last");
+    assert_eq!(reset.label.as_deref(), Some("Reset"));
+    let cancel = element(&rt, "restore-cancel-shortcut");
+    let key = rect(&rt, "cancel-hotkey/content/face/keys/keycap0");
+    assert_eq!(reset.rect[3], key[3]);
+    assert_eq!(cancel.rect[3], key[3]);
+    assert!(cancel.rect[0] + cancel.rect[2] < key[0]);
+    assert!(reset.rect[0] + reset.rect[2] < rect(&rt, "paste-last-hotkey")[0]);
+    let paste = HotkeyBinding::paste_last_default();
+    let expected = if cfg!(target_os = "macos") {
+        "Reset to ⌥⇧V".to_owned()
+    } else {
+        format!("Reset to {}", paste.keycaps().join("+"))
+    };
+    let (x, y) = rt.find("restore-paste-last").unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert_eq!(
+        rt.help_tooltip().map(|(text, _)| text),
+        Some(expected.as_str())
+    );
+    let escape = HotkeyBinding::cancel_default();
+
+    // Cancel currently owns the paste shortcut. Release it before resetting Paste.
+    tap(&mut rt, "restore-cancel-shortcut");
+    assert_eq!(rt.state.settings.cancel_hotkey, escape);
+    tap(&mut rt, "restore-paste-last");
+    assert_eq!(rt.state.settings.paste_last_hotkey, Some(paste));
+    assert!(rt.find("restore-paste-last").is_none());
+    assert_eq!(rect(&rt, "paste-last"), off);
+    tap(&mut rt, "paste-last-hotkey");
+    assert_eq!(rect(&rt, "paste-last"), off);
+    tap(&mut rt, "erase");
+    assert_eq!(rt.state.settings.paste_last_hotkey, None);
+    assert_eq!(rect(&rt, "paste-last"), off);
+}
+
+#[test]
 fn rows_keep_the_figma_rhythm_and_dividers_stop_on_the_text_rail() {
     let rt = runtime("mac-settings-rows", TALL);
     for row in ["microphone-mode", "transcription-language", "dock-icon"] {
