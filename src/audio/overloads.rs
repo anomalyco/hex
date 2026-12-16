@@ -51,12 +51,12 @@ pub(super) fn record() {
 /// one stream glitching for minutes, so one line per burst keeps the log
 /// readable. A burst held back by this window is counted by the next line, at
 /// most this much later.
-const LOG_INTERVAL: Duration = Duration::from_secs(10);
+pub(super) const LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Whether the overloads a poll found are reported now, given how long ago the
 /// last line was written: the first burst reports at once, and a continuing
 /// one at most every [`LOG_INTERVAL`].
-fn report_due(since_last_report: Option<Duration>) -> bool {
+pub(super) fn report_due(since_last_report: Option<Duration>) -> bool {
     since_last_report.is_none_or(|since| since >= LOG_INTERVAL)
 }
 

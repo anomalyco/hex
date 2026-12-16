@@ -38,6 +38,9 @@ mod routes;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod silent_stream;
 mod stream;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stream_clock;
 pub(crate) mod system_idle;
 mod transport;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
