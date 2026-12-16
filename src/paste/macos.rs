@@ -23,6 +23,7 @@ use crate::keyboard;
 mod audio;
 mod chromium;
 mod promise;
+pub(super) mod this_mac;
 
 pub(crate) fn audio_fits_wav_cap(sample_count: usize) -> bool {
     audio::fits_wav_cap(sample_count)
@@ -102,7 +103,6 @@ pub(super) struct ClipboardSnapshot {
 pub(super) struct ClipboardFlavor {
     pub(super) data_type: String,
     pub(super) data: Vec<u8>,
-    pub(super) flags: u32,
 }
 
 type PasteboardRef = *const c_void;
@@ -114,7 +114,6 @@ type CfDataRef = *const c_void;
 
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const BAD_PASTEBOARD_FLAVOR: i32 = -25133;
-const DUPLICATE_PASTEBOARD_FLAVOR: i32 = -25134;
 // Microsoft's Windows App (formerly Microsoft Remote Desktop) reads Hex's
 // synthetic ⌘V as a bare "v" (#1048), so Hex types its dictation instead,
 // one paced key at a time.
@@ -139,7 +138,6 @@ const FILE_PROMISE_FLAVORS: &[&str] = &[
 unsafe extern "C" {
     fn PasteboardCreate(name: CfStringRef, pasteboard: *mut PasteboardRef) -> i32;
     fn PasteboardSynchronize(pasteboard: PasteboardRef) -> u32;
-    fn PasteboardClear(pasteboard: PasteboardRef) -> i32;
     fn PasteboardGetItemCount(pasteboard: PasteboardRef, count: *mut usize) -> i32;
     fn PasteboardGetItemIdentifier(
         pasteboard: PasteboardRef,
@@ -163,20 +161,12 @@ unsafe extern "C" {
         flavor: CfStringRef,
         data: *mut CfDataRef,
     ) -> i32;
-    fn PasteboardPutItemFlavor(
-        pasteboard: PasteboardRef,
-        item: PasteboardItemId,
-        flavor: CfStringRef,
-        data: CfDataRef,
-        flags: u32,
-    ) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFArrayGetCount(array: CfArrayRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CfArrayRef, index: isize) -> *const c_void;
-    fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> CfDataRef;
     fn CFDataGetBytePtr(data: CfDataRef) -> *const u8;
     fn CFDataGetLength(data: CfDataRef) -> isize;
     fn CFStringGetLength(value: CfStringRef) -> isize;
@@ -187,13 +177,6 @@ unsafe extern "C" {
         buffer_size: isize,
         encoding: u32,
     ) -> bool;
-    fn CFStringCreateWithBytes(
-        allocator: *const c_void,
-        bytes: *const u8,
-        length: isize,
-        encoding: u32,
-        is_external_representation: u8,
-    ) -> CfStringRef;
     fn CFRelease(value: CfTypeRef);
 }
 
@@ -392,7 +375,7 @@ impl Paster {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .keep();
-            if let Err(error) = write_clipboard_text(&self.clipboard, text, false) {
+            if let Err(error) = write_clipboard_text(&self.clipboard, text, TextEntry::Kept) {
                 tracing::warn!(%error, "could not leave the dictation on the clipboard");
             }
         }
@@ -410,7 +393,7 @@ impl Paster {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .keep();
-        write_clipboard_text(&self.clipboard, text, false)
+        write_clipboard_text(&self.clipboard, text, TextEntry::Kept)
     }
 
     fn paste_through_clipboard(
@@ -473,7 +456,12 @@ impl Paster {
             } else if !keep && promise::reads_can_be_served() {
                 promise::offer_lazily(&self.clipboard, text).map(Some)
             } else {
-                write_clipboard_text(&self.clipboard, text, !keep).map(|()| None)
+                let entry = if keep {
+                    TextEntry::Kept
+                } else {
+                    TextEntry::Paste
+                };
+                write_clipboard_text(&self.clipboard, text, entry).map(|()| None)
             };
             let lazy = match written {
                 Ok(lazy) => lazy,
@@ -562,7 +550,9 @@ impl Paster {
                                     tracing::warn!(
                                         "nothing read the paste; left the dictation on the clipboard"
                                     );
-                                    if let Err(error) = write_clipboard_text(&pb, text, true) {
+                                    if let Err(error) =
+                                        write_clipboard_text(&pb, text, TextEntry::Unread)
+                                    {
                                         tracing::warn!(%error, "could not leave the dictation on the clipboard");
                                     }
                                 }
@@ -753,7 +743,6 @@ pub(super) fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSna
                         Ok(Some(ClipboardFlavor {
                             data_type,
                             data: bytes?,
-                            flags: flags & 0x0f,
                         }))
                     })
                     .collect::<Result<Vec<_>>>()
@@ -790,19 +779,33 @@ fn is_unfulfilled_file_promise(flags: u32, data_type: &str) -> bool {
 
 /// nspasteboard.org markers asking clipboard managers not to record a write.
 /// The transcript is only on the clipboard for the duration of the paste,
-/// unless Labs › Keep dictation on clipboard leaves it there (`transient`
-/// false), when it is an ordinary clipboard entry.
+/// unless Labs › Keep dictation on clipboard leaves it there, when it is an
+/// ordinary clipboard entry.
 pub(super) const CLIPBOARD_MANAGER_MARKERS: [&str; 2] = [
     "org.nspasteboard.TransientType",
     "org.nspasteboard.AutoGeneratedType",
 ];
 
-fn write_clipboard_text(clipboard: &NSPasteboard, text: &str, transient: bool) -> Result<()> {
+/// How a dictation's text lands on the clipboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TextEntry {
+    /// The paste itself: marked for clipboard managers and kept on this Mac,
+    /// so Universal Clipboard never offers it to another device (#4087).
+    Paste,
+    /// Nothing read the paste, so the dictation stays: still marked, but an
+    /// ordinary entry, as it outlives the paste.
+    Unread,
+    /// Labs › Keep dictation on clipboard and Labs › Copy dictation only: an
+    /// ordinary clipboard entry.
+    Kept,
+}
+
+fn write_clipboard_text(clipboard: &NSPasteboard, text: &str, entry: TextEntry) -> Result<()> {
     // One item carrying the text and its markers, published by a single write,
     // so a polling clipboard manager never observes the text without them.
     let item = NSPasteboardItem::new();
     let marker_data = NSData::new();
-    let markers_written = !transient
+    let markers_written = entry == TextEntry::Kept
         || CLIPBOARD_MANAGER_MARKERS
             .iter()
             .all(|marker| item.setData_forType(&marker_data, &NSString::from_str(marker)));
@@ -811,50 +814,23 @@ fn write_clipboard_text(clipboard: &NSPasteboard, text: &str, transient: bool) -
     if !(markers_written && text_written) {
         return Err(eyre!("could not prepare the transcript for the clipboard"));
     }
-    clipboard.clearContents();
+    if entry == TextEntry::Paste {
+        this_mac::claim(clipboard);
+    } else {
+        clipboard.clearContents();
+    }
     write_items(clipboard, &[item])
 }
 
+/// Puts a snapshot back on the clipboard. A copy Universal Clipboard brought
+/// from another device stays on this Mac, so the Mac never offers that device
+/// its own copy back; everything else is an ordinary entry. Written through
+/// AppKit, as Carbon can't write after a this-Mac-only claim.
 pub(super) fn restore_clipboard(
     clipboard: &NSPasteboard,
     snapshot: &ClipboardSnapshot,
 ) -> Result<()> {
-    let pasteboard = create_pasteboard(&clipboard.name())?;
-    unsafe { PasteboardSynchronize(pasteboard.0) };
-    check_status(
-        unsafe { PasteboardClear(pasteboard.0) },
-        "clear the clipboard",
-    )?;
-    for (item_index, item) in snapshot.items.iter().enumerate() {
-        let item_id = (item_index + 1) as PasteboardItemId;
-        for flavor in item {
-            let data_type = cf_string_create(&flavor.data_type)?;
-            let data = unsafe {
-                CFDataCreate(
-                    ptr::null(),
-                    flavor.data.as_ptr(),
-                    flavor.data.len() as isize,
-                )
-            };
-            if data.is_null() {
-                unsafe { CFRelease(data_type) };
-                return Err(eyre!("could not encode a clipboard format"));
-            }
-            let status = unsafe {
-                PasteboardPutItemFlavor(pasteboard.0, item_id, data_type, data, flavor.flags)
-            };
-            unsafe {
-                CFRelease(data);
-                CFRelease(data_type);
-            }
-            if status == DUPLICATE_PASTEBOARD_FLAVOR {
-                tracing::debug!(data_type = %flavor.data_type, "skipping synthesized clipboard format");
-                continue;
-            }
-            check_status(status, "restore clipboard format")?;
-        }
-    }
-    Ok(())
+    this_mac::restore(clipboard, snapshot)
 }
 
 pub(super) fn write_items(
@@ -887,21 +863,6 @@ fn check_status(status: i32, action: &str) -> Result<()> {
     (status == 0)
         .then_some(())
         .ok_or_else(|| eyre!("could not {action} (status {status})"))
-}
-
-fn cf_string_create(value: &str) -> Result<CfStringRef> {
-    let value = unsafe {
-        CFStringCreateWithBytes(
-            ptr::null(),
-            value.as_ptr(),
-            value.len() as isize,
-            CF_STRING_ENCODING_UTF8,
-            0,
-        )
-    };
-    (!value.is_null())
-        .then_some(value)
-        .ok_or_else(|| eyre!("could not encode a clipboard format name"))
 }
 
 fn cf_string(value: CfStringRef) -> Result<String> {
@@ -995,7 +956,7 @@ mod tests {
     use super::super::settle::PASTE_SETTLE;
     use super::*;
 
-    static PASTEBOARD_TEST: Mutex<()> = Mutex::new(());
+    pub(super) static PASTEBOARD_TEST: Mutex<()> = Mutex::new(());
 
     fn continuation_of(revision: u64, inserted: &str) -> Continuation {
         let mut continuation = Continuation::default();
@@ -1145,7 +1106,7 @@ mod tests {
     fn a_clipboard_holding_hexs_own_paste_is_not_snapshotted_again() {
         let _test = PASTEBOARD_TEST.lock().unwrap();
         let clipboard = NSPasteboard::pasteboardWithUniqueName();
-        write_clipboard_text(&clipboard, "first dictation", true).unwrap();
+        write_clipboard_text(&clipboard, "first dictation", TextEntry::Paste).unwrap();
         let mut paster = Paster {
             clipboard: clipboard.clone(),
             activity: InputActivity::default(),
@@ -1158,7 +1119,6 @@ mod tests {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.utf8-plain-text".into(),
                 data: b"the user's copy".to_vec(),
-                flags: 0,
             }]],
         };
         let held = clipboard.changeCount();
@@ -1175,7 +1135,7 @@ mod tests {
         );
 
         // Once the user copies something new, it is snapshotted as usual.
-        write_clipboard_text(&clipboard, "a new copy", false).unwrap();
+        write_clipboard_text(&clipboard, "a new copy", TextEntry::Kept).unwrap();
         paster.prepare();
         assert!(paster.prepared_clipboard.is_some());
         assert_eq!(
@@ -1244,14 +1204,12 @@ mod tests {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.png".into(),
                 data: vec![1, 2, 3],
-                flags: 0,
             }]],
         };
         let first_insert = ClipboardSnapshot {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.utf8-plain-text".into(),
                 data: b"first".to_vec(),
-                flags: 0,
             }]],
         };
 
@@ -1276,7 +1234,6 @@ mod tests {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.utf8-plain-text".into(),
                 data: b"before".to_vec(),
-                flags: 0,
             }]],
         };
         let pending = restore.register(Some(original), 10, 12);
@@ -1293,7 +1250,6 @@ mod tests {
             items: vec![vec![ClipboardFlavor {
                 data_type: "public.utf8-plain-text".into(),
                 data: b"kept dictation".to_vec(),
-                flags: 0,
             }]],
         };
         let next = restore.register(Some(now.clone()), 12, 14);
@@ -1308,7 +1264,7 @@ mod tests {
         let _test = PASTEBOARD_TEST.lock().unwrap();
         let clipboard = NSPasteboard::pasteboardWithUniqueName();
 
-        write_clipboard_text(&clipboard, "kept text", false).unwrap();
+        write_clipboard_text(&clipboard, "kept text", TextEntry::Kept).unwrap();
 
         let snapshot = capture_clipboard(&clipboard).unwrap();
         let types = snapshot.items[0]
@@ -1364,7 +1320,7 @@ mod tests {
     fn a_copy_only_dictation_is_left_on_the_clipboard_with_nothing_to_restore() {
         let _test = PASTEBOARD_TEST.lock().unwrap();
         let clipboard = NSPasteboard::pasteboardWithUniqueName();
-        write_clipboard_text(&clipboard, "before", false).unwrap();
+        write_clipboard_text(&clipboard, "before", TextEntry::Kept).unwrap();
         let mut paster = Paster {
             clipboard: clipboard.clone(),
             activity: InputActivity::default(),
@@ -1482,7 +1438,7 @@ mod tests {
         let _test = PASTEBOARD_TEST.lock().unwrap();
         let clipboard = NSPasteboard::pasteboardWithUniqueName();
 
-        write_clipboard_text(&clipboard, "dictated text", true).unwrap();
+        write_clipboard_text(&clipboard, "dictated text", TextEntry::Paste).unwrap();
 
         let snapshot = capture_clipboard(&clipboard).unwrap();
         assert_eq!(snapshot.items.len(), 1);

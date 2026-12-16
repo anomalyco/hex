@@ -188,8 +188,10 @@ impl Board for NSPasteboard {
     fn save(&self) -> Result<super::ClipboardSnapshot> {
         capture_clipboard(self)
     }
+    // Annotate's sheet and summary are transient: they stay on this Mac,
+    // out of Universal Clipboard (#4087).
     fn claim(&self) -> isize {
-        self.clearContents()
+        super::macos::this_mac::claim(self)
     }
     fn write(&self, item: Self::Item) -> Result<()> {
         write_items(self, &[item])
@@ -217,7 +219,7 @@ fn transaction<B: Board>(
             if !focused() || board.generation() != owned.unwrap_or(initial) {
                 return Err(eyre!("paste target or clipboard changed"));
             }
-            // clearContents returns *our* ownership count. Reading changeCount
+            // Claiming returns *our* ownership count. Reading changeCount
             // after writeObjects could instead adopt an intervening copy.
             let count = board.claim();
             owned = Some(count);

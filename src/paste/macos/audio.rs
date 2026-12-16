@@ -87,7 +87,7 @@ pub(super) fn write_clipboard_audio_and_text(
             "could not prepare the transcript and audio for the clipboard"
         ));
     }
-    clipboard.clearContents();
+    super::this_mac::claim(clipboard);
     write_items(clipboard, &[item])?;
     tracing::debug!("offered dictation audio on clipboard");
     Ok(())
@@ -101,7 +101,6 @@ pub(super) fn text_only_snapshot(text: &str) -> ClipboardSnapshot {
         items: vec![vec![ClipboardFlavor {
             data_type: "public.utf8-plain-text".to_string(),
             data: text.as_bytes().to_vec(),
-            flags: 0,
         }]],
     }
 }

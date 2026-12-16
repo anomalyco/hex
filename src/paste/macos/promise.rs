@@ -146,7 +146,7 @@ pub(super) fn offer_lazily(clipboard: &NSPasteboard, dictation: &str) -> Result<
         *next
     };
     *SUPPLIER.lock().unwrap_or_else(|error| error.into_inner()) = Some((id, supplier));
-    clipboard.clearContents();
+    super::this_mac::claim(clipboard);
     write_items(clipboard, &[item])?;
     Ok(LazyPaste { asked, id })
 }

@@ -332,6 +332,9 @@
     <string name="key_vibration_detail">Vibrates keypresses at the strength you set instead of the phone’s. Follows Haptics and touch feedback</string>
     <string name="key_vibration_unsupported">This phone can’t change vibration strength, so keys keep the default tap</string>
     <string name="key_vibration_percent">%1$d%%</string>
+    <string name="custom_height">Custom height</string>
+    <string name="custom_height_detail" formatted="false">Sets the keys’ height in 1% steps instead of Height’s steps, to match another keyboard exactly</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <!-- Labs › Keyboard › Key colors, iPhone Hex's words. -->
     <string name="key_colors">Key colors</string>
     <string name="key_color">Color</string>
