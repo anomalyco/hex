@@ -7,6 +7,7 @@ mod backup;
 #[cfg(target_os = "macos")]
 pub(crate) mod browser_media;
 mod call_input;
+pub(crate) mod capture_marker;
 #[cfg(target_os = "windows")]
 mod default_endpoint;
 mod devices;

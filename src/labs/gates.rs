@@ -49,8 +49,8 @@ pub fn meeting_microphone_mute() -> bool {
 }
 
 /// While a meeting records, a dictation's capture leaves the microphone out
-/// of the meeting's track (macOS; read as each microphone packet reaches the
-/// track, so turning the lab off restores audio at once).
+/// of the meeting's track (macOS and Windows; read as each microphone packet
+/// reaches the track, so turning the lab off restores audio at once).
 pub fn meeting_exclude_dictation() -> bool {
     feature_on(Feature::MeetingExcludeDictation)
 }

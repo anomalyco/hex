@@ -80,7 +80,7 @@ impl PacketSink {
     }
 
     /// [`Self::send`] with the microphone's mute given, so a test holds it
-    /// without the macOS-only Labs switch.
+    /// without the Labs switch.
     fn send_samples(&self, sample_rate: u32, samples: Vec<f32>, pts_us: Option<i64>, muted: bool) {
         self.deliver(sample_rate, samples, pts_us, muted, true);
     }
@@ -232,14 +232,10 @@ fn leaves_out_microphone(
     muted || (exclude_dictation && dictating())
 }
 
-/// A dictation capture from its press until its clip is submitted or
-/// cancelled (macOS; other OSes never turn the lab on).
+/// A dictation capture until its clip is submitted or cancelled (macOS and
+/// Windows; Linux never turns the lab on).
 fn dictation_capturing() -> bool {
-    #[cfg(target_os = "macos")]
-    let capturing = crate::audio::recording_environment::capture_active();
-    #[cfg(not(target_os = "macos"))]
-    let capturing = false;
-    capturing
+    crate::audio::capture_marker::capture_active()
 }
 
 /// Sets the microphone's switch for the recording under way; the controller

@@ -1331,7 +1331,8 @@
       "groupTitle": "Meetings",
       "id": "meeting-exclude-dictation",
       "oses": [
-        "macos"
+        "macos",
+        "windows"
       ],
       "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
       "title": "Leave dictation out of meetings"
