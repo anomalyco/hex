@@ -779,7 +779,7 @@ fn live_knobs_preview_title_gap_drag_in_groups_and_filtered_results() {
         let [_, top, _, height] = rect(&rt, "pane-header");
         let [x, y, _, _] = rect(&rt, first);
         let delta = rect(&rt, next)[1] - y;
-        assert_eq!(y, top + height + 16.0, "{pane} {tab}");
+        assert_eq!(y, top + height + 10.0, "{pane} {tab}");
         let band = pick_at(&mut rt, x + 4.0, y - 4.0, "Groups");
         assert_eq!(band[1] + band[3], y, "{pane} {tab}");
         let settings = rt.state.settings.clone();

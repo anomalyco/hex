@@ -18,6 +18,16 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+mod private;
+
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use private::{
+    ArchiveDraft, ArchiveEntry, ArchiveFormat, archive_clear, archive_configure, archive_enabled,
+    archive_list, archive_put, archive_remove,
+};
+#[cfg(all(test, target_os = "macos", hex_capture))]
+pub use private::{ArchiveRetention, ArchiveStore};
+
 const VERSION: u32 = 1;
 /// How long a capture stays listed.
 pub const WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -249,7 +259,7 @@ impl CaptureStore {
     }
 
     fn persist(&self) -> io::Result<()> {
-        REVISION.fetch_add(1, Ordering::AcqRel);
+        bump_revision();
         let saved = Saved {
             version: VERSION,
             next_id: self.next_id,
@@ -272,6 +282,10 @@ impl CaptureStore {
 
 /// Moves on every change, so a pane reads the list again only then.
 static REVISION: AtomicU64 = AtomicU64::new(0);
+
+fn bump_revision() {
+    REVISION.fetch_add(1, Ordering::AcqRel);
+}
 
 /// The capture history's revision. Safe from any thread.
 pub fn revision() -> u64 {

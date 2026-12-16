@@ -16,12 +16,12 @@ use objc2::{ClassType, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSDraggingItem, NSEvent, NSPasteboardItem, NSView};
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
+use super::CARDS;
 use super::mac_drop::{
     FILE_URL, NS_DRAG_OPERATION_COPY, NS_DRAG_OPERATION_NONE, attach_content_view, drag_location,
     drag_pasteboard, drag_view, file_path,
 };
 use super::trash_zone::{self, Pull};
-use super::{CARDS, files};
 
 /// The cards' panel, for [`pointer`]; 0 before it's made.
 static WINDOW: AtomicU32 = AtomicU32::new(0);
@@ -251,9 +251,7 @@ unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> B
             // AppKit's picture goes with the drop; the overlay draws it on
             // from there, into the bin.
             overlay.update(move |s, tx| {
-                if let Some(path) = s.swallow(id, from, tx) {
-                    files::trash(path);
-                }
+                s.swallow(id, from, tx);
             });
             Bool::YES
         })

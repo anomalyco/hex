@@ -620,6 +620,15 @@ pub fn screenshots() -> bool {
     feature_on(Feature::Screenshots)
 }
 
+/// Labs › Screen recording: independent screen recording, needing neither
+/// Annotate nor Labs › Screenshots (macOS, Windows and Linux capture builds;
+/// read where recording starts and stops, in the toolbar, and by settings
+/// pages and shortcuts).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn screen_recording() -> bool {
+    feature_on(Feature::ScreenRecording)
+}
+
 /// Labs › Auto-close screenshot cards: a screenshot card left alone closes
 /// by itself (macOS; read on every poll of the cards, so turning it off
 /// keeps every card from then on).

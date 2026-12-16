@@ -36,6 +36,15 @@ pub(super) fn shortcuts(settings: &AppSettings) -> (LinuxHotkey, HotkeyOptions) 
         // saved, it registers nothing.
         model_switch: settings.active_model_switch_hotkey().map(LinuxHotkey::from),
         meeting: settings.active_meeting_hotkey().map(LinuxHotkey::from),
+        // Labs › Screen recording shortcut toggles the standalone recording,
+        // independent of Annotate and Labs › Screenshots; off registers nothing.
+        screen_recording: if settings.screen_recording_on() {
+            settings
+                .active_screenshot_record_hotkey()
+                .map(LinuxHotkey::from)
+        } else {
+            None
+        },
         // Labs › Compositor shortcuts, off by default: off, Wayland binds
         // through the shortcuts portal only.
         compositor_shortcuts: crate::labs::Feature::CompositorShortcuts.saved_on(settings),

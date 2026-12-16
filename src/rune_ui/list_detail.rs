@@ -29,7 +29,9 @@ const DETAIL_X: f32 = METRICS.detail_pad;
 /// The detail's inset from the panel's right edge: the page's edge, so its
 /// last action ends where the header's does.
 const DETAIL_END: f32 = HANG;
-/// From the rule under the header to the search field and the detail's title.
+/// Gap below the view title, shared by settings, lists and their details.
+pub(super) const TITLE_GAP: f32 = 10.0;
+/// Standard body inset for scroll fades and controls outside the title gap.
 pub(super) const BODY_TOP: f32 = 16.0;
 /// The search field's height (the kit's `TextInput`). The detail's first row
 /// is as tall and starts where the field does, so the field, the title and
@@ -73,7 +75,7 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
                     .min_w(inset + METRICS.reading_w + DETAIL_END)
                     .pl(inset)
                     .pr(DETAIL_END)
-                    .pt(tune!(p, title_gap, BODY_TOP))
+                    .pt(tune!(p, title_gap, TITLE_GAP))
                     .clip_soft(0.0)
                     .child(detail),
             ),
@@ -97,7 +99,7 @@ pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> E
             col()
                 .key("search-row")
                 .px(LIST_X)
-                .pt(tune!(p, title_gap, BODY_TOP))
+                .pt(tune!(p, title_gap, TITLE_GAP))
                 .child(search),
         )
         .child(super::faded_body(
@@ -466,9 +468,7 @@ pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom:
     .mr(-DETAIL_END)
 }
 
-/// How far a pane's scroll body fades at its top and bottom. The top inset
-/// is the room under the pane header's rule, so every pane's first card,
-/// field or row starts as far under it as the list-and-detail panes' do.
+/// Default top and bottom fades for scrolling bodies.
 pub(super) const SCROLL_FADE: (f32, f32) = (BODY_TOP, 24.0);
 /// A sheet's or a band's scroll body, which starts under its own header or
 /// controls rather than the pane header's rule.
@@ -488,10 +488,9 @@ pub(super) fn settings_body(p: Paint, key: &str, content: El) -> El {
     pane_scroll(p, key, content, SCROLL_FADE)
 }
 
-/// The Capture list has its own edge fades. Keep the original inset until
-/// the shared title gap is explicitly edited.
+/// Cap each pane's top fade at the gap so the first row stays clear of it.
 pub(super) fn pane_scroll(p: Paint, key: &str, content: El, (top, bottom): (f32, f32)) -> El {
-    let gap = tune!(p, title_gap, top);
+    let gap = tune!(p, title_gap, TITLE_GAP);
     let fade = gap.min(top);
     faded_body(p.k, key, content.mt(gap - fade), (fade, bottom))
 }

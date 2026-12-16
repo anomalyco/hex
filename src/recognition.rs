@@ -875,12 +875,16 @@ pub fn listen(
                 hotkeys.suspend(shortcut);
             }
         }
-        // The capture shortcut ignores keys while shortcuts are suspended or
-        // a programmatic dictation holds them, so their releases go unseen.
+        // The capture shortcut ignores keys while shortcuts are suspended, a
+        // programmatic dictation holds them, or Annotate is off, so their
+        // releases go unseen. A recording-only host never handles Annotate's
+        // shortcut.
         #[cfg(hex_capture)]
-        if hotkey_capture_suspended || programmatic.is_some() {
+        if hotkey_capture_suspended || programmatic.is_some() || !crate::app_settings::capture_on()
+        {
             let action = capture_shortcut.reset();
             if action != crate::capture_host::ShortcutAction::None
+                && crate::app_settings::capture_on()
                 && let Some(host) = capture_host.as_mut()
             {
                 host.shortcut_at(action, CaptureInstant::now(), &input);
@@ -919,26 +923,30 @@ pub fn listen(
             }
             #[cfg(hex_capture)]
             if let Some(host) = capture_host.as_mut() {
-                // Escape while drawing stops drawing, never the recording.
-                if input_event.is_escape_down() && crate::capture_host::exit_drawing() {
-                    continue;
-                }
-                let activity = host.shortcut_activity(capture_at, &input);
-                let action = capture_shortcut.input(
-                    input_event,
-                    crate::app_settings::runtime_hotkeys(),
-                    activity,
-                );
-                let swallow = matches!(
-                    action,
-                    crate::capture_host::ShortcutAction::Cancel
-                        | crate::capture_host::ShortcutAction::ReplayCancel
-                );
-                host.shortcut_at(action, capture_at, &input);
-                if swallow {
-                    // Escape before the shortcut's keys came up (or while
-                    // narrating a replay): nothing else hears it.
-                    continue;
+                if crate::app_settings::capture_on() {
+                    // Escape while drawing stops drawing, never the recording.
+                    if input_event.is_escape_down() && crate::capture_host::exit_drawing() {
+                        continue;
+                    }
+                    let activity = host.shortcut_activity(capture_at, &input);
+                    let action = capture_shortcut.input(
+                        input_event,
+                        crate::app_settings::runtime_hotkeys(),
+                        activity,
+                    );
+                    let swallow = matches!(
+                        action,
+                        crate::capture_host::ShortcutAction::Cancel
+                            | crate::capture_host::ShortcutAction::ReplayCancel
+                    );
+                    host.shortcut_at(action, capture_at, &input);
+                    if swallow {
+                        // Escape before the shortcut's keys came up (or while
+                        // narrating a replay): nothing else hears it.
+                        continue;
+                    }
+                } else {
+                    let _ = capture_shortcut.reset();
                 }
             }
             // Escape closes the capsule's picker or open list (never an
@@ -1111,7 +1119,9 @@ pub fn listen(
         // drawing); otherwise only the capture shortcut's press before it
         // starts, and the capsule's picker.
         #[cfg(hex_capture)]
-        let capture_escape = capture_host.is_some() && capture_shortcut.takes_escape();
+        let capture_escape = capture_host.is_some()
+            && crate::app_settings::capture_on()
+            && capture_shortcut.takes_escape();
         #[cfg(not(hex_capture))]
         let capture_escape = false;
         // A held Hold capture takes Escape once it is past the hold threshold;

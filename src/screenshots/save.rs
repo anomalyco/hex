@@ -88,6 +88,22 @@ pub(crate) fn recording_path(folder: &Path) -> PathBuf {
     free_path_as(folder, Stamp::now(), "Hex Recording", "mp4")
 }
 
+/// The friendly name of a private temporary movie, as the user sees it when
+/// its file URL is pasted.
+pub(crate) fn recording_name(at: Stamp) -> String {
+    name_as("Hex Recording", "mp4", at, 1)
+}
+
+/// The friendly name of a private temporary still in its encoded format.
+pub(crate) fn still_name(bytes: &[u8], at: Stamp) -> String {
+    name_as(
+        "Hex Screenshot",
+        if is_jpeg(bytes) { "jpg" } else { "png" },
+        at,
+        1,
+    )
+}
+
 fn free_path_as(folder: &Path, at: Stamp, stem: &str, extension: &str) -> PathBuf {
     (1..)
         .map(|copy| folder.join(name_as(stem, extension, at, copy)))
@@ -222,6 +238,83 @@ fn write_image(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Owner-only (0600) permissions for private files. A no-op where Unix
+/// permission bits do not exist.
+pub(crate) fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Creates a new private file with `bytes`, never replacing an existing one.
+/// Stills carry Quick Look's screenshot flag; movies are written by their
+/// producer and restricted with [`restrict_to_owner`].
+pub(crate) fn write_private(path: &Path, bytes: &[u8], screenshot: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    restrict_to_owner(path)?;
+    if screenshot {
+        write_image(file, bytes)
+    } else {
+        let mut file = file;
+        file.write_all(bytes)
+    }
+}
+
+/// Copies a movie to a fresh recording export without overwriting another
+/// export, using a hidden sibling that is published atomically. The source
+/// may be a private temporary; the export is the user's file and is never
+/// deleted by temporary cleanup.
+pub(crate) fn copy_recording(folder: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+    use std::io::ErrorKind;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(folder)?;
+    let (partial, file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".hex-rec-{}-{n}.partial", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let written = (|| -> anyhow::Result<PathBuf> {
+        drop(file);
+        std::fs::copy(source, &partial)?;
+        let at = Stamp::now();
+        for copy in 1.. {
+            let path = folder.join(name_as("Hex Recording", "mp4", at, copy));
+            match publish(&partial, &path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!()
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
 /// Publish under a fresh name in the image's own format.
 pub(crate) fn write(folder: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
@@ -267,10 +360,11 @@ fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::
         }
         unreachable!()
     })();
-    if written.is_err()
-        && let Err(error) = std::fs::remove_file(&partial)
-    {
-        tracing::warn!(%error, "could not remove screenshot staging file");
+    if written.is_err() && std::fs::remove_file(&partial).is_err() {
+        tracing::warn!(
+            code = "staging_remove_failed",
+            "could not remove screenshot staging file"
+        );
     }
     written
 }
@@ -354,20 +448,21 @@ pub(super) fn copy_to(
 
 /// A saved capture on the clipboard, as a card's ⌘C puts it: a shot's
 /// picture, as the JPEG or PNG its file holds, and its file, or a
-/// recording's file alone.
+/// recording's file alone. A private temporary stays alive while the
+/// clipboard references it, including manual card copies.
 pub(crate) fn copy_saved(path: &Path, recording: bool) -> anyhow::Result<()> {
-    if recording {
-        return copy_file(path);
+    let result = if recording {
+        scrawl_capture::handoff::copy_file_to_clipboard(path)
+    } else {
+        copy(&std::fs::read(path)?, Some(path))
+    };
+    if result.is_ok() {
+        crate::screenshots::artifact::retain_copied_temp(path);
     }
-    copy(&std::fs::read(path)?, Some(path))
+    result
 }
 
-/// Just `path` on the clipboard, so a paste into Finder or a chat gets the
-/// file. The capture crate's, so a written Annotate capture copies the same
-/// way (Labs › Copy a capture as one file).
-fn copy_file(path: &Path) -> anyhow::Result<()> {
-    scrawl_capture::handoff::copy_file_to_clipboard(path)
-}
+pub(crate) use scrawl_capture::handoff::copy_file_to_pasteboard as copy_file_to;
 
 /// Moves `path` to the Trash, as Finder does.
 pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {

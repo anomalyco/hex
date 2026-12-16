@@ -1,4 +1,4 @@
-//! Labs › Unified capture's top-center capture bar view and audio menu (macOS).
+//! Labs › Unified capture's selection toolbar view and audio menu (macOS).
 //! Its Options are [`super::unified_options`].
 
 #[cfg(target_os = "macos")]
@@ -70,16 +70,14 @@ fn label_widths() -> [f32; 4] {
     })
 }
 
-/// The purposes the bar offers, left to right: Screenshot, Record while
-/// Annotate is available, then developer builds' Text between Record and
-/// Annotate's keycap. A stable build keeps Screenshot and Record as they were.
+/// Left to right when stills are available. Text remains developer-only.
 #[cfg(target_os = "macos")]
-pub(super) fn purposes(annotate: bool, text: bool) -> &'static [Purpose] {
+pub(super) fn purposes(recording: bool, text: bool) -> &'static [Purpose] {
     const SHOT: &[Purpose] = &[Purpose::Shot];
     const SHOT_RECORD: &[Purpose] = &[Purpose::Shot, Purpose::Record];
     const SHOT_TEXT: &[Purpose] = &[Purpose::Shot, Purpose::Text];
     const ALL: &[Purpose] = &[Purpose::Shot, Purpose::Record, Purpose::Text];
-    match (annotate, text) {
+    match (recording, text) {
         (true, true) => ALL,
         (true, false) => SHOT_RECORD,
         (false, true) => SHOT_TEXT,
@@ -87,11 +85,16 @@ pub(super) fn purposes(annotate: bool, text: bool) -> &'static [Purpose] {
     }
 }
 
-/// Whether the bar shows its purpose track: always with Annotate on, and in
-/// developer builds even with it off, so Text stays beside Screenshot.
+/// A recording-only bar needs no switcher, even in developer builds.
 #[cfg(target_os = "macos")]
-fn shows_purpose_track(bar: &Bar) -> bool {
-    purposes(bar.annotate, text_enabled()).len() > 1
+fn choices(bar: &Bar) -> &'static [Purpose] {
+    if bar.controls.stills {
+        purposes(bar.controls.recording, text_enabled())
+    } else if bar.controls.recording {
+        &[Purpose::Record]
+    } else {
+        &[]
+    }
 }
 
 /// `purpose`'s segment width: its cached label plus the padding either side.
@@ -109,7 +112,10 @@ fn purpose_width(purpose: Purpose, widths: [f32; 4]) -> f32 {
 /// Screenshot mode, and only when a delay is configured (zero is Off).
 #[cfg(target_os = "macos")]
 fn shows_timer(bar: &Bar) -> bool {
-    crate::dev_build::is_dev_build() && bar.purpose == Purpose::Shot && bar.timer_seconds > 0
+    crate::dev_build::is_dev_build()
+        && bar.controls.stills
+        && bar.purpose == Purpose::Shot
+        && bar.timer_seconds > 0
 }
 
 #[cfg(target_os = "macos")]
@@ -176,8 +182,8 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
     let target_w = 2.0 * toolbar::TRACK_PAD + 3.0 * toolbar::SEGMENT.0;
     let widths = label_widths();
     let mut w = 2.0 * CAPSULE.chip_inset + toolbar::TOOL_H;
-    if shows_purpose_track(bar) {
-        let track_w = purposes(bar.annotate, text_enabled())
+    if choices(bar).len() > 1 {
+        let track_w = choices(bar)
             .iter()
             .map(|&purpose| purpose_width(purpose, widths))
             .sum::<f32>()
@@ -204,7 +210,7 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
     w
 }
 
-/// The unified capture bar, centred under the menu bar.
+/// The unified capture bar, centred horizontally on the active display.
 #[cfg(target_os = "macos")]
 pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
@@ -215,9 +221,9 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
         .clip_rounded(CAPSULE.radius)
         .token_motion(k.motion.control)
         .child(close_button(p, visible));
-    if shows_purpose_track(bar) {
+    if choices(bar).len() > 1 {
         island =
-            island.child(purpose_track(p, purpose, bar.annotate, visible).ml(toolbar::GROUP_GAP));
+            island.child(purpose_track(p, purpose, choices(bar), visible).ml(toolbar::GROUP_GAP));
     }
     island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
     if shows_timer(bar) {
@@ -287,9 +293,8 @@ fn track_pill(p: Paint, key: &'static str, x: f32, w: f32) -> El {
 }
 
 #[cfg(target_os = "macos")]
-fn purpose_track(p: Paint, active: Purpose, annotate: bool, visible: bool) -> El {
+fn purpose_track(p: Paint, active: Purpose, items: &[Purpose], visible: bool) -> El {
     let widths = label_widths();
-    let items = purposes(annotate, text_enabled());
     let mut pill_x = toolbar::TRACK_PAD;
     let mut pill_w = items
         .first()
@@ -402,6 +407,16 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
         let microphones = bar.microphones.get_or_insert_with(bar.load_microphones);
         toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio)
     };
+    // AppKit positions this row over the anchor. Align the last row
+    // with a bottom bar so the rest of the native menu opens upward.
+    let menu = if s.bar_place.bottom()
+        && let Some(rune::PopupEntry::Item(last)) = menu.entries().last()
+    {
+        let id = last.id().to_owned();
+        menu.selected(id)
+    } else {
+        menu
+    };
     s.set_unified_menu(true);
     tx.popup_menu(menu, "audio", move |s: &mut PickerState, picked, _| {
         if let Some(bar) = &mut s.unified {
@@ -411,7 +426,11 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
         if s.session_id != session_id || !s.bar_visible() {
             return;
         }
-        let Some(bar) = &mut s.unified else {
+        let Some(bar) = s
+            .unified
+            .as_mut()
+            .filter(|bar| bar.shown_purpose() == Purpose::Record)
+        else {
             return;
         };
         let action = match toolbar::audio_choice(picked, bar.system_audio) {

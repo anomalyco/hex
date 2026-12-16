@@ -1,15 +1,17 @@
 //! The `hex settings` key registry: every key, its kind, the retired names,
 //! and the capability each key needs.
 
-use crate::app_settings::{HotkeySlot, ScreenshotFormat};
+use crate::app_settings::HotkeySlot;
 
 mod capture;
 mod compat;
+mod screenshots;
 
 pub(super) use capture::CAPTURE_KEYS;
 #[cfg(test)]
 pub(super) use compat::NEEDS;
 pub(super) use compat::{RETIRED, needs};
+pub(super) use screenshots::SCREENSHOT_KEYS;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Kind {
@@ -260,137 +262,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: another shortcut that dictates like dictation_hotkey and always pastes with \
          Ctrl+Shift+V (Windows, Linux, with labs.terminal_paste_shortcut); none (the default) \
          turns it off",
-    ),
-    key(
-        "screenshots.hotkey",
-        Kind::Shortcut(HotkeySlot::Screenshot),
-        "Labs: the screenshot shortcut, command+shift+4 by default: drag an area, or \
-         press space to pick a window (macOS, with labs.screenshots)",
-    ),
-    optional(
-        "screenshots.record_hotkey",
-        Kind::Shortcut(HotkeySlot::ScreenshotRecord),
-        "Labs: opens the recording toolbar or unified capture bar (area, window, or full \
-         screen, and its audio), and press it again to stop; command+shift+5 by default, \
-         none turns it off (macOS, with labs.screenshots and capture.enabled)",
-    ),
-    Key {
-        key: "screenshots.text_hotkey",
-        kind: Kind::Shortcut(HotkeySlot::ScreenshotText),
-        optional: true,
-        read_only: None,
-        dev_build: true,
-        about: "Dev: copies on-screen text with OCR, command+shift+2 by default; none turns it off",
-    },
-    optional(
-        "screenshots.folder",
-        Kind::Path,
-        "Labs: folder screenshots are saved to; none uses ~/Pictures/Hex (macOS)",
-    ),
-    key(
-        "screenshots.scale_to_1x",
-        Kind::Bool,
-        "Labs: record a Retina display at its size in points, a quarter of the pixels; \
-         off by default (macOS)",
-    ),
-    key(
-        "screenshots.max_resolution",
-        Kind::Choice(&["original", "1440p", "1080p", "720p"]),
-        "Labs: the largest a screen recording is, by its long edge (2560, 1920, or 1280 \
-         pixels); original (the default) keeps its size (macOS)",
-    ),
-    key(
-        "screenshots.frame_rate",
-        Kind::NumberChoice(&["30", "60"]),
-        "Labs: a screen recording's frames a second; 60 by default (macOS)",
-    ),
-    key(
-        "screenshots.quality",
-        Kind::Choice(&["high", "medium", "low"]),
-        "Labs: how much detail a screen recording keeps; high (the default) keeps small \
-         text crisp (macOS)",
-    ),
-    key(
-        "screenshots.record_codec",
-        Kind::Choice(&["h264", "hevc"]),
-        "Labs: what a screen recording is encoded as: h264 (the default) plays in every \
-         browser and chat app, at up to 4K; hevc is smaller and keeps a 5K display's pixels \
-         (macOS)",
-    ),
-    key(
-        "screenshots.export_size",
-        Kind::Choice(&["original", "1080p", "720p"]),
-        "Labs: the size the screenshot editor exports a recording at; original (the \
-         default) copies it as recorded (macOS)",
-    ),
-    optional(
-        "screenshots.export_folder",
-        Kind::Path,
-        "Labs: the folder the screenshot editor's Save panel last saved to; none starts it in \
-         screenshots.folder (macOS)",
-    ),
-    key(
-        "screenshots.record_kind",
-        Kind::Choice(&["area", "window", "screen"]),
-        "Labs: what screen recording captures (area, window, or screen), as last chosen in \
-         the recording toolbar or unified capture bar; area by default (macOS)",
-    ),
-    key(
-        "screenshots.record_microphone",
-        Kind::Text,
-        "Labs: the microphone a screen recording keeps: none, default (the one dictation \
-         uses, the default), or an input device's name (macOS)",
-    ),
-    key(
-        "screenshots.record_system_audio",
-        Kind::Bool,
-        "Labs: a screen recording also keeps what the computer plays, through the Screen \
-         Recording grant it already has; off by default (macOS)",
-    ),
-    dev(
-        "screenshots.format",
-        Kind::Choice(&[ScreenshotFormat::Png.id(), ScreenshotFormat::Jpeg.id()]),
-        "Still image format: png (default) or jpeg at screenshots.jpeg_quality (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.jpeg_quality",
-        Kind::Integer { min: 1, max: 100 },
-        "Dev: a JPEG screenshot's quality from 1 to 100; 90 by default (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.freeze_screen",
-        Kind::Bool,
-        "Freeze the display while choosing an area or full screen (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.timer_seconds",
-        Kind::NumberChoice(&["0", "2", "3", "5", "10"]),
-        "Picker timer delay in seconds; 0 hides the button, default 2 (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.window_wallpaper",
-        Kind::Bool,
-        "Show the desktop wallpaper behind a captured window (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.window_padding",
-        Kind::Integer { min: 0, max: 128 },
-        "Padding around a captured window in points, from 0 to 128 (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.window_shadow",
-        Kind::Bool,
-        "Add a shadow to window screenshots (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.copy_only",
-        Kind::Bool,
-        "Copy screenshots without saving a file, card or history entry (macOS, dev builds)",
-    ),
-    dev(
-        "screenshots.image_1x",
-        Kind::Bool,
-        "Save stills at one pixel per point instead of native resolution (macOS, dev builds)",
     ),
     key(
         "show_dock_icon",
@@ -918,6 +789,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.screenshots",
         Kind::Bool,
         "Labs: screenshots.hotkey (command+shift+4) drags out an area or, after space, picks a window; the image is copied and saved to screenshots.folder (macOS)",
+    ),
+    key(
+        "labs.screen_recording",
+        Kind::Bool,
+        "Labs: record the screen with screenshots.record_hotkey and its delivery settings, independent of Annotate and Screenshots (macOS, Windows, Linux); encoding and system-audio options are macOS only",
     ),
     key(
         "labs.annotate_replay",

@@ -18,6 +18,8 @@
 mod badge_layout;
 pub(crate) mod bar_place;
 mod canvas;
+#[cfg(all(test, target_os = "macos"))]
+mod controls_tests;
 mod frozen;
 #[cfg(all(test, target_os = "macos"))]
 mod frozen_tests;
@@ -371,7 +373,7 @@ impl Scene {
         screen_label: &str,
         look: unified::Look,
     ) -> Self {
-        Self::labelled_with(aim, rest, screen_label, look, &mut Default::default())
+        Self::labelled_with(aim, rest, screen_label, look, None, &mut Default::default())
     }
 
     fn labelled_with(
@@ -379,6 +381,7 @@ impl Scene {
         rest: [f32; 2],
         screen_label: &str,
         look: unified::Look,
+        cursor: Option<unified::Purpose>,
         layout: &mut badge_layout::BadgeLayout,
     ) -> Self {
         use std::borrow::Cow;
@@ -400,6 +403,17 @@ impl Scene {
             },
             Mode::Screen | Mode::Iphone => screen(),
         };
+        if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
+            && (kind != Kind::Area || purpose == unified::Purpose::Text)
+        {
+            return Self {
+                on: true,
+                size,
+                kind,
+                target,
+                badge: Some(layout.cursor(purpose, pointer, size)),
+            };
+        }
         let label = match kind {
             Kind::None => None,
             Kind::Window => aim.hovered().map(|w| Cow::Borrowed(w.label.as_str())),
@@ -674,11 +688,13 @@ impl PickerState {
             }
         }
         let look = self.look();
+        let cursor = self.unified.as_ref().and_then(unified::Bar::cursor_purpose);
         let mut scene = Scene::labelled_with(
             aim,
             self.rest,
             self.screen_label,
             look,
+            cursor,
             &mut self.badge_layout,
         );
         if scene.kind == Kind::None && self.scene.kind != Kind::None {
@@ -689,6 +705,7 @@ impl PickerState {
                 self.rest,
                 self.screen_label,
                 look,
+                cursor,
                 &mut self.badge_layout,
             );
         }
@@ -962,6 +979,7 @@ impl PickerState {
                 self.clear_shared();
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));
+                self.bar_place.forget_claim();
                 // Keep `self.bar_place` intact during `Closing` so the bar fades
                 // out in place instead of springing up into the menu bar / notch;
                 // `poll` resets `bar_place` once the overlay hides.

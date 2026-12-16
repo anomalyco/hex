@@ -52,6 +52,12 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot => HotkeySlot::Screenshot,
         #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotWindow => HotkeySlot::ScreenshotWindow,
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotScreen => HotkeySlot::ScreenshotScreen,
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotHistory => HotkeySlot::ScreenshotHistory,
+        #[cfg(any(target_os = "macos", hex_capture))]
         ShortcutTarget::ScreenshotRecord => HotkeySlot::ScreenshotRecord,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ScreenshotText => HotkeySlot::ScreenshotText,
@@ -95,6 +101,12 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         #[cfg(target_os = "macos")]
         HotkeySlot::Screenshot => ShortcutTarget::Screenshot,
         #[cfg(target_os = "macos")]
+        HotkeySlot::ScreenshotWindow => ShortcutTarget::ScreenshotWindow,
+        #[cfg(target_os = "macos")]
+        HotkeySlot::ScreenshotScreen => ShortcutTarget::ScreenshotScreen,
+        #[cfg(target_os = "macos")]
+        HotkeySlot::ScreenshotHistory => ShortcutTarget::ScreenshotHistory,
+        #[cfg(any(target_os = "macos", hex_capture))]
         HotkeySlot::ScreenshotRecord => ShortcutTarget::ScreenshotRecord,
         #[cfg(target_os = "macos")]
         HotkeySlot::ScreenshotText => ShortcutTarget::ScreenshotText,
@@ -102,12 +114,16 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // dictation shortcut's rules everywhere else, including macOS, where
         // it is never registered.
         HotkeySlot::TypedText => ShortcutTarget::Dictation,
+        #[cfg(not(any(target_os = "macos", hex_capture)))]
+        HotkeySlot::ScreenshotRecord => ShortcutTarget::Dictation,
         // Screenshots are macOS-only; elsewhere a saved one meets the
         // dictation shortcut's rules.
         #[cfg(not(target_os = "macos"))]
-        HotkeySlot::Screenshot | HotkeySlot::ScreenshotRecord | HotkeySlot::ScreenshotText => {
-            ShortcutTarget::Dictation
-        }
+        HotkeySlot::Screenshot
+        | HotkeySlot::ScreenshotWindow
+        | HotkeySlot::ScreenshotScreen
+        | HotkeySlot::ScreenshotHistory
+        | HotkeySlot::ScreenshotText => ShortcutTarget::Dictation,
         // Labs › Terminal paste shortcut: its own hook rules where it exists,
         // and the dictation shortcut's everywhere else, where it never runs.
         #[cfg(target_os = "macos")]
@@ -116,4 +132,29 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         HotkeySlot::TerminalPaste => ShortcutTarget::RawDictation,
     };
     host::validate_hotkey(target, binding)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_window_screen_and_history_targets_map_to_their_slots() {
+        for (target, slot) in [
+            (
+                ShortcutTarget::ScreenshotWindow,
+                HotkeySlot::ScreenshotWindow,
+            ),
+            (
+                ShortcutTarget::ScreenshotScreen,
+                HotkeySlot::ScreenshotScreen,
+            ),
+            (
+                ShortcutTarget::ScreenshotHistory,
+                HotkeySlot::ScreenshotHistory,
+            ),
+        ] {
+            assert_eq!(slot_of(target), slot);
+        }
+    }
 }

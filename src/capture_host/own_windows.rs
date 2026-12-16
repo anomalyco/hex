@@ -94,13 +94,35 @@ pub fn exclude_window(role: OwnWindow, window: u32) {
     }
 }
 
+/// Pinned screenshot windows excluded even while Hex's overlays are shown;
+/// active recordings share this list so changes apply as pins open or close.
+static ALWAYS_EXCLUDED: LazyLock<Arc<Mutex<Vec<u32>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
+
+/// Replaces a pin-exclusion list with exactly `pins`, clearing closed pins.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn set_excluded(target: &Mutex<Vec<u32>>, pins: Vec<u32>) {
+    *target.lock().unwrap_or_else(|error| error.into_inner()) = pins;
+}
+
+/// Refreshes pinned screenshot window IDs for new and active recordings.
+/// The pin panel calls this whenever its window ID changes (open or close).
+#[cfg(all(target_os = "macos", hex_capture))]
+pub fn sync_screenshot_pin_windows() {
+    let pins = crate::rune_ui::screenshot_pin::excluded_windows();
+    set_excluded(&ALWAYS_EXCLUDED, pins);
+}
+
 /// What a capture leaves out of its recording (every window Hex named) and
 /// looks through for clicks: the ink overlay, and the capsule's panel, which
 /// lets clicks through everywhere but its pill. Clicks on the pill never
 /// reach the engine ([`super::CapsulePill`]).
 pub(super) fn own_windows_of(own: &OwnWindowIds) -> OwnWindows {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    sync_screenshot_pin_windows();
     OwnWindows {
         excluded: own.excluded(),
+        always_excluded: Arc::clone(&ALWAYS_EXCLUDED),
         passthrough: [own.ink, own.capsule]
             .into_iter()
             .chain(own.dims)

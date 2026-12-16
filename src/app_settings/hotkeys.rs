@@ -810,9 +810,11 @@ impl HotkeyBinding {
         binding
     }
 
-    /// Command-Shift-5, macOS's own screenshot toolbar (Labs › Screenshots
-    /// records with it): the "5" key's ANSI position. Elsewhere
-    /// Control-Shift-5, though nothing records there.
+    /// Command-Shift-5, macOS's own screenshot toolbar chord (Labs › Screen
+    /// recording starts or stops a recording with it, independently of
+    /// Annotate and Screenshots): the "5" key's ANSI position. Elsewhere
+    /// Control-Shift-5, valid when configured or saved even though it is not
+    /// bound by default there.
     pub fn screenshot_record_default() -> Self {
         #[cfg(target_os = "macos")]
         let binding = Self {

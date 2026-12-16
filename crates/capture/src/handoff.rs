@@ -185,22 +185,29 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn copy_file_to_clipboard(path: &Path) -> Result<()> {
+    objc2::rc::autoreleasepool(|_| {
+        copy_file_to_pasteboard(&objc2_app_kit::NSPasteboard::generalPasteboard(), path)
+    })
+}
+
+/// Write a file URL to the supplied pasteboard, replacing its contents.
+#[cfg(target_os = "macos")]
+pub fn copy_file_to_pasteboard(
+    pasteboard: &objc2_app_kit::NSPasteboard,
+    path: &Path,
+) -> Result<()> {
     use objc2::runtime::ProtocolObject;
-    use objc2_app_kit::NSPasteboard;
     use objc2_foundation::{NSArray, NSURL};
 
-    objc2::rc::autoreleasepool(|_| {
-        let url = NSURL::from_file_path(path)
-            .ok_or_else(|| anyhow::anyhow!("not a file path: {}", path.display()))?;
-        let pasteboard = NSPasteboard::generalPasteboard();
-        pasteboard.clearContents();
-        let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
-        ensure!(
-            pasteboard.writeObjects(&objects),
-            "Could not put the file on the clipboard"
-        );
-        Ok(())
-    })
+    let url = NSURL::from_file_path(path)
+        .ok_or_else(|| anyhow::anyhow!("not a file path: {}", path.display()))?;
+    pasteboard.clearContents();
+    let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
+    ensure!(
+        pasteboard.writeObjects(&objects),
+        "Could not put the file on the clipboard"
+    );
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

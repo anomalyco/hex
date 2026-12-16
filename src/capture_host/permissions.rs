@@ -46,9 +46,9 @@ pub enum NeedState {
     Restart,
 }
 
-/// What asked for the permission helper: a capture starting, or Labs ›
-/// Screenshots' picker. The helper's grant returns to what asked: a capture
-/// records the screen, while the picker opens again to shoot or record.
+/// What asked for the permission helper: a capture starting, or the
+/// screenshot/recording picker. The helper's grant returns to what asked: a
+/// capture records the screen, while the picker opens again to shoot or record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskedBy {
     Capture,
@@ -62,8 +62,10 @@ pub enum AskedBy {
 }
 
 impl AskedBy {
-    /// What a capture refused for a permission asks: a Screenshots recording
-    /// (`clip`) returns to its picker; any other capture is Annotate's.
+    /// What a capture refused for a permission asks: a screen recording
+    /// (`clip`) returns to its picker; any other capture is Annotate's. The
+    /// picker variant keeps its historical name; `record: true` now drives
+    /// recording's own messaging and return flow.
     pub fn for_capture(clip: bool) -> Self {
         if clip {
             Self::Screenshots { record: true }
@@ -202,14 +204,14 @@ pub fn on_missing(show: impl Fn(CaptureNeed, AskedBy) + Send + Sync + 'static) {
     let _ = HELPER.set(Box::new(show));
 }
 
-/// A capture was refused for `need`; `clip` is a Screenshots recording,
-/// which returns to its picker rather than Annotate's whole-screen capture.
+/// A capture was refused for `need`; `clip` is a screen recording, which
+/// returns to its picker rather than Annotate's whole-screen capture.
 pub fn report_capture(need: CaptureNeed, clip: bool) {
     report_asked(need, AskedBy::for_capture(clip));
 }
 
 /// A screenshot or recording was refused for `need`: the helper returns to
-/// the Screenshots picker, to shoot or, with `record`, to record.
+/// the picker, to shoot or, with `record`, to record.
 #[cfg(target_os = "macos")]
 pub fn report_screenshots(need: CaptureNeed, record: bool) {
     report_asked(need, AskedBy::Screenshots { record });

@@ -845,7 +845,7 @@ pub(super) fn poll_list(ui: &mut Ui) -> bool {
     let chosen = folder::poll(ui);
     #[cfg(target_os = "macos")]
     let chosen = false;
-    ui.captures.poll(visible) | chosen
+    ui.captures.poll(visible) | chosen | super::labs::recording::poll(ui)
 }
 
 /// The header's `Annotations | Settings` switch (or `Captures | Settings`
@@ -1005,7 +1005,6 @@ mod tests {
     /// Annotate the same chord and turning it on is refused, since the
     /// Screenshots record shortcut would otherwise go dead and Annotate's
     /// whole-screen recording would take the chord.
-    #[cfg(target_os = "macos")]
     #[test]
     fn annotate_will_not_take_a_saved_record_shortcut() {
         let record = crate::app_settings::HotkeyBinding {
@@ -1018,7 +1017,7 @@ mod tests {
         };
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
-        settings.labs.screenshots = true;
+        settings.labs.screen_recording = true;
         settings.screenshots.record_hotkey = Some(record.clone());
         settings.capture.hotkey = record;
         let before = serde_json::to_value(&settings).unwrap();
@@ -1029,12 +1028,12 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(&settings).unwrap(), before);
 
-        // With the Lab off, every Mac's saved record shortcut doesn't hold
+        // With the Lab off, the saved record shortcut doesn't hold
         // the key, and turning the Lab on lets the record shortcut go.
-        settings.labs.screenshots = false;
+        settings.labs.screen_recording = false;
         set_enabled(&mut settings, true).unwrap();
         assert!(settings.capture.enabled);
-        crate::labs::Feature::Screenshots.set(&mut settings, true);
+        crate::labs::Feature::ScreenRecording.set(&mut settings, true);
         assert_eq!(settings.screenshots.record_hotkey, None);
         assert!(settings.capture.enabled);
     }

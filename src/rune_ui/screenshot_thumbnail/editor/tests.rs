@@ -187,6 +187,11 @@ fn a_recording_has_no_marks_and_copies_its_movie() {
     // An export already under way, so the test's ⌘C reaches no clipboard.
     editor.exporting = Some((Pressed::Save, 0.4));
     let mut tx = Tx::default();
+    for playing in [false, true] {
+        editor.clip.as_mut().unwrap().playing = playing;
+        assert!(!on_key(&mut editor, &key(Key::Text("a".into())), &mut tx));
+        assert_eq!(editor.tool, Tool::Pen);
+    }
     assert!(
         on_key(&mut editor, &key(Key::Command('c')), &mut tx),
         "⌘C copies the movie"
@@ -393,15 +398,15 @@ fn a_decoded_shot_waits_for_the_flight_to_land() {
     );
 }
 
-/// Every accessibility node keyed `key` under `node`.
-fn a11y_node(node: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
-    if node["key"].as_str() == Some(key) {
+/// First matching accessibility node in the editor.
+fn a11y_node(node: &serde_json::Value, field: &str, value: &str) -> Option<serde_json::Value> {
+    if node[field].as_str() == Some(value) {
         return Some(node.clone());
     }
     node["children"]
         .as_array()?
         .iter()
-        .find_map(|child| a11y_node(child, key))
+        .find_map(|child| a11y_node(child, field, value))
 }
 
 /// Undo and Redo are visible buttons, disabled until their stack has a
@@ -421,13 +426,17 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
     rt.frame(0.0);
     let find = |rt: &rune::Runtime<Editor>, key: &str| {
         let tree = rt.accessibility_json();
-        a11y_node(&tree, key).unwrap_or_else(|| panic!("no {key}; {:?}", rt.find(key)))
+        a11y_node(&tree, "key", key).unwrap_or_else(|| panic!("no {key}; {:?}", rt.find(key)))
     };
     let disabled = |node: &serde_json::Value| {
         node["states"]
             .as_array()
             .is_some_and(|states| states.iter().any(|state| state == "disabled"))
     };
+    let tree = rt.accessibility_json();
+    for label in [tr("Save"), tr("Export")] {
+        assert!(a11y_node(&tree, "name", label).is_none());
+    }
     let undo = find(&rt, "undo");
     let redo = find(&rt, "redo");
     assert_eq!(undo["name"], tr("Undo"));

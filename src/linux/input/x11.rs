@@ -174,6 +174,9 @@ impl Backend {
                 .map(|key| (Shortcut::SecondDictation, key)),
             options.model_switch.map(|key| (Shortcut::ModelSwitch, key)),
             options.meeting.map(|key| (Shortcut::Meeting, key)),
+            options
+                .screen_recording
+                .map(|key| (Shortcut::ScreenRecording, key)),
         ];
         for (shortcut, key) in requested.into_iter().flatten() {
             let mouse = mouse_button(&key.key);

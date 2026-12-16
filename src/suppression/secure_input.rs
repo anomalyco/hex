@@ -113,6 +113,12 @@ enum Target {
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     Screenshot,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
+    ScreenshotWindow,
+    #[cfg_attr(not(hex_capture), allow(dead_code))]
+    ScreenshotScreen,
+    #[cfg_attr(not(hex_capture), allow(dead_code))]
+    ScreenshotHistory,
+    #[cfg_attr(not(hex_capture), allow(dead_code))]
     ScreenshotRecord,
     ScreenshotText,
 }
@@ -127,6 +133,9 @@ impl Target {
             Self::Meeting => "meeting",
             Self::Translate => "translate",
             Self::Screenshot => "screenshot",
+            Self::ScreenshotWindow => "screenshot-window",
+            Self::ScreenshotScreen => "screenshot-screen",
+            Self::ScreenshotHistory => "screenshot-history",
             Self::ScreenshotRecord => "screenshot-record",
             Self::ScreenshotText => "screenshot-text",
         }
@@ -166,10 +175,20 @@ fn carbon_chord(binding: RuntimeHotkey) -> Option<(u16, u32)> {
     Some((code, carbon))
 }
 
+/// The still and recording shortcuts that ride the annotated-session tap.
+#[derive(Clone, Copy, Debug, Default)]
+struct ScreenshotHotkeys {
+    shot: Option<RuntimeHotkey>,
+    window: Option<RuntimeHotkey>,
+    screen: Option<RuntimeHotkey>,
+    history: Option<RuntimeHotkey>,
+    record: Option<RuntimeHotkey>,
+    text: Option<RuntimeHotkey>,
+}
+
 /// The shortcuts to register while secure input is on, the first of any
 /// two on the same chord kept.
-fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 3]) -> Vec<Chord> {
-    let [screenshot, screenshot_record, screenshot_text] = screenshots;
+fn chords(hotkeys: RuntimeHotkeys, screenshots: ScreenshotHotkeys) -> Vec<Chord> {
     let candidates = [
         (Target::Capture, hotkeys.capture),
         (Target::CaptureReplay, hotkeys.capture_replay),
@@ -177,9 +196,12 @@ fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 3]) -> V
         (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
         (Target::Translate, hotkeys.translate),
-        (Target::Screenshot, screenshot),
-        (Target::ScreenshotRecord, screenshot_record),
-        (Target::ScreenshotText, screenshot_text),
+        (Target::Screenshot, screenshots.shot),
+        (Target::ScreenshotWindow, screenshots.window),
+        (Target::ScreenshotScreen, screenshots.screen),
+        (Target::ScreenshotHistory, screenshots.history),
+        (Target::ScreenshotRecord, screenshots.record),
+        (Target::ScreenshotText, screenshots.text),
     ];
     let mut chords = Vec::<Chord>::new();
     for (target, binding) in candidates {
@@ -449,21 +471,44 @@ fn poll() {
 }
 
 #[cfg(hex_capture)]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
-    if crate::labs::screenshots() {
-        [
-            crate::app_settings::screenshot_hotkey(),
-            crate::app_settings::screenshot_record_hotkey(),
-            crate::app_settings::screenshot_text_hotkey(),
-        ]
-    } else {
-        [None; 3]
+fn screenshot_hotkeys() -> ScreenshotHotkeys {
+    let stills = crate::labs::screenshots();
+    if !stills && !crate::app_settings::screen_recording_on() {
+        return ScreenshotHotkeys::default();
+    }
+    ScreenshotHotkeys {
+        shot: if stills {
+            crate::app_settings::screenshot_hotkey()
+        } else {
+            None
+        },
+        window: if stills {
+            crate::app_settings::screenshot_window_hotkey()
+        } else {
+            None
+        },
+        screen: if stills {
+            crate::app_settings::screenshot_screen_hotkey()
+        } else {
+            None
+        },
+        history: if stills {
+            crate::app_settings::screenshot_history_hotkey()
+        } else {
+            None
+        },
+        record: crate::app_settings::screenshot_record_hotkey(),
+        text: if stills {
+            crate::app_settings::screenshot_text_hotkey()
+        } else {
+            None
+        },
     }
 }
 
 #[cfg(not(hex_capture))]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
-    [None; 3]
+fn screenshot_hotkeys() -> ScreenshotHotkeys {
+    ScreenshotHotkeys::default()
 }
 
 unsafe extern "C" fn on_hot_key(
@@ -529,7 +574,12 @@ fn deliver(chord: Chord, down: bool) {
     );
     match chord.target {
         #[cfg(hex_capture)]
-        Target::Screenshot | Target::ScreenshotRecord | Target::ScreenshotText => {
+        Target::Screenshot
+        | Target::ScreenshotWindow
+        | Target::ScreenshotScreen
+        | Target::ScreenshotHistory
+        | Target::ScreenshotRecord
+        | Target::ScreenshotText => {
             crate::screenshots::key(crate::screenshots::Key {
                 code: chord.code,
                 down,
@@ -735,7 +785,11 @@ mod tests {
             ..RuntimeHotkeys::default()
         };
         let screenshot = HotkeyBinding::screenshot_default().runtime();
-        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None, None])
+        let screenshots = ScreenshotHotkeys {
+            shot: Some(screenshot),
+            ..ScreenshotHotkeys::default()
+        };
+        let targets: Vec<Target> = chords(hotkeys, screenshots)
             .iter()
             .map(|chord| chord.target)
             .collect();
@@ -743,7 +797,7 @@ mod tests {
         assert!(targets.contains(&Target::PasteLast));
         assert!(targets.contains(&Target::Screenshot));
         assert!(
-            chords(RuntimeHotkeys::default(), [None; 3])
+            chords(RuntimeHotkeys::default(), ScreenshotHotkeys::default())
                 .iter()
                 .all(|chord| chord.target != Target::Capture)
         );
@@ -752,11 +806,58 @@ mod tests {
             ..RuntimeHotkeys::default()
         };
         assert!(
-            chords(translating, [None; 3])
+            chords(translating, ScreenshotHotkeys::default())
                 .iter()
                 .any(|chord| chord.target == Target::Translate),
             "Translate's hold shortcut arrives through secure input too"
         );
+    }
+
+    #[test]
+    fn every_screenshot_shortcut_has_a_secure_input_fallback() {
+        let chord = |code: u16| RuntimeHotkey {
+            key_code: Some(code),
+            ..option_shift_s()
+        };
+        let screenshots = ScreenshotHotkeys {
+            shot: Some(chord(1)),
+            window: Some(chord(2)),
+            screen: Some(chord(3)),
+            history: Some(chord(4)),
+            record: Some(chord(5)),
+            text: Some(chord(6)),
+        };
+        let hotkeys = RuntimeHotkeys {
+            paste_last: Some(chord(7)),
+            ..RuntimeHotkeys::default()
+        };
+        let targets: Vec<Target> = chords(hotkeys, screenshots)
+            .iter()
+            .map(|chord| chord.target)
+            .collect();
+        for expected in [
+            Target::Screenshot,
+            Target::ScreenshotWindow,
+            Target::ScreenshotScreen,
+            Target::ScreenshotHistory,
+            Target::ScreenshotRecord,
+            Target::ScreenshotText,
+        ] {
+            assert_eq!(
+                targets.iter().filter(|&&target| target == expected).count(),
+                1,
+                "{expected:?} must register exactly once"
+            );
+        }
+        assert_eq!(
+            targets
+                .iter()
+                .filter(|&&target| target == Target::PasteLast)
+                .count(),
+            1,
+            "unrelated active commands keep their secure-input fallback"
+        );
+        assert_eq!(targets.len(), 7);
     }
 
     #[test]
@@ -766,7 +867,7 @@ mod tests {
             paste_last: Some(option_shift_s()),
             ..RuntimeHotkeys::default()
         };
-        let registered = chords(hotkeys, [None; 3]);
+        let registered = chords(hotkeys, ScreenshotHotkeys::default());
         assert_eq!(registered.len(), 1);
         assert_eq!(registered[0].target, Target::Capture);
     }

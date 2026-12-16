@@ -304,10 +304,15 @@ fn a_drop_swallows_the_card_into_the_bin_and_the_zone_gulps_then_leaves() {
     // Let go: macOS hands over the card and where its picture was.
     let (taken, from) = trash_zone::take(trash_zone::center(zone), &path).unwrap();
     assert_eq!(taken, id);
-    assert_eq!(cards.swallow(taken, from, &mut tx), Some(path));
-    assert!(cards.get(id).is_none() && cards.dragging.is_none());
-    assert!(cards.closed.is_empty(), "trashed, so never restored");
-    assert_eq!(cards.cards.len(), 1, "the other card stays");
+    cards.swallow(taken, from, &mut tx);
+    assert!(cards.get(id).is_some() && cards.dragging.is_none());
+    assert_eq!(cards.deletion.unwrap().id, id);
+    assert!(cards.closed.is_empty());
+    assert_eq!(
+        cards.cards.len(),
+        2,
+        "the file is still awaiting confirmation"
+    );
     // Its picture starts exactly where the drag left it: no jump.
     let (_, first, alpha) = cards.trash.ghost().unwrap();
     assert_eq!((first, alpha), (from, 1.0));
@@ -402,9 +407,9 @@ fn drag_end_before_swallow_never_flashes_card_and_second_drag_preserves_first_gh
     assert_eq!(
         cards.dragging,
         Some(id1),
-        "pending swallow keeps card ghosted until swallow() removes it"
+        "pending swallow keeps card ghosted until the confirmation opens"
     );
-    assert_eq!(cards.swallow(id1, from1, &mut tx), Some(path1));
+    cards.swallow(id1, from1, &mut tx);
     assert_eq!(cards.dragging, None);
     assert!(!trash_zone::is_swallowing(id1));
     assert_eq!(cards.trash.ghosts().count(), 1);
@@ -413,6 +418,7 @@ fn drag_end_before_swallow_never_flashes_card_and_second_drag_preserves_first_gh
     // second card (`id0`): the first card's swallow ghost stays alive instead of vanishing!
     step(&mut cards, now + FRAME, &mut tx, false);
     step(&mut cards, now + FRAME * 2.0, &mut tx, false);
+    cards.cancel_delete(&mut tx);
     cards.drag_began_with(id0, &mut tx, true);
     assert_eq!(cards.dragging, Some(id0));
     assert_eq!(

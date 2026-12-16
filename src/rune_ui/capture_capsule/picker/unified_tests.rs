@@ -77,6 +77,12 @@ fn empty_mics() -> Vec<String> {
 pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
     Bar {
         purpose,
+        controls: super::unified::Controls {
+            stills: true,
+            recording: annotate,
+            cursor_info: false,
+            position: crate::app_settings::ScreenshotToolbar::Top,
+        },
         annotate,
         microphone: RECORD_MICROPHONE_DEFAULT.into(),
         microphones: Some(vec!["Built-in Microphone".into()]),
@@ -286,8 +292,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         assert_eq!(rec_find("text").unwrap()["name"].as_str(), Some("Text"));
     }
 
-    // When capture.enabled (or active recording) disables annotate, Record and
-    // its controls go; developer builds keep Text beside Screenshot.
+    // With both recording and Annotate off, developer builds keep Text.
     let off_bar = sample_bar(Purpose::Record, false);
     let off = runtime(
         unified_state(classic::aim(Mode::Window, [500.0, 300.0]), off_bar),
@@ -307,8 +312,6 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         Some("Screenshot")
     );
     if text_enabled() {
-        // Text keeps Screenshot company without Annotate's capture capability,
-        // and Record, its audio and its Annotate keycap stay away.
         assert_eq!(
             off_find("purpose").unwrap()["name"].as_str(),
             Some("Capture")
@@ -318,10 +321,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
             Some("Screenshot")
         );
         assert_eq!(off_find("text").unwrap()["name"].as_str(), Some("Text"));
-        assert!(
-            off_find("record").is_none(),
-            "Record needs Annotate's capture capability"
-        );
+        assert!(off_find("record").is_none());
     } else {
         assert!(
             off_find("purpose").is_none(),
@@ -338,9 +338,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     );
 }
 
-/// Developer builds' Text sits between Record and Annotate while Annotate is
-/// available, and keeps Screenshot company when it isn't. The bar claims exactly
-/// the width it draws, and choosing Text lands the pill on its segment at once.
+/// Check Text's position, pill and dock width with recording on and off.
 #[test]
 fn text_sits_between_record_and_annotate_and_beside_screenshot_without_it() {
     use super::unified_bar::{bar_width, purposes};
@@ -901,9 +899,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
     );
 }
 
-/// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light & dark overlay stills for
-/// visual review (Area idle, Area dragged, Window, Screen, timer off/armed,
-/// Record bar, Text bar).
+/// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light and dark picker stills.
 #[test]
 #[ignore = "writes stills only when HEX_UNIFIED_PICKER_SNAPS is set"]
 fn renders_unified_picker_stills() {
@@ -981,7 +977,10 @@ fn renders_unified_picker_stills() {
             sample_bar(Purpose::Text, false),
         ),
     ];
-    for (name, aim, bar) in cases {
+    for (name, aim, bar) in cases
+        .into_iter()
+        .chain(super::controls_tests::control_stills())
+    {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             let mut rt = runtime(unified_state(aim.clone(), bar.clone()), dark);

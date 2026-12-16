@@ -62,6 +62,7 @@ mod portuguese;
 mod rise_and_fall;
 mod routing;
 mod russian;
+mod screenshot_workflow;
 mod screenshots;
 mod settings;
 mod settings_rows;
@@ -366,6 +367,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(onboarding::TRANSLATIONS)
         .chain(menu::TRANSLATIONS)
         .chain(history::TRANSLATIONS)
+        .chain(screenshot_workflow::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
         .chain(stills::TRANSLATIONS)
         .chain(unified_capture::TRANSLATIONS)
@@ -695,6 +697,7 @@ mod tests {
     const SOURCES: &[&str] = &[
         include_str!("activity.rs"),
         include_str!("opencode_catalog.rs"),
+        include_str!("../recognition.rs"),
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
         include_str!("../rune_ui/agent_card.rs"),
@@ -723,6 +726,9 @@ mod tests {
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
+        include_str!("../rune_ui/labs/recording.rs"),
+        include_str!("../rune_ui/labs/screenshots/actions.rs"),
+        include_str!("../rune_ui/labs/screenshots/history.rs"),
         include_str!("../rune_ui/labs/screenshots/stills.rs"),
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
@@ -766,12 +772,20 @@ mod tests {
         include_str!("../rune_ui/onboarding_kit/stories.rs"),
         include_str!("../rune_ui/onboarding_kit/versus.rs"),
         include_str!("../rune_ui/output.rs"),
+        include_str!("../rune_ui/screenshot_history.rs"),
+        include_str!("../rune_ui/screenshot_history/actions.rs"),
+        include_str!("../rune_ui/screenshot_history/view.rs"),
+        include_str!("../rune_ui/screenshot_pin.rs"),
         include_str!("../rune_ui/screenshot_thumbnail.rs"),
         include_str!("../rune_ui/screenshot_thumbnail/files.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/stack_delete.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/card.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/trash_zone.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/trash_view.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/captures.rs"),
         #[cfg(hex_capture)]
@@ -781,6 +795,7 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor/view.rs"),
         include_str!("../screenshots.rs"),
+        include_str!("../screenshots/ocr.rs"),
         #[cfg(hex_capture)]
         include_str!("../screenshots/toolbar.rs"),
         #[cfg(hex_capture)]
@@ -819,8 +834,15 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/picker/unified.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker/badge_layout.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker/unified_bar.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker/unified_options.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
+        include_str!("../rune_ui/settings/grants.rs"),
         include_str!("../rune_ui/sidebar.rs"),
         include_str!("../rune_ui/sidebar_update.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
@@ -1019,6 +1041,64 @@ mod tests {
             .into_iter()
             .flat_map(|style| [style.name(), style.hint()])
         {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// The Screenshots panes translate each capture choice's name and codec
+    /// hint, which are not literals at the call. Format and codec names such
+    /// as PNG and H.264 stay as they are.
+    #[test]
+    fn every_screenshot_choice_has_every_language() {
+        use crate::app_settings::{
+            ExportSize, MaxResolution, RecordKind, RecordingCodec, RecordingQuality,
+            ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar,
+        };
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        let strings = ScreenshotToolbar::ALL
+            .into_iter()
+            .map(ScreenshotToolbar::name)
+            .chain(
+                ScreenshotCorner::ALL
+                    .into_iter()
+                    .map(ScreenshotCorner::name),
+            )
+            .chain(
+                ScreenshotDestination::ALL
+                    .into_iter()
+                    .map(ScreenshotDestination::name),
+            )
+            .chain(RecordKind::ALL.into_iter().map(RecordKind::name))
+            .chain(MaxResolution::ALL.into_iter().map(MaxResolution::name))
+            .chain(
+                RecordingQuality::ALL
+                    .into_iter()
+                    .map(RecordingQuality::name),
+            )
+            .chain(ExportSize::ALL.into_iter().map(ExportSize::name))
+            .chain(RecordingCodec::ALL.into_iter().map(RecordingCodec::hint));
+        for english in strings {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// Screenshot OCR looks up each result message through Message::key,
+    /// which is not a literal at the call.
+    #[test]
+    fn every_ocr_message_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        for english in [
+            "Reading text…",
+            "Copied",
+            "No text found",
+            "Couldn't capture the selection. Try again.",
+            "Couldn't read text. Try again.",
+            "Reading text took too long. Try again.",
+            "Clipboard changed. Copy text again to copy the recognized text.",
+            "Couldn't copy text. Try again.",
+            "Text recognition is busy. Try again.",
+            "Text copy cancelled.",
+        ] {
             assert_every_language(&table, english);
         }
     }
