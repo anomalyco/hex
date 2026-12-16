@@ -764,8 +764,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
-    // Sends finished dictations to the user's running OpenCode service when on.
-    rows.push(row(Feature::RemoteTranscription, Some(&GLOBE)));
     // Every OS's settings views can draw their rows in the new groups.
     rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
@@ -1047,6 +1045,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             ..ultra
         }
     });
+    // Sends finished dictations to the user's running OpenCode service when
+    // on. The newest Models lab, so it sits last in its group.
+    rows.push(row(Feature::RemoteTranscription, Some(&GLOBE)));
     if caps.share_shortcut {
         rows.push(row(Feature::ShareShortcut, Some(&KEYBOARD)));
     }
