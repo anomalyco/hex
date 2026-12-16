@@ -217,8 +217,10 @@ test("every page draws Hex's real mark: the Hex lockup from the nav kit, with no
   expect(favicon).toContain("M32.000000000,1.750000000")
   const nav = read("./src/nav.ts")
   for (const part of gone) expect({ part, nav: nav.includes(part) }).toEqual({ part, nav: false })
-  expect(nav).toContain("M32.000000000,1.750000000")
-  expect(read("./public/meetings/index.html")).toContain("M32.000000000,1.750000000")
+  for (const file of ["./src/nav.ts", "./src/labs.ts", "./public/meetings/index.html"]) {
+    expect(read(file)).toContain("M32.000000000,1.750000000")
+    expect(read(file)).not.toContain("M26.3 69.5")
+  }
   expect(nav).toContain('data-anomaly-nav data-avoid data-ground="soft"><span class="anomaly-nav-ground" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><a class="anomaly-nav-home" href="${BASE_PATH}/" aria-label="Hex home" aria-haspopup="menu" style="--slot:2.5747">')
   expect(nav).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
   expect(read("./src/App.tsx")).toContain("ANOMALY_NAV")

@@ -150,9 +150,14 @@ li a:hover .title { text-decoration: underline; text-decoration-color: #4a4b50; 
 .index-intro { margin: 18px 0 0; color: #b4b5ba; font-size: 18px; max-width: 34em; }
 `
 
-// Hex's mark, as the navigation draws it (the kit's logo-hex.svg): the hexagon with the sound bars, in a square box
-// (its ink 0.88 of the box's height, in its middle).
-export const MARK = `<svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9"><polygon points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="core" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg>`
+// Hex's mark, as the navigation draws it (the concentric mark in the kit's logo-hex.svg): the same path, scaled into
+// the 144.6 x 166.97 ink slot of the old square box so its size and place do not change.
+export const MARK = `<svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9"><path fill-rule="evenodd" transform="translate(-16.014551 -4.814551) scale(2.75983)" d="
+    M32.000000000,1.750000000 58.197268464,16.875000000 58.197268464,47.125000000 32.000000000,62.250000000 5.802731536,47.125000000 5.802731536,16.875000000Z
+    M32.000000000,6.946152423 53.697268464,19.473076211 53.697268464,44.526923789 32.000000000,57.053847577 10.302731536,44.526923789 10.302731536,19.473076211Z
+    M32.000000000,12.544872981 48.848634232,22.272436491 48.848634232,41.727563509 32.000000000,51.455127019 15.151365768,41.727563509 15.151365768,22.272436491Z
+    M32.000000000,17.741025404 44.348634232,24.870512702 44.348634232,39.129487298 32.000000000,46.258974596 19.651365768,39.129487298 19.651365768,24.870512702Z
+    M32.000000000,23.339745962 39.500000000,27.669872981 39.500000000,36.330127019 32.000000000,40.660254038 24.500000000,36.330127019 24.500000000,27.669872981Z" fill="currentColor"/></svg>`
 
 export type Meta = { title: string; description: string; url: string; image: string; imageAlt: string; jsonLd?: unknown }
 

@@ -76,12 +76,9 @@ button { font: inherit; color: inherit; }
 .page[data-phase="show"] .header { opacity: 0; pointer-events: none; }
 .wordmark { display: inline-flex; align-items: center; gap: 0.7rem; font-size: 0.8rem; font-weight: 620; letter-spacing: 0.15em; }
 .wordmark__icon { width: 1.45rem; height: 1.45rem; }
-/* Hex's mark: a hexagon, a hexagon inside it, and a solid one inside that. */
-/* Hex's mark: the hexagon with the sound bars (the navigation kit's logo-hex.svg), in the colour of the text beside it.
-   Its box is square; the mark's ink is 0.88 of the box's height, in its middle (as the old mark's was). */
-.hexmark { flex: none; fill: none; stroke: currentColor; stroke-linejoin: miter; stroke-miterlimit: 10; }
-.hexmark__o { stroke-width: 12; }
-.hexmark__b { fill: currentColor; stroke: none; }
+/* Hex's mark: the sharp concentric mark (the navigation kit's logo-hex.svg), in the colour of the text beside it.
+   Its box is the old square; the path is scaled into the same 144.6 x 166.97 ink slot, centred in the box. */
+.hexmark { flex: none; fill: currentColor; }
 .badge {
   margin-left: -0.15rem;
   padding: 0.2rem 0.5rem 0.22rem;

@@ -44,8 +44,7 @@ export const STYLE = `
 .compare .hex { padding-left: 18px; background: var(--wash); color: #e6e7e9; }
 .compare thead .hex { border-radius: 12px 12px 0 0; color: #f2f2ef; }
 .compare__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
-.compare__brand svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 12; stroke-linejoin: miter; stroke-miterlimit: 10; }
-.compare__brand .core { fill: currentColor; stroke: none; }
+.compare__brand svg { width: 16px; height: 16px; fill: currentColor; }
 .compare code { white-space: nowrap; }
 .compare--plain td { color: #b4b5ba; }
 .points { margin: 18px 0 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
