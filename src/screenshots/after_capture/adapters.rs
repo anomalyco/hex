@@ -30,7 +30,7 @@ impl Clipboard for SystemClipboard {
     }
 
     fn copy_file(&self, path: &Path) -> anyhow::Result<()> {
-        save::copy_file_to(&NSPasteboard::generalPasteboard(), path)
+        scrawl_capture::handoff::copy_file_to_clipboard(path)
     }
 }
 

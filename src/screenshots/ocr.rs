@@ -953,7 +953,7 @@ mod tests {
         let board = Arc::new(FakeClipboard::new("older"));
         let (log, notify) = recorder();
         let lab_on = lab_gate();
-        let ticket = started(&runtime, &*board);
+        let ticket = started(&runtime, &board);
         let newer = Arc::clone(&board);
         let ctx = context(&*board, &notify, &lab_on);
         let outcome = runtime.run_request(
@@ -1160,7 +1160,7 @@ mod tests {
         let board = Arc::new(FakeClipboard::new("older"));
         let (log, notify) = recorder();
         let lab_on = lab_gate();
-        let ticket = started(&runtime, &*board);
+        let ticket = started(&runtime, &board);
         let newer = Arc::clone(&board);
         let ctx = context(&*board, &notify, &lab_on);
         let outcome = runtime.run_request(

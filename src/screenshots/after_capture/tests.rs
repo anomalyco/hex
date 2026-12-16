@@ -161,6 +161,7 @@ struct EditorObservation {
     words: Vec<Word>,
 }
 
+#[derive(Default)]
 struct PresenterState {
     cards: Vec<CardEvent>,
     markup: Vec<(String, Vec<u8>)>,
@@ -175,26 +176,6 @@ struct PresenterState {
     fail_editor: bool,
     keep_pin_leases: bool,
     keep_editor_leases: bool,
-}
-
-impl Default for PresenterState {
-    fn default() -> Self {
-        Self {
-            cards: Vec::new(),
-            markup: Vec::new(),
-            pins: Vec::new(),
-            editors: Vec::new(),
-            notices: Vec::new(),
-            error_tones: 0,
-            held: Vec::new(),
-            fail_card: false,
-            fail_markup: false,
-            fail_pin: false,
-            fail_editor: false,
-            keep_pin_leases: false,
-            keep_editor_leases: false,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -291,20 +272,11 @@ impl Presenter for FakePresenter {
     }
 }
 
+#[derive(Default)]
 struct HistoryState {
     legacy: Vec<LegacyRecord>,
     archives: Vec<ArchiveRecord>,
     fail_archive: bool,
-}
-
-impl Default for HistoryState {
-    fn default() -> Self {
-        Self {
-            legacy: Vec::new(),
-            archives: Vec::new(),
-            fail_archive: false,
-        }
-    }
 }
 
 #[derive(Default)]

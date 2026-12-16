@@ -452,7 +452,7 @@ pub(super) fn copy_to(
 /// clipboard references it, including manual card copies.
 pub(crate) fn copy_saved(path: &Path, recording: bool) -> anyhow::Result<()> {
     let result = if recording {
-        copy_file(path)
+        scrawl_capture::handoff::copy_file_to_clipboard(path)
     } else {
         copy(&std::fs::read(path)?, Some(path))
     };
@@ -462,29 +462,7 @@ pub(crate) fn copy_saved(path: &Path, recording: bool) -> anyhow::Result<()> {
     result
 }
 
-/// Just `path` on the clipboard, so a paste into Finder or a chat gets the
-/// file.
-pub(crate) fn copy_file(path: &Path) -> anyhow::Result<()> {
-    copy_file_to(&objc2_app_kit::NSPasteboard::generalPasteboard(), path)
-}
-
-/// `path` as a file URL on `pasteboard`, replacing its contents.
-pub(crate) fn copy_file_to(
-    pasteboard: &objc2_app_kit::NSPasteboard,
-    path: &Path,
-) -> anyhow::Result<()> {
-    use objc2::runtime::ProtocolObject;
-    use objc2_foundation::{NSArray, NSURL};
-    let url = NSURL::from_file_path(path)
-        .ok_or_else(|| anyhow::anyhow!("not a file path: {}", path.display()))?;
-    pasteboard.clearContents();
-    let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
-    anyhow::ensure!(
-        pasteboard.writeObjects(&objects),
-        "Could not put the file on the clipboard"
-    );
-    Ok(())
-}
+pub(crate) use scrawl_capture::handoff::copy_file_to_pasteboard as copy_file_to;
 
 /// Moves `path` to the Trash, as Finder does.
 pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {
