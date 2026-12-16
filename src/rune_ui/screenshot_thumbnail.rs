@@ -85,8 +85,9 @@ const LEAVE_S: f64 = 0.26;
 const NOTE_S: f64 = 1.6;
 /// How long a resting card waits, with the pointer off it, no note on it and
 /// not open in the editor, before it closes itself while Labs › Auto-close
-/// screenshot cards is on: about as long as macOS's own floating thumbnail.
-const AUTO_CLOSE_S: f64 = 5.0;
+/// screenshot cards is on: long enough to come back to a shot, short enough
+/// that cards don't pile up in the corner.
+const AUTO_CLOSE_S: f64 = 30.0;
 /// The recording pill's height, inside the card's bottom-left corner.
 const PILL_H: f32 = 24.0;
 

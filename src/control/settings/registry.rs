@@ -833,7 +833,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.screenshot_auto_close",
         Kind::Bool,
-        "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting five seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
+        "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting 30 seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
     ),
     key(
         "labs.unified_capture",
