@@ -780,7 +780,9 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
                 .role("heading")
                 .level(1)
                 .font(p.display())
-                .color(p.text()),
+                .color(p.text())
+                .align(rune::Align::Center)
+                .wrap(),
         )
         .child(
             text(hint)
@@ -790,7 +792,8 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
                 .color(p.muted())
                 .align(rune::Align::Center)
                 .wrap()
-                .w(METRICS.setup_w),
+                .w_full()
+                .max_w(METRICS.setup_w),
         )
 }
 

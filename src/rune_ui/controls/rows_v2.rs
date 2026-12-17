@@ -36,6 +36,11 @@ pub(super) fn heading_font(p: Paint) -> TextStyle {
 }
 
 impl Paint {
+    /// Records the window's current zoomed viewport for responsive layouts.
+    pub(in crate::rune_ui) fn viewport(self, viewport: (f32, f32)) -> Self {
+        Self { viewport, ..self }
+    }
+
     pub(super) fn heading_inset(self) -> f32 {
         tune!(
             self,

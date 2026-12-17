@@ -171,115 +171,122 @@ fn cell(p: Paint, key: &str, height: f32, content: El) -> El {
         .child(row().key("cell").grow(1.0).center_y().child(content))
 }
 
-pub(super) fn body(ui: &Ui, p: Paint, entries: &[Entry], language: &str) -> El {
+/// Narrower than this, three side-by-side columns plus a label rail would
+/// crowd buttons and names, so each model stacks as a full-width card.
+const STACK_WIDTH: f32 = 560.0;
+const COMPACT_HEAD: f32 = 148.0;
+const COMPACT_LABEL: f32 = 112.0;
+
+pub(super) fn body(ui: &Ui, p: Paint, entries: &[Entry], language: &str, panel_w: f32) -> El {
     let c = &p.k.c;
     let shown = columns(entries, picker::pinned(ui));
     let measures = measures(ui, &shown, language);
-    let width = (WIDTH - 2.0 * p.hair - 2.0 * PAD - LABEL) / shown.len().max(COLUMNS) as f32;
-
-    let mut labels = col().key("labels").w(LABEL).child(el().key("head").h(HEAD));
-    for measure in &measures {
-        labels = labels.child(cell(
-            p,
-            measure.key,
-            ROW,
-            text(measure.label)
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(p.muted()),
-        ));
-    }
-    labels = labels.child(cell(p, "action", ACTION, el()));
+    let compact = panel_w < WIDTH;
+    let pad = if compact { 16.0 } else { PAD };
 
     // The one main action: the recommended model, unless it is in use.
     let primary = shown.iter().position(|entry| {
         entry.recommendation == Some(Recommendation::Recommended) && entry.state.choosable()
     });
-    let mut table = row().key("compare").px(PAD).pt(8.0).child(labels);
-    for (index, entry) in shown.iter().enumerate() {
-        let recommended = entry.recommendation == Some(Recommendation::Recommended);
-        // An eyebrow that a row's bold value already says goes.
-        let eyebrow = match facts::role(ui, entry, &shown) {
-            Some((_, Some(key)))
-                if measures
-                    .iter()
-                    .any(|measure| measure.key == key && measure.best() == Some(index)) =>
-            {
-                ""
-            }
-            Some((label, _)) => label,
-            None => "",
-        };
-        let head = col()
-            .key("head")
-            .h(HEAD)
-            .px(16.0)
-            .pt(16.0)
-            .gap(4.0)
-            .child(
-                text(eyebrow)
-                    .key("eyebrow")
-                    .font(p.k.ty.small_medium)
-                    .color(if recommended { p.accent() } else { p.faint() }),
-            )
-            .child(
-                text(entry.def.name.as_ref())
-                    .key("name")
-                    .font(p.k.ty.body_medium)
-                    .color(p.text()),
-            )
-            .child(
-                text(facts::blurb(&entry.def))
-                    .key("blurb")
-                    .font(p.k.ty.caption())
-                    .color(p.muted())
-                    .wrap(),
-            );
-        // A group named by its model, so its action reads with it.
-        let mut column = col()
-            .key(format!("model{index}"))
-            .role("group")
-            .label(entry.def.name.as_ref())
-            .w(width)
-            .radius(p.k.radius.lg)
-            .child(head);
-        if entry.in_use() {
-            column = column.fill(c.layer_01);
-        }
-        for measure in &measures {
-            let best = measure.best() == Some(index);
-            let mut value = row().key("value").px(16.0).gap(6.0).center_y();
-            if measure.key == "vocabulary" && measure.scores[index].is_some() {
-                value = value.child(rune::icon(p.k.glyph.check_small, 16.0).color(c.icon_base));
-            }
-            value = value.child(
-                text(measure.values[index].clone())
-                    .key("text")
-                    .font(tnum(if best { p.k.ty.ui_medium } else { p.k.ty.ui }))
-                    .color(if best { p.text() } else { p.muted() }),
-            );
-            column = column.child(cell(p, measure.key, ROW, value));
-        }
-        let action = match &entry.state {
-            State::InUse => facts::in_use(p),
-            State::Preparing { .. } => progress_line(p, entry),
-            _ if entry.def.available() => facts::choose_button(p, entry, primary == Some(index)),
-            _ => el(),
-        };
-        column = column.child(cell(
-            p,
-            "action",
-            ACTION,
-            row().key("slot").w_full().px(16.0).child(action),
-        ));
-        table = table.child(column);
-    }
 
-    let mut body = col().key("compare-view").child(table);
+    let comparison = if panel_w < STACK_WIDTH {
+        stacked(ui, p, &shown, &measures, primary, pad)
+    } else {
+        let label_w = if compact { COMPACT_LABEL } else { LABEL };
+        let head_h = if compact { COMPACT_HEAD } else { HEAD };
+        let col_px = if compact { 10.0 } else { 16.0 };
+        let width = (panel_w - 2.0 * p.hair - 2.0 * pad - label_w).max(0.0)
+            / shown.len().max(COLUMNS) as f32;
+
+        let mut labels = col()
+            .key("labels")
+            .w(label_w)
+            .child(el().key("head").h(head_h));
+        for measure in &measures {
+            let label = text(measure.label)
+                .key("label")
+                .font(p.k.ty.ui)
+                .color(p.muted());
+            let label = if compact {
+                label.grow(1.0).shrink().min_w(0.0).pr(8.0).wrap()
+            } else {
+                label
+            };
+            labels = labels.child(cell(p, measure.key, ROW, label));
+        }
+        labels = labels.child(cell(p, "action", ACTION, el()));
+
+        let mut table = row().key("compare").px(pad).pt(8.0).child(labels);
+        for (index, entry) in shown.iter().enumerate() {
+            let recommended = entry.recommendation == Some(Recommendation::Recommended);
+            let eyebrow = eyebrow_for(ui, entry, &shown, &measures, index);
+            let name = text(entry.def.name.as_ref())
+                .key("name")
+                .font(p.k.ty.body_medium)
+                .color(p.text());
+            let name = if compact { name.wrap() } else { name };
+            let head = col()
+                .key("head")
+                .h(head_h)
+                .px(col_px)
+                .pt(16.0)
+                .gap(4.0)
+                .child(
+                    text(eyebrow)
+                        .key("eyebrow")
+                        .font(p.k.ty.small_medium)
+                        .color(if recommended { p.accent() } else { p.faint() }),
+                )
+                .child(name)
+                .child(
+                    text(facts::blurb(&entry.def))
+                        .key("blurb")
+                        .font(p.k.ty.caption())
+                        .color(p.muted())
+                        .wrap(),
+                );
+            // A group named by its model, so its action reads with it.
+            let mut column = col()
+                .key(format!("model{index}"))
+                .role("group")
+                .label(entry.def.name.as_ref())
+                .w(width)
+                .radius(p.k.radius.lg)
+                .child(head);
+            if entry.in_use() {
+                column = column.fill(c.layer_01);
+            }
+            for measure in &measures {
+                let best = measure.best() == Some(index);
+                let mut value = row().key("value").px(col_px).gap(6.0).center_y();
+                if measure.key == "vocabulary" && measure.scores[index].is_some() {
+                    value = value.child(rune::icon(p.k.glyph.check_small, 16.0).color(c.icon_base));
+                }
+                value = value.child(
+                    text(measure.values[index].clone())
+                        .key("text")
+                        .font(tnum(if best { p.k.ty.ui_medium } else { p.k.ty.ui }))
+                        .color(if best { p.text() } else { p.muted() }),
+                );
+                column = column.child(cell(p, measure.key, ROW, value));
+            }
+            let action = model_action(p, entry, primary == Some(index));
+            column = column.child(cell(
+                p,
+                "action",
+                ACTION,
+                row().key("slot").w_full().px(col_px).child(action),
+            ));
+            table = table.child(column);
+        }
+        table
+    };
+
+    let mut body = col().key("compare-view").child(comparison);
     let rest = entries.len().saturating_sub(shown.len());
     if rest > 0 {
         body = body.child(
-            row().key("more").px(PAD - 12.0).pt(4.0).pb(12.0).child(
+            row().key("more").px(pad - 12.0).pt(4.0).pb(12.0).child(
                 row()
                     .key("more-models")
                     .role("button")
@@ -310,6 +317,129 @@ pub(super) fn body(ui: &Ui, p: Paint, entries: &[Entry], language: &str) -> El {
         body = body.child(el().key("end").h(16.0));
     }
     body
+}
+
+fn eyebrow_for(
+    ui: &Ui,
+    entry: &Entry,
+    shown: &[&Entry],
+    measures: &[Measure],
+    index: usize,
+) -> &'static str {
+    // An eyebrow that a row's bold value already says goes.
+    match facts::role(ui, entry, shown) {
+        Some((_, Some(key)))
+            if measures
+                .iter()
+                .any(|measure| measure.key == key && measure.best() == Some(index)) =>
+        {
+            ""
+        }
+        Some((label, _)) => label,
+        None => "",
+    }
+}
+
+fn model_action(p: Paint, entry: &Entry, primary: bool) -> El {
+    match &entry.state {
+        State::InUse => facts::in_use(p),
+        State::Preparing { .. } => progress_line(p, entry),
+        _ if entry.def.available() => facts::choose_button(p, entry, primary),
+        _ => el(),
+    }
+}
+
+/// Stacked comparison cards for narrow zoomed viewports (e.g. 2× text scaling
+/// in an unresized window) where three side-by-side columns would clip.
+fn stacked(
+    ui: &Ui,
+    p: Paint,
+    shown: &[&Entry],
+    measures: &[Measure],
+    primary: Option<usize>,
+    pad: f32,
+) -> El {
+    let c = &p.k.c;
+    let mut stack = col().key("compare").px(pad).pt(8.0).gap(12.0);
+    for (index, entry) in shown.iter().enumerate() {
+        let recommended = entry.recommendation == Some(Recommendation::Recommended);
+        let eyebrow = eyebrow_for(ui, entry, shown, measures, index);
+        let mut head = col().key("head").gap(2.0);
+        if !eyebrow.is_empty() {
+            head = head.child(
+                text(eyebrow)
+                    .key("eyebrow")
+                    .font(p.k.ty.small_medium)
+                    .color(if recommended { p.accent() } else { p.faint() }),
+            );
+        }
+        head = head
+            .child(
+                text(entry.def.name.as_ref())
+                    .key("name")
+                    .font(p.k.ty.body_medium)
+                    .color(p.text())
+                    .wrap(),
+            )
+            .child(
+                text(facts::blurb(&entry.def))
+                    .key("blurb")
+                    .font(p.k.ty.caption())
+                    .color(p.muted())
+                    .wrap(),
+            );
+        let mut card = col()
+            .key(format!("model{index}"))
+            .role("group")
+            .label(entry.def.name.as_ref())
+            .w_full()
+            .padding(14.0)
+            .gap(8.0)
+            .radius(p.k.radius.lg)
+            .border(p.hair, c.border_weak)
+            .child(head);
+        if entry.in_use() {
+            card = card.fill(c.layer_01);
+        }
+        let mut rows = col().key("facts").gap(4.0);
+        for measure in measures {
+            let best = measure.best() == Some(index);
+            let mut value = row().key("value").gap(4.0).center_y();
+            if measure.key == "vocabulary" && measure.scores[index].is_some() {
+                value = value.child(rune::icon(p.k.glyph.check_small, 14.0).color(c.icon_base));
+            }
+            value = value.child(
+                text(measure.values[index].clone())
+                    .key("text")
+                    .font(tnum(if best { p.k.ty.ui_medium } else { p.k.ty.ui }))
+                    .color(if best { p.text() } else { p.muted() }),
+            );
+            rows = rows.child(
+                row()
+                    .key(measure.key)
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(measure.label)
+                            .key("label")
+                            .font(p.k.ty.small)
+                            .color(p.muted())
+                            .grow(1.0)
+                            .shrink()
+                            .wrap(),
+                    )
+                    .child(value),
+            );
+        }
+        let action = model_action(p, entry, primary == Some(index));
+        card = card
+            .child(rule(p))
+            .child(rows)
+            .child(row().key("slot").w_full().pt(4.0).child(action));
+        stack = stack.child(card);
+    }
+    stack
 }
 
 fn more_label(count: usize) -> String {

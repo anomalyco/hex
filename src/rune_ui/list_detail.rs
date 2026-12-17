@@ -54,32 +54,80 @@ pub(super) static EDIT_ICON: &Icon = &rune_theme_opencode::icons::EDIT;
 pub(super) static HISTORY_ICON: &Icon = &rune_theme_opencode::icons::STATUS;
 pub(super) static SEARCH_ICON: &Icon = &rune_theme_opencode::icons::MAGNIFYING_GLASS;
 
+/// Narrower than this, the main panel keeps list and detail proportional
+/// instead of giving the detail card a hard 360 pt floor that crushes the list.
+const NORMAL_SPLIT_PANEL: f32 = 652.0;
+/// Narrower than this (e.g. 2× text scaling in an unresized window), the list
+/// stacks above the detail so neither column clips.
+const STACKED_SPLIT_PANEL: f32 = 380.0;
+
+enum SplitMode {
+    Normal,
+    Compact { list_w: f32 },
+    Stacked { list_h: f32 },
+}
+
+fn split_mode(p: Paint) -> SplitMode {
+    if p.viewport.0 <= 0.0 {
+        return SplitMode::Normal;
+    }
+    let panel_w = p.viewport.0 - super::sidebar::sidebar_width(p) - 8.0;
+    if panel_w >= NORMAL_SPLIT_PANEL {
+        SplitMode::Normal
+    } else if panel_w >= STACKED_SPLIT_PANEL {
+        let list_w = (panel_w * 0.42).round().clamp(160.0, METRICS.list_w);
+        SplitMode::Compact { list_w }
+    } else {
+        let panel_h = (p.viewport.1 - METRICS.header_h - 16.0).max(160.0);
+        let list_h = (panel_h * 0.42).round().clamp(110.0, 220.0);
+        SplitMode::Stacked { list_h }
+    }
+}
+
 /// The pane's body, a full-bleed split under the pane header's rule:
 /// `list` (a [`list_column`]), a hairline divider, and the detail filling
-/// the panel to its right and bottom edges.
+/// the panel to its right and bottom edges. Stacks vertically when a zoomed
+/// viewport is too narrow for two side-by-side columns.
 pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
     let inset = tune!(p, detail_pad, DETAIL_X);
-    col().key(key).grow(1.0).shrink().min_h(0.0).child(
-        row()
+    let mode = split_mode(p);
+    let detail_card = col()
+        .key("detail-card")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .pl(inset)
+        .pr(DETAIL_END)
+        .pt(tune!(p, title_gap, TITLE_GAP))
+        .clip_soft(0.0)
+        .child(detail);
+    let split = match mode {
+        SplitMode::Normal => row()
             .key("split")
             .grow(1.0)
             .shrink()
             .min_h(0.0)
             .child(list)
             .child(hairline(p, "split-rule").w(p.hair).h_full())
-            .child(
-                col()
-                    .key("detail-card")
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(inset + METRICS.reading_w + DETAIL_END)
-                    .pl(inset)
-                    .pr(DETAIL_END)
-                    .pt(tune!(p, title_gap, TITLE_GAP))
-                    .clip_soft(0.0)
-                    .child(detail),
-            ),
-    )
+            .child(detail_card.min_w(inset + METRICS.reading_w + DETAIL_END)),
+        SplitMode::Compact { .. } => row()
+            .key("split")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(list)
+            .child(hairline(p, "split-rule").w(p.hair).h_full())
+            .child(detail_card.min_w(0.0)),
+        SplitMode::Stacked { .. } => col()
+            .key("split")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(list)
+            .child(hairline(p, "split-rule").w_full().h(p.hair))
+            .child(detail_card.w_full().min_w(0.0)),
+    };
+    col().key(key).grow(1.0).shrink().min_h(0.0).child(split)
 }
 
 fn hairline(p: Paint, key: &str) -> El {
@@ -89,12 +137,27 @@ fn hairline(p: Paint, key: &str) -> El {
 /// The search field over the scrolling list, both inset alike from the
 /// panel's edge and the divider; the list's bar runs down the divider.
 pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> El {
-    col()
-        .key("list-column")
-        .w(tune!(p, list_w, METRICS.list_w))
-        .shrink()
-        .min_w(0.0)
-        .h_full()
+    let column = match split_mode(p) {
+        SplitMode::Normal => col()
+            .key("list-column")
+            .w(tune!(p, list_w, METRICS.list_w))
+            .shrink()
+            .min_w(0.0)
+            .h_full(),
+        SplitMode::Compact { list_w } => col()
+            .key("list-column")
+            .w(list_w)
+            .shrink()
+            .min_w(0.0)
+            .h_full(),
+        SplitMode::Stacked { list_h } => col()
+            .key("list-column")
+            .w_full()
+            .h(list_h)
+            .shrink()
+            .min_h(0.0),
+    };
+    column
         .child(
             col()
                 .key("search-row")
