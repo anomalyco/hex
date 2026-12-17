@@ -139,7 +139,9 @@ adds `src/meetings-page.ts`'s crawlable section, title, and FAQPage under the
 showcase. `intent.test.ts` checks every visible question against its
 structured copy. Update a comparison's facts and its date together.
 `public/llms.txt` is the agent index, `public/llms-full.txt` the single-file
-reference, and `public/skill.md` the skill an agent loads.
+reference, and `public/skill.md` the skill an agent loads: a copy of
+`../skills/hex/SKILL.md`, the source the app installs, which `seo.test.ts` and
+the Rust tests in `src/agent_install.rs` keep identical.
 `public/sitemap.xml` lists the static routes and each build script adds its
 own pages.
 
