@@ -202,6 +202,8 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Networking_WinHttp",
   "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_DataExchange",

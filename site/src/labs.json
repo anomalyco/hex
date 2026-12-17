@@ -1336,6 +1336,17 @@
       ],
       "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
       "title": "Leave dictation out of meetings"
+    },
+    {
+      "added": "2026-12-17",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "windows-proxy-sign-in",
+      "oses": [
+        "windows"
+      ],
+      "summary": "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through.",
+      "title": "Sign in to proxies with Windows"
     }
   ]
 }

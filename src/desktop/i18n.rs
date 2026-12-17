@@ -89,6 +89,7 @@ mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
+mod windows_proxy_sign_in;
 
 #[cfg(test)]
 pub(crate) use clock::set_test_hour_cycle;
@@ -341,70 +342,75 @@ fn tables() -> &'static [HashMap<&'static str, &'static str>; 6] {
 /// Annotate Agents rows.
 pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str, [&'static str; 6])>
 {
-    TRANSLATIONS
-        .iter()
-        .chain(meetings::TRANSLATIONS)
-        .chain(labs::TRANSLATIONS)
-        .chain(meeting_audio_source::TRANSLATIONS)
-        .chain(meeting_menu_bar_timer::TRANSLATIONS)
-        .chain(dictation_menu::TRANSLATIONS)
-        .chain(meeting_mute::TRANSLATIONS)
-        .chain(meeting_exclude_dictation::TRANSLATIONS)
-        .chain(meeting_radar::TRANSLATIONS)
-        .chain(meeting_shortcut::TRANSLATIONS)
-        .chain(confirm_cancel::TRANSLATIONS)
-        .chain(middle_mouse::TRANSLATIONS)
-        .chain(shortcut_paste::TRANSLATIONS)
-        .chain(paste_inspector::TRANSLATIONS)
-        .chain(last_session::TRANSLATIONS)
-        .chain(speaker_names::TRANSLATIONS)
-        .chain(style::TRANSLATIONS)
-        .chain(signature::TRANSLATIONS)
-        .chain(clipboard_phrase::TRANSLATIONS)
-        .chain(agents::TRANSLATIONS)
-        .chain(agent_card::TRANSLATIONS)
-        .chain(failures::TRANSLATIONS)
-        .chain(onboarding::TRANSLATIONS)
-        .chain(menu::TRANSLATIONS)
-        .chain(history::TRANSLATIONS)
-        .chain(screenshot_workflow::TRANSLATIONS)
-        .chain(screenshots::TRANSLATIONS)
-        .chain(stills::TRANSLATIONS)
-        .chain(unified_capture::TRANSLATIONS)
-        .chain(routing::TRANSLATIONS)
-        .chain(chinese_output::TRANSLATIONS)
-        .chain(cohere_v2::TRANSLATIONS)
-        .chain(classic_indicator::TRANSLATIONS)
-        .chain(meet_app::TRANSLATIONS)
-        .chain(bluetooth_warm::TRANSLATIONS)
-        .chain(dictation_mic::TRANSLATIONS)
-        .chain(backup_microphone::TRANSLATIONS)
-        .chain(airpods_direct::TRANSLATIONS)
-        .chain(airpods_stereo::TRANSLATIONS)
-        .chain(meeting_events::TRANSLATIONS)
-        .chain(meeting_tags::TRANSLATIONS)
-        .chain(meeting_retranscribe::TRANSLATIONS)
-        .chain(rise_and_fall::TRANSLATIONS)
-        .chain(voice_remote::TRANSLATIONS)
-        .chain(window_refresh::TRANSLATIONS)
-        .chain(horizon_typing::TRANSLATIONS)
-        .chain(paste_dictation_audio::TRANSLATIONS)
-        .chain(vocabulary_spellings::TRANSLATIONS)
-        .chain(sound_alike_vocabulary::TRANSLATIONS)
-        .chain(only_my_languages::TRANSLATIONS)
-        .chain(settings_rows::TRANSLATIONS)
-        .chain(shortcut_picks_mode::TRANSLATIONS)
-        .chain(compositor_shortcuts::TRANSLATIONS)
-        .chain(history_actions::TRANSLATIONS)
-        .chain(start_in_menu_bar::TRANSLATIONS)
-        .chain(speaker_diarization::TRANSLATIONS)
-        .chain(cleanup_language::TRANSLATIONS)
-        .chain(settings::TRANSLATIONS)
-        .chain(settings_search::TRANSLATIONS)
-        .chain(sound_server::TRANSLATIONS)
-        .chain(toggle_stop_immediately::TRANSLATIONS)
-        .chain(hide_unanswered_invites::TRANSLATIONS)
-        .chain(translate_lab::TRANSLATIONS)
+    // One flat list of tables: a `.chain` per table nests an iterator type
+    // per table, which overflows the compiler's query depth.
+    const TABLES: &[&[(&str, [&str; 6])]] = &[
+        TRANSLATIONS,
+        meetings::TRANSLATIONS,
+        labs::TRANSLATIONS,
+        meeting_audio_source::TRANSLATIONS,
+        meeting_menu_bar_timer::TRANSLATIONS,
+        dictation_menu::TRANSLATIONS,
+        meeting_mute::TRANSLATIONS,
+        meeting_exclude_dictation::TRANSLATIONS,
+        windows_proxy_sign_in::TRANSLATIONS,
+        meeting_radar::TRANSLATIONS,
+        meeting_shortcut::TRANSLATIONS,
+        confirm_cancel::TRANSLATIONS,
+        middle_mouse::TRANSLATIONS,
+        shortcut_paste::TRANSLATIONS,
+        paste_inspector::TRANSLATIONS,
+        last_session::TRANSLATIONS,
+        speaker_names::TRANSLATIONS,
+        style::TRANSLATIONS,
+        signature::TRANSLATIONS,
+        clipboard_phrase::TRANSLATIONS,
+        agents::TRANSLATIONS,
+        agent_card::TRANSLATIONS,
+        failures::TRANSLATIONS,
+        onboarding::TRANSLATIONS,
+        menu::TRANSLATIONS,
+        history::TRANSLATIONS,
+        screenshot_workflow::TRANSLATIONS,
+        screenshots::TRANSLATIONS,
+        stills::TRANSLATIONS,
+        unified_capture::TRANSLATIONS,
+        routing::TRANSLATIONS,
+        chinese_output::TRANSLATIONS,
+        cohere_v2::TRANSLATIONS,
+        classic_indicator::TRANSLATIONS,
+        meet_app::TRANSLATIONS,
+        bluetooth_warm::TRANSLATIONS,
+        dictation_mic::TRANSLATIONS,
+        backup_microphone::TRANSLATIONS,
+        airpods_direct::TRANSLATIONS,
+        airpods_stereo::TRANSLATIONS,
+        meeting_events::TRANSLATIONS,
+        meeting_tags::TRANSLATIONS,
+        meeting_retranscribe::TRANSLATIONS,
+        rise_and_fall::TRANSLATIONS,
+        voice_remote::TRANSLATIONS,
+        window_refresh::TRANSLATIONS,
+        horizon_typing::TRANSLATIONS,
+        paste_dictation_audio::TRANSLATIONS,
+        vocabulary_spellings::TRANSLATIONS,
+        sound_alike_vocabulary::TRANSLATIONS,
+        only_my_languages::TRANSLATIONS,
+        settings_rows::TRANSLATIONS,
+        shortcut_picks_mode::TRANSLATIONS,
+        compositor_shortcuts::TRANSLATIONS,
+        history_actions::TRANSLATIONS,
+        start_in_menu_bar::TRANSLATIONS,
+        speaker_diarization::TRANSLATIONS,
+        cleanup_language::TRANSLATIONS,
+        settings::TRANSLATIONS,
+        settings_search::TRANSLATIONS,
+        sound_server::TRANSLATIONS,
+        toggle_stop_immediately::TRANSLATIONS,
+        hide_unanswered_invites::TRANSLATIONS,
+        translate_lab::TRANSLATIONS,
+    ];
+    TABLES.iter().flat_map(|table| table.iter())
 }
 
 #[cfg(test)]

@@ -280,6 +280,10 @@ pub struct LabsSettings {
     pub k_quant_models: bool,
     /// The picker's All speech models view offers "Only downloaded models" (issue 1018).
     pub picker_downloaded: bool,
+    /// A proxy that asks for a Windows sign-in (Negotiate or NTLM) gets the
+    /// signed-in user's, so model downloads get through (Windows; Labs ›
+    /// Sign in to proxies with Windows, issue 4131).
+    pub windows_proxy_sign_in: bool,
     /// The ISO section key, left of 1, may be a shortcut on its own (Linux
     /// and macOS, issue 1050).
     pub section_key_alone: bool,
@@ -783,6 +787,7 @@ impl Default for LabsSettings {
             model_in_place: false,
             k_quant_models: false,
             picker_downloaded: false,
+            windows_proxy_sign_in: false,
             section_key_alone: false,
             microphone_key: false,
             keep_recordings: false,
