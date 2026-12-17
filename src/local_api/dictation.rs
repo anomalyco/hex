@@ -4,13 +4,17 @@
 //! service`) the routes answer `service-capture-unavailable` and
 //! `/capabilities` reports `serviceCapture: false`. A start with
 //! `"partials": true` also streams the text so far (`/partials`) where the
-//! listener streams the recording (`dictationPartials`).
+//! listener streams the recording (`dictationPartials`); a capture pinned to
+//! OpenCode Console is whole-clip, so its start is accepted but publishes no
+//! partials. The 201 reply echoes the pin the capture loop resolved
+//! (`backend`); this layer uses that pin to choose whether `/finish` waits on
+//! the local control or without a deadline for Console.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::time::Duration;
 
@@ -21,10 +25,21 @@ use super::{
     MAX_DICTATION_SOURCE_BYTES, Streaming, body_read_response, generate_token, read_body_bounded,
     write_response, write_sse, write_sse_headers, write_stream_headers,
 };
-use crate::dictation::service::{DictationAudioChunk, DictationControl, DictationLevel};
+use crate::dictation::service::{
+    DictationAudioChunk, DictationControl, DictationLevel, PinnedBackend,
+};
 use crate::transcription::engine::Partial;
 
+/// A local capture's `/finish` control wait. A Console capture has no
+/// deadline.
 const DICTATION_CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often an unbounded `/finish` wakes to notice shutdown. It never ends
+/// the wait.
+const FINISH_POLL: Duration = Duration::from_millis(100);
+/// How many Console-pinned starts keep their finish unbounded. One dictation
+/// records at a time; this only keeps a retry after a newer start from falling
+/// back to the local wait.
+const CONSOLE_FINISHES: usize = 16;
 /// How many levels or partials each dictation's channel queues before its
 /// owner subscribes.
 const OBSERVATION_QUEUE: usize = 8;
@@ -40,6 +55,11 @@ pub(in crate::local_api) struct Dictations {
     control: Option<Control>,
     levels: Subscriptions<DictationLevel>,
     partials: Subscriptions<Partial>,
+    /// Starts that pinned OpenCode Console, by dictation id. A Console
+    /// `/finish` waits without a deadline; every other id keeps the local
+    /// control wait. The capture loop owns the pin; this is the echoed value,
+    /// not a second decision.
+    console_finishes: Mutex<BTreeSet<u64>>,
 }
 
 impl Dictations {
@@ -48,6 +68,7 @@ impl Dictations {
             control,
             levels: Subscriptions::default(),
             partials: Subscriptions::default(),
+            console_finishes: Mutex::default(),
         }
     }
 
@@ -60,6 +81,65 @@ impl Dictations {
     /// recording, so it has none.
     pub(in crate::local_api) fn partials_available(&self) -> bool {
         self.available() && cfg!(not(target_os = "macos"))
+    }
+
+    /// Keeps a Console-pinned start's finish unbounded. A local pin is not
+    /// recorded: it keeps the local control wait. The oldest Console id is
+    /// forgotten once the small record is full.
+    fn set_resolved(&self, id: u64, backend: PinnedBackend) {
+        let mut console_finishes = self.lock_console_finishes();
+        match backend {
+            PinnedBackend::Console => {
+                console_finishes.insert(id);
+                while console_finishes.len() > CONSOLE_FINISHES {
+                    console_finishes.pop_first();
+                }
+            }
+            PinnedBackend::Local => {
+                console_finishes.remove(&id);
+            }
+        }
+    }
+
+    /// How long this capture's `/finish` waits. None is no deadline: a
+    /// Console exchange may legitimately take as long as the provider needs.
+    /// A retry after a failed finish finds the record still here.
+    fn finish_wait(&self, id: u64) -> Option<Duration> {
+        if self.lock_console_finishes().contains(&id) {
+            None
+        } else {
+            Some(DICTATION_CONTROL_TIMEOUT)
+        }
+    }
+
+    /// Only a successful transcript releases the record. Every error (a busy
+    /// `503`, a nonterminal `409`, a local `504`) keeps it, because the
+    /// capture may still finish and its retry must wait the same way.
+    fn finish_answered(&self, id: u64, status: u16) {
+        if status == 200 {
+            self.clear_resolved(id);
+        }
+    }
+
+    /// A successful cancel releases the record. Every refusal, including
+    /// `dictation-finishing`, keeps it: the capture may still be finishing,
+    /// and its retry must wait for it.
+    fn cancel_answered(&self, id: u64, status: u16) {
+        if status == 204 {
+            self.clear_resolved(id);
+        }
+    }
+
+    /// Forgets `id` only: a newer start's record is never cleared by an older
+    /// capture's late answer.
+    fn clear_resolved(&self, id: u64) {
+        self.lock_console_finishes().remove(&id);
+    }
+
+    fn lock_console_finishes(&self) -> std::sync::MutexGuard<'_, BTreeSet<u64>> {
+        self.console_finishes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -198,6 +278,9 @@ pub(in crate::local_api) fn start(
         Ok(started) => started,
         Err(response) => return response,
     };
+    // The reply and the finish record name the same resolved pin.
+    let backend = started.backend.as_str();
+    context.dictations.set_resolved(started.id, started.backend);
     context
         .dictations
         .levels
@@ -214,6 +297,7 @@ pub(in crate::local_api) fn start(
             "id": started.id,
             "ownerToken": owner_token,
             "sampleRate": started.sample_rate,
+            "backend": backend,
         }),
     )
 }
@@ -238,8 +322,37 @@ fn call_recognition<T, M: From<DictationControl>>(
     }
 }
 
-/// Answers a `/dictations/{id}` request, or admits a levels, partials or
-/// audio stream and returns its streaming for its own thread.
+/// Sends one Console finish and waits until the capture loop answers, the
+/// loop stops, or Hex shuts down. There is no deadline: a slow upload or a
+/// provider that reasons for minutes is allowed to finish. The poll only
+/// observes shutdown; it never ends the wait.
+fn call_recognition_until_answered<T, M: From<DictationControl>>(
+    controls: &SyncSender<M>,
+    shutdown: &AtomicBool,
+    build: impl FnOnce(SyncSender<std::result::Result<T, String>>) -> DictationControl,
+) -> std::result::Result<T, HttpResponse> {
+    let (reply, response) = mpsc::sync_channel(1);
+    if controls.try_send(M::from(build(reply))).is_err() {
+        return Err(HttpResponse::code(503, "service-capture-busy"));
+    }
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(HttpResponse::code(503, "shutting-down"));
+        }
+        match response.recv_timeout(FINISH_POLL) {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(code)) => return Err(HttpResponse::code(409, &code)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(HttpResponse::code(503, "service-capture-unavailable"));
+            }
+        }
+    }
+}
+
+/// Answers a `/dictations/{id}` request, or admits a levels, partials,
+/// audio stream, or an unbounded Console finish and returns its streaming for
+/// its own thread.
 pub(in crate::local_api) fn handle(
     stream: &mut TcpStream,
     id: u64,
@@ -285,7 +398,23 @@ pub(in crate::local_api) fn handle(
             }
             Err(response) => response,
         },
-        DictationAction::Finish => dictation_finish(id, owner_token, controls),
+        DictationAction::Finish => {
+            let wait = context.dictations.finish_wait(id);
+            if wait.is_none() {
+                // A Console finish has no deadline. Answer it on its own
+                // admitted thread so the shared HTTP workers keep serving
+                // /health and /heartbeat while the provider works.
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        let response = dictation_finish(id, owner_token, context, None);
+                        if let Err(error) = write_response(stream, response) {
+                            tracing::debug!(%error, "dictation client disconnected");
+                        }
+                    },
+                ));
+            }
+            dictation_finish(id, owner_token, context, wait)
+        }
         DictationAction::Cancel => dictation_cancel(id, owner_token, controls, context),
         DictationAction::Heartbeat => dictation_heartbeat(id, owner_token, controls),
     };
@@ -295,17 +424,35 @@ pub(in crate::local_api) fn handle(
     None
 }
 
-fn dictation_finish(id: u64, owner_token: String, controls: &Control) -> HttpResponse {
-    match call_recognition(
-        controls,
-        DICTATION_CONTROL_TIMEOUT,
-        HttpResponse::code(504, "dictation-timeout"),
-        |reply| DictationControl::Finish {
-            id,
-            owner_token,
-            reply,
-        },
-    ) {
+fn dictation_finish(
+    id: u64,
+    owner_token: String,
+    context: &HttpContext,
+    wait: Option<Duration>,
+) -> HttpResponse {
+    let Some(controls) = &context.dictations.control else {
+        return HttpResponse::code(404, "service-capture-unavailable");
+    };
+    let response = match wait {
+        Some(timeout) => call_recognition(
+            controls,
+            timeout,
+            HttpResponse::code(504, "dictation-timeout"),
+            |reply| DictationControl::Finish {
+                id,
+                owner_token,
+                reply,
+            },
+        ),
+        None => call_recognition_until_answered(controls, &context.shutdown, |reply| {
+            DictationControl::Finish {
+                id,
+                owner_token,
+                reply,
+            }
+        }),
+    };
+    let response = match response {
         Ok(result) => HttpResponse::json(
             200,
             &serde_json::json!({
@@ -314,7 +461,9 @@ fn dictation_finish(id: u64, owner_token: String, controls: &Control) -> HttpRes
             }),
         ),
         Err(response) => response,
-    }
+    };
+    context.dictations.finish_answered(id, response.status);
+    response
 }
 
 fn dictation_cancel(
@@ -323,7 +472,7 @@ fn dictation_cancel(
     controls: &Control,
     context: &HttpContext,
 ) -> HttpResponse {
-    match call_recognition(
+    let response = match call_recognition(
         controls,
         DEVELOPER_CONTROL_TIMEOUT,
         HttpResponse::code(503, "service-capture-unavailable"),
@@ -339,7 +488,9 @@ fn dictation_cancel(
             HttpResponse::empty(204)
         }
         Err(response) => response,
-    }
+    };
+    context.dictations.cancel_answered(id, response.status);
+    response
 }
 
 fn dictation_heartbeat(id: u64, owner_token: String, controls: &Control) -> HttpResponse {
@@ -474,5 +625,151 @@ mod tests {
         drop(sender);
         subscriptions.prune();
         assert!(subscriptions.take(1, "owner").is_none());
+    }
+
+    #[test]
+    fn a_console_pin_waits_without_a_deadline_and_local_keeps_the_short_wait() {
+        let dictations = Dictations::new(None);
+        dictations.set_resolved(3, PinnedBackend::Console);
+        assert_eq!(dictations.finish_wait(3), None);
+        assert_eq!(
+            dictations.finish_wait(4),
+            Some(DICTATION_CONTROL_TIMEOUT),
+            "an unknown dictation keeps the local wait"
+        );
+        dictations.set_resolved(5, PinnedBackend::Local);
+        assert_eq!(
+            dictations.finish_wait(5),
+            Some(DICTATION_CONTROL_TIMEOUT),
+            "a local pin keeps the local wait"
+        );
+        assert_eq!(
+            PinnedBackend::Local.as_str(),
+            "local",
+            "the start reply names a local pin"
+        );
+        assert_eq!(
+            PinnedBackend::Console.as_str(),
+            "console",
+            "the start reply names a Console pin"
+        );
+    }
+
+    #[test]
+    fn the_console_finish_stays_unbounded_through_errors_and_releases_on_a_transcript() {
+        let dictations = Dictations::new(None);
+        dictations.set_resolved(3, PinnedBackend::Console);
+        assert_eq!(dictations.finish_wait(3), None);
+        assert_eq!(
+            dictations.finish_wait(4),
+            Some(DICTATION_CONTROL_TIMEOUT),
+            "another dictation's record never selects this wait"
+        );
+
+        for status in [503, 409, 504] {
+            dictations.finish_answered(3, status);
+            assert_eq!(
+                dictations.finish_wait(3),
+                None,
+                "a retried {status} finish stays unbounded"
+            );
+        }
+        dictations.finish_answered(3, 200);
+        assert_eq!(dictations.finish_wait(3), Some(DICTATION_CONTROL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_newer_start_never_makes_an_older_console_finish_local() {
+        let dictations = Dictations::new(None);
+        dictations.set_resolved(1, PinnedBackend::Console);
+        dictations.set_resolved(2, PinnedBackend::Local);
+        dictations.set_resolved(3, PinnedBackend::Console);
+
+        assert_eq!(
+            dictations.finish_wait(1),
+            None,
+            "a newer local start must not shorten an older Console finish"
+        );
+        assert_eq!(dictations.finish_wait(2), Some(DICTATION_CONTROL_TIMEOUT));
+        dictations.finish_answered(2, 200);
+        assert_eq!(dictations.finish_wait(3), None);
+        dictations.cancel_answered(3, 409);
+        assert_eq!(
+            dictations.finish_wait(3),
+            None,
+            "a refused cancel leaves the capture finishing"
+        );
+        dictations.cancel_answered(3, 204);
+        assert_eq!(
+            dictations.finish_wait(3),
+            Some(DICTATION_CONTROL_TIMEOUT),
+            "a successful cancel releases the record"
+        );
+        assert_eq!(
+            dictations.finish_wait(1),
+            None,
+            "clearing 3 never clears an earlier Console finish"
+        );
+    }
+
+    fn finish_control(
+        controls: &mpsc::SyncSender<DictationControl>,
+        shutdown: &AtomicBool,
+    ) -> std::result::Result<crate::dictation::service::ProgrammaticDictationResult, HttpResponse>
+    {
+        call_recognition_until_answered(controls, shutdown, |reply| DictationControl::Finish {
+            id: 7,
+            owner_token: "owner".into(),
+            reply,
+        })
+    }
+
+    #[test]
+    fn a_console_finish_waits_past_every_control_timeout_until_it_answers() {
+        let (controls, calls) = mpsc::sync_channel(1);
+        let shutdown = AtomicBool::new(false);
+        let waiter = std::thread::spawn(move || finish_control(&controls, &shutdown));
+        let DictationControl::Finish { reply, .. } = calls.recv().unwrap() else {
+            panic!("expected a finish control");
+        };
+        std::thread::sleep(Duration::from_millis(250));
+        reply
+            .send(Ok(crate::dictation::service::ProgrammaticDictationResult {
+                transcript: "words".into(),
+                duration_ms: 1,
+            }))
+            .unwrap();
+        let transcript = match waiter.join().unwrap() {
+            Ok(result) => result.transcript,
+            Err(response) => panic!("unexpected HTTP {}", response.status),
+        };
+        assert_eq!(transcript, "words");
+    }
+
+    #[test]
+    fn a_console_finish_returns_when_hex_shuts_down() {
+        let (controls, calls) = mpsc::sync_channel(1);
+        let shutdown = std::sync::Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let shutdown = shutdown.clone();
+            std::thread::spawn(move || finish_control(&controls, shutdown.as_ref()))
+        };
+        let _control = calls.recv().unwrap();
+        shutdown.store(true, Ordering::Release);
+        let response = waiter.join().unwrap().unwrap_err();
+        assert_eq!(response.status, 503);
+    }
+
+    #[test]
+    fn a_console_finish_returns_when_the_capture_loop_stops() {
+        let (controls, calls) = mpsc::sync_channel(1);
+        let shutdown = AtomicBool::new(false);
+        let waiter = std::thread::spawn(move || finish_control(&controls, &shutdown));
+        let DictationControl::Finish { reply, .. } = calls.recv().unwrap() else {
+            panic!("expected a finish control");
+        };
+        drop(reply);
+        let response = waiter.join().unwrap().unwrap_err();
+        assert_eq!(response.status, 503);
     }
 }

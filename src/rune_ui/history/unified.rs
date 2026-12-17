@@ -1,5 +1,6 @@
 //! The gated Mac History window. Row actions stay with their existing
 //! owners; this view cannot reinterpret a file as something to paste.
+use super::recovery::{row_copyable, row_meta, row_title};
 use super::*;
 use crate::capture_host::paste_source::Id as Receipt;
 use crate::capture_host::paste_source::Scope;
@@ -612,18 +613,16 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                     p,
                     Item {
                         key: format!("history-entry{id}"),
-                        title: e.final_text.replace('\n', " "),
-                        meta: if e.cancelled {
-                            format!("{} · {}", tr(e.kind.label()), tr("Cancelled"))
-                        } else {
-                            e.application.as_ref().map_or_else(
-                                || tr(e.kind.label()).to_owned(),
-                                |app| format!("{} · {app}", tr(e.kind.label())),
-                            )
-                        },
-                        meta_ink: None,
+                        title: row_title(e),
+                        meta: row_meta(e),
+                        // A recovery entry is History-only; its kind line
+                        // says so, faint, under the words or recording.
+                        meta_ink: e.is_recovery().then(|| p.faint()),
                         time: event_age(e.timestamp_ms),
-                        hover: vec![copy_action(ui, p, id, true)],
+                        hover: row_copyable(e)
+                            .then(|| copy_action(ui, p, id, true))
+                            .into_iter()
+                            .collect(),
                         selected: ui.history.is_selected(id),
                     },
                     move |el| selection::gesture(el, id, primary),

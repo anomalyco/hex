@@ -805,12 +805,7 @@ impl Owner {
                         self.capture.cancel();
                         Vec::new()
                     }
-                    CaptureSlot::Recording { .. } => {
-                        match self.capture.finish_with_tail(at, Duration::ZERO) {
-                            Finish::Transcribe(clip) => clip.into_cancel_samples(),
-                            Finish::Discard => Vec::new(),
-                        }
-                    }
+                    CaptureSlot::Recording { .. } => self.capture.cancel_recording(at),
                     CaptureSlot::Idle => Vec::new(),
                 };
                 self.leave();
@@ -2068,7 +2063,13 @@ pub(crate) mod tests {
         });
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                writer.cancel(&input, boundary).unwrap();
+                writer
+                    .cancel(
+                        &input,
+                        boundary,
+                        crate::dictation::modes::output::OutputTarget::Paste,
+                    )
+                    .unwrap();
                 assert!(!input.is_recording());
                 writer.drain();
             });

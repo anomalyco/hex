@@ -268,6 +268,10 @@ fn history_output<'a>(
     let grep = args.grep.as_ref().map(|s| s.to_lowercase());
     let mut matching: Vec<_> = entries
         .iter()
+        // Only a filled entry is a transcript. An unfilled recovery entry,
+        // including one that already kept cancelled words, belongs to the
+        // History window, and its recovery WAV must not leak here.
+        .filter(|entry| entry.recovery.is_none())
         .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
         .filter(|entry| range.contains(entry.timestamp_ms))
         .filter(|entry| {

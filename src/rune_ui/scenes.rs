@@ -1302,6 +1302,15 @@ pub(super) const SCENES: &[Scene] = &[
         };
         ui.settings.labs.cancel_any_mode = true;
     }),
+    // A failed Console dictation with its saved recording: Failed, the
+    // audio-only note, and Retry.
+    ("history-recovery", |ui| {
+        *ui = portal_fixture();
+        ui.settings.labs.console_dictation = true;
+        ui.settings.labs.dictation_recovery = true;
+        ui.history = history::HistoryPane::fixture_recovery();
+        ui.pane = Pane::History;
+    }),
     ("mac-settings-sides", |ui| {
         *ui = mac_fixture();
         ui.advanced = vec![Pane::General];

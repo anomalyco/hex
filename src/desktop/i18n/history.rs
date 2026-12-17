@@ -36,5 +36,34 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Past year", ["Ostatni rok", "过去一年", "過去1年", "Letztes Jahr", "Último año", "Останній рік"]),
     ("Dictations by hour: busiest at {hour}", ["Dyktowania według godziny: najwięcej o {hour}", "按小时听写：最多在 {hour}", "時間帯別の音声入力: 最も多いのは {hour}", "Diktate nach Stunde: am meisten um {hour}", "Dictados por hora: más a las {hour}", "Диктування за годиною: найбільше о {hour}"]),
     ("Dictations per day over the past year: {total} in total", ["Dyktowania na dzień w ostatnim roku: łącznie {total}", "过去一年每天的听写：共 {total}", "過去1年の1日あたりの音声入力: 合計 {total}", "Diktate pro Tag im letzten Jahr: insgesamt {total}", "Dictados por día durante el último año: {total} en total", "Диктування на день за останній рік: усього {total}"]),
+    ("Retry uses the saved audio only. The clipboard and screenshot weren't saved.", ["Ponowienie używa tylko zapisanego dźwięku. Tekst schowka i zrzut ekranu nie zostały zapisane.", "重试仅使用已保存的音频。剪贴板文本和截图未被保存。", "再試行は保存された音声だけを使います。クリップボードのテキストとスクリーンショットは保存されていません。", "Erneut versuchen nutzt nur die gespeicherte Aufnahme. Zwischenablage und Screenshot wurden nicht gespeichert.", "Reintentar usa solo el audio guardado. El texto del portapapeles y la captura no se guardaron.", "Повторне розпізнавання використовує лише збережений звук. Текст буфера обміну та знімок екрана не збережено."]),
+    ("Could not retry: {}", ["Nie udało się ponowić: {}", "无法重试：{}", "再試行できませんでした: {}", "Erneut versuchen fehlgeschlagen: {}", "No se pudo reintentar: {}", "Не вдалося повторити: {}"]),
     ("OCR prompt", ["Prompt OCR", "OCR 提示词", "OCR プロンプト", "OCR-Prompt", "Prompt de OCR", "Промпт OCR"]),
+];
+
+pub(super) const FRENCH: &[(&str, &str)] = &[
+    (
+        "Retry uses the saved audio only. The clipboard and screenshot weren't saved.",
+        "Réessayer utilise seulement l'enregistrement sauvegardé. Le texte du presse-papiers et la capture d'écran n'ont pas été enregistrés.",
+    ),
+    ("Could not retry: {}", "Impossible de réessayer : {}"),
+    ("OCR prompt", "Prompt OCR"),
+];
+
+pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    (
+        "Retry uses the saved audio only. The clipboard and screenshot weren't saved.",
+        "Tentar de novo usa só o áudio salvo. O texto da área de transferência e a captura de tela não foram salvos.",
+    ),
+    ("Could not retry: {}", "Não foi possível tentar de novo: {}"),
+    ("OCR prompt", "Prompt de OCR"),
+];
+
+pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    (
+        "Retry uses the saved audio only. The clipboard and screenshot weren't saved.",
+        "Повтор использует только сохранённый звук. Текст буфера обмена и снимок экрана не сохранены.",
+    ),
+    ("Could not retry: {}", "Не удалось повторить: {}"),
+    ("OCR prompt", "Промпт OCR"),
 ];

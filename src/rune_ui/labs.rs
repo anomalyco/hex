@@ -983,6 +983,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::HistoryStats, None));
     rows.push(row(Feature::HistoryStatsStrip, None));
     rows.push(row(Feature::KeepRecordings, None));
+    rows.push(row(Feature::DictationRecovery, None));
     rows.push(row(Feature::CopyDictationAudio, None));
     // A cancelled dictation's words are the Mac cancel path's.
     if caps.os == super::platform::Os::Macos {

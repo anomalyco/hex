@@ -334,7 +334,7 @@ impl Backend {
             // cancel key, while a recording runs, and until its release so
             // the release never reaches the app. Grabbing before the flush
             // holds the key before dictation hears that recording started.
-            let wants_cancel = dispatcher.state.wants_cancel();
+            let wants_cancel = dispatcher.wants_cancel();
             let wants_escape =
                 annotate_drawing() || escape_down || (wants_cancel && cancel_on_escape);
             if wants_escape && grabs.escape_grabbed.is_empty() {

@@ -1048,6 +1048,26 @@ mod tests {
     }
 
     #[test]
+    fn dictation_recovery_is_a_history_lab_on_every_os_off_by_default() {
+        let feature = Feature::DictationRecovery;
+        assert_eq!(feature.name(), "dictation-recovery");
+        assert_eq!(feature.settings_key(), "labs.dictation_recovery");
+        assert_eq!(feature.title(), "Replace and recover dictations");
+        assert_eq!(feature.group(), Group::History);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261216);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("dictation-recovery"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.dictation_recovery"),
+            Some(feature)
+        );
+        assert!(!dictation_recovery());
+    }
+
+    #[test]
     fn console_dictation_owns_the_annotations_companion_key_and_merged_title() {
         let feature = Feature::ConsoleDictation;
         assert_eq!(feature.name(), "console-dictation");

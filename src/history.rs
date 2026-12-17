@@ -3,8 +3,9 @@
 //!
 //! History is a product record, deliberately separate from the diagnostic
 //! Activity event stream. Entries hold text and bounded metadata; audio is
-//! kept only while Labs › Keep recordings is on ([`recordings`]), as a file
-//! per entry that follows the entry's retention plus its own byte cap. Labs ›
+//! kept while Labs › Keep recordings is on, and for a failed or cancelled
+//! dictation that can be retried ([`recordings`]), as a file per entry that
+//! follows the entry's retention plus its own byte cap. Labs ›
 //! Dictation stats keeps a separate daily rollup ([`usage`]) with counts but
 //! no text, so it can outlive the retention window. Every retention
 //! choice remains subject to hard entry and byte caps, writes are atomic, and
@@ -16,6 +17,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+
+use crate::console::RemoteModelApi;
 
 #[cfg(hex_capture)]
 pub mod annotations;
@@ -132,12 +135,118 @@ impl HistoryKind {
 /// Bounded record of the post-processing that shaped the final text.
 pub type HistoryProcessing = crate::desktop::events::DictationProcessing;
 
-/// One retained successful result.
+/// The backend a recoverable entry is retried with, as it was pinned when
+/// the capture started. Plain bounded strings: an unknown value on a future
+/// build must not make the whole History file unreadable.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HistoryRetry {
+    /// "local" or "console".
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Which Console API the pinned model used; absent means Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<RemoteModelApi>,
+}
+
+impl HistoryRetry {
+    pub const LOCAL: &str = "local";
+    pub const CONSOLE: &str = "console";
+
+    pub fn local() -> Self {
+        Self {
+            backend: Self::LOCAL.into(),
+            provider: None,
+            model: None,
+            variant: None,
+            api: None,
+        }
+    }
+
+    pub fn console(provider: &str, model: &str, variant: Option<&str>) -> Self {
+        let mut retry = Self::console_optional(Some(provider), Some(model), variant);
+        retry.api = Some(RemoteModelApi::Chat);
+        retry
+    }
+
+    /// A Console pin that had no model selected when the capture started.
+    /// The backend stays Console so Retry can resolve the current selection
+    /// later; it must never fall back to Local.
+    pub fn console_unselected() -> Self {
+        Self::console_optional(None, None, None)
+    }
+
+    pub fn console_optional(
+        provider: Option<&str>,
+        model: Option<&str>,
+        variant: Option<&str>,
+    ) -> Self {
+        Self {
+            backend: Self::CONSOLE.into(),
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            variant: variant.map(str::to_owned),
+            api: None,
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.backend.as_str() == Self::LOCAL
+    }
+
+    pub fn is_console(&self) -> bool {
+        self.backend.as_str() == Self::CONSOLE
+    }
+
+    fn bounded(mut self) -> Self {
+        self.backend = truncated(&self.backend, MAX_LABEL_BYTES);
+        self.provider = self
+            .provider
+            .map(|value| truncated(&value, MAX_LABEL_BYTES));
+        self.model = self.model.map(|value| truncated(&value, MAX_LABEL_BYTES));
+        self.variant = self.variant.map(|value| truncated(&value, MAX_LABEL_BYTES));
+        self
+    }
+
+    fn text_bytes(&self) -> usize {
+        self.backend.len()
+            + self.provider.as_ref().map_or(0, String::len)
+            + self.model.as_ref().map_or(0, String::len)
+            + self.variant.as_ref().map_or(0, String::len)
+    }
+}
+
+/// Why a recording is kept for manual recovery, and how to retry it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HistoryRecovery {
+    /// Why the transcription failed; None for a cancellation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<HistoryRetry>,
+}
+
+impl HistoryRecovery {
+    fn text_bytes(&self) -> usize {
+        self.error.as_ref().map_or(0, String::len)
+            + self.retry.as_ref().map_or(0, HistoryRetry::text_bytes)
+    }
+}
+
+/// One retained dictation result, successful or awaiting manual recovery.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HistoryEntry {
     /// The local transcript of a deliberate cancel. Never inserted automatically.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
+    /// A recording kept so a failed or cancelled dictation can be retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<HistoryRecovery>,
     pub id: u64,
     pub timestamp_ms: u64,
     pub kind: HistoryKind,
@@ -187,10 +296,20 @@ impl HistoryEntry {
         self.recording_bytes > 0
     }
 
+    /// Whether this entry exists only for a failed or cancelled dictation,
+    /// and so must stay out of Paste Last, statistics, and usage.
+    pub fn is_recovery(&self) -> bool {
+        self.cancelled || self.recovery.is_some()
+    }
+
     fn text_bytes(&self) -> usize {
         self.raw_text.len()
             + self.final_text.len()
             + self.ocr_prompt.as_ref().map_or(0, String::len)
+            + self
+                .recovery
+                .as_ref()
+                .map_or(0, HistoryRecovery::text_bytes)
             + self
                 .versions
                 .iter()
@@ -241,10 +360,37 @@ pub struct HistoryDraft {
     pub audio_ms: u64,
     pub inference_ms: u64,
     pub total_ms: u64,
-    /// The dictation's audio, while Labs › Keep recordings is on.
+    /// The dictation's audio: Labs › Keep recordings' copy for a successful
+    /// result, or a recovery-purpose copy for a failure or cancel.
     pub recording: Option<Recording>,
-    /// The speech model that transcribed it ([`dictation_model`]).
+    /// The speech model that transcribed it: [`dictation_model`] for a local
+    /// one, or the Console model's ID that Retry names.
     pub model: Option<String>,
+}
+
+impl HistoryDraft {
+    /// An empty placeholder for a failed transcription, holding only the
+    /// audio a manual retry needs.
+    pub fn failed(
+        kind: HistoryKind,
+        audio_ms: u64,
+        recording: Recording,
+        model: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            raw_text: String::new(),
+            final_text: String::new(),
+            ocr_prompt: None,
+            application: None,
+            processing: None,
+            audio_ms,
+            inference_ms: 0,
+            total_ms: 0,
+            recording: Some(recording),
+            model,
+        }
+    }
 }
 
 /// The name of the speech model dictation runs: the one the engine holds,
@@ -508,6 +654,16 @@ impl HistoryStore {
         now_ms: u64,
         cancelled: bool,
     ) -> io::Result<Option<u64>> {
+        self.record_result_with(draft, now_ms, cancelled, None)
+    }
+
+    fn record_result_with(
+        &mut self,
+        mut draft: HistoryDraft,
+        now_ms: u64,
+        cancelled: bool,
+        recovery: Option<HistoryRecovery>,
+    ) -> io::Result<Option<u64>> {
         if self.retention.is_off() {
             return Ok(None);
         }
@@ -516,7 +672,8 @@ impl HistoryStore {
         // The rollup's first write seeds itself from what History still
         // retains, so enabling Labs › Dictation stats doesn't make the
         // dialog's totals drop. The new entry is added after, exactly once.
-        let yearly = crate::labs::history_stats();
+        // A cancelled entry never counts as a dictation.
+        let yearly = !cancelled && crate::labs::history_stats();
         let seed =
             (yearly && !self.defer_saves && !self.usage.exists()).then(|| self.usage_seed(now_ms));
         if yearly && self.defer_saves {
@@ -524,7 +681,13 @@ impl HistoryStore {
         }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let recording_bytes = draft.recording.map_or(0, |recording| {
+        let recording_bytes = draft.recording.take().map_or(0, |recording| {
+            // A successful result keeps audio only for Labs › Keep
+            // recordings; a recovery-purpose copy is for a failure or cancel
+            // that never happened.
+            if !cancelled && recovery.is_none() && !recording.is_keep() {
+                return 0;
+            }
             if self.defer_saves {
                 self.queue_recording(id, recording)
             } else {
@@ -534,8 +697,40 @@ impl HistoryStore {
                 })
             }
         });
+        self.push_entry(id, draft, cancelled, recovery, recording_bytes, now_ms);
+        self.prune(now_ms);
+        self.save_record()?;
+        // Labs › Dictation stats: a daily rollup that outlives retention. It
+        // holds no text or applications, and never fails a record: capture
+        // and paste never wait on this file.
+        if yearly && !self.defer_saves {
+            self.note_usage(seed, now_ms, words, audio_ms);
+        }
+        #[cfg(target_os = "macos")]
+        if self
+            .entries
+            .last()
+            .is_some_and(|e| e.id == id && self.paste_reuse(e, now_ms) == PasteReuse::Paste)
+        {
+            self.recovery = None;
+        }
+        Ok(Some(id))
+    }
+
+    /// Appends one entry from `draft`, whose recording has already been
+    /// written or queued by the caller.
+    fn push_entry(
+        &mut self,
+        id: u64,
+        draft: HistoryDraft,
+        cancelled: bool,
+        recovery: Option<HistoryRecovery>,
+        recording_bytes: u64,
+        now_ms: u64,
+    ) {
         self.entries_mut().push(HistoryEntry {
             cancelled,
+            recovery,
             id,
             timestamp_ms: now_ms,
             kind: draft.kind,
@@ -566,23 +761,187 @@ impl HistoryStore {
             text_ms: None,
             versions: Vec::new(),
         });
+    }
+
+    /// A failed transcription: an empty placeholder with the job's audio.
+    /// The WAV is written before the entry is visible, so Retry never races
+    /// the file. Returns `None` when History is off or the WAV cannot be
+    /// written.
+    pub fn record_failure(
+        &mut self,
+        mut draft: HistoryDraft,
+        error: String,
+        retry: HistoryRetry,
+        now_ms: u64,
+    ) -> io::Result<Option<u64>> {
+        // A failed entry is a placeholder: its text was never produced.
+        draft.raw_text.clear();
+        draft.final_text.clear();
+        draft.application = None;
+        draft.processing = None;
+        let error = truncated(&error, MAX_FALLBACK_BYTES);
+        self.record_recovery(
+            draft,
+            true,
+            HistoryRecovery {
+                error: Some(error),
+                retry: Some(retry.bounded()),
+            },
+            now_ms,
+        )
+    }
+
+    /// A user cancellation: its audio, and the words when they were already
+    /// available. Never inserted automatically, pasted, or resubmitted.
+    pub fn record_cancelled(
+        &mut self,
+        kind: HistoryKind,
+        audio_ms: u64,
+        recording: Recording,
+        retry: HistoryRetry,
+        text: Option<String>,
+        now_ms: u64,
+    ) -> io::Result<Option<u64>> {
+        let text = text
+            .map(|text| truncated(text.trim(), MAX_TEXT_BYTES))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_default();
+        let draft = HistoryDraft {
+            kind,
+            raw_text: text.clone(),
+            final_text: text,
+            ocr_prompt: None,
+            application: None,
+            processing: None,
+            audio_ms,
+            inference_ms: 0,
+            total_ms: 0,
+            recording: Some(recording),
+            model: retry.model.clone(),
+        };
+        self.record_recovery(
+            draft,
+            true,
+            HistoryRecovery {
+                error: None,
+                retry: Some(retry.bounded()),
+            },
+            now_ms,
+        )
+    }
+
+    fn record_recovery(
+        &mut self,
+        mut draft: HistoryDraft,
+        cancelled: bool,
+        recovery: HistoryRecovery,
+        now_ms: u64,
+    ) -> io::Result<Option<u64>> {
+        if self.retention.is_off() {
+            return Ok(None);
+        }
+        let Some(retry) = recovery.retry.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a recovery entry needs a retry backend",
+            ));
+        };
+        if !(retry.is_local() || retry.is_console()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a recovery entry has an unknown retry backend",
+            ));
+        }
+        let Some(recording) = draft.recording.take() else {
+            return Ok(None);
+        };
+        let id = self.next_id;
+        // Recovery audio is written now, not queued: the entry appears only
+        // when its recording is on disk, so a manual retry never finds it
+        // missing.
+        let recording_bytes =
+            recordings::write(&self.recordings, id, &recording).unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not keep the dictation's recovery recording");
+                0
+            });
+        if recording_bytes == 0 {
+            return Ok(None);
+        }
+        self.next_id = self.next_id.saturating_add(1);
+        self.push_entry(
+            id,
+            draft,
+            cancelled,
+            Some(recovery),
+            recording_bytes,
+            now_ms,
+        );
         self.prune(now_ms);
         self.save_record()?;
-        // Labs › Dictation stats: a daily rollup that outlives retention. It
-        // holds no text or applications, and never fails a record: capture
-        // and paste never wait on this file.
-        if yearly && !self.defer_saves {
-            self.note_usage(seed, now_ms, words, audio_ms);
-        }
-        #[cfg(target_os = "macos")]
-        if self
-            .entries
-            .last()
-            .is_some_and(|e| e.id == id && self.paste_reuse(e, now_ms) == PasteReuse::Paste)
-        {
-            self.recovery = None;
-        }
         Ok(Some(id))
+    }
+
+    /// Fills a recovery placeholder in place. Existing cancelled words stay
+    /// as a new version, so a late answer never duplicates or resurrects an
+    /// entry. Returns false when the entry is gone or no longer needs
+    /// recovery.
+    pub fn fill_recovery(
+        &mut self,
+        id: u64,
+        transcript: Transcript,
+        keep_audio: bool,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let text = transcript.text.trim().to_owned();
+        if text.is_empty() {
+            return Ok(false);
+        }
+        let Some(audio_ms) = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id && entry.recovery.is_some())
+            .map(|entry| entry.audio_ms)
+        else {
+            return Ok(false);
+        };
+        let yearly = crate::labs::history_stats();
+        // Seed before the placeholder stops being a recovery entry, so the
+        // rollup counts its words exactly once.
+        let seed = (yearly && !self.usage.exists()).then(|| self.usage_seed(now_ms));
+        let words = text.split_whitespace().count() as u64;
+        let filled = self.change(id, |entry| {
+            if entry.recovery.is_none() {
+                return false;
+            }
+            if !entry.final_text.trim().is_empty() || !entry.raw_text.trim().is_empty() {
+                entry.replace(transcript, now_ms);
+            } else {
+                entry.raw_text = truncated(&text, MAX_TEXT_BYTES);
+                entry.final_text = entry.raw_text.clone();
+                entry.processing = None;
+                entry.model = transcript
+                    .model
+                    .map(|model| truncated(&model, MAX_LABEL_BYTES));
+                entry.language = transcript
+                    .language
+                    .map(|language| truncated(&language, MAX_LABEL_BYTES));
+                entry.text_ms = Some(now_ms);
+            }
+            entry.cancelled = false;
+            entry.recovery = None;
+            if !keep_audio {
+                entry.recording_bytes = 0;
+            }
+            true
+        })?;
+        if filled && yearly {
+            if self.defer_saves {
+                self.queue_usage_with_seed(seed, now_ms, words, audio_ms);
+            } else {
+                self.note_usage(seed, now_ms, words, audio_ms);
+            }
+        }
+        Ok(filled)
     }
 
     /// Every retained entry as a fresh rollup, for its first write.
@@ -590,6 +949,9 @@ impl HistoryStore {
         let cutoff = self.retention.cutoff(now_ms);
         let mut seed = usage::Usage::default();
         for entry in self.entries.iter() {
+            if entry.is_recovery() {
+                continue;
+            }
             if cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff) {
                 seed.add(
                     stats::local_day(entry.timestamp_ms),
@@ -740,6 +1102,7 @@ impl HistoryStore {
     pub fn newest_recording(&self, now_ms: u64) -> Option<PathBuf> {
         let cutoff = self.retention.cutoff(now_ms);
         self.entries()
+            .filter(|entry| !entry.is_recovery())
             .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
             .find_map(|entry| self.saved_recording(entry.id))
     }
@@ -938,6 +1301,17 @@ impl HistoryStore {
                     changed = true;
                 }
             }
+            // A recovery-only entry whose audio the cap removed has nothing
+            // left to show or retry.
+            let before = self.entries.len();
+            self.entries_mut().retain(|entry| {
+                !(entry.recovery.is_some()
+                    && entry.final_text.trim().is_empty()
+                    && !entry.has_recording())
+            });
+            if self.entries.len() != before {
+                changed = true;
+            }
         }
         self.prune_pending |= changed;
         if self.defer_saves && changed {
@@ -1110,6 +1484,25 @@ mod tests {
         assert_eq!(ids("same words"), [same]);
         assert_eq!(ids("RAW rewritten"), [rewritten]);
         assert_eq!(ids("no such phrase"), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_ocr_prompt_stays_on_the_entry_and_survives_reopening() {
+        let path = temp_path("ocr-prompt");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
+        let mut with_prompt = draft("Route the build through HiveMind.");
+        with_prompt.ocr_prompt = Some("HiveMind\nOK".into());
+        let prompted = store.record(with_prompt, 1_000).unwrap().unwrap();
+        let plain = store
+            .record(draft("No screen context."), 2_000)
+            .unwrap()
+            .unwrap();
+        let reopened = HistoryStore::open(path, HistoryRetention::Week, 3_000);
+        assert_eq!(
+            reopened.entry(prompted).unwrap().ocr_prompt.as_deref(),
+            Some("HiveMind\nOK")
+        );
+        assert_eq!(reopened.entry(plain).unwrap().ocr_prompt, None);
     }
 
     #[test]
@@ -2094,29 +2487,272 @@ mod tests {
     }
 
     #[test]
-    fn the_ocr_prompt_stays_on_the_entry_and_survives_reopening() {
-        let path = temp_path("ocr-prompt");
-        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
-        let mut with_prompt = draft("Route the build through HiveMind.");
-        with_prompt.ocr_prompt = Some("HiveMind\nOK".into());
-        let prompted = store.record(with_prompt, 1_000).unwrap().unwrap();
-        let plain = store
-            .record(draft("No screen context."), 2_000)
-            .unwrap()
-            .unwrap();
-        let reopened = HistoryStore::open(path, HistoryRetention::Week, 3_000);
-        assert_eq!(
-            reopened.entry(prompted).unwrap().ocr_prompt.as_deref(),
-            Some("HiveMind\nOK")
-        );
-        assert_eq!(reopened.entry(plain).unwrap().ocr_prompt, None);
-    }
-
-    #[test]
     fn truncation_respects_character_boundaries() {
         let text = "é".repeat(MAX_TEXT_BYTES);
         let truncated = truncated(&text, MAX_TEXT_BYTES);
         assert!(truncated.len() <= MAX_TEXT_BYTES);
         assert!(text.starts_with(&truncated));
+    }
+
+    #[test]
+    fn recovery_entries_keep_audio_but_stay_out_of_paste_stats_and_usage() {
+        let path = temp_path("recovery-store");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 1_000);
+        let recording = Recording::recovery_owned(vec![0.5; 1_600]).unwrap();
+        let id = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                recording,
+                HistoryRetry::console("opencode", "fixture", Some("high")),
+                None,
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(store.entry(id).unwrap().has_recording());
+        assert!(store.saved_recording(id).is_some());
+        assert!(store.recent(1, 2_000).is_empty(), "never Paste Last");
+        assert!(
+            store.newest_recording(2_000).is_none(),
+            "never Copy dictation audio"
+        );
+        assert_eq!(store.stats(2_000, 120).dictations, 0);
+        assert_eq!(store.usage_at(2_000).dictations(), 0);
+
+        // Failed placeholders carry the same downgrade marker as cancelled
+        // ones; the UI tells them apart by recovery.error.
+        let failed = store
+            .record_failure(
+                HistoryDraft::failed(
+                    HistoryKind::Dictation,
+                    1_000,
+                    Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                    None,
+                ),
+                "Remote transcription: offline".into(),
+                HistoryRetry::local(),
+                2_001,
+            )
+            .unwrap()
+            .unwrap();
+        let failed_entry = store.entry(failed).unwrap();
+        assert!(failed_entry.cancelled, "old versions skip it");
+        assert!(failed_entry.final_text.is_empty());
+        assert!(failed_entry.recovery.as_ref().unwrap().error.is_some());
+        assert_eq!(store.stats(2_001, 120).dictations, 0);
+
+        // A bad backend is a caller/data bug, not a silent discard.
+        let entries_before = store.len();
+        let recordings_before = recording_ids(&path).len();
+        let invalid = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry {
+                    backend: "future".into(),
+                    provider: None,
+                    model: None,
+                    variant: None,
+                    api: None,
+                },
+                None,
+                2_002,
+            )
+            .unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(store.len(), entries_before);
+        assert_eq!(recording_ids(&path).len(), recordings_before);
+
+        let saved: LoadedHistory = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved.entries[0]
+                .recovery
+                .as_ref()
+                .unwrap()
+                .retry
+                .as_ref()
+                .unwrap()
+                .backend
+                .as_str(),
+            "console"
+        );
+
+        // The recovery field is optional for older files.
+        let mut value = serde_json::to_value(&saved.entries[0]).unwrap();
+        value.as_object_mut().unwrap().remove("recovery");
+        let older: HistoryEntry = serde_json::from_value(value).unwrap();
+        assert!(older.recovery.is_none());
+
+        // History Off writes neither the entry nor its WAV.
+        let off_path = temp_path("recovery-off");
+        let mut off = HistoryStore::open(off_path.clone(), HistoryRetention::Off, 1_000);
+        assert!(
+            off.record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry::local(),
+                None,
+                2_000,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(recording_ids(&off_path).is_empty());
+    }
+
+    #[test]
+    fn successful_records_never_keep_recovery_audio_and_fill_respects_keep_audio() {
+        let path = temp_path("recovery-fill");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 1_000);
+        let success = store
+            .record(
+                HistoryDraft {
+                    recording: Recording::recovery_owned(vec![0.5; 1_600]),
+                    ..draft("success")
+                },
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!store.entry(success).unwrap().has_recording());
+        assert!(store.saved_recording(success).is_none());
+
+        let dropped = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry::local(),
+                None,
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        let transcript = Transcript {
+            text: "Recovered.".into(),
+            model: Some("Parakeet v3".into()),
+            language: None,
+        };
+        assert!(
+            store
+                .fill_recovery(dropped, transcript.clone(), false, 2_100)
+                .unwrap()
+        );
+        let entry = store.entry(dropped).unwrap();
+        assert_eq!(entry.final_text, "Recovered.");
+        assert!(entry.recovery.is_none());
+        assert!(!entry.has_recording(), "Keep recordings is off");
+        assert!(store.saved_recording(dropped).is_none());
+        assert!(
+            !store
+                .fill_recovery(dropped, transcript.clone(), false, 2_200)
+                .unwrap(),
+            "a filled entry is not filled again"
+        );
+
+        let kept = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry::local(),
+                None,
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(store.fill_recovery(kept, transcript, true, 2_300).unwrap());
+        assert!(store.entry(kept).unwrap().has_recording());
+        assert!(store.saved_recording(kept).is_some());
+    }
+
+    #[test]
+    fn retrying_cancelled_words_keeps_the_old_transcript_as_a_version() {
+        let path = temp_path("recovery-cancelled-words");
+        let mut store = HistoryStore::open(path, HistoryRetention::Week, 1_000);
+        let id = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry::console("opencode", "fixture", None),
+                Some("words kept from cancel".into()),
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        let before = store.entry(id).unwrap();
+        assert!(before.cancelled);
+        assert_eq!(before.final_text, "words kept from cancel");
+        assert!(before.recovery.is_some());
+
+        assert!(
+            store
+                .fill_recovery(
+                    id,
+                    Transcript {
+                        text: "words from the retry".into(),
+                        model: Some("fixture".into()),
+                        language: None,
+                    },
+                    false,
+                    3_000,
+                )
+                .unwrap()
+        );
+        let after = store.entry(id).unwrap();
+        assert_eq!(after.final_text, "words from the retry");
+        assert_eq!(after.versions.len(), 1);
+        assert_eq!(after.versions[0].final_text, "words kept from cancel");
+        assert!(!after.cancelled);
+        assert!(after.recovery.is_none());
+        assert!(!after.has_recording(), "Keep recordings is off");
+        assert_eq!(
+            store.search("", 3_000).len(),
+            1,
+            "the retry never duplicates"
+        );
+    }
+
+    #[test]
+    fn filling_recovery_adds_usage_once_when_stats_are_on() {
+        let _lock = STATS_LABS.lock().unwrap_or_else(|error| error.into_inner());
+        let _labs = DictationStats::on();
+        let path = temp_path("recovery-usage");
+        let mut store = HistoryStore::open(path, HistoryRetention::Week, 1_000);
+        let id = store
+            .record_cancelled(
+                HistoryKind::Dictation,
+                1_000,
+                Recording::recovery_owned(vec![0.5; 1_600]).unwrap(),
+                HistoryRetry::local(),
+                None,
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.usage_at(2_000).dictations(), 0);
+        let transcript = Transcript {
+            text: "one two".into(),
+            model: Some("Parakeet v3".into()),
+            language: None,
+        };
+        assert!(
+            store
+                .fill_recovery(id, transcript.clone(), false, 3_000)
+                .unwrap()
+        );
+        let usage = store.usage_at(3_000);
+        assert_eq!(usage.dictations(), 1);
+        assert_eq!(usage.words(), 2);
+        assert!(!store.fill_recovery(id, transcript, false, 4_000).unwrap());
+        assert_eq!(
+            store.usage_at(4_000).dictations(),
+            1,
+            "a second fill never counts twice"
+        );
     }
 }

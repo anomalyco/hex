@@ -7,6 +7,7 @@ export type {
   ConnectOptions,
   CreateOptions,
   CustomModelId,
+  DictationBackend,
   DictationHandle,
   DictationLevel,
   DictationPartial,

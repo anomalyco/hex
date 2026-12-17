@@ -127,7 +127,7 @@ fn walkthrough(recover: bool) {
             .pop()
             .expect("heard the synthetic words before Escape");
         assert!(
-            e.cancelled && !e.has_recording() && e.processing.is_none() && e.application.is_none()
+            e.cancelled && e.has_recording() && e.processing.is_none() && e.application.is_none()
         );
         assert!(e.final_text.to_lowercase().contains("notebook"));
         assert!(

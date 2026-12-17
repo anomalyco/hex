@@ -88,7 +88,7 @@ pub(crate) fn unsupported(message: impl Into<String>) -> ControlReply {
 }
 
 /// Answers the local API's `POST /control` calls until it stops, each on
-/// a thread of its own: a printing stop waits up to a minute.
+/// a thread of its own: a printing stop waits for its transcript.
 pub(crate) fn serve(
     calls: std::sync::mpsc::Receiver<super::ControlCall>,
     host: std::sync::Arc<dyn Host + Send + Sync>,
@@ -202,7 +202,9 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             super::check_flags(action, true, raw, false).and_then(|action| {
                 let (print, printed) = PrintReply::channel();
                 host.dictation(action, Some(print), false)?;
-                Ok(super::await_printed(&printed, super::PRINT_WAIT))
+                // A printing stop has no fixed deadline: a Console request may
+                // take as long as the provider needs.
+                Ok(super::await_printed(&printed, None))
             }),
         ),
         ControlCommand::Dictation { action, raw, .. } => reply(

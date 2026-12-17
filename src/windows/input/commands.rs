@@ -94,9 +94,17 @@ impl WindowsHotkeyMonitor {
         if !state.capture.finish_hands_free() {
             return false;
         }
+        state.capture.begin_finish();
         let time = unsafe { GetTickCount() };
         *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = phrase;
-        send_event(state, HotkeyAction::Finish, time);
+        if !send_event(state, HotkeyAction::Finish, time) {
+            // The listener never takes the phrase, so it must not leak into
+            // the next Finish, and the tail this hands-free finish began is
+            // dropped with it.
+            *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            state.capture.rollback_finish();
+            return false;
+        }
         true
     }
 

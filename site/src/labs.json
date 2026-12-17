@@ -1373,6 +1373,19 @@
       ],
       "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console",
       "title": "Read text from screen"
+    },
+    {
+      "added": "2026-12-16",
+      "group": "history",
+      "groupTitle": "History",
+      "id": "dictation-recovery",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Start a new dictation to cancel an earlier one, and keep cancelled or failed audio in History for manual Retry",
+      "title": "Replace and recover dictations"
     }
   ]
 }

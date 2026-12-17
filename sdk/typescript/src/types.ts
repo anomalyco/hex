@@ -131,11 +131,15 @@ export interface TranscriptionResult {
   readonly words?: readonly TimedText[]
 }
 
+/** The inference backend a dictation capture pinned when it started. */
+export type DictationBackend = "local" | "console"
+
 export interface DictationStartOptions {
   readonly source: string
   /**
    * Also stream the text so far as `partials`, where the host supports it
-   * (`capabilities().dictationPartials`).
+   * (`capabilities().dictationPartials`). A capture the running app pinned to
+   * OpenCode Console is whole-clip and publishes none.
    */
   readonly partials?: boolean
 }
@@ -157,13 +161,21 @@ export interface DictationHandle {
   readonly ownerToken: string
   /** Source sample rate for the optional mono Float32 PCM audio tap. */
   readonly sampleRate: number
+  /**
+   * The backend this capture pinned at start: `"local"` for HEX's own model,
+   * `"console"` for the running app's selected OpenCode Console model. Hosts
+   * older than this field always transcribed locally, so an absent start
+   * field decodes as `"local"`.
+   */
+  readonly backend: DictationBackend
   readonly levels: AsyncIterable<DictationLevel>
   /** Best-effort raw mono PCM from HEX's capture; no work occurs until iterated. */
   readonly audio: AsyncIterable<Float32Array>
   /**
    * The text so far, each replacing the previous one. Ends without a value
    * unless the dictation started with `partials: true` on a host that
-   * supports it; no work occurs until iterated.
+   * supports it, and a Console-pinned capture never publishes one; no work
+   * occurs until iterated.
    */
   readonly partials: AsyncIterable<DictationPartial>
   finish(): Promise<TranscriptionResult>

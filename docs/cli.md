@@ -105,16 +105,46 @@ when the clip went to transcription; a clip with no audio yet (the microphone
 was still opening) or a silent one is dropped with `discarded`, and nothing
 shows as transcribing.
 
+**Labs › Replace and recover dictations** (`labs.dictation_recovery`, CLI
+`dictation-recovery`, History group, every OS, off by default) gates
+replace-on-start, cancel-after-submit, recovery audio and History Retry, and
+holding the Cancel key while a dictation is finishing. With it off, cancelled
+recordings are discarded and cancelled or failed dictations keep neither a
+recovery entry nor a WAV (macOS's
+independent Labs › Keep cancelled words is unchanged), starting a new
+dictation does not cancel an earlier unfinished one, `dictation cancel` only
+stops an active recording, the Cancel key is grabbed only while recording,
+and any existing recovery entries in History stay readable with Retry
+disabled. The dictation, recovery, and Cancel behavior below assumes the Lab
+is on. Console's unbounded wait (no fixed overall deadline, keeping the
+15-second connect cap) and `POST /dictations` / the SDK's
+`recording.backend` remain governed by Labs › OpenCode Console, not this Lab.
+
+Starting while the newest previous user dictation is still finishing or
+transcribing replaces it: Hex cancels that earlier dictation, which never
+pastes or resubmits and becomes a Cancelled History recovery entry, and starts
+this recording normally. A start during the previous clip's short release
+tail takes effect once that tail ends. If the earlier dictation has already
+begun pasting, that paste stands and this one still starts. A press while a recording is
+already under way keeps its existing Hold, Toggle, or double-tap behavior, and
+a `start` command still reports that it is already recording. An idle
+`toggle`, `start --print`, and `--raw` starts do the same, as do a shortcut,
+Caps Lock, the mouse, and an extra shortcut. A programmatic `/dictations`
+capture is never cancelled this way. Cancel still only discards; starting is
+what replaces an unfinished previous dictation.
+
 `dictation stop --print` stops the recording at once, exactly as `stop`
-does, so a following `start` isn't blocked; only this command then waits, up
-to 60 s, for the transcript and writes it to stdout instead of pasting it. The
-text gets the same processing as a paste (global replacements, the mode's
-corrections, OpenCode rewriting, and transformations). History keeps it as
-`printed`, and Paste Last skips it. No speech (nothing recorded yet, a silent
-clip, or an empty transcript) exits 4 with code `no-speech` and prints
-nothing; with nothing recording it refuses with `not-recording`. A failure,
-or the 60 s timeout prints nothing, exits 1, and never
-falls back to pasting. `--print` with `toggle` or `cancel` is a usage error
+does, so a following `start` isn't blocked; only this command then waits,
+however long the backend takes, for the transcript and writes it to stdout
+instead of pasting it. Hex sets no fixed deadline for that wait, so a Console
+request may take as long as the provider needs, and a caller's own client or
+runtime may give up first. The text gets the same processing as a paste
+(global replacements, the mode's corrections, OpenCode rewriting, and
+transformations). History keeps it as `printed`, and Paste Last skips it. No
+speech (nothing recorded yet, a silent clip, or an empty transcript) exits 4
+with code `no-speech` and prints nothing; with nothing recording it refuses
+with `not-recording`. A failure prints nothing, exits 1, and never falls back
+to pasting. `--print` with `toggle` or `cancel` is a usage error
 (exit 2). The command is the same on Linux and Windows, where `hex dictation`
 and `hex paste-last` reach the listener's own queue as its shortcut would;
 Linux's `hex typed-text` does too.
@@ -126,19 +156,22 @@ or copying it. It starts exactly as `start` does and locks the recording; the
 shortcut press that finishes it, `dictation stop`, `dictation toggle`, and a
 microphone loss that keeps the audio all hand the text to that command, never
 to whatever app has focus. A discarded or silent clip answers `no-speech`
-(exit 4), a cancel (`dictation cancel` or Toggle's cancel shortcut) answers
+(exit 4), a cancel (`dictation cancel` or the Cancel binding) answers
 `failed` (exit 1), and any other end, such as a microphone loss with no kept
 audio or suspended shortcuts, answers `failed` too, so the command never
-hangs. A printing `start` while anything already records is refused with
-`busy`: it never takes over the person's own dictation or a programmatic one.
+hangs. A printing `start` while the listener already records is refused with
+`busy`: it never takes over an active recording or a programmatic capture.
+With the recovery Lab on, a previous user dictation that is only finishing or
+transcribing is replaced first, as any start does.
 A plain `dictation stop` of a print-only recording answers as any plain stop
 does (`done`, or `discarded` for no audio or silence) and the transcript still
 goes to the start; `stop --print` of it answers `done` too, and both commands
 wait for the one transcript. On Linux and Windows it answers `unsupported`.
 The text gets the same
 processing as a paste and History keeps it as `printed`, as `stop --print`
-does; Paste Last skips it. A printing start waits at most 31 minutes; if it
-gives up, the recording stays print-only and is never pasted. `--raw` is
+does; Paste Last skips it. A printing start waits at most 31 minutes, its
+recording cap; if it gives up, the recording stays print-only and is never
+pasted. `--raw` is
 allowed: the transcript comes back as heard. `--print` with `toggle` or
 `cancel` is a usage error (exit 2).
 
@@ -187,18 +220,51 @@ down. To also pick the microphone, turn on the lab and have the pedal run `hex d
 --mic <name>` when pressed and `hex dictation stop` when released, or
 `hex dictation toggle --mic <name>` on each press.
 
-`dictation cancel` discards the recording in any shortcut mode: nothing is
-transcribed, pasted, or saved to History, and dictations already transcribing
-finish. With nothing recording it answers `unchanged`.
+With the recovery Lab on, `dictation cancel` works in every shortcut mode and
+at every stage before delivery. It ends an active listener dictation first;
+with nothing recording it cancels the newest finishing or submitted dictation
+that isn't a programmatic `/dictations` capture, including one still in its
+release tail or in transcription. An accepted cancel
+suppresses that dictation's paste or print, success History entry, and done
+tone, and the ordered output queue moves on. Once delivery has begun it is
+too late: the result stands and the command answers `unchanged`. A local
+decode or an HTTP exchange already in flight may finish in the background;
+its result is discarded. Cancelling never resubmits anything. With nothing to
+cancel it answers `unchanged` too. A cancel never starts a recording; a
+start is what replaces an unfinished previous dictation.
+
+With the recovery Lab on, a cancelled or failed dictation that isn't a
+programmatic `/dictations` capture keeps a recoverable History entry with its
+audio in an owner-only WAV, even while Labs › Keep recordings is off;
+ordinary successful dictations still keep no audio by default. History
+Retention Off stores neither the entry
+nor the WAV for it, and the usual retention, entry and byte caps, Delete, and
+Clear apply. Until Retry fills it, a recovery entry stays out of Paste Last,
+Dictation stats, usage counts, and the read-only `hex history` output. Retry
+is manual, in the History window: a local entry transcribes the saved audio
+again with the selected local model; a Console
+entry uses the provider, model, and variant pinned at capture time, or the
+current Console selection when the capture pinned none, and sends the saved
+audio only — the clipboard and screenshot were never stored and are not
+replayed. A successful Retry fills the same entry, keeps any cancelled words
+in its text versions, and neither pastes nor creates a second entry.
+Cancellation never starts a Retry, and nothing is retried automatically. On
+macOS, Labs › Keep cancelled words (off by default) transcribes a cancelled
+local recording before saving it, so its recovery entry can carry the words
+too.
 
 The Cancel binding (`cancel_hotkey`, Escape by default) discards the recording
 in Toggle (Tap) mode. Hold mode has no cancel binding by default (releasing
 the hold transcribes and pastes); while Labs › Cancel in any mode
 (`labs.cancel_any_mode`, off by default) is on, the binding also discards a
 held or double-tap-locked capture, though macOS still lets Escape cancel a
-held capture past its hold threshold. On Wayland, bind `hex dictation cancel`
-to a key in the desktop instead (#786, #1022): the desktop owns global keys
-there. `meetings cancel` doesn't exist because Hex has no way to discard a
+held capture past its hold threshold. With the recovery Lab on it stays Hex's
+while a recording runs or the newest dictation is still finishing or can be
+cancelled; with it off it is grabbed only while recording. On Wayland, bind
+`hex dictation cancel` to a key in the desktop instead (#786, #1022): the
+desktop owns global keys there. The command stops an active recording in every
+mode; with the recovery Lab on it also works after submit, until delivery
+begins. `meetings cancel` doesn't exist because Hex has no way to discard a
 meeting recording.
 
 `onboarding reset` (or `onboarding restart`) opens the window on the
@@ -591,9 +657,15 @@ Hex publish the same local API (the discovery file lives in
 shared `control::host` adapter.
 
 - Request bodies are JSON up to 64 KiB; replies are at most 1 MiB.
-- The app answers within 10 s (`504 control-timeout` otherwise); the CLI waits
-  15 s. `dictation stop --print` gets 65 s, and the CLI waits 70 s;
-  `dictation start --print` gets 31 min 5 s, and the CLI waits 31 min 10 s.
+- Every command with a fixed wait answers within 10 s (`504
+  control-timeout` otherwise); the CLI waits 15 s. `dictation start --print`
+  gets 31 min 5 s, its recording cap, and the CLI waits 31 min 10 s.
+  `dictation stop --print` has no fixed deadline: the CLI waits until the
+  transcript, a failure, or a cancel answers it, so a Console request may take
+  as long as the provider needs. A caller's own runtime may impose a limit.
+- A waiting `dictation stop --print` runs on its own local API thread rather
+  than one of the four connection workers, so `/health` and other routes keep
+  answering; a CLI that goes away is answered harmlessly.
 - A waiting `dictation start --print` holds one of the local API's four
   connection workers until its recording ends or it hits that cap, even if
   the CLI that asked is killed: it answers a dropped receiver harmlessly,

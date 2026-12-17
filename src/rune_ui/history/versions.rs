@@ -15,7 +15,8 @@ pub(super) fn model_label(model: Option<&str>, language: Option<&str>) -> Option
 }
 
 /// The texts Replace kept, newest first, each with its model and age, Copy,
-/// and Use this version.
+/// and Use this version. Text versions outlive Keep recordings: a retried
+/// cancelled entry keeps its earlier words even with the lab off.
 pub(super) fn versions_section(ui: &Ui, p: Paint, entry: &HistoryEntry) -> El {
     let id = entry.id;
     let mut section =

@@ -2834,7 +2834,10 @@ fn transcribe_again_shows_only_with_its_lab_and_replace_updates_the_entry() {
     rt.state.settings.labs.keep_recordings = false;
     rt.invalidate();
     settle(&mut rt);
-    assert!(rt.find("versions").is_none(), "off, the versions hide");
+    assert!(
+        rt.find("versions").is_some(),
+        "text versions stay with the lab off"
+    );
     assert!(rt.find("again-play").is_none(), "off, Play hides");
     assert!(
         texts(&rt).iter().any(|text| text == "Parakeet v3"),
@@ -4974,6 +4977,7 @@ fn goldens() {
         check_golden("portal", dark, GOLDEN_SIZE);
         for scene in [
             "history",
+            "history-recovery",
             "history-stats-strip",
             "captures",
             "mac-labs",
@@ -5235,4 +5239,411 @@ fn fluid_speech_pros_details_list_only_the_fleurs_rows_its_card_publishes() {
             .any(|text| text.contains("publishes no FLEURS English figure"))
     );
     assert!(rt.find("published-toggle").is_some());
+}
+
+/// History Retry: a successful answer fills the same entry, empty or failed
+/// answers keep it retryable, and a deleted entry is never resurrected.
+#[test]
+fn history_retry_fills_in_place_and_keeps_failed_entries_retryable() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-history-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "fixture", Some("high")),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("history-retry").is_some());
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text.contains("clipboard and screenshot"))
+    );
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Err("offline".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.final_text.is_empty(), "a failure changes nothing");
+    assert!(entry.recovery.is_some());
+    assert!(rt.find("recovery-retry-error").is_some());
+    assert!(rt.find("history-retry").is_some(), "it stays retryable");
+
+    rt.state.history.retry = Some(history::Retry::finished(id, "fixture", Ok("  ".into())));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.final_text.is_empty(), "no speech does not fill it");
+    assert!(entry.recovery.is_some());
+    assert!(rt.find("recovery-retry-empty").is_some());
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Ok("Ship it.".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert_eq!(entry.final_text, "Ship it.");
+    assert!(entry.recovery.is_none());
+    assert!(!entry.cancelled);
+    assert!(
+        !entry.has_recording(),
+        "Keep recordings is off after success"
+    );
+    assert_eq!(history.search("").len(), 1, "the retry never duplicates");
+    assert!(rt.find("history-retry").is_none());
+
+    let deleted = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    history.delete(deleted).unwrap();
+    rt.state.history.retry = Some(history::Retry::finished(
+        deleted,
+        "fixture",
+        Ok("late".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        history.search("").iter().all(|entry| entry.id != deleted),
+        "a deleted entry is not resurrected"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Cancelled words plus their recording are one recoverable entry, and the
+/// retry still replaces its text in place after keeping a version.
+#[test]
+fn history_retry_replaces_cancelled_words_in_place() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory = std::env::temp_dir().join(format!(
+        "hex-rune-history-retry-words-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "fixture", None),
+            Some("words kept from cancel".into()),
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.settings.labs.history_stats = true;
+    rt.state.history.reload(true);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("history-retry").is_some(),
+        "cancelled words with a target stay retryable"
+    );
+    assert_eq!(
+        rt.state
+            .history
+            .stats
+            .as_ref()
+            .map(|stats| stats.dictations),
+        Some(0),
+        "an unfilled recovery entry is not a dictation"
+    );
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Ok("words from the retry".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert_eq!(entry.final_text, "words from the retry");
+    assert_eq!(entry.versions.len(), 1);
+    assert_eq!(entry.versions[0].final_text, "words kept from cancel");
+    assert!(entry.recovery.is_none());
+    assert_eq!(history.search("").len(), 1);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A Console recovery without a pinned or current model reports the error
+/// and stays retryable; it never falls back to a local model.
+#[test]
+fn console_retry_without_a_model_reports_and_stays_retryable() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-console-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console_unselected(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Could not retry: Choose a Console model before dictating.")
+    );
+    assert!(
+        rt.find("history-retry").is_some(),
+        "the entry stays retryable after choosing a model"
+    );
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.recovery.is_some());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// With Labs › OpenCode Console dictation off, a saved Console recovery entry
+/// stays readable with its pinned metadata, Console Retry is disabled with a
+/// hint, Local recovery Retry still works, and re-enabling the Lab restores
+/// Console Retry with the saved pin.
+#[test]
+fn console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-console-retry-lab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let console_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "gemini-4-hydrogen", Some("high")),
+            Some("gemini-4-hydrogen".into()),
+        )
+        .unwrap()
+        .unwrap();
+    let local_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
+        "missing Lab hint: {shown:?}"
+    );
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        rt.state.history.retry.is_none(),
+        "disabled Console Retry must not start a worker while Lab is off"
+    );
+    // Saved entry and pinned retry metadata stay readable.
+    let saved = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == console_id)
+        .unwrap();
+    let pin = saved.recovery.as_ref().unwrap().retry.as_ref().unwrap();
+    assert_eq!(pin.provider.as_deref(), Some("opencode"));
+    assert_eq!(pin.model.as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(pin.variant.as_deref(), Some("high"));
+
+    // Local recovery Retry stays enabled while the Console Lab is off.
+    rt.state.history.selected = Some(local_id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        !texts(&rt)
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
+        "Local recovery entry must not show Console Lab hint"
+    );
+
+    // Turning the Lab back on re-enables Console Retry with the saved pin.
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| {
+            text == "Retry uses the saved audio only. The clipboard and screenshot weren't saved."
+        }),
+        "expected audio-only Console note once Lab is on: {shown:?}"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// With Labs › Replace and recover dictations off, a saved recovery entry
+/// stays readable, Retry is disabled with a hint, and turning the Lab on
+/// removes the hint.
+#[test]
+fn recovery_history_retry_is_blocked_with_dictation_recovery_lab_off() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory = std::env::temp_dir().join(format!(
+        "hex-rune-recovery-retry-lab-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let hint = "Turn on Labs › Replace and recover dictations to retry this recording.";
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == hint),
+        "missing Lab hint: {shown:?}"
+    );
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        rt.state.history.retry.is_none(),
+        "disabled Retry must not start a worker while the Lab is off"
+    );
+    let saved = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(
+        saved.recovery.is_some(),
+        "saved recovery entry stays readable"
+    );
+
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        !texts(&rt).iter().any(|text| text == hint),
+        "turning the Lab on removes the hint"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }

@@ -29,6 +29,7 @@ mod compositor_shortcuts;
 mod confirm_cancel;
 mod dictation_menu;
 mod dictation_mic;
+mod dictation_recovery;
 mod failures;
 mod french;
 mod hide_unanswered_invites;
@@ -413,6 +414,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         translate_lab::TRANSLATIONS,
         remote_transcription::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
+        dictation_recovery::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())
 }
@@ -728,6 +730,7 @@ mod tests {
         include_str!("../rune_ui/find_popover/rank.rs"),
         include_str!("../rune_ui/find_popover/sidebar.rs"),
         include_str!("../rune_ui/history.rs"),
+        include_str!("../rune_ui/history/recovery.rs"),
         include_str!("../rune_ui/history/heatmap.rs"),
         include_str!("../rune_ui/history/stats.rs"),
         include_str!("../rune_ui/history/selection.rs"),

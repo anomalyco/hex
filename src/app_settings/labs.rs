@@ -496,6 +496,12 @@ pub struct LabsSettings {
     /// OCR and adds it as dictation context without sending the screenshot
     /// to Console (every OS; Labs › Read text from screen).
     pub local_ocr: bool,
+    /// A new dictation replaces the previous unfinished user dictation
+    /// before delivery, Cancel can stop a finishing dictation too, and
+    /// cancelled or failed dictations keep recovery audio and a History
+    /// entry for manual Retry (every OS; Labs › Replace and recover
+    /// dictations).
+    pub dictation_recovery: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -857,6 +863,7 @@ impl Default for LabsSettings {
             console_dictation: false,
             annotate_console: false,
             local_ocr: false,
+            dictation_recovery: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

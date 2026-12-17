@@ -2,7 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::dictation::DictationClip;
+use crate::dictation::cancel::JobCancel;
+use crate::dictation::context::ContextSnapshot;
 use crate::transcription::PendingTranscription;
+use crate::transcription::remote::RemoteCapture;
+
+use super::{DictationJobId, DictationWorker, TranscriptionTarget};
 
 /// The serial Console worker and whether shutdown has stopped it. Both
 /// live under one mutex so a submission racing shutdown can neither start a
@@ -38,6 +44,7 @@ impl RemoteOwner {
     pub(super) fn submit(
         &mut self,
         request: crate::transcription::remote::RemoteRequest,
+        cancel: JobCancel,
     ) -> std::result::Result<crate::transcription::remote_worker::RemotePending, String> {
         self.running()?;
         if self.worker.is_none() {
@@ -49,7 +56,28 @@ impl RemoteOwner {
         self.worker
             .as_ref()
             .expect("remote worker was started")
-            .submit(request)
+            .submit_cancellable(request, cancel)
+    }
+}
+
+impl DictationWorker {
+    /// A programmatic capture's final clip. remote is the Console choice
+    /// pinned by its start, or None for the local model.
+    pub fn transcribe_service(
+        &self,
+        clip: DictationClip,
+        remote: Option<RemoteCapture>,
+    ) -> Result<DictationJobId, &'static str> {
+        self.submit(
+            clip,
+            TranscriptionTarget::Service,
+            ContextSnapshot::default(),
+            None,
+            None,
+            None,
+            remote,
+            false,
+        )
     }
 }
 
@@ -60,12 +88,16 @@ pub(super) struct PendingRemote {
     pub(super) capture: Option<crate::transcription::remote::RemoteCapture>,
     pub(super) samples: Option<Vec<f32>>,
     pub(super) worker: Arc<Mutex<RemoteOwner>>,
+    pub(super) cancel: JobCancel,
 }
 
 impl PendingTranscription for PendingRemote {
     fn wait(
         mut self: Box<Self>,
     ) -> std::result::Result<crate::transcription::engine::Transcribed, String> {
+        if self.cancel.is_cancelled() {
+            return Err(crate::transcription::remote_worker::CANCELLED.into());
+        }
         // Quit stops Console work before it drains inference: fail before
         // waiting on attachments or starting a worker after that.
         {
@@ -86,13 +118,16 @@ impl PendingTranscription for PendingRemote {
         // The attachment deadline starts here, on the inference worker, so a
         // stuck screenshot or clipboard read can never delay the release or
         // the next capture on the shortcut path.
+        if self.cancel.is_cancelled() {
+            return Err(crate::transcription::remote_worker::CANCELLED.into());
+        }
         let request = capture.request(samples, crate::dictation::attachment::FINISH_WAIT_CAP)?;
         let pending = {
             let mut remote = self
                 .worker
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            remote.submit(request)?
+            remote.submit(request, self.cancel.clone())?
         };
         // The serial remote worker owns the request now; the mutex is
         // released before its network wait.

@@ -139,6 +139,7 @@ impl Feature {
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::ConsoleDictation => "OpenCode Console",
             Self::LocalOcr => "Read text from screen",
+            Self::DictationRecovery => "Replace and recover dictations",
         }
     }
 
@@ -528,6 +529,9 @@ impl Feature {
             }
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console"
+            }
+            Self::DictationRecovery => {
+                "Start a new dictation to cancel an earlier one, and keep cancelled or failed audio in History for manual Retry"
             }
         }
     }

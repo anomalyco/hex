@@ -6,13 +6,16 @@ use super::*;
 /// when it occurred, whether it was deliberate (a command records at once,
 /// like a toggle press), and the shortcut's flavour. A printing stop leaves
 /// its reply in `print`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn next_action(
     hotkey: &WindowsHotkeyMonitor,
     held: &mut Option<crate::windows::input::HotkeyEvent>,
     commands: Option<&mpsc::Receiver<ListenerCommand>>,
+    deferred: &mut std::collections::VecDeque<ListenerCommand>,
     recording: bool,
     captured_through: CaptureInstant,
     print: &mut Option<PrintReply>,
+    latest: &crate::dictation::cancel::LatestJob,
 ) -> Option<(
     HotkeyAction,
     CaptureInstant,
@@ -27,7 +30,8 @@ pub(super) fn next_action(
             event.flavour,
         ));
     }
-    let (action, flavour) = match commands?.try_recv().ok()? {
+    let command = deferred.pop_front().or_else(|| commands?.try_recv().ok())?;
+    let (action, flavour) = match command {
         ListenerCommand::Dictation { action, raw } => (
             match action {
                 CaptureAction::Start => HotkeyAction::Start,
@@ -54,6 +58,9 @@ pub(super) fn next_action(
             )
         }
     };
+    if action == HotkeyAction::Finish {
+        latest.begin_finish();
+    }
     Some((action, captured_through, true, flavour))
 }
 
@@ -100,7 +107,11 @@ impl Shortcuts {
         }
     }
 
-    pub(super) fn start(&self, activity: InputActivity) -> Result<WindowsHotkeyMonitor> {
+    pub(super) fn start(
+        &self,
+        activity: InputActivity,
+        latest: crate::dictation::cancel::LatestJob,
+    ) -> Result<WindowsHotkeyMonitor> {
         // Double-tap-only depends on the double-tap window; without the lock
         // there is no second tap to wait for.
         WindowsHotkeyMonitor::start(
@@ -120,6 +131,7 @@ impl Shortcuts {
             self.double_tap_lock && self.double_tap_only,
             self.shortcut_mode,
             self.share_dictation_shortcut,
+            latest,
         )
     }
 }

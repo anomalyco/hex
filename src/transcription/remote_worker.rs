@@ -1,4 +1,4 @@
-//! A bounded, serial owner for remote transcription work.
+//! A serial owner for remote transcription work with a bounded queue.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::console::Console;
+use crate::dictation::cancel::JobCancel;
 use crate::transcription::PendingTranscription;
 use crate::transcription::engine::Transcribed;
 
@@ -15,17 +16,30 @@ use super::remote::{self, RemoteRequest};
 /// Two waiting jobs plus the one the worker has taken. Submission never waits
 /// for space, so the audio-capture path can reject excess work immediately.
 const QUEUE_CAPACITY: usize = 2;
-/// One job's queue time plus its exchange. The HTTP call itself is bounded by
-/// the remote request timeout.
-const DEADLINE: Duration = Duration::from_secs(300);
+/// How often a waiter wakes to notice cancellation or shutdown. It never ends
+/// a job.
 const POLL: Duration = Duration::from_millis(100);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
-const CANCELLED: &str = "remote transcription was cancelled";
-const STOPPED: &str = "remote transcription worker stopped";
+pub(crate) const CANCELLED: &str = "remote transcription was cancelled";
+pub(crate) const STOPPED: &str = "remote transcription worker stopped";
+const CANCELLED_CANONICAL: &str = "Remote transcription: was cancelled";
+const STOPPED_CANONICAL: &str = "Remote transcription: worker stopped";
+
+/// Whether `error` is an internal cancellation or shutdown rather than a
+/// real transcription failure or a user cancel; raw workers and `wait`'s
+/// canonical `Remote transcription: ` prefix both count.
+pub(crate) fn is_internal(error: &str) -> bool {
+    [CANCELLED, CANCELLED_CANONICAL, STOPPED, STOPPED_CANONICAL]
+        .iter()
+        .any(|marker| error == *marker || error.ends_with(*marker))
+}
 
 struct Job {
     request: Option<RemoteRequest>,
+    /// Drop, shutdown, or a failed wait; internal, never a user cancel.
     cancel: Arc<AtomicBool>,
+    /// The dictation's user cancel. A queued job never runs once set.
+    user: JobCancel,
     reply: mpsc::Sender<Result<Transcribed, String>>,
 }
 
@@ -39,20 +53,15 @@ pub struct RemoteWorker {
     sender: Option<SyncSender<Job>>,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    deadline: Duration,
 }
 
 impl RemoteWorker {
     pub fn start(console: Console) -> Result<Self, String> {
-        Self::start_runner(
-            move |request| remote::transcribe(&console, request),
-            DEADLINE,
-        )
+        Self::start_runner(move |request| remote::transcribe(&console, request))
     }
 
     fn start_runner(
         run: impl Fn(RemoteRequest) -> Result<Transcribed, String> + Send + 'static,
-        deadline: Duration,
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
         let stopping = Arc::new(AtomicBool::new(false));
@@ -67,17 +76,33 @@ impl RemoteWorker {
             sender: Some(sender),
             stopping,
             thread: Some(thread),
-            deadline,
         })
     }
 
     /// Queues a recording without blocking the caller. A full queue is an
     /// error, not backpressure onto audio capture.
     pub fn submit(&self, request: RemoteRequest) -> Result<RemotePending, String> {
-        self.submit_inner(request).map_err(remote::failure)
+        self.submit_cancellable(request, JobCancel::default())
     }
 
-    fn submit_inner(&self, request: RemoteRequest) -> Result<RemotePending, String> {
+    /// Queues a job whose user cancel can still stop it. The existing
+    /// `submit` keeps its signature for work no person cancels.
+    pub(crate) fn submit_cancellable(
+        &self,
+        request: RemoteRequest,
+        user: JobCancel,
+    ) -> Result<RemotePending, String> {
+        if user.is_cancelled() {
+            return Err(remote::failure(CANCELLED));
+        }
+        self.submit_inner(request, user).map_err(remote::failure)
+    }
+
+    fn submit_inner(
+        &self,
+        request: RemoteRequest,
+        user: JobCancel,
+    ) -> Result<RemotePending, String> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(STOPPED.into());
         }
@@ -86,6 +111,7 @@ impl RemoteWorker {
         let job = Job {
             request: Some(request),
             cancel: cancel.clone(),
+            user: user.clone(),
             reply,
         };
         let sender = self.sender.as_ref().ok_or_else(|| STOPPED.to_string())?;
@@ -93,9 +119,8 @@ impl RemoteWorker {
             Ok(()) => Ok(RemotePending {
                 reply: receiver,
                 cancel,
+                user,
                 stopping: self.stopping.clone(),
-                submitted: Instant::now(),
-                deadline: self.deadline,
             }),
             Err(TrySendError::Full(_)) => Err("remote transcription queue is full".into()),
             Err(TrySendError::Disconnected(_)) => Err(STOPPED.into()),
@@ -109,8 +134,8 @@ impl RemoteWorker {
     fn stop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         // Disconnecting wakes a waiting worker. It drops queued Jobs without
-        // running them; an in-flight blocking HTTPS call remains bounded by
-        // the remote request's own timeout.
+        // running them; an in-flight blocking HTTPS call cannot be interrupted,
+        // so the thread is left running rather than holding Quit on the network.
         self.sender.take();
         let Some(thread) = self.thread.take() else {
             return;
@@ -139,7 +164,7 @@ fn worker_loop(
     stopping: Arc<AtomicBool>,
 ) {
     // Runs on a normal exit and while a job unwinds the worker: waiters fail
-    // with "worker stopped" instead of waiting out a deadline.
+    // with "worker stopped" instead of waiting for a reply that will never come.
     struct Exit(Arc<AtomicBool>);
     impl Drop for Exit {
         fn drop(&mut self) {
@@ -151,7 +176,7 @@ fn worker_loop(
         if stopping.load(Ordering::Acquire) {
             break;
         }
-        if job.cancel.load(Ordering::Acquire) {
+        if job.cancel.load(Ordering::Acquire) || job.user.is_cancelled() {
             job.finish(Err(CANCELLED.into()));
             continue;
         }
@@ -160,7 +185,7 @@ fn worker_loop(
             .take()
             .expect("a queued remote request is present");
         let result = run(request);
-        if job.cancel.load(Ordering::Acquire) {
+        if job.cancel.load(Ordering::Acquire) || job.user.is_cancelled() {
             job.finish(Err(CANCELLED.into()));
         } else {
             job.finish(result);
@@ -168,14 +193,13 @@ fn worker_loop(
     }
 }
 
-/// A remote result in flight. One deadline covers waiting in the queue and
-/// the exchange itself.
+/// A remote result in flight. There is no deadline: it ends with text, a
+/// genuine error, cancellation, or shutdown.
 pub struct RemotePending {
     reply: Receiver<Result<Transcribed, String>>,
     cancel: Arc<AtomicBool>,
+    user: JobCancel,
     stopping: Arc<AtomicBool>,
-    submitted: Instant,
-    deadline: Duration,
 }
 
 impl RemotePending {
@@ -184,22 +208,16 @@ impl RemotePending {
     }
 
     fn wait_inner(self) -> Result<Transcribed, String> {
-        let deadline = self.submitted + self.deadline;
         loop {
-            if self.cancel.load(Ordering::Acquire) {
+            if self.user.is_cancelled() || self.cancel.load(Ordering::Acquire) {
                 return Err(CANCELLED.into());
             }
             if self.stopping.load(Ordering::Acquire) {
                 return Err(STOPPED.into());
             }
-            if Instant::now() >= deadline {
-                self.cancel.store(true, Ordering::Release);
-                return Err("remote transcription timed out".into());
-            }
-            let timeout = deadline.saturating_duration_since(Instant::now()).min(POLL);
-            match self.reply.recv_timeout(timeout) {
+            match self.reply.recv_timeout(POLL) {
                 Ok(result) => {
-                    if self.cancel.load(Ordering::Acquire) {
+                    if self.user.is_cancelled() || self.cancel.load(Ordering::Acquire) {
                         return Err(CANCELLED.into());
                     }
                     return result;
@@ -233,6 +251,7 @@ impl Drop for RemotePending {
 mod tests {
     use super::*;
     use crate::console::RemoteModel;
+    use crate::dictation::cancel::JobCancel;
     use crate::transcription::engine::Source;
 
     fn request(marker: f32) -> RemoteRequest {
@@ -265,16 +284,13 @@ mod tests {
         let (started, first_started) = mpsc::channel();
         let (release_sender, released) = mpsc::channel();
         let release = Arc::new(std::sync::Mutex::new(released));
-        let mut worker = RemoteWorker::start_runner(
-            move |request| {
-                if request.samples[0] == 1.0 {
-                    let _ = started.send(());
-                    release.lock().unwrap().recv().unwrap();
-                }
-                Ok(answer(&request))
-            },
-            Duration::from_secs(5),
-        )
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                let _ = started.send(());
+                release.lock().unwrap().recv().unwrap();
+            }
+            Ok(answer(&request))
+        })
         .unwrap();
 
         let first = worker.submit(request(1.0)).unwrap();
@@ -295,18 +311,15 @@ mod tests {
         let (release_sender, released) = mpsc::channel();
         let release = Arc::new(std::sync::Mutex::new(released));
         let (ran, second_ran) = mpsc::channel();
-        let mut worker = RemoteWorker::start_runner(
-            move |request| {
-                if request.samples[0] == 1.0 {
-                    let _ = started.send(());
-                    release.lock().unwrap().recv().unwrap();
-                } else {
-                    let _ = ran.send(());
-                }
-                Ok(answer(&request))
-            },
-            Duration::from_secs(5),
-        )
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                let _ = started.send(());
+                release.lock().unwrap().recv().unwrap();
+            } else {
+                let _ = ran.send(());
+            }
+            Ok(answer(&request))
+        })
         .unwrap();
         let first = worker.submit(request(1.0)).unwrap();
         first_started.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -320,24 +333,106 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_out_job_returns_and_the_worker_keeps_serving() {
+    fn a_user_cancelled_queued_job_never_runs() {
+        let (started, first_started) = mpsc::channel();
         let (release_sender, released) = mpsc::channel();
         let release = Arc::new(std::sync::Mutex::new(released));
-        let mut worker = RemoteWorker::start_runner(
-            move |request| {
-                if request.samples[0] == 1.0 {
-                    release.lock().unwrap().recv().unwrap();
-                }
-                Ok(answer(&request))
-            },
-            Duration::from_millis(500),
-        )
+        let (ran, second_ran) = mpsc::channel();
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                let _ = started.send(());
+                release.lock().unwrap().recv().unwrap();
+            } else {
+                let _ = ran.send(());
+            }
+            Ok(answer(&request))
+        })
         .unwrap();
         let first = worker.submit(request(1.0)).unwrap();
-        assert_eq!(
-            first.wait().unwrap_err(),
-            "Remote transcription: remote transcription timed out"
+        first_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        let user = JobCancel::default();
+        let second = worker
+            .submit_cancellable(request(2.0), user.clone())
+            .unwrap();
+        assert!(user.cancel());
+        release_sender.send(()).unwrap();
+        assert_eq!(first.wait().unwrap().text, "1");
+        assert_eq!(second.wait().unwrap_err(), remote::failure(CANCELLED));
+        assert!(
+            second_ran.try_recv().is_err(),
+            "a user-cancelled queued job ran"
         );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn an_in_flight_user_cancel_returns_without_waiting_for_the_exchange() {
+        let (started, first_started) = mpsc::channel();
+        let (release_sender, released) = mpsc::channel();
+        let release = Arc::new(std::sync::Mutex::new(released));
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                let _ = started.send(());
+                release.lock().unwrap().recv().unwrap();
+            }
+            Ok(answer(&request))
+        })
+        .unwrap();
+        let user = JobCancel::default();
+        let first = worker
+            .submit_cancellable(request(1.0), user.clone())
+            .unwrap();
+        first_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(user.cancel());
+        assert_eq!(first.wait().unwrap_err(), remote::failure(CANCELLED));
+        release_sender.send(()).unwrap();
+        assert_eq!(
+            worker.submit(request(2.0)).unwrap().wait().unwrap().text,
+            "2"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_slow_job_returns_its_text_instead_of_a_deadline() {
+        let (release_sender, released) = mpsc::channel();
+        let release = Arc::new(std::sync::Mutex::new(released));
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                release.lock().unwrap().recv().unwrap();
+            }
+            Ok(answer(&request))
+        })
+        .unwrap();
+        let first = worker.submit(request(1.0)).unwrap();
+        let release_later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            release_sender.send(()).unwrap();
+        });
+        assert_eq!(first.wait().unwrap().text, "1");
+        release_later.join().unwrap();
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_cancelled_in_flight_job_returns_without_waiting_for_the_exchange() {
+        let (started, first_started) = mpsc::channel();
+        let (release_sender, released) = mpsc::channel();
+        let release = Arc::new(std::sync::Mutex::new(released));
+        let mut worker = RemoteWorker::start_runner(move |request| {
+            if request.samples[0] == 1.0 {
+                let _ = started.send(());
+                release.lock().unwrap().recv().unwrap();
+            }
+            Ok(answer(&request))
+        })
+        .unwrap();
+        let first = worker.submit(request(1.0)).unwrap();
+        first_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        first.cancel();
+        // The waiter returns on the flag while the exchange is still blocked;
+        // the worker discards its eventual text.
+        assert_eq!(first.wait().unwrap_err(), remote::failure(CANCELLED));
         release_sender.send(()).unwrap();
         let second = worker.submit(request(2.0)).unwrap();
         assert_eq!(second.wait().unwrap().text, "2");
@@ -345,15 +440,23 @@ mod tests {
     }
 
     #[test]
+    fn internal_cancellation_and_shutdown_stay_internal_after_branding() {
+        assert!(is_internal(CANCELLED));
+        assert!(is_internal(&remote::failure(CANCELLED)));
+        assert!(is_internal(STOPPED));
+        assert!(is_internal(&remote::failure(STOPPED)));
+        assert!(!is_internal(&remote::failure(
+            "remote transcription failed with HTTP 500"
+        )));
+        assert!(!is_internal(&remote::failure("no model")));
+    }
+
+    #[test]
     fn a_panicking_worker_fails_waiters_instead_of_hanging_them() {
-        let mut worker =
-            RemoteWorker::start_runner(|_| panic!("fixture worker panic"), Duration::from_secs(30))
-                .unwrap();
+        let mut worker = RemoteWorker::start_runner(|_| panic!("fixture worker panic")).unwrap();
         let first = worker.submit(request(1.0)).unwrap();
-        assert_eq!(
-            first.wait().unwrap_err(),
-            "Remote transcription: remote transcription worker stopped"
-        );
+        // One brand, never "Remote transcription: remote transcription …".
+        assert_eq!(first.wait().unwrap_err(), remote::failure(STOPPED));
         worker.shutdown();
         assert!(worker.submit(request(2.0)).is_err());
     }

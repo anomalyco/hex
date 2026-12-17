@@ -42,6 +42,11 @@ pub(super) struct CaptureState {
     /// Labs › Cancel in any mode: the cancel key discards a recording in
     /// every trigger mode, and a held one matches it by the key alone.
     pub(super) cancel_any_mode: bool,
+    /// The newest submitted job, or the release tail that will become one.
+    latest: crate::dictation::cancel::LatestJob,
+    /// The tail this state machine began for its latest Finish, so a queue
+    /// overflow rolls back exactly that tail.
+    finish_tail: Option<u64>,
 }
 
 impl Default for CaptureState {
@@ -59,6 +64,27 @@ impl CaptureState {
             },
             toggle,
             cancel_any_mode: false,
+            latest: Default::default(),
+            finish_tail: None,
+        }
+    }
+
+    pub(super) fn set_latest(&mut self, latest: crate::dictation::cancel::LatestJob) {
+        self.latest = latest;
+    }
+
+    /// Marks the tail for a finish this state machine did not emit itself
+    /// (Labs › Stop phrase or the maximum-duration finish).
+    pub(super) fn begin_finish(&mut self) -> u64 {
+        let id = self.latest.begin_finish();
+        self.finish_tail = Some(id);
+        id
+    }
+
+    /// The Finish event never reached the listener: remove only its tail.
+    pub(super) fn rollback_finish(&mut self) {
+        if let Some(id) = self.finish_tail.take() {
+            self.latest.rollback_finish(id);
         }
     }
 
@@ -123,6 +149,7 @@ impl CaptureState {
                     flavour,
                     last_release_ms: None,
                 };
+                self.begin_finish();
                 Some(HotkeyAction::Finish)
             }
             Capture::Armed { .. } | Capture::Held { .. } => None,
@@ -182,23 +209,36 @@ impl CaptureState {
                     flavour,
                     last_release_ms: double_tap_enabled.then_some(timestamp_ms),
                 };
+                self.begin_finish();
                 Some(HotkeyAction::Finish)
             }
         }
     }
 
     /// Whether the cancel shortcut is Hex's now: in Toggle mode or with
-    /// Labs › Cancel in any mode, and only while a capture records, so the
-    /// key stays with every app otherwise.
+    /// Labs › Cancel in any mode, and while a capture records or its newest
+    /// dictation can still be cancelled, so the key stays with every app
+    /// otherwise.
     pub(super) fn wants_cancel(&self) -> bool {
         (self.toggle || self.cancel_any_mode)
-            && matches!(self.phase, Capture::Held { .. } | Capture::Locked { .. })
+            && (matches!(self.phase, Capture::Held { .. } | Capture::Locked { .. })
+                || self.latest.wants_cancel_key())
     }
 
     /// Whether a held capture takes the cancel key by its key alone, with
     /// the trigger's own modifiers still down (Labs › Cancel in any mode).
     pub(super) fn cancel_by_key(&self) -> bool {
         self.cancel_any_mode && matches!(self.phase, Capture::Held { .. })
+    }
+
+    /// A cancel with nothing recording targets the newest submitted job,
+    /// or marks the release tail that will become one. Returns whether that
+    /// job will now not paste; the hook's caller writes its log line after
+    /// the lock, as the callback itself must stay short.
+    pub(super) fn cancel_pending(&self) -> bool {
+        self.is_idle()
+            && self.latest.wants_cancel_key()
+            && self.latest.cancel_submitted() == crate::dictation::cancel::CancelOutcome::Cancelled
     }
 
     pub(super) fn cancel(&mut self) -> Option<HotkeyAction> {

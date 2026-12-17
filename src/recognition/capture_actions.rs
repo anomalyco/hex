@@ -1,5 +1,7 @@
 //! Shortcut and control transitions for dictation. Capture boundaries belong to the audio owner.
 use super::*;
+use crate::dictation::cancel::CancelOutcome;
+use crate::dictation::context::ContextSnapshot;
 
 /// Brings the HUD and the Caps Lock light up with the press, then starts the
 /// capture. `start` waits until the microphone delivers audio through the
@@ -67,6 +69,16 @@ pub(super) fn handle_hotkey_action(
                 crate::screenshots::narration::ended();
                 return accepted;
             }
+            // A new user start replaces the previous unfinished user dictation
+            // while Labs › Replace and recover dictations is on, rather than
+            // letting two segments transcribe and paste. A previous delivery
+            // already in flight reports TooLate and is left alone.
+            if crate::labs::dictation_recovery() {
+                let replaced = worker.cancel_latest();
+                if replaced != CancelOutcome::Nothing {
+                    tracing::info!(?replaced, "replaced the previous dictation");
+                }
+            }
             worker.begin_hotkey(remote, ocr);
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
@@ -124,6 +136,8 @@ pub(super) fn handle_hotkey_action(
             .map(drop)
         }
         HotkeyAction::Discard(_) | HotkeyAction::Cancel | HotkeyAction::CancelShortcut => {
+            // The retry target must be read before the pin is dropped.
+            let retry = worker.retry_target();
             worker.cancel_hotkey();
             context.cancel();
             feedback::retract_start();
@@ -132,6 +146,17 @@ pub(super) fn handle_hotkey_action(
             if action == HotkeyAction::CancelShortcut {
                 feedback::play(Tone::Cancel);
             }
+            let target = if print.is_some() {
+                if raw {
+                    TranscriptionTarget::RawPrint
+                } else {
+                    TranscriptionTarget::Print
+                }
+            } else if raw {
+                TranscriptionTarget::RawPaste
+            } else {
+                TranscriptionTarget::Paste
+            };
             end_capture(
                 if matches!(action, HotkeyAction::Cancel | HotkeyAction::CancelShortcut) {
                     CaptureEnd::Cancelled
@@ -139,6 +164,10 @@ pub(super) fn handle_hotkey_action(
                     CaptureEnd::Discarded(action.discard_cause())
                 },
                 dictation,
+                worker,
+                action_at,
+                target,
+                retry,
                 device,
                 events,
                 indicator,
@@ -204,6 +233,7 @@ pub(super) fn finish_hotkey_dictation(
     if dictation.become_intentional(action_at)? && pressed_cold {
         feedback::play(Tone::DictationStart);
     }
+    worker.begin_finish();
     // A dictation over a screenshot lands its words there, never pasted; a
     // printing capture stops that shot's editor waiting instead.
     #[cfg(hex_capture)]
@@ -213,7 +243,7 @@ pub(super) fn finish_hotkey_dictation(
     // A discarded or silent clip never reaches transcription, so its waiter
     // still hears from it.
     let unanswered = print.clone();
-    let finished = match print {
+    let outcome = match print {
         None => finish_dictation(
             dictation,
             action_at,
@@ -229,7 +259,7 @@ pub(super) fn finish_hotkey_dictation(
             events,
             indicator,
             stop_phrase,
-        )?,
+        ),
         Some(print) => {
             let retain_diagnostics = !print.is_translation();
             finish_dictation_with(
@@ -243,9 +273,19 @@ pub(super) fn finish_hotkey_dictation(
                 device,
                 events,
                 indicator,
-            )?
+            )
         }
     };
+    let finished = match outcome {
+        Ok(finished) => finished,
+        Err(error) => {
+            worker.end_finish();
+            return Err(error);
+        }
+    };
+    if !matches!(finished, FinishResult::Submitted) {
+        worker.end_finish();
+    }
     if matches!(finished, FinishResult::Discarded) {
         feedback::retract_start();
     }
@@ -338,7 +378,18 @@ pub(super) fn control_dictation(
             )?;
             return Ok(ControlReply::done("Cancelled the recording"));
         }
-        CaptureAction::Cancel => return Ok(ControlReply::unchanged("Dictation isn't recording")),
+        CaptureAction::Cancel => {
+            if !crate::labs::dictation_recovery() {
+                return Ok(ControlReply::unchanged("Dictation isn't recording"));
+            }
+            return Ok(match worker.cancel_latest() {
+                CancelOutcome::Cancelled => ControlReply::done("Cancelled the dictation"),
+                CancelOutcome::TooLate => {
+                    ControlReply::unchanged("That dictation already finished")
+                }
+                CancelOutcome::Nothing => ControlReply::unchanged("Dictation isn't recording"),
+            });
+        }
     };
     Ok(match start {
         true if recording && print.is_some() => ControlReply::error(

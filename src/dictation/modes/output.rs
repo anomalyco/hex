@@ -15,7 +15,9 @@
 use std::time::Instant;
 
 use crate::dictation::paste_last::LastDictation;
-use crate::history::{History, HistoryDraft, HistoryKind, HistoryProcessing, Recording};
+use crate::history::{
+    History, HistoryDraft, HistoryKind, HistoryProcessing, HistoryRetry, Recording,
+};
 
 /// Error reported when the speech model returned empty or whitespace-only text
 /// without a stop phrase explaining it.
@@ -307,6 +309,9 @@ pub(crate) struct DeliveryInput {
     pub(crate) inference_ms: u64,
     pub(crate) total_started: Instant,
     pub(crate) recording: Option<Recording>,
+    /// The speech source this dictation used, so History names a Console
+    /// model instead of the local one the picker still saves.
+    pub(crate) retry: Option<HistoryRetry>,
     /// Whether this capture was started by a shortcut and is therefore
     /// eligible for Labs › YOLO mode.
     pub(crate) allow_yolo: bool,
@@ -432,6 +437,16 @@ pub(crate) fn deliver_with_flags(
     })
 }
 
+/// The model History names for a delivered dictation: the Console model that
+/// made its text, named as Retry names it, or the local speech model that ran.
+/// A Console pin with no model has none to name.
+fn recorded_model(retry: Option<&HistoryRetry>) -> Option<String> {
+    match retry {
+        Some(retry) if retry.is_console() => retry.model.clone(),
+        _ => crate::history::dictation_model(),
+    }
+}
+
 /// Records one successfully delivered dictation in History. History failures
 /// are logged and never fail the delivery that already happened.
 pub(crate) fn record_history(
@@ -452,12 +467,73 @@ pub(crate) fn record_history(
         inference_ms: input.inference_ms,
         total_ms: input.total_started.elapsed().as_millis() as u64,
         recording: input.recording.take(),
-        model: crate::history::dictation_model(),
+        model: recorded_model(input.retry.as_ref()),
     };
     match history.record(draft) {
         Ok(id) => id,
         Err(error) => {
             tracing::warn!(%error, "could not record dictation history");
+            None
+        }
+    }
+}
+
+/// Records an accepted dictation whose transcription failed, keeping its
+/// audio for a manual retry.
+pub(crate) fn record_failure(
+    history: Option<&History>,
+    target: OutputTarget,
+    audio_ms: u64,
+    recording: Option<Recording>,
+    retry: HistoryRetry,
+    error: &str,
+) -> Option<u64> {
+    if !crate::labs::dictation_recovery() {
+        return None;
+    }
+    let history = history?;
+    let recording = recording?;
+    let kind = target.history_kind(false)?;
+    let model = match retry.model.clone() {
+        Some(model) => Some(model),
+        // A Console capture with no model selected resolves the current
+        // selection at Retry; a local one names the model that ran.
+        None if retry.is_local() => crate::history::dictation_model(),
+        None => None,
+    };
+    match history.record_failure(
+        HistoryDraft::failed(kind, audio_ms, recording, model),
+        error.to_owned(),
+        retry,
+    ) {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::warn!(%error, "could not record a failed dictation");
+            None
+        }
+    }
+}
+
+/// Records a user cancellation for History. `text` is Some only when the
+/// words were already available; nothing is pasted or resubmitted.
+pub(crate) fn record_cancelled(
+    history: Option<&History>,
+    target: OutputTarget,
+    audio_ms: u64,
+    recording: Option<Recording>,
+    retry: HistoryRetry,
+    text: Option<String>,
+) -> Option<u64> {
+    if !crate::labs::dictation_recovery() {
+        return None;
+    }
+    let history = history?;
+    let recording = recording?;
+    let kind = target.history_kind(false)?;
+    match history.record_cancelled(kind, audio_ms, recording, retry, text) {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::warn!(%error, "could not record a cancelled dictation");
             None
         }
     }
@@ -530,6 +606,7 @@ mod tests {
             inference_ms: 50,
             total_started: Instant::now(),
             recording: None,
+            retry: None,
             allow_yolo: true,
         }
     }
@@ -1036,6 +1113,126 @@ mod tests {
         let kinds: Vec<_> = entries.iter().map(|entry| entry.kind).collect();
         assert!(kinds.contains(&HistoryKind::Send));
         assert!(kinds.contains(&HistoryKind::Printed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replaced_dictation_keeps_one_cancelled_entry_and_pastes_only_the_new_text() {
+        crate::labs::apply(&crate::app_settings::LabsSettings {
+            dictation_recovery: true,
+            ..Default::default()
+        });
+        let (history, dir) = temp_history("replacement");
+        let cancelled = record_cancelled(
+            Some(&history),
+            OutputTarget::Paste,
+            1_000,
+            Some(Recording::recovery_owned(vec![0.2; 1_600]).unwrap()),
+            HistoryRetry::local(),
+            None,
+        );
+        assert!(cancelled.is_some());
+
+        let mut adapter = MockAdapter::default();
+        let outcome = deliver_with_flags(
+            input(OutputTarget::Paste, "replacement words"),
+            Some(&history),
+            &mut adapter,
+            None,
+            "",
+            false,
+            false,
+            false,
+            |_, _| false,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            DeliveryOutcome::Delivered { text, .. } if text == "replacement words"
+        ));
+        assert_eq!(
+            adapter
+                .calls
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["replacement words"],
+            "only the replacement is inserted"
+        );
+
+        let entries = history.search("");
+        assert_eq!(entries.len(), 2, "one replaced entry and one new entry");
+        assert_eq!(entries.iter().filter(|entry| entry.cancelled).count(), 1);
+        let replaced = entries
+            .iter()
+            .find(|entry| entry.cancelled)
+            .expect("the replaced dictation keeps a cancelled entry");
+        assert!(
+            replaced.has_recording(),
+            "the replaced audio stays available for Retry"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.final_text == "replacement words" && !entry.cancelled)
+        );
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_recovery_lab_gates_cancelled_and_failed_entries() {
+        use crate::app_settings::LabsSettings;
+        crate::labs::apply(&LabsSettings::default());
+        let (history, dir) = temp_history("recovery-lab");
+        let recording = || Some(Recording::recovery_owned(vec![0.2; 1_600]).unwrap());
+        assert!(
+            record_cancelled(
+                Some(&history),
+                OutputTarget::Paste,
+                1_000,
+                recording(),
+                HistoryRetry::local(),
+                None,
+            )
+            .is_none()
+        );
+        assert!(
+            record_failure(
+                Some(&history),
+                OutputTarget::Paste,
+                1_000,
+                recording(),
+                HistoryRetry::local(),
+                "model failed",
+            )
+            .is_none()
+        );
+        assert!(
+            history.search("").is_empty(),
+            "off writes no recovery entry"
+        );
+        assert!(
+            Recording::for_capture(&[0.2; 1_600]).is_none(),
+            "off copies no recovery audio"
+        );
+        crate::labs::apply(&LabsSettings {
+            dictation_recovery: true,
+            ..Default::default()
+        });
+        assert!(Recording::for_capture(&[0.2; 1_600]).is_some());
+        assert!(
+            record_cancelled(
+                Some(&history),
+                OutputTarget::Paste,
+                1_000,
+                recording(),
+                HistoryRetry::local(),
+                None,
+            )
+            .is_some()
+        );
+        crate::labs::apply(&LabsSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

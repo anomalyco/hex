@@ -394,6 +394,9 @@ impl Feature {
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported"
             }
+            Self::DictationRecovery => {
+                "Start a new dictation to cancel an earlier unfinished one, and let Cancel stop a finishing or transcribing dictation before delivery. Cancelled and failed dictations keep an owner-only recovery WAV and a History entry for manual Retry unless retention is Off; programmatic /dictations are unchanged. Off, cancelled audio is discarded without saving recovery audio and earlier dictations finish in order, while recovery entries already saved stay readable with Retry disabled (every OS)"
+            }
         }
     }
 }

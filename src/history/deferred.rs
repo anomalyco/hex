@@ -121,6 +121,37 @@ impl HistoryStore {
             batch.counts.bound(batch.today);
         }
     }
+
+    /// Queues one count with a seed computed before the entry changed from a
+    /// recovery placeholder. The seed is used only when no pending batch
+    /// exists; an existing batch keeps its own seed.
+    pub(super) fn queue_usage_with_seed(
+        &mut self,
+        seed: Option<usage::Usage>,
+        timestamp: u64,
+        words: u64,
+        audio_ms: u64,
+    ) {
+        if self.deferred.usage.is_none() {
+            self.deferred.usage = Some(UsageBatch {
+                seed: if self.deferred.usage_initialized {
+                    usage::Usage::default()
+                } else {
+                    seed.unwrap_or_default()
+                },
+                counts: usage::Usage::default(),
+                today: stats::local_day(timestamp),
+            });
+        }
+        self.deferred.usage_initialized = true;
+        if let Some(batch) = self.deferred.usage.as_mut() {
+            batch.today = stats::local_day(timestamp);
+            batch
+                .counts
+                .add(batch.today, stats::local_hour(timestamp), words, audio_ms);
+            batch.counts.bound(batch.today);
+        }
+    }
 }
 
 /// Runs only with the I/O lane held, never the store mutex across filesystem work.

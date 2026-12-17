@@ -76,6 +76,7 @@ pub(super) fn entries(
             super::settings_rows::FRENCH,
             super::shortcut_picks_mode::FRENCH,
             super::compositor_shortcuts::FRENCH,
+            super::history::FRENCH,
             super::history_actions::FRENCH,
             super::start_in_menu_bar::FRENCH,
             super::settings_search::FRENCH,
@@ -89,6 +90,7 @@ pub(super) fn entries(
             super::screenshot_workflow::FRENCH,
             super::remote_transcription::FRENCH,
             super::local_ocr::FRENCH,
+            super::dictation_recovery::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -143,6 +145,7 @@ pub(super) fn entries(
             super::settings_rows::PORTUGUESE,
             super::shortcut_picks_mode::PORTUGUESE,
             super::compositor_shortcuts::PORTUGUESE,
+            super::history::PORTUGUESE,
             super::history_actions::PORTUGUESE,
             super::start_in_menu_bar::PORTUGUESE,
             super::settings_search::PORTUGUESE,
@@ -156,6 +159,7 @@ pub(super) fn entries(
             super::screenshot_workflow::PORTUGUESE,
             super::remote_transcription::PORTUGUESE,
             super::local_ocr::PORTUGUESE,
+            super::dictation_recovery::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -210,6 +214,7 @@ pub(super) fn entries(
             super::settings_rows::RUSSIAN,
             super::shortcut_picks_mode::RUSSIAN,
             super::compositor_shortcuts::RUSSIAN,
+            super::history::RUSSIAN,
             super::history_actions::RUSSIAN,
             super::start_in_menu_bar::RUSSIAN,
             super::settings_search::RUSSIAN,
@@ -223,6 +228,7 @@ pub(super) fn entries(
             super::screenshot_workflow::RUSSIAN,
             super::remote_transcription::RUSSIAN,
             super::local_ocr::RUSSIAN,
+            super::dictation_recovery::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -290,6 +296,7 @@ pub(super) fn entries(
             super::screenshot_workflow::HUNGARIAN,
             super::remote_transcription::HUNGARIAN,
             super::local_ocr::HUNGARIAN,
+            super::dictation_recovery::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -323,6 +330,7 @@ pub(super) fn entries(
             super::confirm_cancel::TURKISH,
             super::remote_transcription::TURKISH,
             super::local_ocr::TURKISH,
+            super::dictation_recovery::TURKISH,
             super::chinese_output::TURKISH,
             super::cohere_v2::TURKISH,
             super::unified_capture::TURKISH,

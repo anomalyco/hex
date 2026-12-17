@@ -578,13 +578,9 @@ fn listener_command(
             listener_ready(&runtime)?;
             let microphone = connected_microphone(mic.as_deref())?;
             let (print, printed) = control::PrintReply::channel();
-            // A printing start answers only when its dictation ends; a
-            // printing stop answers once the recording stopped.
-            let wait = if printing_start {
-                control::PRINT_START_WAIT
-            } else {
-                control::PRINT_WAIT
-            };
+            // A printing start waits inside the recording's bounded length; a
+            // printing stop has no deadline and waits for the transcript.
+            let wait = printing_start.then_some(control::PRINT_START_WAIT);
             match ask(&runtime, |reply| RecognitionControl::Capture {
                 action,
                 print: Some(print),

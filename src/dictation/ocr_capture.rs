@@ -11,8 +11,8 @@
 //! instead: explicit Labs › Read text from screen (`labs.local_ocr`) alone gates
 //! them, because the active Console model is not the local model. Console chat
 //! includes the text only when no screenshot is attached; Console transcription
-//! sends it in the multipart prompt. Programmatic `/dictations` and Annotate
-//! never start OCR.
+//! sends it in the multipart prompt. Programmatic `/dictations`, History Retry,
+//! and Annotate never start OCR.
 
 use std::sync::mpsc;
 use std::time::Instant;

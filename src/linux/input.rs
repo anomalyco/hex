@@ -24,6 +24,8 @@ use crate::linux::session::LinuxSession;
 
 #[path = "input/activity.rs"]
 pub(crate) mod activity;
+#[path = "input/cancel.rs"]
+mod cancel;
 #[path = "input/shortcut.rs"]
 mod shortcut;
 use self::shortcut::Shortcut;
@@ -667,31 +669,6 @@ impl ShortcutState {
         }
     }
 
-    fn idle(&self) -> bool {
-        matches!(self.capture, Capture::Idle | Capture::Armed)
-    }
-
-    fn is_down(&self) -> bool {
-        !matches!(self.key_hold, KeyHold::Up)
-    }
-
-    /// Whether the cancel shortcut is Hex's now: in Toggle mode or with
-    /// Labs › Cancel in any mode, and only while something records, so the
-    /// key stays with every app otherwise.
-    fn wants_cancel(&self) -> bool {
-        self.cancels && matches!(self.capture, Capture::Held { .. } | Capture::Locked)
-    }
-
-    /// Whatever records ends unfinished: the backend lost track of the
-    /// keys, or the person cancelled it.
-    fn cancel(&mut self) -> Option<HotkeyEvent> {
-        let active = matches!(self.capture, Capture::Held { .. } | Capture::Locked);
-        self.capture = Capture::Idle;
-        self.last_release = None;
-        self.key_hold = KeyHold::Up;
-        active.then_some(HotkeyEvent::Cancel)
-    }
-
     fn start_dictation(&mut self, flavour: DictationFlavour) -> Option<HotkeyEvent> {
         if !self.idle() {
             return None;
@@ -1021,6 +998,8 @@ struct Dispatcher {
     sender: SyncSender<HotkeyEvent>,
     commands: CommandQueue,
     keys: ShortcutKeys,
+    /// The newest submitted dictation and a cancel pressed during its tail.
+    latest: crate::dictation::cancel::LatestJob,
     pending: Vec<HotkeyEvent>,
 }
 
@@ -1030,12 +1009,14 @@ impl Dispatcher {
         sender: SyncSender<HotkeyEvent>,
         commands: CommandQueue,
         keys: ShortcutKeys,
+        latest: crate::dictation::cancel::LatestJob,
     ) -> Self {
         Self {
             state: ShortcutState::new(options),
             sender,
             commands,
             keys,
+            latest,
             pending: Vec::new(),
         }
     }
@@ -1044,8 +1025,12 @@ impl Dispatcher {
         if !matches!(input, Input::Lost) {
             activity::own();
         }
-        self.pending
-            .extend(self.state.update(input, Instant::now()));
+        if self.cancel_latest(input) {
+            return;
+        }
+        let event = self.state.update(input, Instant::now());
+        self.note_finish(&event);
+        self.pending.extend(event);
     }
 
     /// Releases a held dictation shortcut whose desktop stopped repeating it
@@ -1060,6 +1045,7 @@ impl Dispatcher {
             self.keys
                 .released(Shortcut::for_flavour(self.state.flavour));
         }
+        self.note_finish(&event);
         self.pending.extend(event);
     }
 
@@ -1118,17 +1104,27 @@ impl Dispatcher {
             ListenerCommand::Shortcut(command) => self.input(Input::Command(command)),
             // Recording stops now, so a following start isn't blocked.
             ListenerCommand::StopAndPrint(reply) => match self.state.stop_dictation() {
-                Some(_) => self.pending.push(HotkeyEvent::FinishPrinting(reply)),
+                Some(_) => {
+                    self.latest.begin_finish();
+                    self.pending.push(HotkeyEvent::FinishPrinting(reply));
+                }
                 None => reply.send(crate::control::PrintedTranscript::NotRecording),
             },
             // Labs › Stop phrase finishes only what still records hands-free,
             // and its words come back with that finish for its job.
             ListenerCommand::FinishPhrase(phrase) => {
                 if self.state.finish_hands_free().is_some() {
+                    self.latest.begin_finish();
                     self.pending.push(HotkeyEvent::FinishPhrase(phrase));
                 }
             }
-            ListenerCommand::FinishAtLimit => self.pending.extend(self.state.finish_hands_free()),
+            ListenerCommand::FinishAtLimit => {
+                let events = self.state.finish_hands_free();
+                if events.is_some() {
+                    self.latest.begin_finish();
+                }
+                self.pending.extend(events);
+            }
         }
     }
 
@@ -1158,8 +1154,16 @@ impl LinuxHotkeyMonitor {
         options: HotkeyOptions,
         status: HotkeyStatus,
         commands: CommandQueue,
+        latest: crate::dictation::cancel::LatestJob,
     ) -> Result<Self> {
-        Self::start_for(binding, options, LinuxSession::detect(), status, commands)
+        Self::start_for(
+            binding,
+            options,
+            LinuxSession::detect(),
+            status,
+            commands,
+            latest,
+        )
     }
 
     fn start_for(
@@ -1168,6 +1172,7 @@ impl LinuxHotkeyMonitor {
         session: LinuxSession,
         status: HotkeyStatus,
         commands: CommandQueue,
+        latest: crate::dictation::cancel::LatestJob,
     ) -> Result<Self> {
         let (sender, events) = mpsc::sync_channel(16);
         let (error_sender, errors) = mpsc::channel();
@@ -1184,7 +1189,7 @@ impl LinuxHotkeyMonitor {
                 started: worker_started.clone(),
                 status,
             };
-            let dispatcher = Dispatcher::new(&options, sender, commands, keys);
+            let dispatcher = Dispatcher::new(&options, sender, commands, keys, latest);
             let result = match session {
                 LinuxSession::X11 => backend.run_x11(dispatcher, binding, options),
                 LinuxSession::Wayland => backend.run_wayland(dispatcher, binding, options),
@@ -2469,6 +2474,39 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_hold_marks_its_finish_tail_for_cancel() {
+        let (sender, _events) = mpsc::sync_channel(4);
+        let (_commands, receiver) = mpsc::sync_channel(4);
+        let latest = crate::dictation::cancel::LatestJob::default();
+        let mut dispatcher = Dispatcher::new(
+            &HotkeyOptions::default(),
+            sender,
+            receiver.into(),
+            ShortcutKeys::default(),
+            latest.clone(),
+        );
+        dispatcher.input(Input::Pressed(Shortcut::Dictation));
+        dispatcher.state.key_hold = KeyHold::Repeating {
+            last: Instant::now() - KEY_REPEAT_GAP - Duration::from_millis(1),
+        };
+        dispatcher.expire();
+        assert!(
+            latest.wants_key(),
+            "the synthesized Finish must leave a cancelable tail"
+        );
+        assert_eq!(
+            latest.cancel(),
+            crate::dictation::cancel::CancelOutcome::Cancelled
+        );
+        let cancel = crate::dictation::cancel::JobCancel::default();
+        latest.install(1, cancel.clone());
+        assert!(
+            cancel.is_cancelled(),
+            "the tail cancel applies to the submitted job"
+        );
+    }
+
+    #[test]
     fn a_balanced_release_finishes_a_repeating_hold() {
         // Space first, or both together: the desktop sends the release.
         let mut test = Test::new(false);
@@ -3090,6 +3128,7 @@ mod tests {
             LinuxSession::X11,
             status,
             receiver.into(),
+            crate::dictation::cancel::LatestJob::default(),
         )
         .unwrap();
         (monitor, commands)
@@ -3257,6 +3296,7 @@ mod tests {
                         sender,
                         receiver.into(),
                         ShortcutKeys::default(),
+                        crate::dictation::cancel::LatestJob::default(),
                     ),
                     true,
                 )
@@ -3281,6 +3321,7 @@ mod tests {
             sender,
             receiver.into(),
             ShortcutKeys::default(),
+            crate::dictation::cancel::LatestJob::default(),
         );
         let sent = thread::spawn(move || {
             thread::sleep(Duration::from_millis(20));
@@ -3307,6 +3348,7 @@ mod tests {
             sender,
             receiver.into(),
             ShortcutKeys::default(),
+            crate::dictation::cancel::LatestJob::default(),
         );
         // Nothing records: the reply is answered at once.
         let (reply, idle) = PrintReply::channel();
@@ -3362,6 +3404,7 @@ mod tests {
             sender,
             queue.clone(),
             ShortcutKeys::default(),
+            crate::dictation::cancel::LatestJob::default(),
         );
         // Nothing records: the request does nothing.
         queue.finish_hands_free("stop dictation".into());

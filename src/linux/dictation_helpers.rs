@@ -190,6 +190,21 @@ pub(super) fn stream_when_due(
     }
 }
 
+/// Streams the recording capture on the local model unless a client's
+/// Console-pinned dictation owns it. Console is whole-clip: starting the local
+/// stream here would load and warm a model the request never uses, and publish
+/// live words the capture never asked for.
+pub(super) fn stream_when_local(
+    capture: &mut DictationCapture,
+    engine: &TranscriptionEngine,
+    toggle: bool,
+    console_pinned: bool,
+) {
+    if !console_pinned {
+        stream_when_due(capture, engine, toggle);
+    }
+}
+
 pub(super) fn active_state(recording: bool, pending: usize) -> VoiceState {
     if recording {
         VoiceState::Dictating

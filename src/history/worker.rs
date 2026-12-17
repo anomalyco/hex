@@ -230,6 +230,42 @@ impl History {
         self.synced().record(draft, now_ms())
     }
 
+    /// Records an accepted job that failed to transcribe, keeping its audio
+    /// for a manual retry. History failures are logged by the callers.
+    pub fn record_failure(
+        &self,
+        draft: HistoryDraft,
+        error: String,
+        retry: HistoryRetry,
+    ) -> io::Result<Option<u64>> {
+        self.synced().record_failure(draft, error, retry, now_ms())
+    }
+
+    /// Records a user cancellation, with words only when they were already
+    /// available. Never pasted or resubmitted.
+    pub fn record_cancelled(
+        &self,
+        kind: HistoryKind,
+        audio_ms: u64,
+        recording: Recording,
+        retry: HistoryRetry,
+        text: Option<String>,
+    ) -> io::Result<Option<u64>> {
+        self.synced()
+            .record_cancelled(kind, audio_ms, recording, retry, text, now_ms())
+    }
+
+    /// A successful manual retry fills its empty placeholder in place.
+    pub fn fill_recovery(
+        &self,
+        id: u64,
+        transcript: Transcript,
+        keep_audio: bool,
+    ) -> io::Result<bool> {
+        self.synced()
+            .fill_recovery(id, transcript, keep_audio, now_ms())
+    }
+
     /// Labs › YOLO mode: entry `id` was a send whose Return never went.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn mark_unsent(&self, id: u64) {
@@ -311,6 +347,7 @@ impl History {
             let cutoff = store.retention.cutoff(now_ms);
             store
                 .entries()
+                .filter(|entry| !entry.is_recovery())
                 .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
                 .filter(|entry| {
                     entry.has_recording() && !store.deferred.recording_pending(entry.id)

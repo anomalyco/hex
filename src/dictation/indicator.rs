@@ -62,7 +62,6 @@ pub enum DictationIndicatorEvent {
     JobCompleted {
         job_id: u64,
     },
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     JobCancelled {
         job_id: u64,
     },
@@ -868,7 +867,8 @@ mod tests {
             at(start, 0.2),
             false,
         );
-        // Start a second recording while job 1 is still transcribing.
+        // A replacement recording starts while job 1's output or cancel is
+        // still settling.
         model.handle(DictationIndicatorEvent::Started, at(start, 0.3), false);
         assert!(model.recording());
         assert_eq!(model.status(), Some("Recording"));

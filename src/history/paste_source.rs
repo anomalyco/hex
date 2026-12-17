@@ -2,7 +2,8 @@
 //! no retained entry needs a RAM slot. Row previews never authorize a paste.
 #![allow(dead_code, reason = "staged until the mixed shortcut is enabled")]
 
-use super::{HistoryKind, HistoryStore, PasteReuse};
+use super::{HistoryKind, HistoryRetry, HistoryStore, PasteReuse, Recording};
+use crate::dictation::modes::output::OutputTarget;
 use crate::dictation::paste_last::LastDictation;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -165,6 +166,44 @@ impl super::History {
         (!store.retention.is_off()).then_some(store.cancel_generation)
     }
 
+    /// One cancellation entry with the recovered WAV and optional local
+    /// words. The generation check and write share the store lock, so a
+    /// Clear or retention change rejects a late transcription atomically.
+    #[cfg(hex_capture)]
+    pub(crate) fn record_cancelled_words(
+        &self,
+        generation: u64,
+        target: OutputTarget,
+        samples: Vec<f32>,
+        text: Option<String>,
+    ) -> std::io::Result<Option<u64>> {
+        let mut store = self.synced();
+        if generation != store.cancel_generation
+            || store.retention.is_off()
+            || crate::desktop::process_exit::quitting()
+        {
+            return Ok(None);
+        }
+        let Some(kind) = target.history_kind(false) else {
+            return Ok(None);
+        };
+        let audio_ms = samples.len() as u64 * 1_000 / 16_000;
+        let Some(recording) = Recording::recovery_owned(samples) else {
+            return Ok(None);
+        };
+        store.record_cancelled(
+            kind,
+            audio_ms,
+            recording,
+            HistoryRetry::local(),
+            text,
+            super::now_ms(),
+        )
+    }
+
+    /// Keeps cancelled words without audio or a retry target when Labs ›
+    /// Replace and recover dictations is off; with it on,
+    /// [`Self::record_cancelled_words`] records the retryable entry.
     #[cfg(hex_capture)]
     pub(crate) fn keep_cancelled_words(
         &self,

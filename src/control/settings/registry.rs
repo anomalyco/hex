@@ -196,9 +196,12 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "cancel_hotkey",
         Kind::Shortcut(HotkeySlot::Cancel),
-        "Toggle mode's cancel shortcut, Escape by default: discards the recording, \
-         nothing pasted or saved. Hex takes the key only while a toggled recording runs, \
-         and in every trigger mode with labs.cancel_any_mode on",
+        "Toggle mode's cancel shortcut, Escape by default: discards the dictation \
+         before delivery, so nothing is pasted; with labs.dictation_recovery on, a \
+         cancelled or failed one keeps its audio in History for Retry unless \
+         retention is Off. Hex takes the key while a toggled recording runs and, \
+         with labs.dictation_recovery on, while the newest dictation can still be \
+         cancelled, and in every trigger mode with labs.cancel_any_mode on",
     ),
     optional(
         "raw_dictation_hotkey",
@@ -475,6 +478,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.local_ocr",
         Kind::Bool,
         "Labs: read text from the focused window screenshot locally and add it as dictation context without sending the screenshot to Console",
+    ),
+    key(
+        "labs.dictation_recovery",
+        Kind::Bool,
+        "Labs: a new dictation replaces the previous unfinished one, Cancel can stop a finishing dictation before delivery, and cancelled or failed dictations keep recovery audio and a History entry for manual Retry unless retention is Off",
     ),
     key(
         "labs.vocabulary_menu",

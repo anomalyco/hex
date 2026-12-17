@@ -763,14 +763,12 @@ pub(crate) fn voice_prompt_under(policy: crate::policy::Policy) -> bool {
 /// worker paths without an explicit `AppSettings` snapshot). An
 /// organization's `DisableOpenCodeProcessing` or `DisableLabs` lock reads as
 /// off.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn console_dictation() -> bool {
     console_dictation_under(crate::policy::Policy::current())
 }
 
 /// [`console_dictation`] under an explicit policy, so its managed locks are
 /// read where the gate is tested.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn console_dictation_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::ConsoleDictation) && policy.labs_lock(Feature::ConsoleDictation).is_none()
 }
@@ -798,6 +796,21 @@ pub(crate) fn annotate_console_under(policy: crate::policy::Policy) -> bool {
 /// screenshot to Console (every OS; read as each dictation capture starts).
 pub fn local_ocr() -> bool {
     feature_on(Feature::LocalOcr)
+}
+
+/// Labs › Replace and recover dictations: a new dictation cancels the previous
+/// unfinished one, Cancel can stop a finishing dictation before delivery, and
+/// cancelled or failed dictations keep recovery audio in History for manual
+/// Retry (every OS; read where a dictation starts, where cancel is routed,
+/// where recovery audio is written, and where Retry runs).
+pub fn dictation_recovery() -> bool {
+    feature_on(Feature::DictationRecovery)
+}
+
+/// Whether `settings` enable Labs › Replace and recover dictations (shipped,
+/// available on this OS, and unlocked by policy).
+pub fn dictation_recovery_enabled(settings: &AppSettings) -> bool {
+    Feature::DictationRecovery.enabled_under(settings, crate::policy::Policy::current())
 }
 
 /// The words that start a voice prompt (read as each dictation's processing

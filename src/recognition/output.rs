@@ -41,8 +41,8 @@ pub(super) fn interrupted_dictation(
             .as_ref()
             .is_some_and(crate::control::PrintReply::is_translation);
         let submit = |clip| match reply {
-            Some(reply) => worker.transcribe_printed(clip, reply, raw, context, None),
-            None => worker.transcribe(clip, target, context, None),
+            Some(reply) => worker.transcribe_printed_unpaired(clip, reply, raw, context),
+            None => worker.transcribe_unpaired(clip, target, context),
         };
         if salvage_dictation(
             clip,

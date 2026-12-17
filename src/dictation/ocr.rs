@@ -11,8 +11,8 @@
 //! starts it only for prompt-reading local models; hotkey Console captures
 //! include it for transcription prompts (OCR first, hotwords last within the
 //! 500-char prompt budget) and for chat requests without an attached
-//! screenshot (16 KiB cap). Programmatic `/dictations` and Annotate never start
-//! or attach local OCR; OCR failures are fail-open.
+//! screenshot (16 KiB cap). Programmatic `/dictations`, History Retry, and
+//! Annotate never start or attach local OCR; OCR failures are fail-open.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};

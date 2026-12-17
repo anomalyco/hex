@@ -200,24 +200,60 @@ shortcut does nothing while yours records. Outside macOS there is no
 packaged helper yet; pass `command: ["hex", "service", "--embedded"]` to
 `create()` to run an installed Hex as the direct child.
 
+`recording.backend` is the inference backend the capture pinned when it
+started: `"local"` for HEX's own model, or `"console"` when the running app's
+Speech model card selects OpenCode Console. The start request carries no
+backend: the capture follows the card exactly as a shortcut does, and a host
+older than this field decodes as `"local"`. A Console capture is whole-clip
+and audio-only: HEX sends the recording, never the clipboard or a screenshot,
+and a later card change does not affect it. Its text is Console's cleaned
+transcription rather than the raw model output, `partials` yields nothing,
+and `finish()` has no Hex-imposed deadline: it can wait as long as the app's
+serial Console queue and the provider need. A JavaScript runtime's own fetch
+timeout still applies (for example, Node's default headers timeout is five
+minutes); if it aborts, call
+`finish()` again to get the eventual result. A Console failure rejects
+`finish()` and never falls back to local inference.
+
 Call `recording.cancel()` to discard; Escape doesn't cancel a recording, so the
 key stays with your app. If the microphone fails mid-recording, `finish()` on
 macOS still transcribes the audio captured before the failure, or rejects with
 remote code `microphone-lost` when there was none; on Linux and Windows it
 always rejects with `microphone-lost`. Subscribing to `recording.audio` enables a
 bounded best-effort mono Float32 PCM tap at `recording.sampleRate`. Desktop capture
-returns raw text and never pastes. `capabilities().serviceCapture` distinguishes
+never pastes; a local capture returns the model's raw text, while a Console
+capture returns the Console model's cleaned transcription.
+`capabilities().serviceCapture` distinguishes
 desktop capture from the transcription-only helper. The recording handle renews
 a ten-second lease with a heartbeat every three seconds; capture expires when
 renewal stops. Dropping the handle does not stop the heartbeat: always finish or
 cancel explicitly. Its unguessable `ownerToken` scopes capture operations and
 observations automatically.
 
+`finish()` is idempotent. A `503 service-capture-busy`, a local capture's
+`504 dictation-timeout`, or a transport or caller-runtime failure can be
+retried, and calling `finish()` again returns its eventual result. A
+`finish()` `409` (such as `dictation-not-active` or `cancelled`) is terminal
+for that capture. A `503 shutting-down` or `service-capture-unavailable` is
+terminal until the service or capture returns. Hex adds no automatic retry or
+resubmission after a failure. The app remembers each start's backend, so an
+older Console finish retried after a newer start still waits without a
+deadline; the result itself is unchanged.
+`cancel()` cannot withdraw a finish already submitted: it rejects with remote
+code `dictation-finishing`, and the request still completes. If your client
+disconnects or times out, Hex can leave that finish waiter until the capture
+answers or the app shuts down; call `finish()` again and do not assume Hex
+timed the network request.
+
 Start with `partials: true` to also read the text so far from
 `recording.partials` (`{ stable, tentative }`; `stable` won't be revised,
 `tentative` may still change, and each one replaces the previous). The host
 supports it when `capabilities().dictationPartials` is `true`; otherwise, and
-without `partials: true`, the iterable ends without a value.
+without `partials: true`, the iterable ends without a value (macOS never
+provides client partials, so it ends at once). Where the host does stream
+partials, a capture pinned to Console still publishes none: the start is
+accepted and the recording proceeds, but the iterable ends when the dictation
+finishes.
 
 ### Live streams
 

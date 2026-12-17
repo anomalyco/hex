@@ -117,13 +117,14 @@ fn history_stats_parse_sum_retained_entries_and_need_the_labs_toggle() {
     ));
     const DAY: u64 = 86_400_000;
     let entry = |id: u64, age_days: u64, raw: &str, final_text: &str| HistoryEntry {
-        ocr_prompt: None,
         cancelled: false,
+        recovery: None,
         id,
         timestamp_ms: NOW - age_days * DAY,
         kind: HistoryKind::Dictation,
         raw_text: raw.into(),
         final_text: final_text.into(),
+        ocr_prompt: None,
         application: Some("Zed".into()),
         processing: None,
         audio_ms: 6_000,
@@ -225,12 +226,38 @@ fn history_stats_json_includes_the_yearly_rollup_with_dictation_stats() {
 }
 
 #[test]
+fn history_hides_unfilled_recovery_entries_even_with_kept_words() {
+    use crate::history::{HistoryRecovery, HistoryRetry};
+    let mut entries = entries();
+    let mut recovery = entries[2].clone();
+    recovery.id = 9;
+    recovery.final_text = "kept words".into();
+    recovery.raw_text = "kept words".into();
+    recovery.recovery = Some(HistoryRecovery {
+        error: None,
+        retry: Some(HistoryRetry::local()),
+    });
+    entries.push(recovery);
+    let output = history_output(
+        &entries,
+        &args(&["--json"]),
+        HistoryRetention::Week,
+        NOW,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(output.entries.iter().all(|entry| entry.id != 9));
+}
+
+#[test]
 fn history_search_ranks_fuzzy_stemmed_matches_within_retention() {
     let mut entries = entries();
     entries.push(HistoryEntry {
         id: 5,
         timestamp_ms: 1_792_650_000_000,
         final_text: "Board games tonight.".into(),
+        ocr_prompt: None,
         ..entries[2].clone()
     });
     let output = history_output(
@@ -288,6 +315,7 @@ fn history_search_counts_raw_and_final_text_as_one_document() {
         id,
         timestamp_ms: NOW - id * 1_000,
         final_text: final_text.into(),
+        ocr_prompt: None,
         raw_text: raw_text.into(),
         ..template.clone()
     };

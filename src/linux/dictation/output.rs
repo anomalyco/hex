@@ -10,6 +10,7 @@ use color_eyre::Result;
 use color_eyre::eyre::eyre;
 
 use crate::control::PrintedTranscript;
+use crate::dictation::cancel::JobCancel;
 use crate::dictation::modes::output::{
     DeliveryInput, DeliveryOutcome, EMPTY_PROCESSED_ERROR, EMPTY_TRANSCRIPT_ERROR, InsertPlan,
     InsertResult, OutputAdapter, OutputTarget, PreparedTranscript, deliver, prepare_transcript,
@@ -21,7 +22,38 @@ use crate::linux::paste::LinuxPaster;
 use crate::transcription::PendingTranscription;
 use crate::transcription::remote_worker::RemoteWorker;
 
-use super::{Job, JobTranscript, OutputKind, OutputResult};
+use super::{Job, JobTranscript};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum OutputKind {
+    Dictation,
+    /// A dictation printed by `hex dictation stop --print`.
+    Printed,
+    PasteLast,
+    TypedText,
+}
+
+/// One finished output job. An empty result is either a voice prompt that
+/// asked nothing or a capture that was only the stop phrase, and the two read
+/// differently in Activity.
+pub(super) struct OutputResult {
+    pub(super) kind: OutputKind,
+    /// The submitted job this answers, if any.
+    pub(super) id: Option<u64>,
+    /// A user cancel won before delivery: no paste and no done sound.
+    pub(super) cancelled: bool,
+    /// The clip kept for History; preserved for the Retry wiring.
+    pub(super) recording: Option<crate::history::Recording>,
+    /// Where a cancelled job would have gone, for the same wiring.
+    pub(super) target: Option<crate::dictation::modes::output::OutputTarget>,
+    pub(super) audio_ms: u64,
+    pub(super) result: Result<String, String>,
+    /// Labs › Stop phrase took every word the capture heard.
+    pub(super) stop_phrase_only: bool,
+    /// Time until the transcript was ready (matches the Windows transcript
+    /// event); zero for jobs without a transcript.
+    pub(super) latency_ms: u32,
+}
 
 /// What happens to a transcript before and after it is pasted: the modes
 /// that process it and the history that keeps it. The host shares it
@@ -57,7 +89,13 @@ pub(super) fn submit_remote(
     samples: Vec<f32>,
     remote: &Mutex<Option<RemoteWorker>>,
     stop: &AtomicBool,
+    cancel: JobCancel,
 ) -> Box<dyn PendingTranscription> {
+    if cancel.is_cancelled() {
+        return Box::new(crate::transcription::FailedTranscription(
+            crate::transcription::remote_worker::CANCELLED.into(),
+        ));
+    }
     let request = match capture.request(samples, crate::dictation::attachment::FINISH_WAIT_CAP) {
         Ok(request) => request,
         Err(error) => return Box::new(crate::transcription::FailedTranscription(error)),
@@ -65,7 +103,9 @@ pub(super) fn submit_remote(
     let submitted = {
         let mut worker = remote.lock().unwrap_or_else(|error| error.into_inner());
         if stop.load(Ordering::Acquire) {
-            Err(crate::transcription::remote::failure("dictation stopped"))
+            Err(crate::transcription::remote::failure(
+                crate::transcription::remote_worker::STOPPED,
+            ))
         } else {
             if worker.is_none() {
                 let started = crate::console::shared()
@@ -81,13 +121,37 @@ pub(super) fn submit_remote(
             worker
                 .as_ref()
                 .expect("the remote worker was started")
-                .submit(request)
+                .submit_cancellable(request, cancel)
         }
     };
     match submitted {
         Ok(pending) => Box::new(pending),
         Err(error) => Box::new(crate::transcription::FailedTranscription(error)),
     }
+}
+
+/// Records a recording-stage cancel with its recovered audio. It never
+/// submits a request or starts a decode.
+pub(super) fn record_recording_cancel(
+    history: Option<&crate::history::History>,
+    flavour: crate::dictation::DictationFlavour,
+    remote: &mut Option<crate::transcription::remote::RemoteCapture>,
+    samples: Vec<f32>,
+) {
+    if !crate::labs::dictation_recovery() {
+        *remote = None;
+        return;
+    }
+    let recording = crate::history::Recording::recovery_owned(samples);
+    let audio_ms = recording
+        .as_ref()
+        .map_or(0, crate::history::Recording::audio_ms);
+    let target = OutputTarget::from_flavour(flavour, false);
+    let retry = crate::transcription::remote::RemoteCapture::retry_target_of(remote.as_ref());
+    crate::dictation::modes::output::record_cancelled(
+        history, target, audio_ms, recording, retry, None,
+    );
+    *remote = None;
 }
 
 /// Waits for one submitted dictation, prepares and delivers its transcript,
@@ -103,11 +167,14 @@ pub(super) fn process_job(
     last_dictation: &mut Option<LastDictation>,
 ) -> OutputResult {
     let Job {
+        id,
+        cancel,
+        retry,
         transcript,
         context,
         audio_ms,
         language,
-        recording,
+        mut recording,
         mut print,
         flavour,
         mut typing,
@@ -120,17 +187,64 @@ pub(super) fn process_job(
     } else {
         OutputKind::Dictation
     };
+    let target = match OutputTarget::from_flavour(flavour, kind == OutputKind::Printed) {
+        OutputTarget::Paste if salvaged => OutputTarget::CopyOnlyPaste,
+        OutputTarget::RawPaste if salvaged => OutputTarget::RawCopyOnlyPaste,
+        target => target,
+    };
     let started = Instant::now();
+    // A job cancelled while it waited never waits on a local decode (which
+    // cannot be interrupted) or submits a Console request; its ordered slot
+    // closes now so later dictations proceed.
+    if cancel.is_cancelled() {
+        if let Some(session) = typing.take() {
+            session.cancel();
+        }
+        if let Some(print) = print.take() {
+            print.send(PrintedTranscript::Cancelled);
+        }
+        if let Some(retry) = retry.clone() {
+            crate::dictation::modes::output::record_cancelled(
+                output_settings.history.as_ref(),
+                target,
+                audio_ms,
+                recording.take(),
+                retry,
+                None,
+            );
+        }
+        cancel.finish();
+        return OutputResult {
+            kind,
+            id: Some(id),
+            cancelled: true,
+            recording,
+            target: Some(target),
+            audio_ms,
+            result: Err(crate::transcription::remote_worker::CANCELLED.into()),
+            stop_phrase_only: false,
+            latency_ms: 0,
+        };
+    }
     let mut stop_phrase_only = false;
     let mut latency_ms = 0_u32;
+    // Only the transcript wait is a transcription failure; empty or
+    // processed-empty text and a failed insertion are not.
+    let mut inference_error: Option<String> = None;
     let result = (|| -> Result<String> {
         let transcript: Box<dyn PendingTranscription> = match transcript {
             JobTranscript::Local(transcript) => Box::new(transcript),
             JobTranscript::Remote { capture, samples } => {
-                submit_remote(*capture, samples, remote, stop)
+                submit_remote(*capture, samples, remote, stop, cancel.clone())
             }
         };
-        let transcribed = transcript.wait().map_err(|error| eyre!(error))?;
+        let transcribed = match transcript.wait() {
+            Ok(transcribed) => transcribed,
+            Err(error) => {
+                inference_error = Some(error.clone());
+                return Err(eyre!(error));
+            }
+        };
         let inference_ms = started.elapsed().as_millis() as u64;
         latency_ms = inference_ms.min(u64::from(u32::MAX)) as u32;
         tracing::info!(
@@ -140,18 +254,10 @@ pub(super) fn process_job(
             "transcribed Linux dictation"
         );
         let ocr_prompt = transcribed.ocr_prompt;
-        let target = match OutputTarget::from_flavour(flavour, kind == OutputKind::Printed) {
-            OutputTarget::Paste if salvaged => OutputTarget::CopyOnlyPaste,
-            OutputTarget::RawPaste if salvaged => OutputTarget::RawCopyOnlyPaste,
-            target => target,
-        };
         let text = match prepare_transcript(transcribed.text, stop_phrase.as_deref(), target) {
             PreparedTranscript::StopPhraseOnly => {
                 if let Some(session) = typing.take() {
                     session.cancel();
-                }
-                if let Some(print) = print.take() {
-                    print.send(PrintedTranscript::NoSpeech);
                 }
                 stop_phrase_only = true;
                 return Ok(String::new());
@@ -159,9 +265,6 @@ pub(super) fn process_job(
             PreparedTranscript::Empty => {
                 if let Some(session) = typing.take() {
                     session.cancel();
-                }
-                if let Some(print) = print.take() {
-                    print.send(PrintedTranscript::NoSpeech);
                 }
                 return Err(eyre!(EMPTY_TRANSCRIPT_ERROR));
             }
@@ -204,17 +307,76 @@ pub(super) fn process_job(
             audio_ms,
             inference_ms,
             started,
-            recording,
+            &mut recording,
             typing,
             context,
+            retry.clone(),
             by_shortcut,
+            &cancel,
         )
     })()
     .map_err(|error| format!("{error:#}"));
+    // A failure, an empty transcript, or a stop phrase that never reached
+    // delivery must settle against Cancel before it writes History, so a
+    // cancel that already won is reported as a cancel and one that arrives
+    // later reports TooLate.
+    let empty_transcript = matches!(
+        &result,
+        Err(error) if error.as_str() == EMPTY_TRANSCRIPT_ERROR
+    );
+    let pre_delivery = inference_error.is_some() || stop_phrase_only || empty_transcript;
+    let mut cancelled = cancel.is_cancelled();
+    let mut terminal = !pre_delivery;
+    if !cancelled && pre_delivery {
+        terminal = cancel.try_finish();
+        cancelled = cancel.is_cancelled();
+    }
+    if cancelled {
+        if let Some(print) = print.take() {
+            print.send(PrintedTranscript::Cancelled);
+        }
+        if let Some(retry) = retry.clone() {
+            crate::dictation::modes::output::record_cancelled(
+                output_settings.history.as_ref(),
+                target,
+                audio_ms,
+                recording.take(),
+                retry,
+                None,
+            );
+        }
+        cancel.finish();
+        return OutputResult {
+            kind,
+            id: Some(id),
+            cancelled: true,
+            recording,
+            target: Some(target),
+            audio_ms,
+            result: Err(crate::transcription::remote_worker::CANCELLED.into()),
+            stop_phrase_only: false,
+            latency_ms,
+        };
+    }
+    if terminal
+        && let (Some(error), Some(retry)) = (&inference_error, retry.as_ref())
+        && !crate::transcription::remote_worker::is_internal(error)
+    {
+        crate::dictation::modes::output::record_failure(
+            output_settings.history.as_ref(),
+            target,
+            audio_ms,
+            recording.take(),
+            retry.clone(),
+            error,
+        );
+    }
+    cancel.finish();
     if let Some(print) = print {
         print.send(match &result {
             Ok(text) if text.trim().is_empty() => PrintedTranscript::NoSpeech,
             Ok(text) => PrintedTranscript::Text(text.clone()),
+            Err(error) if error.as_str() == EMPTY_TRANSCRIPT_ERROR => PrintedTranscript::NoSpeech,
             Err(error) => PrintedTranscript::Failed(error.clone()),
         });
     }
@@ -225,6 +387,11 @@ pub(super) fn process_job(
     );
     OutputResult {
         kind,
+        id: Some(id),
+        cancelled: false,
+        recording,
+        target: Some(target),
+        audio_ms,
         result,
         stop_phrase_only,
         latency_ms,
@@ -332,10 +499,12 @@ impl DictationOutput {
         audio_ms: u64,
         inference_ms: u64,
         started: Instant,
-        recording: Option<crate::history::Recording>,
-        typing: Option<crate::linux::live_typing::Session>,
+        recording: &mut Option<crate::history::Recording>,
+        mut typing: Option<crate::linux::live_typing::Session>,
         context: crate::dictation::context::ContextSnapshot,
+        retry: Option<crate::history::HistoryRetry>,
         by_shortcut: bool,
+        cancel: &JobCancel,
     ) -> Result<String> {
         let processed = if target.processes() {
             let modes = self
@@ -353,6 +522,12 @@ impl DictationOutput {
         } else {
             crate::dictation::processor::Processed::unchanged(raw_text.trim())
         };
+        if !cancel.begin_delivery() {
+            if let Some(session) = typing.take() {
+                session.cancel();
+            }
+            return Err(eyre!(crate::transcription::remote_worker::CANCELLED));
+        }
         let input = DeliveryInput {
             target,
             raw_text,
@@ -365,7 +540,8 @@ impl DictationOutput {
             audio_ms,
             inference_ms,
             total_started: started,
-            recording,
+            recording: recording.take(),
+            retry,
             allow_yolo: by_shortcut,
         };
         let mut adapter = LinuxOutputAdapter {

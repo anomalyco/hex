@@ -6,6 +6,7 @@ pub(crate) mod attachment;
 pub(crate) mod audio;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod browser_page;
+pub(crate) mod cancel;
 pub(crate) mod cancel_confirm;
 pub(crate) mod caret_prompt;
 pub(crate) mod caret_text;
@@ -544,7 +545,6 @@ impl DictationClip {
 
     /// A cancel keeps neither warm pre-roll nor a live stream that may have
     /// heard beyond the physical key event. Never hand it to normal output.
-    #[cfg(all(target_os = "macos", hex_capture))]
     fn into_cancel_samples(mut self) -> Vec<f32> {
         self.samples
             .truncate(self.samples.len().saturating_sub(self.tail_samples));
@@ -1181,6 +1181,15 @@ impl DictationCapture {
 
     pub fn cancel(&mut self) {
         self.recording = None;
+    }
+
+    /// Finishes this capture at `now` for a cancel and returns the audio a
+    /// recovery History entry keeps. A short tap still discards.
+    pub fn cancel_recording(&mut self, now: CaptureInstant) -> Vec<f32> {
+        match self.finish_with_tail(now, Duration::ZERO) {
+            Finish::Transcribe(clip) => clip.into_cancel_samples(),
+            Finish::Discard => Vec::new(),
+        }
     }
 
     /// When the active recording started, without its pre-roll.

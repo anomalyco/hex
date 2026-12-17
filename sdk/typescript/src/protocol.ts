@@ -1,6 +1,7 @@
 import { HexError } from "./errors.js"
 import type {
   Capabilities,
+  DictationBackend,
   DictationLevel,
   DictationPartial,
   Health,
@@ -132,15 +133,21 @@ export const decodeCapabilities = (value: unknown): Capabilities => {
   }
 }
 
+const decodeDictationBackend = (value: unknown): DictationBackend | undefined =>
+  value === "local" || value === "console" ? value : undefined
+
 export const decodeDictationStart = (value: unknown): {
   readonly id: number
   readonly ownerToken: string
   readonly sampleRate: number
+  readonly backend: DictationBackend
 } => {
   const input = record(value)
   const id = input && number(input.id)
   const ownerToken = input && string(input.ownerToken)
   const sampleRate = input && number(input.sampleRate)
+  // Hosts older than the field always transcribed locally.
+  const backend = input && (input.backend === undefined ? "local" : decodeDictationBackend(input.backend))
   if (
     id === undefined
     || !Number.isInteger(id)
@@ -150,8 +157,9 @@ export const decodeDictationStart = (value: unknown): {
     || sampleRate === undefined
     || !Number.isInteger(sampleRate)
     || sampleRate <= 0
+    || backend === undefined
   ) return invalid("dictation start response")
-  return { id, ownerToken, sampleRate }
+  return { id, ownerToken, sampleRate, backend }
 }
 
 export const decodeDictationLevel = (value: unknown): DictationLevel => {

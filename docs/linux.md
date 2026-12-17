@@ -652,40 +652,66 @@ find accelerator for accel id`, GNOME's shortcut daemon is holding a stale
 key. Restart it with `pkill gsd-media-keys; systemctl --user start
 org.gnome.SettingsDaemon.MediaKeys.target`.
 
-`hex dictation stop --print` stops the same way, then waits up to 60 s and
-writes the transcript to stdout instead of pasting it, after the same
-processing a paste gets. Only that command waits; the listener stops
-recording at once, so a following `start` isn't blocked. No speech exits 4
-and prints nothing; a failure, cancel, or timeout prints nothing, exits 1,
-and never pastes. History keeps the text as Printed, and Paste Last skips it.
-See `docs/cli.md`.
+`hex dictation stop --print` stops the same way, then waits for the
+transcript and writes it to stdout instead of pasting it, after the same
+processing a paste gets. Hex sets no fixed deadline for that wait, so a
+Console request may take as long as the provider needs. Only that command
+waits; the listener stops recording at once, so a following `start` isn't
+blocked. No speech exits 4 and prints nothing; a failure or cancel prints
+nothing, exits 1, and never pastes. History keeps the text as Printed, and
+Paste Last skips it. See `docs/cli.md`.
+
+**Labs › Replace and recover dictations** (`labs.dictation_recovery`, CLI
+`dictation-recovery`, History group, every OS, off by default) gates
+replace-on-start, cancel-after-submit, recovery audio and History Retry, and
+holding the Cancel key while a dictation is finishing. With it off, cancelled
+recordings are discarded and cancelled or failed dictations keep neither a
+recovery entry nor a WAV (macOS's
+independent Labs › Keep cancelled words is unchanged), starting a new
+dictation does not cancel an earlier unfinished one, `hex dictation cancel`
+only stops an active recording, the Cancel key is grabbed only while
+recording, and existing recovery entries stay readable with Retry disabled.
+The commands, replace-on-start, and Cancel behavior below assume the Lab is
+on. Console's unbounded wait (no fixed overall deadline, keeping the
+15-second connect cap) and `POST /dictations` / the SDK's
+`recording.backend` remain governed by Labs › OpenCode Console, not this Lab.
 
 The commands are safe to bind anywhere, including X11 beside the grabs. They
 talk to the running Hex and never start it: without one, or while Hex is
-not listening, they print a one-line error and exit non-zero. Starting while recording,
-and stopping while idle do nothing, so key repeat is
-harmless. Start and stop bypass Hold, Toggle, and double-tap: start records,
+not listening, they print a one-line error and exit non-zero. Starting while a
+recording is already under way, and stopping while idle, do nothing, so key
+repeat is harmless. Starting while the newest previous user dictation is
+still finishing or transcribing replaces it: Hex cancels that one, which never
+pastes or resubmits and becomes a Cancelled History recovery entry, then starts a
+new recording. If its paste has already begun, that paste stands. A shortcut
+start does the same; a programmatic `/dictations` capture is never cancelled
+this way. Start and stop bypass Hold, Toggle, and double-tap: start records,
 stop finishes. A shortcut press also finishes a recording a command started.
 
 In **Tap** mode, a **Cancel** shortcut (Escape by default) throws away the
-recording: nothing is pasted or saved, and dictations already transcribing
-still finish. Hold mode has no cancel binding by default (releasing the hold
-transcribes and pastes); while Labs › Cancel in any mode
-(`labs.cancel_any_mode`, off by default) is on, the Cancel shortcut also
-discards a held or double-tap-locked recording. While the binding is active,
-Hex grabs that key on X11 only while a recording runs, so it works normally
+recording: nothing is pasted, and History keeps a recovery entry with its
+audio for a manual Retry (unless retention is Off). Hold mode has no cancel
+binding by default (releasing the hold transcribes and pastes); while Labs ›
+Cancel in any mode (`labs.cancel_any_mode`, off by default) is on, the Cancel
+shortcut also discards a held or double-tap-locked recording. It also cancels
+the newest submitted dictation before delivery, and it never starts a
+recording; a start is what replaces an unfinished previous dictation. While
+the binding is active, Hex grabs that key on X11 only while a recording runs
+or a dictation is finishing or can still be cancelled, so it works normally
 everywhere else; a modified Escape such as Ctrl+Escape grabs only that chord,
 so plain Escape still reaches the focused app. On Wayland a desktop shortcut
 would hold the key all the time, so Hex binds nothing; bind `hex dictation
 cancel` to a key in your desktop's keyboard shortcuts instead. The command
-works in any mode. On KDE, Hex removes the Cancel dictation shortcut older
-builds asked for, so its key returns to your applications.
+works in any mode and after submit, until delivery begins. On KDE, Hex removes
+the Cancel dictation shortcut older builds asked for, so its key returns to
+your applications.
 
 Shortcuts need a non-modifier key. Modifier-only shortcuts, such as Super
 alone, are not supported on Linux.
 
-On X11, Hex grabs Escape only while Annotate draws, where it stops drawing. If
-another application holds it, drawing goes on and Hex logs it once.
+Outside the Cancel binding above, on X11 Hex grabs Escape only while
+Annotate draws, where it stops drawing. If another application holds it,
+drawing goes on and Hex logs it once.
 
 Recording sounds are enabled at 50% volume by default, including when upgrading
 older settings. A start sound is queued immediately when the shortcut starts capture,
@@ -815,7 +841,7 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   **Hotwords** switch. It sends only canonical Vocabulary terms pinned at
   capture start from the active mode and shared Vocabulary; Linux has no
   Words on screen reader, so no screen terms join. It does not change Local
-  dictation or programmatic `/dictations`.
+  dictation, programmatic `/dictations`, or History Retry.
 - KDE Plasma 6.7 authorizes that KWin method only for desktop entries that
   declare `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`.
   Packaged launchers and the direct installer's

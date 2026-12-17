@@ -145,7 +145,7 @@ pub fn summarize<'a>(
     let mut per_day: HashMap<i64, u64> = HashMap::new();
     let mut profiles: HashMap<&str, Vec<u64>> = HashMap::new();
     for entry in entries {
-        if entry.cancelled {
+        if entry.is_recovery() {
             continue;
         }
         stats.dictations += 1;
@@ -354,6 +354,7 @@ mod tests {
     ) -> HistoryEntry {
         HistoryEntry {
             cancelled: false,
+            recovery: None,
             id: day,
             timestamp_ms: day * DAY + 1_000,
             kind: HistoryKind::Dictation,

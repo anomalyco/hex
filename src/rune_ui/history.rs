@@ -3,9 +3,9 @@
 //! a detail view with Copy and Delete. It shares the host's store, which the listener records into.
 //! With Labs › Keep recordings on, an entry that kept its audio can Play it
 //! through the output device and offers Transcribe again with any installed
-//! model, run on a worker; Replace keeps the earlier transcripts as versions
-//! to copy or switch back to. Every entry names the model that made its text,
-//! when it is known.
+//! model, run on a worker. Replace keeps earlier transcripts as versions to
+//! copy or switch back to, shown whenever they exist. Every entry names the
+//! model that made its text, when it is known.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -25,6 +25,7 @@ use crate::transcription::models::TranscriptionModelId;
 mod actions;
 mod audio;
 mod heatmap;
+mod recovery;
 mod selection;
 mod stats;
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -33,6 +34,7 @@ mod versions;
 
 pub(super) use self::audio::AudioCopy;
 use self::audio::copy_audio;
+pub(super) use self::recovery::Retry;
 pub(super) use self::stats::modal as stats_modal;
 use self::versions::{model_label, versions_section};
 use super::output::preview;
@@ -74,6 +76,8 @@ pub(super) struct HistoryPane {
     models: Vec<(TranscriptionModelId, std::borrow::Cow<'static, str>)>,
     /// The latest Transcribe again, for one entry.
     pub(super) again: Option<Again>,
+    /// The one manual retry of a failed or cancelled entry, if any.
+    pub(super) retry: Option<Retry>,
     /// A model chosen for Transcribe again that takes a language hint,
     /// waiting for its language and Transcribe.
     pub(super) pending: Option<Pending>,
@@ -244,6 +248,7 @@ impl HistoryPane {
         typing_wpm: u32,
     ) -> bool {
         let answered = self.poll_again();
+        let retried = recovery::poll(self, keep_audio);
         // Playback's answer returns the card to Play; it is not a reason to
         // read the stats again.
         let played = self.poll_playback();
@@ -268,7 +273,7 @@ impl HistoryPane {
             changed = true;
         }
         let Some(store) = self.store.as_ref().filter(|_| visible) else {
-            return answered || played || copied || changed;
+            return answered || retried || played || copied || changed;
         };
         let revision_changed = self.revision != Some(store.revision());
         if self.search.text != self.searched || revision_changed {
@@ -281,7 +286,7 @@ impl HistoryPane {
             self.reload_stats(stats_on);
             return true;
         }
-        answered || played || copied || changed
+        answered || retried || played || copied || changed
     }
 
     /// Takes Transcribe again's answer once its worker sends it.
@@ -340,6 +345,7 @@ impl HistoryPane {
             |id: u64, minutes: u64, kind, raw: &str, final_text: &str, app: Option<&str>| {
                 HistoryEntry {
                     cancelled: false,
+                    recovery: None,
                     id,
                     timestamp_ms: now - minutes * 60_000 - 30_000,
                     kind,
@@ -396,6 +402,12 @@ impl HistoryPane {
             typing_wpm: crate::app_settings::DEFAULT_TYPING_WPM,
             ..Self::default()
         }
+    }
+
+    /// A failed Console dictation with its saved recording, selected so the
+    /// card shows Retry and the audio-only note.
+    pub(super) fn fixture_recovery() -> Self {
+        recovery::fixture()
     }
 
     pub(super) fn fixture_empty() -> Self {
@@ -821,14 +833,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             let mut selected_above = false;
             while let Some((index, (entry, selected))) = rows.next() {
                 let id = entry.id;
-                let mut meta = tr(entry.kind.label()).to_string();
-                if entry.cancelled {
-                    meta.push_str(" · ");
-                    meta.push_str(tr("Cancelled"));
-                } else if let Some(application) = &entry.application {
-                    meta.push_str(" · ");
-                    meta.push_str(application);
-                }
                 let primary = pane.selected == Some(id);
                 let selected_below = rows.peek().is_some_and(|(_, (_, selected))| *selected);
                 list = list.child(
@@ -836,11 +840,14 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                         p,
                         Item {
                             key: format!("history-entry{id}"),
-                            title: entry.final_text.replace('\n', " "),
-                            meta,
-                            meta_ink: None,
+                            title: recovery::row_title(entry),
+                            meta: recovery::row_meta(entry),
+                            meta_ink: entry.is_recovery().then(|| p.faint()),
                             time: event_age(entry.timestamp_ms),
-                            hover: vec![copy_action(ui, p, id, true)],
+                            hover: recovery::row_copyable(entry)
+                                .then(|| copy_action(ui, p, id, true))
+                                .into_iter()
+                                .collect(),
                             selected,
                         },
                         move |row| {
@@ -1049,7 +1056,11 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if let Some(model) = model_label(entry.model.as_deref(), entry.language.as_deref()) {
         facts.push((tr("Speech model"), model, None));
     }
-    facts.push((tr("Latency"), latency, Some(timings)));
+    if (entry.total_ms > 0 || entry.inference_ms > 0)
+        && !(entry.recovery.is_some() && entry.final_text.trim().is_empty())
+    {
+        facts.push((tr("Latency"), latency, Some(timings)));
+    }
     // Labs › History actions: the same entry, cleaned beside its original.
     let changed = entry.raw_text.trim() != entry.final_text.trim();
     let comparing = crate::labs::history_actions() && changed && pane.compare == Some(id);
@@ -1057,13 +1068,18 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if comparing {
         body = body.child(actions::compare(p, entry));
     } else {
-        body = body.child(
-            text(entry.final_text.clone())
-                .key("final")
-                .font(p.k.ty.body)
-                .color(p.text())
-                .wrap(),
-        );
+        if !entry.final_text.trim().is_empty() {
+            body = body.child(
+                text(entry.final_text.clone())
+                    .key("final")
+                    .font(p.k.ty.body)
+                    .color(p.text())
+                    .wrap(),
+            );
+        }
+    }
+    if entry.recovery.is_some() {
+        body = body.child(recovery::section(ui, p, id, entry));
     }
     if changed && !comparing {
         body = body.child(
@@ -1096,10 +1112,10 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         );
     }
     body = body.child(ld::facts(p, facts));
-    if ui.settings.labs.keep_recordings && entry.has_recording() {
+    if ui.settings.labs.keep_recordings && entry.has_recording() && entry.recovery.is_none() {
         body = body.child(again_section(ui, p, id, layer));
     }
-    if ui.settings.labs.keep_recordings && !entry.versions.is_empty() {
+    if !entry.versions.is_empty() {
         body = body.child(versions_section(ui, p, entry));
     }
     if crate::labs::history_actions() && !ui.settings.dictation_processing.modes.is_empty() {
@@ -1151,7 +1167,9 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 },
             ));
         }
-        actions.push(copy_action(ui, p, id, false));
+        if recovery::row_copyable(entry) {
+            actions.push(copy_action(ui, p, id, false));
+        }
         actions.push(ld::ghost_icon(
             p,
             "history-delete",
@@ -1168,7 +1186,14 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .shrink()
         .child(ld::card_header(
-            ld::card_title(p, tr(entry.kind.label())),
+            ld::card_title(
+                p,
+                if entry.final_text.trim().is_empty() && entry.recovery.is_some() {
+                    tr("Saved recording")
+                } else {
+                    tr(entry.kind.label())
+                },
+            ),
             vec![ld::meta_text(p, &event_age(entry.timestamp_ms))],
             actions,
         ))
@@ -1430,7 +1455,6 @@ fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El
             |ui: &mut Ui, _| transcribe_pending(ui),
         ))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
