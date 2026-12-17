@@ -216,6 +216,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Show quick-access cards for still screenshots; on by default (macOS, dev builds)",
     ),
     dev(
+        "screenshots.confirm_delete",
+        Kind::Bool,
+        "Ask before moving a quick-access screenshot card to Trash; off by default (macOS, dev builds)",
+    ),
+    dev(
         "screenshots.destination",
         Kind::Choice(&["none", "markup", "pin"]),
         "Where a still screenshot opens automatically: none (default), markup, or pin (macOS, dev builds)",

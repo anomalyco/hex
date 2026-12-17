@@ -882,6 +882,13 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
                 tr_both("Auto-close screenshot cards"),
             )
             .keywords("dismiss close thumbnail auto close");
+            c.add(
+                pane,
+                "screenshot-confirm-delete",
+                quick,
+                tr_both("Confirm before deleting"),
+            )
+            .keywords("trash delete confirmation quick access");
         }
         let history = Some(tr("History"));
         c.add(
@@ -953,12 +960,14 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
             .any(|entry| entry.link == Link::Setting(Pane::Screenshots, key))
     };
     assert!(has(&ui, "screenshot-window-shortcut"));
+    assert!(has(&ui, "screenshot-confirm-delete"));
     assert!(has(&ui, "screenshot-history-enabled"));
     assert!(!has(&ui, "screenshot-history-days"));
     ui.settings.screenshots.history_enabled = true;
     assert!(has(&ui, "screenshot-history-days"));
     ui.settings.screenshots.copy_only = true;
     assert!(!has(&ui, "screenshot-history-enabled"));
+    assert!(!has(&ui, "screenshot-confirm-delete"));
     assert!(!has(&ui, "screenshot-destination"));
     ui.settings.labs.screenshots = false;
     assert!(!has(&ui, "screenshot-area-shortcut"));

@@ -3,6 +3,8 @@
 //! overlay's poll feed it.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rune::Tx;
 
@@ -237,8 +239,13 @@ fn it_anticipates_then_grips_without_overshooting_and_the_bin_follows_through() 
 }
 
 fn dragging() -> (Cards, u64, [f32; 4]) {
+    dragging_with_confirm(true)
+}
+
+fn dragging_with_confirm(confirm_delete: bool) -> (Cards, u64, [f32; 4]) {
     trash_zone::clear();
     let mut cards = Cards::still(vec![shot([800, 600]), shot([1440, 900])], SCREEN, None);
+    cards.confirm_delete = confirm_delete;
     let id = cards.cards[1].id;
     cards.drag_began_with(id, &mut Tx::default(), true);
     let zone = cards.trash.zone();
@@ -306,7 +313,8 @@ fn a_drop_swallows_the_card_into_the_bin_and_the_zone_gulps_then_leaves() {
     assert_eq!(taken, id);
     cards.swallow(taken, from, &mut tx);
     assert!(cards.get(id).is_some() && cards.dragging.is_none());
-    assert_eq!(cards.deletion.unwrap().id, id);
+    let deletion = cards.deletion.unwrap();
+    assert!(deletion.id == id && deletion.confirming && !deletion.pending);
     assert!(cards.closed.is_empty());
     assert_eq!(
         cards.cards.len(),
@@ -430,6 +438,100 @@ fn drag_end_before_swallow_never_flashes_card_and_second_drag_preserves_first_gh
     let (_, from0) = trash_zone::take(trash_zone::center(zone), &path0).unwrap();
     cards.swallow(id0, from0, &mut tx);
     assert_eq!(cards.trash.ghosts().count(), 2);
+}
+
+/// A drag-to-trash drop follows confirm_delete: off deletes at once and
+/// waits for the result, while on keeps the existing dialog first.
+#[test]
+fn drop_delete_follows_confirm_delete_and_handles_success_and_failure() {
+    let mut tx = Tx::default();
+
+    // Confirm off, success: one immediate delete, card waits then leaves.
+    let (mut cards, id, zone) = dragging_with_confirm(false);
+    let path = cards.get(id).unwrap().shot.path.clone();
+    let (taken, from) = trash_zone::take(trash_zone::center(zone), &path).unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    cards.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    cards.swallow(taken, from, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let deletion = cards.deletion.expect("pending delete");
+    assert!(deletion.id == id && deletion.pending && !deletion.confirming);
+    assert!(cards.dragging.is_none());
+    assert!(cards.get(id).is_some());
+    cards.ask_delete(id, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "duplicate drop ignored");
+    cards.deleted(id, true, &mut tx);
+    assert!(cards.get(id).is_none() && cards.deletion.is_none());
+    assert!(cards.closed.iter().all(|card| card.id != id));
+
+    // Confirm off, worker failure: the card returns to view with the note.
+    let (mut cards, id, zone) = dragging_with_confirm(false);
+    let path = cards.get(id).unwrap().shot.path.clone();
+    let (taken, from) = trash_zone::take(trash_zone::center(zone), &path).unwrap();
+    cards.delete_with = Some(Box::new(|_| true));
+    cards.swallow(taken, from, &mut tx);
+    assert!(cards.deletion.unwrap().pending);
+    assert!(cards.trash.swallowing());
+    cards.deleted(id, false, &mut tx);
+    assert!(cards.deletion.is_none());
+    assert!(cards.get(id).is_some());
+    assert_eq!(
+        cards
+            .get(id)
+            .unwrap()
+            .note
+            .as_ref()
+            .map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+    assert!(cards.dragging.is_none());
+    assert!(!cards.trash.swallowing(), "failed delete drops its ghost");
+
+    // Confirm off, launch failure: the card stays with the note.
+    let (mut cards, id, zone) = dragging_with_confirm(false);
+    let path = cards.get(id).unwrap().shot.path.clone();
+    let (taken, from) = trash_zone::take(trash_zone::center(zone), &path).unwrap();
+    cards.delete_with = Some(Box::new(|_| false));
+    cards.swallow(taken, from, &mut tx);
+    assert!(cards.deletion.is_none());
+    assert!(cards.get(id).is_some());
+    assert_eq!(
+        cards
+            .get(id)
+            .unwrap()
+            .note
+            .as_ref()
+            .map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+    assert!(cards.dragging.is_none());
+    assert!(!cards.trash.swallowing());
+
+    // Confirm on: the drop still waits for the confirmation dialog.
+    let (mut cards, id, zone) = dragging_with_confirm(true);
+    let path = cards.get(id).unwrap().shot.path.clone();
+    let (taken, from) = trash_zone::take(trash_zone::center(zone), &path).unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    cards.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    cards.swallow(taken, from, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    let deletion = cards.deletion.unwrap();
+    assert!(deletion.id == id && deletion.confirming && !deletion.pending);
+    assert!(cards.dragging.is_none());
+    assert!(cards.get(id).is_some());
+    cards.confirm_delete_file(id, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(cards.deletion.unwrap().pending);
+    cards.deleted(id, true, &mut tx);
+    assert!(cards.get(id).is_none());
 }
 
 #[test]

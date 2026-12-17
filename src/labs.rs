@@ -1357,6 +1357,7 @@ mod tests {
             "screenshots.save_file",
             "screenshots.copy_file",
             "screenshots.quick_access",
+            "screenshots.confirm_delete",
             "screenshots.destination",
         ] {
             assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));

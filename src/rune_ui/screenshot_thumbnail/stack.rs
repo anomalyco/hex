@@ -138,8 +138,16 @@ impl Cards {
         tx.wake_after(std::time::Duration::ZERO);
     }
 
+    /// Reads the live screenshot settings that shape the running stack, so a
+    /// saved choice reaches an overlay that is already open or reused.
+    pub(super) fn sync_settings(&mut self) {
+        let settings = crate::app_settings::screenshot_settings();
+        self.confirm_delete = settings.confirm_delete;
+        self.layout.corner = settings.stack_corner;
+    }
+
     pub(super) fn position(&mut self, id: Option<u32>, size: (f32, f32)) {
-        self.layout.corner = crate::app_settings::screenshot_settings().stack_corner;
+        self.sync_settings();
         #[cfg(target_os = "macos")]
         if let Some(display) = resolve_display(id) {
             let [x, y, w, h] = display.frame;

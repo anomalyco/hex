@@ -15,6 +15,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     assert_eq!(missing.window_hotkey, fresh.window_hotkey);
     assert_eq!(missing.screen_hotkey, fresh.screen_hotkey);
     assert_eq!(missing.history_hotkey, fresh.history_hotkey);
+    assert!(!missing.confirm_delete);
     if dev_mac_defaults() {
         assert!(missing.area_hotkey.is_some());
         assert!(missing.window_hotkey.is_some());
@@ -54,6 +55,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     assert_eq!(saved.window_hotkey, fresh.window_hotkey);
     assert_eq!(saved.screen_hotkey, fresh.screen_hotkey);
     assert_eq!(saved.history_hotkey, fresh.history_hotkey);
+    assert!(!saved.confirm_delete);
 
     // Explicit null Off wins over fresh defaults on every build.
     let explicit_off: ScreenshotSettings = serde_json::from_str(

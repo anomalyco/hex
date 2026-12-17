@@ -224,6 +224,7 @@ define_features! {
         "screenshots.save_file",
         "screenshots.copy_file",
         "screenshots.quick_access",
+        "screenshots.confirm_delete",
         "screenshots.destination"
     ];
     ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [

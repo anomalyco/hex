@@ -211,6 +211,7 @@ fn system_reduced_motion() -> bool {
 pub(crate) fn reconcile_stack() {
     if let Some(handle) = CARDS.get() {
         handle.update(|s, tx| {
+            s.sync_settings();
             if s.cards.is_empty() {
                 return;
             }

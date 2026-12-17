@@ -138,6 +138,11 @@ impl Trash {
             .map(|s| (s.id, &s.image, s.flight.rect(), s.fade.x.clamp(0.0, 1.0)))
     }
 
+    /// Drops a card's in-flight picture after its delete failed.
+    pub(super) fn cancel_swallow(&mut self, id: u64) {
+        self.swallows.retain(|s| s.id != id);
+    }
+
     #[cfg(test)]
     pub(super) fn ghost(&self) -> Option<(&rune::Image, [f32; 4], f32)> {
         self.swallows
@@ -281,7 +286,8 @@ impl Cards {
     }
 
     /// The zone takes card `id`, let go over it with its drag picture at
-    /// `from`. Only the drag picture leaves; the card awaits confirmation.
+    /// `from`. Only the drag picture leaves; the card awaits confirmation or
+    /// the delete result.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(super) fn swallow(&mut self, id: u64, from: [f32; 4], tx: &mut Tx) {
         trash_zone::finish_swallow(id);
