@@ -404,14 +404,25 @@ mod tests {
             only_call_app(&[microphone("us.zoom.xos", "zoom.us")]),
             Some(("us.zoom.xos".into(), "Zoom".into()))
         );
-        // Slack's audio helper folds to the app that owns the huddle.
+        // Slack's audio helper and Blood Slack fold to the same huddle app.
         assert_eq!(
             only_call_app(&[
                 microphone("com.tinyspeck.slackmacgap.helper", "Slack Helper"),
                 microphone("com.tinyspeck.slackmacgap", "Slack"),
+                microphone("anomaly.blood-slack", "Blood Slack"),
             ]),
             Some(("com.tinyspeck.slackmacgap".into(), "Slack huddle".into()))
         );
+        // Switching from Slack to Blood Slack mid-huddle keeps the call present.
+        let switched = watched_pass(
+            "com.tinyspeck.slackmacgap",
+            false,
+            true,
+            &Ok(vec![microphone("anomaly.blood-slack", "Blood Slack")]),
+            |_| false,
+        );
+        assert!(switched.present);
+        assert!(switched.on_microphone);
         // Two calls Hex can't tell apart: neither is watched.
         assert_eq!(
             only_call_app(&[
