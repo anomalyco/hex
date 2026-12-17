@@ -1076,6 +1076,27 @@ mod tests {
     }
 
     #[test]
+    fn the_remote_transcription_lab_is_a_models_lab_on_every_os_off_by_default() {
+        let feature = Feature::RemoteTranscription;
+        assert_eq!(feature.name(), "remote-transcription");
+        assert_eq!(feature.settings_key(), "labs.remote_transcription");
+        assert_eq!(feature.title(), "Transcribe with OpenCode");
+        assert_eq!(feature.group(), Group::Models);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(
+            feature.lock(),
+            Some(crate::policy::Lock::OpenCodeProcessing)
+        );
+        let settings = AppSettings::default();
+        assert!(!feature.on(&settings));
+        assert_eq!(settings.remote.kind, None);
+        assert!(settings.remote.model.is_empty());
+        assert_eq!(Feature::for_settings_key("remote.kind"), Some(feature));
+        assert_eq!(Feature::for_settings_key("remote.model"), Some(feature));
+    }
+
+    #[test]
     fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
         let feature = Feature::MeetingLifecycleEvents;
         assert_eq!(feature.name(), "meeting-lifecycle-events");

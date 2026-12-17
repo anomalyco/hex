@@ -28,6 +28,7 @@ pub(crate) mod local_transcriber;
 pub(crate) mod model_benchmarks;
 pub(crate) mod model_details;
 pub(crate) mod models;
+pub(crate) mod opencode_remote;
 pub(crate) mod other_model;
 pub(crate) mod pause_segmenter;
 pub(crate) mod pieces;

@@ -295,6 +295,8 @@ pub enum Source {
     /// with the final tail chunk at release.
     Chunked,
     Offline,
+    /// Transcribed remotely through the running OpenCode service.
+    OpenCode,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
 }
@@ -305,6 +307,7 @@ impl Source {
             Self::Stream => "stream",
             Self::Chunked => "chunked",
             Self::Offline => "offline",
+            Self::OpenCode => "opencode",
             Self::Fallback(_) => "fallback",
         }
     }

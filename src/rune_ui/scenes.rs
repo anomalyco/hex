@@ -9,7 +9,10 @@ mod knobs_preview;
 mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
-use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
+use lab_fixtures::{
+    auto_languages, backup_microphone_lab, labs_with_some_on, remote_transcription_lab,
+    remote_transcription_lab_offline,
+};
 use lab_fixtures::{settings_current, settings_ready, settings_window};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
@@ -1184,6 +1187,11 @@ pub(super) const SCENES: &[Scene] = &[
     // Labs › Backup microphone's card while on, with a backup chosen, and
     // again with its menu open.
     ("mac-labs-backup-microphone", backup_microphone_lab),
+    ("mac-labs-remote-transcription", remote_transcription_lab),
+    (
+        "mac-labs-remote-transcription-offline",
+        remote_transcription_lab_offline,
+    ),
     ("mac-labs-backup-microphone-picker", |ui| {
         backup_microphone_lab(ui);
         ui.open = Some(Menu::Pick("backup-microphone"));

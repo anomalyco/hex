@@ -12,6 +12,7 @@ mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
 mod keys;
+pub(super) mod opencode_transcription;
 #[cfg(hex_capture)]
 pub(super) mod recording;
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -127,6 +128,7 @@ pub(super) enum Tab {
 pub(super) struct Store {
     #[cfg(hex_capture)]
     recording: recording::State,
+    pub(super) remote_transcription: opencode_transcription::State,
     pub(super) search: TextEdit,
     pub(super) tab: Tab,
     /// The chip selected: only this group's labs show.
@@ -1043,6 +1045,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             ..ultra
         }
     });
+    // Sends finished dictations to the user's running OpenCode service when
+    // on. The newest Models lab, so it sits last in its group.
+    rows.push(row(Feature::RemoteTranscription, Some(&GLOBE)));
     if caps.share_shortcut {
         rows.push(row(Feature::ShareShortcut, Some(&KEYBOARD)));
     }
@@ -1174,6 +1179,15 @@ fn flip(ui: &mut Ui, lab: Lab) {
         Feature::KeyboardModelSwitching => ui.open = None,
         // The card's duration menu closes when its lab does.
         Feature::KeepMicrophoneOpen => ui.open = None,
+        Feature::RemoteTranscription => {
+            ui.open = None;
+            if on && ui.settings.remote.kind.is_none() {
+                ui.update(|settings| {
+                    settings.remote.kind =
+                        Some(crate::app_settings::REMOTE_KIND_OPENCODE.to_owned());
+                });
+            }
+        }
         // Its application picker closes with it.
         Feature::YoloMode => {
             if ui.modes.picker_target == super::modes::PickerTarget::YoloMode {
@@ -1249,6 +1263,9 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         ),
         Lab::Feature(Feature::YoloMode) => Some(yolo_mode::body(ui, p, layer)),
         Lab::Feature(Feature::BackupMicrophone) => Some(backup_microphone::body(ui, p, layer)),
+        Lab::Feature(Feature::RemoteTranscription) => {
+            Some(opencode_transcription::body(ui, p, layer))
+        }
         Lab::Feature(Feature::CapsLockDictation) => Some(
             row()
                 .key("caps-lock-light-row")

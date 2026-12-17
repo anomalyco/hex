@@ -17,9 +17,10 @@ use crate::desktop::events::{
 };
 use crate::dictation::service::{DictationQueue, Effect, MICROPHONE_LOST, ServiceDictations};
 use crate::dictation::{DictationCapture, Finish, POST_RELEASE_TAIL, ReleaseWait};
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::local_transcriber::LocalTranscriber;
 use crate::transcription::models::TranscriptionSelection;
+use crate::transcription::opencode_remote::DictationTranscript;
 use crate::windows::input::WindowsHotkey;
 use crate::windows::input::{HotkeyAction, WindowsHotkeyMonitor};
 use crate::windows::paste::WindowsPaster;
@@ -63,7 +64,7 @@ pub fn wake() {
 
 struct Job {
     context: crate::windows::context::PendingContext,
-    transcript: PendingTranscript,
+    transcript: DictationTranscript,
     audio_ms: u64,
     /// The language the model was asked for at submission.
     language: String,
@@ -350,6 +351,8 @@ pub fn run(
     let worker_paste_with_shift = paste_with_shift.clone();
     let worker_activity = hotkey.activity.clone();
     let capture_modes = mode_runtime.clone();
+    let output_stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = output_stop.clone();
     let worker = thread::Builder::new()
         .name("windows-dictation-output".into())
         .spawn(move || {
@@ -363,6 +366,7 @@ pub fn run(
                         &last_dictation,
                         &mode_runtime,
                         transformations.as_ref(),
+                        &worker_stop,
                     ),
                     OutputJob::PasteLast => process_paste_last(&mut paster, &last_dictation),
                 };
@@ -1265,6 +1269,7 @@ pub fn run(
     emit_state(&mut events, VoiceState::Stopping, &device_label)?;
     drop(hotkey);
     drop(input);
+    output_stop.store(true, Ordering::Release);
     drop(jobs);
     // Accepted jobs still wait on the engine, so it stops after them.
     if worker.join().is_err() {

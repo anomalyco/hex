@@ -27,6 +27,7 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod remote;
 mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
@@ -52,23 +53,9 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
-#[allow(unused_imports)]
-#[cfg(test)]
-pub use screenshots::SCREENSHOT_HISTORY_DAYS;
+pub use remote::*;
 #[cfg_attr(any(not(test), not(target_os = "macos")), allow(unused_imports))]
-pub use screenshots::{
-    ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, SCREENSHOT_TIMER_SECONDS,
-    ScreenshotCorner, ScreenshotDestination, ScreenshotFormat, ScreenshotSettings,
-    ScreenshotToolbar, screen_recording_on, screenshot_annotate_hotkey, screenshot_area_hotkey,
-    screenshot_history_hotkey, screenshot_hotkey, screenshot_record_hotkey,
-    screenshot_screen_hotkey, screenshot_settings, screenshot_text_hotkey,
-    screenshot_window_hotkey,
-};
-#[cfg(target_os = "macos")]
-pub use screenshots::{
-    pending_screenshot_choices, queue_screenshot_choice, settle_screenshot_choices,
-};
+pub use screenshots::*;
 pub use slots::{HotkeySlot, ShortcutRefusal, ShortcutValidationError, validate_shortcut};
 pub use typing_speed::{
     DEFAULT_TYPING_WPM, MAX_TYPING_WPM, MIN_TYPING_WPM, clamp as clamp_typing_wpm,
@@ -422,6 +409,8 @@ pub struct AppSettings {
     pub experimental: ExperimentalSettings,
     /// The Labs features' own switches (`crate::labs`).
     pub labs: LabsSettings,
+    /// Remote dictation transcription settings (Labs › Transcribe with OpenCode).
+    pub remote: RemoteSettings,
     /// Labs › Screenshots' and screen recording's shortcuts, folder and
     /// delivery choices on macOS, Windows and Linux.
     pub screenshots: ScreenshotSettings,
@@ -571,6 +560,7 @@ impl Default for AppSettings {
             capture_from_other_build: None,
             experimental: ExperimentalSettings::default(),
             labs: LabsSettings::default(),
+            remote: RemoteSettings::default(),
             screenshots: ScreenshotSettings::default(),
             enable_on_launch: true,
             paste_with_shift: false,
@@ -913,6 +903,7 @@ impl AppSettings {
         );
         MEETINGS_ENABLED.store(self.meetings.available(), Ordering::Release);
         crate::meeting::watcher::wake();
+        remote::apply_remote(&self.remote);
         crate::labs::apply(&self.labs);
         #[cfg(target_os = "macos")]
         crate::translate::configure(self);

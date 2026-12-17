@@ -20,11 +20,12 @@ use crate::history::History;
 #[cfg(test)]
 use crate::history::HistoryKind;
 use crate::paste::{PasteMode, Paster};
-use crate::transcription::WarmTranscriber;
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
-use crate::transcription::gguf_session::{OfflineGgufSession, output_truncated};
-use crate::transcription::models::{
-    TranscriptionModelId, TranscriptionSelection, model_path, validate,
+use crate::transcription::{
+    WarmTranscriber,
+    engine::TranscriptionEngine,
+    gguf_session::{OfflineGgufSession, output_truncated},
+    models::{TranscriptionModelId, TranscriptionSelection, model_path, validate},
+    opencode_remote::DictationTranscript,
 };
 
 pub struct Parakeet {
@@ -91,7 +92,7 @@ struct InferenceJob {
     job_id: DictationJobId,
     control: Arc<JobControl>,
     submitted_at: Instant,
-    transcript: PendingTranscript,
+    transcript: DictationTranscript,
     audio_ms: u64,
     prepare_ms: u128,
     target: TranscriptionTarget,
@@ -239,6 +240,7 @@ pub struct DictationWorker {
     events: Receiver<WorkerEvent>,
     event_sender: WakingSender<WorkerEvent>,
     state: Arc<Mutex<WorkerState>>,
+    shutdown: Arc<AtomicBool>,
     inference_worker: Option<thread::JoinHandle<()>>,
     processor_workers: Vec<thread::JoinHandle<()>>,
     output_worker: Option<thread::JoinHandle<()>>,
@@ -347,10 +349,13 @@ impl DictationWorker {
             })
             .collect();
 
+        let shutdown = Arc::new(AtomicBool::new(false));
         let inference_worker = thread::spawn({
-            let output = output_jobs.clone();
-            let events = event_sender.clone();
-            move || run_inference_worker(inference_receiver, &processor_jobs, &output, &events)
+            let (output, events, stop) =
+                (output_jobs.clone(), event_sender.clone(), shutdown.clone());
+            move || {
+                run_inference_worker(inference_receiver, &processor_jobs, &output, &events, &stop)
+            }
         });
 
         Self {
@@ -360,6 +365,7 @@ impl DictationWorker {
             events,
             event_sender,
             state,
+            shutdown,
             inference_worker: Some(inference_worker),
             processor_workers,
             output_worker: Some(output_worker),
@@ -538,9 +544,13 @@ impl DictationWorker {
             })
             .map_err(|error| error.to_string())
         });
-        let transcript = engine
-            .finish_with_chunks(stream, pause_chunks, samples, offline)
-            .map_err(|_| "dictation worker is unavailable")?;
+        let transcript = DictationTranscript::submit(
+            engine,
+            target.inserts(),
+            (stream, pause_chunks, samples),
+            &language,
+            offline,
+        )?;
         let (recording, paste_audio) = match copied {
             Some(audio) => {
                 if retain_audio {
@@ -723,7 +733,7 @@ impl DictationWorker {
     }
 
     fn shutdown(&mut self) {
-        // Accepted jobs still finish: the inference worker drains its queue.
+        self.shutdown.store(true, Ordering::Release);
         self.inference_jobs.take();
         join_worker(self.inference_worker.take(), "dictation inference");
         for worker in self.processor_workers.drain(..) {
@@ -939,6 +949,7 @@ fn run_inference_worker(
     processor_jobs: &SyncSender<ProcessorJob>,
     output: &SyncSender<OutputJob>,
     events: &WakingSender<WorkerEvent>,
+    shutdown: &AtomicBool,
 ) {
     while let Ok(mut job) = jobs.recv() {
         let _busy = DictationInference::begin();
@@ -950,7 +961,7 @@ fn run_inference_worker(
         let queue_ms = total_started.elapsed().as_millis();
         let inference_started = Instant::now();
         let audio_ms = job.audio_ms;
-        let result = job.transcript.wait().map(|transcribed| {
+        let result = job.transcript.wait(shutdown).map(|transcribed| {
             tracing::info!(
                 source = transcribed.source.label(),
                 finish_ms = transcribed.finish_ms,
@@ -2024,6 +2035,7 @@ mod tests {
             output_jobs: Some(output_sender),
             events,
             event_sender,
+            shutdown: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(WorkerState {
                 next_sequence: 1,
                 jobs: BTreeSet::from([DictationJobId(0)]),

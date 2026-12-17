@@ -87,6 +87,16 @@ catalog request's directory header. Existing saved selections whose catalog and
 upstream IDs match need no migration. Previously broken alias selections can be
 fixed by reselecting the model; Hex does not guess an ID migration.
 
+With Labs › Transcribe with OpenCode (`labs.remote_transcription`, `remote.kind`
+set to `"opencode"`, and `remote.model` set to `providerID/id`), Settings reads
+`GET /api/model?types=transcription` (supporting both `{"data":[...]}` and bare
+arrays, skipping `enabled: false`) with `x-opencode-directory`, and finished
+dictation clips up to 5 minutes are sent in memory as 16 kHz mono 16-bit PCM WAV
+to `POST /api/experimental/generate/transcription` (stateless, no directory
+header) with a 1.5 s connect timeout and an overall deadline of 20 s plus clip
+duration capped at 90 s. Any failure, non-200 status (including payment or quota
+errors), empty transcript, or timeout falls back to the on-device model.
+
 ## Updating The Baseline
 
 Pin an exact CLI version and source commit for isolated release-validation runs,

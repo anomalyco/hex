@@ -27,8 +27,9 @@ use crate::linux::input::{
 };
 use crate::linux::paste::LinuxPaster;
 use crate::linux::rune_hud::LinuxIndicator;
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::local_transcriber::LocalTranscriber;
+use crate::transcription::opencode_remote::DictationTranscript;
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -53,7 +54,7 @@ use shortcuts::{reregister, shortcuts};
 use typing::CaptureTyping;
 
 struct Job {
-    transcript: PendingTranscript,
+    transcript: DictationTranscript,
     context: crate::linux::context::PendingContext,
     audio_ms: u64,
     /// The language the model was asked for at submission.
@@ -259,7 +260,10 @@ pub(crate) fn run(
             let mut stop_phrase_only = false;
             let mut latency_ms = 0_u32;
             let result = (|| -> Result<String> {
-                let transcribed = job.transcript.wait().map_err(|error| eyre!(error))?;
+                let transcribed = job
+                    .transcript
+                    .wait(&worker_stop)
+                    .map_err(|error| eyre!(error))?;
                 let inference_ms = started.elapsed().as_millis() as u64;
                 latency_ms = inference_ms.min(u64::from(u32::MAX)) as u32;
                 tracing::info!(
@@ -1556,6 +1560,7 @@ mod tests {
     #[test]
     fn submit_capture_reports_when_a_clip_is_digital_silence() {
         let (engine, _commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut capture = DictationCapture::new(16_000);
@@ -1700,6 +1705,7 @@ mod tests {
     #[test]
     fn a_release_finishes_its_stream_with_the_complete_clip() {
         let (engine, commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut capture = DictationCapture::new(16_000);
@@ -1766,6 +1772,7 @@ mod tests {
     #[test]
     fn a_microphone_lost_mid_hold_keeps_the_audio_heard_before_it() {
         let (engine, _commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut pending = 0;
@@ -1813,6 +1820,7 @@ mod tests {
     #[test]
     fn escape_and_short_taps_cancel_the_stream_and_submit_nothing() {
         let (engine, commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut pending = 0;
@@ -1867,6 +1875,7 @@ mod tests {
     #[test]
     fn a_model_that_cannot_stream_transcribes_the_whole_clip_after_release() {
         let (engine, commands) = TranscriptionEngine::for_test_without_streaming();
+        let engine = Arc::new(engine);
         let (mut events, path) = event_log();
         let (jobs, queued) = mpsc::sync_channel(2);
         let mut capture = DictationCapture::new(16_000);

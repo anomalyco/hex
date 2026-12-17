@@ -449,6 +449,16 @@ pub fn apply(
         _ if name.starts_with("screenshots.") => {
             outputs::check(name, &candidate.screenshots)?;
         }
+        "remote.model" => {
+            let trimmed = candidate.remote.model.trim().to_owned();
+            if !trimmed.is_empty() && crate::app_settings::parse_model_key(&trimmed).is_none() {
+                return Err(invalid(
+                    name,
+                    "expected a provider/model identifier, or empty to clear",
+                ));
+            }
+            candidate.remote.model = trimmed;
+        }
         "show_dock_icon" => effects.push(Effect::DockIcon),
         "updates.channel" => effects.push(Effect::CheckForUpdates),
         _ => {}
@@ -1811,6 +1821,51 @@ mod tests {
             get(&change.settings, "labs.signature_text").unwrap()[0].value,
             Value::String(String::new())
         );
+    }
+
+    #[test]
+    fn remote_transcription_settings_validate_and_preserve_unknown_kind() {
+        let change = apply(
+            &AppSettings::default(),
+            "labs.remote_transcription",
+            "on",
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.labs.remote_transcription);
+        let change = apply(&change.settings, "remote.kind", "opencode", &rules()).unwrap();
+        assert_eq!(change.settings.remote.kind.as_deref(), Some("opencode"));
+        let change = apply(
+            &change.settings,
+            "remote.model",
+            "  opencode/whisper-large-v3-turbo ",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.remote.model,
+            "opencode/whisper-large-v3-turbo"
+        );
+        assert_eq!(
+            change.settings.remote.opencode_model(),
+            Some("opencode/whisper-large-v3-turbo")
+        );
+        let bad = apply(&change.settings, "remote.model", "no-slash", &rules()).unwrap_err();
+        assert_eq!(bad.code, "invalid-value");
+        let cleared = apply(&change.settings, "remote.model", "", &rules()).unwrap();
+        assert!(cleared.settings.remote.model.is_empty());
+        assert_eq!(cleared.settings.remote.opencode_model(), None);
+
+        // An unknown remote.kind saved in settings.json survives load/save
+        // and reads as unconfigured at runtime.
+        let future: crate::app_settings::RemoteSettings =
+            serde_json::from_str(r#"{"kind":"lan-hex","model":"opencode/whisper-large-v3-turbo"}"#)
+                .unwrap();
+        assert_eq!(future.kind.as_deref(), Some("lan-hex"));
+        assert_eq!(future.opencode_model(), None);
+        assert!(!future.is_configured());
+        let saved = serde_json::to_value(&future).unwrap();
+        assert_eq!(saved["kind"], "lan-hex");
     }
 
     #[test]

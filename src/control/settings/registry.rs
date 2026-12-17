@@ -1279,6 +1279,21 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Choice(&["stable", "dev"]),
         "Update channel; none follows the build (dev builds use dev, others stable)",
     ),
+    key(
+        "labs.remote_transcription",
+        Kind::Bool,
+        "Labs: send finished dictations (not on-device) to the configured remote server (remote.kind and remote.model), billed to your OpenCode balance; falls back to on-device",
+    ),
+    optional(
+        "remote.kind",
+        Kind::Choice(crate::app_settings::REMOTE_KINDS),
+        "Remote transcription server kind for labs.remote_transcription (opencode, or none)",
+    ),
+    key(
+        "remote.model",
+        Kind::Text,
+        "Remote transcription model (providerID/id) for labs.remote_transcription; empty does nothing",
+    ),
 ];
 
 #[cfg(target_os = "macos")]
