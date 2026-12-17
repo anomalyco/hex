@@ -326,6 +326,15 @@ fn timed_out(limit: Duration) -> String {
     format!("timed out after {} ms", limit.as_millis())
 }
 
+/// Whether `error` is a script running past its time limit rather than
+/// failing on its own.
+pub fn is_timeout(error: &str) -> bool {
+    error
+        .strip_prefix("timed out after ")
+        .and_then(|rest| rest.strip_suffix(" ms"))
+        .is_some_and(|ms| ms.parse::<u64>().is_ok())
+}
+
 /// Resolves and loads modules for one workspace: `@hex/commands`, and files
 /// inside the workspace by relative path. Module names are paths relative to
 /// the workspace, so errors read `hex.config.ts:12:5`.
