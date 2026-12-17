@@ -1715,6 +1715,20 @@ mod tests {
             Some("com.tinyspeck.slackmacgap")
         );
 
+        let blood_slack = ActiveMicrophoneApplication {
+            pid: 31808,
+            bundle_id: "anomaly.blood-slack".into(),
+            name: "Blood Slack".into(),
+        };
+        let blood_huddle =
+            candidate_from_microphone(&blood_slack, &ContextSnapshot::default()).unwrap();
+        assert_eq!(blood_huddle.source, MeetingSource::SlackHuddle);
+        assert_eq!(
+            blood_huddle.application.as_deref(),
+            Some("com.tinyspeck.slackmacgap")
+        );
+        assert_eq!(blood_huddle.application_name.as_deref(), Some("Slack"));
+
         let zoom_helper = ActiveMicrophoneApplication {
             pid: 9010,
             bundle_id: "us.zoom.CptHost".into(),
