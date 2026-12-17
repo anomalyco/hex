@@ -118,14 +118,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../resources
       ../assets
       ../packaging
-      # The Annotate skill the CLI reads into its instructions.
+      # The skills Hex embeds: hex-annotate, which the CLI reads into its
+      # instructions, and the general hex skill (skills/hex/SKILL.md), which
+      # src/agent_install.rs installs.
       ../skills
       # The iOS cleaner's instructions and Core ML loader, compared by tests.
       ../ios/HEXMobile/TranscriptCleanup.swift
       ../ios/HEXMobile/CleanupV3/CleanupV3Engine.swift
       # The Labs registry's published copy: a Rust test compares it to the registry.
       ../site/src/labs.json
-      # The general Hex agent skill embedded by src/agent_install.rs.
+      # The site's copy of skills/hex/SKILL.md, compared by a Rust test.
       ../site/public/skill.md
       # Third-party model and component notices: verified by Rust tests and shipped with the package.
       ../THIRD_PARTY_NOTICES.md
