@@ -365,6 +365,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_never_follows_symlinks_or_touches_export_targets() {
         use std::os::unix::fs::symlink;
