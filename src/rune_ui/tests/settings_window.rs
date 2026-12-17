@@ -332,7 +332,17 @@ fn system_text_scale_zooms_the_window_and_keeps_panes_unclipped() {
             let mut rt = runtime(scene, true, PANE_SIZE);
             rt.set_system_text_scale(scale);
             settle(&mut rt);
-            let dialog = element(&rt, dialog_key).rect;
+            let suffix = format!("/{dialog_key}");
+            let dialog = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.role == "dialog"
+                        && (e.key.as_deref() == Some(dialog_key) || e.path.ends_with(&suffix))
+                })
+                .unwrap_or_else(|| panic!("no dialog {dialog_key} in {scene}"))
+                .rect;
             assert!(
                 dialog[0] >= MODAL.margin - 1.0
                     && dialog[0] + dialog[2] <= view_w - MODAL.margin + 1.0
