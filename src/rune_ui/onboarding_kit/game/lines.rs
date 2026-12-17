@@ -421,7 +421,7 @@ pub(super) const THEMES: [Theme; 9] = [
                 "review",
                 "Frank",
                 "#hex",
-                "the PR is reviewing us now. I got changes requested",
+                "the PR is reviewing us now. changes requested",
             ),
             &Take {
                 updates: &[(0.3, "Fair,"), (0.5, "Fair, honestly.")],
