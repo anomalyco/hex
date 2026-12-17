@@ -87,6 +87,7 @@ flate2 = "1.1.10"
 fs2 = "0.4.3"
 getrandom = "0.4.3"
 hound = "3.5.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 libc = "0.2.191"
 oxc_allocator = "0.156.0"
 oxc_ast = "0.156.0"

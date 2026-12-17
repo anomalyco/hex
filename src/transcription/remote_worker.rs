@@ -253,6 +253,7 @@ mod tests {
         Transcribed {
             model: None,
             text: request.samples[0].to_string(),
+            ocr_prompt: None,
             source: Source::Offline,
             finish_ms: 0,
             language: None,

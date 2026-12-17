@@ -1360,6 +1360,19 @@
       ],
       "summary": "Use OpenCode Console for dictation and annotated screen recordings",
       "title": "OpenCode Console"
+    },
+    {
+      "added": "2026-12-15",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "local-ocr",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console",
+      "title": "Read text from screen"
     }
   ]
 }

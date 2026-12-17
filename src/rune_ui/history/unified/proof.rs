@@ -88,6 +88,7 @@ fn walkthrough(recover: bool) {
                     kind: HistoryKind::Dictation,
                     raw_text: words.into(),
                     final_text: words.into(),
+                    ocr_prompt: None,
                     application: None,
                     processing: None,
                     audio_ms: 1200,

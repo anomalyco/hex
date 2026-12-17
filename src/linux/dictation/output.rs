@@ -127,7 +127,7 @@ pub(super) fn process_job(
         let transcript: Box<dyn PendingTranscription> = match transcript {
             JobTranscript::Local(transcript) => Box::new(transcript),
             JobTranscript::Remote { capture, samples } => {
-                submit_remote(capture, samples, remote, stop)
+                submit_remote(*capture, samples, remote, stop)
             }
         };
         let transcribed = transcript.wait().map_err(|error| eyre!(error))?;
@@ -139,6 +139,7 @@ pub(super) fn process_job(
             audio_ms,
             "transcribed Linux dictation"
         );
+        let ocr_prompt = transcribed.ocr_prompt;
         let target = match OutputTarget::from_flavour(flavour, kind == OutputKind::Printed) {
             OutputTarget::Paste if salvaged => OutputTarget::CopyOnlyPaste,
             OutputTarget::RawPaste if salvaged => OutputTarget::RawCopyOnlyPaste,
@@ -194,6 +195,7 @@ pub(super) fn process_job(
         context.heard_language = transcribed.language;
         output_settings.deliver(
             text,
+            ocr_prompt,
             target,
             &language,
             (!target.is_print()).then_some(&mut insert as Insert<'_>),
@@ -321,6 +323,7 @@ impl DictationOutput {
     pub(super) fn deliver(
         &self,
         raw_text: String,
+        ocr_prompt: Option<String>,
         target: OutputTarget,
         language: &str,
         insert: Option<Insert<'_>>,
@@ -354,6 +357,7 @@ impl DictationOutput {
             target,
             raw_text,
             text: processed.text,
+            ocr_prompt,
             nothing: processed.nothing,
             application: context.application,
             bundle_name: None,

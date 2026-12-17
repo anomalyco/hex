@@ -320,6 +320,7 @@ define_features! {
     WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
     Translate => labs(translate), "translate", Output, Dev, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
     ConsoleDictation => labs(console_dictation), "console-dictation", Models, Everyone, EVERY, 20261214, extra: ["labs.annotate_console"];
+    LocalOcr => labs(local_ocr), "local-ocr", Dictation, Everyone, EVERY, 20261215;
 }
 
 impl Feature {

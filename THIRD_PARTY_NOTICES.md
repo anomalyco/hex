@@ -8,6 +8,21 @@ weights, renaming and re-laying-out tensors, and stores them at reduced numeric
 precision (Q8_0, Q5_0, or F32 where noted); no model was retrained or fine-tuned
 by Hex. Hex downloads every model on demand and does not ship the weights.
 
+## PP-OCRv6
+
+PP-OCRv6 small text detection and recognition ONNX models and character
+dictionary by PaddlePaddle / PaddleOCR, Apache-2.0. Hex downloads
+`inference.onnx` from the Hugging Face repositories
+`PaddlePaddle/PP-OCRv6_small_det_onnx` (revision
+28fe5895c24fd108c19eb3e8479f4ab385fbfc62) and
+`PaddlePaddle/PP-OCRv6_small_rec_onnx` (revision
+b8f84f0b80c529de40b4fbb3544b84fa7233a513) only when Labs › Read text from
+screen is enabled; it does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+Upstream: https://github.com/PaddlePaddle/PaddleOCR
+
 ## Parakeet Ultra
 
 Parakeet Ultra by Moondream, based on NVIDIA Parakeet TDT 0.6B v3. GGUF

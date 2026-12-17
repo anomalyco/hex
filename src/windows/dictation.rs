@@ -31,7 +31,7 @@ mod output;
 mod phase;
 mod shortcuts;
 
-use finish::{RemoteSlot, Salvaged, salvage_capture, submit_capture};
+use finish::{RemoteSlot, Salvaged, fail, salvage_capture, submit_capture};
 use guard::{IndicatorGuard, Woken};
 use output::{process_dictation_job, process_paste_last};
 use phase::{CapturePhase, Finishing};
@@ -345,6 +345,7 @@ pub fn run(
         device.clone().unwrap_or_else(|| "System default".into())
     };
     let mut phase = CapturePhase::default();
+    let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
     if shutdown.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -577,6 +578,7 @@ pub fn run(
             let Some(Finishing {
                 release,
                 context,
+                ocr,
                 print,
                 flavour,
                 by_shortcut,
@@ -600,6 +602,7 @@ pub fn run(
                 flavour,
                 by_shortcut,
                 context,
+                ocr,
                 stop_phrase,
                 return_to,
                 remote,
@@ -777,6 +780,9 @@ pub fn run(
                             &remote_transcription,
                         )
                     };
+                    recording_ocr = remote.is_none().then(|| {
+                        crate::dictation::ocr_capture::OcrCapture::start_for_capture(false)
+                    });
                     if audio_ready && !input.is_recovering() && !input.is_stalled() {
                         capture.start_hotkey_at(
                             occurred_at,
@@ -823,6 +829,7 @@ pub fn run(
                     // Released before the opening microphone produced audio:
                     // nothing was captured, so treat it as a discard.
                     phase.take_pending();
+                    recording_ocr = None;
                     audio_suppressor.restore();
                     release_microphone!();
                     if let Some(print) = print.take() {
@@ -889,6 +896,7 @@ pub fn run(
                         } else {
                             Default::default()
                         },
+                        ocr: recording_ocr.take().unwrap_or_default(),
                         release: ReleaseWait::new(&capture, occurred_at),
                         remote: active.remote,
                     });
@@ -906,6 +914,7 @@ pub fn run(
                         crate::feedback::play(crate::feedback::Tone::Cancel);
                     }
                     capture.cancel();
+                    recording_ocr = None;
                     if let Some(indicator) = &indicator {
                         indicator.send(crate::rune_hud::HudEvent::Cancelled);
                     }
@@ -1194,6 +1203,7 @@ pub fn run(
                         // transcribed, kept in History, and copied instead of
                         // pasted. Only a capture with nothing worth keeping
                         // fails.
+                        recording_ocr = None;
                         if active.remote.is_some() {
                             // Console never falls back to a local salvage when
                             // the microphone is lost; the capture fails.
@@ -1423,17 +1433,6 @@ fn end_service_capture(
     {
         indicator.send(crate::rune_hud::HudEvent::Cancelled);
     }
-}
-
-/// Logs a failed dictation or paste with the sound set's error sound.
-fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
-    crate::feedback::play(crate::feedback::Tone::Error);
-    let error = error.into();
-    if error.starts_with("Remote transcription") {
-        crate::rune_ui::live_text::show_failure(&error);
-    }
-    events.dictation(DictationPhase::Failed(error), "")?;
-    Ok(())
 }
 
 /// Queues a repaste of the last dictation. Its job id keeps the result

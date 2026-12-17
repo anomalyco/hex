@@ -138,6 +138,7 @@ impl Feature {
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::ConsoleDictation => "OpenCode Console",
+            Self::LocalOcr => "Read text from screen",
         }
     }
 
@@ -524,6 +525,9 @@ impl Feature {
             }
             Self::ConsoleDictation => {
                 "Use OpenCode Console for dictation and annotated screen recordings"
+            }
+            Self::LocalOcr => {
+                "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console"
             }
         }
     }

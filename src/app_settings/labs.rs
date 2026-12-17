@@ -492,6 +492,10 @@ pub struct LabsSettings {
     /// captures use the signed-in OpenCode Console model and send annotated
     /// frames with the audio (every OS).
     pub annotate_console: bool,
+    /// A dictation reads text from the focused window screenshot with local
+    /// OCR and adds it as dictation context without sending the screenshot
+    /// to Console (every OS; Labs › Read text from screen).
+    pub local_ocr: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -852,6 +856,7 @@ impl Default for LabsSettings {
             auto_languages: Vec::new(),
             console_dictation: false,
             annotate_console: false,
+            local_ocr: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

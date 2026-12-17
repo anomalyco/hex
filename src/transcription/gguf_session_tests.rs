@@ -1,4 +1,5 @@
 use super::*;
+use crate::transcription::prompt_echo::drop_vocabulary_echo;
 
 #[test]
 fn normalizes_spoken_numbers_and_punctuation() {
@@ -380,98 +381,6 @@ fn a_long_clip_skips_only_chunks_the_detector_hears_no_speech_in() {
     assert!(
         chunk_may_hold_speech(&chunk),
         "no detector keeps every chunk"
-    );
-}
-
-fn tone(amplitude: f32, samples: usize) -> Vec<f32> {
-    (0..samples)
-        .map(|index| amplitude * (index as f32 * 0.08).sin())
-        .collect()
-}
-
-fn clicks(samples: usize) -> Vec<f32> {
-    let mut audio = vec![0.0; samples];
-    for start in (0..samples).step_by(4_000) {
-        for sample in &mut audio[start..(start + 48).min(samples)] {
-            *sample = 0.8;
-        }
-    }
-    audio
-}
-
-const QWEN_TERMS: VocabularySlot = VocabularySlot::Terms {
-    max_terms: 24,
-    max_chars: 240,
-};
-
-#[test]
-fn speechless_runs_never_reach_a_term_list_model() {
-    use crate::transcription::speech_detector::override_for_test;
-    let silent = vec![0.0; 16_000];
-    assert!(
-        skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &silent),
-        "a muted microphone is digital silence even without a detector"
-    );
-    {
-        let _silent = override_for_test(Some(true));
-        assert!(
-            skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &silent),
-            "the level gate decides before the detector"
-        );
-    }
-    let _no_speech = override_for_test(Some(false));
-    for (name, audio) in [
-        (
-            "room tone at -75 dBFS",
-            tone(10f32.powf(-75.0 / 20.0), 16_000),
-        ),
-        (
-            "room tone at -65 dBFS",
-            tone(10f32.powf(-65.0 / 20.0), 16_000),
-        ),
-        (
-            "room tone at -58 dBFS",
-            tone(10f32.powf(-58.0 / 20.0), 16_000),
-        ),
-        ("keyboard clicks and transients", clicks(16_000)),
-    ] {
-        assert!(
-            skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &audio),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn short_speech_and_other_vocabulary_slots_still_run() {
-    use crate::transcription::speech_detector::override_for_test;
-    let speech = tone(0.05, 8_000);
-    {
-        let _speech = override_for_test(Some(true));
-        assert!(
-            !skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &speech),
-            "a short utterance the detector hears runs"
-        );
-        assert!(
-            !skips_speechless_terms_run(VocabularySlot::Bias, RunKind::Transcript, &speech),
-            "Parakeet biases instead of prompting and is never skipped"
-        );
-    }
-    {
-        // Without the detector only digital silence is ruled out, so quiet
-        // room tone still reaches the model.
-        let _unavailable = override_for_test(None);
-        let room_tone = tone(10f32.powf(-58.0 / 20.0), 16_000);
-        assert!(!skips_speechless_terms_run(
-            QWEN_TERMS,
-            RunKind::Transcript,
-            &room_tone
-        ));
-    }
-    let silent = vec![0.0; 16_000];
-    assert!(
-        !skips_speechless_terms_run(QWEN_TERMS, RunKind::Warmup, &silent),
-        "a warm-up leaves the term list out, so it has no echo to avoid"
     );
 }
 

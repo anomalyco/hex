@@ -793,6 +793,13 @@ pub(crate) fn annotate_console_under(policy: crate::policy::Policy) -> bool {
         && !policy.locks(crate::policy::Lock::Annotate)
 }
 
+/// Labs › Read text from screen: read text from the focused window
+/// screenshot locally and add it as dictation context without sending the
+/// screenshot to Console (every OS; read as each dictation capture starts).
+pub fn local_ocr() -> bool {
+    feature_on(Feature::LocalOcr)
+}
+
 /// The words that start a voice prompt (read as each dictation's processing
 /// starts, only while [`voice_prompt`] is on).
 pub fn voice_prompt_phrase() -> String {

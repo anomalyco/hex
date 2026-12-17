@@ -1490,4 +1490,5 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Suggested", "Önerilen"),
     ("Recent", "Son kullanılanlar"),
     ("Search sessions…", "Oturumlarda ara…"),
+    ("OCR prompt", "OCR istemi"),
 ];

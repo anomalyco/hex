@@ -132,6 +132,7 @@ impl<'a> Session<'a> {
             samples,
             clipboard: None,
             hotwords: None,
+            ocr_prompt: None,
             image: Some(RemoteImage::new("image/jpeg", jpeg)),
         };
         let transcribed =

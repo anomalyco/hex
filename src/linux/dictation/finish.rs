@@ -25,6 +25,7 @@ struct ClipJob {
     by_shortcut: bool,
     typing: Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     salvaged: bool,
     remote: Option<crate::transcription::remote::RemoteCapture>,
@@ -51,6 +52,7 @@ pub(super) fn submit_capture(
     by_shortcut: bool,
     typing: &mut Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     remote: Option<crate::transcription::remote::RemoteCapture>,
 ) -> Result<bool> {
@@ -84,6 +86,7 @@ pub(super) fn submit_capture(
                 by_shortcut,
                 typing,
                 context,
+                ocr,
                 stop_phrase,
                 salvaged: false,
                 remote,
@@ -143,6 +146,7 @@ pub(super) fn salvage_capture(
         by_shortcut,
         typing: None,
         context: crate::linux::context::begin_capture(!flavour.raw() && reads_page),
+        ocr: Default::default(),
         stop_phrase: None,
         salvaged: true,
         remote: None,
@@ -185,8 +189,13 @@ fn queue_clip(
     // and queued by the output worker; this thread only pinned what the
     // capture started with.
     let transcript = match job.remote {
-        Some(capture) => JobTranscript::Remote { capture, samples },
-        None => JobTranscript::Local(engine.finish(stream, pause_chunks, samples)?),
+        Some(capture) => JobTranscript::Remote {
+            capture: Box::new(capture),
+            samples,
+        },
+        None => {
+            JobTranscript::Local(engine.finish_with_ocr(stream, pause_chunks, samples, job.ocr)?)
+        }
     };
     let job = OutputJob::Dictation(Box::new(Job {
         transcript,

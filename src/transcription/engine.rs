@@ -234,6 +234,8 @@ pub struct Transcribed {
     pub text: String,
     /// The language every piece of the clip was heard in; none for a stream.
     pub language: Option<String>,
+    /// The local OCR text that prompted this transcription, when one did.
+    pub ocr_prompt: Option<String>,
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
@@ -684,6 +686,35 @@ impl TranscriptionEngine {
                 model
                     .transcribe_with_language(&clip)
                     .map_err(|error| format!("{error:#}"))
+            }),
+        )
+    }
+
+    /// Like `finish`, carrying one capture's local OCR text into the prompt.
+    #[cfg(not(target_os = "macos"))]
+    pub fn finish_with_ocr(
+        &self,
+        stream: Option<LiveStream>,
+        pause_chunks: Option<PauseChunks>,
+        clip: Vec<f32>,
+        mut ocr: crate::dictation::ocr_capture::OcrCapture,
+    ) -> Result<PendingTranscript> {
+        self.finish_with_chunks(
+            stream,
+            pause_chunks,
+            clip,
+            Box::new(move |model, clip| {
+                crate::dictation::ocr_capture::with_ocr_prompt(Some(&mut ocr), |ocr_prompt| {
+                    let clip =
+                        padded_whole_clip(clip, crate::labs::skip_pauses(), Some(model.model_id()));
+                    model
+                        .transcribe_with_language(&clip)
+                        .map_err(|error| format!("{error:#}"))
+                        .map(|mut heard| {
+                            heard.ocr_prompt = ocr_prompt.map(str::to_owned);
+                            heard
+                        })
+                })
             }),
         )
     }
@@ -1400,6 +1431,7 @@ impl Worker {
                         model: model_id(model),
                         text,
                         language: None,
+                        ocr_prompt: None,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
                     })),
@@ -1483,6 +1515,7 @@ impl Worker {
             model: model_id(model),
             text: heard.text.trim().to_string(),
             language: heard.language,
+            ocr_prompt: heard.ocr_prompt,
             source,
             finish_ms: started.elapsed().as_millis() as u64,
         });
@@ -1645,6 +1678,7 @@ mod tests {
         job.finish(Ok(Transcribed {
             text: "streamed 8".into(),
             language: None,
+            ocr_prompt: None,
             source: Source::Stream,
             finish_ms: 0,
             model: None,
@@ -2897,6 +2931,7 @@ mod tests {
             job.finish(Ok(Transcribed {
                 text: "late but fine".into(),
                 language: None,
+                ocr_prompt: None,
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,

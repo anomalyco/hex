@@ -379,6 +379,11 @@ fn capture_window() -> ContextPart<ImageAttachment> {
     ContextPart::Unsupported
 }
 
+/// The quiet focused-window capture, shared with local OCR context.
+pub(crate) fn capture_window_image() -> ContextPart<ImageAttachment> {
+    capture_window()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

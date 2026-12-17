@@ -5,6 +5,17 @@ use super::*;
 use crate::transcription::remote::RemoteCapture;
 use crate::transcription::remote_worker::{RemotePending, RemoteWorker};
 
+/// Logs a failed dictation or paste with the sound set's error sound.
+pub(super) fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
+    crate::feedback::play(crate::feedback::Tone::Error);
+    let error = error.into();
+    if error.starts_with("Remote transcription") {
+        crate::rune_ui::live_text::show_failure(&error);
+    }
+    events.dictation(DictationPhase::Failed(error), "")?;
+    Ok(())
+}
+
 /// The Console transcriber's serial worker. The output stage starts it with
 /// the first remote job, and the listener stops it before joining that stage,
 /// so a shutdown never waits on a network call. Starting and stopping share
@@ -103,6 +114,7 @@ pub(super) fn submit_capture(
     flavour: crate::dictation::DictationFlavour,
     by_shortcut: bool,
     context: crate::windows::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     return_to: Option<crate::windows::paste::CaptureWindow>,
     remote: Option<RemoteCapture>,
@@ -171,6 +183,7 @@ pub(super) fn submit_capture(
                     flavour,
                     by_shortcut,
                     context,
+                    ocr,
                     stop_phrase,
                     return_to,
                     salvaged: false,
@@ -225,6 +238,7 @@ pub(super) fn salvage_capture(
         flavour,
         by_shortcut,
         context: crate::windows::context::begin_capture(!flavour.raw() && reads_page),
+        ocr: Default::default(),
         stop_phrase: None,
         return_to,
         salvaged: true,
@@ -247,6 +261,7 @@ struct ClipJob {
     flavour: crate::dictation::DictationFlavour,
     by_shortcut: bool,
     context: crate::windows::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     return_to: Option<crate::windows::paste::CaptureWindow>,
     salvaged: bool,
@@ -281,7 +296,7 @@ fn queue_clip(
     let recording = crate::history::Recording::keep(&samples);
     let job = OutputJob::Dictation(Box::new(Job {
         context: job.context,
-        transcript: Box::new(engine.finish(stream, pause_chunks, samples)?),
+        transcript: Box::new(engine.finish_with_ocr(stream, pause_chunks, samples, job.ocr)?),
         audio_ms,
         language,
         recording,

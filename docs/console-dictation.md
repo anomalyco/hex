@@ -238,18 +238,34 @@ boost/prompt behavior, and output processing are unchanged. Captures that do
 not start as hotkey dictation never include hotwords.
 
 Chat models send one non-streaming Chat Completions JSON request with the
-hotword context part above. Managed transcription models use OpenAI-standard
-`POST /audio/transcriptions` on the Console inference base with an RFC 7578
-multipart body: `model` (bare wire ID), `response_format=json`, an optional
-plain-text `prompt` only for a hotkey capture's canonical hotwords joined by
-`", "` (no XML wrapper, clipboard text, or non-standard `keywords[]`), and
-`file` (`dictation.wav`, `audio/wav`, 16 kHz mono 16-bit PCM WAV). It never
-sends `reasoning_effort`, `stream`, `language`, image, or clipboard parts.
-Multipart bodies over 25 MiB fail locally before upload, and HTTP 413 surfaces
-a clear too-large error. The response is a JSON object with string `text`
-(absent `usage`/`language`/`duration` tolerated; whitespace-only becomes empty
-like Chat), and HTTP errors read `{"error":{"type","message"}}`. Some
-provider adapters may silently ignore `prompt`.
+hotword context part above. When Labs › Read text from screen (`labs.local_ocr`,
+off by default) is explicitly on, a hotkey Console chat request that does not
+attach a screenshot (Screenshot off, or the model does not accept images) also
+includes local OCR text from the focused window as a text part right after
+Clipboard and before Hotwords and `<audio-starts>`, capped at 16 KiB. A
+request that attaches a screenshot never runs local OCR. OCR failures are
+fail-open and leave the request without OCR; the text is recorded on the
+dictation's History entry (`ocr_prompt`) and never written to diagnostic logs.
+Programmatic `POST /dictations` and Annotate Console never run or attach local
+OCR.
+
+Managed transcription models use OpenAI-standard `POST /audio/transcriptions`
+on the Console inference base with an RFC 7578 multipart body: `model` (bare
+wire ID), `response_format=json`, an optional plain-text `prompt`, and `file`
+(`dictation.wav`, `audio/wav`, 16 kHz mono 16-bit PCM WAV). The prompt carries
+only a hotkey capture's canonical hotwords joined by `", "` unless
+`labs.local_ocr` is explicitly on and the hotkey Console capture has local OCR
+text: OCR comes first (whitespace-normalized and truncated to fit a 500-char
+budget, or to 500 chars alone) and full hotwords come last, so Whisper's
+trailing prompt window keeps them; when hotwords themselves reach 498 chars,
+OCR is omitted and hotwords remain untruncated. The prompt has no XML wrapper,
+clipboard text, or non-standard `keywords[]`. It never sends
+`reasoning_effort`, `stream`, `language`, image, or clipboard parts. Multipart
+bodies over 25 MiB fail locally before upload, and HTTP 413 surfaces a clear
+too-large error. The response is a JSON object with string `text` (absent
+`usage`/`language`/`duration` tolerated; whitespace-only becomes empty like
+Chat), and HTTP errors read `{"error":{"type","message"}}`. Some upstream
+adapters may ignore or reject `prompt`.
 
 Console is whole-clip and non-streaming: hotkey live words, Faster live text,
 Stop phrase, and Linux live-typing previews are unavailable; the Live text,
