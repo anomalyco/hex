@@ -569,7 +569,9 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
             .leading_icon(p.k.glyph.search)
             .on_edit(|ui: &mut Ui| &mut ui.captures.search)
             .build(p.k)
-            .key("captures-search"),
+            .key("captures-search")
+            .shrink()
+            .min_w(88.0),
     )
 }
 

@@ -17,7 +17,8 @@ use crate::desktop::i18n::tr;
 pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, view: &ScrawlView) -> El {
     let mut column = col()
         .key("column")
-        .w(METRICS.setup_w)
+        .w_full()
+        .max_w(METRICS.setup_w)
         .gap(METRICS.section_gap)
         .child(setup_header(
             p,
@@ -47,17 +48,33 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, view: &ScrawlView) -> El {
             p.danger(),
         ));
     }
-    col()
-        .key("annotate-setup")
-        .grow(1.0)
-        .shrink()
-        .center()
-        .pb(METRICS.section_gap * 2.0)
-        .child(column.child(foot.child(button(
-            p,
-            "capture-turn-on",
-            tr("Turn on Annotate"),
-            ButtonKind::Primary,
-            |ui: &mut Ui, _| super::toggle(ui),
-        ))))
+    let column = column.child(foot.child(button(
+        p,
+        "capture-turn-on",
+        tr("Turn on Annotate"),
+        ButtonKind::Primary,
+        |ui: &mut Ui, _| super::toggle(ui),
+    )));
+    if p.viewport.1 > 0.0 && p.viewport.1 < 540.0 {
+        super::super::scroll_body(
+            p.k,
+            "annotate-setup-scroll",
+            col()
+                .key("annotate-setup")
+                .w_full()
+                .px(METRICS.gutter)
+                .py(METRICS.section_gap)
+                .items_center()
+                .child(column),
+        )
+    } else {
+        col()
+            .key("annotate-setup")
+            .grow(1.0)
+            .shrink()
+            .px(METRICS.gutter)
+            .center()
+            .pb(METRICS.section_gap * 2.0)
+            .child(column)
+    }
 }

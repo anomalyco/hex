@@ -24,37 +24,52 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("Transcribe your meetings"),
         tr("Records your mic and call audio locally. No bots join your calls."),
     );
-    col()
-        .key("meetings-setup")
-        .grow(1.0)
-        .shrink()
-        .center()
-        .pb(METRICS.section_gap * 2.0)
+    let column = col()
+        .key("column")
+        .w_full()
+        .max_w(METRICS.setup_w)
+        .gap(METRICS.section_gap)
+        .child(header)
+        .child(card(p, "setup", rows(ui, p, layer)))
         .child(
             col()
-                .key("column")
-                .w(METRICS.setup_w)
-                .gap(METRICS.section_gap)
-                .child(header)
-                .child(card(p, "setup", rows(ui, p, layer)))
-                .child(
-                    col()
-                        .key("foot")
-                        .center()
-                        .gap(METRICS.row_px)
-                        // What is kept, then the action that accepts it.
-                        .child(kept_note(ui, p))
-                        .child(button(
-                            p,
-                            "meetings-turn-on",
-                            tr("Turn on Meetings"),
-                            ButtonKind::Primary,
-                            |ui: &mut Ui, _| {
-                                ui.update(|settings| settings.meetings.enabled = true);
-                            },
-                        )),
-                ),
+                .key("foot")
+                .center()
+                .gap(METRICS.row_px)
+                // What is kept, then the action that accepts it.
+                .child(kept_note(ui, p))
+                .child(button(
+                    p,
+                    "meetings-turn-on",
+                    tr("Turn on Meetings"),
+                    ButtonKind::Primary,
+                    |ui: &mut Ui, _| {
+                        ui.update(|settings| settings.meetings.enabled = true);
+                    },
+                )),
+        );
+    if p.viewport.1 > 0.0 && p.viewport.1 < 540.0 {
+        super::super::scroll_body(
+            p.k,
+            "meetings-setup-scroll",
+            col()
+                .key("meetings-setup")
+                .w_full()
+                .px(METRICS.gutter)
+                .py(METRICS.section_gap)
+                .items_center()
+                .child(column),
         )
+    } else {
+        col()
+            .key("meetings-setup")
+            .grow(1.0)
+            .shrink()
+            .px(METRICS.gutter)
+            .center()
+            .pb(METRICS.section_gap * 2.0)
+            .child(column)
+    }
 }
 
 /// System audio where the OS asks for it, When a call starts, and Calendar

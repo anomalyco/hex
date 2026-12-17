@@ -212,3 +212,144 @@ fn a_static_output_example_does_not_request_another_frame() {
         assert_eq!(rt.wake_deadline(), None);
     }
 }
+#[test]
+fn system_text_scale_zooms_the_window_and_keeps_panes_unclipped() {
+    use super::controls::MODAL;
+
+    let mut rt = runtime("portal", true, PANE_SIZE);
+    assert_eq!(rt.zoom(), 1.0);
+    assert_eq!(rt.env().scale, GOLDEN_SCALE);
+    assert_eq!(rt.viewport(), PANE_SIZE);
+
+    for scale in [1.5_f32, 2.0] {
+        let (view_w, view_h) = (PANE_SIZE.0 / scale, PANE_SIZE.1 / scale);
+        rt.set_system_text_scale(scale);
+        settle(&mut rt);
+        assert!((rt.zoom() - scale).abs() < 1e-4, "zoom at {scale}");
+        assert!(
+            (rt.env().scale - GOLDEN_SCALE * scale).abs() < 1e-3,
+            "env scale at {scale}"
+        );
+        let (vw, vh) = rt.viewport();
+        assert!((vw - view_w).abs() < 0.5 && (vh - view_h).abs() < 0.5);
+
+        let footer = element(&rt, "footer").rect;
+        assert!(
+            footer[1] + footer[3] <= view_h + 0.5,
+            "sidebar footer stays inside {scale}× viewport: {footer:?} vs {view_h}"
+        );
+    }
+
+    // History and Meetings keep both list and detail inside the panel at 1.5× and 2.0×.
+    for scene in ["history", "meetings"] {
+        for scale in [1.5_f32, 2.0] {
+            let mut rt = runtime(scene, true, PANE_SIZE);
+            rt.set_system_text_scale(scale);
+            settle(&mut rt);
+            let panel = element(&rt, "panel").rect;
+            let list = element(&rt, "list-column").rect;
+            let detail = element(&rt, "detail-card").rect;
+            assert!(
+                list[2] >= 140.0 && list[3] >= 100.0,
+                "{scene} at {scale}× keeps list usable: {list:?}"
+            );
+            assert!(
+                detail[0] >= panel[0] - 0.5
+                    && detail[0] + detail[2] <= panel[0] + panel[2] + 0.5
+                    && detail[2] >= 200.0,
+                "{scene} at {scale}× keeps detail inside panel: {detail:?} vs {panel:?}"
+            );
+        }
+    }
+
+    // Setup screens fit inside the panel gutters at 1.5× and 2.0×.
+    for scene in [
+        "meetings-off",
+        #[cfg(hex_capture)]
+        "mac-scrawl-off",
+    ] {
+        for scale in [1.5_f32, 2.0] {
+            let mut rt = runtime(scene, true, PANE_SIZE);
+            rt.set_system_text_scale(scale);
+            settle(&mut rt);
+            let panel = element(&rt, "panel").rect;
+            let column = element(&rt, "column").rect;
+            assert!(
+                column[0] >= panel[0] + METRICS.gutter - 1.0
+                    && column[0] + column[2] <= panel[0] + panel[2] - METRICS.gutter + 1.0,
+                "{scene} at {scale}× fits setup column in panel: {column:?} vs {panel:?}"
+            );
+        }
+    }
+
+    // Labs keeps its pane title visible alongside tabs and search at 1.5× and 2.0×.
+    for scale in [1.5_f32, 2.0] {
+        let mut rt = runtime("mac-labs", true, PANE_SIZE);
+        rt.set_system_text_scale(scale);
+        settle(&mut rt);
+        let title = element(&rt, "pane-title").rect;
+        let search = element(&rt, "labs-search").rect;
+        let panel = element(&rt, "panel").rect;
+        assert!(
+            title[2] >= 28.0,
+            "Labs title stays visible at {scale}×: {title:?}"
+        );
+        assert!(
+            search[0] + search[2] <= panel[0] + panel[2] + 0.5,
+            "Labs search stays in panel at {scale}×: {search:?} vs {panel:?}"
+        );
+    }
+
+    // Modals (picker compare/all, shortcut mode, vocabulary, calls, stats) stay
+    // inside the zoomed viewport margins at 1.5× and 2.0×.
+    let modals = [
+        ("picker", "transcription-picker", Some("close-picker")),
+        (
+            "picker-japanese-all",
+            "transcription-picker",
+            Some("close-picker"),
+        ),
+        (
+            "shortcut-mode",
+            "shortcut-mode-modal",
+            Some("shortcut-mode-done"),
+        ),
+        (
+            "mac-settings-vocabulary",
+            "vocabulary",
+            Some("close-vocabulary"),
+        ),
+        ("meetings-calls", "calls-sheet", Some("close-calls")),
+        (
+            "history-stats",
+            "history-stats-dialog",
+            Some("history-stats-close"),
+        ),
+    ];
+    for (scene, dialog_key, action_key) in modals {
+        for scale in [1.5_f32, 2.0] {
+            let (view_w, view_h) = (PANE_SIZE.0 / scale, PANE_SIZE.1 / scale);
+            let mut rt = runtime(scene, true, PANE_SIZE);
+            rt.set_system_text_scale(scale);
+            settle(&mut rt);
+            let dialog = element(&rt, dialog_key).rect;
+            assert!(
+                dialog[0] >= MODAL.margin - 1.0
+                    && dialog[0] + dialog[2] <= view_w - MODAL.margin + 1.0
+                    && dialog[1] >= MODAL.margin - 1.0
+                    && dialog[1] + dialog[3] <= view_h - MODAL.margin + 1.0,
+                "{scene} at {scale}× fits inside viewport margins: {dialog:?} vs ({view_w}, {view_h})"
+            );
+            if let Some(action) = action_key {
+                let button = element(&rt, action).rect;
+                assert!(
+                    button[0] >= dialog[0] - 0.5
+                        && button[0] + button[2] <= dialog[0] + dialog[2] + 0.5
+                        && button[1] >= dialog[1] - 0.5
+                        && button[1] + button[3] <= dialog[1] + dialog[3] + 0.5,
+                    "{scene} at {scale}× keeps {action} inside dialog: {button:?} vs {dialog:?}"
+                );
+            }
+        }
+    }
+}

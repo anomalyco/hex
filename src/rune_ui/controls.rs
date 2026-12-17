@@ -254,6 +254,8 @@ pub(crate) struct Paint {
     pub(super) icon_rows: Option<fn(&str) -> bool>,
     /// The row settings search just opened, shaded while it lands.
     pub(super) landing: Option<&'static str>,
+    /// The zoomed window viewport in view points, or `(0.0, 0.0)` off-window.
+    pub(super) viewport: (f32, f32),
 }
 
 impl Paint {
@@ -267,6 +269,7 @@ impl Paint {
             icons: true,
             icon_rows: None,
             landing: None,
+            viewport: (0.0, 0.0),
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -299,6 +302,7 @@ impl Paint {
             icons: true,
             icon_rows: None,
             landing: None,
+            viewport: (0.0, 0.0),
         }
     }
 

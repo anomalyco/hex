@@ -17,9 +17,19 @@ use rune_kit::{Menu, MenuItem, Placement};
 
 /// The search field at the title bar's end.
 pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
+    let width = if p.viewport.0 > 0.0 {
+        let panel_w = p.viewport.0 - super::super::sidebar::sidebar_width(p) - 8.0;
+        if panel_w < 380.0 {
+            SEARCH_WIDTH.min((panel_w - 2.0 * controls::page_edge(p)).max(120.0))
+        } else {
+            SEARCH_WIDTH.min((panel_w - 280.0).max(96.0))
+        }
+    } else {
+        SEARCH_WIDTH
+    };
     let mut field = TextInput::new(&ui.lab_store.search)
         .placeholder(tr("Search labs"))
-        .width(Some(SEARCH_WIDTH))
+        .width(Some(width))
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.lab_store.search);
     if !ui.lab_store.search.text.is_empty() {
@@ -28,7 +38,7 @@ pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
             ui.lab_store.search.clear();
         });
     }
-    field.build(p.k).key("labs-search")
+    field.build(p.k).key("labs-search").shrink().min_w(72.0)
 }
 
 const SEARCH_WIDTH: f32 = 220.0;

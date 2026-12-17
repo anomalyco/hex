@@ -56,7 +56,15 @@ pub(in crate::rune_ui) fn modal(ui: &Ui, p: Paint, cx: &mut Cx<Ui>) -> Option<[E
     // measured so their real heights set the body's room.
     let window_height = cx
         .layout_size("history-stats-layer")
-        .map_or(super::super::MIN_WINDOW_SIZE.1, |size| size[1]);
+        .map(|size| size[1])
+        .unwrap_or_else(|| {
+            let height = cx.window_size().1;
+            if height > 0.0 {
+                height
+            } else {
+                super::super::MIN_WINDOW_SIZE.1
+            }
+        });
     let title_height = cx
         .layout_size("history-stats-dialog/title")
         .map_or(TITLE_HEIGHT, |size| size[1]);

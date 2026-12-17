@@ -201,12 +201,18 @@ pub(super) fn modal(ui: &Ui, cx: &Cx<Ui>, p: Paint) -> [El; 2] {
     let colors = Colors::new(p);
     let keys = ui.settings.dictation_hotkey.keycaps();
     let current = Trigger::of(&ui.settings);
-    let window = cx.layout_size("explainer-layer");
+    let window = cx
+        .layout_size("explainer-layer")
+        .map(|[width, _]| width)
+        .or_else(|| {
+            let width = cx.window_size().0;
+            (width > 0.0).then_some(width)
+        });
     let first = Trigger::ALL[0].key();
     let keys_width = cx
         .layout_size(&format!("{first}/visual/keys"))
         .map_or_else(|| keys_estimate(&keys), |[width, _]| width);
-    let width = panel_width(keys_width, window.map(|[width, _]| width));
+    let width = panel_width(keys_width, window);
     // The lanes draw at the width they lay out at, whatever the keycaps take.
     let card_edge = METRICS.gutter - METRICS.row_px;
     let estimate = width
@@ -248,7 +254,8 @@ pub(super) fn modal(ui: &Ui, cx: &Cx<Ui>, p: Paint) -> [El; 2] {
             .default_button(),
         ],
     )
-    .w(width);
+    .w(width)
+    .max_w(width);
     modal_sheet(p, "explainer", panel, close)
 }
 
@@ -271,8 +278,10 @@ fn panel_width(keys: f32, window: Option<f32>) -> f32 {
     let card_edge = METRICS.gutter - METRICS.row_px;
     let option = 2.0 * METRICS.row_px + METRICS.copy_w + COPY_GAP + keys + VISUAL_GAP + MIN_LANES;
     let wanted = option + 2.0 * card_edge;
-    let room = window.map_or(f32::INFINITY, |window| window - 2.0 * MODAL.margin);
-    wanted.min(room).max(ModalWidth::Wide.px())
+    let room = window.map_or(f32::INFINITY, |window| {
+        (window - 2.0 * MODAL.margin).max(0.0)
+    });
+    wanted.max(ModalWidth::Wide.px()).min(room)
 }
 
 /// One trigger: its name and what it does beside its keys and lanes.
@@ -308,6 +317,8 @@ fn option(ui: &Ui, p: Paint, trigger: Trigger, selected: bool, visual: El) -> El
             col()
                 .key("copy")
                 .w(METRICS.copy_w)
+                .shrink()
+                .min_w(140.0)
                 .gap(2.0)
                 .child(text(trigger.name()).key("name").font(p.strong()).color(
                     if unavailable.is_some() {

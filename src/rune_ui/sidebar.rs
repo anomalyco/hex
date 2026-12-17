@@ -253,6 +253,56 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
     } else {
         (METRICS.header_h, 0.0)
     };
+    let title_el = text(title)
+        .key("pane-title")
+        .role("heading")
+        .level(1)
+        .font(tune!(
+            p,
+            view_font,
+            view_type,
+            if p.rows_v2 {
+                controls::VIEW_TITLE
+            } else {
+                p.display().tracking(-0.3)
+            }
+        ))
+        .color(tune!(p, view_ink, heading_color, p.text()))
+        .shrink()
+        .truncate();
+    let panel_w = if p.viewport.0 > 0.0 {
+        p.viewport.0 - sidebar_width(p) - 8.0
+    } else {
+        f32::INFINITY
+    };
+    if panel_w < 540.0 && switch.is_some() && !actions.is_empty() {
+        let header_gap: f32 = tune!(p, header_gap, 16.0);
+        let leading = row()
+            .key("header-leading")
+            .gap(header_gap.min(12.0))
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(title_el)
+            .children(switch);
+        let trailing = row()
+            .key("header-actions")
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .children(actions);
+        return title_bar(row())
+            .key("pane-header")
+            .min_h(tune!(p, header_h, h))
+            .py(10.0)
+            .px(controls::page_edge(p))
+            .gap(8.0)
+            .flex_wrap()
+            .justify_between()
+            .center_y()
+            .child(leading)
+            .child(trailing);
+    }
     title_bar(row())
         .key("pane-header")
         .h(tune!(p, header_h, h))
@@ -260,25 +310,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .px(controls::page_edge(p))
         .gap(8.0)
         .center_y()
-        .child(
-            text(title)
-                .key("pane-title")
-                .role("heading")
-                .level(1)
-                .font(tune!(
-                    p,
-                    view_font,
-                    view_type,
-                    if p.rows_v2 {
-                        controls::VIEW_TITLE
-                    } else {
-                        p.display().tracking(-0.3)
-                    }
-                ))
-                .color(tune!(p, view_ink, heading_color, p.text()))
-                .shrink()
-                .truncate(),
-        )
+        .child(title_el)
         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
         .children(actions)
@@ -296,6 +328,22 @@ fn rule(p: Paint, key: &str) -> El {
         .h(p.hair)
         .fill(p.k.c.border_weak)
         .a11y_hidden()
+}
+
+/// The sidebar's width for the current viewport: full width at normal and
+/// 1.5× sizes, trimmed slightly only when zoomed ~2× in an unresized window
+/// so the main panel keeps breathing room.
+pub(super) fn sidebar_width(p: Paint) -> f32 {
+    let base = if p.rows_v2 {
+        sidebar_v2::WIDTH
+    } else {
+        METRICS.sidebar_w
+    };
+    if p.viewport.0 > 0.0 && p.viewport.0 < 520.0 {
+        base.min(176.0)
+    } else {
+        base
+    }
 }
 
 pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
@@ -324,10 +372,11 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
                 .map(|pane| pane_slot(ui, p, pane)),
         )
         .children(tail);
-    let (width, edge) = if p.rows_v2 {
-        (sidebar_v2::WIDTH, sidebar_v2::EDGE)
+    let width = sidebar_width(p);
+    let edge = if p.rows_v2 {
+        sidebar_v2::EDGE
     } else {
-        (METRICS.sidebar_w, SIDEBAR_PAD)
+        SIDEBAR_PAD
     };
     let edge = tune!(p, sidebar_pad, edge);
     title_bar(col())
@@ -350,7 +399,14 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
         .child(if find_popover::sidebar::active(ui) {
             find_popover::sidebar::results(ui, p)
         } else {
-            nav.grow(1.0)
+            col()
+                .key("nav-scroll")
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .clip_soft(0.0)
+                .scroll(ScrollSpec::default())
+                .child(nav)
         })
         // Labs › New settings window: no rule over the footer.
         .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-edge).my(SIDEBAR_PAD)))
