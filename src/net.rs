@@ -9,6 +9,9 @@
 //! - The proxy the computer uses (`proxy`): `HTTPS_PROXY`, `HTTP_PROXY`,
 //!   `ALL_PROXY`, and `NO_PROXY` on every OS, then Windows' proxy settings
 //!   (including a PAC file or WPAD) and macOS' network proxy settings.
+//! - On Windows, with Labs › Sign in to proxies with Windows on, a proxy
+//!   that asks for a Windows sign-in gets the signed-in user's
+//!   (`proxy_sign_in`, #4131).
 //! - Every address of a host in alternating families (`families`), so a
 //!   network whose IPv6 route to a host is down still reaches it over IPv4.
 //! - Failures named for a person: "Couldn't reach huggingface.co: …".
@@ -16,6 +19,8 @@
 mod download;
 mod families;
 mod proxy;
+#[cfg(any(target_os = "windows", test))]
+mod proxy_sign_in;
 #[cfg(target_os = "windows")]
 mod tls12;
 

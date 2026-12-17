@@ -315,6 +315,7 @@ define_features! {
     NewSettingsWindow => labs(new_settings_window), "new-settings-window", Dictation, Everyone, EVERY, 20261214, extra: ["labs.new_settings_window_icons", "labs.new_settings_window_agents_done"];
     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
+    WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
     Translate => labs(translate), "translate", Output, Dev, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
 }
 

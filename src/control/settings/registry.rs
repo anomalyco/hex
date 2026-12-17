@@ -921,6 +921,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: the speech model picker's All speech models view offers Only downloaded models, with the space they take",
     ),
     key(
+        "labs.windows_proxy_sign_in",
+        Kind::Bool,
+        "Labs: when a proxy asks for a sign-in (Negotiate or NTLM), Hex signs in to it with your Windows account, so model downloads get through; only the proxy sees the sign-in (Windows)",
+    ),
+    key(
         "labs.yolo_mode",
         Kind::Bool,
         "Labs: press Return after pasting a shortcut dictation, so the message sends itself",
