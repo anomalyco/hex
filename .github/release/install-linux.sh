@@ -419,6 +419,7 @@ Terminal=false
 Categories=Utility;Accessibility;
 StartupNotify=true
 StartupWMClass=anomaly.hex
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 Actions=quit;
 X-Hex-Managed=true
 

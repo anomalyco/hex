@@ -326,6 +326,7 @@ pub fn run(
         device.clone().unwrap_or_else(|| "System default".into())
     };
     let mut phase = CapturePhase::default();
+    let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
     if shutdown.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -547,6 +548,7 @@ pub fn run(
             let Some(Finishing {
                 release,
                 context,
+                ocr,
                 print,
                 flavour,
                 by_shortcut,
@@ -569,6 +571,7 @@ pub fn run(
                 flavour,
                 by_shortcut,
                 context,
+                ocr,
                 stop_phrase,
                 return_to,
             )?;
@@ -730,6 +733,8 @@ pub fn run(
                     if deliberate {
                         hotkey.command_capture(Some(flavour));
                     }
+                    recording_ocr =
+                        Some(crate::dictation::ocr_capture::OcrCapture::start_for_capture());
                     if audio_ready && !input.is_recovering() && !input.is_stalled() {
                         capture.start_hotkey_at(
                             occurred_at,
@@ -775,6 +780,7 @@ pub fn run(
                     // Released before the opening microphone produced audio:
                     // nothing was captured, so treat it as a discard.
                     phase.take_pending();
+                    recording_ocr = None;
                     audio_suppressor.restore();
                     release_microphone!();
                     if let Some(print) = print.take() {
@@ -842,6 +848,7 @@ pub fn run(
                             Default::default()
                         },
                         release: ReleaseWait::new(&capture, occurred_at),
+                        ocr: recording_ocr.take().unwrap_or_default(),
                     });
                 }
                 HotkeyAction::Cancel if phase.is_recording() => {
@@ -856,6 +863,7 @@ pub fn run(
                     if active.feedback_started {
                         crate::feedback::play(crate::feedback::Tone::Cancel);
                     }
+                    recording_ocr = None;
                     capture.cancel();
                     if let Some(indicator) = &indicator {
                         indicator.send(crate::rune_hud::HudEvent::Cancelled);
@@ -1149,6 +1157,7 @@ pub fn run(
                             .read()
                             .unwrap_or_else(|error| error.into_inner())
                             .reads_page();
+                        recording_ocr = None;
                         match salvage_capture(
                             &mut capture,
                             captured_through,

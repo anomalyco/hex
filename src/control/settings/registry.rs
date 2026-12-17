@@ -1107,6 +1107,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: hold translate_hotkey to speak and translate into translate_target, then show and speak the result (macOS 26+)",
     ),
     key(
+        "labs.local_ocr",
+        Kind::Bool,
+        "Labs: read text from the focused window screenshot locally and add it as dictation context",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",

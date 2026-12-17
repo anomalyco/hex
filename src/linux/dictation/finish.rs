@@ -25,6 +25,7 @@ struct ClipJob {
     by_shortcut: bool,
     typing: Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     salvaged: bool,
 }
@@ -50,6 +51,7 @@ pub(super) fn submit_capture(
     by_shortcut: bool,
     typing: &mut Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
 ) -> Result<bool> {
     // A discarded capture drops this guard without starting or ending a
@@ -80,6 +82,7 @@ pub(super) fn submit_capture(
                 by_shortcut,
                 typing,
                 context,
+                ocr,
                 stop_phrase,
                 salvaged: false,
             };
@@ -131,6 +134,7 @@ pub(super) fn salvage_capture(
         by_shortcut,
         typing: None,
         context: crate::linux::context::begin_capture(!flavour.raw() && reads_page),
+        ocr: Default::default(),
         stop_phrase: None,
         salvaged: true,
     };
@@ -169,7 +173,7 @@ fn queue_clip(
     }
     let recording = crate::history::Recording::keep(&samples);
     let job = OutputJob::Dictation(Box::new(Job {
-        transcript: engine.finish(stream, pause_chunks, samples)?,
+        transcript: engine.finish_with_ocr(stream, pause_chunks, samples, job.ocr)?,
         context: job.context,
         audio_ms,
         language,

@@ -479,6 +479,9 @@ pub struct LabsSettings {
     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
     /// into `translate_target` (macOS, with Translate available).
     pub translate: bool,
+    /// A dictation reads text from the focused window screenshot with local
+    /// OCR and adds it as dictation context (every OS; Labs › Read text from screen).
+    pub local_ocr: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -825,6 +828,7 @@ impl Default for LabsSettings {
             new_settings_window_icons: SettingsRowsIcons::All,
             new_settings_window_agents_done: false,
             translate: false,
+            local_ocr: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,

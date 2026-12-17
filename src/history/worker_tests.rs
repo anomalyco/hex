@@ -8,6 +8,7 @@ fn draft(text: &str, audio: bool) -> HistoryDraft {
         kind: HistoryKind::Dictation,
         raw_text: text.into(),
         final_text: text.into(),
+        ocr_prompt: None,
         application: None,
         processing: None,
         audio_ms: 100,

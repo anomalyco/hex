@@ -134,13 +134,8 @@ impl RunKind {
 enum VocabularySlot {
     /// Parakeet's transducer heads, as a run extension (Labs).
     Bias,
-    /// Qwen3-ASR's structured `RunOptions::vocabulary` list (space-joined in
-    /// `transcribe.cpp`), bounded by term count and total characters.
-    Terms {
-        max_terms: usize,
-        max_chars: usize,
-    },
-    /// The context prompt (Whisper), bounded to this many characters.
+    /// The context prompt (Whisper and Qwen3-ASR), bounded to this many
+    /// characters and shared through `RunOptions::prompt`.
     Prompt(usize),
     None,
 }
@@ -156,12 +151,6 @@ impl VocabularySlot {
         {
             return Self::Bias;
         }
-        if architecture == "qwen3_asr" && model.supports(transcribe_cpp::Feature::Vocabulary) {
-            return Self::Terms {
-                max_terms: crate::dictation::vocabulary::MAX_QWEN_TERMS,
-                max_chars: crate::dictation::vocabulary::QWEN_VOCABULARY_CHARS,
-            };
-        }
         if !model.supports(transcribe_cpp::Feature::ContextPrompt) {
             return Self::None;
         }
@@ -169,21 +158,9 @@ impl VocabularySlot {
     }
 }
 
-/// Whether a whole-clip run that would read the term list is skipped because
-/// the audio surely holds no speech: digital silence, or a detector that
-/// heard none. Qwen3-ASR reads its term list back as dictionary echoes on
-/// silence, room tone, clicks, and other transients, so a run over
-/// non-speech only invents vocabulary. A warm-up never takes the list, and
-/// Parakeet's engine bias needs no prompt, so neither is skipped.
-fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples: &[f32]) -> bool {
-    kind.takes_vocabulary()
-        && matches!(vocabulary, VocabularySlot::Terms { .. })
-        && crate::transcription::speech_detector::holds_no_speech(samples)
-}
-
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
-/// or term list (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
+/// (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
 /// whose spellings are corrected anyway (`spellings_only`: Cohere Transcribe
 /// 2, GigaAM, SenseVoice, or a CTC head with Labs › Misheard as for every
 /// model on). Parakeet's bias
@@ -191,7 +168,7 @@ fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples
 fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_only: bool) -> bool {
     kind.takes_vocabulary()
         && match vocabulary {
-            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. } => true,
+            VocabularySlot::Prompt(_) => true,
             VocabularySlot::None => spellings_only,
             VocabularySlot::Bias => false,
         }
@@ -356,20 +333,6 @@ impl OfflineGgufSession {
                         ..options.clone()
                     }),
                     None => Cow::Borrowed(options),
-                }
-            }
-            VocabularySlot::Terms {
-                max_terms,
-                max_chars,
-            } if !stream && options.vocabulary.is_empty() => {
-                let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
-                if terms.is_empty() {
-                    Cow::Borrowed(options)
-                } else {
-                    Cow::Owned(transcribe_cpp::RunOptions {
-                        vocabulary: terms,
-                        ..options.clone()
-                    })
                 }
             }
             VocabularySlot::Prompt(max_chars) if !stream && options.prompt.is_none() => {
@@ -623,18 +586,6 @@ impl OfflineGgufSession {
         options: &transcribe_cpp::RunOptions,
         kind: RunKind,
     ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
-        if skips_speechless_terms_run(self.vocabulary, kind, samples) {
-            // Dictation pre-gates its audio, but files, meetings, and the local
-            // API reach the model directly. A term-list model reads its prompt
-            // back on silence, room tone, and clicks (#1568), so the list turns
-            // non-speech into dictionary echoes; nothing reached the model, so
-            // nothing runs and the transcript is empty.
-            tracing::info!(
-                audio_ms = samples.len() / 16,
-                "skipped a whole-clip run with no speech before a vocabulary prompt"
-            );
-            return Ok(transcribe_cpp::Transcript::default());
-        }
         // transcribe-cpp 0.1.x retains input-sized scheduler buffers for the
         // session lifetime. Drop each used session before creating its
         // successor so a long inference cannot pin that high-water mark or
@@ -672,10 +623,6 @@ impl OfflineGgufSession {
                 // options keeps that true by construction.
                 if let Some(prompt) = &options.prompt {
                     drop_prompt_echo(&mut transcript, prompt);
-                } else if matches!(self.vocabulary, VocabularySlot::Terms { .. })
-                    && !options.vocabulary.is_empty()
-                {
-                    drop_vocabulary_echo(&mut transcript, &options.vocabulary);
                 }
                 if let (Some(languages), Some(limit)) = (&self.languages, &limit) {
                     languages.heard(
@@ -788,6 +735,7 @@ impl OfflineGgufSession {
             language: crate::transcription::transcript::agreed_language(
                 languages.iter().map(Option::as_deref),
             ),
+            ocr_prompt: None,
         })
     }
 
@@ -1088,9 +1036,9 @@ fn ran_within(last_run: Option<Instant>, now: Instant, window: Duration) -> bool
     last_run.is_some_and(|last_run| now.saturating_duration_since(last_run) < window)
 }
 
+use crate::transcription::prompt_echo::drop_prompt_echo;
 #[cfg(test)]
 use crate::transcription::prompt_echo::normalize_spoken;
-use crate::transcription::prompt_echo::{drop_prompt_echo, drop_vocabulary_echo};
 
 /// Drops the spaces a model such as Nemotron 3.5 ASR puts between Chinese
 /// or Japanese characters (#3120) from the text and each segment.

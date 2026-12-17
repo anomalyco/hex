@@ -26,6 +26,7 @@ pub mod pipeline;
 pub mod recover;
 pub mod render;
 pub mod retention;
+pub mod scale;
 pub mod screens;
 pub mod sketch;
 pub mod slim_zip;

@@ -36,4 +36,5 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Past year", ["Ostatni rok", "过去一年", "過去1年", "Letztes Jahr", "Último año", "Останній рік"]),
     ("Dictations by hour: busiest at {hour}", ["Dyktowania według godziny: najwięcej o {hour}", "按小时听写：最多在 {hour}", "時間帯別の音声入力: 最も多いのは {hour}", "Diktate nach Stunde: am meisten um {hour}", "Dictados por hora: más a las {hour}", "Диктування за годиною: найбільше о {hour}"]),
     ("Dictations per day over the past year: {total} in total", ["Dyktowania na dzień w ostatnim roku: łącznie {total}", "过去一年每天的听写：共 {total}", "過去1年の1日あたりの音声入力: 合計 {total}", "Diktate pro Tag im letzten Jahr: insgesamt {total}", "Dictados por día durante el último año: {total} en total", "Диктування на день за останній рік: усього {total}"]),
+    ("OCR prompt", ["Prompt OCR", "OCR 提示词", "OCR プロンプト", "OCR-Prompt", "Prompt de OCR", "Промпт OCR"]),
 ];

@@ -8,13 +8,14 @@
 use std::path::{Path, PathBuf};
 
 /// Names that carry a capture's words, its window, or a prompt.
-const FORBIDDEN: [&str; 8] = [
+const FORBIDDEN: [&str; 9] = [
     "summary",
     "markdown",
     "transcript",
     "prompt",
     "body",
     "text",
+    "ocr_text",
     "title",
     "window_title",
 ];
@@ -22,9 +23,10 @@ const FORBIDDEN: [&str; 8] = [
 const LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 
 /// The capture code whose logs reach `process.log`.
-const ROOTS: [&str; 7] = [
+const ROOTS: [&str; 8] = [
     "src/capture_host.rs",
     "src/capture_host",
+    "src/dictation/ocr_capture.rs",
     "src/screenshots.rs",
     "src/screenshots",
     "crates/capture/src",
@@ -191,6 +193,7 @@ fn the_lint_sees_fields_shorthands_and_format_arguments() {
         tracing::error!("routed {}", body);
         tracing::info!(small = count < 10, window_title = %w, "checked");
         scrawl_log(format!("deliver: sent to {}", pending.title));
+        tracing::info!(ocr_text = %text, "local OCR");
     "#;
     let mut found = leaks(leaky);
     found.sort();
@@ -203,7 +206,8 @@ fn the_lint_sees_fields_shorthands_and_format_arguments() {
             "5: prompt",
             "6: body",
             "7: window_title",
-            "8: title"
+            "8: title",
+            "9: ocr_text"
         ]
     );
     let safe = r#"

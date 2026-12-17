@@ -5,6 +5,7 @@
 
 pub mod clipboard;
 pub mod media;
+pub mod media_once;
 pub mod privacy;
 pub mod shell;
 
@@ -157,17 +158,21 @@ impl WindowInfo {
         let tool = ex & WS_EX_TOOLWINDOW.0 != 0;
         let app = ex & WS_EX_APPWINDOW.0 != 0;
         let passthrough = ex & WS_EX_TRANSPARENT.0 != 0 || ex & WS_EX_NOACTIVATE.0 != 0;
-        (app || (!tool && !self.owned))
-            && !passthrough
-            && !matches!(
-                self.class.as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
+        (app || (!tool && !self.owned)) && !passthrough && !is_shell_class(&self.class)
     }
 
     pub fn topmost(&self) -> bool {
         self.ex_style & WS_EX_TOPMOST.0 != 0
     }
+}
+
+/// Window classes only the shell's desktop and taskbars have: no application
+/// window to pick, show, or capture.
+pub(crate) fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
 }
 
 fn window_text(handle: HWND) -> String {

@@ -378,6 +378,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | Live model, shortcut, and microphone selection | Implemented |
 | Double-tap lock and Paste Last Dictation | Implemented |
 | Clipboard preservation and generation-safe restoration | Implemented |
+| Focused-window screenshot and local OCR (Labs, `labs.local_ocr`) | Implemented, off by default on every OS: Windows.Graphics.Capture (`crates/capture/src/win/media_once.rs`) takes one foreground-window frame into memory as a bounded JPEG (long edge 1280, no upscale), scaled on the CPU; local PP-OCRv6 OCR runs on this device and adds text to prompt-reading models within the 500-character prompt budget, recorded as `ocr_prompt` on the History entry and never logged. No picker, permission prompt, file, or full-screen fallback |
 | Recording tones and click-through recording/processing HUD | Implemented; a CPU port of the macOS Metal shader drawn in a Rune overlay, never run on Windows |
 | History retention, list, detail, search, copy, delete, and clear | Implemented |
 | Text replacements | Implemented in the Windows Modes pane using the shared phrase-boundary replacement engine |
