@@ -1,13 +1,14 @@
 //! Multi-prototype turn resegmentation, bimodal handoff splitting, and
 //! overlap/grunt abstention for audio-only speaker diarization.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::campplus::{CampPlus, Embedding};
 use super::super::evidence::Interval;
 use super::super::handoff::{split_entries_at_cut, split_text_at_handoff};
 use super::super::voiceprints::{SessionVoiceCache, WavSpanReader, voiced_handoff_bounds};
 use super::cluster::{ClusterMatch, ClusteredVoices, MIN_CLUSTER_SEEDS};
+use super::multiturn::{Abstained, MultiTurnContext, splice_multi_turns};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingSource, TranscriptEntry};
 
@@ -22,9 +23,9 @@ const MEDIUM_TURN_MS: u64 = 1_200;
 /// Minimum duration of a single entry eligible for bimodal handoff splitting.
 const MIN_SPLIT_ENTRY_MS: u64 = 1_400;
 /// Maximum duration of a single entry inspected for wordless handoff splitting.
-const MAX_SPLIT_ENTRY_MS: u64 = 20_000;
+pub(super) const MAX_SPLIT_ENTRY_MS: u64 = 20_000;
 /// Minimum half duration on each side of a bimodal entry split.
-const MIN_SPLIT_HALF_MS: u64 = 600;
+pub(super) const MIN_SPLIT_HALF_MS: u64 = 600;
 /// Maximum gap within which a `< 600 ms` turn receives continuity hysteresis.
 const CONTINUITY_GAP_MS: u64 = 1_200;
 
@@ -44,6 +45,7 @@ pub(super) fn resegment_entries(
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
     deadline: Instant,
+    multi_turn_budget: Option<Duration>,
 ) -> Resegmented {
     let num_clusters = voices.profiles.len();
     if num_clusters < 2 {
@@ -59,6 +61,7 @@ pub(super) fn resegment_entries(
     let mut out_entries = Vec::with_capacity(entries.len() + 8);
     let mut assignments = Vec::with_capacity(entries.len() + 8);
     let mut prev_remote: Option<(usize, u64)> = None;
+    let mut abstained: Vec<Abstained> = Vec::new();
 
     for (idx, entry) in entries.iter().enumerate() {
         if entry.source != MeetingSource::System
@@ -91,11 +94,40 @@ pub(super) fn resegment_entries(
         }
 
         let chosen = score_turn(entry, &mic_spans, prev_remote, voices, embedder, wav, cache);
+        if chosen.is_none() {
+            abstained.push(Abstained {
+                out_pos: out_entries.len(),
+                entry_idx: idx,
+                prev_remote,
+            });
+        }
         if let Some(c) = chosen {
             prev_remote = Some((c, entry.end_ms));
         }
         out_entries.push(entry.clone());
         assignments.push(chosen);
+    }
+
+    // Multi-turn splitting only retries entries the main pass abstained on,
+    // after every entry has had its ordinary scoring, inside its own budget.
+    if let Some(budget) = multi_turn_budget {
+        let retry_deadline = deadline.min(Instant::now() + budget);
+        let ctx = MultiTurnContext {
+            entries,
+            entry_words,
+            mic_spans: &mic_spans,
+            voices,
+            embedder,
+        };
+        splice_multi_turns(
+            &ctx,
+            &abstained,
+            &mut out_entries,
+            &mut assignments,
+            wav,
+            cache,
+            retry_deadline,
+        );
     }
 
     let mut attributed_ms = vec![0_u64; num_clusters];
@@ -156,7 +188,7 @@ pub(super) fn resegment_entries(
     }
 }
 
-fn score_turn(
+pub(super) fn score_turn(
     entry: &TranscriptEntry,
     mic_spans: &[Interval],
     prev_remote: Option<(usize, u64)>,
@@ -527,7 +559,7 @@ fn raw_microphone_spans(entries: &[TranscriptEntry]) -> Vec<Interval> {
     merged
 }
 
-fn overlap_ms(span: Interval, others: &[Interval]) -> u64 {
+pub(super) fn overlap_ms(span: Interval, others: &[Interval]) -> u64 {
     let mut total = 0_u64;
     for iv in others {
         if iv.end_ms() <= span.start_ms() {
