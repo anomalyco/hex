@@ -47,6 +47,16 @@ const TEMPLATE_FILES: [(&str, &str); 1] = [(
 const TEMPLATE_CONFIG: &str = include_str!("personal_commands/hex.config.ts");
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(350);
+/// How long to wait before each retry of a config whose load ran out of time,
+/// as a busy login can make it (#4121). A file edit retries at once and starts
+/// over; after the last delay, only an edit or reload tries again.
+const LOAD_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
 const MAX_REGISTRATION_BYTES: usize = 256 * 1024;
 const MAX_TRANSFORMATIONS: usize = 128;
 const MAX_TRANSFORMATIONS_PER_INVOCATION: usize = 32;
@@ -433,6 +443,7 @@ impl PersonalCommands {
                     trust_file,
                     generation: 0,
                     loaded: None,
+                    retry: Retry::default(),
                     status: StatusSnapshot {
                         host_state: HostState::Starting,
                         ..StatusSnapshot::default()
@@ -486,7 +497,17 @@ struct Worker {
     /// Counts every load, so a stale transformation never reaches a newer config.
     generation: u64,
     loaded: Option<Loaded>,
+    /// The pending retry of a load that ran out of time.
+    retry: Retry,
     status: StatusSnapshot,
+}
+
+/// Retries of a config load that timed out: how many ran, and when the next
+/// one is due.
+#[derive(Default)]
+struct Retry {
+    attempts: usize,
+    at: Option<Instant>,
 }
 
 /// The loaded config, the generation it registered as, and each
@@ -533,6 +554,9 @@ impl Worker {
             {
                 reload_now = false;
                 changed_at = None;
+                self.retry = Retry::default();
+                self.reload();
+            } else if self.retry.at.is_some_and(|at| now >= at) {
                 self.reload();
             }
         }
@@ -548,6 +572,7 @@ impl Worker {
         let config = match find_config(&self.workspace) {
             Ok(Some(config)) => config,
             Ok(None) => {
+                self.retry = Retry::default();
                 if self.loaded.is_some() || self.status.host_state != HostState::NotConfigured {
                     self.deactivate();
                     self.persist();
@@ -563,6 +588,7 @@ impl Worker {
         let started = Instant::now();
         match load_config(&self.workspace, config) {
             Ok((script, candidate)) => {
+                self.retry = Retry::default();
                 self.transformations.activate(
                     self.generation,
                     candidate.limits.clone(),
@@ -593,6 +619,7 @@ impl Worker {
     }
 
     fn reject(&mut self, error: &str) {
+        self.schedule_retry(error);
         self.status.host_state = if self.loaded.is_some() {
             HostState::Active
         } else {
@@ -602,8 +629,28 @@ impl Worker {
         self.persist();
         tracing::error!(
             error,
-            "personal command config rejected; keeping the previous one"
+            active = self.loaded.is_some(),
+            retry_in_ms = self
+                .retry
+                .at
+                .map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64),
+            "personal command config rejected; any previous config stays active"
         );
+    }
+
+    /// Schedules another load after one that ran out of time, which a busy
+    /// system can cause on its own; any other error waits for an edit.
+    fn schedule_retry(&mut self, error: &str) {
+        let delay = script::is_timeout(error)
+            .then(|| LOAD_RETRY_DELAYS.get(self.retry.attempts))
+            .flatten();
+        match delay {
+            Some(delay) => {
+                self.retry.attempts += 1;
+                self.retry.at = Some(Instant::now() + *delay);
+            }
+            None => self.retry.at = None,
+        }
     }
 
     /// Forgets everything the last config registered.
@@ -1498,6 +1545,7 @@ mod tests {
                 trust_file: Some(root.join("transform-trust.json")),
                 generation: 0,
                 loaded: None,
+                retry: Retry::default(),
                 status: StatusSnapshot::default(),
             };
             worker.reload();
@@ -1682,6 +1730,46 @@ export default defineHexConfig({
             harness.transform(&["echo"], "still here").unwrap(),
             "still here"
         );
+    }
+
+    #[test]
+    fn a_load_that_runs_out_of_time_is_retried_with_backoff() {
+        let mut harness = Harness::new("for (;;) {}\nexport default {}\n");
+        assert!(script::is_timeout(&harness.error()), "{}", harness.error());
+        assert_eq!(harness.worker.status.host_state, HostState::Unavailable);
+        assert_eq!(harness.worker.retry.attempts, 1);
+        let due = harness
+            .worker
+            .retry
+            .at
+            .expect("a timed-out load is retried");
+        assert!(due <= Instant::now() + LOAD_RETRY_DELAYS[0]);
+
+        // Each further timeout waits longer, and the retries stop after the last delay.
+        let error = harness.error();
+        for attempt in 2..=LOAD_RETRY_DELAYS.len() {
+            harness.worker.reject(&error);
+            assert_eq!(harness.worker.retry.attempts, attempt);
+            assert!(harness.worker.retry.at.is_some());
+        }
+        harness.worker.reject(&error);
+        assert_eq!(harness.worker.retry.at, None);
+
+        // An error in the config itself waits for an edit.
+        harness.worker.retry = Retry::default();
+        harness
+            .worker
+            .reject("SyntaxError: hex.config.ts:1:1: nope");
+        assert_eq!(harness.worker.retry.at, None);
+        assert!(!script::is_timeout("Error: timed out after 5 ms"));
+
+        // The retry loads the config once the system has time for it.
+        harness.worker.retry.at = Some(Instant::now());
+        harness.write(r#"export default { transformations: { echo: { name: "Echo", transform: (t) => t } } }"#);
+        assert_eq!(harness.worker.status.host_state, HostState::Active);
+        assert_eq!(harness.worker.retry.at, None);
+        assert_eq!(harness.worker.retry.attempts, 0);
+        assert_eq!(harness.transform(&["echo"], "back").unwrap(), "back");
     }
 
     #[test]
