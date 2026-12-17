@@ -126,9 +126,28 @@ pub(super) fn start_recovery_window(bundle: &Path) {
     if !is_real_dir(bundle) {
         return;
     }
-    if let Ok(dir) = fs::File::open(bundle) {
+    if let Ok(dir) = open_dir_for_times(bundle) {
         let _ = dir.set_modified(SystemTime::now());
     }
+}
+
+/// Opens a directory so its modified time can be set. Windows only opens a
+/// directory with backup semantics, and setting times needs write-attributes
+/// access.
+#[cfg(windows)]
+fn open_dir_for_times(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_dir_for_times(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(path)
 }
 
 /// Whether `bundle` sits directly under a `.clip-staging` parent leaf.
@@ -365,6 +384,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_never_follows_symlinks_or_touches_export_targets() {
         use std::os::unix::fs::symlink;
@@ -410,7 +430,10 @@ mod tests {
         let root = temp_root("touch");
         let failed = bundle(&root, 1_700_000_000_000);
         let old = SystemTime::now() - RECOVERY_WINDOW * 2;
-        fs::File::open(&failed).unwrap().set_modified(old).unwrap();
+        open_dir_for_times(&failed)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         start_recovery_window(&failed);
         let now = SystemTime::now();
         assert_eq!(

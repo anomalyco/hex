@@ -291,7 +291,13 @@ fn removing_the_selected_monitor_never_exports_its_neighbour() {
             .unwrap();
         let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut decoded).unwrap();
-        assert!(decoded.chunks_exact(4).all(|pixel| pixel == [2, 0, 0, 255]));
+        assert!(
+            decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel == &[2, 0, 0, 255])
+        );
     }
 }
 

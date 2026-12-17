@@ -578,8 +578,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hex-jpeg-still-{}", std::process::id()));
         let [width, height] = [16, 4];
         let mut rgba = [255, 0, 0, 255].repeat(width as usize * height as usize);
-        for pixel in rgba.chunks_exact_mut(4).skip(8) {
-            pixel.copy_from_slice(&[0, 0, 0, 0]);
+        for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().skip(8) {
+            *pixel = [0, 0, 0, 0];
         }
         let image = capture_core::Image {
             width,

@@ -381,7 +381,13 @@ mod tests {
         let info = reader.next_frame(&mut decoded).unwrap();
         assert_eq!((info.width, info.height), (1280, 720));
         assert_eq!(reader.info().pixel_dims.unwrap().xppu, 5669);
-        assert!(decoded.chunks_exact(4).all(|px| px == [0, 255, 0, 255]));
+        assert!(
+            decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px == &[0, 255, 0, 255])
+        );
         let mut events = events.lock().unwrap();
         events.push("export");
         // Only capture completions can legitimately arrive in either order.
