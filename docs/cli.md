@@ -49,6 +49,7 @@ hex
 │   ├── stop                       Stop & Transcribe; unchanged once it is stopping
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
+│   ├── import <file> [--title T] [--started-at TIME]  Labs (macOS): import an audio file as a meeting (below)
 │   ├── tags list|add|remove        Labs › Meeting tags: edits the meeting on disk (docs/transcript-cli.md)
 │   └── list | show | search       read-only (docs/transcript-cli.md)
 ├── settings
@@ -477,6 +478,29 @@ the model doesn't take (`invalid-value`) or a model that isn't installed
 (`no-previous-transcript`). There is no model override: another model would
 need a second copy in memory beside dictation's.
 
+`meetings import <file> [--title T] [--started-at TIME]` (Labs › Import audio
+from the command line, `labs.meeting_import_cli`, macOS) hands a WAV, M4A,
+MP3, AIFF, or CAF file to the running Hex, which imports it exactly as
+Meetings › Import audio… does: decoded, transcribed on the selected speech
+model, then summarized and exported to Markdown like any meeting. The CLI
+sends the file's full path, so a relative path works from any folder.
+`--title` names the meeting instead of the file's name, on one line with its
+whitespace collapsed as a rename's is, and notes never rename it. `--started-at` places it in the meetings list, in any form
+`hex meetings list --since` reads (`2026-12-17T09:30` is local time); without
+it the file's creation time (or, where the filesystem keeps none, its last
+change) is used, never later than now. Retention counts from the import, so an old recording never
+expires the moment it arrives. It answers once the import is under way, with
+the new meeting's id in `"id"` (`--json`) for `hex meetings show <id>`; the
+Meetings pane shows any later failure, as for the button. It is refused, with
+exit 1 and nothing imported, when the lab is off (`disabled`), when Meetings
+is off (`feature-off`), while a meeting records or transcribes or another
+import runs (`busy`), when the selected speech model isn't installed
+(`not-installed`), for a missing file (`not-found`), and for an unsupported
+file or a start time in the future (`invalid-value`). Only one import runs at
+a time, so a second command sent while one runs answers `busy` at once. A
+symlink keeps its own name, which titles the meeting, and its extension.
+Linux and Windows answer `unsupported`.
+
 ## `hex dev call-window` (dev builds, macOS)
 
 `hex dev call-window` reads another app's windows through Accessibility and
@@ -626,6 +650,7 @@ paste-last
 typed-text
 meeting-record {title?} | meeting-stop {id?} | meeting-copy-last | meeting-delete {id}
 meeting-retranscribe {id, language?} | meeting-retranscribe-cancel {id} | meeting-restore-transcript {id}
+meeting-import {path, title?, started_at_ms?}     path absolute; macOS
 settings-get {key?} | settings-set {key, value} | settings-apply {values}
 model-list | model-use {model, language?} | model-switch {model, language?} | model-install {model, language?} | model-cancel
 window-show {pane?} | window-hide | screenshot {action?}

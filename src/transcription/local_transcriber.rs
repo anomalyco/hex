@@ -109,7 +109,8 @@ static CPU_CHOSEN: AtomicBool = AtomicBool::new(false);
 /// Registers transcribe.cpp's backends once per process and returns the
 /// backend models load on: every GPU (`Auto`), or only the CPU when Speech
 /// engine is CPU, so no GPU driver loads (#1253), or on Windows after this
-/// build's launches crashed twice while ggml started a GPU (#662). A GPU
+/// build's launches crashed twice while ggml started a GPU (#662), or when
+/// Windows' Vulkan loader lists no GPU (#4173). A GPU
 /// driver crash can't be caught, so a marker file spans that work.
 pub fn init_backends() -> Result<Backend> {
     static BACKEND: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
@@ -141,14 +142,25 @@ pub fn init_backends() -> Result<Backend> {
         return Ok(*BACKEND.get_or_init(|| Backend::Cpu));
     }
     let init = || {
+        // A Vulkan loader that lists no GPU would spin ggml's device
+        // enumeration forever (#4173); asked inside the marker's scope, so
+        // a driver that crashes while answering counts as a GPU crash. A
+        // loader too old for ggml already keeps ggml off Vulkan.
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        if !crate::windows::vulkan::missing() && !crate::windows::vulkan::lists_a_gpu() {
+            return Ok(false);
+        }
         transcribe_cpp::init_backends_default()?;
         // Enumerating the devices makes sure every backend started now.
         drop(transcribe_cpp::devices());
-        Ok::<_, transcribe_cpp::Error>(())
+        Ok::<_, transcribe_cpp::Error>(true)
     };
     #[cfg(target_os = "windows")]
     let init = || gpu_guard::guarded(init);
-    init().wrap_err("could not initialize transcription backends")?;
+    if !init().wrap_err("could not initialize transcription backends")? {
+        cpu_only()?;
+        return Ok(*BACKEND.get_or_init(|| Backend::Cpu));
+    }
     Ok(*BACKEND.get_or_init(|| Backend::Auto))
 }
 

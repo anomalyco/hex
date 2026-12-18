@@ -96,7 +96,8 @@ fn shown(ui: &Ui) -> Vec<(&'static str, Vec<Row>)> {
     let all = entries(ui);
     let mut groups: Vec<(&'static str, Vec<Row>)> = Vec::new();
     let mut labs = 0;
-    for entry in rank(&all, query(ui)) {
+    let shortcuts = catalog::shortcut_hits(ui, query(ui));
+    for entry in rank(&all, query(ui)).into_iter().chain(&shortcuts) {
         if matches!(entry.link, Link::Lab(_)) {
             labs += 1;
             if labs > LAB_CAP {
@@ -171,7 +172,7 @@ fn changed(ui: &mut Ui, tx: &mut Tx) {
     if query(ui).is_empty() {
         return;
     }
-    let found = rank(&entries(ui), query(ui)).len();
+    let found = rank(&entries(ui), query(ui)).len() + catalog::shortcut_hits(ui, query(ui)).len();
     let said = match found {
         0 => tr("No matching settings or labs").to_owned(),
         1 => tr("1 result").to_owned(),

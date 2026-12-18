@@ -13,14 +13,12 @@ use std::ptr;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 
+use super::import_request::{ImportRequest, is_supported, new_meeting_id};
 use super::{
     ActiveMeeting, FINAL_PENDING_FILE, IMPORT_PENDING_FILE, MeetingManifest, MeetingStatus,
     SAMPLE_RATE, TrackManifest, create_empty_track, finish::finish_transcription, now_ms, root,
     set_owner_only, sync_directory, sync_file, write_manifest,
 };
-
-/// The extensions the picker offers and the native decoder reads.
-const EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "aiff", "aif", "caf"];
 
 unsafe extern "C" {
     /// Converts `input` to a 16 kHz mono float WAV at `output`, answering 0
@@ -35,9 +33,10 @@ unsafe extern "C" {
     fn hex_meeting_import_free_string(string: *mut c_char);
 }
 
-/// Imports `source` as a finished meeting. Runs on its own worker thread;
-/// the folder lock is held until its transcript is published.
-pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
+/// Imports the request's file as a finished meeting. Runs on its own worker
+/// thread; the folder lock is held until its transcript is published.
+pub(crate) fn import(request: &ImportRequest) -> Result<MeetingManifest> {
+    let source = request.path.as_path();
     if !crate::app_settings::meetings_enabled() {
         return Err(eyre!("{}", crate::app_settings::meetings_off_reason()));
     }
@@ -53,9 +52,17 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
         return Err(eyre!("{} is not installed", model.name));
     }
 
-    let created_at_ms = now_ms();
-    let id = format!("{created_at_ms}-{}", std::process::id());
+    let imported_at_ms = now_ms();
+    let created_at_ms = request.started_at_ms.unwrap_or(imported_at_ms);
+    let id = request
+        .id
+        .clone()
+        .unwrap_or_else(|| new_meeting_id(imported_at_ms));
     let directory = root()?.join(&id);
+    // A chosen id must name a new folder: never import into another meeting.
+    if directory.exists() {
+        return Err(eyre!("a meeting with the id {id} already exists"));
+    }
 
     // Every failure before final.pending exists leaves no entry to recover,
     // so the folder, its lock, the decode, and the manifest share one
@@ -88,7 +95,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
         let manifest = MeetingManifest {
             schema_version: 1,
             id: id.clone(),
-            title: title_for(source),
+            title: request.chosen_title().unwrap_or_else(|| title_for(source)),
             status: MeetingStatus::Transcribing,
             created_at_ms,
             ended_at_ms: Some(now_ms()),
@@ -119,7 +126,9 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
             notes: None,
             notes_error: None,
             calendar: None,
-            title_source: None,
+            // A title given with the import is the person's, as one typed in
+            // Hex is: notes never replace it.
+            title_source: request.chosen_title().map(|_| super::TitleSource::User),
             chapters: Vec::new(),
             tags: Vec::new(),
             chapters_refined: false,
@@ -170,17 +179,6 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
     }
     super::speakers::kick_diarization_model_if_enabled();
     finish_transcription(&directory, manifest, &selection)
-}
-
-/// Whether the picker could have offered this file.
-fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| {
-            EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
 }
 
 /// The file name without its extension, as the meeting's title.
@@ -299,6 +297,7 @@ fn take_error(error: *mut c_char) -> color_eyre::Report {
 
 #[cfg(test)]
 mod tests {
+    use super::super::import_request::EXTENSIONS;
     use super::*;
 
     #[test]

@@ -110,6 +110,7 @@ pub(crate) mod screenshot_thumbnail;
 mod settings;
 mod shortcut_mode;
 mod shortcut_rule;
+mod shortcuts;
 mod sidebar;
 mod sidebar_update;
 mod sidebar_v2;
@@ -541,8 +542,9 @@ pub(crate) struct Ui {
     microphones_listing:
         Option<std::sync::mpsc::Receiver<Result<crate::audio::InputDevices, String>>>,
     mic_level: general::MicLevel,
-    /// General's search, while Labs › Settings search is on.
+    /// Settings search in the sidebar and command palette.
     find: find_popover::Find,
+    shortcuts: TextEdit,
     /// The panes whose Advanced fold is open.
     advanced: Vec<Pane>,
     /// The Labs page shows in place of a pane.
@@ -714,6 +716,7 @@ impl Ui {
             microphones_listing: None,
             mic_level: general::MicLevel::default(),
             find: Default::default(),
+            shortcuts: Default::default(),
             advanced: Vec::new(),
             labs_open: false,
             lab_store: labs::Store::default(),
@@ -864,9 +867,11 @@ impl Ui {
         true
     }
 
-    /// Meetings turned off forgets its view: turning it back on lists the
-    /// recordings.
+    /// Leave unavailable views when local or external settings change.
     fn settings_changed(&mut self) {
+        if self.pane == Pane::Shortcuts {
+            leave_hidden_pane(self);
+        }
         if !meetings::available(self) {
             self.meetings.view = meetings::View::Recordings;
         }
@@ -1222,9 +1227,8 @@ impl Ui {
     }
 }
 
-/// Shortcut recording takes every key; Command-1 through 9 open the
-/// sidebar's panes in order; otherwise Escape closes Shortcut mode,
-/// the sound sets sheet, the picker, or the open menu.
+/// Recording and search get first refusal before Command-1 through 9 switch
+/// panes or Escape closes the active sheet, menu or confirmation.
 fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(hex_live_knobs)]
     if knobs::key(ui, event, tx) {
@@ -1237,7 +1241,7 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         // The popover's field and modal scope own this key, not pane shortcuts.
         return false;
     }
-    if find_popover::open_key(ui, event, tx) {
+    if find_popover::open_key(ui, event, tx) || shortcuts::on_key(ui, event, tx) {
         return true;
     }
     // Ctrl+Q quits Hex on Linux, as Quit Hex in the sidebar does (#808).
@@ -1247,7 +1251,7 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         ui.quit();
         return true;
     }
-    // ⌘F (Ctrl+F off macOS) searches Labs or General.
+    // Labs keeps ⌘F (Ctrl+F off macOS) local.
     if ui.labs_open && ui.find.local_find_allowed(event) {
         labs::focus_search(ui);
         return true;
@@ -1532,6 +1536,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             labs::page(ui, p, cx, &mut layer),
         ),
         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
+        Pane::Shortcuts => shortcuts::pane(ui, p),
         Pane::Output => (
             Vec::new(),
             output::pane(ui, p, cx.is_reduced_motion(), &mut layer),

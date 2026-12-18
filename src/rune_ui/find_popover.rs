@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Find {
     pub(super) open: bool,
-    clear_layer: Cell<bool>,
+    pub(super) clear_layer: Cell<bool>,
     field: TextEdit,
     highlight: controls::Highlight,
     entries: Vec<Entry>,
@@ -266,7 +266,11 @@ pub(super) fn landing(ui: &Ui) -> Option<&'static str> {
 /// typing elsewhere is still waiting to be saved.
 fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
     // A service update can remove a destination between opening and Return.
-    if !entries(ui).iter().any(|e| e.link == link) {
+    let exists = match link {
+        Link::Setting(Pane::Shortcuts, key) => shortcuts::entries(ui).iter().any(|e| e.id == key),
+        _ => entries(ui).iter().any(|e| e.link == link),
+    };
+    if !exists {
         close(ui);
         return false;
     }
@@ -287,6 +291,8 @@ fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
         Link::Setting(pane, key) => {
             ui.select_pane(pane, tx);
             match pane {
+                // Clear both the local filter and its field before scrolling.
+                Pane::Shortcuts => ui.shortcuts = Default::default(),
                 Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
                 #[cfg(hex_capture)]
                 Pane::Annotate => scrawl::select_view(ui, scrawl::View::Settings, tx),

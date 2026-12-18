@@ -379,6 +379,14 @@ pub struct LabsSettings {
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
+    /// A meeting recording can pause from its capsule: both tracks go silent
+    /// in place until Resume, so the meeting keeps one transcript (macOS;
+    /// Labs › Pause meeting recordings, issue 4161).
+    pub meeting_pause: bool,
+    /// `hex meetings import <file>` hands an audio file to the running Hex,
+    /// which imports it as Meetings › Import audio… does (macOS; Labs ›
+    /// Import audio from the command line, issue 4169).
+    pub meeting_import_cli: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
     /// out of the meeting's track; the call's audio keeps recording (macOS and
     /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
@@ -482,6 +490,9 @@ pub struct LabsSettings {
     /// A dictation reads text from the focused window screenshot with local
     /// OCR and adds it as dictation context (every OS; Labs › Read text from screen).
     pub local_ocr: bool,
+    /// A read-only Shortcuts pane lists every available keyboard shortcut in
+    /// one place (every OS, dev builds; Labs › Keyboard shortcuts).
+    pub keyboard_shortcuts: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -829,6 +840,7 @@ impl Default for LabsSettings {
             new_settings_window_agents_done: false,
             translate: false,
             local_ocr: false,
+            keyboard_shortcuts: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
@@ -869,6 +881,8 @@ impl Default for LabsSettings {
             stop_any_call_recording: false,
             meeting_api_status: false,
             meeting_microphone_mute: false,
+            meeting_pause: false,
+            meeting_import_cli: false,
             meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,

@@ -144,6 +144,26 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     c.all
 }
 
+/// Match the live keycaps only in sidebar search. Keep bindings out of the
+/// popover's cached index and preserve the pane's task order.
+pub(super) fn shortcut_hits(ui: &Ui, query: &str) -> Vec<Entry> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut c = Catalog::default();
+    for entry in shortcuts::entries(ui) {
+        if shortcuts::matches(&entry, query) {
+            c.add(
+                Pane::Shortcuts,
+                entry.id,
+                Some(tr(entry.group)),
+                tr_both(entry.action),
+            );
+        }
+    }
+    c.all
+}
+
 fn general(ui: &Ui, c: &mut Catalog) {
     let caps = ui.platform.caps;
     let g = Pane::General;
@@ -211,6 +231,9 @@ fn general(ui: &Ui, c: &mut Catalog) {
             )
             .about(tr("Swaps dictation to the other model, and back"))
             .keywords("hotkey keybind speech model swap");
+            c.add(g, "model-switch-other", None, tr_both("Other model"))
+                .about(tr("The model and language the shortcut switches to"))
+                .keywords("other model language switch swap");
         }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if Feature::TerminalPasteShortcut.on(&ui.settings) {
@@ -604,14 +627,9 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
     .about(tr("Split a meeting's text into chapters while it records"))
     .keywords("chapters sections topics live");
     if Feature::MeetingShortcut.on(&ui.settings) && ui.records_shortcuts() {
-        c.add(
-            m,
-            "meeting-shortcut",
-            recording,
-            tr_both("Meeting shortcut"),
-        )
-        .about(tr("Start or stop recording a meeting"))
-        .keywords("hotkey keybind record meeting");
+        c.add(m, "meeting-shortcut", None, tr_both("Shortcut"))
+            .about(tr("Start or stop recording a meeting"))
+            .keywords("meeting shortcut hotkey keybind record");
     }
     if caps.os == platform::Os::Macos || !platform_settings::opencode_managed() {
         c.add(m, "meeting-summaries", after, tr_both("Summaries"))

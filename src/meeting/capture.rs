@@ -176,11 +176,12 @@ impl PacketSink {
                 .unwrap_or_else(|error| error.into_inner())
                 .observe(sample_rate, &samples);
         }
-        // A muted microphone keeps its packets' length, and with it the WAV
-        // timeline the two tracks share, but carries exact zeros. The
-        // switches are read here, past the source's own silence watch, which
-        // must keep hearing what the microphone really carries.
-        if muted && self.source == MeetingSource::Microphone {
+        // A muted microphone, or either track of a paused recording (Labs ›
+        // Pause meeting recordings), keeps its packets' length, and with it
+        // the WAV timeline the two tracks share, but carries exact zeros. The
+        // switches are read here, past each source's own silence watch, which
+        // must keep hearing what the source really carries.
+        if super::pause::silences(self.source, super::pause::recording_paused(), muted) {
             samples.fill(0.0);
         }
         record_level(self.source, &samples);

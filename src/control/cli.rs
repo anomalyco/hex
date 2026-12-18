@@ -13,6 +13,7 @@ mod embedded;
 mod human;
 mod launch;
 mod local_models;
+mod meeting_import;
 mod prepare;
 mod progress;
 mod transcribe;
@@ -816,6 +817,12 @@ fn meetings(command: crate::control::transcript_cli::MeetingsCommand) -> u8 {
         MeetingsCommand::RestoreTranscript { id, output } => {
             send(ControlCommand::MeetingRestoreTranscript { id }, output)
         }
+        MeetingsCommand::Import {
+            file,
+            title,
+            started_at,
+            output,
+        } => meeting_import::import(&file, title, started_at.as_deref(), output),
         command => report(crate::control::transcript_cli::meetings(&command)),
     }
 }

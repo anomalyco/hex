@@ -48,6 +48,19 @@ pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
 }
 
+/// A meeting recording can pause from its capsule without ending: both
+/// tracks keep their packets' length and go silent until Resume (macOS; read
+/// as each packet reaches its track, so turning the lab off resumes at once).
+pub fn meeting_pause() -> bool {
+    feature_on(Feature::MeetingPause)
+}
+
+/// `hex meetings import` hands an audio file to the running Hex (macOS; read
+/// when the command arrives).
+pub fn meeting_import_cli() -> bool {
+    feature_on(Feature::MeetingImportCli)
+}
+
 /// While a meeting records, a dictation's capture leaves the microphone out
 /// of the meeting's track (macOS and Windows; read as each microphone packet
 /// reaches the track, so turning the lab off restores audio at once).

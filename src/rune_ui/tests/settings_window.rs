@@ -3,6 +3,15 @@
 use super::*;
 
 #[test]
+fn keyboard_shortcuts_goldens() {
+    let _goldens = Goldens::collect();
+    for dark in [true, false] {
+        check_golden("mac-shortcuts", dark, PANE_SIZE);
+        check_golden("mac-shortcuts-filtered", dark, PANE_SIZE);
+    }
+}
+
+#[test]
 fn leaving_a_recorder_releases_the_keyboard() {
     let mut general = runtime("mac-settings-recording", true, PANE_SIZE);
     assert!(matches!(general.state.capture, Capture::Listening { .. }));
