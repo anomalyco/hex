@@ -4,6 +4,8 @@
 //! no picker, permission prompt, thumbnail, file, clipboard write, or History
 //! entry is involved. The returned JPEG exists only in its caller's memory.
 
+use std::sync::Once;
+
 use crate::dictation::attachment::{ImageAttachment, encode_jpeg};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,6 +14,14 @@ pub(crate) enum CaptureError {
     Empty,
     PermissionDenied,
     Failed,
+}
+
+/// Registers this app with macOS so its Screen Recording prompt and settings
+/// entry can appear, at most once per process. A grant never calls this; a
+/// caller asks only when the watched read says Screen Recording is off.
+pub(crate) fn request_screen_recording() {
+    static REQUESTED: Once = Once::new();
+    REQUESTED.call_once(scrawl_capture::capture::request_screen_capture);
 }
 
 /// Captures the frontmost application's first visible normal window.
