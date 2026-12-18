@@ -486,6 +486,9 @@ pub struct LabsSettings {
     /// A dictation reads text from the focused window screenshot with local
     /// OCR and adds it as dictation context (every OS; Labs › Read text from screen).
     pub local_ocr: bool,
+    /// A read-only Shortcuts pane lists every available keyboard shortcut in
+    /// one place (every OS, dev builds; Labs › Keyboard shortcuts).
+    pub keyboard_shortcuts: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -833,6 +836,7 @@ impl Default for LabsSettings {
             new_settings_window_agents_done: false,
             translate: false,
             local_ocr: false,
+            keyboard_shortcuts: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,

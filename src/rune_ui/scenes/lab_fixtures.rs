@@ -9,6 +9,56 @@ pub(super) fn settings_window(ui: &mut Ui) {
     crate::labs::apply(&ui.settings.labs);
 }
 
+/// A saved model switch alongside the default dictation and paste shortcuts.
+/// Escape occurs in several contexts, so filtering still shows group headings.
+pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
+    *ui = mac_fixture();
+    let settings = &mut ui.settings;
+    settings.experimental.hex_microphone = false;
+    settings.labs.new_settings_window = true;
+    settings.labs.keyboard_shortcuts = true;
+    settings.labs.caps_lock_dictation = true;
+    settings.labs.cancel_any_mode = true;
+    settings.labs.meeting_shortcut = true;
+    settings.labs.model_switch_shortcut = true;
+    settings.meetings.hotkey = None;
+    settings.raw_dictation_hotkey = None;
+    shortcut_mode::Trigger::HoldOrDoubleTap.apply(settings);
+    #[cfg(target_os = "macos")]
+    {
+        settings.dictation_hotkey = HotkeyBinding {
+            modifiers: HotkeyModifiers::option(),
+            key: None,
+        };
+    }
+    let other = TranscriptionModelId::WhisperLargeV3Turbo;
+    settings.model_switch_other = Some(crate::app_settings::KeyboardModelChoice {
+        model: other,
+        language: "en".into(),
+    });
+    ui.picker.installed = Some(vec![settings.transcription.model, other]);
+    settings.model_switch_hotkey = Some(HotkeyBinding {
+        modifiers: HotkeyModifiers {
+            shift: Some(ModifierSide::Either),
+            ..HotkeyModifiers::option()
+        },
+        key: Some(HotkeyKey {
+            code: 46,
+            label: "M".into(),
+        }),
+    });
+    #[cfg(hex_capture)]
+    {
+        settings.capture.enabled = true;
+        ui.platform.scrawl = Some(platform::ScrawlView::preview());
+    }
+    crate::labs::apply(&settings.labs);
+    if Pane::Shortcuts.shown(ui) {
+        ui.pane = Pane::Shortcuts;
+        ui.shortcuts.replace_text(query);
+    }
+}
+
 pub(super) fn settings_current(ui: &mut Ui) {
     settings_window(ui);
     ui.update_asked = true;

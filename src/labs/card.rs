@@ -139,6 +139,7 @@ impl Feature {
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::LocalOcr => "Read text from screen",
+            Self::KeyboardShortcuts => "Keyboard shortcuts",
         }
     }
 
@@ -529,6 +530,7 @@ impl Feature {
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context"
             }
+            Self::KeyboardShortcuts => "List available shortcuts. Requires New settings window.",
         }
     }
 }

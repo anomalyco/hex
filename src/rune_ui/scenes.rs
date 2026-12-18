@@ -504,6 +504,10 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // Labs › New settings window: the same settings grouped by job.
     ("mac-settings-rows", settings_window),
+    ("mac-shortcuts", |ui| lab_fixtures::shortcuts(ui, "")),
+    ("mac-shortcuts-filtered", |ui| {
+        lab_fixtures::shortcuts(ui, "Esc")
+    }),
     ("mac-settings-rows-reset", |ui| {
         settings_window(ui);
         ui.settings.shortcut_mode = crate::dictation::ShortcutMode::Toggle;

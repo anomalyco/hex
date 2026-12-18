@@ -1456,4 +1456,38 @@ mod tests {
         assert_eq!(Feature::for_settings_key("labs.local_ocr"), Some(feature));
         assert!(!local_ocr());
     }
+
+    #[test]
+    fn keyboard_shortcuts_is_opt_in_and_ignored_in_stable_builds() {
+        let feature = Feature::KeyboardShortcuts;
+        let mut settings = AppSettings::default();
+        assert!(!feature.on(&settings));
+        feature.set(&mut settings, true);
+        assert!(feature.saved_on(&settings));
+        let _stable = crate::dev_build::pretend_stable();
+        assert!(!feature.saved_on(&settings));
+        assert!(!encode(&settings.labs).is_on(feature));
+        assert!(resolve("keyboard-shortcuts", Feature::shipped).is_err());
+        assert!(feature.on(&settings));
+    }
+
+    #[test]
+    fn the_labs_lock_holds_keyboard_shortcuts_off_and_keeps_its_switch_saved() {
+        let feature = Feature::KeyboardShortcuts;
+        let policy = crate::policy::Policy::default().with(crate::policy::Lock::Labs);
+        assert_eq!(policy.labs_lock(feature), Some(crate::policy::Lock::Labs));
+        assert_eq!(
+            policy.setting_lock("labs.keyboard_shortcuts"),
+            Some(crate::policy::Lock::Labs)
+        );
+        let mut saved = AppSettings::default();
+        saved.labs.keyboard_shortcuts = true;
+        assert!(!feature.enabled_under(&saved, policy));
+        let mut loaded = saved.clone();
+        policy.enforce(&mut loaded);
+        assert!(!loaded.labs.keyboard_shortcuts);
+        let mut written = loaded.clone();
+        policy.keep_saved(&mut written, &saved);
+        assert!(written.labs.keyboard_shortcuts);
+    }
 }

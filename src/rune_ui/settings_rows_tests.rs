@@ -8,6 +8,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
 
+mod keyboard_shortcuts;
+
 const TALL: (f32, f32) = (980.0, 2800.0);
 const PANE: (f32, f32) = (980.0, 760.0);
 
