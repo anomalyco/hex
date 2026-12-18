@@ -331,6 +331,26 @@ pub fn apply(
         {
             return Err(managed(name, crate::policy::Lock::OpenCodeProcessing));
         }
+        "meetings.retention" | "meetings.audio_retention"
+            if !crate::labs::Feature::LongerMeetingRetention.on(&candidate) =>
+        {
+            let (before, after) = if key.key == "meetings.retention" {
+                (settings.meetings.retention, candidate.meetings.retention)
+            } else {
+                (
+                    settings.meetings.audio_retention,
+                    candidate.meetings.audio_retention,
+                )
+            };
+            // A longer window already chosen may stay; a new one needs the lab.
+            if after.is_some_and(|after| after.longer()) && after != before {
+                return Err(invalid(
+                    name,
+                    "quarter, half_year, and year need Labs › Longer meeting retention: \
+                     hex labs on longer-meeting-retention",
+                ));
+            }
+        }
         "double_tap_lock" if !candidate.double_tap_lock => candidate.double_tap_only = false,
         "double_tap_only" if candidate.double_tap_only => {
             if !candidate.double_tap_lock
@@ -2169,6 +2189,44 @@ mod tests {
             crate::history::HistoryRetention::Month
         );
         assert!(history.effects.is_empty());
+    }
+
+    /// Issue 4171: 90 days, 180 days, and 1 year need Labs › Longer meeting
+    /// retention; one already chosen may stay after the lab turns off.
+    #[test]
+    fn longer_meeting_retention_needs_its_labs_toggle() {
+        use crate::app_settings::MeetingRetention;
+        let settings = AppSettings::default();
+        for key in ["meetings.retention", "meetings.audio_retention"] {
+            let refused = apply(&settings, key, "half_year", &rules()).unwrap_err();
+            assert!(refused.message.contains("longer-meeting-retention"));
+        }
+        let mut on = settings.clone();
+        on.labs.longer_meeting_retention = true;
+        let change = apply(&on, "meetings.audio_retention", "half_year", &rules()).unwrap();
+        assert_eq!(
+            change.settings.meetings.audio_retention,
+            Some(MeetingRetention::HalfYear)
+        );
+        let change = apply(&on, "meetings.retention", "year", &rules()).unwrap();
+        assert_eq!(
+            change.settings.meetings.retention,
+            Some(MeetingRetention::Year)
+        );
+        let mut off = change.settings;
+        off.labs.longer_meeting_retention = false;
+        assert!(apply(&off, "meetings.retention", "year", &rules()).is_ok());
+        assert!(apply(&off, "meetings.retention", "quarter", &rules()).is_err());
+        assert!(apply(&off, "meetings.retention", "month", &rules()).is_ok());
+        let both = serde_json::json!({
+            "meetings.retention": "quarter",
+            "labs.longer_meeting_retention": true,
+        });
+        let change = apply_all(&settings, both.as_object().unwrap(), &rules()).unwrap();
+        assert_eq!(
+            change.settings.meetings.retention,
+            Some(MeetingRetention::Quarter)
+        );
     }
 
     /// Issue 767: Menu alone (Caps Lock remapped to it) is a Linux

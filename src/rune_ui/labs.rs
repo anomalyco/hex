@@ -754,6 +754,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingTags, None));
         rows.push(row(Feature::MeetingRetranscribe, None));
         rows.push(row(Feature::SpeakerDiarization, None));
+        // Every OS expires meetings through the same retention pass.
+        rows.push(row(Feature::LongerMeetingRetention, None));
         // Only macOS decodes imported audio.
         if caps.meeting_import {
             rows.push(row(Feature::MeetingImportCli, None));

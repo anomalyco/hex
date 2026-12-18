@@ -1382,6 +1382,19 @@
       ],
       "summary": "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does.",
       "title": "Import audio from the command line"
+    },
+    {
+      "added": "2026-12-18",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "longer-meeting-retention",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Adds 90 days, 180 days, and 1 year to Keep meetings and Keep audio in Meetings settings.",
+      "title": "Longer meeting retention"
     }
   ]
 }

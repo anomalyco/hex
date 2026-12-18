@@ -137,6 +137,7 @@ impl Feature {
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::MeetingPause => "Pause meeting recordings",
             Self::MeetingImportCli => "Import audio from the command line",
+            Self::LongerMeetingRetention => "Longer meeting retention",
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::LocalOcr => "Read text from screen",
@@ -429,6 +430,9 @@ impl Feature {
             }
             Self::MeetingImportCli => {
                 "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does."
+            }
+            Self::LongerMeetingRetention => {
+                "Adds 90 days, 180 days, and 1 year to Keep meetings and Keep audio in Meetings settings."
             }
             Self::MeetingPause => {
                 "Adds Pause to the recording capsule. While paused, Hex leaves out your microphone and the call's audio, and Resume carries on in the same meeting."

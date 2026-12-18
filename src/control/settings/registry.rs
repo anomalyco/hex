@@ -1092,6 +1092,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: hex meetings import <file> hands an audio file to the running Hex, which transcribes, summarizes, and exports it as a meeting as Meetings › Import audio… does (macOS)",
     ),
     key(
+        "labs.longer_meeting_retention",
+        Kind::Bool,
+        "Labs: meetings.retention and meetings.audio_retention also accept quarter (90 days), half_year (180 days), and year (365 days), and Meetings › Settings offers them",
+    ),
+    key(
         "labs.meeting_retranscribe",
         Kind::Bool,
         "Labs: a finished meeting's saved audio can be transcribed again in another language, keeping the old transcript to restore (hex meetings retranscribe)",
@@ -1168,13 +1173,29 @@ pub(super) const KEYS: &[Key] = &[
     ),
     optional(
         "meetings.retention",
-        Kind::Choice(&["day", "week", "month", "forever"]),
-        "How long finished meetings are kept before they move to the Trash; none keeps new meetings 7 days and older ones until you choose",
+        Kind::Choice(&[
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "half_year",
+            "year",
+            "forever",
+        ]),
+        "How long finished meetings are kept before they move to the Trash; quarter, half_year, and year need labs.longer_meeting_retention; none keeps new meetings 7 days and older ones until you choose",
     ),
     optional(
         "meetings.audio_retention",
-        Kind::Choice(&["day", "week", "month", "forever"]),
-        "How long finished meetings keep their audio while their transcripts, notes, summary, and Markdown stay; none follows meetings.retention",
+        Kind::Choice(&[
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "half_year",
+            "year",
+            "forever",
+        ]),
+        "How long finished meetings keep their audio while their transcripts, notes, summary, and Markdown stay; quarter, half_year, and year need labs.longer_meeting_retention; none follows meetings.retention",
     ),
     key(
         "meetings.speaker_names",

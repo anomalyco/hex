@@ -387,6 +387,9 @@ pub struct LabsSettings {
     /// which imports it as Meetings › Import audio… does (macOS; Labs ›
     /// Import audio from the command line, issue 4169).
     pub meeting_import_cli: bool,
+    /// Meetings › Settings' Keep meetings and Keep audio also offer 90 days,
+    /// 180 days, and 1 year (Labs › Longer meeting retention, issue 4171).
+    pub longer_meeting_retention: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
     /// out of the meeting's track; the call's audio keeps recording (macOS and
     /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
@@ -883,6 +886,7 @@ impl Default for LabsSettings {
             meeting_microphone_mute: false,
             meeting_pause: false,
             meeting_import_cli: false,
+            longer_meeting_retention: false,
             meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
