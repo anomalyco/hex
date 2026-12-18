@@ -339,6 +339,23 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     );
 }
 
+#[test]
+fn one_pixel_strips_keep_a_centered_nonempty_canvas() {
+    let screen = [960.0, 640.0];
+    let room_w = screen[0] - 2.0 * (MARGIN + PAD);
+    let room_h = screen[1] - 2.0 * (MARGIN + PAD) - CHIP_H - 2.0 * GAP;
+    for (size, expected) in [
+        ([4096, 1], [room_w, 1.0]),
+        ([1, 4096], [1.0, room_h]),
+        ([1, 1], [1.0, 1.0]),
+    ] {
+        let layout = Editor::still(shot(size, 2.0), screen).layout();
+        let [x, _, w, h] = layout.image;
+        assert_eq!([w, h], expected, "{size:?}");
+        assert_eq!(x, ((layout.panel[2] - w) * 0.5).round(), "{size:?}");
+    }
+}
+
 /// A small crop grows to twice its native points so it's readable and
 /// annotatable, and still never spills out of the room a big shot is
 /// shrunk into.
@@ -872,7 +889,7 @@ fn key(key: Key) -> KeyEvent {
 /// The editor over a 960 × 640 display: a 1440 × 900 shot at 2× with an
 /// arrow, a box, text, and a crop, then with the Send to… list open, then
 /// with words said over it while a dictation still records, then a tiny
-/// 60 × 30 crop grown to twice its points, against
+/// 60 × 30 crop grown to twice its points and a one-pixel strip, against
 /// `tests/golden/screenshot-editor-*.png`. `HEX_UPDATE_GOLDENS=1` rewrites
 /// them and `HEX_GOLDEN_RENDERS` also writes them there. Without a GPU
 /// adapter it skips. Checked on Linux only, like every golden.
@@ -893,6 +910,7 @@ fn editor_goldens() {
         ("trim", false, false, true),
         ("failed", false, false, false),
         ("small", false, false, false),
+        ("strip", false, false, false),
     ] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
@@ -939,7 +957,10 @@ fn editor_goldens() {
                 editor.tool = Tool::Crop;
                 editor.crop = Some([6.0, 3.0, 48.0, 24.0]);
             }
-            if !trim {
+            // Fitting the width would round the strip's height to zero.
+            if name.starts_with("screenshot-editor-strip") {
+                editor = Editor::still(shot([4096, 1], 2.0), SCREEN);
+            } else if !trim {
                 // One step of history, as drawing the marks leaves it: Undo
                 // lights and Redo stays grey.
                 let before = editor.snapshot();

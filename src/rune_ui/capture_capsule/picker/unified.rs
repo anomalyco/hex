@@ -373,7 +373,7 @@ impl PickerState {
 
 impl super::PickerOverlay {
     /// Atomically transitions and stages session `id` on the main thread when
-    /// `prepare` returns `Some((mode, screen_label, bar))`.
+    /// `prepare` returns `Some((mode, screen_label, purpose, bar))`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn open_session_with(
         &self,
@@ -381,12 +381,13 @@ impl super::PickerOverlay {
         opened: std::time::Instant,
         fast_path: bool,
         frozen: Vec<super::FrozenDisplay>,
-        prepare: impl FnOnce() -> Option<(Mode, &'static str, Option<Bar>)> + Send + 'static,
+        prepare: impl FnOnce() -> Option<(Mode, &'static str, Purpose, Option<Bar>)> + Send + 'static,
     ) {
         self.overlay.update(move |s, tx| {
-            let Some((mode, screen_label, bar)) = prepare() else {
+            let Some((mode, screen_label, purpose, bar)) = prepare() else {
                 return;
             };
+            s.classic_purpose = purpose;
             s.open_session(id, mode, screen_label, bar, frozen, tx);
             tracing::info!(target: "hex::screenshots",
                 open_ms = opened.elapsed().as_secs_f64() * 1000.0,

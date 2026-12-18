@@ -76,8 +76,9 @@ const POINTER_GAP: f32 = 14.0;
 const BADGE_MARGIN: f32 = 8.0;
 const BADGE_MAX: f32 = 480.0;
 const BADGE_TEXT: TextStyle = TextStyle::new(12.0, 530.0).features("'tnum' 1");
-/// The smallest area the picker records, points a side.
-pub(crate) const MIN_AREA_SIDE: f32 = 36.0;
+/// The smallest area a recording keeps, points a side. Shot and Copy Text
+/// accept any positive area.
+pub(crate) const MIN_RECORD_AREA_SIDE: f32 = 36.0;
 /// The camera that stands in for the pointer over windows.
 const CAMERA: f32 = 40.0;
 pub(crate) const FULL_SCREEN: &str = "Full screen · Click to record";
@@ -144,21 +145,30 @@ fn clamp_point([x, y]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
     [x.clamp(0.0, w), y.clamp(0.0, h)]
 }
 
-/// The rect between a drag's ends, kept on the display.
-fn drag_rect(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> [f32; 4] {
+/// The same display-local rectangle drives the preview, shortcut and release.
+pub(crate) fn area_rect(
+    a: [f32; 2],
+    b: [f32; 2],
+    size: [f32; 2],
+    purpose: unified::Purpose,
+) -> Option<[f32; 4]> {
     let [a, b] = [a, b].map(|p| clamp_point(p, size));
-    [
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        (a[0] - b[0]).abs(),
-        (a[1] - b[1]).abs(),
-    ]
-}
-
-/// A dragged area in the display's points, if it's big enough to record.
-pub(crate) fn area_rect(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> Option<[f32; 4]> {
-    let rect = drag_rect(a, b, size);
-    (rect[2] >= MIN_AREA_SIDE && rect[3] >= MIN_AREA_SIDE).then_some(rect)
+    if a[0] == b[0] || a[1] == b[1] {
+        return None;
+    }
+    let axis = |start: f32, end: f32, limit: f32| {
+        let length = (end - start).abs();
+        if purpose != unified::Purpose::Record || length >= MIN_RECORD_AREA_SIDE {
+            return (start.min(end), length);
+        }
+        // Grow from the press in the drag direction, shifting only at an edge.
+        let length = MIN_RECORD_AREA_SIDE.min(limit);
+        let origin = if end < start { start - length } else { start };
+        (origin.clamp(0.0, limit - length), length)
+    };
+    let (x, w) = axis(a[0], b[0], size[0]);
+    let (y, h) = axis(a[1], b[1], size[1]);
+    Some([x, y, w, h])
 }
 
 fn clip_rect([x, y, w, h]: [f32; 4], [sw, sh]: [f32; 2]) -> [f32; 4] {
@@ -317,11 +327,13 @@ impl Aim {
         )
     }
 
-    /// What a click (or the capture shortcut) records now: the window under
-    /// the pointer (on none, its display), a dragged area big enough to
-    /// record, or the display. `None` while windows load, or for an area
-    /// with no drag.
-    pub(crate) fn target(&self) -> Option<CaptureTarget> {
+    fn area(&self, purpose: unified::Purpose) -> Option<[f32; 4]> {
+        area_rect(self.drag?, self.pointer?, self.size(), purpose)
+    }
+
+    /// The window, dragged area or display under the pointer. `None` while
+    /// windows load or before a drag has positive area.
+    pub(crate) fn target(&self, purpose: unified::Purpose) -> Option<CaptureTarget> {
         let at = self.global(self.pointer.unwrap_or([0.0, 0.0]));
         let target = match self.mode {
             Mode::Window => {
@@ -332,7 +344,7 @@ impl Aim {
                 })
             }
             Mode::Area => {
-                let rect = area_rect(self.drag?, self.pointer?, self.size())?;
+                let rect = self.area(purpose)?;
                 let [x, y] = self.global([rect[0], rect[1]]);
                 Some(CaptureTarget::Area {
                     rect: [x, y, f64::from(rect[2]), f64::from(rect[3])],
@@ -345,9 +357,9 @@ impl Aim {
 
     /// What the capture shortcut records: what a click would, else (an
     /// area not yet dragged) the display, as Scrawl's shortcut does.
-    pub(crate) fn shortcut(&self) -> Option<CaptureTarget> {
-        self.target().or_else(|| {
-            (self.mode == Mode::Area).then(|| {
+    pub(crate) fn shortcut(&self, purpose: unified::Purpose) -> Option<CaptureTarget> {
+        self.target(purpose).or_else(|| {
+            (self.mode == Mode::Area && self.drag.is_none()).then(|| {
                 in_engine_units(
                     CaptureTarget::Display {
                         at: self.global(self.pointer.unwrap_or([0.0, 0.0])),
@@ -373,7 +385,15 @@ impl Scene {
         screen_label: &str,
         look: unified::Look,
     ) -> Self {
-        Self::labelled_with(aim, rest, screen_label, look, None, &mut Default::default())
+        Self::labelled_with(
+            aim,
+            rest,
+            screen_label,
+            look,
+            unified::Purpose::Record,
+            None,
+            &mut Default::default(),
+        )
     }
 
     fn labelled_with(
@@ -381,6 +401,7 @@ impl Scene {
         rest: [f32; 2],
         screen_label: &str,
         look: unified::Look,
+        purpose: unified::Purpose,
         cursor: Option<unified::Purpose>,
         layout: &mut badge_layout::BadgeLayout,
     ) -> Self {
@@ -397,10 +418,9 @@ impl Scene {
                     clip_rect([x - aim.display[0], y - aim.display[1], w, h], size),
                 )
             }),
-            Mode::Area => match (aim.drag, aim.pointer) {
-                (Some(a), Some(b)) => (Kind::Area, drag_rect(a, b, size)),
-                _ => (Kind::None, empty),
-            },
+            Mode::Area => aim
+                .area(purpose)
+                .map_or((Kind::None, empty), |rect| (Kind::Area, rect)),
             Mode::Screen | Mode::Iphone => screen(),
         };
         if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
@@ -560,6 +580,8 @@ pub(crate) struct PickerState {
     backdrop: bool,
     /// The whole display's badge.
     screen_label: &'static str,
+    /// The purpose of a classic picker; the unified bar carries its own.
+    classic_purpose: unified::Purpose,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
     /// Where that bar rests on its display.
@@ -591,6 +613,9 @@ impl PickerState {
             fixture: None,
             backdrop: false,
             screen_label: FULL_SCREEN,
+            // Standalone pickers call set() without open_session; they are
+            // the capture picker, so keep the recording area minimum.
+            classic_purpose: unified::Purpose::Record,
             unified: None,
             bar_place: bar_place::BarPlace::default(),
         }
@@ -662,14 +687,23 @@ impl PickerState {
         })
     }
 
+    /// The active purpose: the unified bar's shown purpose, or the classic
+    /// picker's opened purpose.
+    pub(super) fn purpose(&self) -> unified::Purpose {
+        self.unified
+            .as_ref()
+            .map_or(self.classic_purpose, unified::Bar::shown_purpose)
+    }
+
     /// Moves the scene to the aim. True when it changed.
     fn restage(&mut self) -> bool {
         let Some(aim) = &self.aim else {
             return false;
         };
+        let purpose = self.purpose();
         {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            shared.shortcut = aim.shortcut();
+            shared.shortcut = aim.shortcut(purpose);
             shared.display = aim.display_id.map(|id| PickerDisplay {
                 id,
                 bounds: aim.display,
@@ -694,6 +728,7 @@ impl PickerState {
             self.rest,
             self.screen_label,
             look,
+            purpose,
             cursor,
             &mut self.badge_layout,
         );
@@ -705,6 +740,7 @@ impl PickerState {
                 self.rest,
                 self.screen_label,
                 look,
+                purpose,
                 cursor,
                 &mut self.badge_layout,
             );
@@ -751,6 +787,7 @@ impl PickerState {
         if self.lifecycle != Lifecycle::Open {
             return;
         }
+        let purpose = self.purpose();
         let Some(aim) = &mut self.aim else {
             return;
         };
@@ -774,11 +811,15 @@ impl PickerState {
                 self.restage();
             }
             (Mode::Area, Phase::Up) => {
-                let target = (!cancelled).then(|| aim.target()).flatten();
+                let target = (!cancelled).then(|| aim.target(purpose)).flatten();
                 match target {
-                    Some(target) => self.pick(target, tx),
+                    Some(target) => {
+                        // The release can arrive past the last move.
+                        self.restage();
+                        self.pick(target, tx);
+                    }
                     None => {
-                        // Too small to record: it closes onto the release.
+                        // A cancelled or zero-area drag closes onto the release.
                         aim.drag = None;
                         self.set_unified_drag(false);
                         tx.animated();
@@ -787,7 +828,7 @@ impl PickerState {
                 }
             }
             (_, Phase::Down) => {
-                if let Some(target) = aim.target() {
+                if let Some(target) = aim.target(purpose) {
                     self.pick(target, tx);
                 }
             }
@@ -1442,17 +1483,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_area_is_kept_on_the_display_and_needs_a_minimum_side() {
+    fn area_limits_preserve_tiny_stills_and_snap_only_short_recording_axes() {
         let size = [960.0, 600.0];
         assert_eq!(
-            area_rect([100.0, 100.0], [40.0, 400.0], size),
+            area_rect([100.0, 100.0], [40.0, 400.0], size, unified::Purpose::Shot),
             Some([40.0, 100.0, 60.0, 300.0])
         );
         assert_eq!(
-            area_rect([900.0, 500.0], [1200.0, 700.0], size),
+            area_rect(
+                [900.0, 500.0],
+                [1200.0, 700.0],
+                size,
+                unified::Purpose::Shot
+            ),
             Some([900.0, 500.0, 60.0, 100.0])
         );
-        assert_eq!(area_rect([100.0, 100.0], [130.0, 400.0], size), None);
+        for purpose in [unified::Purpose::Shot, unified::Purpose::Text] {
+            assert_eq!(
+                area_rect([100.0, 100.0], [100.5, 100.25], size, purpose),
+                Some([100.0, 100.0, 0.5, 0.25])
+            );
+            assert_eq!(
+                area_rect([100.0, 100.0], [100.0, 130.0], size, purpose),
+                None,
+                "a zero-width drag is a click"
+            );
+            assert_eq!(
+                area_rect([100.0, 100.0], [100.0, 100.0], size, purpose),
+                None,
+                "a zero-area click picks nothing"
+            );
+        }
+        assert_eq!(
+            area_rect(
+                [100.0, 100.0],
+                [135.0, 400.0],
+                size,
+                unified::Purpose::Record
+            ),
+            Some([100.0, 100.0, 36.0, 300.0])
+        );
+        assert_eq!(
+            area_rect(
+                [100.0, 100.0],
+                [136.0, 136.0],
+                size,
+                unified::Purpose::Record
+            ),
+            Some([100.0, 100.0, 36.0, 36.0])
+        );
+        assert_eq!(
+            area_rect(
+                [200.0, 100.0],
+                [120.0, 99.0],
+                size,
+                unified::Purpose::Record
+            ),
+            Some([120.0, 64.0, 80.0, 36.0])
+        );
+    }
+
+    #[test]
+    fn recording_area_limits_shift_inside_each_corner() {
+        for (from, to, origin) in [
+            ([1., 1.], [0., 0.], [0., 0.]),
+            ([959., 1.], [960., 0.], [924., 0.]),
+            ([1., 599.], [0., 600.], [0., 564.]),
+            ([959., 599.], [960., 600.], [924., 564.]),
+        ] {
+            assert_eq!(
+                area_rect(from, to, [960., 600.], unified::Purpose::Record),
+                Some([origin[0], origin[1], 36., 36.])
+            );
+        }
     }
 
     #[test]
@@ -1517,8 +1620,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_click_records_the_window_under_it_or_its_display() {
+        let purpose = unified::Purpose::Shot;
         let on = aim(Mode::Window, [500.0, 300.0]);
-        assert_eq!(on.target(), Some(CaptureTarget::Window { id: 1 }));
+        assert_eq!(on.target(purpose), Some(CaptureTarget::Window { id: 1 }));
         let off = Aim {
             display: [1440.0, -200.0, 960.0, 600.0],
             pointer: Some([20.0, 30.0]),
@@ -1526,7 +1630,7 @@ pub(crate) mod tests {
             ..aim(Mode::Window, [0.0, 0.0])
         };
         assert_eq!(
-            off.target(),
+            off.target(purpose),
             Some(CaptureTarget::Display {
                 at: [1460.0, -170.0]
             })
@@ -1535,25 +1639,26 @@ pub(crate) mod tests {
             windows: None,
             ..on
         };
-        assert_eq!(loading.target(), None);
+        assert_eq!(loading.target(purpose), None);
     }
 
     #[test]
     fn an_area_records_once_dragged_and_the_shortcut_records_the_display_before() {
+        let purpose = unified::Purpose::Shot;
         let mut area = aim(Mode::Area, [300.0, 200.0]);
-        assert_eq!(area.target(), None);
+        assert_eq!(area.target(purpose), None);
         assert_eq!(
-            area.shortcut(),
+            area.shortcut(purpose),
             Some(CaptureTarget::Display { at: [300.0, 200.0] })
         );
         area.drag = Some([100.0, 120.0]);
         assert_eq!(
-            area.target(),
+            area.target(purpose),
             Some(CaptureTarget::Area {
                 rect: [100.0, 120.0, 200.0, 80.0]
             })
         );
-        assert_eq!(area.shortcut(), area.target());
+        assert_eq!(area.shortcut(purpose), area.target(purpose));
     }
 
     #[test]
