@@ -401,17 +401,20 @@ impl DictationIndicatorUi {
     }
 
     /// Hides a HUD whose dictation ended while its panel is stuck on another
-    /// Space after every re-home failed. The HUD hides itself only from a
-    /// drawn frame, and a panel on a Space the user is not on draws none, so
+    /// Space and a re-home has already failed. The HUD hides itself only from
+    /// a drawn frame, and a panel on a Space the user is not on draws none, so
     /// it stayed "shown" there across later dictations, each of which then
-    /// reused the stuck panel instead of showing afresh (#2875, #3690). A
+    /// reused the stuck panel instead of showing afresh (#2875, #3690). Once
+    /// the dictation is over, the rest of the budget would only keep moving a
+    /// window nobody is waiting on for several more seconds (#4158). A
     /// recording's HUD is left alone so its attempts can still land.
     fn hide_if_stranded_and_done(&mut self, number: u32, located: rehome::Located) {
-        if self.hiding_stranded
-            || located != rehome::Located::Elsewhere
-            || !self.rehome.spent()
-            || self.hud.recording.load(Ordering::Acquire)
-        {
+        if !rehome::should_hide_stranded(
+            self.hiding_stranded,
+            located,
+            self.rehome.any_failed(),
+            self.hud.recording.load(Ordering::Acquire),
+        ) {
             return;
         }
         self.hiding_stranded = true;
