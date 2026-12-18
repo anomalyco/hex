@@ -476,6 +476,38 @@ mod tests {
     }
 
     #[test]
+    fn crop_shortcut_undo_redo_and_reentry_use_the_viewport() {
+        let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+        assert!(press(&mut editor, "c", Mods::NONE));
+        editor.draw(Phase::Down, [100.0, 80.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+
+        assert!(cmd(&mut editor, false));
+        assert_eq!(editor.crop, None);
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert!(cmd(&mut editor, true));
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+
+        assert!(press(&mut editor, "c", Mods::NONE));
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        editor.draw(Phase::Down, [60.0, 60.0]);
+        editor.draw(Phase::Up, [60.0, 60.0]);
+        assert_eq!(editor.crop, None);
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert!(cmd(&mut editor, false));
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+    }
+
+    #[test]
     fn lab_off_keeps_the_legacy_keys_and_ignores_new_ones() {
         let mut editor = Editor::still(shot([200, 120], 2.0), [960.0, 640.0]);
         editor.v11_override = Some(false);

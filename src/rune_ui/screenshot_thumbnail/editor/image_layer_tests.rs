@@ -63,6 +63,7 @@ fn cardless_markup_owns_the_decoded_pixels_and_has_no_return_target() {
     assert!(editor.waiting.is_none());
     assert_eq!(editor.active_tool(), Tool::Arrow);
     assert_eq!(editor.model.dim, 40);
+    assert_eq!(editor.viewport(), [0.0, 0.0, 4.0, 3.0]);
     assert!(editor.marks.is_empty() && editor.crop.is_none());
     assert!(editor.selected_index().is_none());
     assert!(editor.typing.is_none() && editor.writing.index.is_none());
@@ -510,6 +511,94 @@ fn cmd_v_requests_clipboard_read_only_when_not_typing_or_sending() {
     });
     let mut tx3 = Tx::default();
     assert!(!on_key(&mut sending, &cmd('v', false), &mut tx3));
+}
+
+#[test]
+fn cropped_viewport_translates_pointer_and_drop_coordinates_to_shot_pixels() {
+    let dir = std::env::temp_dir().join(format!("hex-cropped-drop-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img_path = dir.join("sticker.png");
+    std::fs::write(&img_path, solid_png(120, 80, [255, 80, 40, 255])).unwrap();
+
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    editor.pick(Tool::Crop);
+    editor.draw(Phase::Down, [100.0, 80.0]);
+    editor.draw(Phase::Move, [500.0, 380.0]);
+    editor.draw(Phase::Up, [500.0, 380.0]);
+    assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+    assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+
+    let id = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [240, 20, 20, 255]),
+            Some([180.0, 140.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(id).unwrap().rect = [120.0, 100.0, 120.0, 80.0];
+    editor.pick(Tool::Select);
+    assert_eq!(editor.selected_image, None);
+
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        editor,
+        super::view::view,
+        (1200.0, 800.0),
+        rune::Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.frame(0.0);
+    let screen = |rt: &rune::Runtime<Editor>, shot_point: [f32; 2]| {
+        let layout = rt.state.layout();
+        let [vx, vy, ..] = rt.state.viewport();
+        [
+            layout.panel[0] + layout.image[0] + (shot_point[0] - vx) * layout.fit,
+            layout.panel[1] + layout.image[1] + (shot_point[1] - vy) * layout.fit,
+        ]
+    };
+
+    // Native pointer drag in the cropped viewport moves the image in shot pixels.
+    let start = screen(&rt, [150.0, 130.0]);
+    let end = screen(&rt, [170.0, 140.0]);
+    rt.pointer_move(start[0], start[1]);
+    rt.frame(0.0);
+    rt.pointer_down(start[0], start[1]);
+    rt.frame(0.0);
+    rt.pointer_move(end[0], end[1]);
+    rt.frame(0.0);
+    rt.pointer_up(end[0], end[1]);
+    rt.frame(0.0);
+    assert_eq!(rt.state.selected_image, Some(id));
+    assert_eq!(
+        rt.state.image_mark(id).unwrap().rect,
+        [140.0, 110.0, 120.0, 80.0]
+    );
+
+    // Dropping on the same visible canvas centers the layer on the shot point,
+    // not the viewport's local origin.
+    let [drop_x, drop_y] = screen(&rt, [300.0, 260.0]);
+    let drop_point = (drop_x, drop_y);
+    rt.drag_files(vec![img_path.clone()], Some(drop_point));
+    rt.drop_files(vec![img_path], Some(drop_point));
+    rt.frame(1.0 / 60.0);
+    let images: Vec<_> = rt
+        .state
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Image(image) => Some(image.rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        *images.last().unwrap(),
+        [240.0, 220.0, 120.0, 80.0],
+        "120×80 centered on shot (300, 260)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

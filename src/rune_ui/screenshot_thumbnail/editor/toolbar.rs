@@ -19,15 +19,18 @@ use picker::Picker;
 
 const HEX: &str = "annotation-hex";
 const APPLY: &str = "annotation-apply";
-const MENU_WIDTH: f32 = 228.0;
-const ITEM_HEIGHT: f32 = 36.0;
-const SWATCH_WIDTH: f32 = 32.0;
-const GAP: f32 = 8.0;
+const MENU_WIDTH: f32 = 180.0;
+const ITEM_HEIGHT: f32 = 26.0;
+const CUSTOM_HEIGHT: f32 = 30.0;
+const SWATCH_WIDTH: f32 = 26.0;
+const GAP: f32 = 4.0;
 
 #[derive(Default)]
 pub(crate) struct Format {
     paint: Cell<Option<Paint>>,
     open: Option<Picker>,
+    // Window coordinates include any horizontal scrolling of the options row.
+    triggers: std::collections::HashMap<Picker, [f32; 4]>,
     focused_swatch: Option<usize>,
     hex: TextEdit,
 }
@@ -179,10 +182,10 @@ fn button(p: Paint, key: &str, name: &str) -> El {
 fn swatch_width(width: f32) -> f32 {
     ((width - Picker::Opacity.width(width) - GAP) / HIGHLIGHTERS.len() as f32)
         .floor()
-        .clamp(24.0, SWATCH_WIDTH)
+        .clamp(22.0, SWATCH_WIDTH)
 }
 
-/// Horizontal bounds relative to the options row, shared by layout and dismissal.
+/// Unscrolled horizontal bounds relative to the options row.
 fn triggers(tool: Tool, style: Style, width: f32) -> impl Iterator<Item = (Picker, f32, f32)> {
     let start = if tool == Tool::Highlight {
         swatch_width(width) * HIGHLIGHTERS.len() as f32 + GAP
@@ -249,6 +252,10 @@ fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> E
     group
 }
 
+pub(super) fn has_options(s: &Editor) -> bool {
+    !picker::controls(s.active_tool(), s.active_style()).is_empty()
+}
+
 pub(super) fn options(s: &Editor, l: &Layout) -> El {
     let p = s.format.paint();
     let [x, y, width, height] = l.options;
@@ -260,9 +267,6 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
         .size(width, height)
         .center_y()
         .gap(GAP);
-    if tool == Tool::Select && s.selected_image.is_none() {
-        return bar.child(text(tr("Select a mark")).font(p.label()).color(p.muted()));
-    }
     if tool == Tool::Highlight {
         bar = bar.child(highlighters(
             p,
@@ -277,18 +281,30 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
         let open = s.format.open == Some(picker);
         let mut trigger = button(p, picker.key(), title)
             .size(w, ITEM_HEIGHT)
+            .on_layout_tx(move |s: &mut Editor, rect, tx| {
+                s.format.triggers.insert(picker, rect);
+                if s.format.open != Some(picker) {
+                    tx.live_only();
+                }
+            })
+            .press_on_down()
             .expanded(open)
             .a11y_value(label.clone())
             .help(format!("{title}: {label}"))
             .gap(4.0)
             .fill(if open { p.selection() } else { p.k.c.layer_02 });
-        if !matches!(picker, Picker::Text | Picker::Font) {
-            trigger = trigger.child(preview::sample(p, picker, style).a11y_hidden());
+        if picker != Picker::Font {
+            trigger = trigger.child(
+                preview::sample(p, picker, style)
+                    .key(format!("{}-preview", picker.key()))
+                    .a11y_hidden(),
+            );
         }
         if !matches!(picker, Picker::Color | Picker::Opacity | Picker::Background) {
             trigger = trigger.child(
                 text(label)
-                    .font(p.label())
+                    .key(format!("{}-name", picker.key()))
+                    .font(p.meta())
                     .color(p.text())
                     .shrink()
                     .min_w(0.0)
@@ -300,6 +316,7 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
             trigger
                 .child(
                     rune::icon(&CHEVRON_DOWN, 16.0)
+                        .key(format!("{}-chevron", picker.key()))
                         .color(p.muted())
                         .a11y_hidden(),
                 )
@@ -326,13 +343,15 @@ fn custom_color(p: Paint, s: &Editor) -> El {
         .key("annotation-custom")
         .gap(GAP)
         .center()
-        .size(MENU_WIDTH - 8.0, 40.0)
+        .size(MENU_WIDTH - 8.0, CUSTOM_HEIGHT)
         .child(
             TextInput::new(&s.format.hex)
                 .label(tr("Custom hex color"))
                 .max_len(7)
                 .select_all_on_focus(true)
-                .width(Some(MENU_WIDTH - 64.0))
+                .text_style(p.meta())
+                .height(ITEM_HEIGHT)
+                .width(Some(MENU_WIDTH - 8.0 - ITEM_HEIGHT - GAP))
                 .invalid(!valid)
                 .on_edit(|s: &mut Editor| &mut s.format.hex)
                 .on_key(|s: &mut Editor, key, tx| {
@@ -344,7 +363,7 @@ fn custom_color(p: Paint, s: &Editor) -> El {
         )
         .child(
             button(p, APPLY, tr("Apply color"))
-                .size(32.0, 32.0)
+                .size(ITEM_HEIGHT, ITEM_HEIGHT)
                 .help(tr("Apply color"))
                 .disabled(!valid)
                 .child(
@@ -366,7 +385,7 @@ fn placement(
 ) -> (f32, f32) {
     let below = screen - panel_y - y - height - extra - 16.0;
     let above = panel_y + y - extra - 16.0;
-    let desired = (rows as f32 * ITEM_HEIGHT).min(360.0);
+    let desired = (rows as f32 * ITEM_HEIGHT).min(8.0 * ITEM_HEIGHT);
     if below < desired && above > below {
         let h = desired.min(above.max(ITEM_HEIGHT));
         (y - h - extra - 8.0, h)
@@ -382,16 +401,31 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     let tool = s.active_tool();
     let [x, y, width, height] = l.options;
     let (_, offset, _) = triggers(tool, style, width).find(|&(kind, _, _)| kind == picker)?;
-    let left = offset.min((width - MENU_WIDTH).max(0.0));
+    if height <= 0.0 {
+        return None;
+    }
+    let [panel_x, panel_y, ..] = l.panel;
+    let anchor = s
+        .format
+        .triggers
+        .get(&picker)
+        .map_or(x + offset, |rect| rect[0] - panel_x);
+    let left = anchor.clamp(x, x + (width - MENU_WIDTH).max(0.0));
     let items = picker.choices(style);
-    let extra = if picker == Picker::Color { 40.0 } else { 0.0 };
-    let (top, h) = placement(s.screen[1], l.panel[1], y, height, items.len(), extra);
+    let extra = if picker == Picker::Color {
+        CUSTOM_HEIGHT
+    } else {
+        0.0
+    };
+    let (top, h) = placement(s.screen[1], panel_y, y, height, items.len(), extra);
     let mut list = col()
         .key("annotation-choices")
         .size(MENU_WIDTH - 8.0, h)
-        .scroll(ScrollSpec::default())
         .role("radiogroup")
         .label(picker.title());
+    if h < items.len() as f32 * ITEM_HEIGHT {
+        list = list.scroll(ScrollSpec::default());
+    }
     for (i, value) in items.into_iter().enumerate() {
         let active = value == style;
         let name = picker.label(value);
@@ -410,7 +444,7 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
                     .child(preview::sample(p, picker, value))
                     .child(
                         text(name)
-                            .font(p.item_title(active))
+                            .font(p.meta())
                             .color(p.text())
                             .shrink()
                             .min_w(0.0)
@@ -429,9 +463,13 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         }
         list = list.child(item);
     }
+    // Mount as a panel sibling of the scrolling toolbar and the draggable canvas.
+    // The raised surface handles the gaps around rows as well as the rows themselves.
     let mut menu = col()
         .key("annotation-popup")
-        .absolute(x + left, top)
+        .absolute(left, top)
+        .raise()
+        .instant_changes()
         .size(MENU_WIDTH, h + extra + 8.0)
         .px(4.0)
         .py(4.0)
@@ -439,17 +477,18 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         .radius(p.k.radius.lg)
         .border(p.hair, p.k.c.border_weak)
         .hit()
+        .on_background_press(|_: &mut Editor| {})
         .on_key(Editor::format_key)
         .on_any_press(move |s: &mut Editor, _, point, _| {
             if (0.0..point.w).contains(&point.x) && (0.0..point.h).contains(&point.y) {
                 return;
             }
             // Leave toggling and switching to the buttons' normal press handlers.
-            let row_x = point.x + left;
-            let row_y = point.y + top - y;
-            let inset = (height - ITEM_HEIGHT) * 0.5;
-            let trigger = (inset..inset + ITEM_HEIGHT).contains(&row_y)
-                && triggers(tool, style, width).any(|(_, x, w)| (x..x + w).contains(&row_x));
+            let trigger = picker::controls(tool, style).iter().any(|key| {
+                s.format.triggers.get(key).is_some_and(|&[x, y, w, h]| {
+                    (x..x + w).contains(&point.window_x) && (y..y + h).contains(&point.window_y)
+                })
+            });
             if !trigger && s.format.open == Some(picker) {
                 s.close_format();
             }
@@ -463,6 +502,9 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     }
     Some(menu)
 }
+
+#[cfg(test)]
+mod pointer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -494,10 +536,11 @@ mod tests {
     #[test]
     fn palette_keeps_the_hex_field_visible_near_either_screen_edge() {
         for panel_y in [8.0, 600.0] {
-            let (top, h) = placement(768.0, panel_y, 60.0, 42.0, 10, 40.0);
+            let (top, h) = placement(768.0, panel_y, 60.0, 30.0, 10, CUSTOM_HEIGHT);
+            let bottom = top + h + CUSTOM_HEIGHT + 8.0;
             assert!(top + panel_y >= 8.0);
-            assert!(top + panel_y + h + 48.0 <= 760.0);
-            assert!(top >= 102.0 || top + h + 48.0 <= 60.0);
+            assert!(bottom + panel_y <= 760.0);
+            assert!(top >= 90.0 || bottom <= 60.0);
         }
     }
 

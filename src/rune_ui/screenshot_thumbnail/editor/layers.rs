@@ -10,7 +10,7 @@ use super::image_layer::read_macos_clipboard_image;
 use super::image_layer::{
     CASCADE_PT, Corner, DecodedImage, HANDLE_REACH_PT, IMAGE_EXTENSIONS, ImageDrag, ImageMark,
     build_image_mark, decode_image_bytes, decode_image_file, hit_body, hit_corner, initial_rect,
-    is_image_path, move_rect, resize_rect,
+    is_image_path, move_rect, resize_rect, viewport_point,
 };
 use super::marks::{self, Mark, Rect, Tool};
 use super::{Editor, Out};
@@ -175,6 +175,8 @@ impl Editor {
 
     /// Handles pointer gestures on the canvas: image corner resize, image body
     /// move, click-to-select image, or the active drawing/selection/crop tool.
+    /// `at` is in original shot pixels; `fit` is the visible viewport's points
+    /// per shot pixel.
     pub(super) fn handle_canvas_drag(&mut self, phase: Phase, at: [f32; 2], fit: f32) {
         let Some(shot) = &self.shot else {
             return;
@@ -197,6 +199,12 @@ impl Editor {
                 // The drawing/selection behavior follows the chosen tool, not
                 // the mark kind shown in contextual options.
                 let tool = self.tool;
+
+                // Crop owns the pointer: image handles and bodies never steal it.
+                if self.v11() && tool == Tool::Crop {
+                    self.draw_tool(phase, clamped);
+                    return;
+                }
 
                 // In v11 Select, visible ink wins over an image body beneath
                 // it (selected or not); let the input gesture select/move it.
@@ -562,8 +570,7 @@ impl Editor {
         }
     }
 
-    /// Whether the shot has any visible edit, including a live draft or
-    /// gesture whose mark has not been committed yet (such as a redaction).
+    /// Whether the shot has any visible edit, including a live draft/gesture.
     fn modified(&self) -> bool {
         !self.marks.is_empty()
             || self.crop.is_some()
@@ -599,7 +606,8 @@ impl Editor {
         let cx = point[0] - (px + ix);
         let cy = point[1] - (py + iy);
         if cx >= 0.0 && cx <= iw && cy >= 0.0 && cy <= ih {
-            Some([cx / layout.fit.max(0.001), cy / layout.fit.max(0.001)])
+            let local = [cx / layout.fit.max(0.001), cy / layout.fit.max(0.001)];
+            Some(viewport_point(self.viewport(), local))
         } else {
             None
         }
@@ -691,14 +699,17 @@ pub(super) fn attach_canvas_input(image: El, is_shot: bool, cursor: rune::Cursor
                 return;
             }
             s.update_modifiers(tx.mods());
-            s.handle_canvas_drag(d.phase, [d.x / fit, d.y / fit], fit);
+            let at = viewport_point(s.viewport(), [d.x / fit, d.y / fit]);
+            s.handle_canvas_drag(d.phase, at, fit);
             tx.wake_after(std::time::Duration::ZERO);
         })
         .on_secondary_press_local(move |s: &mut Editor, press, tx| {
             canvas_menu(s, press, fit, tx);
         })
         .on_drop_files(move |s: &mut Editor, files, tx| {
-            let at = tx.drop_point().map(|pt| [pt.x / fit, pt.y / fit]);
+            let point = tx.drop_point();
+            let viewport = s.viewport();
+            let at = point.map(|pt| viewport_point(viewport, [pt.x / fit, pt.y / fit]));
             s.drop_image_files(files, at, tx);
         })
         .accepts_extensions(IMAGE_EXTENSIONS)
@@ -718,7 +729,8 @@ pub(super) fn canvas_menu(s: &mut Editor, press: PointerEvent, fit: f32, tx: &mu
     let is_shot = s.clip.is_none();
     let mut target_image = None;
     if is_shot {
-        let at = [press.x / fit.max(0.001), press.y / fit.max(0.001)];
+        let local = [press.x / fit.max(0.001), press.y / fit.max(0.001)];
+        let at = viewport_point(s.viewport(), local);
         if let Some(hit_id) = s.image_at(at)
             && let Some(index) = s
                 .marks
@@ -996,6 +1008,139 @@ mod tests {
         assert!(s.modified(), "active crop gesture is a modification");
         s.cancel_gesture();
         assert!(!s.modified());
+    }
+
+    #[test]
+    fn crop_drag_ignores_selected_handles_and_underlying_images() {
+        let mut s = Editor::still(shot([200, 100], 1.0), [900.0, 600.0]);
+        let id = s
+            .insert_decoded_image(decoded(80, 40, [20, 80, 200, 255]), Some([100.0, 50.0]))
+            .unwrap();
+        let rect = s.image_mark(id).unwrap().rect;
+        s.pick(Tool::Crop);
+        s.select_mark(Some(0));
+        assert_eq!(
+            s.viewport(),
+            [0.0, 0.0, 200.0, 100.0],
+            "Crop shows the full shot"
+        );
+
+        // Start beside the selected image's corner resize handle.
+        s.handle_canvas_drag(Phase::Down, [62.0, 32.0], 1.0);
+        assert!(s.gesture.is_some());
+        assert!(
+            s.image_drag.is_none(),
+            "crop was not stolen by image resize"
+        );
+        s.handle_canvas_drag(Phase::Move, [150.0, 85.0], 1.0);
+        s.handle_canvas_drag(Phase::Up, [150.0, 85.0], 1.0);
+        assert_eq!(s.crop, Some([62.0, 32.0, 88.0, 53.0]));
+        assert_eq!(s.image_mark(id).unwrap().rect, rect);
+
+        // Re-entering Crop shows the full shot and beats an underlying image body.
+        s.pick(Tool::Crop);
+        assert_eq!(s.viewport(), [0.0, 0.0, 200.0, 100.0]);
+        s.handle_canvas_drag(Phase::Down, [80.0, 45.0], 1.0);
+        s.handle_canvas_drag(Phase::Move, [150.0, 90.0], 1.0);
+        s.handle_canvas_drag(Phase::Up, [150.0, 90.0], 1.0);
+        assert_eq!(s.crop, Some([80.0, 45.0, 70.0, 45.0]));
+        assert_eq!(s.image_mark(id).unwrap().rect, rect);
+        assert!(s.image_drag.is_none());
+    }
+
+    #[test]
+    fn cropped_view_maps_pointer_context_and_drag_to_original_shot_pixels() {
+        let mut s = Editor::still(shot([200, 100], 1.0), [900.0, 600.0]);
+        let id = s
+            .insert_decoded_image(decoded(40, 20, [20, 80, 200, 255]), Some([120.0, 60.0]))
+            .unwrap();
+        let rect = s.image_mark(id).unwrap().rect;
+        s.crop = Some([70.0, 35.0, 100.0, 50.0]);
+        s.pick(Tool::Select);
+        assert_eq!(s.viewport(), [70.0, 35.0, 100.0, 50.0]);
+        assert_eq!(viewport_point(s.viewport(), [30.0, 15.0]), [100.0, 50.0]);
+
+        // Right-click context targeting uses visible viewport-local points.
+        let local_center = [
+            rect[0] - 70.0 + rect[2] * 0.5,
+            rect[1] - 35.0 + rect[3] * 0.5,
+        ];
+        let mut press = PointerEvent::default();
+        press.x = local_center[0];
+        press.y = local_center[1];
+        let mut tx = Tx::default();
+        canvas_menu(&mut s, press, 1.0, &mut tx);
+        assert_eq!(s.selected_image, Some(id), "cropped context target");
+
+        // Pointer drag through the same mapping moves in original shot pixels.
+        let start = viewport_point(s.viewport(), local_center);
+        assert!((start[0] - rect[0] - rect[2] * 0.5).abs() < 0.001);
+        assert!((start[1] - rect[1] - rect[3] * 0.5).abs() < 0.001);
+        s.handle_canvas_drag(Phase::Down, start, 1.0);
+        assert!(s.image_drag.is_some());
+        let end = viewport_point(
+            s.viewport(),
+            [local_center[0] + 12.0, local_center[1] + 8.0],
+        );
+        s.handle_canvas_drag(Phase::Move, end, 1.0);
+        assert_eq!(
+            s.image_mark(id).unwrap().rect,
+            [rect[0] + 12.0, rect[1] + 8.0, rect[2], rect[3]]
+        );
+        s.handle_canvas_drag(Phase::Up, end, 1.0);
+        assert_eq!(s.selected_image, Some(id));
+    }
+
+    #[test]
+    fn cropped_view_drop_maps_to_original_shot_coordinates() {
+        let dir = std::env::temp_dir().join(format!("hex-drop-crop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sticker.png");
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 20, 10);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[20u8, 120, 220, 255].repeat(200))
+            .unwrap();
+        writer.finish().unwrap();
+        std::fs::write(&file, png).unwrap();
+
+        let mut editor = Editor::still(shot([800, 600], 1.0), [1000.0, 700.0]);
+        editor.crop = Some([100.0, 80.0, 400.0, 300.0]);
+        editor.pick(Tool::Select);
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            editor,
+            super::super::view::view,
+            (1000.0, 700.0),
+            rune::Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.frame(0.0);
+        let layout = rt.state.layout();
+        let [vx, vy, ..] = rt.state.viewport();
+        let local = [200.0, 150.0];
+        let point = (
+            layout.panel[0] + layout.image[0] + local[0] * layout.fit,
+            layout.panel[1] + layout.image[1] + local[1] * layout.fit,
+        );
+        rt.drag_files(vec![file.clone()], Some(point));
+        rt.drop_files(vec![file], Some(point));
+        rt.frame(1.0 / 60.0);
+        let Some(Mark::Image(layer)) = rt.state.marks.last() else {
+            panic!("expected dropped image layer");
+        };
+        let center = [
+            layer.rect[0] + layer.rect[2] * 0.5,
+            layer.rect[1] + layer.rect[3] * 0.5,
+        ];
+        assert!((center[0] - (vx + local[0])).abs() <= 1.0, "{center:?}");
+        assert!((center[1] - (vy + local[1])).abs() <= 1.0, "{center:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -219,7 +219,7 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
     assert!(has_key(&rt, "panel"));
     assert!(has_key(&rt, "shot"));
     assert!(has_key(&rt, "annotation-options"));
-    assert!(has_key(&rt, "marks-footer"));
+    assert!(has_key(&rt, "markup-more"));
     assert!(
         rt.elements()
             .iter()
@@ -285,7 +285,7 @@ fn comments_fixture_opens_notes_renders_pins_and_strips_comments_only_from_expor
         has_key(&rt, "comment-pin-2"),
         "the other commented arrow's pin"
     );
-    assert!(has_key(&rt, "marks-footer"));
+    assert!(has_key(&rt, "markup-more"));
 
     let mut tx = Tx::default();
     assert!(on_key(&mut editor, &key(Key::Escape), &mut tx));
@@ -295,7 +295,7 @@ fn comments_fixture_opens_notes_renders_pins_and_strips_comments_only_from_expor
 }
 
 #[test]
-fn marks_fixture_lists_marks_and_selects_by_index() {
+fn more_menu_offers_marks_delete_shortcuts_and_marks_list_by_index() {
     let editor = marks_editor();
     assert_eq!(editor.active_tool(), Tool::Box);
     assert_eq!(editor.selected_index(), Some(3));
@@ -303,7 +303,20 @@ fn marks_fixture_lists_marks_and_selects_by_index() {
 
     let mut rt = runtime(marks_editor(), FIXTURE_SCREEN);
     rt.frame(0.0);
+    assert!(has_key(&rt, "markup-more"));
     assert!(!has_key(&rt, "marks-list"));
+    rt.click("markup-more");
+    rt.frame(0.0);
+    assert!(has_key(&rt, "markup-menu"));
+    for button in ["marks", "delete-mark", "shortcuts"] {
+        assert!(has_key(&rt, button), "{button}");
+    }
+    let delete = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("delete-mark"))
+        .expect("Delete action");
+    assert!(!delete.disabled, "a selected mark can be deleted from More");
     rt.click("marks");
     rt.frame(0.0);
     assert!(has_key(&rt, "marks-list"));
@@ -312,6 +325,31 @@ fn marks_fixture_lists_marks_and_selects_by_index() {
         assert!(has_key(&rt, &format!("delete-{i}")), "delete {i}");
     }
     assert!(has_key(&rt, "pick-3"), "selected mark row");
+}
+
+#[test]
+fn more_menu_disables_delete_without_selection_and_opens_shortcuts() {
+    let mut editor = Editor::still(shot([800, 600], 2.0), FIXTURE_SCREEN);
+    editor.pick(Tool::Select);
+    assert!(
+        !toolbar::has_options(&editor),
+        "empty Select has no controls"
+    );
+    let mut rt = runtime(editor, FIXTURE_SCREEN);
+    rt.frame(0.0);
+    assert!(!has_key(&rt, "annotation-options"));
+    assert!(has_key(&rt, "markup-more"));
+    rt.click("markup-more");
+    rt.frame(0.0);
+    let delete = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("delete-mark"))
+        .expect("Delete action");
+    assert!(delete.disabled, "Delete needs a selection");
+    rt.click("shortcuts");
+    rt.frame(0.0);
+    assert!(has_key(&rt, "shortcut-help"));
 }
 
 #[test]
@@ -325,14 +363,22 @@ fn narrow_fixture_stacks_actions_and_keeps_every_region_on_screen() {
     assert!(y + h <= NARROW_SCREEN[1], "{:?}", layout.panel);
     assert_eq!(layout.options[0], PAD);
     assert_eq!(layout.options[2], w - 2.0 * PAD);
-    assert_eq!(layout.footer[0], PAD);
-    assert_eq!(layout.footer[2], w - 2.0 * PAD);
-    assert!(
-        layout.options[1] > PAD + TOOLS_H,
-        "actions move to their own row above options"
+    assert_eq!(
+        layout.options[1],
+        PAD + 2.0 * TOOLS_H,
+        "compact tools and actions stack above the options"
     );
-    assert!(layout.image[1] >= layout.options[1] + layout.options[3]);
-    assert_eq!(layout.footer[1] + layout.footer[3] + PAD, h);
+    assert_eq!(
+        layout.image[1],
+        layout.options[1] + layout.options[3] + GAP,
+        "canvas follows the controls without an empty row"
+    );
+    assert_eq!(layout.words[3], 0.0);
+    assert_eq!(
+        h,
+        layout.image[1] + layout.image[3] + GAP + PAD,
+        "no trailing row below the shot"
+    );
     assert!(
         layout.image[0] >= PAD && layout.image[0] + layout.image[2] <= w - PAD,
         "shot stays inside the panel padding"
@@ -342,16 +388,39 @@ fn narrow_fixture_stacks_actions_and_keeps_every_region_on_screen() {
     let [mx, my, mw, mh] = minimum.panel;
     assert_eq!(mw, MIN_W);
     assert!(mx >= 0.0 && my >= 0.0 && mx + mw <= MIN_W && my + mh <= 640.0);
-    assert!(minimum.options[2] >= 0.0 && minimum.footer[2] >= 0.0);
+    assert!(minimum.options[2] >= 0.0);
+    assert_eq!(minimum.options[1], PAD + 2.0 * TOOLS_H);
 
     let mut rt = runtime(narrow_editor(), NARROW_SCREEN);
     rt.frame(0.0);
     assert!(has_key(&rt, "panel"));
     assert!(has_key(&rt, "markup-tools"));
+    assert!(has_key(&rt, "markup-actions"));
     assert!(has_key(&rt, "annotation-options"));
-    assert!(has_key(&rt, "marks-footer"));
+    assert!(has_key(&rt, "markup-more"));
     assert!(has_key(&rt, "shot"));
     assert!(has_key(&rt, "annotation-opacity"));
+    let rect = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let tools = rect("markup-tools");
+    let actions = rect("markup-actions");
+    assert!(
+        actions[1] >= tools[1] + tools[3] - 0.5,
+        "actions stack below the tools: {tools:?} / {actions:?}"
+    );
+    let tool_right = rect("tool-C")[0] + rect("tool-C")[2];
+    let undo = rect("undo");
+    let redo = rect("redo");
+    let clear = rect("clear-marks");
+    assert!(
+        undo[0] > tool_right && redo[0] > undo[0] && clear[0] > redo[0],
+        "history and Clear sit right of drawing tools in the narrow row"
+    );
 }
 
 /// The v11 fixture set in light and dark, against
@@ -393,6 +462,9 @@ fn editor_v11_goldens() {
                 ),
             );
             if slug == "marks" {
+                rt.frame(0.0);
+                rt.click("markup-more");
+                rt.frame(0.0);
                 rt.click("marks");
             }
             let (w, h) = ((screen[0] * 2.0) as u32, (screen[1] * 2.0) as u32);

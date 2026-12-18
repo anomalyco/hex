@@ -2,7 +2,7 @@ use super::super::style::{FONT_SIZES, OPACITIES, PALETTE, Redaction, Shape, Text
 use super::{Style, Tool, tr};
 use crate::desktop::i18n::tr_fill;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Picker {
     Color,
     Width,
@@ -63,22 +63,13 @@ impl Picker {
     }
 
     pub(super) fn width(self, available: f32) -> f32 {
-        if available < 448.0 {
-            return match self {
-                Self::Color => 52.0,
-                Self::Width => 112.0,
-                Self::Opacity | Self::Background => 56.0,
-                Self::Font => 72.0,
-                Self::Shape | Self::Text => (available - 204.0).clamp(96.0, 184.0),
-                Self::Spotlight | Self::Mask => (available - 192.0).clamp(112.0, 160.0),
-            };
-        }
         match self {
-            Self::Color => 64.0,
-            Self::Width => 128.0,
-            Self::Opacity | Self::Background => 80.0,
-            Self::Font => 96.0,
-            Self::Shape | Self::Spotlight | Self::Mask | Self::Text => 184.0,
+            Self::Color => 44.0,
+            Self::Width => 96.0,
+            Self::Opacity | Self::Background => 52.0,
+            Self::Font => 68.0,
+            Self::Text => (available - 176.0).clamp(120.0, 144.0),
+            Self::Shape | Self::Spotlight | Self::Mask => 132.0,
         }
     }
 

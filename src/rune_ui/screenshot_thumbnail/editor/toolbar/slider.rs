@@ -3,8 +3,8 @@ use rune::{Drag, Phase};
 use super::{Editor, El, Paint, Redaction, Style, Tx, el, row, text, tr};
 
 const TRACK: &str = "annotation-effect-slider";
-const WIDTH: f32 = 144.0;
-const KNOB: f32 = 16.0;
+const WIDTH: f32 = 108.0;
+const KNOB: f32 = 12.0;
 
 #[derive(Clone, Copy)]
 struct Range {
@@ -84,12 +84,12 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
     } else {
         r.value.to_string()
     };
-    let show_label = available >= 256.0;
-    let width = (available - 48.0).clamp(64.0, WIDTH);
+    let show_label = available >= 224.0;
+    let width = (available - 40.0).clamp(64.0, WIDTH);
     let offset = (width - KNOB) * r.fraction();
     let track = row()
         .key(TRACK)
-        .size(width, 32.0)
+        .size(width, super::ITEM_HEIGHT)
         .center_y()
         .role("slider")
         .label(label)
@@ -130,18 +130,18 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         })
         .child(
             row()
-                .size(width, 4.0)
-                .radius(2.0)
+                .size(width, 2.0)
+                .radius(1.0)
                 .fill(p.k.c.layer_03)
                 .child(
-                    el().size(offset + KNOB / 2.0, 4.0)
-                        .radius(2.0)
+                    el().size(offset + KNOB / 2.0, 2.0)
+                        .radius(1.0)
                         .fill(p.text()),
                 )
                 .a11y_hidden(),
         )
         .child(
-            el().absolute(offset, 8.0)
+            el().absolute(offset, (super::ITEM_HEIGHT - KNOB) * 0.5)
                 .size(KNOB, KNOB)
                 .radius(KNOB / 2.0)
                 .fill(p.k.c.knob)
@@ -153,10 +153,10 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         .shrink()
         .min_w(0.0)
         .center_y()
-        .gap(8.0)
+        .gap(super::GAP)
         .children(show_label.then(|| {
             text(label)
-                .font(p.label())
+                .font(p.meta())
                 .color(p.muted())
                 .shrink()
                 .min_w(0.0)
@@ -166,9 +166,9 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         .child(track)
         .child(
             text(display)
-                .font(p.tabular(p.label()))
+                .font(p.tabular(p.meta()))
                 .color(p.text())
-                .w(40.0)
+                .w(36.0)
                 .a11y_hidden(),
         )
 }

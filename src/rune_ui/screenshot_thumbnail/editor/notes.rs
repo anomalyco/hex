@@ -18,12 +18,14 @@ use crate::rune_ui::controls::{METRICS, Paint};
 
 const LIMIT: InputBudget = InputBudget::utf16_user(500);
 const FIELD: &str = "arrow-comment";
+const MORE: &str = "markup-more";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Popup {
     #[default]
     Closed,
     Comment(usize),
+    More,
     Marks,
     Help,
 }
@@ -33,8 +35,7 @@ pub(crate) struct Notes {
     popup: Popup,
     field: TextEdit,
     paint: Cell<Option<Paint>>,
-    marks_trigger: [f32; 4],
-    help_trigger: [f32; 4],
+    trigger: [f32; 4],
 }
 
 impl Notes {
@@ -47,12 +48,15 @@ impl Notes {
     }
 
     fn on_trigger(&self, x: f32, y: f32) -> bool {
-        let [left, top, width, height] = match self.popup {
-            Popup::Marks => self.marks_trigger,
-            Popup::Help => self.help_trigger,
-            Popup::Comment(_) | Popup::Closed => return false,
-        };
+        if !self.menu_open() {
+            return false;
+        }
+        let [left, top, width, height] = self.trigger;
         (left..left + width).contains(&x) && (top..top + height).contains(&y)
+    }
+
+    fn menu_open(&self) -> bool {
+        matches!(self.popup, Popup::More | Popup::Marks | Popup::Help)
     }
 }
 
@@ -77,7 +81,10 @@ impl Editor {
     }
 
     pub(super) fn open_note(&mut self, i: usize) {
-        if self.marks.get(i).and_then(arrow).is_none() {
+        let Some(ink) = self.marks.get(i).and_then(arrow) else {
+            return;
+        };
+        if visible_tail(self.viewport(), ink).is_none() {
             return;
         }
         self.prepare_notes_panel();
@@ -188,9 +195,25 @@ impl Editor {
         if self.notes.popup == Popup::Closed {
             return false;
         }
-        if matches!(&key.key, Key::Text(t) if t == "?") {
-            self.toggle_help();
+        if matches!(&key.key, Key::Text(t) if t == "?") && !key.mods.cmd && !key.mods.ctrl {
+            if !tx.key_repeat() {
+                self.toggle_help();
+                if !self.notes.menu_open() {
+                    tx.focus(MORE, true);
+                }
+            }
             return true;
+        }
+        if self.notes.popup == Popup::More && menus::navigate(self, key, tx) {
+            return true;
+        }
+        if self.notes.popup == Popup::Help
+            && matches!(
+                key.key,
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
+            )
+        {
+            return false;
         }
         if self.notes.popup == Popup::Marks && matches!(key.key, Key::Down | Key::Up) {
             let count = self.marks.len();
@@ -207,13 +230,8 @@ impl Editor {
             return true;
         }
         if key.key == Key::Escape {
-            let trigger = if self.notes.popup == Popup::Marks {
-                "marks"
-            } else {
-                "shortcuts"
-            };
             self.close_note(false);
-            tx.focus(trigger, true);
+            tx.focus(MORE, true);
             return true;
         }
         if !matches!(key.key, Key::Tab | Key::Enter)
@@ -250,35 +268,42 @@ fn surface(p: Paint, key: &str, label: &str, popup: Popup) -> El {
     body
 }
 
-fn anchor(l: &Layout, ink: &Ink) -> [f32; 2] {
-    let [x, y, ..] = l.image;
+fn visible_tail([left, top, width, height]: [f32; 4], ink: &Ink) -> Option<[f32; 2]> {
     let [a, b] = ink.points[0];
-    [x + a * l.fit, y + b * l.fit]
+    ((left..=left + width).contains(&a) && (top..=top + height).contains(&b))
+        .then_some([a - left, b - top])
 }
 
-fn bubble_rect(l: &Layout, [x, y]: [f32; 2]) -> [f32; 4] {
-    let [left, bottom, width, _] = l.footer;
-    let w = width.min(METRICS.list_w);
-    let h = 2.0 * METRICS.nav_h + 20.0;
+fn anchor(l: &Layout, [a, b]: [f32; 2]) -> [f32; 2] {
+    let [x, y, w, h] = l.image;
+    [x + (a * l.fit).min(w), y + (b * l.fit).min(h)]
+}
+
+fn bubble_rect(s: &Editor, l: &Layout, [x, y]: [f32; 2]) -> [f32; 4] {
+    let [px, py, pw, _] = l.panel;
+    let [sw, sh] = s.screen;
+    let w = METRICS.list_w.min((pw.min(sw) - 8.0).max(1.0));
+    let h = 2.0 * METRICS.row_h_compact + 20.0;
     let above = y - h - METRICS.label_gap;
-    let top = if above >= l.image[1] {
+    let below = y + METRICS.label_gap;
+    let top = if above >= l.image[1] || below + h + py > sh - 4.0 {
         above
     } else {
-        y + METRICS.label_gap
+        below
     };
+    let left = (x - w / 2.0).clamp(4.0, (pw - w - 4.0).max(4.0));
     [
-        (x - w / 2.0).clamp(left, left + (width - w).max(0.0)),
-        top.clamp(0.0, (bottom - h).max(0.0)),
+        (px + left).clamp(4.0, (sw - w - 4.0).max(4.0)) - px,
+        (py + top).clamp(4.0, (sh - h - 4.0).max(4.0)) - py,
         w,
         h,
     ]
 }
 
-fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink) -> El {
-    let [x, y, w, h] = bubble_rect(l, anchor(l, ink));
+fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -> El {
+    let [x, y, w, h] = bubble_rect(s, l, at);
     let input = TextInput::new(&s.notes.field)
         .width(None)
-        .large()
         .label(tr("Arrow comment"))
         .placeholder(tr("Add a comment…"))
         .input_budget(LIMIT)
@@ -297,7 +322,7 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink) -> El {
         .build(p.k)
         .label(tr("Save comment"))
         .key("save-comment");
-    let mut actions = row().center_y().h(METRICS.nav_h);
+    let mut actions = row().center_y().h(METRICS.row_h_compact);
     if !ink.comment.is_empty() {
         actions = actions.child(
             Button::new(tr("Delete comment"))
@@ -326,7 +351,7 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink) -> El {
     .gap(4.0)
     .child(
         row()
-            .h(METRICS.nav_h)
+            .h(METRICS.row_h_compact)
             .center_y()
             .gap(4.0)
             .child(input)
@@ -335,8 +360,7 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink) -> El {
     .child(actions)
 }
 
-fn pin(p: Paint, l: &Layout, i: usize, ink: &Ink) -> El {
-    let [x, y] = anchor(l, ink);
+fn pin(p: Paint, l: &Layout, i: usize, ink: &Ink, [x, y]: [f32; 2]) -> El {
     let [r, g, b] = ink.style.color;
     let hit = METRICS.row_h_compact;
     let fit = l.fit;
@@ -380,43 +404,42 @@ fn pin(p: Paint, l: &Layout, i: usize, ink: &Ink) -> El {
                 s.draw_tool(Phase::Down, origin);
             }
             s.update_modifiers(tx.mods());
-            if let Some(shot) = s.shot.as_ref() {
-                let at = [
-                    (origin[0] + d.dx / fit).clamp(0.0, shot.size[0] as f32),
-                    (origin[1] + d.dy / fit).clamp(0.0, shot.size[1] as f32),
-                ];
-                s.draw_tool(d.phase, at);
-            }
+            let [left, top, width, height] = s.viewport();
+            let at = [
+                (origin[0] + d.dx / fit).clamp(left, left + width),
+                (origin[1] + d.dy / fit).clamp(top, top + height),
+            ];
+            s.draw_tool(d.phase, at);
         })
 }
 
 pub(super) fn overlay(s: &Editor, l: &Layout) -> Vec<El> {
     let p = s.notes.paint();
     let mut children = Vec::new();
-    let [left, top, w, h] = l.image;
+    let viewport = s.viewport();
+    let mut editor = None;
     for (i, mark) in s.marks.iter().enumerate() {
         let Some(ink) = arrow(mark) else { continue };
-        if ink.comment.is_empty() || s.notes.popup == Popup::Comment(i) {
+        let Some(tail) = visible_tail(viewport, ink) else {
             continue;
-        }
-        let [x, y] = anchor(l, ink);
-        if (left..=left + w).contains(&x) && (top..=top + h).contains(&y) {
-            children.push(pin(p, l, i, ink));
+        };
+        let at = anchor(l, tail);
+        if s.notes.popup == Popup::Comment(i) {
+            editor = Some(bubble(p, l, s, i, ink, at));
+        } else if !ink.comment.is_empty() {
+            children.push(pin(p, l, i, ink, at));
         }
     }
     match s.notes.popup {
         Popup::Closed => {}
-        Popup::Comment(i) => {
-            if let Some(ink) = s.marks.get(i).and_then(arrow) {
-                children.push(bubble(p, l, s, i, ink));
-            }
-        }
+        Popup::Comment(_) => children.extend(editor),
+        Popup::More => children.push(menus::actions(p, s, l)),
         Popup::Marks => children.push(menus::marks(p, s, l)),
-        Popup::Help => children.push(menus::help(p, l)),
+        Popup::Help => children.push(menus::help(p, s, l)),
     }
     children
 }
 
-pub(super) fn footer(s: &Editor, l: &Layout) -> El {
-    menus::footer(s.notes.paint(), s, l)
+pub(super) fn more(p: Paint, s: &Editor) -> El {
+    menus::trigger(p, s)
 }

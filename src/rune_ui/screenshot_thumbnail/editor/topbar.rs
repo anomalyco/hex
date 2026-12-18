@@ -5,7 +5,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use super::{Editor, LEGACY_TOOLS, Layout, MIN_W, TOOLS_H, Tool};
 use crate::desktop::i18n::tr;
-use crate::rune_ui::controls::Paint;
+use crate::rune_ui::controls::{METRICS, Paint};
 use crate::rune_ui::icons::{
     ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDACT_TOOL, REDO, TEXT_TOOL, UNDO,
 };
@@ -43,14 +43,8 @@ pub(super) fn legacy(bar: El, p: Paint, s: &Editor) -> El {
     bar
 }
 
-pub(super) fn tools(p: Paint, s: &Editor, width: f32) -> El {
+pub(super) fn tools(p: Paint, s: &Editor, stacked: bool) -> El {
     let mut group = row().key("markup-tools").center_y().h(TOOLS_H);
-    // Leave room for both history buttons, Clear and a draggable gap.
-    let side = if width < 640.0 {
-        TOOLS_H - space::S2
-    } else {
-        TOOLS_H
-    };
     for tool in Tool::ALL {
         let selected = s.tool == tool;
         let variant = if selected {
@@ -61,15 +55,20 @@ pub(super) fn tools(p: Paint, s: &Editor, width: f32) -> El {
         group = group.child(
             button(tool, tr(tool.name()))
                 .variant(variant)
-                .control_size(ControlSize::Large)
-                .side(side)
+                .control_size(ControlSize::Regular)
+                .side(METRICS.row_h_compact)
                 .pressed(selected)
                 .build(p.k)
                 .key(format!("tool-{}", tool.shortcut())),
         );
     }
+    let spacer = if stacked {
+        el().grow(1.0).min_w(space::S2)
+    } else {
+        status(p, s)
+    };
     group
-        .child(el().w(space::S2))
+        .child(spacer)
         .child(el().w(p.hair).h(2.0 * space::S2).fill(p.k.c.border_muted))
         .child(el().w(space::S2))
         .child(history(p, s, false))
@@ -77,7 +76,7 @@ pub(super) fn tools(p: Paint, s: &Editor, width: f32) -> El {
         .child(
             Button::new(tr("Clear"))
                 .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::Regular)
                 .disabled(s.marks.is_empty() || s.gesture.is_some() || s.image_drag.is_some())
                 .on_press(|s: &mut Editor| {
                     s.send = None;
@@ -85,6 +84,7 @@ pub(super) fn tools(p: Paint, s: &Editor, width: f32) -> El {
                     s.clear_marks();
                 })
                 .build(p.k)
+                .h(METRICS.row_h_compact)
                 .key("clear-marks"),
         )
 }
@@ -127,21 +127,20 @@ fn button(tool: Tool, name: &str) -> IconButton {
 fn history(p: Paint, s: &Editor, redo: bool) -> El {
     let label = if redo { tr("Redo") } else { tr("Undo") };
     let stack = if redo { &s.redo_stack } else { &s.undo_stack };
-    let (size, disabled) = if s.v11() {
+    let mut button =
+        IconButton::new(if redo { &REDO } else { &UNDO }).control_size(ControlSize::Regular);
+    let disabled = if s.v11() {
+        button = button.side(METRICS.row_h_compact);
         let draft = !redo
             && s.typing
                 .as_ref()
                 .is_some_and(|(_, value)| !value.trim().is_empty());
-        (
-            ControlSize::Large,
-            (stack.is_empty() && !draft) || s.gesture.is_some() || s.image_drag.is_some(),
-        )
+        (stack.is_empty() && !draft) || s.gesture.is_some() || s.image_drag.is_some()
     } else {
-        (ControlSize::Regular, stack.is_empty())
+        stack.is_empty()
     };
-    IconButton::new(if redo { &REDO } else { &UNDO })
+    button
         .variant(IconButtonVariant::Ghost)
-        .control_size(size)
         .label(label)
         .help(label)
         .shortcut(if redo { "⇧⌘Z" } else { "⌘Z" })

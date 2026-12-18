@@ -193,6 +193,12 @@ pub(super) fn hit_body([x, y, w, h]: Rect, at: [f32; 2]) -> bool {
     at[0] >= x && at[0] <= x + w && at[1] >= y && at[1] <= y + h
 }
 
+/// Translates a point in the visible viewport's local shot pixels to the
+/// original full-shot pixel coordinates used by all marks and image layers.
+pub(super) fn viewport_point(viewport: [f32; 4], at: [f32; 2]) -> [f32; 2] {
+    [viewport[0] + at[0], viewport[1] + at[1]]
+}
+
 /// Moves `start` by `delta`, keeping at least a small grab margin inside `canvas`.
 pub(super) fn move_rect(start: Rect, delta: [f32; 2], canvas: [u32; 2], scale: f32) -> Rect {
     let cw = canvas[0].max(1) as f32;

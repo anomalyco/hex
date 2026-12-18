@@ -56,6 +56,8 @@ fn editor_goldens() {
                     Style::default(),
                 ),
             ];
+            // With an editing tool selected, the applied crop is the visible
+            // viewport; Crop itself below keeps the full shot and its outline.
             editor.crop = Some([160.0, 120.0, 1180.0, 720.0]);
             if trim {
                 editor.marks.clear();

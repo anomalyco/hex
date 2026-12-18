@@ -64,9 +64,8 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
-const TOOLS_H: f32 = 44.0;
-const OPTIONS_H: f32 = 42.0;
-const FOOTER_H: f32 = 36.0;
+const TOOLS_H: f32 = 32.0;
+const OPTIONS_H: f32 = 30.0;
 /// Below this panel width, actions move below the drawing tools.
 const STACK_BELOW: f32 = 920.0;
 const LEGACY_TOOLS: [Tool; 6] = [
@@ -190,6 +189,8 @@ pub(crate) struct Editor {
     v11_override: Option<bool>,
     /// Last applied tool set, so a live Lab change can dismiss hidden fields.
     markup_active: bool,
+    /// Keep the last idle canvas geometry while selection changes on pointer down.
+    idle_layout: std::cell::Cell<Option<Layout>>,
     model: model::Model,
     gesture: Option<input::Gesture>,
     select_click: Option<input::SelectClick>,
@@ -247,8 +248,7 @@ pub(crate) struct Editor {
 pub(crate) struct Layout {
     panel: [f32; 4],
     options: [f32; 4],
-    footer: [f32; 4],
-    /// The shot inside the panel.
+    /// Visible portion of the shot inside the panel.
     image: [f32; 4],
     /// A recording's play button and time, then its filmstrip, under its
     /// picture; empty for a shot.
@@ -278,6 +278,18 @@ fn words_height(words: &str, width: f32) -> f32 {
 }
 
 impl Editor {
+    /// Visible rectangle in original shot pixels. Crop always edits the full source.
+    fn viewport(&self) -> Rect {
+        if self.v11()
+            && self.tool != Tool::Crop
+            && let Some(crop) = self.crop
+        {
+            return crop;
+        }
+        let [w, h] = self.picture().map_or([1, 1], |shot| shot.size);
+        [0.0, 0.0, w.max(1) as f32, h.max(1) as f32]
+    }
+
     /// Annotate can open a still even when the Screenshots Lab is off.
     /// Gate the editing controls, never the picture or its existing masks.
     fn v11(&self) -> bool {
@@ -1554,7 +1566,6 @@ mod integration_tests {
         }
         let layout = editor.layout();
         assert_eq!(layout.options[3], 0.0);
-        assert_eq!(layout.footer[3], 0.0);
         assert_eq!(layout.image[1], PAD + CHIP_H + GAP);
     }
 
@@ -1564,14 +1575,56 @@ mod integration_tests {
             let mut editor = Editor::still(shot([1024, 256], 1.0), [width, 640.0]);
             editor.words = "Annotation ".repeat(32);
             let l = editor.layout();
-            let actions = if width < STACK_BELOW { CHIP_H } else { 0.0 };
+            let actions = if width < STACK_BELOW { TOOLS_H } else { 0.0 };
             assert_eq!(l.options[1], PAD + TOOLS_H + actions);
             assert_eq!(l.options[3], OPTIONS_H);
             assert_eq!(l.image[1], l.options[1] + OPTIONS_H + GAP);
-            assert_eq!(l.footer[1], l.words[1] + l.words[3]);
-            assert_eq!(l.panel[3], l.footer[1] + FOOTER_H + PAD);
+            assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
         }
+    }
+
+    #[test]
+    fn crop_uses_the_full_source_until_release_and_when_reopened() {
+        let mut s = Editor::still(shot([800, 600], 1.0), [1200.0, 900.0]);
+        s.pick(Tool::Crop);
+        let full = s.layout();
+        assert_eq!(full.options[3], 0.0);
+        s.draw(Phase::Down, [100.0, 80.0]);
+        s.draw(Phase::Move, [500.0, 280.0]);
+        assert_eq!(s.layout(), full);
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        s.draw(Phase::Up, [500.0, 280.0]);
+        let crop = [100.0, 80.0, 400.0, 200.0];
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(s.viewport(), crop);
+        let applied = s.layout();
+        assert_eq!(applied.options[3], 0.0);
+        assert_eq!(&applied.image[2..], &[400.0, 200.0]);
+        s.pick(Tool::Crop);
+        assert_eq!(s.layout(), full);
+        assert_eq!(s.crop, Some(crop));
+        s.pick(Tool::Pen);
+        s.v11_override = Some(false);
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(s.crop, Some(crop));
+    }
+
+    #[test]
+    fn selecting_ink_defers_its_options_until_drag_release() {
+        let mut s = Editor::still(shot([800, 600], 1.0), [900.0, 540.0]);
+        let mut ink = Ink::new(Tool::Arrow, [80.0, 40.0], Style::default());
+        ink.points = vec![[80.0, 40.0], [160.0, 40.0]];
+        s.marks.push(Mark::Ink(ink));
+        s.pick(Tool::Select);
+        let idle = s.layout();
+        assert_eq!(idle.options[3], 0.0);
+        s.draw(Phase::Down, [100.0, 40.0]);
+        s.draw(Phase::Move, [110.0, 50.0]);
+        assert_eq!(s.selected_index(), Some(0));
+        assert_eq!(s.layout(), idle);
+        s.draw(Phase::Up, [110.0, 50.0]);
+        assert_eq!(s.layout().options[3], OPTIONS_H);
     }
 
     #[test]

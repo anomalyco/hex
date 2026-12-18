@@ -1,98 +1,149 @@
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 use rune_theme_opencode::icons::TRASH;
 
 use super::super::style::Redaction;
-use super::{Editor, Layout, METRICS, Mark, Paint, Popup, Tool, surface};
+use super::{Editor, Layout, METRICS, MORE, Mark, Paint, Popup, Tool, surface};
 use crate::desktop::i18n::{tr, tr_fill};
+use crate::rune_ui::meetings::MORE_ICON;
 
-fn hint(s: &Editor) -> &'static str {
-    if s.note_open() || s.typing.is_some() {
-        return tr("Return saves. Esc cancels.");
-    }
-    match s.active_tool() {
-        Tool::Select => tr("Drag a mark to move it"),
-        Tool::Pen => tr("Use [ and ] to change size"),
-        Tool::Line | Tool::Arrow => tr("Hold Shift to snap to 45° increments"),
-        Tool::Box | Tool::Spotlight => tr("Hold Shift for a square or circle"),
-        Tool::Highlight => tr("Drag to highlight"),
-        Tool::Text => tr("Click to type"),
-        Tool::Crop => tr("Drag to crop"),
-        Tool::Redact => match s.active_style().redaction {
-            Redaction::Black => tr("Drag to cover private details"),
-            Redaction::Secure => tr("An opaque texture replaces the covered area"),
-            Redaction::Pixelate | Redaction::Smooth => {
-                tr("Details may remain visible. Use Black Out for private data.")
+pub(super) fn trigger(p: Paint, s: &Editor) -> El {
+    let warning = s.active_tool() == Tool::Redact
+        && matches!(
+            s.active_style().redaction,
+            Redaction::Pixelate | Redaction::Smooth
+        );
+    let tip = if warning {
+        tr("Details may remain visible. Use Black Out for private data.")
+    } else {
+        tr("More")
+    };
+    IconButton::new(&MORE_ICON)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .side(METRICS.row_h_compact)
+        .label(tr("More"))
+        .help(tip)
+        .press_on_return(true)
+        .expanded(s.notes.menu_open())
+        .on_press(|s: &mut Editor, tx: &mut Tx| {
+            if s.notes.menu_open() {
+                s.close_note(false);
+                tx.focus(MORE, tx.by_keys());
+            } else {
+                s.toggle_notes_panel(Popup::More);
+                tx.focus_when_shown("marks", tx.by_keys());
             }
-        },
+        })
+        .build(p.k)
+        .key(MORE)
+        .on_layout_tx(|s: &mut Editor, rect, tx| {
+            s.notes.trigger = rect;
+            if !s.notes.menu_open() {
+                tx.live_only();
+            }
+        })
+}
+
+fn can_delete(s: &Editor) -> bool {
+    s.selected_index().is_some()
+        && s.typing.is_none()
+        && s.gesture.is_none()
+        && s.image_drag.is_none()
+}
+
+const ACTIONS: [&str; 3] = ["marks", "delete-mark", "shortcuts"];
+
+fn activate(s: &mut Editor, action: &str, tx: &mut Tx) {
+    match action {
+        "marks" => {
+            s.toggle_notes_panel(Popup::Marks);
+            if let Some(i) = s.marks.len().checked_sub(1) {
+                tx.focus_when_shown(format!("pick-{i}"), tx.by_keys());
+            } else {
+                tx.focus_when_shown("marks-list", tx.by_keys());
+            }
+        }
+        "delete-mark" if can_delete(s) => {
+            if let Some(i) = s.selected_index() {
+                s.delete_from_panel(i);
+                tx.focus(MORE, tx.by_keys());
+            }
+        }
+        "shortcuts" => s.toggle_help(),
+        _ => {}
     }
 }
 
-pub(super) fn footer(p: Paint, s: &Editor, l: &Layout) -> El {
-    let [x, y, w, h] = l.footer;
-    let selected = s.selected_index().filter(|_| s.typing.is_none());
-    let hint = hint(s);
-    let shortcuts = if w < 2.0 * METRICS.list_w {
-        "?".to_owned()
-    } else {
-        format!("{}  ?", tr("Shortcuts"))
+pub(super) fn navigate(s: &Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let current = ACTIONS.iter().position(|name| tx.focus_within(name));
+    let delta = match key.key {
+        Key::Up => ACTIONS.len() - 1,
+        Key::Down => 1,
+        _ => return false,
     };
-    row()
-        .key("marks-footer")
-        .absolute(x, y)
-        .size(w, h)
-        .center_y()
-        .gap(4.0)
-        .child(
-            text(hint)
-                .key("marks-hint")
-                .font(p.description())
-                .color(p.muted())
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .max_lines(2)
-                .help(hint),
-        )
-        .child(
-            Button::new(tr_fill("Marks ({})", &s.marks.len().to_string()))
-                .variant(ButtonVariant::Outline)
-                .expanded(s.notes.popup == Popup::Marks)
-                .on_press(|s: &mut Editor| s.toggle_notes_panel(Popup::Marks))
-                .build(p.k)
-                .on_layout_tx(|s: &mut Editor, rect, tx| {
-                    s.notes.marks_trigger = rect;
-                    tx.live_only();
-                })
-                .key("marks"),
-        )
-        .child(
-            Button::new(tr("Delete"))
-                .variant(ButtonVariant::Ghost)
-                .disabled(selected.is_none())
+    let mut i = current.unwrap_or(if key.key == Key::Up {
+        0
+    } else {
+        ACTIONS.len() - 1
+    });
+    loop {
+        i = (i + delta) % ACTIONS.len();
+        if ACTIONS[i] != "delete-mark" || can_delete(s) {
+            tx.focus(ACTIONS[i], true);
+            tx.scroll_into_view(ACTIONS[i]);
+            return true;
+        }
+    }
+}
+
+pub(super) fn actions(p: Paint, s: &Editor, l: &Layout) -> El {
+    let labels = [
+        tr_fill("Marks ({})", &s.marks.len().to_string()),
+        tr("Delete").to_owned(),
+        tr("Shortcuts").to_owned(),
+    ];
+    let mut list = col().key("markup-menu-scroll");
+    for (key, label) in ACTIONS.into_iter().zip(labels) {
+        let mut button = Button::new(label.clone())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .press_on_return(true)
+            .label_with(move |font, ink| {
+                let glyph = match key {
+                    "marks" => "›",
+                    "delete-mark" => "⌫",
+                    _ => "?",
+                };
+                row()
+                    .center_y()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .child(
+                        text(label)
+                            .font(font)
+                            .color(ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .single_line()
+                            .truncate(),
+                    )
+                    .child(text(glyph).font(font).color(ink))
+            })
+            .on_press(move |s: &mut Editor, tx: &mut Tx| activate(s, key, tx));
+        if key == "delete-mark" {
+            button = button
+                .disabled(!can_delete(s))
                 .help(tr("Delete selected mark"))
-                .on_press(|s: &mut Editor| {
-                    if let Some(i) = s.selected_index() {
-                        s.delete_from_panel(i);
-                    }
-                })
-                .build(p.k)
-                .key("delete-mark"),
-        )
-        .child(
-            Button::new(shortcuts)
-                .variant(ButtonVariant::Ghost)
-                .help(tr("Shortcuts"))
-                .expanded(s.notes.popup == Popup::Help)
-                .on_press(|s: &mut Editor| s.toggle_help())
-                .build(p.k)
-                .label(tr("Shortcuts"))
-                .on_layout_tx(|s: &mut Editor, rect, tx| {
-                    s.notes.help_trigger = rect;
-                    tx.live_only();
-                })
-                .key("shortcuts"),
-        )
+                .shortcut("Backspace");
+        } else if key == "shortcuts" {
+            button = button.shortcut("?");
+        }
+        list = list.child(button.build(p.k).key(key).h(METRICS.row_h_compact).w_full());
+    }
+    let shell = surface(p, "markup-menu", tr("More"), Popup::More);
+    popup(s, l, shell, ACTIONS.len(), list)
 }
 
 fn mark_label(i: usize, mark: &Mark) -> String {
@@ -122,7 +173,7 @@ fn mark_row(p: Paint, i: usize, mark: &Mark, selected: bool) -> El {
     let delete = tr_fill("Delete {}", &label);
     let mut pick = row()
         .key(format!("pick-{i}"))
-        .h(METRICS.nav_h)
+        .h(METRICS.row_h_compact)
         .center_y()
         .px(8.0)
         .grow(1.0)
@@ -131,6 +182,7 @@ fn mark_row(p: Paint, i: usize, mark: &Mark, selected: bool) -> El {
         .label(label.clone())
         .checked(selected)
         .focusable(true)
+        .press_on_return()
         .radius(p.k.radius.md)
         .hover(p.k.c.hover)
         .press(p.k.c.pressed)
@@ -138,7 +190,7 @@ fn mark_row(p: Paint, i: usize, mark: &Mark, selected: bool) -> El {
             s.close_note(false);
             s.pick(Tool::Select);
             s.select_mark(Some(i));
-            tx.focus("marks", false);
+            tx.focus(MORE, tx.by_keys());
         })
         .child(
             text(label)
@@ -154,41 +206,77 @@ fn mark_row(p: Paint, i: usize, mark: &Mark, selected: bool) -> El {
     }
     row()
         .key(format!("mark-row-{i}"))
-        .h(METRICS.nav_h)
+        .h(METRICS.row_h_compact)
         .center_y()
         .gap(4.0)
         .child(pick)
         .child(
             IconButton::new(&TRASH)
                 .variant(IconButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::Regular)
+                .press_on_return(true)
                 .label(delete.clone())
                 .help(delete)
                 .on_press(move |s: &mut Editor, tx: &mut Tx| {
                     s.delete_from_panel(i);
-                    tx.focus("marks", false);
+                    tx.focus(MORE, tx.by_keys());
                 })
                 .build(p.k)
                 .key(format!("delete-{i}")),
         )
 }
 
-fn popup(l: &Layout, shell: El, rows: usize, body: El) -> El {
-    let [x, y, width, _] = l.footer;
-    let w = width.min(METRICS.list_w);
-    let h = (rows as f32 * METRICS.nav_h).min((y - 16.0).max(METRICS.nav_h));
+// The menu can extend beyond a shallow shot. Measure room in the overlay
+// window, then return to panel coordinates just like the canvas.
+pub(super) fn placement(s: &Editor, l: &Layout, rows: usize) -> [f32; 4] {
+    let [px, py, pw, _] = l.panel;
+    let [sw, sh] = s.screen;
+    let [x, y, w, h] = s.notes.trigger;
+    let (right, top, bottom) = if w > 0.0 && h > 0.0 {
+        (x + w, y, y + h)
+    } else {
+        (px + pw - 8.0, py + 8.0, py + l.options[1])
+    };
+    let width = if s.notes.popup == Popup::More {
+        METRICS.sidebar_w
+    } else {
+        METRICS.list_w
+    };
+    let width = width.min((sw - 8.0).max(1.0));
+    let wanted = rows as f32 * METRICS.row_h_compact + 8.0;
+    let below = sh - bottom - 8.0;
+    let above = top - 8.0;
+    let flip = below < wanted && above > below;
+    let available = if flip { above } else { below };
+    let height = wanted.min(available.max(METRICS.row_h_compact + 8.0));
+    let y = if flip {
+        top - height - 4.0
+    } else {
+        bottom + 4.0
+    };
+    [
+        (right - width).clamp(4.0, (sw - width - 4.0).max(4.0)) - px,
+        y.clamp(4.0, (sh - height - 4.0).max(4.0)) - py,
+        width,
+        height,
+    ]
+}
+
+fn popup(s: &Editor, l: &Layout, shell: El, rows: usize, body: El) -> El {
+    let [x, y, w, h] = placement(s, l, rows);
     shell
-        .absolute(x + width - w, y - h - 12.0)
-        .size(w, h + 8.0)
+        .absolute(x, y)
+        .size(w, h)
+        .on_key(Editor::note_key)
         .padding(4.0)
-        .child(body.key("scroll").h(h).scroll(ScrollSpec::default()))
+        .child(body.h(h - 8.0).scroll(ScrollSpec::default()))
 }
 
 pub(super) fn marks(p: Paint, s: &Editor, l: &Layout) -> El {
-    let mut list = col();
+    let mut list = col().key("marks-scroll");
     if s.marks.is_empty() {
         list = list.child(
-            row().h(METRICS.nav_h).center_y().px(8.0).child(
+            row().h(METRICS.row_h_compact).center_y().px(8.0).child(
                 text(tr("No marks yet"))
                     .font(p.row_title())
                     .color(p.muted()),
@@ -199,12 +287,18 @@ pub(super) fn marks(p: Paint, s: &Editor, l: &Layout) -> El {
     for (i, mark) in s.marks.iter().enumerate().rev() {
         list = list.child(mark_row(p, i, mark, selected == Some(i)));
     }
-    let shell = surface(p, "marks-list", tr("Marks"), Popup::Marks);
-    popup(l, shell, s.marks.len().clamp(1, 8), list)
+    let shell = surface(p, "marks-list", tr("Marks"), Popup::Marks).focusable(s.marks.is_empty());
+    popup(s, l, shell, s.marks.len().clamp(1, 8), list)
 }
 
-pub(super) fn help(p: Paint, l: &Layout) -> El {
-    let mut list = col().px(8.0);
+pub(super) fn help(p: Paint, s: &Editor, l: &Layout) -> El {
+    let mut list = col()
+        .px(8.0)
+        .key("shortcut-scroll")
+        .focusable(true)
+        .role("region")
+        .label(tr("Shortcuts"))
+        .on_mount(|_: &mut Editor, tx: &mut Tx| tx.focus("shortcut-scroll", false));
     let mac = cfg!(target_os = "macos");
     let shortcuts = [
         ("[ ]", tr("Change size")),
@@ -242,5 +336,5 @@ pub(super) fn help(p: Paint, l: &Layout) -> El {
         list = list.child(text(tip).font(p.description()).color(p.muted()).py(4.0));
     }
     let shell = surface(p, "shortcut-help", tr("Shortcuts"), Popup::Help);
-    popup(l, shell, 12, list)
+    popup(s, l, shell, 12, list)
 }

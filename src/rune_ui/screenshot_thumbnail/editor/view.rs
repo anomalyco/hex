@@ -12,14 +12,14 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use super::clip::{Clip, Grip, duration_label, position_label, size_label};
 use super::marks::Tool;
 use super::{
-    Editor, FOOTER_H, GAP, Layout, Listen, MARGIN, MIN_W, OPTIONS_H, Out, PAD, Pressed,
-    STACK_BELOW, SendList, Sessions, Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes,
-    render, toolbar, topbar, words_height, zoom,
+    Editor, GAP, Layout, Listen, MARGIN, MIN_W, OPTIONS_H, Out, PAD, Pressed, STACK_BELOW,
+    SendList, Sessions, Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes, render, toolbar,
+    topbar, words_height, zoom,
 };
 use crate::app_settings::ExportSize;
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, CHIP_PX, SHELL_RADIUS, medium};
-use crate::rune_ui::controls::{PAUSE, PLAY, Paint};
+use crate::rune_ui::controls::{METRICS, PAUSE, PLAY, Paint};
 
 /// The panel's corner, the capsule's and the thumbnail's.
 const RADIUS: f32 = SHELL_RADIUS;
@@ -39,11 +39,18 @@ const ENTER_SCALE: f32 = 0.96;
 
 impl Editor {
     pub(super) fn layout(&self) -> Layout {
+        let markup = self.v11();
+        if markup
+            && (self.gesture.is_some()
+                || self.image_drag.is_some()
+                || self.pending_image_click.is_some())
+            && let Some(layout) = self.idle_layout.get()
+        {
+            return layout;
+        }
         let [sw, sh] = self.screen;
-        let (size, scale) = self
-            .picture()
-            .map_or(([1, 1], 1.0), |shot| (shot.size, shot.scale));
-        let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
+        let scale = self.picture().map_or(1.0, |shot| shot.scale);
+        let [_, _, w, h] = self.viewport();
         let words = self.words();
         let strip_h = if self.clip.is_some() {
             clip::STRIP_H + GAP
@@ -51,11 +58,13 @@ impl Editor {
             0.0
         };
         let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
-        let markup = self.v11();
         let min_panel = if markup { MIN_W.min(sw) } else { MIN_W };
         let mut bar_h = if markup { TOOLS_H } else { CHIP_H };
-        let options_h = if markup { OPTIONS_H } else { 0.0 };
-        let footer_h = if markup { FOOTER_H } else { 0.0 };
+        let options_h = if markup && toolbar::has_options(self) {
+            OPTIONS_H
+        } else {
+            0.0
+        };
         let words_at = |width| {
             if self.shows_words() {
                 words_height(&words, width)
@@ -63,7 +72,7 @@ impl Editor {
                 0.0
             }
         };
-        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - bar_h - options_h - footer_h - strip_h;
+        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - bar_h - options_h - strip_h;
         // Only a narrow crop may grow to twice its native size.
         let native = 1.0 / scale.max(1.0);
         let cap = if w * native < MIN_W * 0.5 {
@@ -79,27 +88,34 @@ impl Editor {
         });
         let mut fit = width_fit.min((room_h - reserved).max(1.0) / h);
         // Stacking can only shrink the picture. Reserve the full height of
-        // wrapped narration too, so the last line never pushes the footer out.
+        // wrapped narration too, so the last line stays on screen.
         if markup && (w * fit).round() + 2.0 * PAD < STACK_BELOW {
-            bar_h += CHIP_H;
-            fit = fit.min((room_h - CHIP_H - reserved).max(1.0) / h);
+            bar_h += TOOLS_H;
+            fit = fit.min((room_h - TOOLS_H - reserved).max(1.0) / h);
         }
         // A one-pixel strip can shrink below half a point when fitted.
-        let iw = (w * fit).round().max(1.0);
-        let ih = (h * fit).round().max(1.0);
+        // A rounded-up crop can reveal a sliver of the adjacent source pixels.
+        let extent = |pixels: f32| {
+            let points = pixels * fit;
+            if markup && self.tool != Tool::Crop && self.crop.is_some() {
+                points
+            } else {
+                points.round().max(1.0)
+            }
+        };
+        let iw = extent(w);
+        let ih = extent(h);
         let pw = (iw + 2.0 * PAD).max(min_panel);
         let inner = pw - 2.0 * PAD;
         let words_h = words_at(inner);
         let iy = PAD + bar_h + options_h + GAP;
         let sy = iy + ih + GAP;
-        let footer_y = sy + strip_h + words_h;
-        let ph = footer_y + footer_h + PAD;
+        let ph = sy + strip_h + words_h + PAD;
         let pos = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
         let [x, y] = clamp_panel(pos, [pw, ph], self.screen);
-        Layout {
+        let layout = Layout {
             panel: [x, y, pw, ph],
             options: [PAD, PAD + bar_h, inner, options_h],
-            footer: [PAD, footer_y, inner, footer_h],
             image: [((pw - iw) * 0.5).round(), iy, iw, ih],
             transport: [PAD, sy, clip::TRANSPORT_W, strip_h - GAP],
             strip: [
@@ -110,7 +126,9 @@ impl Editor {
             ],
             words: [PAD, sy + strip_h, inner, words_h],
             fit,
-        }
+        };
+        self.idle_layout.set(markup.then_some(layout));
+        layout
     }
 }
 
@@ -188,10 +206,12 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .border(p.hair, k.c.border_weak),
         )
         .child(main_bar(p, s, &layout).absolute(PAD, PAD));
-    let markup = layout.options[3] > 0.0;
+    let markup = s.v11();
     if markup {
         s.format.set_paint(p);
         s.notes.set_paint(p);
+    }
+    if layout.options[3] > 0.0 {
         panel = panel.child(topbar::fit(toolbar::options(s, &layout), &layout));
     }
     panel = panel.child(canvas_el(p, s, shot, layout));
@@ -202,13 +222,10 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     }
     let mut panel =
         layers::panel_drop_target(panel.child(words_el(p, s, layout)), s.clip.is_none());
-    if markup {
-        panel = panel.child(topbar::fit(notes::footer(s, &layout), &layout));
-        if s.send.is_none() {
-            panel = panel
-                .children(notes::overlay(s, &layout))
-                .children(toolbar::popup(s, &layout));
-        }
+    if markup && s.send.is_none() {
+        panel = panel
+            .children(notes::overlay(s, &layout))
+            .children(toolbar::popup(s, &layout));
     }
     root.child(panel)
         .children(
@@ -242,7 +259,19 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     if s.clip.is_some() {
         image = image.pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit);
     } else {
-        image = image.children(render::canvas_marks(s, fit, scale, p));
+        let marks = render::canvas_marks(s, fit, scale, p);
+        if s.v11() && s.tool != Tool::Crop && s.crop.is_some() {
+            let [x, y, ..] = s.viewport();
+            image = image.child(
+                el().key("crop-source")
+                    .absolute(-x * fit, -y * fit)
+                    .size(shot.size[0] as f32 * fit, shot.size[1] as f32 * fit)
+                    .instant_changes()
+                    .children(marks),
+            );
+        } else {
+            image = image.children(marks);
+        }
     }
     if let Some(player) = s
         .clip
@@ -258,7 +287,6 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
                 .video(player, rune::SurfaceFit::Fit),
         );
     }
-    image = layers::attach_canvas_input(image, s.clip.is_none(), cursor, fit);
     if s.drop_hover {
         image = image.child(layers::drop_hover_overlay(p, [iw, ih], INNER_RADIUS));
     }
@@ -269,7 +297,8 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
             (a[0] - b[0]).abs(),
             (a[1] - b[1]).abs(),
         ]),
-        None => s.crop,
+        None if !s.v11() || s.tool == Tool::Crop => s.crop,
+        None => None,
     };
     if let Some([cx, cy, cw, ch]) = crop {
         let [cx, cy, cw, ch] = [cx * fit, cy * fit, cw * fit, ch * fit];
@@ -284,23 +313,55 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
                 image = image.child(el().absolute(x, y).size(w, h).fill(shade));
             }
         }
-        image = image.child(el().absolute(cx, cy).size(cw, ch).border(1.0, k.c.white));
+        let line = if s.v11() { space::S1 * 0.5 } else { 1.0 };
+        image = image.child(
+            el().key("crop-outline")
+                .absolute(cx, cy)
+                .size(cw, ch)
+                .border(line, k.c.white),
+        );
+        if s.v11() {
+            let side = space::S2;
+            for x in [cx, cx + cw] {
+                for y in [cy, cy + ch] {
+                    image = image.child(
+                        el().absolute(x - side * 0.5, y - side * 0.5)
+                            .size(side, side)
+                            .fill(k.c.white)
+                            .border(p.hair, shade),
+                    );
+                }
+            }
+        }
     }
-    image.child(
+    // Paint passive shading over the marks. Only the clipped viewport owns input.
+    let image = image.child(
         el().absolute(0.0, 0.0)
             .size(iw, ih)
             .radius(INNER_RADIUS)
             .border(p.hair, k.alpha(k.c.text_base, 0.14)),
-    )
+    );
+    layers::attach_canvas_input(image, s.clip.is_none(), cursor, fit)
 }
 
 /// The tools and actions share one row when they fit. A recording shows
 /// export size and trim duration in place of drawing tools.
 fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
     let k = p.k;
-    let [_, bottom, w, options_h] = layout.options;
-    let stacked = options_h > 0.0 && bottom > PAD + TOOLS_H;
-    let height = if stacked { CHIP_H } else { bottom - PAD };
+    let [_, bottom, w, _] = layout.options;
+    let markup = s.v11();
+    let stacked = markup && bottom > PAD + TOOLS_H;
+    let height = if markup { TOOLS_H } else { CHIP_H };
+    let action = |button: Button| {
+        if markup {
+            button
+                .control_size(ControlSize::Regular)
+                .build(k)
+                .h(METRICS.row_h_compact)
+        } else {
+            push(k, button)
+        }
+    };
     let mut bar = row().center_y().gap(2.0).size(w, height);
     if let Some(clip) = &s.clip {
         let [from, to] = clip.trim;
@@ -312,30 +373,29 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
                 .single_line()
                 .px(6.0),
         );
-    } else if options_h == 0.0 {
+    } else if !markup {
         bar = topbar::legacy(bar, p, s);
     } else if !stacked {
-        bar = bar.child(topbar::tools(p, s, w));
+        bar = bar.child(topbar::tools(p, s, false).grow(1.0).min_w(0.0));
     }
-    bar = bar.child(topbar::status(p, s));
+    if !markup || stacked {
+        bar = bar.child(topbar::status(p, s));
+    }
     if s.failed.is_some() {
-        bar = bar.child(push(
-            k,
+        bar = bar.child(action(
             Button::new(tr("Retry"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
         ));
     }
     if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
-        bar = bar.child(push(
-            k,
+        bar = bar.child(action(
             Button::new(tr("Narrate"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
         ));
     }
-    bar = bar.child(push(
-        k,
+    bar = bar.child(action(
         Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
             .variant(ButtonVariant::Contrast)
             .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
@@ -348,31 +408,37 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
                 .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
         ));
     }
-    let bar = bar
-        .child(push(
-            k,
-            Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
-                .variant(ButtonVariant::Ghost)
-                .expanded(s.send.is_some())
-                .on_press(|s: &mut Editor, tx: &mut Tx| {
-                    tx.blur();
-                    s.open_send();
-                }),
-        ))
-        .child(
-            IconButton::new(k.glyph.close)
-                .variant(IconButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
-                .label(tr("Close"))
-                .help(tr("Close"))
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.close(tx))
-                .build(k)
-                .key("close"),
-        );
+    bar = bar.child(action(
+        Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
+            .variant(ButtonVariant::Ghost)
+            .expanded(s.send.is_some())
+            .on_press(|s: &mut Editor, tx: &mut Tx| {
+                tx.blur();
+                s.open_send();
+            }),
+    ));
+    let close = IconButton::new(k.glyph.close);
+    let close = if markup {
+        bar = bar.child(notes::more(p, s));
+        close
+            .control_size(ControlSize::Regular)
+            .side(METRICS.row_h_compact)
+    } else {
+        close.control_size(ControlSize::Large)
+    };
+    let bar = bar.child(
+        close
+            .variant(IconButtonVariant::Ghost)
+            .label(tr("Close"))
+            .help(tr("Close"))
+            .on_press(|s: &mut Editor, tx: &mut Tx| s.close(tx))
+            .build(k)
+            .key("close"),
+    );
     if stacked {
         rune::col()
             .w(w)
-            .child(topbar::fit(topbar::tools(p, s, w).w(w), layout))
+            .child(topbar::fit(topbar::tools(p, s, true).w(w), layout))
             .child(topbar::fit(bar.key("markup-actions"), layout))
     } else {
         bar
@@ -707,7 +773,13 @@ fn send_rect(l: &Layout, [sw, sh]: [f32; 2], rows: usize) -> [f32; 4] {
     let width = LIST_W.min((sw - 2.0 * PAD).max(1.0));
     let left = (x + w - PAD - width).clamp(PAD, (sw - PAD - width).max(PAD));
     let below = y + l.options[1] + space::S1;
-    let above = below - CHIP_H - 2.0 * space::S1;
+    let bar_h = l.options[1] - PAD;
+    let trigger_h = if bar_h == 2.0 * TOOLS_H {
+        TOOLS_H
+    } else {
+        bar_h
+    };
+    let above = below - trigger_h - 2.0 * space::S1;
     let free = sh - PAD - below;
     let header = ROW_H + 2.0 * space::S1;
     let desired = header + ROW_H * rows.max(1) as f32;

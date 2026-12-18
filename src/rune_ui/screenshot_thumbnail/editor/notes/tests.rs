@@ -89,13 +89,16 @@ fn pins_follow_the_tail_and_popups_stay_inside_narrow_panels() {
     let mut s = editor();
     s.notes.set_paint(Paint::new(true, 2.0));
     let l = s.layout();
-    let tail = anchor(&l, arrow(&s.marks[0]).unwrap());
+    let tail = anchor(
+        &l,
+        visible_tail(s.viewport(), arrow(&s.marks[0]).unwrap()).unwrap(),
+    );
     assert_eq!(tail, [l.image[0] + 20.0 * l.fit, l.image[1] + 30.0 * l.fit]);
-    let [left, bottom, width, _] = l.footer;
-    for point in [[left, bottom], [left + width, l.image[1]], tail] {
-        let [x, y, w, h] = bubble_rect(&l, point);
-        assert!(x >= left && x + w <= left + width);
-        assert!(y >= 0.0 && y + h <= bottom);
+    let [_, top, width, height] = l.panel;
+    for point in [[0.0, height], [width, l.image[1]], tail] {
+        let [x, y, w, h] = bubble_rect(&s, &l, point);
+        assert!(x >= 0.0 && x + w <= width);
+        assert!(top + y >= 0.0 && top + y + h <= s.screen[1]);
     }
     s.toggle_notes_panel(Popup::Marks);
     assert!(!s.note_open());
@@ -107,7 +110,48 @@ fn pins_follow_the_tail_and_popups_stay_inside_narrow_panels() {
 }
 
 #[test]
-fn outside_press_commits_once_and_footer_triggers_toggle_once() {
+fn crop_offsets_the_tail_and_hides_outside_comments_until_crop_is_reopened() {
+    let mut s = editor();
+    key(&mut s, Key::Text("Local".into()));
+    key(&mut s, Key::Enter);
+    s.crop = Some([10.0, 15.0, 60.0, 50.0]);
+    let l = s.layout();
+    let tail = visible_tail(s.viewport(), arrow(&s.marks[0]).unwrap()).unwrap();
+    assert_eq!(
+        anchor(&l, tail),
+        [l.image[0] + 10.0 * l.fit, l.image[1] + 15.0 * l.fit]
+    );
+    assert_eq!(overlay(&s, &l).len(), 1);
+    s.crop = Some([30.0, 15.0, 60.0, 50.0]);
+    assert!(overlay(&s, &s.layout()).is_empty());
+    s.open_note(0);
+    assert!(!s.note_open());
+    s.pick(Tool::Crop);
+    assert_eq!(overlay(&s, &s.layout()).len(), 1);
+    assert_eq!(comment(&s), "Local");
+}
+
+#[test]
+fn shallow_panels_anchor_menus_to_the_trigger_and_flip_near_the_display_edge() {
+    let mut s = editor();
+    s.toggle_help();
+    let l = s.layout();
+    let [px, py, ..] = l.panel;
+    for top in [8.0, s.screen[1] - 40.0] {
+        s.notes.trigger = [650.0, top, 28.0, 28.0];
+        let [x, y, w, h] = menus::placement(&s, &l, 12);
+        assert_eq!(px + x + w, 678.0);
+        assert!(py + y >= 0.0 && py + y + h <= s.screen[1]);
+        if top == 8.0 {
+            assert!(py + y >= top + 28.0);
+        } else {
+            assert!(py + y + h <= top);
+        }
+    }
+}
+
+#[test]
+fn outside_press_commits_once_and_more_dismisses_each_panel() {
     fn panel(s: &Editor, _: &mut rune::Cx<Editor>) -> El {
         let l = s.layout();
         let [x, y, w, h] = l.panel;
@@ -115,7 +159,13 @@ fn outside_press_commits_once_and_footer_triggers_toggle_once() {
             el().absolute(x, y)
                 .size(w, h)
                 .hit()
-                .child(footer(s, &l))
+                .child(
+                    el().key("outside")
+                        .absolute(4.0, 4.0)
+                        .size(16.0, 16.0)
+                        .hit(),
+                )
+                .child(more(s.notes.paint(), s).absolute(w - 64.0, 8.0))
                 .children(overlay(s, &l)),
         )
     }
@@ -140,30 +190,57 @@ fn outside_press_commits_once_and_footer_triggers_toggle_once() {
     );
     rt.frame(0.0);
     rt.frame(0.0);
-    let ([left, top, w, h], _) = rt.presented("marks-footer").unwrap();
-    let mut edge = left;
-    for name in ["marks-hint", "marks", "delete-mark", "shortcuts"] {
-        let ([x, y, width, height], _) = rt.presented(name).unwrap();
-        assert!(width > 0.0 && x >= edge && x + width <= left + w, "{name}");
-        assert!(height > 0.0 && y >= top && y + height <= top + h, "{name}");
-        edge = x + width;
-    }
+    assert!(rt.find("marks").is_none());
+    let ([x, y, w, h], _) = rt.presented(MORE).unwrap();
+    assert_eq!([w, h], [28.0, 28.0]);
     click(&mut rt, FIELD);
     assert!(rt.state.note_open());
-    click(&mut rt, "marks-hint");
+    click(&mut rt, MORE);
+    assert!(rt.state.notes.popup == Popup::More);
+    let ([left, top, width, _], _) = rt.presented("markup-menu").unwrap();
+    assert_eq!(left + width, x + w);
+    assert!(top >= y + h);
     assert_eq!(comment(&rt.state), "Local");
     assert_eq!(rt.state.undo_stack.len(), 1);
+    click(&mut rt, MORE);
+    assert!(rt.state.notes.popup == Popup::Closed);
     for (name, popup) in [("marks", Popup::Marks), ("shortcuts", Popup::Help)] {
+        click(&mut rt, MORE);
         click(&mut rt, name);
         assert!(rt.state.notes.popup == popup);
-        click(&mut rt, name);
+        click(&mut rt, MORE);
         assert!(rt.state.notes.popup == Popup::Closed);
+        click(&mut rt, MORE);
         click(&mut rt, name);
-        click(&mut rt, "marks-hint");
+        click(&mut rt, "outside");
         assert!(rt.state.notes.popup == Popup::Closed);
     }
+    click(&mut rt, MORE);
     click(&mut rt, "marks");
-    click(&mut rt, "shortcuts");
-    assert!(rt.state.notes.popup == Popup::Help);
+    click(&mut rt, "pick-0");
+    assert_eq!(rt.state.selected_index(), Some(0));
     assert_eq!(rt.state.undo_stack.len(), 1);
+    click(&mut rt, MORE);
+    click(&mut rt, "delete-mark");
+    assert!(rt.state.marks.is_empty());
+    assert!(rt.state.notes.popup == Popup::Closed);
+    click(&mut rt, MORE);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("delete-mark") && item.disabled)
+    );
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some("shortcuts"));
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert!(rt.state.notes.popup == Popup::Closed);
+    assert_eq!(rt.presented_focus_key(), Some(MORE));
 }

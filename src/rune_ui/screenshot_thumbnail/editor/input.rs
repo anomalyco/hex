@@ -186,6 +186,9 @@ impl Editor {
                 self.start_text(at, None);
             }
             Tool::Crop => {
+                if v11 {
+                    self.select_mark(None);
+                }
                 self.cropping = Some((at, at));
                 self.gesture = Some(Gesture::Crop {
                     start: at,
@@ -257,6 +260,9 @@ impl Editor {
                     let before = self.snapshot();
                     self.crop = next;
                     self.push_undo(before);
+                }
+                if v11 && next.is_some() {
+                    self.pick(Tool::Select);
                 }
             }
             Gesture::Pen => {
@@ -893,9 +899,247 @@ mod tests {
         editor.draw(Phase::Move, [200.0, 160.0]);
         editor.draw(Phase::Up, [200.0, 160.0]);
         assert_eq!(editor.crop, Some([20.0, 20.0, 180.0, 140.0]));
+        assert_eq!(
+            editor.tool,
+            Tool::Select,
+            "a valid v11 crop applies and returns to Select"
+        );
+        assert!(editor.selected_index().is_none());
+        assert!(editor.draft.is_none());
+        assert_eq!(editor.viewport(), [20.0, 20.0, 180.0, 140.0]);
+
+        editor.pick(Tool::Crop);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         editor.draw(Phase::Down, [60.0, 60.0]);
         editor.draw(Phase::Up, [60.0, 60.0]);
         assert_eq!(editor.crop, None, "a crop click clears the crop");
+        assert_eq!(editor.tool, Tool::Crop, "a reset click stays in Crop");
+    }
+
+    #[test]
+    fn v11_crop_applies_switches_to_select_and_reenters_full_shot() {
+        let mut editor = editor();
+
+        let arrow = arrow_mark();
+        editor.commit_mark(arrow.clone());
+        editor.pick(Tool::Crop);
+        editor.select_mark(Some(0));
+        editor.draw(Phase::Down, [100.0, 80.0]);
+        assert!(
+            editor.selected_index().is_none(),
+            "starting a crop clears a stale selection"
+        );
+        assert!(editor.cropping.is_some());
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.selected_index(), None);
+        assert_eq!(editor.marks, vec![arrow.clone()], "marks keep shot pixels");
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        let layout = editor.layout();
+
+        let ratio = layout.image[2] / layout.image[3];
+        assert!(
+            (ratio - 400.0 / 300.0).abs() < 0.05,
+            "layout fits the cropped viewport: {ratio}"
+        );
+
+        editor.undo();
+        assert_eq!(editor.crop, None);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        editor.redo();
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+
+        editor.pick(Tool::Crop);
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        let history = editor.undo_stack.len();
+        editor.draw(Phase::Down, [100.0, 80.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.tool, Tool::Select, "even an unchanged crop applies");
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.undo_stack.len(), history);
+
+        editor.pick(Tool::Crop);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        editor.draw(Phase::Down, [200.0, 150.0]);
+        editor.draw(Phase::Move, [600.0, 450.0]);
+        editor.draw(Phase::Up, [600.0, 450.0]);
+        assert_eq!(editor.crop, Some([200.0, 150.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.viewport(), [200.0, 150.0, 400.0, 300.0]);
+        assert_eq!(editor.marks, vec![arrow]);
+    }
+
+    #[test]
+    fn viewport_drags_translate_pointer_coordinates_after_crop() {
+        let editor = Editor::still(shot([800, 600], 2.0), [960.0, 640.0]);
+
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            editor,
+            super::super::view::view,
+            (960.0, 640.0),
+            rune::Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let shot_point = |rt: &rune::Runtime<Editor>, shot_point: [f32; 2]| {
+            let layout = rt.state.layout();
+
+            let [vx, vy, ..] = rt.state.viewport();
+            [
+                layout.panel[0] + layout.image[0] + (shot_point[0] - vx) * layout.fit,
+                layout.panel[1] + layout.image[1] + (shot_point[1] - vy) * layout.fit,
+            ]
+        };
+        let presented_point = |rt: &rune::Runtime<Editor>, shot_point: [f32; 2]| {
+            let ([x, y, w, h], _) = rt.presented("shot").expect("presented shot");
+
+            let [vx, vy, vw, vh] = rt.state.viewport();
+            [
+                x + (shot_point[0] - vx) / vw * w,
+                y + (shot_point[1] - vy) / vh * h,
+            ]
+        };
+        let drag = |rt: &mut rune::Runtime<Editor>, from: [f32; 2], to: [f32; 2]| {
+            rt.pointer_move(from[0], from[1]);
+            rt.frame(0.0);
+            rt.pointer_down(from[0], from[1]);
+            rt.frame(0.0);
+            rt.pointer_move((from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5);
+            rt.frame(0.0);
+            rt.pointer_move(to[0], to[1]);
+            rt.frame(0.0);
+            rt.pointer_up(to[0], to[1]);
+            rt.frame(0.0);
+        };
+        let close = |got: f32, want: f32| (got - want).abs() <= 1.5;
+
+        // Selecting a tool changes whether the options row is shown. Rune
+        // springs the panel to its new height, so an immediate press must use
+        // the presented shot rect, not the target layout.
+        rt.update(|s: &mut Editor, _| s.pick(Tool::Crop));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let target = shot_point(&rt, [100.0, 80.0]);
+
+        let presented = presented_point(&rt, [100.0, 80.0]);
+        assert!(
+            (target[1] - presented[1]).abs() > 1.0,
+            "the toolbar height switch is still springing: target {target:?} presented {presented:?}"
+        );
+        let from = presented_point(&rt, [100.0, 80.0]);
+
+        let to = presented_point(&rt, [500.0, 380.0]);
+        drag(&mut rt, from, to);
+        let crop = rt.state.crop.expect("a real crop drag applies");
+        for (got, want) in crop.into_iter().zip([100.0, 80.0, 400.0, 300.0]) {
+            assert!(close(got, want), "crop {crop:?}");
+        }
+        assert_eq!(rt.state.tool, Tool::Select);
+        assert_eq!(rt.state.viewport(), crop);
+
+        rt.settle_all();
+        rt.frame(0.0);
+        let settled = shot_point(&rt, [100.0, 80.0]);
+
+        let drawn = presented_point(&rt, [100.0, 80.0]);
+        assert!(
+            close(settled[0], drawn[0]) && close(settled[1], drawn[1]),
+            "settled layout matches presented: {settled:?} vs {drawn:?}"
+        );
+
+        rt.update(|s: &mut Editor, _| s.pick(Tool::Pen));
+        rt.frame(0.0);
+        let from = presented_point(&rt, [150.0, 130.0]);
+
+        let to = presented_point(&rt, [250.0, 230.0]);
+        drag(&mut rt, from, to);
+        let Some(Mark::Ink(pen)) = rt.state.marks.last() else {
+            panic!("expected pen ink");
+        };
+        assert_eq!(pen.tool, Tool::Pen);
+        let first = pen.points.first().copied().unwrap();
+
+        let last = pen.points.last().copied().unwrap();
+        assert!(
+            close(first[0], 150.0) && close(first[1], 130.0),
+            "{first:?}"
+        );
+        assert!(close(last[0], 250.0) && close(last[1], 230.0), "{last:?}");
+
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|s: &mut Editor, _| s.pick(Tool::Select));
+        rt.settle_all();
+        rt.frame(0.0);
+        let settled = shot_point(&rt, [150.0, 130.0]);
+
+        let drawn = presented_point(&rt, [150.0, 130.0]);
+        assert!(
+            close(settled[0], drawn[0]) && close(settled[1], drawn[1]),
+            "settled layout matches presented: {settled:?} vs {drawn:?}"
+        );
+        let from = shot_point(&rt, [150.0, 130.0]);
+
+        let to = shot_point(&rt, [170.0, 150.0]);
+        drag(&mut rt, from, to);
+        let Some(Mark::Ink(pen)) = rt.state.marks.last() else {
+            panic!("expected pen ink");
+        };
+        let first = pen.points.first().copied().unwrap();
+
+        let last = pen.points.last().copied().unwrap();
+        assert!(
+            close(first[0], 170.0) && close(first[1], 150.0),
+            "{first:?}"
+        );
+        assert!(close(last[0], 270.0) && close(last[1], 250.0), "{last:?}");
+    }
+
+    #[test]
+    fn escape_cancels_crop_drag_without_losing_existing_crop() {
+        let mut editor = editor();
+        editor.pick(Tool::Crop);
+        editor.draw(Phase::Down, [100.0, 80.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        let applied = Some([100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.crop, applied);
+        let history = editor.undo_stack.len();
+
+        editor.pick(Tool::Crop);
+        editor.draw(Phase::Down, [200.0, 150.0]);
+        editor.draw(Phase::Move, [300.0, 250.0]);
+        assert!(editor.cropping.is_some());
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on);
+        assert!(editor.cropping.is_none());
+        assert!(editor.gesture.is_none());
+        assert_eq!(editor.crop, applied);
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(editor.undo_stack.len(), history);
+
+        editor.draw(Phase::Down, [200.0, 150.0]);
+        editor.draw(Phase::Move, [600.0, 450.0]);
+        editor.draw(Phase::Up, [600.0, 450.0]);
+        assert_eq!(editor.crop, Some([200.0, 150.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Select);
     }
 
     #[test]
@@ -949,6 +1193,8 @@ mod tests {
         editor.draw(Phase::Move, [200.0, 160.0]);
         editor.draw(Phase::Up, [200.0, 160.0]);
         assert_eq!(editor.crop, Some([20.0, 20.0, 180.0, 140.0]));
+        assert_eq!(editor.tool, Tool::Crop, "lab-off keeps Crop active");
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
 
         editor.tool = Tool::Select;
         editor.draw(Phase::Down, [90.0, 50.0]);

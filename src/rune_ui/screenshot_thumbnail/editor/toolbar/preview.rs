@@ -11,8 +11,8 @@ fn pigment([r, g, b]: [u8; 3]) -> Color {
 }
 
 pub(super) fn swatch(p: Paint, rgb: [u8; 3], checked: bool, width: f32) -> El {
-    let outer = width.min(28.0);
-    let inner = outer - 8.0;
+    let outer = width.min(22.0);
+    let inner = outer - 6.0;
     let mut dot = row()
         .size(inner, inner)
         .center()
@@ -25,7 +25,7 @@ pub(super) fn swatch(p: Paint, rgb: [u8; 3], checked: bool, width: f32) -> El {
         } else {
             p.k.c.black
         };
-        dot = dot.child(rune::icon(&CHECK, 16.0).color(contrast));
+        dot = dot.child(rune::icon(&CHECK, 12.0).color(contrast));
     }
     let mut ring = row().size(outer, outer).center().radius(outer * 0.5);
     if checked {
@@ -102,40 +102,42 @@ fn opacity(p: Paint, style: Style, background: bool) -> El {
         p.k.c.white
     };
     row()
-        .size(32.0, 24.0)
+        .size(24.0, 18.0)
         .radius(p.k.radius.sm)
         .center()
         .fill(fill)
-        .child(text("Aa").font(p.strong()).color(fg))
+        .child(text("Aa").font(p.meta()).color(fg))
 }
 
 pub(super) fn sample(p: Paint, picker: Picker, style: Style) -> El {
     match picker {
-        Picker::Color => swatch(p, style.color, false, 28.0),
+        Picker::Color => swatch(p, style.color, false, 20.0),
         Picker::Width => {
-            let w = f32::from(style.size);
-            el().size(32.0, w).radius(w / 2.0).fill(p.text())
+            let w = (f32::from(style.size) * 0.75).max(1.0);
+            el().size(24.0, w).radius(w / 2.0).fill(p.text())
         }
-        Picker::Shape | Picker::Spotlight => rune::icon(shape(style.shape), 20.0).color(p.text()),
-        Picker::Mask => rune::icon(mask(style.redaction), 20.0).color(p.text()),
+        Picker::Shape | Picker::Spotlight => rune::icon(shape(style.shape), 16.0).color(p.text()),
+        Picker::Mask => rune::icon(mask(style.redaction), 16.0).color(p.text()),
         Picker::Opacity | Picker::Background => opacity(p, style, picker == Picker::Background),
         Picker::Font => {
-            let size = (6.0 + f32::from(style.size).sqrt() * 2.4).min(26.0);
+            let size = 6.0 + f32::from(style.size).sqrt();
             let font = annotation::font(Style::text(), size / 24.0);
             row()
-                .size(48.0, 34.0)
+                .size(36.0, 24.0)
                 .center()
                 .child(text("Aa").font(font).color(p.text()))
         }
         Picker::Text => {
-            let style = Style {
-                size: 16,
-                background_opacity: 100,
-                ..style
-            };
-            let mut ink = Ink::new(Tool::Text, [12.0, 6.0], style);
+            let style = Style { size: 12, ..style };
+            let face = annotation::font(style, 1.0);
+            let (width, _) = rune::text::measure("Aa", &[], face, None);
+            let mut ink = Ink::new(
+                Tool::Text,
+                [(36.0 - width) * 0.5, (22.0 - face.line_height) * 0.5],
+                style,
+            );
             ink.text = "Aa".to_owned();
-            let mut tile = el().size(48.0, 32.0);
+            let mut tile = el().size(36.0, 22.0);
             if !style.text.backed() {
                 let rgb = pigment(style.color);
                 let dark = rgb.r * 0.2126 + rgb.g * 0.7152 + rgb.b * 0.0722 < 0.18;

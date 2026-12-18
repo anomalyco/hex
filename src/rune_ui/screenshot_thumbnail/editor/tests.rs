@@ -17,6 +17,33 @@ pub(super) fn text_ink(at: [f32; 2], text: &str, style: Style) -> Mark {
     Mark::Ink(mark)
 }
 
+/// The export the editor currently describes, including its crop and dim.
+fn export_of(editor: &Editor) -> Export {
+    let shot = editor.shot.as_ref().expect("an open shot");
+    Export {
+        image: shot.image.clone(),
+        rgba: shot.rgba.clone(),
+        size: shot.size,
+        scale: shot.scale,
+        marks: editor.export_marks(),
+        dim: editor.model.dim,
+        crop: editor.crop,
+    }
+}
+
+fn runtime(editor: Editor, screen: [f32; 2]) -> rune::Runtime<Editor> {
+    crate::rune_ui::offscreen::runtime(
+        editor,
+        view::view,
+        (screen[0], screen[1]),
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    )
+}
+
 pub(super) fn shot(size: [u32; 2], scale: f32) -> Shot {
     let [w, h] = size;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -328,15 +355,22 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     let [x, y, w, h] = layout.panel;
     assert_eq!(w, 736.0);
     assert_eq!(layout.options[3], OPTIONS_H);
-    assert_eq!(layout.footer[3], FOOTER_H);
+    assert_eq!(
+        layout.options[1],
+        PAD + 2.0 * TOOLS_H,
+        "compact tools and actions occupy two rows"
+    );
+    assert_eq!(
+        layout.image[1],
+        layout.options[1] + layout.options[3] + GAP,
+        "the canvas follows the controls without an empty row"
+    );
     assert_eq!(
         h,
-        PAD + TOOLS_H + CHIP_H + OPTIONS_H + GAP + 450.0 + GAP + FOOTER_H + PAD,
-        "stacked tools, options, shot and footer; no words row to show"
+        PAD + 2.0 * TOOLS_H + OPTIONS_H + GAP + 450.0 + GAP + PAD,
+        "compact toolbar rows, options and shot; no words row"
     );
     assert_eq!(layout.words[3], 0.0, "no words row to show");
-    assert_eq!(layout.footer[1] + layout.footer[3] + PAD, h);
-    assert!(layout.image[1] >= layout.options[1] + layout.options[3]);
     assert_eq!(
         [x, y],
         [
@@ -366,9 +400,9 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
 fn one_pixel_strips_keep_a_centered_nonempty_canvas() {
     let screen = [960.0, 640.0];
     let room_w = screen[0] - 2.0 * (MARGIN + PAD);
-    let room_h = screen[1] - 2.0 * (MARGIN + PAD + GAP) - TOOLS_H - OPTIONS_H - FOOTER_H;
+    let room_h = screen[1] - 2.0 * (MARGIN + PAD + GAP) - TOOLS_H - OPTIONS_H;
     // A strip narrower than STACK_BELOW puts the actions in a second row.
-    let stacked_h = room_h - CHIP_H;
+    let stacked_h = room_h - TOOLS_H;
     for (size, expected) in [
         ([4096, 1], [room_w, 1.0]),
         ([1, 4096], [1.0, stacked_h]),
@@ -503,6 +537,121 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
 }
 
 #[test]
+fn compact_toolbar_hides_empty_options_and_groups_actions_right() {
+    use crate::rune_ui::controls::METRICS;
+
+    let mut editor = Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]);
+    assert!(
+        toolbar::has_options(&editor),
+        "Arrow has contextual controls"
+    );
+    assert_eq!(editor.layout().options[3], OPTIONS_H);
+    editor.pick(Tool::Crop);
+    assert!(
+        !toolbar::has_options(&editor),
+        "Crop has no contextual controls"
+    );
+    let crop_layout = editor.layout();
+    assert_eq!(crop_layout.options[3], 0.0, "Crop reserves no empty row");
+    assert_eq!(crop_layout.image[1], crop_layout.options[1] + GAP);
+    editor.pick(Tool::Select);
+    assert!(
+        !toolbar::has_options(&editor),
+        "Select without a selection has no controls"
+    );
+    assert_eq!(editor.layout().options[3], 0.0);
+    editor.commit_mark(ink(
+        Tool::Box,
+        [[40.0, 40.0], [200.0, 160.0]],
+        Style::default(),
+    ));
+    editor.pick(Tool::Select);
+    editor.select_mark(Some(0));
+    assert!(
+        toolbar::has_options(&editor),
+        "Select borrows the selected shape's controls"
+    );
+    assert_eq!(editor.layout().options[3], OPTIONS_H);
+
+    let mut rt = runtime(
+        Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]),
+        [1470.0, 900.0],
+    );
+    rt.frame(0.0);
+    let has_key = |rt: &rune::Runtime<Editor>, key: &str| {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+    };
+    let rect = |rt: &rune::Runtime<Editor>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    assert!(has_key(&rt, "annotation-options"));
+    for key in [
+        "tool-V",
+        "tool-P",
+        "tool-L",
+        "tool-A",
+        "tool-B",
+        "tool-H",
+        "tool-S",
+        "tool-R",
+        "tool-T",
+        "tool-C",
+        "undo",
+        "redo",
+        "clear-marks",
+        "markup-more",
+        "close",
+    ] {
+        let [_, _, _, height] = rect(&rt, key);
+        assert!(
+            (24.0..=METRICS.row_h_compact + 0.01).contains(&height),
+            "{key} is compact: {height}"
+        );
+    }
+    let tool_right = rect(&rt, "tool-C")[0] + rect(&rt, "tool-C")[2];
+    let undo = rect(&rt, "undo");
+    let redo = rect(&rt, "redo");
+    let clear = rect(&rt, "clear-marks");
+    assert!(
+        undo[0] > tool_right,
+        "history sits right of the drawing tools"
+    );
+    assert!(redo[0] > undo[0] && clear[0] > redo[0]);
+    let more = rect(&rt, "markup-more");
+    let close = rect(&rt, "close");
+    assert!(
+        close[0] >= more[0] + more[2] && close[0] - (more[0] + more[2]) <= 4.0,
+        "More sits immediately before Close: {more:?} then {close:?}"
+    );
+    let panel = rect(&rt, "panel");
+    assert!(
+        ((panel[0] + panel[2] - PAD) - (close[0] + close[2])).abs() <= 1.0,
+        "Close stays at the right padding edge"
+    );
+
+    let mut crop_editor = Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]);
+    crop_editor.pick(Tool::Crop);
+    crop_editor.crop = Some([200.0, 80.0, 800.0, 240.0]);
+    let mut rt = runtime(crop_editor, [1470.0, 900.0]);
+    rt.frame(0.0);
+    assert!(!has_key(&rt, "annotation-options"));
+    assert!(
+        has_key(&rt, "markup-tools"),
+        "v11 tools stay without options"
+    );
+    assert!(
+        has_key(&rt, "markup-more"),
+        "v11 More stays without options"
+    );
+    assert!(has_key(&rt, "crop-outline"), "Crop still shows its outline");
+    assert!(!has_key(&rt, "crop-source"), "Crop shows the full source");
+}
+
+#[test]
 fn a_moved_panel_stays_on_the_display() {
     assert_eq!(
         clamp_panel([-40.0, 900.0], [600.0, 400.0], [1470.0, 956.0]),
@@ -551,11 +700,110 @@ fn drags_on_the_shot_draw_each_tool() {
     editor.draw(Phase::Down, [50.0, 60.0]);
     editor.draw(Phase::Move, [450.0, 360.0]);
     assert!(editor.cropping.is_some());
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "Crop edits the full source while dragging"
+    );
     editor.draw(Phase::Up, [450.0, 360.0]);
     assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(
+        editor.active_tool(),
+        Tool::Select,
+        "a valid crop applies and returns to Select"
+    );
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+    editor.pick(Tool::Crop);
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "re-entering Crop shows the full source again"
+    );
     editor.draw(Phase::Down, [70.0, 70.0]);
     editor.draw(Phase::Up, [70.0, 70.0]);
     assert_eq!(editor.crop, None, "a click clears the crop");
+    assert_eq!(
+        editor.active_tool(),
+        Tool::Crop,
+        "a crop reset stays in Crop"
+    );
+}
+
+#[test]
+fn crop_drag_applies_viewport_and_exports_pixels_through_undo_and_redo() {
+    let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+    assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+    assert_eq!(export_of(&editor).crop, None);
+
+    editor.pick(Tool::Crop);
+    editor.draw(Phase::Down, [50.0, 60.0]);
+    editor.draw(Phase::Move, [450.0, 360.0]);
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "the live crop still shows the whole shot"
+    );
+    editor.draw(Phase::Up, [450.0, 360.0]);
+    assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(editor.active_tool(), Tool::Select);
+    assert_eq!(editor.selected_index(), None);
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+
+    let layout = editor.layout();
+    assert_eq!(layout.options[3], 0.0, "Select has no empty options row");
+    assert_eq!(
+        layout.image[2..],
+        [400.0, 300.0],
+        "the visible shot is the cropped viewport at native points"
+    );
+
+    let shot_rgba = editor.shot.as_ref().unwrap().rgba.clone();
+    let cropped = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(cropped.size, [400, 300]);
+    assert_eq!(
+        &cropped.rgba[..4],
+        &shot_rgba[(60 * 800 + 50) * 4..(60 * 800 + 50) * 4 + 4]
+    );
+
+    editor.undo();
+    assert_eq!(editor.crop, None, "undo removes the crop");
+    assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+    let restored = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(restored.size, [800, 600]);
+    assert_eq!(&restored.rgba[..4], &shot_rgba[..4]);
+
+    editor.redo();
+    assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+    let redone = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(redone.size, [400, 300]);
+    assert_eq!(&redone.rgba[..4], &cropped.rgba[..4]);
+
+    let mut rt = runtime(editor, [1470.0, 956.0]);
+    rt.frame(0.0);
+    let rect = |rt: &rune::Runtime<Editor>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let panel = rect(&rt, "panel");
+    let shot = rect(&rt, "shot");
+    let source = rect(&rt, "crop-source");
+    assert!(
+        ((shot[0] - (panel[0] + layout.image[0])).abs()) <= 1.0
+            && ((shot[1] - (panel[1] + layout.image[1])).abs()) <= 1.0,
+        "visible shot sits at the layout image rect"
+    );
+    assert_eq!((shot[2], shot[3]), (400.0, 300.0), "clipped viewport");
+    assert_eq!(
+        (source[2], source[3]),
+        (800.0, 600.0),
+        "full source content"
+    );
+    assert!(((source[0] - (shot[0] - 50.0 * layout.fit)).abs()) <= 1.0);
+    assert!(((source[1] - (shot[1] - 60.0 * layout.fit)).abs()) <= 1.0);
 }
 
 #[test]
@@ -685,6 +933,7 @@ fn undo_takes_back_the_last_mark_then_the_crop() {
     editor.draw(Phase::Move, [100.0, 100.0]);
     editor.draw(Phase::Up, [100.0, 100.0]);
     assert_eq!(editor.crop, Some([0.0, 0.0, 100.0, 100.0]));
+    assert_eq!(editor.active_tool(), Tool::Select);
     editor.pick(Tool::Box);
     editor.draw(Phase::Down, [0.0, 0.0]);
     editor.draw(Phase::Move, [50.0, 50.0]);
