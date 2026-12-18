@@ -224,6 +224,23 @@ pub enum MeetingsCommand {
         #[command(flatten)]
         output: crate::control::cli::Output,
     },
+    /// Import an audio file as a meeting in the running Hex, as Meetings ›
+    /// Import audio… does: transcribed, summarized, and exported (macOS;
+    /// Labs › Import audio from the command line). Answers with the new
+    /// meeting's id once the import is under way.
+    Import {
+        /// A WAV, M4A, MP3, AIFF, or CAF file.
+        file: std::path::PathBuf,
+        /// Name the meeting (default: the file's name).
+        #[arg(long)]
+        title: Option<String>,
+        /// When the meeting started, such as `2026-12-17T09:30` (local time),
+        /// RFC 3339, or epoch ms (default: the file's creation time).
+        #[arg(long, value_name = "TIME")]
+        started_at: Option<String>,
+        #[command(flatten)]
+        output: crate::control::cli::Output,
+    },
 }
 
 #[derive(Serialize)]
@@ -882,9 +899,8 @@ fn meetings_to(
         | MeetingsCommand::CopyLast { .. }
         | MeetingsCommand::Delete { .. }
         | MeetingsCommand::Retranscribe { .. }
-        | MeetingsCommand::RestoreTranscript { .. } => {
-            Err(eyre!("this command needs the running Hex"))
-        }
+        | MeetingsCommand::RestoreTranscript { .. }
+        | MeetingsCommand::Import { .. } => Err(eyre!("this command needs the running Hex")),
     }
 }
 

@@ -62,6 +62,7 @@ pub(crate) mod finished_events;
 pub(crate) mod generator;
 #[cfg(target_os = "macos")]
 pub(crate) mod import;
+pub mod import_request;
 mod language;
 #[cfg(any(target_os = "windows", test))]
 mod loopback_route;
@@ -225,8 +226,9 @@ pub enum MeetingRequest {
     Toggle,
     /// Regenerate Apple Intelligence notes for a completed meeting.
     Summarize(String),
-    /// Import a local audio file as a meeting (macOS; Labs › Import audio).
-    Import(PathBuf),
+    /// Import a local audio file as a meeting (macOS; Meetings › Import
+    /// audio…, or `hex meetings import`).
+    Import(import_request::ImportRequest),
     /// Delete selected lines from a saved meeting's transcript
     /// (Labs › Delete transcript lines).
     DeleteTranscript {

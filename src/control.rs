@@ -152,6 +152,18 @@ pub enum ControlCommand {
     MeetingRestoreTranscript {
         id: String,
     },
+    /// Labs › Import audio from the command line (macOS): import the audio
+    /// file at absolute `path` as a meeting, as Meetings › Import audio…
+    /// does. Answers with the new meeting's id once the import is under way.
+    MeetingImport {
+        path: std::path::PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Where the meeting sits in the list, in Unix milliseconds; the
+        /// moment of import when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+    },
     SettingsGet {
         #[serde(default)]
         key: Option<String>,
@@ -1800,6 +1812,11 @@ mod tests {
             },
             ControlCommand::MeetingRestoreTranscript {
                 id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingImport {
+                path: "/Users/someone/Recordings/standup.m4a".into(),
+                title: Some("Weekly standup".into()),
+                started_at_ms: Some(1_790_000_500_000),
             },
             ControlCommand::SettingsGet { key: None },
             ControlCommand::SettingsSet {
