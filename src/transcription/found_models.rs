@@ -536,6 +536,11 @@ pub fn forget_catalog(model: &ModelDefinition) -> Result<()> {
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub fn gpu_memory() -> Option<u64> {
     static MEMORY: LazyLock<Option<u64>> = LazyLock::new(|| {
+        // Listing devices first would register every backend unguarded:
+        // past Speech engine › CPU (#1253), the GPU crash marker (#662), and
+        // the check for a Vulkan loader that lists no GPU (#4173).
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        super::local_transcriber::init_backends().ok()?;
         transcribe_cpp::devices()
             .into_iter()
             .filter(|device| {
