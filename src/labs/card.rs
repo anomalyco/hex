@@ -462,7 +462,7 @@ impl Feature {
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
             Self::UnifiedCapture => {
-                "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards"
+                "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate"
             }
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"

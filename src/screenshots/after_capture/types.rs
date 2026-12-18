@@ -295,4 +295,8 @@ pub(crate) struct MovieWrite {
 pub(crate) struct MoviePoster {
     pub(crate) taken: Taken,
     pub(crate) duration_ms: u64,
+    /// Final file length in bytes, when it is a readable regular file.
+    pub(crate) bytes: Option<u64>,
+    /// Audio tracks the media probe found in the final file.
+    pub(crate) audio_tracks: u32,
 }

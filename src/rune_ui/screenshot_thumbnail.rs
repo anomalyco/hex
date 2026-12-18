@@ -37,11 +37,6 @@ use stack_host::pin_display;
 pub(crate) use stack_host::reconcile_stack;
 #[cfg(test)]
 mod stack_tests;
-#[cfg(target_os = "macos")]
-mod trash_drop;
-mod trash_motion;
-mod trash_view;
-mod trash_zone;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -58,20 +53,12 @@ use self::shutter::Launch;
 pub(crate) const NOMINAL: (f32, f32) = (1440.0, 900.0);
 /// The display a fixture card rests on, small enough to read in a golden.
 const PREVIEW: (f32, f32) = (400.0, 300.0);
-const CARD_MAX: (f32, f32) = (240.0, 168.0);
-/// The corner the card's own corner follows. macOS gives no display's
-/// corner radius (and a MacBook's bottom corners are square glass), so this
-/// is a design constant: the card's corner is concentric with it.
-const SCREEN_RADIUS: f32 = 30.0;
-/// From the display's edges to the cards'.
-const INSET: f32 = 16.0;
+const CARD_MAX: (f32, f32) = (204.0, 144.0);
+/// From the visible work area's edges to the cards.
+const INSET: f32 = rune::tok::space::S6;
 /// Between stacked cards.
 const GAP: f32 = 12.0;
-/// Concentric with [`SCREEN_RADIUS`], and so the capture capsule's shell.
-const RADIUS: f32 = SCREEN_RADIUS - INSET;
-/// ✕ sits inside the card's corner, its corner concentric with the card's.
-const CLOSE_INSET: f32 = 6.0;
-const CLOSE_RADIUS: f32 = RADIUS - CLOSE_INSET;
+const RADIUS: f32 = super::capture_capsule::surface::SHELL_RADIUS;
 const FADE: Spring = Spring::new(0.15, 0.0);
 /// Out past the display's edge: short, critically damped, no bounce.
 const LEAVE: Spring = Spring::new(0.18, 0.0);
@@ -87,8 +74,6 @@ const NOTE_S: f64 = 1.6;
 /// not open in the editor, before it closes itself while Labs › Auto-close
 /// screenshot cards is on: about as long as macOS's own floating thumbnail.
 const AUTO_CLOSE_S: f64 = 5.0;
-/// The recording pill's height, inside the card's bottom-left corner.
-const PILL_H: f32 = 24.0;
 
 /// How many closed cards Restore Last Capture can bring back.
 const RECENT: usize = 10;
@@ -151,6 +136,8 @@ pub(crate) struct Shot {
 #[derive(Clone, Debug)]
 pub(crate) struct Recording {
     pub(crate) duration_ms: u64,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) has_audio: bool,
     /// The words said over it, for the editor.
     pub(crate) words: Vec<editor::clip::Word>,
 }
@@ -281,10 +268,6 @@ pub(crate) struct Cards {
     screen: (f32, f32),
     /// The card under the pointer.
     hovered: Option<u64>,
-    /// The card being dragged out while Labs › Unified capture is on.
-    dragging: Option<u64>,
-    /// The Trash zone's motion while a card drags, and as it takes one.
-    trash: trash_motion::Trash,
     /// The shutter's flash over the area just shot.
     flash: Option<shutter::Flash>,
     next: u64,
@@ -444,10 +427,6 @@ impl Cards {
         if self.hovered == Some(id) {
             self.hover(None);
         }
-        if self.dragging == Some(id) {
-            self.dragging = None;
-            trash_zone::clear();
-        }
         with_home(|home| {
             if home.is_some_and(|(lent, _)| lent == id) {
                 *home = None;
@@ -464,6 +443,18 @@ impl Cards {
     fn hover(&mut self, id: Option<u64>) {
         self.hovered = id;
         HOVERED.store(id.is_some(), Ordering::Release);
+    }
+
+    fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.file_drag = Some(id);
+        tx.wake_after(Duration::ZERO);
+    }
+
+    fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
+        if self.file_drag == Some(id) {
+            self.file_drag = None;
+            tx.wake_after(Duration::ZERO);
+        }
     }
 
     /// Closes card `id`: it leaves, and the cards above it move down.
@@ -639,12 +630,9 @@ fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
 }
 
-/// A card's size: its shot fitted into [`CARD_MAX`].
-fn card_size(shot: &Shot) -> (f32, f32) {
-    let [w, h] = shot.size;
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let fit = (CARD_MAX.0 / w).min(CARD_MAX.1 / h);
-    ((w * fit).round().max(48.0), (h * fit).round().max(32.0))
+/// Every card uses the same fixed size before the stack clamps it to the work area.
+fn card_size(_shot: &Shot) -> (f32, f32) {
+    CARD_MAX
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
@@ -673,16 +661,6 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
                 changed = true;
             }
             shutter::Phase::Waiting(until) => soonest(until),
-        }
-    }
-    let (trash_changed, trash_wake) = s.step_trash(now, dt, reduced);
-    if trash_changed {
-        changed = true;
-    }
-    if let Some(wake) = trash_wake {
-        soonest(wake);
-        if wake <= now {
-            flying = true;
         }
     }
     let hovered = s.hovered;
@@ -741,7 +719,6 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
             && deleting != Some(card.id)
             && s.menu != Some(card.id)
             && s.file_drag != Some(card.id)
-            && s.dragging != Some(card.id)
             && card.note.is_none()
             && card.flight.resting();
         if waiting {
@@ -765,7 +742,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         soonest(now);
         changed = true;
     }
-    if s.cards.is_empty() && s.flash.is_none() && !s.trash.swallowing() {
+    if s.cards.is_empty() && s.flash.is_none() {
         let at = *s.leaving.get_or_insert(now);
         if now - at >= LEAVE_S {
             s.leaving = None;
