@@ -186,10 +186,15 @@ impl MeetingSource {
 /// stability threshold to avoid offering on voice notes, solo clips, or idle
 /// spaces. Element Call's standalone web room (`call.element.io`) is a
 /// dedicated call surface without voice messages, so it uses the short 2 s
-/// threshold while Element's desktop chat app keeps 20 s.
+/// threshold while Element's desktop chat app keeps 20 s. Slack's desktop app
+/// holds the microphone for its audio clips too (#4166), so it keeps 20 s,
+/// while a Slack web page counts only on a huddle address and keeps 2 s.
 pub(super) fn requires_long_stability(source: MeetingSource, site: Option<&str>) -> bool {
     if source == MeetingSource::Element && site == Some("call.element.io") {
         return false;
+    }
+    if source == MeetingSource::SlackHuddle {
+        return site != Some("app.slack.com");
     }
     matches!(
         source,
