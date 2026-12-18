@@ -139,7 +139,7 @@ pub(super) fn stage_session(
             if is_unified && load_mics {
                 spawn_microphone_load(id);
             }
-            Some((intent.mode.into_mode(), screen_label, bar))
+            Some((intent.mode.into_mode(), screen_label, intent.purpose, bar))
         });
 }
 

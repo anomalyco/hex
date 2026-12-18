@@ -341,7 +341,9 @@ impl Editor {
             native
         };
         let fit = (room_w / w).min(room_h / h).min(cap);
-        let (iw, ih) = ((w * fit).round(), (h * fit).round());
+        // A one-pixel strip can shrink below half a point when fitted.
+        let iw = (w * fit).round().max(1.0);
+        let ih = (h * fit).round().max(1.0);
         let pw = (iw + 2.0 * PAD).max(MIN_W);
         let words_h = if words_shown {
             words_height(&words, pw - 2.0 * PAD)
