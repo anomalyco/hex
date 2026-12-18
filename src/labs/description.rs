@@ -286,7 +286,10 @@ impl Feature {
                 "Each time you say the phrase in a normal dictation (\"my clipboard\" by default, at least two words), Hex puts the clipboard's text there in double quotes after processing and before it pastes, and Paste Last and History keep the same text. An empty clipboard leaves the words as spoken; raw and API output are left alone"
             }
             Self::MeetingMicrophoneMute => {
-                "Mute Hex's microphone while a meeting records: the call's audio keeps recording and transcribing, and the microphone's packets stay in place as silence until you unmute (macOS)"
+                "Mute Hex's microphone while a meeting records, from the recording capsule, the Meetings pane, or the menu bar: the call's audio keeps recording and transcribing, and the microphone's packets stay in place as silence until you unmute (macOS)"
+            }
+            Self::MeetingPause => {
+                "Pause a meeting recording from its capsule without ending it: until Resume, both the microphone and the call's audio stay in place as silence, so nothing said reaches the transcript, and the recording carries on as one meeting with one transcript (macOS)"
             }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in a meeting instead of all computer audio (labs.meeting_audio_source_choice); a chosen source that isn't playing records silence until it returns"

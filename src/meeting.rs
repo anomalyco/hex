@@ -69,6 +69,7 @@ mod markdown;
 pub(crate) mod mcp;
 mod notes;
 mod notes_file;
+pub(crate) mod pause;
 pub mod query;
 pub mod radar;
 mod recording;
@@ -87,6 +88,7 @@ mod warning;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod watcher;
 mod write;
+pub(crate) use capture::set_microphone_muted;
 pub use capture::{TrackActivity, microphone_muted, track_activity, track_levels};
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub use chapters::chapters_file;
@@ -105,6 +107,7 @@ pub use markdown::{
 pub use notes::{MeetingNotes, display_title, notes_in_progress, notes_wanted, spawn_summary};
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub use notes::{summarize, summarize_file};
+pub use pause::recording_paused;
 pub use radar::playback_muted;
 pub use recording::recording;
 #[cfg(test)]

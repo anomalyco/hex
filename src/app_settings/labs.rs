@@ -379,6 +379,10 @@ pub struct LabsSettings {
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
+    /// A meeting recording can pause from its capsule: both tracks go silent
+    /// in place until Resume, so the meeting keeps one transcript (macOS;
+    /// Labs › Pause meeting recordings, issue 4161).
+    pub meeting_pause: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
     /// out of the meeting's track; the call's audio keeps recording (macOS and
     /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
@@ -869,6 +873,7 @@ impl Default for LabsSettings {
             stop_any_call_recording: false,
             meeting_api_status: false,
             meeting_microphone_mute: false,
+            meeting_pause: false,
             meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
