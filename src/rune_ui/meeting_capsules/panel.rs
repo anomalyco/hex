@@ -13,12 +13,14 @@ mod peek;
 use finished::discard_confirm;
 pub(super) use finished::ready;
 use finished::ready_height;
-#[cfg(test)]
 pub(super) use peek::LINK_FOOT;
 
 /// What a recording says beside its meter, in place of its title.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Notice {
+    /// Hex leaves both tracks out until Resume (Labs › Pause meeting
+    /// recordings).
+    Paused,
     /// Hex leaves the microphone out of the recording (Labs › Mute the
     /// microphone while recording).
     Muted,
@@ -34,6 +36,7 @@ pub(super) enum Notice {
 impl Notice {
     fn text(self) -> &'static str {
         match self {
+            Notice::Paused => tr("Recording paused"),
             Notice::Muted => tr("Microphone muted"),
             Notice::CallAudioMuted => tr("Call audio muted"),
             Notice::Silent => tr("Microphone is silent"),
@@ -43,7 +46,7 @@ impl Notice {
 
     fn color(self, p: Paint) -> rune::Color {
         match self {
-            Notice::Muted | Notice::CallAudioMuted => p.muted(),
+            Notice::Paused | Notice::Muted | Notice::CallAudioMuted => p.muted(),
             Notice::Silent => p.warning(),
             Notice::Automatic => p.faint(),
         }
@@ -76,7 +79,9 @@ const CONFIRM_INSET: f32 = CAPSULE.button_inset;
 pub(super) fn recording_notice(shown: &Recording) -> Option<Notice> {
     // The microphone's own switch says more than the silence warning that
     // would otherwise stand in its place while Hex leaves it out.
-    if crate::meeting::microphone_muted() {
+    if crate::meeting::recording_paused() {
+        Some(Notice::Paused)
+    } else if crate::meeting::microphone_muted() {
         Some(Notice::Muted)
     } else if crate::meeting::playback_muted() {
         Some(Notice::CallAudioMuted)
@@ -757,9 +762,9 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         )
 }
 
-/// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
+/// The open recording's rows: its header, Stop, any notice, the Labs switches, and the copies.
 fn rows_height(shown: &Recording) -> f32 {
-    open_height_without_notice() + super::radar::mute_row_height() + notice_height(shown)
+    open_height_without_notice() + super::recording_switches::height() + notice_height(shown)
 }
 
 /// The open recording's height: its rows and the foot under them.
@@ -1094,11 +1099,9 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
                     .child(notice_text(notice)),
             );
         }
-        let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
-            .into_iter()
-            .collect();
+        let mut action_rows = super::recording_switches::rows(p, capsule, open);
         action_rows.extend(copy_rows(p, capsule, true, true));
-        let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
+        let rows_box = COPIES_HEIGHT + super::recording_switches::height();
         let rows = col()
             .key("rows")
             .absolute(
@@ -1320,7 +1323,7 @@ pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>
             (w, h)
         }
     } else {
-        RECORDING_WINDOW
+        super::recording_switches::fixed_window()
     }
 }
 
@@ -1335,10 +1338,15 @@ pub(super) fn rest_window(shown: Option<&Recording>) -> (f32, f32) {
 /// The window an open recording draws: the open panel, its inset, its foot,
 /// and room for the notice when it says anything.
 pub(super) fn open_window(shown: Option<&Recording>, foot: f32) -> (f32, f32) {
+    open_window_with(shown, foot, super::recording_switches::height())
+}
+
+/// [`open_window`] with the switch rows' room given.
+pub(super) fn open_window_with(shown: Option<&Recording>, foot: f32, switches: f32) -> (f32, f32) {
     (
         RECORDING_WINDOW.0,
         open_height_without_notice()
-            + super::radar::mute_row_height()
+            + switches
             + foot
             + 2. * CAPSULE_INSET
             + shown.map_or(0., notice_height),

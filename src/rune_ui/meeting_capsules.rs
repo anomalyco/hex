@@ -69,6 +69,7 @@ mod panel;
 mod placement;
 mod presence;
 mod radar;
+mod recording_switches;
 mod screen;
 mod stage;
 mod state;

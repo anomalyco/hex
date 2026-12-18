@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant};
 
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
 use super::super::glass;
-use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH, ROW_GAP, ROW_HEIGHT};
+use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH};
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -132,15 +132,6 @@ pub(super) fn poll(capsule: &mut Capsule, tx: &mut Tx) -> bool {
         tx.wake_after(active.stay.left());
     }
     false
-}
-
-/// Height added to the open pill's action block while Labs › Meeting radar is on.
-pub(super) fn mute_row_height() -> f32 {
-    if crate::labs::meeting_radar() {
-        ROW_HEIGHT + ROW_GAP
-    } else {
-        0.0
-    }
 }
 
 /// The subtle call-audio mute row on the expanded recording pill.

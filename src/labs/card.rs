@@ -135,6 +135,7 @@ impl Feature {
             Self::NewSettingsWindow => "New settings window",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+            Self::MeetingPause => "Pause meeting recordings",
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::LocalOcr => "Read text from screen",
@@ -423,6 +424,9 @@ impl Feature {
             }
             Self::MeetingMicrophoneMute => {
                 "Adds a mute button to meeting recordings. Hex keeps recording the call's audio but leaves out your microphone until you unmute."
+            }
+            Self::MeetingPause => {
+                "Adds Pause to the recording capsule. While paused, Hex leaves out your microphone and the call's audio, and Resume carries on in the same meeting."
             }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in meetings instead of all computer audio"
