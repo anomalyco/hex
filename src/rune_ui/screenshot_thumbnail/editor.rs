@@ -20,6 +20,8 @@ mod layers;
 mod mac_drop;
 pub(crate) mod marks;
 mod narration;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod recording;
 mod shortcuts;
 mod view;
 mod zoom;
@@ -33,11 +35,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rune::tok::space;
-use rune::{Key, KeyEvent, OverlayHandle, Phase, Tx};
+#[cfg(test)]
+use rune::{Key, KeyEvent};
+use rune::{OverlayHandle, Phase, Tx};
 
 use self::clip::Clip;
 use self::export::{Export, deliver, load_sessions};
 use self::marks::{Mark, Rect, Tool};
+use self::shortcuts::on_key;
 use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -149,6 +154,8 @@ pub(crate) struct Editor {
     file: Option<PathBuf>,
     /// A recording open to trim, in place of a shot.
     clip: Option<Clip>,
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    recording: Option<recording::Recording>,
     /// The size a recording exports at, `screenshots.export_size`.
     export_size: ExportSize,
     /// A recording's export under way: the button pressed and the share
@@ -253,8 +260,17 @@ impl Editor {
         }
     }
 
-    fn load(&mut self, shot: Shot, screen: [f32; 2]) {
+    /// A replacement can arrive while the previous recording is still
+    /// playing or flying back. Release both before resetting the editor.
+    fn release_previous(&mut self) {
+        if let Some(clip) = &mut self.clip {
+            clip.pause();
+        }
         self.give_back();
+    }
+
+    fn load(&mut self, shot: Shot, screen: [f32; 2]) {
+        self.release_previous();
         *self = Self {
             shot: Some(shot),
             screen,
@@ -267,7 +283,7 @@ impl Editor {
     }
 
     fn load_clip(&mut self, clip: Clip, screen: [f32; 2]) {
-        self.give_back();
+        self.release_previous();
         *self = Self {
             clip: Some(clip),
             export_size: crate::app_settings::screenshot_settings().export_size,
@@ -280,6 +296,20 @@ impl Editor {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         };
+    }
+
+    fn attach_player(&mut self) {
+        if let Some(clip) = &mut self.clip {
+            let player = rune::Player::file(clip.movie.clone());
+            player.set_muted(false);
+            player.preload();
+            clip.player = Some(player);
+            clip.live = true;
+            #[cfg(target_os = "macos")]
+            if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+                self.start_recording_editor();
+            }
+        }
     }
 
     /// The picture shown: the shot, or the recording's frame.
@@ -306,6 +336,10 @@ impl Editor {
     }
 
     fn layout(&self) -> Layout {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        if let (Some(recording), Some(_)) = (&self.recording, &self.clip) {
+            return recording.layout(self);
+        }
         let [sw, sh] = self.screen;
         let (size, scale) = self
             .picture()
@@ -425,9 +459,15 @@ impl Editor {
         tx.wake_after(Duration::from_secs_f64(NOTE_S));
     }
 
-    /// An export to `out` failed for the reason `note` gives: it stays
-    /// shown, with Retry, and nothing went out.
+    /// Only the legacy toolbar has a Retry action to keep the failure visible.
     fn failed(&mut self, note: String, out: Out, tx: &mut Tx) {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        if self.recording.is_some() {
+            self.failed = None;
+            self.note(note, tx);
+            tx.animated();
+            return;
+        }
         self.note = Some((note, self.now));
         self.failed = Some(out);
         tx.animated();
@@ -635,6 +675,12 @@ impl Editor {
                         .into_owned()
                 },
             );
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        let file_name = self
+            .recording
+            .as_ref()
+            .filter(|_| recording)
+            .map_or(file_name, |r| r.filename());
         file_dialog::Dialog {
             title: tr(if recording { "Export" } else { "Save" }).to_owned(),
             target: file_dialog::Target::Save {
@@ -727,6 +773,10 @@ impl Editor {
             return;
         }
         if self.clip.is_some() {
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            if self.recording.is_some() {
+                return self.deliver_recording(out, tx);
+            }
             self.deliver_clip(out, tx);
             return;
         }
@@ -813,8 +863,20 @@ impl Editor {
         let settings = crate::app_settings::screenshot_settings();
         let shrink = clip::Shrink::of(self.export_size, &settings);
         let job = export::ClipExport::new(clip, shrink);
+        self.run_export(out, shrink.is_some(), tx, move |out, progress| {
+            job.deliver(out, progress)
+        });
+    }
+
+    fn run_export(
+        &mut self,
+        out: Out,
+        progress: bool,
+        tx: &mut Tx,
+        deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
+    ) {
         let pressed = out.pressed();
-        if shrink.is_some() {
+        if progress {
             self.exporting = Some((pressed, 0.0));
             tx.animated();
         } else if let Out::Send(dest) = &out {
@@ -844,7 +906,7 @@ impl Editor {
                         });
                     }
                 };
-                let result = job.deliver(&out, &mut progress);
+                let result = deliver(&out, &mut progress);
                 let Some(overlay) = overlay else {
                     return;
                 };
@@ -994,98 +1056,6 @@ fn matching<'a>(dests: &'a [Dest], query: &str) -> Vec<&'a Dest> {
 
 // ─── Keys and timers ─────────────────────────────────────────────────────────
 
-fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s.on {
-        return false;
-    }
-    tx.animated();
-    if key.is_command('z') {
-        if key.mods.shift {
-            s.redo();
-        } else {
-            s.undo();
-        }
-        return true;
-    }
-    if key.is_command('v') && s.typing.is_none() && s.send.is_none() && s.clip.is_none() {
-        s.request_paste(tx);
-        return true;
-    }
-    if key.is_command('c') && s.typing.is_none() {
-        s.deliver(Out::Copy, tx);
-        return true;
-    }
-    if key.is_command('s') {
-        s.choose_save(tx);
-        return true;
-    }
-    if let Some((_, typed)) = &mut s.typing {
-        match &key.key {
-            Key::Text(t) if !key.mods.cmd => typed.extend(t.chars().filter(|c| !c.is_control())),
-            Key::Backspace => {
-                typed.pop();
-            }
-            Key::Enter | Key::Escape => s.finish_typing(),
-            _ => return false,
-        }
-        return true;
-    }
-    if let Some(list) = &mut s.send {
-        let shown = match &list.sessions {
-            Sessions::Ready(dests) => matching(dests, &list.query).into_iter().cloned().collect(),
-            _ => Vec::new(),
-        };
-        match &key.key {
-            Key::Text(t) if !key.mods.cmd => {
-                list.query.extend(t.chars().filter(|c| !c.is_control()));
-                list.selected = 0;
-            }
-            Key::Backspace => {
-                list.query.pop();
-                list.selected = 0;
-            }
-            Key::Down => list.selected = (list.selected + 1).min(shown.len().saturating_sub(1)),
-            Key::Up => list.selected = list.selected.saturating_sub(1),
-            Key::Enter => {
-                if let Some(dest) = shown.get(list.selected).cloned() {
-                    s.deliver(Out::Send(dest), tx);
-                }
-            }
-            Key::Escape => s.send = None,
-            _ => return false,
-        }
-        return true;
-    }
-    if s.pick_shortcut(key, tx) {
-        return true;
-    }
-    if let (Key::Text(t), Some(clip)) = (&key.key, &mut s.clip)
-        && t == " "
-        && !key.mods.cmd
-    {
-        clip.toggle_play();
-        tx.wake_after(Duration::ZERO);
-        return true;
-    }
-    if matches!(key.key, Key::Backspace | Key::Delete) && s.selected_image.is_some() {
-        s.delete_selected_image();
-        return true;
-    }
-    if key.key == Key::Escape {
-        // Escape first cancels a dictation over the shot, then deselects any
-        // active image layer, before closing the panel.
-        if s.cancel_listening() {
-            cancel_talking();
-        } else if s.selected_image.take().is_some() {
-            s.image_drag = None;
-        } else {
-            s.close(tx);
-        }
-        return true;
-    }
-    false
-}
-
 fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     let mut moved = s.step_zoom(now, tx);
@@ -1093,17 +1063,26 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     if s.zooming_out() {
         return moved;
     }
-    if let Some(clip) = &mut s.clip
-        && clip.playing
-    {
-        moved |= clip.tick(now);
-        tx.wake_after(PLAY_STEP);
+    match &mut s.clip {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        None => s.recording = None,
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        Some(_) if s.recording.is_some() => moved |= s.poll_recording(tx),
+        Some(clip) if clip.playing => {
+            moved |= clip.tick(now);
+            tx.wake_after(PLAY_STEP);
+        }
+        _ => {}
     }
     if let Some(at) = s.leaving {
         if now - at >= LEAVE_S {
             s.leaving = None;
             s.shot = None;
             s.clip = None;
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            {
+                s.recording = None;
+            }
             if let Some(overlay) = &s.overlay {
                 overlay.hide();
             }
@@ -1267,13 +1246,7 @@ fn open_movie(movie: PathBuf, words: Vec<clip::Word>, guard: Option<Arc<dyn Send
                 // Dictation stays dictation: nothing talks over a recording.
                 *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 s.load_clip(clip, screen);
-                if let Some(clip) = &mut s.clip {
-                    let player = rune::Player::file(clip.movie.clone());
-                    player.set_muted(false);
-                    player.preload();
-                    clip.player = Some(player);
-                    clip.live = true;
-                }
+                s.attach_player();
                 pin_display(&handle, None);
                 handle.show();
                 handle.request_keys();
@@ -1332,13 +1305,7 @@ pub(crate) fn open_recording_from_card(
         s.display_id = preview.display_id;
         s.generation = generation;
         s.zoom = Some(zoom::Zoom::new(from));
-        if let Some(clip) = &mut s.clip {
-            let player = rune::Player::file(clip.movie.clone());
-            player.set_muted(false);
-            player.preload();
-            clip.player = Some(player);
-            clip.live = true;
-        }
+        s.attach_player();
         pin_display(&handle, preview.display_id);
         handle.show();
         handle.request_keys();

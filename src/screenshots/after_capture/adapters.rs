@@ -2,18 +2,23 @@
 //! the history sinks.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use objc2_app_kit::NSPasteboard;
 
 use super::super::artifact::{self, ArtifactId, FileLease};
+use super::super::recording::sources::Sources;
 use super::super::{history, save};
 use super::runner::deliver_still;
 use super::types::{
-    ArchiveRecord, CardEvent, Clipboard, DeliveryReport, HistorySink, LegacyRecord, Presenter,
-    Runtime, StillPlacement,
+    ArchiveRecord, CardEvent, Clipboard, DeliveryReport, HistorySink, LegacyReceipt, LegacyRecord,
+    Presenter, Runtime, StillPlacement,
 };
 use crate::app_settings::ScreenshotSettings;
-use crate::history::captures::{ArchiveDraft, ArchiveFormat};
+use crate::history::captures::{
+    ArchiveDraft, ArchiveFormat, CaptureDraft, CaptureKind, RecordingSourceAccess,
+    RecordingSourceDraft,
+};
 use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
 
 /// System pasteboard adapter.
@@ -59,6 +64,34 @@ impl Clipboard for BoardClipboard<'_> {
     }
 }
 
+/// Combined opaque guard for the existing card/editor APIs: holds the movie
+/// temporary lease, if any, plus an independent private source lease.
+struct DeliveryGuard {
+    _lease: Option<FileLease>,
+    _sources: Option<Arc<Sources>>,
+}
+
+fn delivery_guard(
+    lease: Option<FileLease>,
+    sources: Option<Arc<Sources>>,
+) -> Option<Arc<dyn Send + Sync>> {
+    match (lease, sources) {
+        (None, None) => None,
+        (Some(lease), None) => Some(lease.into_guard()),
+        (None, Some(sources)) => {
+            let guard: Arc<dyn Send + Sync> = sources;
+            Some(guard)
+        }
+        (Some(lease), Some(sources)) => {
+            let guard: Arc<dyn Send + Sync> = Arc::new(DeliveryGuard {
+                _lease: Some(lease),
+                _sources: Some(sources),
+            });
+            Some(guard)
+        }
+    }
+}
+
 /// Production presenter wired to the Rune overlays, editor and pin.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SystemPresenter;
@@ -74,19 +107,28 @@ impl Presenter for SystemPresenter {
             taken,
             recording,
             lease,
+            sources,
         } = event;
         tracing::debug!(artifact = %id, kind = kind.id(), "showing screenshot card");
-        match (recording, lease) {
-            (Some(recording), Some(lease)) => {
-                overlays
-                    .thumbnail
-                    .show_leased(taken, Some(recording), lease.into_guard())
-            }
-            (Some(recording), None) => overlays.thumbnail.show_recording(taken, recording),
-            (None, Some(lease)) => overlays
-                .thumbnail
-                .show_leased(taken, None, lease.into_guard()),
-            (None, None) => overlays.thumbnail.show(taken),
+        match recording {
+            Some(recording) => match (lease, sources) {
+                (None, Some(sources)) => {
+                    let guard: Arc<dyn Send + Sync> = sources;
+                    overlays
+                        .thumbnail
+                        .show_recording_with_sources(taken, recording, guard);
+                }
+                (lease, sources) => match delivery_guard(lease, sources) {
+                    Some(guard) => overlays
+                        .thumbnail
+                        .show_leased(taken, Some(recording), guard),
+                    None => overlays.thumbnail.show_recording(taken, recording),
+                },
+            },
+            None => match delivery_guard(lease, sources) {
+                Some(guard) => overlays.thumbnail.show_leased(taken, None, guard),
+                None => overlays.thumbnail.show(taken),
+            },
         }
         true
     }
@@ -112,15 +154,14 @@ impl Presenter for SystemPresenter {
         path: PathBuf,
         words: Vec<Word>,
         lease: Option<FileLease>,
+        sources: Option<Arc<Sources>>,
     ) -> bool {
         if !path.is_file() {
             return false;
         }
-        match lease {
-            Some(lease) => crate::rune_ui::screenshot_thumbnail::editor::open_recording_leased(
-                path,
-                words,
-                lease.into_guard(),
+        match delivery_guard(lease, sources) {
+            Some(guard) => crate::rune_ui::screenshot_thumbnail::editor::open_recording_leased(
+                path, words, guard,
             ),
             None => crate::rune_ui::screenshot_thumbnail::editor::open_recording(path, words),
         }
@@ -147,22 +188,53 @@ impl Presenter for SystemPresenter {
 pub(crate) struct SystemHistory;
 
 impl HistorySink for SystemHistory {
-    fn record_legacy(&self, record: LegacyRecord) {
-        let remembered = history::Remembered {
-            kind: record.kind,
-            file: &record.file,
-            size: record.size,
-            duration_ms: record.duration_ms,
-            timed: record.timed,
-        };
-        history::remember(
-            remembered,
-            (
-                record.preview.width,
-                record.preview.height,
-                &record.preview.rgba,
-            ),
-        );
+    fn record_legacy(&self, record: LegacyRecord) -> Option<LegacyReceipt> {
+        let LegacyRecord {
+            kind,
+            file,
+            size,
+            duration_ms,
+            timed,
+            preview,
+        } = record;
+        if kind == CaptureKind::Recording {
+            let (width, height, small) = super::super::shrink(
+                preview.width,
+                preview.height,
+                &preview.rgba,
+                crate::history::captures::THUMB_PX,
+            );
+            let preview_png = save::encode(width, height, &small, 1.0).ok()?;
+            let words = timed
+                .iter()
+                .map(|word| word.text.trim())
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let draft = CaptureDraft {
+                kind,
+                file: file.clone(),
+                size,
+                duration_ms,
+                words,
+                timed,
+                thumbnail_png: preview_png,
+            };
+            let id = crate::history::captures::record_durable(draft).ok()?;
+            Some(LegacyReceipt {
+                history_key: crate::history::captures::legacy_history_key(id, &file),
+            })
+        } else {
+            let remembered = history::Remembered {
+                kind,
+                file: &file,
+                size,
+                duration_ms,
+                timed,
+            };
+            history::remember(remembered, (preview.width, preview.height, &preview.rgba));
+            None
+        }
     }
 
     /// Encodes the 240 px preview and enqueues F's private archive job. The
@@ -187,6 +259,13 @@ impl HistorySink for SystemHistory {
             preview_png,
         });
         Ok(())
+    }
+
+    fn archive_recording(
+        &self,
+        draft: RecordingSourceDraft,
+    ) -> anyhow::Result<Option<RecordingSourceAccess>> {
+        Ok(crate::history::captures::archive_put_recording(draft)?)
     }
 }
 
