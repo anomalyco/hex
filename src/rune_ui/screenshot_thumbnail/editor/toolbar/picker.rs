@@ -62,15 +62,19 @@ impl Picker {
         }
     }
 
-    pub(super) fn width(self, available: f32) -> f32 {
+    pub(super) fn width(self) -> f32 {
         match self {
             Self::Color => 44.0,
             Self::Width => 96.0,
             Self::Opacity | Self::Background => 52.0,
             Self::Font => 68.0,
-            Self::Text => (available - 176.0).clamp(120.0, 144.0),
+            Self::Text => 144.0,
             Self::Shape | Self::Spotlight | Self::Mask => 132.0,
         }
+    }
+
+    pub(super) fn has_slider(self, style: Style) -> bool {
+        self == Self::Spotlight || (self == Self::Mask && style.redaction != Redaction::Black)
     }
 
     pub(super) fn label(self, style: Style) -> String {

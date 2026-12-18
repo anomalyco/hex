@@ -183,6 +183,11 @@ impl Editor {
         match self.tool {
             Tool::Text => {
                 self.gesture = None;
+                let mut at = at;
+                if !v11 {
+                    // The legacy overlay centers its first line on the click.
+                    at[1] -= f32::from(self.active_style().size) * scale * 1.2 * 0.5;
+                }
                 self.start_text(at, None);
             }
             Tool::Crop => {
@@ -978,12 +983,12 @@ mod tests {
 
     #[test]
     fn viewport_drags_translate_pointer_coordinates_after_crop() {
-        let editor = Editor::still(shot([800, 600], 2.0), [960.0, 640.0]);
+        let editor = Editor::still(shot([800, 600], 2.0), [1440.0, 640.0]);
 
         let mut rt = crate::rune_ui::offscreen::runtime(
             editor,
             super::super::view::view,
-            (960.0, 640.0),
+            (1440.0, 640.0),
             rune::Env {
                 system_dark: true,
                 scale: 1.0,
@@ -1025,18 +1030,18 @@ mod tests {
         };
         let close = |got: f32, want: f32| (got - want).abs() <= 1.5;
 
-        // Selecting a tool changes whether the options row is shown. Rune
-        // springs the panel to its new height, so an immediate press must use
-        // the presented shot rect, not the target layout.
+        // Removing inline options must leave the shot in place.
+        assert_eq!(rt.state.layout().bar_h, super::super::TOOLS_H);
         rt.update(|s: &mut Editor, _| s.pick(Tool::Crop));
         rt.frame(0.0);
         rt.frame(0.0);
         let target = shot_point(&rt, [100.0, 80.0]);
 
         let presented = presented_point(&rt, [100.0, 80.0]);
+        assert_eq!(rt.state.layout().bar_h, super::super::TOOLS_H);
         assert!(
-            (target[1] - presented[1]).abs() > 1.0,
-            "the toolbar height switch is still springing: target {target:?} presented {presented:?}"
+            close(target[0], presented[0]) && close(target[1], presented[1]),
+            "same-row tool switch moved the shot: target {target:?} presented {presented:?}"
         );
         let from = presented_point(&rt, [100.0, 80.0]);
 
@@ -1147,6 +1152,7 @@ mod tests {
         let mut editor = editor();
         editor.v11_override = Some(false);
         editor.pick(Tool::Pen);
+        assert_eq!(editor.active_style().size, 0, "use the 4.5 pt pen");
         editor.draw(Phase::Down, [10.0, 10.0]);
         editor.draw(Phase::Move, [40.0, 30.0]);
         editor.draw(Phase::Up, [40.0, 30.0]);
@@ -1187,6 +1193,8 @@ mod tests {
         editor.pick(Tool::Text);
         editor.draw(Phase::Down, [24.0, 36.0]);
         assert!(editor.typing.is_some());
+        assert_eq!(editor.writing.style.size, 22);
+        assert!((editor.typing.as_ref().unwrap().0[1] - 9.6).abs() < 0.001);
         editor.cancel_typing();
         editor.pick(Tool::Crop);
         editor.draw(Phase::Down, [20.0, 20.0]);
@@ -1200,5 +1208,10 @@ mod tests {
         editor.draw(Phase::Down, [90.0, 50.0]);
         editor.draw(Phase::Up, [90.0, 50.0]);
         assert_eq!(editor.marks.len(), 4, "selection stays off with the lab");
+
+        editor.v11_override = Some(true);
+        editor.select_mark(Some(0));
+        assert_eq!(editor.active_style().size, 4, "nearest pen width preset");
+        assert_eq!(ink(&editor, 0).style.size, 0, "selection preserves the ink");
     }
 }

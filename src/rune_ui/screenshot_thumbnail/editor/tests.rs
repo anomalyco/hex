@@ -44,6 +44,24 @@ fn runtime(editor: Editor, screen: [f32; 2]) -> rune::Runtime<Editor> {
     )
 }
 
+pub(super) fn element_rect(rt: &rune::Runtime<Editor>, key: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map(|e| e.rect)
+}
+
+pub(super) fn button_rect(rt: &rune::Runtime<Editor>, label: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.as_deref() == Some(label))
+        .map(|e| e.rect)
+}
+
+pub(super) fn close_rect(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0)
+}
+
 pub(super) fn shot(size: [u32; 2], scale: f32) -> Shot {
     let [w, h] = size;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -353,22 +371,20 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     assert_eq!(layout.fit, 0.5, "720 × 450 points fit");
     assert_eq!(layout.image[2..], [720.0, 450.0]);
     let [x, y, w, h] = layout.panel;
-    assert_eq!(w, 736.0);
+    assert!(w >= 720.0 + 2.0 * PAD, "{w} holds the shot");
+    assert!(w <= 1470.0 - 2.0 * MARGIN, "{w} stays on screen");
+    assert!(h <= 956.0 - 2.0 * MARGIN, "{h} stays on screen");
     assert_eq!(layout.options[3], OPTIONS_H);
-    assert_eq!(
-        layout.options[1],
-        PAD + 2.0 * TOOLS_H,
-        "compact tools and actions occupy two rows"
-    );
-    assert_eq!(
-        layout.image[1],
-        layout.options[1] + layout.options[3] + GAP,
-        "the canvas follows the controls without an empty row"
+    assert_eq!(layout.options[2], toolbar::options_width(&editor));
+    assert_eq!(layout.image[0], ((w - 720.0) / 2.0).round());
+    assert!(
+        layout.image[1] >= PAD + TOOLS_H + GAP,
+        "canvas sits below the toolbar"
     );
     assert_eq!(
         h,
-        PAD + 2.0 * TOOLS_H + OPTIONS_H + GAP + 450.0 + GAP + PAD,
-        "compact toolbar rows, options and shot; no words row"
+        layout.image[1] + layout.image[3] + GAP + PAD,
+        "no words row to show"
     );
     assert_eq!(layout.words[3], 0.0, "no words row to show");
     assert_eq!(
@@ -388,10 +404,10 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
 
     let small = Editor::still(shot([200, 100], 2.0), [1470.0, 956.0]);
     let layout = small.layout();
-    assert_eq!(layout.panel[2], MIN_W, "the toolbar always fits");
+    assert!(layout.panel[2] >= MIN_W, "the toolbar always fits");
     assert_eq!(
         layout.image[0],
-        ((MIN_W - 200.0) / 2.0).round(),
+        ((layout.panel[2] - layout.image[2]) / 2.0f32).round(),
         "the shot centres, grown to twice its 100 points"
     );
 }
@@ -400,18 +416,23 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
 fn one_pixel_strips_keep_a_centered_nonempty_canvas() {
     let screen = [960.0, 640.0];
     let room_w = screen[0] - 2.0 * (MARGIN + PAD);
-    let room_h = screen[1] - 2.0 * (MARGIN + PAD + GAP) - TOOLS_H - OPTIONS_H;
-    // A strip narrower than STACK_BELOW puts the actions in a second row.
-    let stacked_h = room_h - TOOLS_H;
-    for (size, expected) in [
-        ([4096, 1], [room_w, 1.0]),
-        ([1, 4096], [1.0, stacked_h]),
-        ([1, 1], [1.0, 1.0]),
-    ] {
-        let layout = Editor::still(shot(size, 2.0), screen).layout();
+    let horizontal = Editor::still(shot([4096, 1], 2.0), screen).layout();
+    assert_eq!(horizontal.image[2], room_w);
+    assert_eq!(horizontal.image[3], 1.0);
+    let vertical = Editor::still(shot([1, 4096], 2.0), screen).layout();
+    assert_eq!(vertical.image[2], 1.0);
+    assert!(vertical.image[3] > 100.0, "{}", vertical.image[3]);
+    let square = Editor::still(shot([1, 1], 2.0), screen).layout();
+    assert_eq!(square.image[2..], [1.0, 1.0]);
+    for layout in [horizontal, vertical, square] {
         let [x, _, w, h] = layout.image;
-        assert_eq!([w, h], expected, "{size:?}");
-        assert_eq!(x, ((layout.panel[2] - w) * 0.5).round(), "{size:?}");
+        let [px, py, pw, ph] = layout.panel;
+        assert_eq!(x, ((pw - w) * 0.5).round());
+        assert!(px >= 0.0 && py >= 0.0);
+        assert!(px + pw <= screen[0] + 0.5 && py + ph <= screen[1] + 0.5);
+        assert!(w <= pw - 2.0 * PAD + 0.5 && h <= ph - 2.0 * PAD + 0.5);
+        assert_eq!(layout.words[3], 0.0);
+        assert_eq!(ph, layout.image[1] + h + GAP + PAD);
     }
 }
 
@@ -537,58 +558,74 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
 }
 
 #[test]
-fn compact_toolbar_hides_empty_options_and_groups_actions_right() {
+fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() {
     use crate::rune_ui::controls::METRICS;
-
-    let mut editor = Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]);
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    let editor = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    let options_width = toolbar::options_width(&editor);
     assert!(
         toolbar::has_options(&editor),
         "Arrow has contextual controls"
     );
-    assert_eq!(editor.layout().options[3], OPTIONS_H);
-    editor.pick(Tool::Crop);
-    assert!(
-        !toolbar::has_options(&editor),
-        "Crop has no contextual controls"
-    );
-    let crop_layout = editor.layout();
-    assert_eq!(crop_layout.options[3], 0.0, "Crop reserves no empty row");
-    assert_eq!(crop_layout.image[1], crop_layout.options[1] + GAP);
-    editor.pick(Tool::Select);
-    assert!(
-        !toolbar::has_options(&editor),
-        "Select without a selection has no controls"
-    );
-    assert_eq!(editor.layout().options[3], 0.0);
-    editor.commit_mark(ink(
-        Tool::Box,
-        [[40.0, 40.0], [200.0, 160.0]],
-        Style::default(),
-    ));
-    editor.pick(Tool::Select);
-    editor.select_mark(Some(0));
-    assert!(
-        toolbar::has_options(&editor),
-        "Select borrows the selected shape's controls"
-    );
-    assert_eq!(editor.layout().options[3], OPTIONS_H);
+    assert!(options_width > 0.0);
+    let layout = editor.layout();
+    assert_eq!(layout.fit, 1.0, "wide 1440pt shot at scale 1 fits");
+    assert_eq!(layout.image[2..], [1440.0, 900.0]);
+    assert_eq!(layout.options[3], OPTIONS_H);
+    assert_eq!(layout.options[2], options_width);
 
-    let mut rt = runtime(
-        Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]),
-        [1470.0, 900.0],
-    );
+    let mut rt = runtime(editor, SCREEN);
     rt.frame(0.0);
-    let has_key = |rt: &rune::Runtime<Editor>, key: &str| {
-        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
-    };
-    let rect = |rt: &rune::Runtime<Editor>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("no {key}"))
-            .rect
-    };
-    assert!(has_key(&rt, "annotation-options"));
+    let rect = |key: &str| element_rect(&rt, key).unwrap_or_else(|| panic!("no {key}"));
+    let button =
+        |label: &str| button_rect(&rt, label).unwrap_or_else(|| panic!("no button {label}"));
+    let panel = rect("panel");
+    let toolbar_center = panel[1] + PAD + TOOLS_H * 0.5;
+    let last_tool = rect("tool-C");
+    let options = rect("annotation-options");
+    assert!(
+        close_rect(
+            options,
+            [
+                panel[0] + layout.options[0],
+                panel[1] + layout.options[1],
+                layout.options[2],
+                layout.options[3],
+            ]
+        ),
+        "rendered options use Layout.options actual position and size: {options:?} / {layout:?}"
+    );
+    assert!(
+        last_tool[0] + last_tool[2] <= options[0] + 0.5,
+        "options sit right of the last tool: {last_tool:?} / {options:?}"
+    );
+    let history = [rect("undo"), rect("redo"), rect("clear-marks")];
+    let actions = [
+        button(tr("Copy")),
+        button(tr("Send to…")),
+        rect("markup-more"),
+        rect("close"),
+    ];
+    let mut row = vec![rect("markup-tools"), options];
+    row.extend(history);
+    row.extend(actions);
+    for r in &row {
+        assert!(
+            (r[1] + r[3] * 0.5 - toolbar_center).abs() <= 1.5,
+            "toolbar control is on one row: {r:?}, center {toolbar_center}"
+        );
+        assert!(
+            r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5,
+            "control within panel width: {r:?}"
+        );
+    }
+    for pair in row.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(
+            b[0] >= a[0] + a[2] - 0.5,
+            "controls overlap or are out of order: {a:?} then {b:?}"
+        );
+    }
     for key in [
         "tool-V",
         "tool-P",
@@ -606,49 +643,224 @@ fn compact_toolbar_hides_empty_options_and_groups_actions_right() {
         "markup-more",
         "close",
     ] {
-        let [_, _, _, height] = rect(&rt, key);
+        let [_, _, _, height] = rect(key);
         assert!(
             (24.0..=METRICS.row_h_compact + 0.01).contains(&height),
             "{key} is compact: {height}"
         );
     }
-    let tool_right = rect(&rt, "tool-C")[0] + rect(&rt, "tool-C")[2];
-    let undo = rect(&rt, "undo");
-    let redo = rect(&rt, "redo");
-    let clear = rect(&rt, "clear-marks");
-    assert!(
-        undo[0] > tool_right,
-        "history sits right of the drawing tools"
-    );
-    assert!(redo[0] > undo[0] && clear[0] > redo[0]);
-    let more = rect(&rt, "markup-more");
-    let close = rect(&rt, "close");
+    let more = rect("markup-more");
+    let close = rect("close");
     assert!(
         close[0] >= more[0] + more[2] && close[0] - (more[0] + more[2]) <= 4.0,
         "More sits immediately before Close: {more:?} then {close:?}"
     );
-    let panel = rect(&rt, "panel");
     assert!(
         ((panel[0] + panel[2] - PAD) - (close[0] + close[2])).abs() <= 1.0,
         "Close stays at the right padding edge"
     );
+}
 
-    let mut crop_editor = Editor::still(shot([1400, 400], 1.0), [1470.0, 900.0]);
-    crop_editor.pick(Tool::Crop);
-    crop_editor.crop = Some([200.0, 80.0, 800.0, 240.0]);
-    let mut rt = runtime(crop_editor, [1470.0, 900.0]);
+#[test]
+fn crop_and_empty_select_reserve_no_options_row_or_height() {
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    let arrow = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    let baseline = arrow.layout();
+    assert!(toolbar::has_options(&arrow));
+    assert_eq!(baseline.options[3], OPTIONS_H);
+    assert_eq!(baseline.options[2], toolbar::options_width(&arrow));
+
+    let mut crop = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    crop.pick(Tool::Crop);
+    assert!(!toolbar::has_options(&crop), "Crop has no controls");
+    assert_eq!(toolbar::options_width(&crop), 0.0);
+    let crop_layout = crop.layout();
+    assert_eq!(crop_layout.options[3], 0.0, "Crop reserves no empty row");
+    assert_eq!(
+        crop_layout.image[1],
+        PAD + crop_layout.bar_h + GAP,
+        "canvas follows the actual toolbar height"
+    );
+    assert_eq!(crop_layout.image[1], baseline.image[1]);
+    let mut rt = runtime(crop, SCREEN);
     rt.frame(0.0);
-    assert!(!has_key(&rt, "annotation-options"));
+    assert!(element_rect(&rt, "annotation-options").is_none());
+    assert!(element_rect(&rt, "markup-tools").is_some());
+    assert!(element_rect(&rt, "markup-actions").is_some());
+
+    let mut select = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    select.pick(Tool::Select);
     assert!(
-        has_key(&rt, "markup-tools"),
-        "v11 tools stay without options"
+        !toolbar::has_options(&select),
+        "empty Select has no controls"
     );
+    assert_eq!(toolbar::options_width(&select), 0.0);
+    let select_layout = select.layout();
+    assert_eq!(
+        select_layout.options[3], 0.0,
+        "Select reserves no empty row"
+    );
+    assert_eq!(
+        select_layout.image[1],
+        PAD + select_layout.bar_h + GAP,
+        "canvas follows the actual toolbar height"
+    );
+    assert_eq!(select_layout.image[1], baseline.image[1]);
+    let mut rt = runtime(select, SCREEN);
+    rt.frame(0.0);
+    assert!(element_rect(&rt, "annotation-options").is_none());
+    assert!(element_rect(&rt, "markup-tools").is_some());
+
+    let mut selected = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    selected.commit_mark(ink(
+        Tool::Box,
+        [[40.0, 40.0], [300.0, 220.0]],
+        Style::default(),
+    ));
+    selected.pick(Tool::Select);
+    selected.select_mark(Some(0));
     assert!(
-        has_key(&rt, "markup-more"),
-        "v11 More stays without options"
+        toolbar::has_options(&selected),
+        "Select borrows the selected shape's controls"
     );
-    assert!(has_key(&rt, "crop-outline"), "Crop still shows its outline");
-    assert!(!has_key(&rt, "crop-source"), "Crop shows the full source");
+    let width = toolbar::options_width(&selected);
+    assert!(width > 0.0);
+    let selected_layout = selected.layout();
+    assert_eq!(selected_layout.options[3], OPTIONS_H);
+    assert_eq!(selected_layout.options[2], width);
+    assert_eq!(selected_layout.image[1], PAD + selected_layout.bar_h + GAP);
+    let mut rt = runtime(selected, SCREEN);
+    rt.frame(0.0);
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let options = element_rect(&rt, "annotation-options").expect("options");
+    assert!(close_rect(
+        options,
+        [
+            panel[0] + selected_layout.options[0],
+            panel[1] + selected_layout.options[1],
+            selected_layout.options[2],
+            selected_layout.options[3],
+        ]
+    ));
+    let last_tool = element_rect(&rt, "tool-C").expect("last tool");
+    assert!(
+        last_tool[0] + last_tool[2] <= options[0] + 0.5,
+        "options sit right of the last tool: {last_tool:?} / {options:?}"
+    );
+}
+
+#[test]
+fn narrow_toolbar_fits_without_clipping_and_without_fixed_rows() {
+    for screen in [[600.0, 640.0], [MIN_W, 640.0]] {
+        for tool in [Tool::Text, Tool::Highlight] {
+            let mut editor = Editor::still(shot([800, 600], 2.0), screen);
+            editor.pick(tool);
+            let width = toolbar::options_width(&editor);
+            assert!(toolbar::has_options(&editor));
+            assert!(width > 0.0);
+            let layout = editor.layout();
+            let [px, py, pw, ph] = layout.panel;
+            assert!(
+                px >= -0.5 && py >= -0.5,
+                "{screen:?} {tool:?}: {:?}",
+                layout.panel
+            );
+            assert!(
+                px + pw <= screen[0] + 0.5 && py + ph <= screen[1] + 0.5,
+                "{screen:?} {tool:?}: {:?}",
+                layout.panel
+            );
+            let inner = pw - 2.0 * PAD;
+            assert_eq!(layout.options[3], OPTIONS_H, "{screen:?} {tool:?}");
+            assert_eq!(layout.options[2], width.min(inner), "{screen:?} {tool:?}");
+            assert!(
+                layout.options[0] >= PAD - 0.5
+                    && layout.options[0] + layout.options[2] <= pw - PAD + 0.5,
+                "{screen:?} {tool:?} options overflow: {:?}",
+                layout.options
+            );
+            assert!(
+                layout.options[1] >= PAD - 0.5
+                    && layout.options[1] + layout.options[3] <= ph - PAD + 0.5,
+                "{screen:?} {tool:?} options overflow: {:?}",
+                layout.options
+            );
+            assert_eq!(
+                layout.panel[3],
+                layout.image[1] + layout.image[3] + GAP + PAD,
+                "{screen:?} {tool:?} trailing space"
+            );
+
+            let mut rt = runtime(editor, screen);
+            rt.frame(0.0);
+            let panel = element_rect(&rt, "panel").expect("panel");
+            let options = element_rect(&rt, "annotation-options").expect("options");
+            assert!(
+                close_rect(
+                    options,
+                    [
+                        panel[0] + layout.options[0],
+                        panel[1] + layout.options[1],
+                        layout.options[2],
+                        layout.options[3],
+                    ]
+                ),
+                "{screen:?} {tool:?}: {options:?} vs {:?}",
+                layout.options
+            );
+            let mut controls = vec![options];
+            for key in [
+                "tool-V",
+                "tool-P",
+                "tool-L",
+                "tool-A",
+                "tool-B",
+                "tool-H",
+                "tool-S",
+                "tool-R",
+                "tool-T",
+                "tool-C",
+                "undo",
+                "redo",
+                "clear-marks",
+                "markup-more",
+                "close",
+            ] {
+                controls.push(
+                    element_rect(&rt, key)
+                        .unwrap_or_else(|| panic!("missing {key} for {screen:?} {tool:?}")),
+                );
+            }
+            for label in [tr("Copy"), tr("Send to…")] {
+                controls.push(
+                    button_rect(&rt, label)
+                        .unwrap_or_else(|| panic!("missing {label} for {screen:?} {tool:?}")),
+                );
+            }
+            for r in &controls {
+                assert!(r[2] > 0.0 && r[3] > 0.0, "{screen:?} {tool:?}: {r:?}");
+                assert!(
+                    r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5,
+                    "horizontal clipping {screen:?} {tool:?}: {r:?} in {panel:?}"
+                );
+                assert!(
+                    r[1] >= panel[1] - 0.5 && r[1] + r[3] <= panel[1] + panel[3] + 0.5,
+                    "vertical clipping {screen:?} {tool:?}: {r:?} in {panel:?}"
+                );
+            }
+            for i in 0..controls.len() {
+                for j in i + 1..controls.len() {
+                    let (a, b) = (controls[i], controls[j]);
+                    let overlap_w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+                    let overlap_h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+                    assert!(
+                        overlap_w <= 0.5 || overlap_h <= 0.5,
+                        "controls overlap for {screen:?} {tool:?}: {a:?} / {b:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -62,13 +62,46 @@ fn range(s: &Editor, dim: bool) -> Range {
     )
 }
 
-pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
-    let r = range(s, dim);
-    let label = if dim {
+fn label(dim: bool) -> &'static str {
+    if dim {
         tr("Dim outside")
     } else {
         tr("Intensity")
-    };
+    }
+}
+
+struct Metrics {
+    label: Option<f32>,
+    value: f32,
+}
+
+impl Metrics {
+    fn new(p: Paint, dim: bool) -> Self {
+        let value = if dim { "95%" } else { "100" };
+        Self {
+            label: (!dim).then(|| {
+                rune::text::measure(label(dim), &[], p.meta(), None)
+                    .0
+                    .ceil()
+            }),
+            value: rune::text::measure(value, &[], p.tabular(p.meta()), None)
+                .0
+                .ceil(),
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.label.map_or(0.0, |w| w + super::GAP) + WIDTH + super::GAP + self.value
+    }
+}
+
+pub(super) fn ideal_width(p: Paint, dim: bool) -> f32 {
+    Metrics::new(p, dim).width()
+}
+
+pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
+    let r = range(s, dim);
+    let label = label(dim);
     let help = if dim {
         label
     } else {
@@ -84,8 +117,10 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
     } else {
         r.value.to_string()
     };
-    let show_label = available >= 224.0;
-    let width = (available - 40.0).clamp(64.0, WIDTH);
+    let metrics = Metrics::new(p, dim);
+    let label_width = metrics.label.filter(|_| available >= metrics.width());
+    let fixed = metrics.value + super::GAP + label_width.map_or(0.0, |w| w + super::GAP);
+    let width = (available - fixed).clamp(64.0, WIDTH);
     let offset = (width - KNOB) * r.fraction();
     let track = row()
         .key(TRACK)
@@ -150,17 +185,15 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         );
     row()
         .key("annotation-effect")
-        .shrink()
-        .min_w(0.0)
+        .size(fixed + width, super::ITEM_HEIGHT)
         .center_y()
         .gap(super::GAP)
-        .children(show_label.then(|| {
+        .children(label_width.map(|w| {
             text(label)
                 .font(p.meta())
                 .color(p.muted())
-                .shrink()
-                .min_w(0.0)
-                .truncate()
+                .w(w)
+                .single_line()
                 .a11y_hidden()
         }))
         .child(track)
@@ -168,7 +201,8 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
             text(display)
                 .font(p.tabular(p.meta()))
                 .color(p.text())
-                .w(36.0)
+                .w(metrics.value)
+                .single_line()
                 .a11y_hidden(),
         )
 }
@@ -176,6 +210,13 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotlight_reserves_only_track_gap_and_percentage() {
+        let metrics = Metrics::new(Paint::new(false, 1.0), true);
+        assert!(metrics.label.is_none());
+        assert_eq!(metrics.width(), WIDTH + super::super::GAP + metrics.value);
+    }
 
     #[test]
     fn consecutive_steps_read_live_values_and_clamp() {

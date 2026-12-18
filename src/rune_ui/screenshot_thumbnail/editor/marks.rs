@@ -258,8 +258,13 @@ impl Ink {
                 };
                 let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
                 let length = dx.hypot(dy).max(f32::EPSILON);
-                let head = (length * HEAD_FRACTION)
-                    .min((HEAD_BASE_PT + chosen_pt(self.style.size, LINE_PT) * HEAD_WIDTH) * scale);
+                let (head, angle) = if self.style.size == 0 {
+                    ((4.0 * line).min(length * 0.5), 0.5)
+                } else {
+                    let head = (length * HEAD_FRACTION)
+                        .min((HEAD_BASE_PT + f32::from(self.style.size) * HEAD_WIDTH) * scale);
+                    (head, HEAD_ANGLE)
+                };
                 let (ux, uy) = (dx / length, dy / length);
                 let side = |turn: f32| {
                     let (sin, cos) = turn.sin_cos();
@@ -268,8 +273,8 @@ impl Ink {
                 };
                 vec![
                     (from, to, line),
-                    (to, side(HEAD_ANGLE), line),
-                    (to, side(-HEAD_ANGLE), line),
+                    (to, side(angle), line),
+                    (to, side(-angle), line),
                 ]
             }
             Tool::Box => {

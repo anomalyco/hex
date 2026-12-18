@@ -4,8 +4,9 @@
 
 use super::super::style::{HIGHLIGHTERS, PALETTE, Redaction, Shape, Style, TextStyle};
 use super::super::*;
-use super::{ink, key, shot, text_ink};
+use super::{button_rect, close_rect, element_rect, ink, key, shot, text_ink};
 
+const WIDE_SCREEN: [f32; 2] = [1360.0, 900.0];
 const FIXTURE_SCREEN: [f32; 2] = [960.0, 640.0];
 const NARROW_SCREEN: [f32; 2] = [600.0, 640.0];
 
@@ -14,7 +15,7 @@ fn draw(tool: Tool, from: [f32; 2], to: [f32; 2], style: Style) -> Mark {
 }
 
 pub(super) fn styles_editor() -> Editor {
-    let mut editor = Editor::still(shot([1200, 1000], 2.0), FIXTURE_SCREEN);
+    let mut editor = Editor::still(shot([1200, 1000], 2.0), WIDE_SCREEN);
     let mut marks = Vec::new();
     for (i, text) in TextStyle::ALL.into_iter().enumerate() {
         let style = Style {
@@ -213,8 +214,13 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
     assert_eq!(redactions, Redaction::ALL.to_vec());
     assert_eq!(first.active_tool(), Tool::Text);
     assert_eq!(first.undo_stack.len(), 1);
+    assert_eq!(first.layout().fit, 0.5);
+    let options_width = toolbar::options_width(&first);
+    assert!(options_width > 0.0);
+    assert_eq!(first.layout().options[3], OPTIONS_H);
+    assert_eq!(first.layout().options[2], options_width);
 
-    let mut rt = runtime(first, FIXTURE_SCREEN);
+    let mut rt = runtime(first, WIDE_SCREEN);
     rt.frame(0.0);
     assert!(has_key(&rt, "panel"));
     assert!(has_key(&rt, "shot"));
@@ -225,6 +231,34 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
             .iter()
             .all(|e| e.rect.iter().all(|v| v.is_finite()))
     );
+    let rect = |key: &str| element_rect(&rt, key).unwrap_or_else(|| panic!("no {key}"));
+    let button =
+        |label: &str| button_rect(&rt, label).unwrap_or_else(|| panic!("no button {label}"));
+    let panel = rect("panel");
+    let toolbar_center = panel[1] + PAD + TOOLS_H * 0.5;
+    let last_tool = rect("tool-C");
+    let options = rect("annotation-options");
+    assert!(
+        last_tool[0] + last_tool[2] <= options[0] + 0.5,
+        "wide styles fixture keeps options right of the last tool"
+    );
+    let history = [rect("undo"), rect("redo"), rect("clear-marks")];
+    let actions = [
+        button(tr("Copy")),
+        button(tr("Send to…")),
+        rect("markup-more"),
+        rect("close"),
+    ];
+    for r in [last_tool, options]
+        .into_iter()
+        .chain(history)
+        .chain(actions)
+    {
+        assert!(
+            (r[1] + r[3] * 0.5 - toolbar_center).abs() <= 1.5,
+            "wide styles fixture toolbar is one row: {r:?}, center {toolbar_center}"
+        );
+    }
 }
 
 #[test]
@@ -353,25 +387,30 @@ fn more_menu_disables_delete_without_selection_and_opens_shortcuts() {
 }
 
 #[test]
-fn narrow_fixture_stacks_actions_and_keeps_every_region_on_screen() {
+fn narrow_fixture_fits_without_clipping_or_fixed_row_count() {
     let editor = narrow_editor();
     let layout = editor.layout();
+    assert_eq!(layout.options[3], OPTIONS_H);
+    let width = toolbar::options_width(&editor);
+    assert!(width > 0.0);
     let [x, y, w, h] = layout.panel;
-    assert_eq!(w, MIN_W, "the narrow panel keeps its minimum width");
     assert!(x >= 0.0 && y >= 0.0, "{:?}", layout.panel);
-    assert!(x + w <= NARROW_SCREEN[0], "{:?}", layout.panel);
-    assert!(y + h <= NARROW_SCREEN[1], "{:?}", layout.panel);
-    assert_eq!(layout.options[0], PAD);
-    assert_eq!(layout.options[2], w - 2.0 * PAD);
-    assert_eq!(
-        layout.options[1],
-        PAD + 2.0 * TOOLS_H,
-        "compact tools and actions stack above the options"
+    assert!(
+        x + w <= NARROW_SCREEN[0] + 0.5 && y + h <= NARROW_SCREEN[1] + 0.5,
+        "{:?}",
+        layout.panel
     );
-    assert_eq!(
-        layout.image[1],
-        layout.options[1] + layout.options[3] + GAP,
-        "canvas follows the controls without an empty row"
+    let inner = w - 2.0 * PAD;
+    assert_eq!(layout.options[2], width.min(inner));
+    assert!(
+        layout.options[0] >= PAD - 0.5 && layout.options[0] + layout.options[2] <= w - PAD + 0.5,
+        "{:?}",
+        layout.options
+    );
+    assert!(
+        layout.options[1] >= PAD - 0.5 && layout.options[1] + layout.options[3] <= h - PAD + 0.5,
+        "{:?}",
+        layout.options
     );
     assert_eq!(layout.words[3], 0.0);
     assert_eq!(
@@ -380,16 +419,17 @@ fn narrow_fixture_stacks_actions_and_keeps_every_region_on_screen() {
         "no trailing row below the shot"
     );
     assert!(
-        layout.image[0] >= PAD && layout.image[0] + layout.image[2] <= w - PAD,
+        layout.image[0] >= PAD - 0.5 && layout.image[0] + layout.image[2] <= w - PAD + 0.5,
         "shot stays inside the panel padding"
     );
 
     let minimum = Editor::still(shot([1200, 800], 2.0), [MIN_W, 640.0]).layout();
     let [mx, my, mw, mh] = minimum.panel;
-    assert_eq!(mw, MIN_W);
-    assert!(mx >= 0.0 && my >= 0.0 && mx + mw <= MIN_W && my + mh <= 640.0);
-    assert!(minimum.options[2] >= 0.0);
-    assert_eq!(minimum.options[1], PAD + 2.0 * TOOLS_H);
+    assert!(mw >= 1.0 && mx >= 0.0 && my >= 0.0);
+    assert!(mx + mw <= MIN_W + 0.5 && my + mh <= 640.0 + 0.5);
+    assert!(minimum.options[2] <= mw - 2.0 * PAD + 0.5);
+    assert!(minimum.options[0] >= PAD - 0.5);
+    assert!(minimum.options[1] >= PAD - 0.5);
 
     let mut rt = runtime(narrow_editor(), NARROW_SCREEN);
     rt.frame(0.0);
@@ -400,27 +440,51 @@ fn narrow_fixture_stacks_actions_and_keeps_every_region_on_screen() {
     assert!(has_key(&rt, "markup-more"));
     assert!(has_key(&rt, "shot"));
     assert!(has_key(&rt, "annotation-opacity"));
-    let rect = |key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("no {key}"))
-            .rect
-    };
-    let tools = rect("markup-tools");
-    let actions = rect("markup-actions");
-    assert!(
-        actions[1] >= tools[1] + tools[3] - 0.5,
-        "actions stack below the tools: {tools:?} / {actions:?}"
-    );
-    let tool_right = rect("tool-C")[0] + rect("tool-C")[2];
-    let undo = rect("undo");
-    let redo = rect("redo");
-    let clear = rect("clear-marks");
-    assert!(
-        undo[0] > tool_right && redo[0] > undo[0] && clear[0] > redo[0],
-        "history and Clear sit right of drawing tools in the narrow row"
-    );
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let options = element_rect(&rt, "annotation-options").expect("options");
+    assert!(close_rect(
+        options,
+        [
+            panel[0] + layout.options[0],
+            panel[1] + layout.options[1],
+            layout.options[2],
+            layout.options[3],
+        ]
+    ));
+    let mut controls = vec![options];
+    for key in [
+        "tool-V",
+        "tool-P",
+        "tool-L",
+        "tool-A",
+        "tool-B",
+        "tool-H",
+        "tool-S",
+        "tool-R",
+        "tool-T",
+        "tool-C",
+        "undo",
+        "redo",
+        "clear-marks",
+        "markup-more",
+        "close",
+    ] {
+        controls.push(element_rect(&rt, key).unwrap_or_else(|| panic!("missing {key}")));
+    }
+    for label in [tr("Copy"), tr("Send to…")] {
+        controls.push(button_rect(&rt, label).unwrap_or_else(|| panic!("missing {label}")));
+    }
+    for r in &controls {
+        assert!(r[2] > 0.0 && r[3] > 0.0, "{r:?}");
+        assert!(
+            r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5,
+            "horizontal clipping: {r:?} in {panel:?}"
+        );
+        assert!(
+            r[1] >= panel[1] - 0.5 && r[1] + r[3] <= panel[1] + panel[3] + 0.5,
+            "vertical clipping: {r:?} in {panel:?}"
+        );
+    }
 }
 
 /// The v11 fixture set in light and dark, against
@@ -441,7 +505,7 @@ fn editor_v11_goldens() {
             let theme = if dark { "dark" } else { "light" };
             let name = format!("screenshot-editor-v11-{slug}-{theme}");
             let (editor, screen) = match slug {
-                "styles" => (styles_editor(), FIXTURE_SCREEN),
+                "styles" => (styles_editor(), WIDE_SCREEN),
                 "spotlight" => (spotlight_editor(), FIXTURE_SCREEN),
                 "comments" => (comments_editor(), FIXTURE_SCREEN),
                 "marks" => (marks_editor(), FIXTURE_SCREEN),

@@ -3,20 +3,87 @@
 use rune::{El, Icon, el, row, text, tok::space};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
-use super::{Editor, LEGACY_TOOLS, Layout, MIN_W, TOOLS_H, Tool};
+use super::{Editor, LEGACY_TOOLS, OPTIONS_H, PAD, Rect, TOOLS_H, Tool, toolbar};
 use crate::desktop::i18n::tr;
+use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, CHIP_PX};
 use crate::rune_ui::controls::{METRICS, Paint};
 use crate::rune_ui::icons::{
     ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDACT_TOOL, REDO, TEXT_TOOL, UNDO,
 };
 
-/// Below the normal panel minimum keep native hit targets and allow each
-/// fixed-width row to scroll independently, including localized actions.
-pub(super) fn fit(row: El, layout: &Layout) -> El {
-    if layout.panel[2] < MIN_W {
-        row.scroll_x()
+pub(super) const TOOLS_W: f32 = Tool::ALL.len() as f32 * METRICS.row_h_compact;
+const DIVIDER_W: f32 = 2.0 * space::S2;
+pub(super) const ACTION_GAP: f32 = space::S1 * 0.5;
+
+pub(super) struct Rows {
+    pub height: f32,
+    pub options: Rect,
+    pub actions: Rect,
+    pub history_above: bool,
+    pub extras_above: bool,
+}
+
+pub(super) fn narrate(s: &Editor) -> bool {
+    cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now()
+}
+
+/// Measure the same localized labels and padding used by the native buttons.
+/// Wrap delivery actions first, then history, then options as a last resort.
+pub(super) fn rows(s: &Editor, inner: f32) -> Rows {
+    if !s.v11() {
+        return Rows {
+            height: CHIP_H,
+            options: [PAD, PAD, 0.0, 0.0],
+            actions: [PAD, PAD, inner, CHIP_H],
+            history_above: false,
+            extras_above: false,
+        };
+    }
+    let label = |name| surface::measure(tr(name), surface::medium()).ceil() + 2.0 * CHIP_PX;
+    let history = 2.0 * METRICS.row_h_compact + label("Clear");
+    let actions =
+        label("Copy") + label("Send to…") + 2.0 * METRICS.row_h_compact + 3.0 * ACTION_GAP;
+    let mut extras = 0.0;
+    if narrate(s) {
+        extras += label("Narrate") + ACTION_GAP;
+    }
+    if s.failed.is_some() {
+        extras += label("Retry") + ACTION_GAP;
+    }
+    let width = toolbar::options_width(s);
+    let inline = width > 0.0 && TOOLS_W + DIVIDER_W + width <= inner;
+    let offset = if inline { TOOLS_W + DIVIDER_W } else { 0.0 };
+    let wrapped = width > 0.0 && !inline;
+    let left = if inline { offset + width } else { TOOLS_W };
+    let options = [
+        PAD + offset,
+        PAD + if wrapped { TOOLS_H } else { 0.0 } + (TOOLS_H - OPTIONS_H) * 0.5,
+        width.min(inner),
+        if width > 0.0 { OPTIONS_H } else { 0.0 },
+    ];
+    // The flexible status label has horizontal padding even when empty.
+    let gap = 2.0 * space::S1 + 2.0 * ACTION_GAP;
+    let single = !wrapped && left + gap + history + extras + actions <= inner;
+    let history_above = !single && left + gap + history <= inner;
+    let extras_above =
+        wrapped && width + actions + gap + extras > inner && left + gap + history + extras <= inner;
+    let right = actions
+        + gap
+        + if history_above { 0.0 } else { history }
+        + if extras_above { 0.0 } else { extras };
+    let (start, line) = if single {
+        (left, 0.0)
+    } else if wrapped && width + right <= inner {
+        (width, 1.0)
     } else {
-        row
+        (0.0, if wrapped { 2.0 } else { 1.0 })
+    };
+    Rows {
+        height: (line + 1.0) * TOOLS_H,
+        options,
+        actions: [PAD + start, PAD + line * TOOLS_H, inner - start, TOOLS_H],
+        history_above,
+        extras_above,
     }
 }
 
@@ -43,8 +110,11 @@ pub(super) fn legacy(bar: El, p: Paint, s: &Editor) -> El {
     bar
 }
 
-pub(super) fn tools(p: Paint, s: &Editor, stacked: bool) -> El {
-    let mut group = row().key("markup-tools").center_y().h(TOOLS_H);
+pub(super) fn tools(p: Paint, s: &Editor, inner: f32, inline: bool) -> El {
+    let mut group = row()
+        .key("markup-tools")
+        .center_y()
+        .size(TOOLS_W.min(inner), TOOLS_H);
     for tool in Tool::ALL {
         let selected = s.tool == tool;
         let variant = if selected {
@@ -62,15 +132,25 @@ pub(super) fn tools(p: Paint, s: &Editor, stacked: bool) -> El {
                 .key(format!("tool-{}", tool.shortcut())),
         );
     }
-    let spacer = if stacked {
-        el().grow(1.0).min_w(space::S2)
+    if inline {
+        group = group.child(
+            el().absolute(TOOLS_W + DIVIDER_W * 0.5, space::S2)
+                .size(p.hair, TOOLS_H - 2.0 * space::S2)
+                .fill(p.k.c.border_muted),
+        );
+    }
+    if inner < TOOLS_W {
+        group.scroll_x()
     } else {
-        status(p, s)
-    };
-    group
-        .child(spacer)
-        .child(el().w(p.hair).h(2.0 * space::S2).fill(p.k.c.border_muted))
-        .child(el().w(space::S2))
+        group
+    }
+}
+
+pub(super) fn history_group(p: Paint, s: &Editor) -> El {
+    row()
+        .key("markup-history")
+        .h(TOOLS_H)
+        .center_y()
         .child(history(p, s, false))
         .child(history(p, s, true))
         .child(

@@ -24,6 +24,7 @@ fn editor_goldens() {
     let mut misses = Vec::new();
     for (name, send, words, trim) in [
         ("marks", false, false, false),
+        ("legacy", false, false, false),
         ("send", true, false, false),
         ("words", false, true, false),
         ("trim", false, false, true),
@@ -33,27 +34,34 @@ fn editor_goldens() {
     ] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
+            let legacy = name == "legacy";
             let name = format!("screenshot-editor-{name}-{theme}");
             let mut editor = Editor::still(shot([1440, 900], 2.0), SCREEN);
+            editor.v11_override = Some(!legacy);
             editor.pick(Tool::Arrow);
+            let style = |tool| match tool {
+                _ if legacy => Style::legacy(tool),
+                Tool::Text => Style::text(),
+                _ => Style::default(),
+            };
             editor.marks = vec![
                 ink(
                     Tool::Box,
                     [[300.0, 260.0], [760.0, 520.0]],
-                    Style::default(),
+                    style(Tool::Box),
                 ),
                 ink(
                     Tool::Arrow,
                     [[1080.0, 770.0], [790.0, 540.0]],
-                    Style::default(),
+                    style(Tool::Arrow),
                 ),
-                text_ink([1096.0, 750.0], "Too tight", Style::text()),
+                text_ink([1096.0, 750.0], "Too tight", style(Tool::Text)),
                 // A solid block over the shot's white window, where the
                 // fill has to read against what it hides.
                 ink(
                     Tool::Redact,
                     [[380.0, 590.0], [700.0, 650.0]],
-                    Style::default(),
+                    style(Tool::Redact),
                 ),
             ];
             // With an editing tool selected, the applied crop is the visible

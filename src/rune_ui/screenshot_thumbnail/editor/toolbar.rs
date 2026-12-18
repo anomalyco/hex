@@ -12,7 +12,7 @@ use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN};
 
 use super::marks::Tool;
 use super::style::{HIGHLIGHTERS, Redaction, Style, parse_hex};
-use super::{Editor, Layout};
+use super::{Editor, Layout, PAD};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::Paint;
 use picker::Picker;
@@ -180,9 +180,21 @@ fn button(p: Paint, key: &str, name: &str) -> El {
 }
 
 fn swatch_width(width: f32) -> f32 {
-    ((width - Picker::Opacity.width(width) - GAP) / HIGHLIGHTERS.len() as f32)
+    ((width - Picker::Opacity.width() - GAP) / HIGHLIGHTERS.len() as f32)
         .floor()
         .clamp(22.0, SWATCH_WIDTH)
+}
+
+fn trigger_extent(tool: Tool, style: Style) -> f32 {
+    let controls = picker::controls(tool, style);
+    let swatches = if tool == Tool::Highlight {
+        SWATCH_WIDTH * HIGHLIGHTERS.len() as f32 + GAP
+    } else {
+        0.0
+    };
+    swatches
+        + controls.iter().map(|p| p.width()).sum::<f32>()
+        + controls.len().saturating_sub(1) as f32 * GAP
 }
 
 /// Unscrolled horizontal bounds relative to the options row.
@@ -195,7 +207,10 @@ fn triggers(tool: Tool, style: Style, width: f32) -> impl Iterator<Item = (Picke
     picker::controls(tool, style)
         .iter()
         .scan(start, move |x, &picker| {
-            let w = picker.width(width);
+            let mut w = picker.width();
+            if picker == Picker::Text {
+                w = (w - (trigger_extent(tool, style) - width).max(0.0)).max(120.0);
+            }
             let bounds = (picker, *x, w);
             *x += w + GAP;
             Some(bounds)
@@ -254,6 +269,23 @@ fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> E
 
 pub(super) fn has_options(s: &Editor) -> bool {
     !picker::controls(s.active_tool(), s.active_style()).is_empty()
+}
+
+/// Content only. The parent supplies the divider and clearance from the tools.
+pub(super) fn options_width(s: &Editor) -> f32 {
+    if !has_options(s) {
+        return 0.0;
+    }
+    let tool = s.active_tool();
+    let style = s.active_style();
+    let width = trigger_extent(tool, style);
+    let slider = picker::controls(tool, style)
+        .iter()
+        .find(|p| p.has_slider(style));
+    width
+        + slider.map_or(0.0, |p| {
+            GAP + slider::ideal_width(s.format.paint(), *p == Picker::Spotlight)
+        })
 }
 
 pub(super) fn options(s: &Editor, l: &Layout) -> El {
@@ -322,9 +354,7 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
                 )
                 .on_press(move |s: &mut Editor, tx: &mut Tx| s.toggle_picker(picker, tx)),
         );
-        if picker == Picker::Spotlight
-            || (picker == Picker::Mask && style.redaction != Redaction::Black)
-        {
+        if picker.has_slider(style) {
             let available = width - offset - w - GAP;
             bar = bar.child(slider::control(
                 p,
@@ -337,13 +367,13 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
     bar
 }
 
-fn custom_color(p: Paint, s: &Editor) -> El {
+fn custom_color(p: Paint, s: &Editor, inner: f32) -> El {
     let valid = parse_hex(&s.format.hex.text).is_some();
     row()
         .key("annotation-custom")
         .gap(GAP)
         .center()
-        .size(MENU_WIDTH - 8.0, CUSTOM_HEIGHT)
+        .size(inner, CUSTOM_HEIGHT)
         .child(
             TextInput::new(&s.format.hex)
                 .label(tr("Custom hex color"))
@@ -351,7 +381,7 @@ fn custom_color(p: Paint, s: &Editor) -> El {
                 .select_all_on_focus(true)
                 .text_style(p.meta())
                 .height(ITEM_HEIGHT)
-                .width(Some(MENU_WIDTH - 8.0 - ITEM_HEIGHT - GAP))
+                .width(Some((inner - ITEM_HEIGHT - GAP).max(0.0)))
                 .invalid(!valid)
                 .on_edit(|s: &mut Editor| &mut s.format.hex)
                 .on_key(|s: &mut Editor, key, tx| {
@@ -404,13 +434,16 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     if height <= 0.0 {
         return None;
     }
-    let [panel_x, panel_y, ..] = l.panel;
+    let [panel_x, panel_y, panel_width, _] = l.panel;
     let anchor = s
         .format
         .triggers
         .get(&picker)
         .map_or(x + offset, |rect| rect[0] - panel_x);
-    let left = anchor.clamp(x, x + (width - MENU_WIDTH).max(0.0));
+    // A menu can extend past either end of its group, including a lone mask trigger.
+    let menu_width = MENU_WIDTH.min((panel_width - 2.0 * PAD).max(8.0));
+    let inner = menu_width - 8.0;
+    let left = anchor.clamp(PAD, (panel_width - PAD - menu_width).max(PAD));
     let items = picker.choices(style);
     let extra = if picker == Picker::Color {
         CUSTOM_HEIGHT
@@ -420,7 +453,7 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     let (top, h) = placement(s.screen[1], panel_y, y, height, items.len(), extra);
     let mut list = col()
         .key("annotation-choices")
-        .size(MENU_WIDTH - 8.0, h)
+        .size(inner, h)
         .role("radiogroup")
         .label(picker.title());
     if h < items.len() as f32 * ITEM_HEIGHT {
@@ -432,7 +465,7 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         let mut item = button(p, &item_key(i), &name)
             .role("radio")
             .checked(active)
-            .size(MENU_WIDTH - 8.0, ITEM_HEIGHT)
+            .size(inner, ITEM_HEIGHT)
             .justify_between()
             .px(GAP)
             .child(
@@ -470,7 +503,7 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         .absolute(left, top)
         .raise()
         .instant_changes()
-        .size(MENU_WIDTH, h + extra + 8.0)
+        .size(menu_width, h + extra + 8.0)
         .px(4.0)
         .py(4.0)
         .fill(p.k.c.surface_raised)
@@ -484,18 +517,19 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
                 return;
             }
             // Leave toggling and switching to the buttons' normal press handlers.
-            let trigger = picker::controls(tool, style).iter().any(|key| {
-                s.format.triggers.get(key).is_some_and(|&[x, y, w, h]| {
-                    (x..x + w).contains(&point.window_x) && (y..y + h).contains(&point.window_y)
-                })
-            });
+            let trigger = (panel_x + x..panel_x + x + width).contains(&point.window_x)
+                && picker::controls(tool, style).iter().any(|key| {
+                    s.format.triggers.get(key).is_some_and(|&[x, y, w, h]| {
+                        (x..x + w).contains(&point.window_x) && (y..y + h).contains(&point.window_y)
+                    })
+                });
             if !trigger && s.format.open == Some(picker) {
                 s.close_format();
             }
         })
         .child(list);
     if picker == Picker::Color {
-        menu = menu.child(custom_color(p, s));
+        menu = menu.child(custom_color(p, s, inner));
     }
     for shadow in &p.k.elevation.overlay {
         menu = menu.box_shadow(*shadow);
@@ -511,6 +545,29 @@ mod tests {
     use super::super::style::{TextStyle, WIDTHS};
     use super::super::{SendList, Sessions};
     use super::*;
+
+    #[test]
+    fn ideal_width_includes_only_visible_controls_and_internal_gaps() {
+        let mut s = Editor::still(super::super::tests::shot([64, 64], 1.0), [1024.0, 768.0]);
+        for (tool, expected) in [
+            (Tool::Crop, 0.0),
+            (Tool::Select, 0.0),
+            (Tool::Highlight, 316.0),
+            (Tool::Redact, 132.0),
+            (Tool::Box, 280.0),
+            (Tool::Pen, 144.0),
+            (Tool::Text, 264.0),
+        ] {
+            s.pick(tool);
+            assert_eq!(options_width(&s), expected, "{tool:?}");
+            assert_eq!(has_options(&s), expected > 0.0);
+        }
+        s.set_style(Style {
+            text: TextStyle::Pill,
+            ..Style::text()
+        });
+        assert_eq!(options_width(&s), 320.0);
+    }
 
     #[test]
     fn formatting_dismisses_send_without_committing_the_text_draft() {

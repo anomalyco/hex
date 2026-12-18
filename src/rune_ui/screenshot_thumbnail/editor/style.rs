@@ -143,6 +143,20 @@ impl Default for Style {
 }
 
 impl Style {
+    pub(super) fn legacy(tool: super::marks::Tool) -> Self {
+        use super::marks::Tool;
+        Self {
+            color: [255, 59, 48],
+            size: match tool {
+                Tool::Text => 22,
+                // Zero preserves the original pen width and arrow geometry.
+                Tool::Pen | Tool::Arrow => 0,
+                _ => 4,
+            },
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn highlight() -> Self {
         Self {
             color: HIGHLIGHTERS[0].1,

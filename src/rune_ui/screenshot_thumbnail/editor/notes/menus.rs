@@ -235,7 +235,8 @@ pub(super) fn placement(s: &Editor, l: &Layout, rows: usize) -> [f32; 4] {
     let (right, top, bottom) = if w > 0.0 && h > 0.0 {
         (x + w, y, y + h)
     } else {
-        (px + pw - 8.0, py + 8.0, py + l.options[1])
+        let top = py + l.actions[1];
+        (px + pw - 8.0, top, top + l.actions[3])
     };
     let width = if s.notes.popup == Popup::More {
         METRICS.sidebar_w

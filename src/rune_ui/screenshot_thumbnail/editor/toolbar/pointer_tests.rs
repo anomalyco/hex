@@ -28,6 +28,53 @@ fn click(rt: &mut rune::Runtime<Editor>, key: &str) {
     rt.frame(0.0);
 }
 
+fn rect(rt: &rune::Runtime<Editor>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .0
+}
+
+#[test]
+fn wide_tool_clicks_open_inline_pickers_and_dismiss_without_eating_the_next_click() {
+    let mut rt = runtime(Editor::still(shot([1440, 500], 1.0), [1680.0, 900.0]));
+    let last_tool = format!("tool-{}", Tool::ALL.last().unwrap().shortcut());
+    for (tool, picker) in [
+        (Tool::Text, Picker::Text),
+        (Tool::Highlight, Picker::Opacity),
+        (Tool::Redact, Picker::Mask),
+    ] {
+        click(&mut rt, &format!("tool-{}", tool.shortcut()));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.active_tool(), tool);
+        assert!(rt.find("annotation-popup").is_none());
+        let [tx, ty, tw, th] = rect(&rt, &last_tool);
+        let [gx, _, gw, _] = rect(&rt, "annotation-options");
+        let [x, y, w, h] = rect(&rt, picker.key());
+        assert!(gx > tx + tw && x >= gx, "{tool:?} must follow the tools");
+        assert!((y + h * 0.5 - ty - th * 0.5).abs() <= 1.0, "{tool:?}");
+        assert!((gw - options_width(&rt.state)).abs() <= 1.0);
+        assert!((x + w - gx - gw).abs() <= 1.0, "{tool:?} trailing space");
+
+        click(&mut rt, picker.key());
+        assert_eq!(rt.state.format.open, Some(picker));
+        let [px, _, pw, _] = rect(&rt, "panel");
+        let [mx, my, mw, _] = rect(&rt, "annotation-popup");
+        assert!((mx - x).abs() <= 1.0 && my >= y + h - 1.0);
+        assert!(mx >= px && mx + mw <= px + pw);
+        assert!(rt.find(&item_key(0)).is_some());
+    }
+    click(&mut rt, &item_key(0));
+    assert_eq!(rt.state.active_style().redaction, Redaction::Pixelate);
+    assert!(rt.find("annotation-popup").is_none());
+    rt.settle_all();
+    rt.frame(0.0);
+    let [gx, _, gw, _] = rect(&rt, "annotation-options");
+    let [sx, _, sw, _] = rect(&rt, "annotation-effect");
+    assert!((sx + sw - gx - gw).abs() <= 1.0);
+    assert_eq!(rect(&rt, "annotation-effect-slider")[2], 108.0);
+}
+
 #[test]
 fn redaction_trigger_and_every_choice_receive_pointer_clicks_over_canvas() {
     for screen in [[960.0, 640.0], [400.0, 360.0]] {

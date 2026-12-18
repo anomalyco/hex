@@ -12,9 +12,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use super::clip::{Clip, Grip, duration_label, position_label, size_label};
 use super::marks::Tool;
 use super::{
-    Editor, GAP, Layout, Listen, MARGIN, MIN_W, OPTIONS_H, Out, PAD, Pressed, STACK_BELOW,
-    SendList, Sessions, Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes, render, toolbar,
-    topbar, words_height, zoom,
+    Editor, GAP, Layout, Listen, MARGIN, MARKUP_W, MIN_W, Out, PAD, Pressed, SendList, Sessions,
+    Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes, render, toolbar, topbar,
+    words_height, zoom,
 };
 use crate::app_settings::ExportSize;
 use crate::desktop::i18n::tr;
@@ -58,13 +58,12 @@ impl Editor {
             0.0
         };
         let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
-        let min_panel = if markup { MIN_W.min(sw) } else { MIN_W };
-        let mut bar_h = if markup { TOOLS_H } else { CHIP_H };
-        let options_h = if markup && toolbar::has_options(self) {
-            OPTIONS_H
+        let min_panel = if markup {
+            (sw - 2.0 * PAD).clamp(MIN_W, MARKUP_W).min(sw)
         } else {
-            0.0
+            MIN_W
         };
+        let min_inner = (min_panel - 2.0 * PAD).max(1.0);
         let words_at = |width| {
             if self.shows_words() {
                 words_height(&words, width)
@@ -72,7 +71,7 @@ impl Editor {
                 0.0
             }
         };
-        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - bar_h - options_h - strip_h;
+        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - strip_h;
         // Only a narrow crop may grow to twice its native size.
         let native = 1.0 / scale.max(1.0);
         let cap = if w * native < MIN_W * 0.5 {
@@ -81,41 +80,44 @@ impl Editor {
             native
         };
         let width_fit = (room_w / w).min(cap);
-        let reserved = words_at(if markup {
-            min_panel - 2.0 * PAD
-        } else {
-            room_w
-        });
-        let mut fit = width_fit.min((room_h - reserved).max(1.0) / h);
-        // Stacking can only shrink the picture. Reserve the full height of
-        // wrapped narration too, so the last line stays on screen.
-        if markup && (w * fit).round() + 2.0 * PAD < STACK_BELOW {
-            bar_h += TOOLS_H;
-            fit = fit.min((room_h - TOOLS_H - reserved).max(1.0) / h);
-        }
+        let reserved = words_at(if markup { min_inner } else { room_w });
         // A one-pixel strip can shrink below half a point when fitted.
         // A rounded-up crop can reveal a sliver of the adjacent source pixels.
-        let extent = |pixels: f32| {
-            let points = pixels * fit;
+        let extent = |points: f32| {
             if markup && self.tool != Tool::Crop && self.crop.is_some() {
                 points
             } else {
                 points.round().max(1.0)
             }
         };
-        let iw = extent(w);
-        let ih = extent(h);
-        let pw = (iw + 2.0 * PAD).max(min_panel);
-        let inner = pw - 2.0 * PAD;
+        // Try the widest possible image first. Each extra row can only shrink
+        // the available width, so at most three row heights need measuring.
+        let fit_at = |bar_h: f32| width_fit.min((room_h - bar_h - reserved).max(1.0) / h);
+        let mut fit = fit_at(if markup { TOOLS_H } else { CHIP_H });
+        let (inner, rows) = loop {
+            let inner = extent(w * fit).max(min_inner);
+            let rows = topbar::rows(self, inner);
+            fit = fit.min(fit_at(rows.height));
+            if extent(w * fit).max(min_inner) == inner {
+                break (inner, rows);
+            }
+        };
+        let iw = extent(w * fit);
+        let ih = extent(h * fit);
+        let pw = inner + 2.0 * PAD;
         let words_h = words_at(inner);
-        let iy = PAD + bar_h + options_h + GAP;
+        let iy = PAD + rows.height + GAP;
         let sy = iy + ih + GAP;
         let ph = sy + strip_h + words_h + PAD;
         let pos = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
         let [x, y] = clamp_panel(pos, [pw, ph], self.screen);
         let layout = Layout {
             panel: [x, y, pw, ph],
-            options: [PAD, PAD + bar_h, inner, options_h],
+            bar_h: rows.height,
+            actions: rows.actions,
+            history_above: rows.history_above,
+            extras_above: rows.extras_above,
+            options: rows.options,
             image: [((pw - iw) * 0.5).round(), iy, iw, ih],
             transport: [PAD, sy, clip::TRANSPORT_W, strip_h - GAP],
             strip: [
@@ -143,6 +145,11 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
         return root;
     };
     let k = p.k;
+    let markup = s.v11();
+    if markup {
+        s.format.set_paint(p);
+        s.notes.set_paint(p);
+    }
     let layout = s.layout();
     let [x, y, w, h] = layout.panel;
     let mut panel = el()
@@ -206,13 +213,13 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .border(p.hair, k.c.border_weak),
         )
         .child(main_bar(p, s, &layout).absolute(PAD, PAD));
-    let markup = s.v11();
-    if markup {
-        s.format.set_paint(p);
-        s.notes.set_paint(p);
-    }
     if layout.options[3] > 0.0 {
-        panel = panel.child(topbar::fit(toolbar::options(s, &layout), &layout));
+        let options = toolbar::options(s, &layout);
+        panel = panel.child(if layout.options[2] < toolbar::options_width(s) {
+            options.scroll_x()
+        } else {
+            options
+        });
     }
     panel = panel.child(canvas_el(p, s, shot, layout));
     if let Some(clip) = &s.clip {
@@ -348,10 +355,8 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
 /// export size and trim duration in place of drawing tools.
 fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
     let k = p.k;
-    let [_, bottom, w, _] = layout.options;
+    let [x, y, w, height] = layout.actions;
     let markup = s.v11();
-    let stacked = markup && bottom > PAD + TOOLS_H;
-    let height = if markup { TOOLS_H } else { CHIP_H };
     let action = |button: Button| {
         if markup {
             button
@@ -362,7 +367,7 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
             push(k, button)
         }
     };
-    let mut bar = row().center_y().gap(2.0).size(w, height);
+    let mut bar = row().center_y().gap(topbar::ACTION_GAP).size(w, height);
     if let Some(clip) = &s.clip {
         let [from, to] = clip.trim;
         bar = bar.child(export_size(k, s)).child(
@@ -375,25 +380,30 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
         );
     } else if !markup {
         bar = topbar::legacy(bar, p, s);
-    } else if !stacked {
-        bar = bar.child(topbar::tools(p, s, false).grow(1.0).min_w(0.0));
     }
-    if !markup || stacked {
-        bar = bar.child(topbar::status(p, s));
+    bar = bar.child(topbar::status(p, s));
+    if markup && !layout.history_above {
+        bar = bar.child(topbar::history_group(p, s));
     }
-    if s.failed.is_some() {
-        bar = bar.child(action(
-            Button::new(tr("Retry"))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
-        ));
-    }
-    if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
-        bar = bar.child(action(
-            Button::new(tr("Narrate"))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
-        ));
+    let extras = |mut bar: El| {
+        if s.failed.is_some() {
+            bar = bar.child(action(
+                Button::new(tr("Retry"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
+            ));
+        }
+        if topbar::narrate(s) {
+            bar = bar.child(action(
+                Button::new(tr("Narrate"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
+            ));
+        }
+        bar
+    };
+    if !layout.extras_above {
+        bar = extras(bar);
     }
     bar = bar.child(action(
         Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
@@ -435,14 +445,39 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
             .build(k)
             .key("close"),
     );
-    if stacked {
-        rune::col()
-            .w(w)
-            .child(topbar::fit(topbar::tools(p, s, true).w(w), layout))
-            .child(topbar::fit(bar.key("markup-actions"), layout))
+    if !markup {
+        return bar;
+    }
+    let inner = layout.panel[2] - 2.0 * PAD;
+    let inline = layout.options[0] > PAD;
+    let mut result = el()
+        .size(inner, layout.bar_h)
+        .child(topbar::tools(p, s, inner, inline).absolute(0.0, 0.0));
+    if layout.history_above {
+        let start = if inline {
+            layout.options[0] - PAD + layout.options[2]
+        } else {
+            topbar::TOOLS_W
+        };
+        let history = row()
+            .absolute(start, 0.0)
+            .size(inner - start, TOOLS_H)
+            .center_y()
+            .justify_end()
+            .gap(topbar::ACTION_GAP)
+            .child(topbar::history_group(p, s));
+        result = result.child(if layout.extras_above {
+            extras(history)
+        } else {
+            history
+        });
+    }
+    let bar = bar.key("markup-actions").absolute(x - PAD, y - PAD);
+    result.child(if layout.panel[2] < MIN_W {
+        bar.scroll_x()
     } else {
         bar
-    }
+    })
 }
 
 /// `label`, or how far the export pressed on it is.
@@ -772,14 +807,8 @@ fn send_rect(l: &Layout, [sw, sh]: [f32; 2], rows: usize) -> [f32; 4] {
     let [x, y, w, _] = l.panel;
     let width = LIST_W.min((sw - 2.0 * PAD).max(1.0));
     let left = (x + w - PAD - width).clamp(PAD, (sw - PAD - width).max(PAD));
-    let below = y + l.options[1] + space::S1;
-    let bar_h = l.options[1] - PAD;
-    let trigger_h = if bar_h == 2.0 * TOOLS_H {
-        TOOLS_H
-    } else {
-        bar_h
-    };
-    let above = below - trigger_h - 2.0 * space::S1;
+    let below = y + l.actions[1] + l.actions[3] + space::S1;
+    let above = y + l.actions[1] - space::S1;
     let free = sh - PAD - below;
     let header = ROW_H + 2.0 * space::S1;
     let desired = header + ROW_H * rows.max(1) as f32;
@@ -915,6 +944,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_shots_measure_the_toolbar_at_the_fitted_image_width() {
+        let mut s = Editor::still(shot([1600, 800], 1.0), [1920.0, 1080.0]);
+        s.pick(Tool::Highlight);
+        let l = s.layout();
+        let inner = l.panel[2] - 2.0 * PAD;
+        assert!(inner > MARKUP_W);
+        assert_eq!(inner, l.image[2]);
+        let rows = topbar::rows(&s, inner);
+        assert_eq!(l.bar_h, rows.height);
+        assert_eq!(l.actions, rows.actions);
+        assert_eq!(l.options, rows.options);
+        assert_eq!(l.history_above, rows.history_above);
+        assert_eq!(l.extras_above, rows.extras_above);
+    }
+
+    #[test]
     fn send_fits_above_or_below_a_short_panel_on_narrow_screens() {
         for width in [300.0, 420.0, 559.0, 960.0] {
             let screen = [width, 320.0];
@@ -923,7 +968,8 @@ mod tests {
                 s.pos = Some(pos);
                 let layout = s.layout();
                 assert!(layout.panel[2] <= width);
-                assert_eq!(layout.options[2], layout.panel[2] - 2.0 * PAD);
+                assert_eq!(layout.options[2], toolbar::options_width(&s));
+                assert_eq!(layout.actions[1] + layout.actions[3], PAD + layout.bar_h);
                 let [x, y, w, h] = send_rect(&layout, screen, LIST_ROWS);
                 assert!(x >= PAD && x + w <= width - PAD);
                 assert!(y >= PAD && y + h <= screen[1] - PAD);

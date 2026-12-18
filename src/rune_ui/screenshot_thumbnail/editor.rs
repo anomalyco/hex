@@ -66,8 +66,8 @@ const GAP: f32 = space::S2;
 const MIN_W: f32 = 560.0;
 const TOOLS_H: f32 = 32.0;
 const OPTIONS_H: f32 = 30.0;
-/// Below this panel width, actions move below the drawing tools.
-const STACK_BELOW: f32 = 920.0;
+/// Leave room for the widest tool set without resizing small shots on each pick.
+const MARKUP_W: f32 = 1088.0;
 const LEGACY_TOOLS: [Tool; 6] = [
     Tool::Pen,
     Tool::Arrow,
@@ -247,6 +247,10 @@ pub(crate) struct Editor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Layout {
     panel: [f32; 4],
+    bar_h: f32,
+    actions: Rect,
+    history_above: bool,
+    extras_above: bool,
     options: [f32; 4],
     /// Visible portion of the shot inside the panel.
     image: [f32; 4],
@@ -1575,12 +1579,61 @@ mod integration_tests {
             let mut editor = Editor::still(shot([1024, 256], 1.0), [width, 640.0]);
             editor.words = "Annotation ".repeat(32);
             let l = editor.layout();
-            let actions = if width < STACK_BELOW { TOOLS_H } else { 0.0 };
-            assert_eq!(l.options[1], PAD + TOOLS_H + actions);
+            assert_eq!(
+                l.bar_h,
+                if width == 640.0 {
+                    2.0 * TOOLS_H
+                } else {
+                    TOOLS_H
+                }
+            );
+            assert!(l.options[0] > PAD + topbar::TOOLS_W);
+            assert_eq!(l.options[1] + OPTIONS_H * 0.5, PAD + TOOLS_H * 0.5);
+            assert_eq!(l.options[2], toolbar::options_width(&editor));
             assert_eq!(l.options[3], OPTIONS_H);
-            assert_eq!(l.image[1], l.options[1] + OPTIONS_H + GAP);
+            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
             assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
+        }
+    }
+
+    #[test]
+    fn small_shots_keep_a_stable_panel_and_centered_image_across_tools() {
+        let mut s = Editor::still(shot([80, 40], 1.0), [1440.0, 900.0]);
+        for tool in Tool::ALL {
+            s.pick(tool);
+            let l = s.layout();
+            assert_eq!(l.panel[2], MARKUP_W);
+            assert_eq!(2.0 * l.image[0] + l.image[2], l.panel[2]);
+            assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
+            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.options[2], toolbar::options_width(&s));
+            if l.options[2] == 0.0 {
+                assert_eq!(l.options[3], 0.0);
+                assert_eq!(l.actions[0], PAD + topbar::TOOLS_W);
+            } else {
+                assert_eq!(l.actions[0], l.options[0] + l.options[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn highlight_wraps_actions_before_options_and_shares_the_last_row_at_minimum_width() {
+        for width in [MIN_W, 680.0] {
+            let mut s = Editor::still(shot([120, 80], 1.0), [width, 640.0]);
+            s.pick(Tool::Highlight);
+            let l = s.layout();
+            assert_eq!(l.bar_h, 2.0 * TOOLS_H);
+            assert_eq!(l.options[2], toolbar::options_width(&s));
+            assert_eq!(l.actions[1], PAD + TOOLS_H);
+            if width == MIN_W {
+                assert_eq!(l.options[0], PAD);
+                assert_eq!(l.options[1] + OPTIONS_H * 0.5, l.actions[1] + TOOLS_H * 0.5);
+                assert_eq!(l.actions[0], PAD + l.options[2]);
+            } else {
+                assert!(l.options[0] > PAD + topbar::TOOLS_W);
+                assert!(l.options[1] + OPTIONS_H <= l.actions[1]);
+            }
         }
     }
 

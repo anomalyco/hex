@@ -213,6 +213,9 @@ impl Editor {
     /// Style for the active context: draft text while typing, the selected
     /// ink mark when one is selected, or the active tool's remembered default.
     pub(super) fn active_style(&self) -> Style {
+        if !self.v11() {
+            return Style::legacy(self.tool);
+        }
         if self.typing.is_some() {
             return self.writing.style;
         }
@@ -220,7 +223,12 @@ impl Editor {
             .selected_index()
             .and_then(|index| self.marks.get(index))
         {
-            return ink.style;
+            let mut style = ink.style;
+            if style.size == 0 {
+                // Show the nearest preset without changing legacy ink on selection.
+                style.size = Style::default().size;
+            }
+            return style;
         }
         self.model.style(self.tool)
     }
