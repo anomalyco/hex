@@ -66,8 +66,9 @@ PC; choose **More info**, then **Run anyway**.
 
 **x64** decodes on the GPU through Vulkan 1.2, which a current NVIDIA, AMD, or
 Intel graphics driver supplies (`vulkan-1.dll`). With a missing or older
-driver Hex still starts and decodes on the CPU, and Settings › Speech engine
-says so. **ARM64** decodes on the CPU. Both are
+driver, or a Vulkan loader that lists no GPU (a driver whose Vulkan isn't
+registered), Hex still starts and decodes on the CPU, and Settings › Speech
+engine says so. **ARM64** decodes on the CPU. Both are
 self-contained: no Visual C++ Redistributable is required. Hex then keeps
 itself current through the signed update feed. Uninstalling removes every
 installed version, the shortcut, and Launch at login, and keeps settings and
