@@ -93,7 +93,6 @@ impl fmt::Debug for ImageAttachment {
 
 /// The state of one requested attachment, independent of the other one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)]
 pub(crate) enum ContextStatus {
     Disabled,
     Captured,
@@ -133,7 +132,6 @@ impl<T> fmt::Debug for ContextPart<T> {
 }
 
 impl<T> ContextPart<T> {
-    #[allow(dead_code)]
     pub(crate) const fn status(&self) -> ContextStatus {
         match self {
             Self::Disabled => ContextStatus::Disabled,

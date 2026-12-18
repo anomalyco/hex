@@ -42,8 +42,11 @@ impl OcrCapture {
                             None
                         }
                     },
-                    _ => {
-                        tracing::info!("local OCR skipped: no focused-window screenshot");
+                    part => {
+                        tracing::info!(
+                            screenshot_status = ?part.status(),
+                            "local OCR skipped: no focused-window screenshot"
+                        );
                         None
                     }
                 };
