@@ -1117,6 +1117,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: read text from the focused window screenshot locally and add it as dictation context",
     ),
     key(
+        "labs.keyboard_shortcuts",
+        Kind::Bool,
+        "Labs: a read-only Shortcuts pane lists every available keyboard shortcut in one place (dev builds)",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",

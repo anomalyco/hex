@@ -71,6 +71,8 @@ mod settings_rows;
 mod settings_search;
 mod shortcut_paste;
 mod shortcut_picks_mode;
+mod shortcut_screens;
+mod shortcuts;
 mod signature;
 mod sound_alike_vocabulary;
 mod sound_server;
@@ -401,6 +403,8 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         only_my_languages::TRANSLATIONS,
         settings_rows::TRANSLATIONS,
         shortcut_picks_mode::TRANSLATIONS,
+        shortcut_screens::TRANSLATIONS,
+        shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,
         start_in_menu_bar::TRANSLATIONS,
