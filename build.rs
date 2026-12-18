@@ -110,6 +110,13 @@ fn main() {
         None,
     );
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,FoundationModels");
+    // Annotate's screenshots use ScreenCaptureKit's macOS 26 classes
+    // (`SCScreenshotConfiguration`) behind a runtime availability check, but
+    // the bridge's references to them link strongly, so dyld refused to load
+    // Hex on macOS 15 (#4144). Weak-link the whole framework: its macOS 26
+    // classes resolve to null on older systems and capture falls back to
+    // the macOS 15 path.
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     compile_swift_bridge("translate_apple", "HEXTranslateBridge", &[], None);
     compile_swift_bridge("translate_speech", "HEXTranslateSpeechBridge", &[], None);
     println!("cargo:rustc-link-lib=framework=Translation");
