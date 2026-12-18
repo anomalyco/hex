@@ -1419,7 +1419,9 @@ impl DictationCapture {
                 "no live stream has opened yet; provisional words show only if one opens later"
             );
         }
-        if recording.stream.is_none() {
+        // Labs › Transcribe in one pass leaves the clip whole for release:
+        // each pause chunk is punctuated without the words after it (#4153).
+        if recording.stream.is_none() && !crate::labs::single_pass_dictation() {
             recording.pause_chunks = engine.begin_pause_chunks().map(Box::new);
         }
         recording.show_live_text = recording.stream.is_some()

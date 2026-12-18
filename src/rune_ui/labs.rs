@@ -918,6 +918,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os != super::platform::Os::Macos {
         rows.push(row(Feature::SkipPauses, Some(&TIMER)));
     }
+    // Every OS decodes pause chunks for a dictation without a live stream.
+    rows.push(row(Feature::SinglePassDictation, Some(&TIMER)));
     rows.push(row(Feature::UnloadIdle, Some(&TIMER)));
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));

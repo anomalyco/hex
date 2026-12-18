@@ -122,6 +122,9 @@ impl Feature {
             Self::SkipPauses => {
                 "Shorten long pauses before the recording is turned into text, so slow computers paste sooner"
             }
+            Self::SinglePassDictation => {
+                "Transcribe a long dictation that has no live stream as one clip after release, instead of decoding pause-separated pieces while you speak; avoids stray periods and capitals at pauses at the cost of a slower finish"
+            }
             Self::OutputFixes => {
                 "Offer Vocabulary and Fix this beside Output's Try result, to correct a wrong result"
             }

@@ -71,6 +71,7 @@ mod settings_search;
 mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
+mod single_pass_dictation;
 mod sound_alike_vocabulary;
 mod sound_server;
 mod speaker_diarization;
@@ -402,6 +403,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,
         start_in_menu_bar::TRANSLATIONS,
+        single_pass_dictation::TRANSLATIONS,
         speaker_diarization::TRANSLATIONS,
         cleanup_language::TRANSLATIONS,
         settings::TRANSLATIONS,

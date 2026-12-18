@@ -449,6 +449,19 @@
       "title": "Skip long pauses"
     },
     {
+      "added": "2026-12-18",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "single-pass-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Turn a long dictation into text in one go after you let go, instead of piece by piece at each pause. Punctuation and capitals at pauses come out cleaner, but it finishes later",
+      "title": "Transcribe in one pass"
+    },
+    {
       "added": "2026-11-02",
       "group": "output",
       "groupTitle": "Output",

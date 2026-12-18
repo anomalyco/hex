@@ -271,6 +271,9 @@ pub struct LabsSettings {
     pub history_actions: bool,
     pub recent_dictations: bool,
     pub skip_pauses: bool,
+    /// A dictation without a live stream skips background pause chunks and
+    /// is transcribed in one pass at release (Labs > Transcribe in one pass).
+    pub single_pass_dictation: bool,
     /// Output's Try card offers Vocabulary and Fix this beside its result (issue 989).
     pub output_fixes: bool,
     /// The picker's "Use model file where it is…" adds a GGUF file without copying it (issue 941).
@@ -786,6 +789,7 @@ impl Default for LabsSettings {
             history_actions: false,
             recent_dictations: false,
             skip_pauses: false,
+            single_pass_dictation: false,
             output_fixes: false,
             model_in_place: false,
             k_quant_models: false,
