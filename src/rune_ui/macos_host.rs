@@ -634,9 +634,12 @@ impl MacHost {
             MeetingRequest::Stop => self
                 .runtime()?
                 .meeting(crate::meeting::MeetingRequest::Stop),
-            MeetingRequest::Import(path) => self
-                .runtime()?
-                .meeting(crate::meeting::MeetingRequest::Import(path)),
+            MeetingRequest::Import(path) => {
+                self.runtime()?
+                    .meeting(crate::meeting::MeetingRequest::Import(
+                        crate::meeting::import_request::ImportRequest::file(path),
+                    ))
+            }
             MeetingRequest::DeleteTranscript { id, entries } => self
                 .runtime()?
                 .meeting(crate::meeting::MeetingRequest::DeleteTranscript { id, entries }),

@@ -7,6 +7,11 @@ use crate::control::{ControlReply, MeetingReport};
 use crate::meeting::MeetingRequest;
 use crate::meeting::watcher::MeetingMenuState;
 
+mod import;
+// Only the macOS host imports audio.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use import::{ImportGates, meeting_exists, plan_import};
+
 /// What `record` or `stop` asks the recorder for `state`, or the reply when
 /// there is nothing to ask. Commands are idempotent: one the state already
 /// answers changes nothing.

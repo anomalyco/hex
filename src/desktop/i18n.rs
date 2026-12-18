@@ -44,6 +44,7 @@ mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
 mod meeting_exclude_dictation;
+mod meeting_import_cli;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_pause;
@@ -357,6 +358,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         dictation_menu::TRANSLATIONS,
         meeting_mute::TRANSLATIONS,
         meeting_pause::TRANSLATIONS,
+        meeting_import_cli::TRANSLATIONS,
         meeting_exclude_dictation::TRANSLATIONS,
         windows_proxy_sign_in::TRANSLATIONS,
         meeting_radar::TRANSLATIONS,

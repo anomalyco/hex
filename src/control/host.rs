@@ -236,6 +236,10 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
         ControlCommand::MeetingRestoreTranscript { id } => {
             super::meeting_again(crate::meeting::retranscribe::Request::Restore(id))
         }
+        ControlCommand::MeetingImport { .. } => ControlReply::error(
+            "unsupported",
+            "importing audio as a meeting is macOS only so far",
+        ),
         ControlCommand::SettingsGet { key } => reply(load().and_then(|settings| {
             Ok(ControlReply::Settings {
                 settings: match key {

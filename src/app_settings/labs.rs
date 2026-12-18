@@ -383,6 +383,10 @@ pub struct LabsSettings {
     /// in place until Resume, so the meeting keeps one transcript (macOS;
     /// Labs › Pause meeting recordings, issue 4161).
     pub meeting_pause: bool,
+    /// `hex meetings import <file>` hands an audio file to the running Hex,
+    /// which imports it as Meetings › Import audio… does (macOS; Labs ›
+    /// Import audio from the command line, issue 4169).
+    pub meeting_import_cli: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
     /// out of the meeting's track; the call's audio keeps recording (macOS and
     /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
@@ -878,6 +882,7 @@ impl Default for LabsSettings {
             meeting_api_status: false,
             meeting_microphone_mute: false,
             meeting_pause: false,
+            meeting_import_cli: false,
             meeting_exclude_dictation: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,

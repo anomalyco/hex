@@ -63,8 +63,9 @@ pub(crate) enum ControllerCommand {
     /// Discard from the recording capsule's ✕: stop capture, skip the final
     /// transcript, and move the recording to the Trash.
     Discard,
-    /// Import a local audio file as a meeting (macOS; Labs › Import audio).
-    Import(PathBuf),
+    /// Import a local audio file as a meeting (macOS; Meetings › Import
+    /// audio…, or `hex meetings import`).
+    Import(meeting::import_request::ImportRequest),
     /// Delete selected lines from a saved meeting's transcript
     /// (Labs › Delete transcript lines).
     DeleteTranscript {
@@ -355,7 +356,7 @@ pub(crate) fn controller_loop(
                 MeetingRequest::StopMeeting { id } => ControllerCommand::StopMeeting(id),
                 MeetingRequest::Toggle => ControllerCommand::Toggle,
                 MeetingRequest::Summarize(id) => ControllerCommand::Summarize(id),
-                MeetingRequest::Import(path) => ControllerCommand::Import(path),
+                MeetingRequest::Import(request) => ControllerCommand::Import(request),
                 MeetingRequest::DeleteTranscript { id, entries } => {
                     ControllerCommand::DeleteTranscript { id, entries }
                 }
@@ -575,7 +576,9 @@ fn handle_command(
         ControllerCommand::Import(_) if !enabled => {
             tracing::warn!("ignored an audio import while meetings are off");
         }
-        ControllerCommand::Import(path) => start_import(recording, importing, path, events),
+        ControllerCommand::Import(request) => {
+            start_import(recording, importing, request, events);
+        }
         ControllerCommand::DeleteTranscript { .. } if !enabled => {
             tracing::warn!("ignored a transcript edit while meetings are off");
         }
@@ -2140,7 +2143,7 @@ mod tests {
         start_import(
             &mut recording,
             &mut None,
-            PathBuf::from("/tmp/call.m4a"),
+            meeting::import_request::ImportRequest::file(PathBuf::from("/tmp/call.m4a")),
             &events,
         );
         match received.try_recv() {
@@ -2154,11 +2157,12 @@ mod tests {
         let mut importing = Some(ImportWorker {
             worker: thread::spawn(|| Err(eyre!("not imported"))),
             file: "call.m4a".into(),
+            _claim: std::sync::Arc::new(meeting::import_request::ImportClaim::detached()),
         });
         start_import(
             &mut recording,
             &mut importing,
-            PathBuf::from("/tmp/call.m4a"),
+            meeting::import_request::ImportRequest::file(PathBuf::from("/tmp/call.m4a")),
             &events,
         );
         match received.try_recv() {
