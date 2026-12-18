@@ -781,6 +781,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a dictation transcribed as a whole clip hears only the start and end of each long pause, so slow computers paste sooner (Linux and Windows)",
     ),
     key(
+        "labs.single_pass_dictation",
+        Kind::Bool,
+        "Labs: a long dictation without a live stream is transcribed in one pass after release instead of in pieces at each pause, so punctuation and capitals at pauses come out cleaner; it finishes later",
+    ),
+    key(
         "labs.voice_isolation",
         Kind::Bool,
         "Labs: dictation's microphone opens through Apple's voice processing, so Control Center's Mic Mode can offer Voice Isolation and background noise is reduced; meetings, captures, and the level meter stay on normal capture (macOS)",

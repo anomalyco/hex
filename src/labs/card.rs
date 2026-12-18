@@ -48,6 +48,7 @@ impl Feature {
             Self::HistoryStatsStrip => "Stats on History",
             Self::RecentDictations => "Copy recent dictations",
             Self::SkipPauses => "Skip long pauses",
+            Self::SinglePassDictation => "Transcribe in one pass",
             Self::OutputFixes => "Fix results in Output",
             Self::ModelInPlace => "Use model files where they are",
             Self::KQuantModels => "Smaller model files",
@@ -256,6 +257,9 @@ impl Feature {
             }
             Self::SkipPauses => {
                 "Shorten long pauses before the recording is turned into text, so slow computers paste sooner"
+            }
+            Self::SinglePassDictation => {
+                "Turn a long dictation into text in one go after you let go, instead of piece by piece at each pause. Punctuation and capitals at pauses come out cleaner, but it finishes later"
             }
             Self::OutputFixes => {
                 "Offer Vocabulary and Fix this beside Output's Try result, to correct a wrong result"

@@ -182,6 +182,7 @@ define_features! {
     HistoryStatsStrip => labs(history_stats_strip), "history-stats-strip", History, Everyone, EVERY, 20261123;
     RecentDictations => labs(recent_dictations), "recent-dictations", History, Everyone, MACOS, 20261101;
     SkipPauses => labs(skip_pauses), "skip-pauses", Dictation, Everyone, WINDOWS_LINUX, 20261101;
+    SinglePassDictation => labs(single_pass_dictation), "single-pass-dictation", Dictation, Everyone, EVERY, 20261218;
     OutputFixes => labs(output_fixes), "output-fixes", Output, Everyone, EVERY, 20261102;
     ModelInPlace => labs(model_in_place), "model-in-place", Models, Everyone, EVERY, 20261102;
     KQuantModels => labs(k_quant_models), "k-quant-models", Models, Everyone, EVERY, 20261113;
