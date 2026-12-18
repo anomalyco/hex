@@ -1,0 +1,542 @@
+//! Contextual controls for the current annotation or drawing defaults.
+
+mod picker;
+mod preview;
+mod slider;
+
+use std::cell::Cell;
+
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::TextInput;
+use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN};
+
+use super::marks::Tool;
+use super::style::{HIGHLIGHTERS, Redaction, Style, parse_hex};
+use super::{Editor, Layout};
+use crate::desktop::i18n::tr;
+use crate::rune_ui::controls::Paint;
+use picker::Picker;
+
+const HEX: &str = "annotation-hex";
+const APPLY: &str = "annotation-apply";
+const MENU_WIDTH: f32 = 228.0;
+const ITEM_HEIGHT: f32 = 36.0;
+const SWATCH_WIDTH: f32 = 32.0;
+const GAP: f32 = 8.0;
+
+#[derive(Default)]
+pub(crate) struct Format {
+    paint: Cell<Option<Paint>>,
+    open: Option<Picker>,
+    focused_swatch: Option<usize>,
+    hex: TextEdit,
+}
+
+impl Format {
+    /// Set by the panel view from its current window appearance and scale.
+    pub(super) fn set_paint(&self, paint: Paint) {
+        self.paint.set(Some(paint));
+    }
+
+    fn paint(&self) -> Paint {
+        self.paint.get().unwrap_or_else(|| Paint::new(false, 1.0))
+    }
+}
+
+fn item_key(index: usize) -> String {
+    format!("annotation-choice-{index}")
+}
+
+impl Editor {
+    pub(super) fn close_format(&mut self) {
+        self.format.open = None;
+    }
+
+    fn toggle_picker(&mut self, picker: Picker, tx: &mut Tx) {
+        self.keys();
+        if self.format.open == Some(picker) {
+            self.close_format();
+            return;
+        }
+        self.close_note(true);
+        self.send = None;
+        let style = self.active_style();
+        if picker == Picker::Color {
+            self.format.hex = TextEdit::new(picker::hex(style.color));
+        }
+        self.format.open = Some(picker);
+        let index = picker.choices(style).iter().position(|v| *v == style);
+        if let Some(index) = index {
+            tx.focus_when_shown(item_key(index), tx.by_keys());
+            tx.scroll_into_view(item_key(index));
+        } else if picker == Picker::Color {
+            tx.focus_when_shown_in(HEX, "input", tx.by_keys());
+        } else {
+            tx.focus_when_shown(item_key(0), tx.by_keys());
+        }
+    }
+
+    fn dismiss_picker(&mut self, picker: Picker, tx: &mut Tx) {
+        self.close_format();
+        if self.typing.is_some() {
+            tx.focus("screenshot-annotation-text", false);
+        } else {
+            tx.return_focus(picker.key(), tx.by_keys());
+        }
+    }
+
+    fn apply_hex(&mut self, tx: &mut Tx) {
+        if let Some(color) = parse_hex(&self.format.hex.text) {
+            self.set_style(Style {
+                color,
+                ..self.active_style()
+            });
+            self.dismiss_picker(Picker::Color, tx);
+        } else {
+            tx.focus_in(HEX, "input", true);
+        }
+    }
+
+    pub(super) fn format_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(picker) = self.format.open else {
+            return false;
+        };
+        if !picker::controls(self.active_tool(), self.active_style()).contains(&picker) {
+            self.close_format();
+            return false;
+        }
+        if key.key == Key::Escape {
+            self.dismiss_picker(picker, tx);
+            return true;
+        }
+        let hex = tx.focus_within(HEX);
+        let apply = tx.focus_within(APPLY);
+        if hex && !matches!(key.key, Key::Tab | Key::Enter) {
+            // The native editor handles insertion, selection and clipboard commands.
+            return true;
+        }
+        let style = self.active_style();
+        let items = picker.choices(style);
+        let count = items.len();
+        let total = if picker == Picker::Color {
+            count + 1 + usize::from(parse_hex(&self.format.hex.text).is_some())
+        } else {
+            count
+        };
+        let i = if hex {
+            count
+        } else if apply {
+            count + 1
+        } else {
+            (0..count)
+                .find(|&i| tx.focus_within(&item_key(i)))
+                .unwrap_or(0)
+        };
+        if key.key == Key::Enter || matches!(&key.key, Key::Text(t) if t == " ") {
+            if let Some(&value) = items.get(i) {
+                self.set_style(value);
+                self.dismiss_picker(picker, tx);
+            } else {
+                self.apply_hex(tx);
+            }
+            return true;
+        }
+        let next = match &key.key {
+            Key::Tab if key.mods.shift => (i + total - 1) % total,
+            Key::Tab => (i + 1) % total,
+            Key::Up => (i + count - 1) % count,
+            Key::Down => (i + 1) % count,
+            Key::Home => 0,
+            Key::End => count - 1,
+            _ => return true,
+        };
+        if next == count {
+            tx.focus_in(HEX, "input", true);
+        } else if next > count {
+            tx.focus(APPLY, true);
+        } else {
+            tx.focus(item_key(next), true);
+            tx.scroll_into_view(item_key(next));
+        }
+        true
+    }
+}
+
+fn button(p: Paint, key: &str, name: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, p.k.c.border_focus)
+        .radius(p.k.radius.md)
+        .hover(p.k.c.hover)
+        .press(p.k.c.pressed)
+        .hit()
+        .center()
+}
+
+fn swatch_width(width: f32) -> f32 {
+    ((width - Picker::Opacity.width(width) - GAP) / HIGHLIGHTERS.len() as f32)
+        .floor()
+        .clamp(24.0, SWATCH_WIDTH)
+}
+
+/// Horizontal bounds relative to the options row, shared by layout and dismissal.
+fn triggers(tool: Tool, style: Style, width: f32) -> impl Iterator<Item = (Picker, f32, f32)> {
+    let start = if tool == Tool::Highlight {
+        swatch_width(width) * HIGHLIGHTERS.len() as f32 + GAP
+    } else {
+        0.0
+    };
+    picker::controls(tool, style)
+        .iter()
+        .scan(start, move |x, &picker| {
+            let w = picker.width(width);
+            let bounds = (picker, *x, w);
+            *x += w + GAP;
+            Some(bounds)
+        })
+}
+
+fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> El {
+    let mut group = row()
+        .key("highlighters")
+        .role("radiogroup")
+        .label(tr("Highlight"));
+    for (i, (name, color)) in HIGHLIGHTERS.into_iter().enumerate() {
+        let selected = color == style.color;
+        group = group.child(
+            button(p, &format!("highlighter-{i}"), tr(name))
+                .role("radio")
+                .checked(selected)
+                .size(width, ITEM_HEIGHT)
+                .help(tr(name))
+                .help_above()
+                .help_delay(0.8)
+                .help_open(focused == Some(i))
+                .on_focus_change(move |s: &mut Editor, on, tx| {
+                    if on || s.format.focused_swatch == Some(i) {
+                        s.format.focused_swatch = (on && tx.focus_visible()).then_some(i);
+                    }
+                })
+                .child(preview::swatch(p, color, selected, width).a11y_hidden())
+                .on_key(move |s: &mut Editor, key, tx| {
+                    let count = HIGHLIGHTERS.len();
+                    let next = match key.key {
+                        Key::Left | Key::Up => (i + count - 1) % count,
+                        Key::Right | Key::Down => (i + 1) % count,
+                        Key::Home => 0,
+                        Key::End => count - 1,
+                        _ => return false,
+                    };
+                    s.set_style(Style {
+                        color: HIGHLIGHTERS[next].1,
+                        ..s.active_style()
+                    });
+                    tx.focus(format!("highlighter-{next}"), true);
+                    true
+                })
+                .on_press(move |s: &mut Editor| {
+                    s.close_format();
+                    s.set_style(Style {
+                        color,
+                        ..s.active_style()
+                    });
+                }),
+        );
+    }
+    group
+}
+
+pub(super) fn options(s: &Editor, l: &Layout) -> El {
+    let p = s.format.paint();
+    let [x, y, width, height] = l.options;
+    let tool = s.active_tool();
+    let style = s.active_style();
+    let mut bar = row()
+        .key("annotation-options")
+        .absolute(x, y)
+        .size(width, height)
+        .center_y()
+        .gap(GAP);
+    if tool == Tool::Select && s.selected_image.is_none() {
+        return bar.child(text(tr("Select a mark")).font(p.label()).color(p.muted()));
+    }
+    if tool == Tool::Highlight {
+        bar = bar.child(highlighters(
+            p,
+            style,
+            s.format.focused_swatch,
+            swatch_width(width),
+        ));
+    }
+    for (picker, offset, w) in triggers(tool, style, width) {
+        let title = picker.title();
+        let label = picker.label(style);
+        let open = s.format.open == Some(picker);
+        let mut trigger = button(p, picker.key(), title)
+            .size(w, ITEM_HEIGHT)
+            .expanded(open)
+            .a11y_value(label.clone())
+            .help(format!("{title}: {label}"))
+            .gap(4.0)
+            .fill(if open { p.selection() } else { p.k.c.layer_02 });
+        if !matches!(picker, Picker::Text | Picker::Font) {
+            trigger = trigger.child(preview::sample(p, picker, style).a11y_hidden());
+        }
+        if !matches!(picker, Picker::Color | Picker::Opacity | Picker::Background) {
+            trigger = trigger.child(
+                text(label)
+                    .font(p.label())
+                    .color(p.text())
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate()
+                    .a11y_hidden(),
+            );
+        }
+        bar = bar.child(
+            trigger
+                .child(
+                    rune::icon(&CHEVRON_DOWN, 16.0)
+                        .color(p.muted())
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut Editor, tx: &mut Tx| s.toggle_picker(picker, tx)),
+        );
+        if picker == Picker::Spotlight
+            || (picker == Picker::Mask && style.redaction != Redaction::Black)
+        {
+            let available = width - offset - w - GAP;
+            bar = bar.child(slider::control(
+                p,
+                s,
+                picker == Picker::Spotlight,
+                available,
+            ));
+        }
+    }
+    bar
+}
+
+fn custom_color(p: Paint, s: &Editor) -> El {
+    let valid = parse_hex(&s.format.hex.text).is_some();
+    row()
+        .key("annotation-custom")
+        .gap(GAP)
+        .center()
+        .size(MENU_WIDTH - 8.0, 40.0)
+        .child(
+            TextInput::new(&s.format.hex)
+                .label(tr("Custom hex color"))
+                .max_len(7)
+                .select_all_on_focus(true)
+                .width(Some(MENU_WIDTH - 64.0))
+                .invalid(!valid)
+                .on_edit(|s: &mut Editor| &mut s.format.hex)
+                .on_key(|s: &mut Editor, key, tx| {
+                    matches!(key.key, Key::Escape | Key::Tab) && s.format_key(key, tx)
+                })
+                .on_submit(|s: &mut Editor, tx| s.apply_hex(tx))
+                .build(p.k)
+                .key(HEX),
+        )
+        .child(
+            button(p, APPLY, tr("Apply color"))
+                .size(32.0, 32.0)
+                .help(tr("Apply color"))
+                .disabled(!valid)
+                .child(
+                    rune::icon(&CHECK, 16.0)
+                        .color(if valid { p.text() } else { p.faint() })
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.apply_hex(tx)),
+        )
+}
+
+fn placement(
+    screen: f32,
+    panel_y: f32,
+    y: f32,
+    height: f32,
+    rows: usize,
+    extra: f32,
+) -> (f32, f32) {
+    let below = screen - panel_y - y - height - extra - 16.0;
+    let above = panel_y + y - extra - 16.0;
+    let desired = (rows as f32 * ITEM_HEIGHT).min(360.0);
+    if below < desired && above > below {
+        let h = desired.min(above.max(ITEM_HEIGHT));
+        (y - h - extra - 8.0, h)
+    } else {
+        (y + height, desired.min(below.max(ITEM_HEIGHT)))
+    }
+}
+
+pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
+    let picker = s.format.open?;
+    let p = s.format.paint();
+    let style = s.active_style();
+    let tool = s.active_tool();
+    let [x, y, width, height] = l.options;
+    let (_, offset, _) = triggers(tool, style, width).find(|&(kind, _, _)| kind == picker)?;
+    let left = offset.min((width - MENU_WIDTH).max(0.0));
+    let items = picker.choices(style);
+    let extra = if picker == Picker::Color { 40.0 } else { 0.0 };
+    let (top, h) = placement(s.screen[1], l.panel[1], y, height, items.len(), extra);
+    let mut list = col()
+        .key("annotation-choices")
+        .size(MENU_WIDTH - 8.0, h)
+        .scroll(ScrollSpec::default())
+        .role("radiogroup")
+        .label(picker.title());
+    for (i, value) in items.into_iter().enumerate() {
+        let active = value == style;
+        let name = picker.label(value);
+        let mut item = button(p, &item_key(i), &name)
+            .role("radio")
+            .checked(active)
+            .size(MENU_WIDTH - 8.0, ITEM_HEIGHT)
+            .justify_between()
+            .px(GAP)
+            .child(
+                row()
+                    .center_y()
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(GAP)
+                    .child(preview::sample(p, picker, value))
+                    .child(
+                        text(name)
+                            .font(p.item_title(active))
+                            .color(p.text())
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut Editor, tx: &mut Tx| {
+                s.set_style(value);
+                s.dismiss_picker(picker, tx);
+            });
+        if active {
+            item = item
+                .fill(p.selection())
+                .child(rune::icon(&CHECK, 16.0).color(p.text()).a11y_hidden());
+        }
+        list = list.child(item);
+    }
+    let mut menu = col()
+        .key("annotation-popup")
+        .absolute(x + left, top)
+        .size(MENU_WIDTH, h + extra + 8.0)
+        .px(4.0)
+        .py(4.0)
+        .fill(p.k.c.surface_raised)
+        .radius(p.k.radius.lg)
+        .border(p.hair, p.k.c.border_weak)
+        .hit()
+        .on_key(Editor::format_key)
+        .on_any_press(move |s: &mut Editor, _, point, _| {
+            if (0.0..point.w).contains(&point.x) && (0.0..point.h).contains(&point.y) {
+                return;
+            }
+            // Leave toggling and switching to the buttons' normal press handlers.
+            let row_x = point.x + left;
+            let row_y = point.y + top - y;
+            let inset = (height - ITEM_HEIGHT) * 0.5;
+            let trigger = (inset..inset + ITEM_HEIGHT).contains(&row_y)
+                && triggers(tool, style, width).any(|(_, x, w)| (x..x + w).contains(&row_x));
+            if !trigger && s.format.open == Some(picker) {
+                s.close_format();
+            }
+        })
+        .child(list);
+    if picker == Picker::Color {
+        menu = menu.child(custom_color(p, s));
+    }
+    for shadow in &p.k.elevation.overlay {
+        menu = menu.box_shadow(*shadow);
+    }
+    Some(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::style::{TextStyle, WIDTHS};
+    use super::super::{SendList, Sessions};
+    use super::*;
+
+    #[test]
+    fn formatting_dismisses_send_without_committing_the_text_draft() {
+        let mut editor = Editor::default();
+        editor.start_text([12.0, 16.0], None);
+        let draft = editor.typing.clone();
+        editor.send = Some(SendList {
+            query: String::new(),
+            sessions: Sessions::Loading,
+            selected: 0,
+        });
+        let mut tx = Tx::default();
+        editor.toggle_picker(Picker::Text, &mut tx);
+        assert!(editor.send.is_none());
+        assert_eq!(editor.format.open, Some(Picker::Text));
+        editor.toggle_picker(Picker::Color, &mut tx);
+        assert_eq!(editor.format.open, Some(Picker::Color));
+        editor.toggle_picker(Picker::Color, &mut tx);
+        assert!(editor.format.open.is_none());
+        assert_eq!(editor.typing, draft);
+    }
+
+    #[test]
+    fn palette_keeps_the_hex_field_visible_near_either_screen_edge() {
+        for panel_y in [8.0, 600.0] {
+            let (top, h) = placement(768.0, panel_y, 60.0, 42.0, 10, 40.0);
+            assert!(top + panel_y >= 8.0);
+            assert!(top + panel_y + h + 48.0 <= 760.0);
+            assert!(top >= 102.0 || top + h + 48.0 <= 60.0);
+        }
+    }
+
+    #[test]
+    fn all_inline_choices_fit_narrow_panels() {
+        let label = Style {
+            text: TextStyle::MonoLabel,
+            ..Style::text()
+        };
+        for inner in [304.0, 344.0, 400.0, 447.0, 448.0, 544.0] {
+            for tool in [
+                Tool::Box,
+                Tool::Highlight,
+                Tool::Text,
+                Tool::Spotlight,
+                Tool::Redact,
+            ] {
+                for (_, x, w) in triggers(tool, label, inner) {
+                    let slider = if matches!(tool, Tool::Spotlight | Tool::Redact) {
+                        GAP + 112.0
+                    } else {
+                        0.0
+                    };
+                    assert!(x + w + slider <= inner, "{tool:?} at {inner}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stroke_choices_keep_custom_color_and_follow_the_bracket_steps() {
+        let style = Style {
+            color: [12, 34, 56],
+            ..Style::default()
+        };
+        let choices = Picker::Width.choices(style);
+        assert_eq!(choices.len(), WIDTHS.len());
+        for (choice, size) in choices.into_iter().zip(WIDTHS) {
+            assert_eq!(choice, Style { size, ..style });
+        }
+    }
+}

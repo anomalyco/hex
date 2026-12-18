@@ -11,8 +11,9 @@ use super::image_layer::{
     is_image_path, move_rect, resize_rect,
 };
 use super::marks::{self, Mark, Tool};
-use super::tests::shot;
-use super::{Editor, on_key};
+use super::style::Style;
+use super::tests::{ink, shot};
+use super::{Editor, SendList, Sessions, on_key};
 
 fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixels = rgba.repeat((width * height) as usize);
@@ -46,11 +47,26 @@ fn cardless_markup_owns_the_decoded_pixels_and_has_no_return_target() {
         }),
         ..Editor::default()
     };
+    editor.pick(Tool::Box);
+    editor.set_dim(80);
+    editor
+        .marks
+        .push(ink(Tool::Box, [[0.0, 0.0], [10.0, 10.0]], Style::default()));
+    editor.crop = Some([1.0, 2.0, 10.0, 10.0]);
+    editor.select_mark(Some(0));
+    editor.pick(Tool::Text);
+    editor.start_text([4.0, 4.0], None);
     editor.load(shot, [960.0, 640.0]);
     assert!(editor.on && editor.zoom.is_none() && editor.source().is_none());
     assert!(editor.words.is_empty() && editor.narration.is_none());
     assert_eq!(editor.listen, super::Listen::Idle);
     assert!(editor.waiting.is_none());
+    assert_eq!(editor.active_tool(), Tool::Arrow);
+    assert_eq!(editor.model.dim, 40);
+    assert!(editor.marks.is_empty() && editor.crop.is_none());
+    assert!(editor.selected_index().is_none());
+    assert!(editor.typing.is_none() && editor.writing.index.is_none());
+    assert!(!editor.note_open());
     assert_eq!(editor.picture().unwrap().rgba.as_slice(), pixel.repeat(12));
     assert!(!editor.zoom_out());
     assert!(super::open_markup(b"invalid").is_err());
@@ -328,7 +344,7 @@ fn z_order_selection_move_resize_delete_and_undo_redo() {
     assert_eq!(editor.selected_image, None);
 
     // Clicking an unselected image selects it without leaving a stray Pen mark.
-    editor.tool = Tool::Pen;
+    editor.pick(Tool::Pen);
     editor.handle_canvas_drag(Phase::Down, [150.0, 150.0], 1.0);
     editor.handle_canvas_drag(Phase::Up, [150.0, 150.0], 1.0);
     assert_eq!(editor.selected_image, Some(id_a));
@@ -386,6 +402,7 @@ fn full_resolution_export_composites_stacked_and_resized_images_at_exact_coordin
         size: [200, 120],
         scale: 1.0,
         marks: editor.marks.clone(),
+        dim: 0,
         crop: Some([10.0, 10.0, 100.0, 60.0]),
     };
     let png = export.png().unwrap();
@@ -476,10 +493,23 @@ fn cmd_v_requests_clipboard_read_only_when_not_typing_or_sending() {
     let mut tx = Tx::default();
     assert!(on_key(&mut editor, &cmd('v', false), &mut tx));
 
-    // While typing text, ⌘V does not hijack the label to paste an image.
-    editor.typing = Some(([20.0, 20.0], "hello".into()));
+    // While typing text, ⌘V belongs to the text field's paste, not an image layer.
+    editor.pick(Tool::Text);
+    editor.start_text([20.0, 20.0], None);
     let mut tx2 = Tx::default();
-    assert!(!on_key(&mut editor, &cmd('v', false), &mut tx2));
+    assert!(on_key(&mut editor, &cmd('v', false), &mut tx2));
+    assert!(editor.typing.is_some(), "still editing text");
+    assert!(editor.marks.is_empty(), "no image layer inserted");
+
+    // With the Send list open, ⌘V is not an image paste either.
+    let mut sending = Editor::still(shot([800, 600], 2.0), [1200.0, 800.0]);
+    sending.send = Some(SendList {
+        query: String::new(),
+        sessions: Sessions::Loading,
+        selected: 0,
+    });
+    let mut tx3 = Tx::default();
+    assert!(!on_key(&mut sending, &cmd('v', false), &mut tx3));
 }
 
 #[test]
@@ -506,16 +536,18 @@ fn mixed_image_and_vector_export_preserves_z_order_on_gpu() {
         .unwrap();
     editor.image_mark_mut(id).unwrap().rect = [100.0, 50.0, 100.0, 100.0];
     // Draw a red box right across the pasted green image so z-order puts red over green.
-    editor.marks.push(Mark::Box {
-        from: [120.0, 70.0],
-        to: [180.0, 130.0],
-    });
+    editor.commit_mark(ink(
+        Tool::Box,
+        [[120.0, 70.0], [180.0, 130.0]],
+        Style::default(),
+    ));
     let export = Export {
         image: base.image,
         rgba: base.rgba,
         size: base.size,
         scale: 1.0,
         marks: editor.marks,
+        dim: 0,
         crop: None,
     };
     let rgba = export.render([0, 0, 300, 200]).unwrap();
