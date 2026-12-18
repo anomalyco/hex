@@ -40,6 +40,7 @@ pub(super) struct ActiveCapture {
 /// A release whose capture is still collecting its post-release tail.
 pub(super) struct Finishing {
     pub(super) context: PendingContext,
+    pub(super) ocr: crate::dictation::ocr_capture::OcrCapture,
     pub(super) release: ReleaseWait,
     pub(super) print: Option<PrintReply>,
     pub(super) flavour: DictationFlavour,
@@ -248,6 +249,7 @@ mod tests {
         let capture = DictationCapture::new(16_000);
         phase.enter_finishing(Finishing {
             context: PendingContext::default(),
+            ocr: Default::default(),
             release: ReleaseWait::new(&capture, CaptureInstant::ZERO),
             print: None,
             flavour: active.flavour,
@@ -297,6 +299,7 @@ mod tests {
     fn finishing(window: Option<CaptureWindow>) -> Finishing {
         Finishing {
             context: PendingContext::default(),
+            ocr: Default::default(),
             release: ReleaseWait::new(&DictationCapture::new(16_000), CaptureInstant::ZERO),
             print: None,
             flavour: DictationFlavour::Normal,

@@ -10,6 +10,8 @@
 use std::collections::VecDeque;
 mod held_model;
 mod model_lease;
+#[cfg(not(target_os = "macos"))]
+mod ocr;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
@@ -283,6 +285,8 @@ pub struct Transcribed {
     pub text: String,
     /// The language every piece of the clip was heard in; none for a stream.
     pub language: Option<String>,
+    /// The local OCR text that prompted this transcription, when one did.
+    pub ocr_prompt: Option<String>,
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
@@ -1466,6 +1470,7 @@ impl Worker {
                         model: model_id(model),
                         text,
                         language: None,
+                        ocr_prompt: None,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
                     })),
@@ -1549,6 +1554,7 @@ impl Worker {
             model: model_id(model),
             text: heard.text.trim().to_string(),
             language: heard.language,
+            ocr_prompt: heard.ocr_prompt,
             source,
             finish_ms: started.elapsed().as_millis() as u64,
         });
@@ -1710,6 +1716,7 @@ mod tests {
         job.finish(Ok(Transcribed {
             text: "streamed 8".into(),
             language: None,
+            ocr_prompt: None,
             source: Source::Stream,
             finish_ms: 0,
             model: None,
@@ -2962,6 +2969,7 @@ mod tests {
             job.finish(Ok(Transcribed {
                 text: "late but fine".into(),
                 language: None,
+                ocr_prompt: None,
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,

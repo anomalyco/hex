@@ -134,6 +134,7 @@ impl DictationOutput {
     pub(super) fn deliver(
         &self,
         raw_text: String,
+        ocr_prompt: Option<String>,
         target: OutputTarget,
         language: &str,
         insert: Option<Insert<'_>>,
@@ -167,6 +168,7 @@ impl DictationOutput {
             target,
             raw_text,
             text: processed.text,
+            ocr_prompt,
             nothing: processed.nothing,
             application: context.application,
             bundle_name: None,

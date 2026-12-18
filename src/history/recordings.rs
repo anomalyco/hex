@@ -269,6 +269,7 @@ mod tests {
                 kind: crate::history::HistoryKind::Dictation,
                 raw_text: "hello".into(),
                 final_text: "hello".into(),
+                ocr_prompt: None,
                 application: None,
                 processing: None,
                 audio_ms: 1_000,

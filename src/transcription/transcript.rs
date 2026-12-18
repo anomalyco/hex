@@ -29,6 +29,8 @@ pub struct Heard {
     /// no language was asked for; Parakeet, Granite, and Apple Speech never
     /// do ([`crate::transcription::definitions::ModelDefinition::reports_language`]).
     pub language: Option<String>,
+    /// The local OCR text that prompted this transcription, when one did.
+    pub ocr_prompt: Option<String>,
 }
 
 impl Heard {
@@ -36,6 +38,7 @@ impl Heard {
         Self {
             text,
             language: language.filter(|language| !language.trim().is_empty()),
+            ocr_prompt: None,
         }
     }
 }
@@ -45,6 +48,7 @@ impl From<String> for Heard {
         Self {
             text,
             language: None,
+            ocr_prompt: None,
         }
     }
 }

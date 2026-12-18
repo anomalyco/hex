@@ -26,6 +26,7 @@ pub(super) fn submit_capture(
     flavour: crate::dictation::DictationFlavour,
     by_shortcut: bool,
     context: crate::windows::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     return_to: Option<crate::windows::paste::CaptureWindow>,
 ) -> Result<Submitted> {
@@ -51,6 +52,7 @@ pub(super) fn submit_capture(
                 flavour,
                 by_shortcut,
                 context,
+                ocr,
                 stop_phrase,
                 return_to,
                 salvaged: false,
@@ -104,6 +106,7 @@ pub(super) fn salvage_capture(
         flavour,
         by_shortcut,
         context: crate::windows::context::begin_capture(!flavour.raw() && reads_page),
+        ocr: Default::default(),
         stop_phrase: None,
         return_to,
         salvaged: true,
@@ -126,6 +129,7 @@ struct ClipJob {
     flavour: crate::dictation::DictationFlavour,
     by_shortcut: bool,
     context: crate::windows::context::PendingContext,
+    ocr: crate::dictation::ocr_capture::OcrCapture,
     stop_phrase: Option<String>,
     return_to: Option<crate::windows::paste::CaptureWindow>,
     salvaged: bool,
@@ -160,7 +164,7 @@ fn queue_clip(
     let recording = crate::history::Recording::keep(&samples);
     let job = OutputJob::Dictation(Box::new(Job {
         context: job.context,
-        transcript: engine.finish(stream, pause_chunks, samples)?,
+        transcript: engine.finish_with_ocr(stream, pause_chunks, samples, job.ocr)?,
         audio_ms,
         language,
         recording,

@@ -125,6 +125,7 @@ struct ProcessorJob {
     timings: JobTimings,
     recording: Option<crate::history::Recording>,
     paste_audio: Option<Vec<f32>>,
+    ocr_prompt: Option<String>,
 }
 
 /// Pipeline timings carried from inference through output for the final log.
@@ -147,6 +148,8 @@ struct CompletedTranscript {
     nothing: bool,
     /// Corrected local transcript before mode processing.
     raw: String,
+    /// The local OCR text that prompted this transcription, when one did.
+    ocr_prompt: Option<String>,
     application: Option<String>,
     /// [`crate::dictation::context::ContextSnapshot::bundle_name`].
     bundle_name: Option<String>,
@@ -229,7 +232,9 @@ impl JobControl {
     }
 }
 
+mod hotkey;
 mod ordered;
+mod process_text;
 use ordered::{OrderedOutputs, OutputTicket, TicketKind};
 
 pub struct DictationWorker {
@@ -259,6 +264,8 @@ struct WorkerState {
     /// Whether the dictation shortcut, rather than `hex dictation`, started
     /// the capture now recording (Labs › YOLO mode).
     started_by_shortcut: bool,
+    /// The hotkey capture's local OCR context, owned by this capture alone.
+    ocr: Option<crate::dictation::ocr_capture::OcrCapture>,
 }
 
 impl WorkerState {
@@ -471,6 +478,11 @@ impl DictationWorker {
         )
         .then(|| state.return_to.take())
         .flatten();
+        // `state` is already locked here; read `ocr` through the guard instead
+        // of re-locking `self.state`, and leave hotkey OCR alone for Service.
+        let mut capture_ocr = (!matches!(target, TranscriptionTarget::Service))
+            .then(|| state.ocr.take())
+            .flatten();
         let (Some(engine), Some(jobs), Some(output)) =
             (&self.engine, &self.inference_jobs, &self.output_jobs)
         else {
@@ -533,8 +545,15 @@ impl DictationWorker {
             let transcriber = model
                 .activate(&selection)
                 .map_err(|error| error.to_string())?;
-            crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                transcriber.transcribe_with_language(samples)
+            crate::dictation::ocr_capture::with_ocr_prompt(capture_ocr.as_mut(), |ocr_prompt| {
+                crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                    transcriber
+                        .transcribe_with_language(samples)
+                        .map(|mut heard| {
+                            heard.ocr_prompt = ocr_prompt.map(str::to_owned);
+                            heard
+                        })
+                })
             })
             .map_err(|error| error.to_string())
         });
@@ -839,13 +858,16 @@ fn run_processor_worker(
             .unwrap_or_else(|error| error.into_inner())
             .recv();
         let Ok(job) = job else { break };
-        let mut processed =
-            process_job_text(&job, crate::dictation::config::dictation_profiles, || {
+        let mut processed = process_text::process_job_text(
+            &job,
+            crate::dictation::config::dictation_profiles,
+            || {
                 let _ = events.send(WorkerEvent::Stage {
                     job_id: job.job_id,
                     stage: DictationJobStage::Processing,
                 });
-            });
+            },
+        );
         processed.apply_transformations(
             transformations,
             &job.context,
@@ -881,6 +903,7 @@ fn run_processor_worker(
                     text: processed.text,
                     nothing: processed.nothing,
                     raw: job.text,
+                    ocr_prompt: job.ocr_prompt,
                     application: job.context.application,
                     bundle_name: job.context.bundle_name,
                     return_to: job.return_to,
@@ -895,34 +918,6 @@ fn run_processor_worker(
             break;
         }
     }
-}
-
-/// Select processing when the worker reaches the job; the stage precedes processing.
-fn process_job_text(
-    job: &ProcessorJob,
-    profiles: impl FnOnce() -> crate::dictation::processor::Profiles,
-    processing: impl FnOnce(),
-) -> crate::dictation::processor::Processed {
-    let profiles = profiles();
-    // A voice prompt can run a request even when the mode's own rewrite and
-    // transformations are off, so the HUD shows its stage too.
-    if profiles.processes(&job.context)
-        || profiles.voice_prompts(
-            &job.text,
-            &job.language,
-            &job.context,
-            crate::dictation::processor::Source::Dictation,
-        )
-    {
-        processing();
-    }
-    profiles.process_cancellable(
-        &job.text,
-        &job.language,
-        &job.context,
-        &AtomicBool::new(false),
-        crate::dictation::processor::Source::Dictation,
-    )
 }
 
 #[cfg(hex_capture)]
@@ -950,6 +945,7 @@ fn run_inference_worker(
         let queue_ms = total_started.elapsed().as_millis();
         let inference_started = Instant::now();
         let audio_ms = job.audio_ms;
+        let mut ocr_prompt = None;
         let result = job.transcript.wait().map(|transcribed| {
             tracing::info!(
                 source = transcribed.source.label(),
@@ -959,6 +955,7 @@ fn run_inference_worker(
             );
             job.context.transcription_model = transcribed.model;
             job.context.heard_language = transcribed.language;
+            ocr_prompt = transcribed.ocr_prompt;
             let raw = transcribed.text;
             // Labs › Stop phrase: the words that finished this capture never
             // reach the text, and a capture that was only the phrase reads as
@@ -1003,6 +1000,7 @@ fn run_inference_worker(
                         timings,
                         recording: job.recording,
                         paste_audio: job.paste_audio,
+                        ocr_prompt,
                     })
                     .is_err()
                 {
@@ -1018,6 +1016,7 @@ fn run_inference_worker(
                     raw: text.clone(),
                     text,
                     nothing: false,
+                    ocr_prompt,
                     application,
                     bundle_name,
                     return_to: job.return_to,
@@ -1538,7 +1537,57 @@ mod tests {
             },
             recording: None,
             paste_audio: None,
+            ocr_prompt: None,
         }
+    }
+
+    #[test]
+    fn submitting_takes_hotkey_ocr_without_relocking_state_and_skips_service() {
+        let (engine, _commands) = TranscriptionEngine::for_test();
+        let (inference_jobs, _inference_rx) = mpsc::sync_channel(2);
+        let (output_jobs, _output_rx) = mpsc::sync_channel(2);
+        let (event_sender, events) = mpsc::channel();
+        let event_sender = WakingSender::new(event_sender, ListenerWake::default());
+        let worker = DictationWorker {
+            engine: Some(Arc::new(engine)),
+            inference_jobs: Some(inference_jobs),
+            output_jobs: Some(output_jobs),
+            events,
+            event_sender,
+            state: Arc::new(Mutex::new(WorkerState::default())),
+            inference_worker: None,
+            processor_workers: Vec::new(),
+            output_worker: None,
+        };
+
+        worker.begin_hotkey(crate::dictation::ocr_capture::OcrCapture::default());
+        assert!(worker.state.lock().unwrap().ocr.is_some());
+
+        worker
+            .transcribe(
+                DictationClip::for_test(vec![0.25; 1_600]),
+                TranscriptionTarget::Service,
+                ContextSnapshot::default(),
+                None,
+            )
+            .expect("service submit must not deadlock");
+        assert!(
+            worker.state.lock().unwrap().ocr.is_some(),
+            "service clip must leave the hotkey OCR pin alone"
+        );
+
+        worker
+            .transcribe(
+                DictationClip::for_test(vec![0.25; 1_600]),
+                TranscriptionTarget::Paste,
+                ContextSnapshot::default(),
+                None,
+            )
+            .expect("hotkey submit must not deadlock while taking OCR pin");
+        assert!(
+            worker.state.lock().unwrap().ocr.is_none(),
+            "hotkey clip takes its OCR pin"
+        );
     }
 
     #[test]
@@ -1549,7 +1598,7 @@ mod tests {
         for transformations in [vec![], vec!["fixture-transform".to_string()]] {
             let loaded = Cell::new(false);
             let stage_sent = Cell::new(false);
-            let processed = process_job_text(
+            let processed = process_text::process_job_text(
                 &processing_job(TranscriptionTarget::Paste),
                 || {
                     assert!(!stage_sent.get());
@@ -1649,6 +1698,7 @@ mod tests {
                     raw: "yep".into(),
                     text: text.into(),
                     nothing: false,
+                    ocr_prompt: None,
                     application: Some(app.into()),
                     bundle_name: None,
                     return_to: None,
@@ -1722,6 +1772,7 @@ mod tests {
                     text: text.into(),
                     nothing: false,
                     raw: text.into(),
+                    ocr_prompt: None,
                     application: None,
                     bundle_name: None,
                     return_to: None,
@@ -1769,6 +1820,7 @@ mod tests {
             raw: text.into(),
             text: text.into(),
             nothing: false,
+            ocr_prompt: None,
             application: None,
             bundle_name: None,
             return_to: None,
@@ -1888,6 +1940,7 @@ mod tests {
                         text: text.into(),
                         nothing: false,
                         raw: text.into(),
+                        ocr_prompt: None,
                         application: Some("Call".into()),
                         bundle_name: None,
                         return_to: None,
@@ -1960,6 +2013,7 @@ mod tests {
                 text: "a long message".into(),
                 nothing: false,
                 raw: "a long message".into(),
+                ocr_prompt: None,
                 application: None,
                 bundle_name: None,
                 return_to: None,
@@ -2031,6 +2085,7 @@ mod tests {
                 skipped: BTreeSet::new(),
                 return_to: None,
                 started_by_shortcut: false,
+                ocr: None,
             })),
             inference_worker: None,
             processor_workers: Vec::new(),

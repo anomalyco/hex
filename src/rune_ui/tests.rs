@@ -1672,6 +1672,7 @@ fn history_delete_confirmation_stops_when_the_pane_moves_on() {
                 kind: HistoryKind::Dictation,
                 raw_text: text.into(),
                 final_text: text.into(),
+                ocr_prompt: None,
                 application: None,
                 processing: None,
                 audio_ms: 900,
@@ -2613,6 +2614,24 @@ fn a_rows_copy_clears_the_scroll_bar() {
 }
 
 #[test]
+fn history_detail_shows_the_ocr_prompt() {
+    let mut rt = runtime("history", true, GOLDEN_SIZE);
+    let entry = rt
+        .state
+        .history
+        .entries
+        .iter_mut()
+        .find(|entry| entry.id == 2)
+        .expect("the fixture's selected entry");
+    entry.ocr_prompt = Some("HiveMind\nOK".into());
+    rt.invalidate();
+    settle(&mut rt);
+    let texts = texts(&rt);
+    assert!(texts.iter().any(|text| text == "OCR prompt"));
+    assert!(texts.iter().any(|text| text == "HiveMind\nOK"));
+}
+
+#[test]
 fn history_copy_writes_the_clipboard() {
     let mut rt = runtime("history", true, PANE_SIZE);
     tap(&mut rt, "history-copy");
@@ -2640,6 +2659,7 @@ fn history_search_without_matches_says_so() {
             kind: HistoryKind::Dictation,
             raw_text: "ship it".into(),
             final_text: "Ship it.".into(),
+            ocr_prompt: None,
             application: None,
             processing: None,
             audio_ms: 900,
@@ -2731,6 +2751,7 @@ fn transcribe_again_shows_only_with_its_lab_and_replace_updates_the_entry() {
         kind: HistoryKind::Dictation,
         raw_text: "ship it".into(),
         final_text: "Ship it.".into(),
+        ocr_prompt: None,
         application: None,
         processing: None,
         audio_ms: 900,
@@ -2841,6 +2862,7 @@ fn copy_audio_shows_only_with_its_lab_and_keep_recordings() {
             kind: HistoryKind::Dictation,
             raw_text: "ship it".into(),
             final_text: "Ship it.".into(),
+            ocr_prompt: None,
             application: None,
             processing: None,
             audio_ms: 900,

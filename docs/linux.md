@@ -789,6 +789,20 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   opt-in clipboard restore above, the opt-in call recording controls
   below, and the opt-in Annotate overlays below. Transcript text travels on stdin, not command-line
   arguments.
+- Labs › Read text from screen (`hex labs on local-ocr`, off by default) is
+  the one opt-in exception: it captures only the focused window in memory as a
+  bounded JPEG (long edge 1280, no upscale, no temporary file or clipboard)
+  and runs local PP-OCRv6 OCR on this device without a picker, portal, or
+  full-screen fallback. X11 uses `_NET_ACTIVE_WINDOW` and `XGetImage`; Sway
+  1.12+ and compatible wlroots desktops (river, wayfire, labwc) use
+  foreign-toplevel and image-copy protocols; KDE uses KWin's
+  `org.kde.KWin.ScreenShot2` active-window method, declared in Hex's desktop
+  entry and preserved by launcher repair. GNOME on Wayland, Hyprland, niri,
+  older Sway, and unknown desktops return Unsupported. When the selected local
+  model reads prompts, the OCR text joins the 500-character prompt budget with
+  saved Vocabulary terms; it is recorded as `ocr_prompt` on the History entry
+  and never logged. OCR failures fail open without blocking dictation. The
+  pinned OCR weights download on first use.
 - The overlay uses layer-shell. Without it (GNOME), only the HUD opens on
   XWayland as an override-redirect, click-through window that never takes
   focus. The meeting capsules take clicks, so there a call offer opens the

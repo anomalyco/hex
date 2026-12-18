@@ -1347,6 +1347,19 @@
       ],
       "summary": "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through.",
       "title": "Sign in to proxies with Windows"
+    },
+    {
+      "added": "2026-12-18",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "local-ocr",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context",
+      "title": "Read text from screen"
     }
   ]
 }
