@@ -648,6 +648,27 @@ fn auto_needs_detection_only_from_models_that_take_a_language_hint() {
     ] {
         assert_eq!(validate_auto(model, false).unwrap(), None, "{model:?}");
     }
+    // A GigaAM with a language table takes a hint, and Auto runs its `auto`
+    // row with none though its runtime reports no detection (#4209).
+    let mut multilingual =
+        (*crate::transcription::models::definition(TranscriptionModelId::GigaAmV3)).clone();
+    multilingual.accepts_language_hint = true;
+    multilingual.supports_language_detection = true;
+    assert_eq!(
+        validate_gguf_artifact(
+            Path::new("import.gguf"),
+            &multilingual,
+            "gigaam",
+            "gigaam-v3-e2e-rnnt",
+            &TranscriptionSelection {
+                model: TranscriptionModelId::GigaAmV3,
+                language: AUTO_LANGUAGE.into(),
+            },
+            false,
+        )
+        .unwrap(),
+        None
+    );
     // A hint-taking model that detects still runs Auto with no hint.
     assert_eq!(
         validate_auto(TranscriptionModelId::WhisperLargeV3Turbo, true).unwrap(),
