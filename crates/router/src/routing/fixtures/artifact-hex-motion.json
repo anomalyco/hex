@@ -56,137 +56,137 @@
       "windowTitle": "Hex Motion & Metal Rendering — Before / After",
       "displayId": 3,
       "frame": {
-        "x": 0.0,
-        "y": 0.0,
-        "width": 2560.0,
-        "height": 1440.0,
-        "scale": 2.0
+        "x": 0,
+        "y": 0,
+        "width": 2560,
+        "height": 1440,
+        "scale": 2
       }
     },
     "transcript": {
       "source": "speech-analyzer",
       "model": "SpeechTranscriber en_US",
-      "text": "We don't need pain transitions, that's for sure. That's not great. Oh, that's nice. It's faster. Um, There's some jumps, though, in the animation.",
+      "text": "Skip the pane transitions here. The second curve feels much snappier, though there is still a small jump at the end of the animation.",
       "segments": [],
       "words": [
         {
-          "t0": 360,
-          "t1": 660,
-          "text": "We"
+          "t0": 240,
+          "t1": 420,
+          "text": "Skip"
         },
         {
-          "t0": 660,
-          "t1": 900,
-          "text": "don't"
-        },
-        {
-          "t0": 900,
-          "t1": 960,
-          "text": "need"
-        },
-        {
-          "t0": 960,
-          "t1": 1200,
-          "text": "pain"
-        },
-        {
-          "t0": 1200,
-          "t1": 2160,
-          "text": "transitions,"
-        },
-        {
-          "t0": 2160,
-          "t1": 2400,
-          "text": "that's"
-        },
-        {
-          "t0": 2400,
-          "t1": 2520,
-          "text": "for"
-        },
-        {
-          "t0": 2520,
-          "t1": 2760,
-          "text": "sure."
-        },
-        {
-          "t0": 2820,
-          "t1": 3060,
-          "text": "That's"
-        },
-        {
-          "t0": 3060,
-          "t1": 3120,
-          "text": "not"
-        },
-        {
-          "t0": 3120,
-          "t1": 3720,
-          "text": "great."
-        },
-        {
-          "t0": 5520,
-          "t1": 6060,
-          "text": "Oh,"
-        },
-        {
-          "t0": 6060,
-          "t1": 6300,
-          "text": "that's"
-        },
-        {
-          "t0": 6300,
-          "t1": 6540,
-          "text": "nice."
-        },
-        {
-          "t0": 6600,
-          "t1": 6900,
-          "text": "It's"
-        },
-        {
-          "t0": 6900,
-          "t1": 7560,
-          "text": "faster."
-        },
-        {
-          "t0": 8460,
-          "t1": 9120,
-          "text": "Um,"
-        },
-        {
-          "t0": 9120,
-          "t1": 11700,
-          "text": "There's"
-        },
-        {
-          "t0": 11700,
-          "t1": 11760,
-          "text": "some"
-        },
-        {
-          "t0": 11760,
-          "t1": 12120,
-          "text": "jumps,"
-        },
-        {
-          "t0": 12120,
-          "t1": 12300,
-          "text": "though,"
-        },
-        {
-          "t0": 12300,
-          "t1": 12420,
-          "text": "in"
-        },
-        {
-          "t0": 12420,
-          "t1": 12540,
+          "t0": 480,
+          "t1": 615,
           "text": "the"
         },
         {
-          "t0": 12540,
-          "t1": 13080,
+          "t0": 675,
+          "t1": 855,
+          "text": "pane"
+        },
+        {
+          "t0": 915,
+          "t1": 1410,
+          "text": "transitions"
+        },
+        {
+          "t0": 1470,
+          "t1": 1695,
+          "text": "here."
+        },
+        {
+          "t0": 1755,
+          "t1": 1890,
+          "text": "The"
+        },
+        {
+          "t0": 1950,
+          "t1": 2220,
+          "text": "second"
+        },
+        {
+          "t0": 2280,
+          "t1": 2505,
+          "text": "curve"
+        },
+        {
+          "t0": 2565,
+          "t1": 2790,
+          "text": "feels"
+        },
+        {
+          "t0": 2850,
+          "t1": 3030,
+          "text": "much"
+        },
+        {
+          "t0": 3090,
+          "t1": 3495,
+          "text": "snappier,"
+        },
+        {
+          "t0": 3555,
+          "t1": 3825,
+          "text": "though"
+        },
+        {
+          "t0": 3885,
+          "t1": 4110,
+          "text": "there"
+        },
+        {
+          "t0": 4170,
+          "t1": 4290,
+          "text": "is"
+        },
+        {
+          "t0": 4350,
+          "t1": 4575,
+          "text": "still"
+        },
+        {
+          "t0": 4635,
+          "t1": 4755,
+          "text": "a"
+        },
+        {
+          "t0": 4815,
+          "t1": 5040,
+          "text": "small"
+        },
+        {
+          "t0": 5100,
+          "t1": 5280,
+          "text": "jump"
+        },
+        {
+          "t0": 5340,
+          "t1": 5460,
+          "text": "at"
+        },
+        {
+          "t0": 5520,
+          "t1": 5655,
+          "text": "the"
+        },
+        {
+          "t0": 5715,
+          "t1": 5850,
+          "text": "end"
+        },
+        {
+          "t0": 5910,
+          "t1": 6030,
+          "text": "of"
+        },
+        {
+          "t0": 6090,
+          "t1": 6225,
+          "text": "the"
+        },
+        {
+          "t0": 6285,
+          "t1": 6735,
           "text": "animation."
         }
       ]
@@ -254,88 +254,88 @@
         "t": 2087,
         "x": 0.3731064,
         "y": 0.6736247,
-        "dx": 0.0,
-        "dy": 1.0
+        "dx": 0,
+        "dy": 1
       },
       {
         "kind": "scroll",
         "t": 2112,
         "x": 0.3731064,
         "y": 0.6736247,
-        "dx": 0.0,
-        "dy": 1.0
+        "dx": 0,
+        "dy": 1
       },
       {
         "kind": "scroll",
         "t": 2137,
         "x": 0.3731064,
         "y": 0.6736247,
-        "dx": 0.0,
-        "dy": 3.0
+        "dx": 0,
+        "dy": 3
       },
       {
         "kind": "scroll",
         "t": 2182,
         "x": 0.3731064,
         "y": 0.6736247,
-        "dx": 0.0,
-        "dy": 4.0
+        "dx": 0,
+        "dy": 4
       },
       {
         "kind": "scroll",
         "t": 2220,
         "x": 0.3731064,
         "y": 0.6736247,
-        "dx": 0.0,
-        "dy": 5.0
+        "dx": 0,
+        "dy": 5
       },
       {
         "kind": "scroll",
         "t": 2421,
         "x": 0.37035066,
         "y": 0.6454888,
-        "dx": 0.0,
-        "dy": 1.0
+        "dx": 0,
+        "dy": 1
       },
       {
         "kind": "scroll",
         "t": 2437,
         "x": 0.37035066,
         "y": 0.64299315,
-        "dx": 0.0,
-        "dy": 1.0
+        "dx": 0,
+        "dy": 1
       },
       {
         "kind": "scroll",
         "t": 2454,
         "x": 0.37035066,
         "y": 0.6404975,
-        "dx": 0.0,
-        "dy": 3.0
+        "dx": 0,
+        "dy": 3
       },
       {
         "kind": "scroll",
         "t": 2487,
         "x": 0.37081757,
         "y": 0.6353651,
-        "dx": 0.0,
-        "dy": 5.0
+        "dx": 0,
+        "dy": 5
       },
       {
         "kind": "scroll",
         "t": 2520,
         "x": 0.371051,
         "y": 0.627596,
-        "dx": 0.0,
-        "dy": 6.0
+        "dx": 0,
+        "dy": 6
       },
       {
         "kind": "scroll",
         "t": 3570,
         "x": 0.2516907,
         "y": 0.5198161,
-        "dx": 0.0,
-        "dy": 1.0
+        "dx": 0,
+        "dy": 1
       },
       {
         "kind": "click",
@@ -389,12 +389,16 @@
         "pointer": {
           "kind": "words",
           "words": [
-            "pain",
+            "skip",
+            "pane",
             "transitions",
-            "great",
-            "faster",
-            "jumps",
+            "second",
+            "curve",
+            "snappier",
             "though",
+            "small",
+            "jump",
+            "end",
             "animation"
           ]
         },
