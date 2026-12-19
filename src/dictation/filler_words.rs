@@ -6,6 +6,11 @@
 //! or ellipsis that comes with a filler goes with it, the spaces around it
 //! close up, and a capitalised filler that started a sentence hands its
 //! capital to the next word. Line breaks are kept.
+//!
+//! Russian and "auto" dictations lose Russian hesitation sounds instead
+//! (#4190): "э", "эээ", "эм", "хм", "ммм", "аа", and their hyphenated forms
+//! such as "э-э-э" or "м-м". Only these Cyrillic shapes go, so "а", "ну", and
+//! "мм" (millimetres) stay, and so does a word written in capitals.
 
 const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "ah"];
 
@@ -16,10 +21,60 @@ pub fn applies_to(language: &str) -> bool {
     language == "en"
 }
 
+/// Whether a dictation in `language` loses Russian hesitations: Russian, or
+/// "auto" and no language. The shapes are Cyrillic sounds, never English,
+/// German, or Portuguese words.
+fn russian_applies_to(language: &str) -> bool {
+    super::spoken_formatting::reads(language, "ru")
+}
+
 /// `transcript` without its filler words when the Labs switch is `enabled`
-/// and the dictation is English; `None` leaves the caller's text untouched.
+/// and the dictation is English, or without its Russian hesitations when it
+/// is Russian or "auto"; `None` leaves the caller's text untouched.
 pub fn strip_if(transcript: &str, language: &str, enabled: bool) -> Option<String> {
-    (enabled && applies_to(language)).then(|| apply(transcript))
+    if !enabled {
+        return None;
+    }
+    if applies_to(language) {
+        return Some(apply(transcript));
+    }
+    russian_applies_to(language).then(|| apply_matching(transcript, is_russian_hesitation))
+}
+
+/// Whether `word` is a Russian hesitation, lowercase or with only its first
+/// letter capitalised, hyphens between its letters ignored: э+ ("эээ"),
+/// э+м+ ("эм"), х+м+ ("хм"), а{2,} ("аа"), or м{3,} ("ммм"; "м-м" also
+/// counts, but a plain "мм" is millimetres).
+fn is_russian_hesitation(word: &[char]) -> bool {
+    let parts: Vec<&[char]> = word.split(|&c| c == '-').collect();
+    if parts.iter().any(|part| part.is_empty()) {
+        return false;
+    }
+    let hyphenated = parts.len() > 1;
+    let letters: Vec<char> = parts.concat();
+    let Some((&first, rest)) = letters.split_first() else {
+        return false;
+    };
+    if rest.iter().any(|c| !c.is_lowercase()) {
+        return false;
+    }
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in std::iter::once(first)
+        .flat_map(char::to_lowercase)
+        .chain(rest.iter().copied())
+    {
+        match runs.last_mut() {
+            Some((last, count)) if *last == c => *count += 1,
+            _ => runs.push((c, 1)),
+        }
+    }
+    let shape: String = runs.iter().map(|(c, _)| *c).collect();
+    match shape.as_str() {
+        "э" | "эм" | "хм" => true,
+        "а" => runs[0].1 >= 2,
+        "м" => runs[0].1 >= 3 || (hyphenated && runs[0].1 >= 2),
+        _ => false,
+    }
 }
 
 /// `transcript` without its filler words.
@@ -177,6 +232,45 @@ mod tests {
     use super::{applies_to, apply, strip_if};
 
     #[test]
+    fn russian_and_auto_dictations_lose_russian_hesitations() {
+        for language in ["ru", "ru-RU", "auto", ""] {
+            assert_eq!(
+                strip_if("Эээ, давай в среду.", language, true).as_deref(),
+                Some("Давай в среду."),
+                "{language:?}"
+            );
+        }
+        assert_eq!(strip_if("Эээ, давай в среду.", "ru", false), None);
+        assert_eq!(strip_if("Эээ, давай в среду.", "uk", true), None);
+        let strip = |text| strip_if(text, "ru", true).unwrap();
+        for (heard, written) in [
+            ("Я думаю, э-э-э, что да.", "Я думаю, что да."),
+            ("Мм-м... не знаю", "Не знаю"),
+            ("Хм, а может завтра?", "А может завтра?"),
+            ("Ну эм ладно", "Ну ладно"),
+            ("Ммм, ааа, пошли", "Пошли"),
+            ("А-а-а, понял.", "Понял."),
+            ("Первая строка.\nЭм вторая", "Первая строка.\nВторая"),
+        ] {
+            assert_eq!(strip(heard), written, "{heard}");
+        }
+        for said in [
+            "А потом мы ушли.",
+            "Длина 5 мм, а не 6.",
+            "Ну и ладно, эх.",
+            "Эмма и Эмиль",
+            "ЭМ-излучение и ЭЭГ",
+            "Um, it stays in Russian.",
+        ] {
+            assert_eq!(strip(said), said);
+        }
+        assert_eq!(
+            strip_if("Um, please send the draft.", "auto", true).as_deref(),
+            Some("Um, please send the draft.")
+        );
+    }
+
+    #[test]
     fn only_english_dictations_apply_the_filter() {
         assert!(applies_to("en"));
         for language in ["de", "pt", "auto", ""] {
@@ -194,13 +288,16 @@ mod tests {
 
     #[test]
     fn every_other_language_or_a_disabled_switch_keeps_the_words() {
-        for (transcript, language) in [
-            ("Er kommt um acht Uhr.", "de"),
-            ("Eu quero um café.", "pt"),
-            ("Um, please send the draft.", "auto"),
-            ("Um, please send the draft.", ""),
-        ] {
+        for (transcript, language) in [("Er kommt um acht Uhr.", "de"), ("Eu quero um café.", "pt")]
+        {
             assert_eq!(strip_if(transcript, language, true), None, "{language:?}");
+        }
+        for language in ["auto", ""] {
+            assert_eq!(
+                strip_if("Um, please send the draft.", language, true).as_deref(),
+                Some("Um, please send the draft."),
+                "{language:?}"
+            );
         }
         assert_eq!(strip_if("Um, please send the draft.", "en", false), None);
     }

@@ -6,7 +6,9 @@
 //! "auto" dictations only, so Italian or Portuguese "coma" (a coma) stays
 //! a word; "arroba" works in every language. Italian words ("virgola",
 //! "punto e virgola", "due punti", …; #4059) work in Italian and "auto"
-//! dictations only. Matching ignores case and
+//! dictations only, and Russian words ("запятая", "точка с запятой",
+//! "двоеточие", …; #4190) in Russian and "auto" dictations only. Matching
+//! ignores case and
 //! accents and needs word boundaries, so "commas" or "hashtags"
 //! stay as they are. The commas, periods, and spaces a model puts around a
 //! spoken symbol go with it.
@@ -59,10 +61,31 @@ const ITALIAN: &[(&[&str], char, Join)] = &[
     (&["cancelletto"], '#', Join::Next),
 ];
 
+/// The Russian words, read only in Russian and "auto" dictations. "ё" is
+/// matched as "е", so "подчёркивание" and "подчеркивание" both match.
+const RUSSIAN: &[(&[&str], char, Join)] = &[
+    (&["нижнее", "подчеркивание"], '_', Join::Both),
+    (&["дефис"], '-', Join::Both),
+    (&["точка", "с", "запятои"], ';', Join::Previous),
+    (&["запятая"], ',', Join::Previous),
+    (&["двоеточие"], ':', Join::Previous),
+];
+
+/// Which language-specific word lists a dictation reads.
+#[derive(Clone, Copy)]
+struct Languages {
+    spanish: bool,
+    italian: bool,
+    russian: bool,
+}
+
 /// `transcript`, dictated in `language`, with its spoken symbols applied.
 pub fn apply(transcript: &str, language: &str) -> String {
-    let spanish = reads(language, "es");
-    let italian = reads(language, "it");
+    let languages = Languages {
+        spanish: reads(language, "es"),
+        italian: reads(language, "it"),
+        russian: reads(language, "ru"),
+    };
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     // Where the last symbol written ends, so trimming never removes it.
@@ -70,8 +93,7 @@ pub fn apply(transcript: &str, language: &str) -> String {
     let mut index = 0;
     while index < chars.len() {
         let word_start = index == 0 || !chars[index - 1].is_alphanumeric();
-        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index, spanish, italian)
-        {
+        if word_start && let Some((symbol, join, end)) = symbol_at(&chars, index, languages) {
             index = emit(&mut out, &mut floor, symbol, join, &chars, end);
             continue;
         }
@@ -82,18 +104,15 @@ pub fn apply(transcript: &str, language: &str) -> String {
 }
 
 /// The symbol whose words start at `start`, and where they end.
-fn symbol_at(
-    chars: &[char],
-    start: usize,
-    spanish: bool,
-    italian: bool,
-) -> Option<(char, Join, usize)> {
-    let spanish = if spanish { SPANISH } else { &[] };
-    let italian = if italian { ITALIAN } else { &[] };
+fn symbol_at(chars: &[char], start: usize, languages: Languages) -> Option<(char, Join, usize)> {
+    let spanish = if languages.spanish { SPANISH } else { &[] };
+    let italian = if languages.italian { ITALIAN } else { &[] };
+    let russian = if languages.russian { RUSSIAN } else { &[] };
     SYMBOLS
         .iter()
         .chain(spanish)
         .chain(italian)
+        .chain(russian)
         .find_map(|(words, symbol, join)| {
             let mut position = start;
             for (number, word) in words.iter().enumerate() {
@@ -250,6 +269,30 @@ mod tests {
         }
         for language in ["en", "es", "pt-BR"] {
             assert_eq!(apply_in("hola virgola", language), "hola virgola");
+        }
+    }
+
+    #[test]
+    fn russian_words_are_read_only_in_russian_and_auto_dictations() {
+        for language in ["ru", "ru-RU", "auto", ""] {
+            let apply = |text| apply_in(text, language);
+            assert_eq!(apply("привет запятая как дела"), "привет, как дела");
+            assert_eq!(apply("Привет, Запятая, как дела."), "Привет, как дела.");
+            assert_eq!(apply("раз точка с запятой два"), "раз; два");
+            assert_eq!(apply("список двоеточие яблоки"), "список: яблоки");
+            assert_eq!(
+                apply("моя нижнее подчёркивание переменная"),
+                "моя_переменная"
+            );
+            assert_eq!(
+                apply("моя нижнее подчеркивание переменная"),
+                "моя_переменная"
+            );
+            assert_eq!(apply("кто дефис то"), "кто-то");
+            assert_eq!(apply("запятые и двоеточия"), "запятые и двоеточия");
+        }
+        for language in ["en", "uk", "it"] {
+            assert_eq!(apply_in("раз запятая два", language), "раз запятая два");
         }
     }
 
