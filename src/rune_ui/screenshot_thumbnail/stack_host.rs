@@ -41,13 +41,13 @@ impl Thumbnail {
     /// before it, flying in from where it was taken. Safe from any thread;
     /// waits for the decode.
     pub(crate) fn show(&self, taken: Taken) {
-        self.present(taken, None, None);
+        self.present(taken, None, None, false);
     }
 
     /// Shows the recording `taken`, from its first frame, as [`Self::show`]
     /// does a shot. Nothing talks over it: it already has its words.
     pub(crate) fn show_recording(&self, taken: Taken, recording: Recording) {
-        self.present(taken, Some(recording), None);
+        self.present(taken, Some(recording), None, false);
     }
 
     /// Brings back the card closed last, nearest the corner of the display
@@ -118,12 +118,28 @@ impl Thumbnail {
     }
 
     /// For Save off. The delivery guard's Drop releases this consumer.
-    #[allow(dead_code)]
     pub(crate) fn show_leased(&self, taken: Taken, recording: Option<Recording>, guard: Lease) {
-        self.present(taken, recording, Some(guard));
+        self.present(taken, recording, Some(guard), false);
     }
 
-    fn present(&self, taken: Taken, recording: Option<Recording>, lease: Option<Lease>) {
+    /// A durable recording card whose guard only keeps private sources alive.
+    /// Closing drops that guard, yet the durable movie card remains restorable.
+    pub(crate) fn show_recording_with_sources(
+        &self,
+        taken: Taken,
+        recording: Recording,
+        guard: Lease,
+    ) {
+        self.present(taken, Some(recording), Some(guard), true);
+    }
+
+    fn present(
+        &self,
+        taken: Taken,
+        recording: Option<Recording>,
+        lease: Option<Lease>,
+        restorable_lease: bool,
+    ) {
         let Taken {
             path,
             width,
@@ -158,7 +174,7 @@ impl Thumbnail {
                 recording,
             };
             let reduced = s.reduced.get() || system_reduced_motion();
-            s.insert(shot, capture, sharp, identity, lease);
+            s.insert_with(shot, capture, sharp, identity, lease, restorable_lease);
             if reduced {
                 s.land();
             }

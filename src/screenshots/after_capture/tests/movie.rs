@@ -27,6 +27,7 @@ fn movie_delivery_muxes_once_and_shares_one_id_across_all_consumers() {
         plan,
         &base.join("exports"),
         words(),
+        None,
         |path| {
             writes.set(writes.get() + 1);
             std::fs::write(path, b"movie")?;
@@ -141,6 +142,7 @@ fn movie_export_failure_keeps_private_temp_for_copy_card_and_editor() {
         plan,
         &broken,
         words(),
+        None,
         |path| {
             std::fs::write(path, b"movie")?;
             Ok(MovieWrite::default())
@@ -219,6 +221,7 @@ fn movie_mux_failure_signals_error_and_still_delivers_silent_export() {
         plan,
         &base.join("exports"),
         words(),
+        None,
         |path| {
             std::fs::write(path, b"silent movie")?;
             Ok(MovieWrite { mux_failed: true })
@@ -359,6 +362,7 @@ fn movie_poster_failure_does_not_block_copy_or_editor() {
         plan,
         &base.join("exports"),
         words(),
+        None,
         |path| {
             std::fs::write(path, b"movie")?;
             Ok(MovieWrite::default())
@@ -406,6 +410,7 @@ fn movie_copy_only_save_off_uses_temp_url_until_change_and_rejects_no_actions() 
         plan.clone(),
         &base.join("exports"),
         words(),
+        None,
         |path| {
             std::fs::write(path, b"movie")?;
             Ok(MovieWrite::default())
@@ -439,11 +444,425 @@ fn movie_copy_only_save_off_uses_temp_url_until_change_and_rejects_no_actions() 
         empty,
         &base.join("exports"),
         words(),
+        None,
         |_| panic!("must not write"),
         |_| panic!("must not probe"),
     )
     .unwrap_err();
     assert!(error.to_string().contains("no recording output is enabled"));
+    assert_eq!(temp_dirs(&store), 0);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn durable_export_still_gets_independent_source_lease_for_card_and_editor() {
+    let (store, base) = setup("movie-sources-export");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    presenter.lock().keep_editor_leases = true;
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    config.record_quick_access = true;
+    config.record_open_editor = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 900)),
+    )
+    .unwrap();
+    let export = report.export.clone().unwrap();
+    assert!(export.is_file());
+    assert!(!report.source_handoff_failed);
+    assert_eq!(
+        history.lock().recording_drafts.len(),
+        0,
+        "without durable legacy history, sources are never archived"
+    );
+    assert_eq!(
+        temp_dirs(&store),
+        1,
+        "only the independent source lease lives in private temporaries"
+    );
+    {
+        let state = presenter.lock();
+        let card = &state.cards[0];
+        assert!(card.lease.is_none(), "the export is not a temporary movie");
+        assert!(card.sources.is_some(), "card carries a source lease");
+        assert!(state.editors[0].sources, "auto-open carries a source lease");
+        assert_eq!(state.held_sources.len(), 1);
+    }
+    let found = lookup_registered(&export).expect("lookup by durable movie identity");
+    assert_eq!(found.files.len(), 2);
+    assert!(found.files.iter().any(|file| file.kind == SourceKind::Mic));
+    assert_eq!(
+        found
+            .files
+            .iter()
+            .filter(|file| file.kind == SourceKind::System)
+            .count(),
+        1
+    );
+    drop(found);
+
+    presenter.dismiss_cards();
+    assert_eq!(temp_dirs(&store), 1);
+    assert!(
+        lookup_registered(&export).is_some(),
+        "editor still holds the source lease"
+    );
+    presenter.release_held();
+    assert!(lookup_registered(&export).is_none());
+    assert_eq!(temp_dirs(&store), 0);
+    assert!(
+        export.is_file(),
+        "the user's exported movie stays untouched"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn temporary_sources_drop_before_the_clipboard_movie_hold() {
+    let (store, base) = setup("movie-sources-temp");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    presenter.lock().keep_editor_leases = true;
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_save_file = false;
+    config.record_copy_file = true;
+    config.record_quick_access = true;
+    config.record_open_editor = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 400)),
+    )
+    .unwrap();
+    assert!(report.export.is_none());
+    let backing = report.backing.clone().unwrap();
+    assert!(backing.starts_with(store.root()));
+    assert_eq!(
+        temp_dirs(&store),
+        2,
+        "movie lease plus independent source lease"
+    );
+    let sources = lookup_registered(&backing).expect("sources registered by movie identity");
+    let source_files: Vec<_> = sources.files.iter().map(|file| file.file.clone()).collect();
+    drop(sources);
+    drop(report);
+
+    presenter.dismiss_cards();
+    assert_eq!(temp_dirs(&store), 2, "editor still holds both leases");
+    presenter.release_held();
+    assert!(
+        backing.is_file(),
+        "clipboard still holds the movie temporary"
+    );
+    assert_eq!(
+        store.clipboard_hold_paths(),
+        vec![backing.clone()],
+        "clipboard only knows the movie lease"
+    );
+    assert!(
+        source_files.iter().all(|file| !file.exists()),
+        "clipboard hold does not extend raw source files"
+    );
+    assert!(lookup_registered(&backing).is_none());
+    assert_eq!(temp_dirs(&store), 1);
+    assert!(!store.reconcile_clipboard(&ClipboardSnapshot {
+        change_count: clipboard.change_count() + 1,
+        file_urls: Vec::new(),
+    }));
+    assert!(!backing.exists());
+    assert_eq!(temp_dirs(&store), 0);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn history_handoff_failure_reports_recovery_need_without_copying_privately() {
+    let (store, base) = setup("movie-sources-history-fail");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    history.lock().fail_recording = true;
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    let export = report.export.clone().unwrap();
+    assert!(report.source_handoff_failed);
+    assert_eq!(temp_dirs(&store), 0);
+    assert!(lookup_registered(&export).is_none());
+    assert!(export.is_file());
+    assert!(!report.all_failed());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn save_only_recording_makes_no_private_source_copy_without_history() {
+    let (store, base) = setup("movie-sources-none");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    let export = report.export.clone().unwrap();
+    assert!(!report.source_handoff_failed);
+    assert_eq!(temp_dirs(&store), 0);
+    assert!(lookup_registered(&export).is_none());
+    assert!(export.is_file());
+    assert_eq!(history.lock().legacy.len(), 1);
+    assert_eq!(
+        history.lock().recording_drafts.len(),
+        0,
+        "a recording with no legacy history receipt archives no audio"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn durable_history_receipt_links_archive_attempt_after_legacy_record() {
+    let (store, base) = setup("movie-sources-history-link");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    assert!(report.export.is_some());
+    assert!(!report.source_handoff_failed);
+    let state = history.lock();
+    assert_eq!(state.legacy.len(), 1);
+    assert_eq!(state.recording_drafts.len(), 1);
+    assert_eq!(state.recording_drafts[0].history_key, "legacy-test-1");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn temp_only_backing_never_archives_sources_even_with_receipt_mode() {
+    let (store, base) = setup("movie-sources-temp-only");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    let mut config = settings(&base);
+    config.record_save_file = false;
+    config.record_copy_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |_| panic!("copy-only needs no poster"),
+    )
+    .unwrap();
+    let backing = report.backing.clone().unwrap();
+    assert!(report.export.is_none());
+    assert!(backing.starts_with(store.root()));
+    assert!(!report.source_handoff_failed);
+    assert!(history.lock().legacy.is_empty());
+    assert!(history.lock().recording_drafts.is_empty());
+    assert!(lookup_registered(&backing).is_none());
+    assert_eq!(
+        temp_dirs(&store),
+        1,
+        "only the clipboard-held movie temporary exists; no raw source lease"
+    );
+    assert!(!store.reconcile_clipboard(&ClipboardSnapshot {
+        change_count: clipboard.change_count() + 1,
+        file_urls: Vec::new(),
+    }));
+    assert!(!backing.exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn failed_legacy_history_creation_does_not_archive_sources() {
+    let (store, base) = setup("movie-sources-history-create-fail");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    history.lock().fail_legacy_recording = true;
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    assert!(report.export.is_some());
+    assert!(!report.source_handoff_failed);
+    assert_eq!(history.lock().legacy.len(), 1);
+    assert!(history.lock().recording_drafts.is_empty());
+    assert_eq!(temp_dirs(&store), 0);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn failed_poster_never_archives_sources() {
+    let (store, base) = setup("movie-sources-poster-fail");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |_| anyhow::bail!("no poster"),
+    )
+    .unwrap();
+    assert!(report.export.is_some());
+    assert!(!report.source_handoff_failed);
+    assert!(history.lock().legacy.is_empty());
+    assert!(history.lock().recording_drafts.is_empty());
     assert_eq!(temp_dirs(&store), 0);
     let _ = std::fs::remove_dir_all(&base);
 }

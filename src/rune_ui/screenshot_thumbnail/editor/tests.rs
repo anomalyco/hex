@@ -1,5 +1,10 @@
 use super::*;
 
+// Use the same fixture media on the Linux golden runner and in Mac previews.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "recording/snapshots.rs"]
+mod recording_snapshots;
+
 pub(super) fn shot(size: [u32; 2], scale: f32) -> Shot {
     let [w, h] = size;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);

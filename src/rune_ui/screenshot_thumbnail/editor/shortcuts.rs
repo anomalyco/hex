@@ -1,9 +1,121 @@
-//! Single-letter shortcuts belong to the still canvas only.
+//! Route keyboard input to the active editor before handling legacy shortcuts.
 use rune::{Key, KeyEvent, Mods, Tx};
+use std::time::Duration;
 
-use super::{Editor, Tool};
+use super::{Editor, Tool, cancel_talking};
+
+pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.on {
+        return false;
+    }
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    if s.recording.is_some() && s.clip.is_some() {
+        return s.recording_key(key, tx);
+    }
+    tx.animated();
+    if s.command_key(key, tx) {
+        return true;
+    }
+    if let Some((_, typed)) = &mut s.typing {
+        match &key.key {
+            Key::Text(t) if !key.mods.cmd => typed.extend(t.chars().filter(|c| !c.is_control())),
+            Key::Backspace => {
+                typed.pop();
+            }
+            Key::Enter | Key::Escape => s.finish_typing(),
+            _ => return false,
+        }
+        return true;
+    }
+    if s.send.is_some() {
+        return s.send_key(key, tx);
+    }
+    if s.pick_shortcut(key, tx) {
+        return true;
+    }
+    if let (Key::Text(t), Some(clip)) = (&key.key, &mut s.clip)
+        && t == " "
+        && !key.mods.cmd
+    {
+        clip.toggle_play();
+        tx.wake_after(Duration::ZERO);
+        return true;
+    }
+    if matches!(key.key, Key::Backspace | Key::Delete) && s.selected_image.is_some() {
+        s.delete_selected_image();
+        return true;
+    }
+    if key.key == Key::Escape {
+        // Escape first cancels a dictation over the shot, then deselects any
+        // active image layer, before closing the panel.
+        if s.cancel_listening() {
+            cancel_talking();
+        } else if s.selected_image.take().is_some() {
+            s.image_drag = None;
+        } else {
+            s.close(tx);
+        }
+        return true;
+    }
+    false
+}
 
 impl Editor {
+    fn command_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if key.is_command('z') {
+            if key.mods.shift {
+                self.redo();
+            } else {
+                self.undo();
+            }
+        } else if key.is_command('v')
+            && self.typing.is_none()
+            && self.send.is_none()
+            && self.clip.is_none()
+        {
+            self.request_paste(tx);
+        } else if key.is_command('c') && self.typing.is_none() {
+            self.deliver(super::Out::Copy, tx);
+        } else if key.is_command('s') {
+            self.choose_save(tx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn send_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        use super::{Out, Sessions, matching};
+        let Some(list) = &mut self.send else {
+            return false;
+        };
+        match &key.key {
+            Key::Text(t) if !key.mods.cmd => {
+                list.query.extend(t.chars().filter(|c| !c.is_control()));
+                list.selected = 0;
+            }
+            Key::Backspace => {
+                list.query.pop();
+                list.selected = 0;
+            }
+            Key::Up => list.selected = list.selected.saturating_sub(1),
+            Key::Down | Key::Enter => {
+                let shown = match &list.sessions {
+                    Sessions::Ready(dests) => matching(dests, &list.query),
+                    _ => Vec::new(),
+                };
+                if key.key == Key::Down {
+                    list.selected = (list.selected + 1).min(shown.len().saturating_sub(1));
+                } else if let Some(dest) = shown.get(list.selected).copied().cloned() {
+                    self.deliver(Out::Send(dest), tx);
+                }
+            }
+            Key::Escape => self.send = None,
+            _ => return false,
+        }
+        true
+    }
+
     /// Called after text marks and session search have handled their keys.
     /// Leave focused Rune fields (including IME preedit) and drags alone.
     pub(super) fn pick_shortcut(&mut self, key: &KeyEvent, tx: &Tx) -> bool {
@@ -37,7 +149,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rune_ui::screenshot_thumbnail::editor::{SendList, Sessions, on_key, tests::shot};
+    use crate::rune_ui::screenshot_thumbnail::editor::{SendList, Sessions, tests::shot};
 
     fn press(editor: &mut Editor, text: &str, mods: Mods) -> bool {
         let event = KeyEvent {

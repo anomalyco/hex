@@ -11,6 +11,11 @@ use super::marks::{self, Mark, Rect};
 use super::view::mark_el;
 use super::{Dest, Editor, Out, Sessions, Shot};
 
+#[cfg(target_os = "macos")]
+mod movie;
+#[cfg(target_os = "macos")]
+pub(crate) use movie::{MovieEdit, TrackEdit};
+
 /// What a sent shot says in the session.
 #[cfg(target_os = "macos")]
 const SEND_TEXT: &str = "Screenshot";
@@ -315,6 +320,17 @@ pub(super) struct ClipExport {
     saved_movies: super::clip::SavedMovies,
     /// Where explicit Send persists user-visible exports; tests override it.
     pub(super) folder: Option<std::path::PathBuf>,
+    /// Opt-in v15 edit state; `None` keeps the legacy export path.
+    #[cfg(target_os = "macos")]
+    edits: Option<movie::MovieEdit>,
+}
+
+/// A movie written for Copy or Preview. A scratch export can be removed when
+/// its handoff fails; the source movie never can.
+#[cfg(target_os = "macos")]
+struct Written {
+    path: std::path::PathBuf,
+    scratch: bool,
 }
 
 impl ClipExport {
@@ -329,6 +345,8 @@ impl ClipExport {
             folder: None,
             sheet: super::clip::sheet(&clip.sheet_frames()),
             words: clip.words_in_trim(),
+            #[cfg(target_os = "macos")]
+            edits: None,
         }
     }
 
@@ -336,6 +354,11 @@ impl ClipExport {
     /// each edit state so a later Send reuses the newest Save.
     #[cfg(target_os = "macos")]
     fn remember_saved(&self, path: &std::path::Path) {
+        // Edited exports are not cached: a later Send publishes a fresh durable
+        // path instead of ever reusing a path from a different edit.
+        if self.edits.is_some() {
+            return;
+        }
         let mut saved = self
             .saved_movies
             .lock()
@@ -367,6 +390,9 @@ impl ClipExport {
         &self,
         progress: &mut dyn FnMut(f64),
     ) -> anyhow::Result<std::path::PathBuf> {
+        if self.edits.is_some() {
+            return self.sent_movie_edited(progress);
+        }
         let mut saved = self
             .saved_movies
             .lock()
@@ -423,12 +449,19 @@ impl ClipExport {
         use crate::screenshots::save;
         match out {
             Out::Copy => {
-                let movie = self.written(progress)?;
-                save::copy_saved(&movie, true)
+                let written = self.written(progress)?;
+                let result = save::copy_saved(&written.path, true);
+                if result.is_err() && written.scratch {
+                    let _ = std::fs::remove_file(&written.path);
+                }
+                result
             }
             Out::Save(path) => {
-                let result =
-                    super::clip::write_span(&self.movie, self.trim, self.shrink, path, progress);
+                anyhow::ensure!(
+                    !same_path(path, &self.movie),
+                    "the export cannot replace the source movie"
+                );
+                let result = self.write_to(path, progress);
                 if result.is_ok() {
                     self.remember_saved(path);
                 }
@@ -442,31 +475,90 @@ impl ClipExport {
                     .ok_or_else(|| anyhow::anyhow!("the recording has no frames"))?;
                 let sheet = save::write(&scratch(), &encode(*w, *h, rgba, 1.0)?)?;
                 let text = clip_text(&self.words, &movie, self.length_ms);
-                crate::capture_host::send_image(&dest.session, &text, &sheet)
+                let result = crate::capture_host::send_image(&dest.session, &text, &sheet);
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&sheet);
+                }
+                result
             }
             Out::Preview => {
-                let movie = self.written(progress)?;
-                crate::rune_ui::screenshot_thumbnail::files::open_in_preview_sync(&movie)
+                let written = self.written(progress)?;
+                let result = crate::rune_ui::screenshot_thumbnail::files::open_in_preview_sync(
+                    &written.path,
+                );
+                if result.is_err() && written.scratch {
+                    let _ = std::fs::remove_file(&written.path);
+                }
+                result
             }
         }
+    }
+
+    /// Writes the edited movie to `out` (a Save path or scratch output), after
+    /// any private temporary remix and before trim, quality and size.
+    #[cfg(target_os = "macos")]
+    fn write_to(&self, out: &std::path::Path, progress: &mut dyn FnMut(f64)) -> anyhow::Result<()> {
+        if self.edits.is_some() {
+            return self.write_edited(out, progress);
+        }
+        super::clip::write_span(&self.movie, self.trim, self.shrink, out, progress)
     }
 
     /// The movie to copy or preview: the recording itself when kept whole,
     /// else a scratch export beside the editor's other temporary files.
     #[cfg(target_os = "macos")]
-    fn written(&self, progress: &mut dyn FnMut(f64)) -> anyhow::Result<std::path::PathBuf> {
+    fn written(&self, progress: &mut dyn FnMut(f64)) -> anyhow::Result<Written> {
+        if self.edits.is_some() {
+            return self.written_edited(progress);
+        }
         if self.trim.is_none() && self.shrink.is_none() {
-            return Ok(self.movie.clone());
+            return Ok(Written {
+                path: self.movie.clone(),
+                scratch: false,
+            });
         }
         let movie = crate::screenshots::save::recording_path(&scratch());
         super::clip::write_span(&self.movie, self.trim, self.shrink, &movie, progress)?;
-        Ok(movie)
+        Ok(Written {
+            path: movie,
+            scratch: true,
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn deliver(&self, _: &Out, _: &mut dyn FnMut(f64)) -> anyhow::Result<()> {
         anyhow::bail!("recordings export on macOS only")
     }
+}
+
+/// Whether a chosen Save path names the source movie itself (including
+/// symlinked parent directories and hard links).
+#[cfg(target_os = "macos")]
+fn same_path(path: &std::path::Path, movie: &std::path::Path) -> bool {
+    if path == movie {
+        return true;
+    }
+    let resolve = |path: &std::path::Path| -> Option<std::path::PathBuf> {
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            return Some(resolved);
+        }
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+        let parent = std::fs::canonicalize(parent).ok()?;
+        Some(parent.join(path.file_name()?))
+    };
+    if let (Some(path), Some(movie)) = (resolve(path), resolve(movie))
+        && path == movie
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(path), Ok(movie)) = (std::fs::metadata(path), std::fs::metadata(movie)) {
+            return path.dev() == movie.dev() && path.ino() == movie.ino();
+        }
+    }
+    false
 }
 
 /// Scratch space for edited previews and clipboard copies.
