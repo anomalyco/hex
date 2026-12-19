@@ -740,6 +740,8 @@ fn parses_times_offsets_and_words() {
     assert_eq!(soundex("dax"), soundex("dack"));
     assert_ne!(soundex("dax"), soundex("max"));
     assert_eq!(fold("Café DAX"), "cafe dax");
+    // Non-ASCII still lowercases, then drops accents and compatibility forms.
+    assert_eq!(fold("ÉCOLE Ｋｅｙ ﬁle Ångström"), "ecole key file angstrom");
     assert_eq!(edit_distance("cron", "corn", 1), Some(1));
     assert_eq!(edit_distance("cron", "crane", 1), None);
 }
