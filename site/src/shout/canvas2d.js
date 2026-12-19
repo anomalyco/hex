@@ -27,6 +27,12 @@ const saiyanCol = (h) => {
 }
 const rgb = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`
 const mix3 = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t)
+// The brow's shape, a gentle taper (gpu.js has the same numbers as BROW_...): it is t thick (half of it, in head radii)
+// from its inner end to `from` of the way along, and from there eases down to `out` of that at its outer end.
+const BROW = { t: 0.047, from: 0.2, out: 0.6 }
+// The softbox's window (gpu.js has the same four): how far out its middle is (1 the head's edge), half its thickness,
+// where it is round the head (radians from straight up, toward the left) and half its length.
+const SHINE = [0.9, 0.034, 0.576, 0.24]
 
 // Each live shard's face, cut from the card atlas once into its own small canvas. Drawing a pre-cut
 // face is one drawImage; clipping the card to the shard outline every frame, twice for the motion blur,
@@ -496,16 +502,21 @@ export class Canvas2DRenderer {
     ctx.globalCompositeOperation = "source-over"
   }
 
+  // The head, as the WebGPU shader draws it (gpu.js, HEAD) as far as a 2D canvas goes: lacquer under the Meetings
+  // studio (a soft window upper left, a small light upper right, a rim on the side that faces the left), eyes set in sockets under
+  // lids of the same lacquer, and brows that are tubes standing off the forehead, with their shadows.
   drawHead(ctx, hd, look, saiyan = 0, time = 0) {
     if (hd.visible <= 0) return
     const R = hd.R
-    const a = hd.anger
+    const a = Math.max(0, Math.min(1, hd.anger))
+    const sy = Math.max(0, Math.min(1.35, saiyan))
     const m = Math.min(hd._fxMouth ?? hd.mouth, 1.3)
     const mwScale = hd._fxMouthW ?? hd.mouthW
     const gazeX = hd._fxGazeX ?? hd.gazeX
     const gazeY = hd._fxGazeY ?? hd.gazeY
-    const pupilScale = hd._fxPupil ?? 1
-    const dizzy = hd._fxDizzy ?? 0
+    const pupilScale = Math.max(0.35, Math.min(1.25, hd._fxPupil ?? 1))
+    const dizzy = Math.max(0, Math.min(1, hd._fxDizzy ?? 0))
+    const TAU = Math.PI * 2
     ctx.save()
     ctx.translate(hd.x, hd.y)
 
@@ -521,43 +532,296 @@ export class Canvas2DRenderer {
 
     ctx.rotate(hd.tilt)
     ctx.scale(hd.sx * R, hd.sy * R)
+    // Blurs and shadow offsets ignore the transform: they are in canvas pixels, so they stay where the studio is.
+    const px = R * this.dpr
+    const hot = Math.min(1, a * 0.45 + sy * 0.65)
+    const gold = Math.min(1, sy * 0.7)
+    const browCol = mix3([0.935, 0.935, 0.922], [1, 0.93, 0.65], gold)
+    const spec = mix3([0.95, 0.975, 1], mix3([1, 0.82, 0.76], [1, 0.94, 0.76], Math.min(1, sy)), hot)
 
+    // Lacquer: lifted out of black toward the upper left.
+    const bw = 0.8 + 0.08 * m
+    const bh = 1 + 0.1 * m
+    const bcy = 0.05 * m
     ctx.beginPath()
-    ctx.ellipse(0, 0.05 * m, 0.8 + 0.08 * m, 1 + 0.1 * m, 0, 0, Math.PI * 2)
-    ctx.fillStyle = "#0d0e12"
+    ctx.ellipse(0, bcy, bw, bh, 0, 0, TAU)
+    const body = ctx.createRadialGradient(-0.32, -0.45, 0.05, -0.12, -0.12, 1.3)
+    body.addColorStop(0, "#202228")
+    body.addColorStop(0.5, "#16171b")
+    body.addColorStop(1, "#0a0a0c")
+    ctx.fillStyle = body
     ctx.fill()
+    // The rim: light from behind the head, low on the left (the Meetings studio's). At rest it is one-sided: bright
+    // where the edge faces that light, falling to almost nothing on the far side. In the show's heat it is all round,
+    // as the fire's light is. It stays where the studio is when the head tips.
+    const rimC = saiyan > 0.25 ? [1, 0.88, 0.47] : [0.92, 0.94, 0.98]
+    const rc = Math.cos(-hd.tilt), rs = Math.sin(-hd.tilt), lx = -0.78 * rc - 0.15 * rs, ly = -0.78 * rs + 0.15 * rc
+    const rim = ctx.createLinearGradient(lx, ly, -lx, -ly)
+    const lit = Math.min(1, a + sy), far = saiyan > 0.25 ? 0.9 : 0.42
+    for (const [t, rest] of [[0, 0.9], [0.25, 0.55], [0.5, 0.28], [0.75, 0.085], [1, 0.03]]) rim.addColorStop(t, rgb(rimC, (rest + (0.9 + (far - 0.9) * t - rest) * lit) * look.rim))
     ctx.lineWidth = 0.035
-    ctx.strokeStyle = saiyan > 0.25 ? `rgba(255,225,120,${0.9 * look.rim})` : `rgba(245,245,248,${0.82 * look.rim})`
+    ctx.strokeStyle = rim
     ctx.stroke()
+    // The softbox's window, bent round the egg, and the small light that answers it.
+    ctx.save()
+    ctx.lineCap = "round"
+    ctx.shadowColor = rgb(spec, 0.6)
+    ctx.shadowBlur = 0.6 * SHINE[1] * px
+    ctx.strokeStyle = rgb(spec, 0.92)
+    ctx.lineWidth = 1.4 * SHINE[1]
+    const window0 = -Math.PI / 2 - SHINE[2] - hd.tilt + 0.02 / SHINE[0]
+    const reach = (SHINE[3] - 0.7 * SHINE[1]) / SHINE[0]
+    ctx.beginPath()
+    ctx.ellipse(0, bcy, bw * SHINE[0], bh * SHINE[0], 0, window0 - reach, window0 + reach)
+    ctx.stroke()
+    ctx.fillStyle = rgb(spec, 0.26)
+    ctx.beginPath()
+    ctx.ellipse(0.42, -0.66 + bcy, 0.063, 0.036, 0, 0, TAU)
+    ctx.fill()
+    ctx.restore()
 
     const fx = hd.faceX
     const fy = hd.faceY
+    const smile = hd.happy
+    const open = Math.max(0.04, Math.min(1, 1 - hd.blink))
+    const browLift = Math.max(0, Math.min(1, hd.browUp))
+    const erx = 0.148
+    const ery = 0.208 * (1 + 0.18 * Math.min(1, Math.max(0, (sy - 0.1) / 0.8)) + 0.08 * browLift)
+    const lidDown = hd.lid * 0.95 + (1 - open) * 1.65 + a * 0.26
+    const lowUp = hd.squint * 0.72 + (1 - open) * 0.55 + Math.max(0, smile) * 0.2
+    // How far the cheek is pushed up under the eye (a smile lifts it, a squint lifts it far): under the eye the
+    // socket's edge is the cheek's top, which is the white's lower edge (the same curve, a hairline under it).
+    const cheekUp = hd.squint * 0.72 + Math.max(0, smile) * 0.2
+    const STEPS = 16
+    const top = new Array(STEPS + 1)
+    const bot = new Array(STEPS + 1)
     for (const s of [-1, 1]) {
-      const ex = s * 0.27 + fx
+      const ex = s * 0.275 + fx
       const ey = -0.125 + fy
-      const open = Math.max(0.06, (1 - hd.blink - hd.lid * 0.5 - hd.squint * 0.45) * (1 + 0.18 * saiyan))
-      ctx.fillStyle = "#f7f7f5"
-      ctx.beginPath()
-      ctx.ellipse(ex, ey + 0.16 * (1 - Math.min(1, open)), 0.148, 0.208 * open, 0, 0, Math.PI * 2)
-      ctx.fill()
-      if (open > 0.22) {
-        const px = ex + gazeX * 0.06
-        const py = ey + gazeY * 0.07 + 0.14 * (1 - Math.min(1, open))
-        ctx.fillStyle = "#060608"
-        ctx.beginPath()
-        ctx.arc(px, py, 0.072 * pupilScale, 0, Math.PI * 2)
-        ctx.fill()
+      const browAng = -s * (a * 0.64 + hd.squint * 0.2 + sy * 0.14) + (s < 0 ? 0.24 : 0) * hd.asym
+      const slope = Math.tan(Math.max(-0.52, Math.min(0.52, browAng * 0.55))) * 0.65
+
+      // The opening between the lids, inside the socket.
+      let gap = 0
+      for (let i = 0; i <= STEPS; i++) {
+        const x = (-1 + (2 * i) / STEPS) * erx
+        const e = ery * Math.sqrt(Math.max(0, 1 - (x / erx) * (x / erx)))
+        top[i] = Math.max(-e, -ery + lidDown * ery + x * slope)
+        bot[i] = Math.max(top[i], Math.min(e, ery - lowUp * ery - x * x * 1.1))
+        gap = Math.max(gap, bot[i] - top[i])
       }
+      const edge = (ys, from = 0) => {
+        ctx.beginPath()
+        for (let i = from; i <= STEPS - from; i++) ctx.lineTo(ex + (-1 + (2 * i) / STEPS) * erx, ey + ys[i])
+      }
+
+      // The socket: the lacquer dips to meet the eye over it and at its sides. Under the eye there is no dip: its
+      // edge there is the cheek's top.
+      const cheekLine = (dy) => {
+        for (let i = 12; i >= -12; i--) {
+          const x = (i / 12) * 0.3
+          ctx.lineTo(ex + x, ey + ery * (1 - cheekUp) + 0.003 - x * x * 1.1 + dy)
+        }
+      }
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(ex - 0.3, ey - 0.45)
+      ctx.lineTo(ex + 0.3, ey - 0.45)
+      cheekLine(0)
+      ctx.closePath()
+      ctx.clip()
+      ctx.save()
+      ctx.translate(ex, ey)
+      ctx.scale(erx, ery)
+      const dip = ctx.createRadialGradient(0, 0, 0.96, 0, 0, 1.42)
+      dip.addColorStop(0, `rgba(0,0,0,${0.66 * (1 - 0.5 * hot)})`)
+      dip.addColorStop(1, "rgba(0,0,0,0)")
+      ctx.fillStyle = dip
+      ctx.fillRect(-1.45, -1.45, 2.9, 2.9)
+      ctx.restore()
+      ctx.restore()
+      // The socket's wall: bright along the wall that faces the light, under the eye and round its outer side, as on
+      // the Meetings head (0.020 outside the socket's edge). Under the eye it runs along the cheek's top.
+      const wallLight = ctx.createLinearGradient(ex - 0.56 * 0.21, ey - 0.78 * 0.21, ex + 0.56 * 0.21, ey + 0.78 * 0.21)
+      const wallC = mix3([0.3, 0.31, 0.345], spec, hot * 0.5)
+      wallLight.addColorStop(0.5, rgb(wallC, 0))
+      wallLight.addColorStop(1, rgb(wallC, 0.8 * (1 - 0.5 * hot)))
+      ctx.beginPath()
+      for (let i = 0; i <= 32; i++) {
+        const th = -0.65 + i * 0.1
+        const x = (erx + 0.02) * Math.cos(th)
+        ctx.lineTo(ex + x, ey + Math.min((ery + 0.02) * Math.sin(th), ery * (1 - cheekUp) + 0.023 - x * x * 1.1))
+      }
+      ctx.strokeStyle = wallLight
+      ctx.lineWidth = 0.018
+      ctx.stroke()
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(ex - 0.3, ey - 0.45)
+      ctx.lineTo(ex + 0.3, ey - 0.45)
+      cheekLine(0)
+      ctx.closePath()
+      ctx.clip()
+      // The lids: domes of the same lacquer.
+      ctx.beginPath()
+      ctx.ellipse(ex, ey, erx, ery, 0, 0, TAU)
+      ctx.fillStyle = "#131316"
+      ctx.fill()
+      ctx.restore()
+
+      if (gap > 0.004) {
+        ctx.save()
+        edge(top)
+        for (let i = STEPS; i >= 0; i--) ctx.lineTo(ex + (-1 + (2 * i) / STEPS) * erx, ey + bot[i])
+        ctx.closePath()
+        ctx.clip()
+        // The ball: white, falling off to a grey round its curve.
+        ctx.save()
+        ctx.translate(ex, ey)
+        ctx.scale(erx, ery)
+        const ball = ctx.createRadialGradient(-0.18, -0.22, 0.05, 0, 0, 1)
+        const white = mix3([0.97, 0.97, 0.965], [1, 0.95, 0.86], Math.min(1, a * 0.4 + sy * 0.6))
+        ball.addColorStop(0, rgb(white))
+        ball.addColorStop(0.82, rgb(white.map((v) => v * 0.97)))
+        ball.addColorStop(1, rgb(mix3([0.5, 0.52, 0.56], [0.62, 0.45, 0.28], hot)))
+        ctx.fillStyle = ball
+        ctx.fillRect(-1, -1, 2, 2)
+        ctx.restore()
+        // The upper lid's shadow on it.
+        ctx.strokeStyle = `rgba(0,0,0,${0.05 + 0.08 * Math.min(1, lidDown * 2)})`
+        for (const width of [0.11, 0.07, 0.035]) {
+          edge(top)
+          ctx.lineWidth = width
+          ctx.stroke()
+        }
+
+        const gx = ex + (gazeX * 0.062) * (1 - dizzy) + ((s > 0 ? hd._fxGooglyRX : hd._fxGooglyLX) ?? 0) * 0.075 * dizzy
+        const gy = ey + (gazeY * 0.072) * (1 - dizzy) + ((s > 0 ? hd._fxGooglyRY : hd._fxGooglyLY) ?? 0) * 0.075 * dizzy
+        const pr = 0.076 * pupilScale
+        const fury = Math.min(1, a * 0.85 + sy)
+        if (fury > 0.02) {
+          ctx.fillStyle = rgb(mix3([0.92, 0.18, 0.06], [1, 0.82, 0.22], Math.min(1, sy)), fury)
+          ctx.beginPath()
+          ctx.arc(gx, gy, pr + 0.016 * Math.min(1.2, a + sy), 0, TAU)
+          ctx.fill()
+        }
+        // The pupil: dark glass, a little of the room low in it.
+        const glass = ctx.createLinearGradient(0, gy - pr, 0, gy + pr)
+        glass.addColorStop(0, "#040405")
+        glass.addColorStop(1, "#1c2029")
+        ctx.fillStyle = glass
+        ctx.beginPath()
+        ctx.arc(gx, gy, pr, 0, TAU)
+        ctx.fill()
+        ctx.fillStyle = "#020203"
+        ctx.beginPath()
+        ctx.arc(gx, gy, pr * 0.56, 0, TAU)
+        ctx.fill()
+        // Two catchlights: the softbox's window, and a small round echo of it.
+        const hs = 0.076 * Math.max(0.7, pupilScale)
+        const slide = Math.max(0, Math.min(1, (lidDown - 0.4) / 0.55))
+        ctx.fillStyle = "#fff"
+        ctx.beginPath()
+        ctx.ellipse(gx - 0.34 * pr, gy + (-0.35 + 0.47 * slide * slide * (3 - 2 * slide)) * pr, 0.27 * hs, 0.17 * hs, -0.55, 0, TAU)
+        ctx.fill()
+        ctx.fillStyle = "rgba(219,230,245,0.8)"
+        ctx.beginPath()
+        ctx.arc(gx + 0.36 * pr, gy + 0.38 * pr, 0.125 * hs, 0, TAU)
+        ctx.fill()
+        ctx.restore()
+      }
+      // The lids' own fine edges: light along the upper one, a little along the lower.
+      ctx.lineWidth = 0.013
+      ctx.strokeStyle = rgb(mix3([0.3, 0.305, 0.33], spec, hot * 0.6), 0.85)
+      edge(top, 1)
+      ctx.stroke()
+      if (gap > 0.004) {
+        ctx.strokeStyle = rgb(mix3([0.3, 0.305, 0.33], spec, hot * 0.6), 0.5)
+        edge(bot, 1)
+        ctx.stroke()
+      }
+
+      // The brow: one smooth stroke standing off the forehead, with its shadow on the skin below it. Its centre
+      // line is a single arc (from its inner end over its crest to its outer end); each end is a half circle as
+      // thick as the brow is there, and nowhere is it thinner than that.
+      const arch = Math.max(0.05, Math.min(0.24, 0.12 + 0.08 * browLift - 0.07 * a))
+      const L = 0.146
+      const T = BROW.t
+      const by = -0.43 - hd.browUp * 0.085 + a * 0.055 + (s < 0 ? -0.055 : 0) * hd.asym - sy * 0.02 + arch * L * 0.6
+      const ease = (k) => { k = Math.max(0, Math.min(1, k)); return k * k * (3 - 2 * k) }
+      // (Along it, t from 0 at the inner end to 1 at the outer: the point, the downward normal, the half thickness.)
+      const at = (t) => {
+        const u = 1 - t
+        const x = -L * u * u + 0.2 * L * u * t + L * t * t
+        const y = -4 * arch * L * u * t
+        const tx = 2.2 * L * u + 1.8 * L * t
+        const ty = -4 * arch * L * (u - t)
+        const len = Math.hypot(tx, ty)
+        return [x, y, -ty / len, tx / len, T * (1 + (BROW.out - 1) * ease((t - BROW.from) / (1 - BROW.from)))]
+      }
+      ctx.save()
+      // (Along the brow to its outer end, and across it, downward.)
+      ctx.transform(s * Math.cos(browAng), s * Math.sin(browAng), -Math.sin(browAng), Math.cos(browAng), s * 0.275 + fx, by + fy)
+      const tube = () => {
+        ctx.beginPath()
+        for (let i = 0; i <= 20; i++) {
+          const [x, y, nx, ny, w] = at(i / 20)
+          ctx.lineTo(x - nx * w, y - ny * w)
+        }
+        const [x1, y1, nx1, ny1, w1] = at(1)
+        const a1 = Math.atan2(ny1, nx1)
+        ctx.arc(x1, y1, w1, a1 - Math.PI, a1, false)
+        for (let i = 20; i >= 0; i--) {
+          const [x, y, nx, ny, w] = at(i / 20)
+          ctx.lineTo(x + nx * w, y + ny * w)
+        }
+        const [x0, y0, nx0, ny0, w0] = at(0)
+        const a0 = Math.atan2(ny0, nx0)
+        ctx.arc(x0, y0, w0, a0, a0 + Math.PI, false)
+        ctx.closePath()
+      }
+      const lit = ctx.createLinearGradient(0, -arch * L - T, 0, T)
+      lit.addColorStop(0, rgb(browCol.map((v) => Math.min(1, v * 1.04))))
+      lit.addColorStop(0.55, rgb(browCol.map((v) => v * 0.94)))
+      lit.addColorStop(1, rgb(browCol.map((v) => v * (0.5 + 0.3 * Math.min(1, sy)))))
+      ctx.fillStyle = lit
+      ctx.shadowColor = `rgba(0,0,0,${0.7 * (1 - 0.8 * hot)})`
+      ctx.shadowBlur = 0.03 * px
+      ctx.shadowOffsetX = 0.019 * px
+      ctx.shadowOffsetY = 0.046 * px
+      tube()
+      ctx.fill()
+      ctx.shadowColor = "transparent"
+      ctx.strokeStyle = "rgba(255,255,255,0.35)"
+      ctx.lineWidth = T * 0.26
+      ctx.lineCap = "round"
+      ctx.beginPath()
+      for (let i = 3; i <= 17; i++) {
+        const [x, y, nx, ny, w] = at(i / 20)
+        ctx.lineTo(x - nx * w * 0.45, y - ny * w * 0.45)
+      }
+      ctx.stroke()
+      ctx.restore()
     }
+
     const my = 0.31 + 0.18 * m + fy * 0.92
     const mw = (0.16 + 0.24 * m) * mwScale
     const mh = 0.28 * m
     if (m < 0.025) {
-      ctx.strokeStyle = "#f7f7f5"
+      // Closed: a white line set into the lacquer, and the light caught along the lower lip under it.
+      const curve = (dy) => {
+        ctx.beginPath()
+        ctx.moveTo(-mw + fx, my - hd.happy * 0.04 + dy)
+        ctx.quadraticCurveTo(fx, my + hd.happy * 0.07 + dy, mw + fx, my - hd.happy * 0.04 + dy)
+      }
+      ctx.lineCap = "butt"
+      ctx.strokeStyle = rgb(mix3([0.4, 0.41, 0.44], spec, hot * 0.5), 0.8)
+      ctx.lineWidth = 0.012
+      curve(0.03)
+      ctx.stroke()
+      ctx.strokeStyle = rgb([0.935, 0.935, 0.922])
       ctx.lineWidth = 0.032
-      ctx.beginPath()
-      ctx.moveTo(-mw + fx, my - hd.happy * 0.04)
-      ctx.quadraticCurveTo(fx, my + hd.happy * 0.07, mw + fx, my - hd.happy * 0.04)
+      curve(0)
       ctx.stroke()
     } else {
       ctx.beginPath()

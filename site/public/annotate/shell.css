@@ -1,0 +1,70 @@
+/* Hex Annotate in the shared Hex shell: the page keeps its own demo, guide and footer; this stylesheet gives it the
+   site's top row (the Hex lockup at the top left, the Dictation / Meetings / Annotate switch in the top centre, the
+   GitHub mark at the top right: the navigation kit and the site's switch.css place and animate them), puts the
+   demo's own controls from its top row round them, and hides the parts of that row the shell now carries (the
+   "Hex / Annotate" mark, the GitHub text link and the "How it works" link: the guide stays via Skip the demo). */
+
+/* The page changes into the other two softly, as they do into each other (switch.css has what moves). */
+@view-transition { navigation: auto; }
+
+/* The switch: the site's platform-tab box, as the Meetings page has it (its type is the site's: Inter at 0.85rem,
+   no tracking, whatever Kit's page sets on its root). */
+.install__os { position: relative; display: inline-grid; max-width: 100%; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid rgba(227, 236, 255, 0.1059); border-radius: 0.8rem; font-family: "Inter Variable", Inter, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; letter-spacing: normal; line-height: normal; }
+.install__os a { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.5rem 0.95rem; border: 0; border-radius: 0.55rem; color: #9b9da3; background: transparent; font: inherit; font-size: 0.85rem; font-weight: 540; text-decoration: none; cursor: pointer; transition: color 160ms ease, background-color 160ms ease; }
+.install__os a:hover, .install__os a[aria-current="page"] { color: #f2f2ef; }
+.install__os a:focus-visible { outline: 2px solid #f2f2ef; outline-offset: 2px; }
+.section-switch { position: fixed; z-index: 41; top: 37.5px; left: 50%; transform: translate(-50%, -50%); transition: opacity 160ms ease, visibility 0s; }
+.install__os.section-switch { width: max-content; max-width: calc(100vw - 32px); }
+/* The ground that comes in behind the row on scroll is this page's own colour. */
+.anomaly-nav { --anomaly-ground: #101011; --anomaly-ground-tint: 84%; }
+html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
+.hex-shell { color: #f2f2ef; }
+/* Kit's page draws every SVG that has no width as a line icon (page.css, svg:not([width]): no fill and a 1.8 px round
+   stroke in the text colour). The shell's marks are filled shapes: with that stroke the GitHub mark was 0.9 px fatter
+   all round and cut flat by its own 20 px box, and the lockup's letters were heavier. The SVG defaults again, for
+   the shell's marks and the logo's menu (their own fills and strokes are on their shapes and stay). */
+html .hex-shell svg, html .anomaly-menu svg, html .anomaly-brand-menu svg { fill: #000; stroke: none; stroke-width: 1px; stroke-linecap: butt; stroke-linejoin: miter; }
+
+/* Kit's top row. It keeps its height (his layout under it reckons with it) and all its parts (his script uses
+   them); they stand round the shell's parts, on the shell's centre line (37.5 px from the top; 28 px on a phone). */
+#studio .top { width: 100%; max-width: none; }
+#studio .top .mark, #studio .top .links a[href^="https:"] { display: none; }
+#studio .top .links { display: contents; }
+/* The mute button: where the Dictation page's mute button is, left of the GitHub mark (its 44 px box ends where the
+   mark's touch area starts, 10 px before the mark). */
+#studio .top #sound { position: absolute; top: 37.5px; right: 57.5px; margin: 0; translate: 0 -50%; color: #bdbdc0; }
+/* "How it works" is not in the top row, at any width (the owner, 14 December). The link stays in Kit's markup, not
+   shown and out of the tab order, because his script rewrites its words in one of the demo's looks; the section it
+   went to is where it was, under the demo, and "Skip the demo" still goes to it. */
+#studio .top .links a[href="#mx-how"] { display: none; }
+/* Undo, redo and reset (they come after an edit): after the lockup. */
+#studio .top .revisions { position: absolute; top: 37.5px; left: 122px; margin: 0; translate: 0 -50%; }
+/* The recorder (while the demo records) takes the switch's place, and the switch waits. */
+#studio .top .recorder { top: 37.5px; }
+body:has(#recorder:not([hidden])) .section-switch { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 160ms ease, visibility 0s 160ms; }
+
+/* Narrower than 900 px there is no room after the lockup: undo, redo and reset stand under it. */
+@media (max-width: 56.24rem) {
+  #studio .top .revisions { top: 82px; left: 14px; }
+}
+
+/* 640 px and narrower: the shell's row is 16 px from the top and its centre line 28 px (the kit and switch.css). */
+@media (max-width: 40rem) {
+  /* (The mute button's touch area is 40 px here, as the Dictation page's is.) */
+  #studio .top #sound { top: 28px; right: 46px; width: 40px; height: 40px; }
+  #studio .top .revisions { top: 67px; left: 6px; }
+  #studio .top .revisions .ib { height: 36px; }
+  #studio .top .recorder { top: 28px; }
+}
+
+/* 435 px and narrower: Kit's recorder stands at the left of his row, where his mark was hidden while it records. The
+   shell's lockup stays, so the recorder starts 12 px after it (the lockup is its mark alone at 340 px and narrower). */
+@media (max-width: 435px) {
+  #studio .top #recorder { left: 89.8px; }
+}
+
+@media (max-width: 21.25rem) {
+  #studio .top #recorder { left: 48.8px; }
+}
+
+@media (prefers-reduced-motion: reduce) { .section-switch, .install__os a { transition: none; } }

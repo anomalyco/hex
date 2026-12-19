@@ -214,6 +214,6 @@ ${releases.map(renderRelease).join("\n")}
       imageAlt: `Hex: ${CARD.title}. ${CARD.line}`,
     },
     body,
-    { crumb: { href: CHANGELOG_PATH, label: "Changelog" }, style: STYLE },
+    { style: STYLE },
   )
 }

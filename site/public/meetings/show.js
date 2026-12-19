@@ -48,12 +48,13 @@ export const MEETING = 'q4-sync'
 // bottom right); pan follows the tile. Me is slot 4, in a short tile of his own beneath them.
 // shape: the head's half width and height; taper: how much wider its crown is than its jaw (negative: a heavy jaw);
 // hat: 0 none, 1 a knitted beanie, 2 a top-knot and a headset.
+// neutral: 1 for a head in the neutral studio (white whites, a cool rim, the page's warm grade taken out): the hero's.
 export const CAST = {
   lead: { slot: 0, name: 'Marcus', role: 'Lead', pan: -0.65, rim: [1.0, 0.60, 0.26], rimAngle: -0.35, seed: 1.7, spacing: 0.268, eye: 0.90, eyeL: 0.0, weight: 1.36, glasses: 0, shape: [0.94, 0.955], taper: -0.07, hat: 0, lid: 0.03 },
   eng: { slot: 1, name: 'Maya', role: 'Staff Eng', pan: 0.65, rim: [0.50, 0.74, 1.0], rimAngle: -0.12, seed: 7.9, spacing: 0.296, eye: 0.97, eyeL: -0.05, weight: 0.80, glasses: 1, shape: [0.80, 1.05], taper: 0.17, hat: 0, lid: 0.07 },
   ops: { slot: 2, name: 'Priya', role: 'Ops', pan: -0.22, rim: [1.0, 0.46, 0.64], rimAngle: 2.75, seed: 3.3, spacing: 0.286, eye: 0.93, eyeL: 0.04, weight: 0.92, glasses: 0, shape: [0.815, 1.075], taper: 0.10, hat: 2, lid: 0.10 },
   dev: { slot: 3, name: 'David', role: 'Design', pan: 0.22, rim: [0.72, 0.56, 1.0], rimAngle: 0.25, seed: 5.6, spacing: 0.335, eye: 1.13, eyeL: 0.06, weight: 0.96, glasses: 0, shape: [0.965, 0.925], taper: 0.05, hat: 1, lid: 0.0 },
-  me: { slot: 4, name: 'Me', role: 'you', pan: 0, rim: [1.0, 0.93, 0.78], rimAngle: 2.95, seed: 4.2, spacing: 0.292, eye: 1.02, eyeL: 0.0, weight: 1.0, glasses: 0, shape: [0.86, 1.0], taper: 0.16, hat: 0, lid: 0.0 },
+  me: { slot: 4, name: 'Me', role: 'you', pan: 0, rim: [0.92, 0.94, 0.98], neutral: 1, rimAngle: 2.95, seed: 4.2, spacing: 0.292, eye: 1.02, eyeL: 0.0, weight: 1.0, glasses: 0, shape: [0.86, 1.0], taper: 0.16, hat: 0, lid: 0.0 },
 }
 export const WHO = ['lead', 'eng', 'ops', 'dev', 'me']
 export const ME = 4

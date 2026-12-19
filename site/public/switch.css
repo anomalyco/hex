@@ -1,0 +1,571 @@
+/* The change between Dictation (/hex/), Meetings (/hex/meetings/) and Annotate (/hex/annotate/): three documents,
+   one soft change in place. All three pages link this file (index.html; src/meetings-page.ts and the Annotate page
+   add it at build), so the switch rules below cannot drift between them. It is a real navigation: without view
+   transitions the pages change at once, as before.
+
+   What happens, in about 400 ms:
+   - the header (the lockup and the GitHub mark) holds still: the old page's picture of it stays up until the
+     end, so nothing in it flickers while the new page's marks load;
+   - the switch's frame cross-fades its three labels and its pill slides to the active tab (the switch's place and
+     size on a phone are below, with the pill's: one set of rules for all three pages);
+   - the head: the old one goes quickly (and shrinks a hair), the new one comes in behind it (from a hair larger), so
+     the two outlines are never both there at strength (Dictation and Meetings; Annotate has its own page);
+   - the headline, then the paragraph, then what is under it: the old fades out (140 ms), the new fades in 80 ms
+     later (260 ms) and rises 7 px, each block 40 ms after the one above it;
+   - the Dictation and Meetings ground is #070707 and does not change. */
+
+@view-transition {
+  navigation: auto;
+}
+
+/* The first screen: one rule for every window, and the lengths both pages share in it.
+   --screen       the window's height as it shows (a phone's with its bars up).
+   --hero-foot    the room under the first screen's last thing; with the next section's 1.5rem it is the section gap
+                  (56 px on a phone, 96 px on a wide window).
+   --peek         how much of the first screen is the home page's install panel's. On a phone: nothing on a window
+                  640 px high or shorter, 40 px (its tabs) at 667 px, and all of it (its tabs, two rows and the room
+                  under them) from about 770 px. A wider window needs less height over the panel (the key is in the
+                  line, the paragraph is two lines), so there the panel starts to show sooner (--peek-from: from
+                  640 px on a phone down to 480 px at 1467 px wide).
+   --hero-spare   about how much height is then left over what stands over the panel (the header, the head's room,
+                  and the line and the paragraph with the least gaps: longer on a narrow window, where the key
+                  stands over the words and the paragraph takes three lines).
+   --head-room    THE HEAD'S SIZE, one length for both pages' heads (the home page's row for its head is 0.625 of
+                  it and its head's ink 0.5625 of it; the Meetings head is drawn as tall). It is as large as both
+                  first screens have room for: 58 % of the window's width at most (15rem on a phone), and no
+                  more than leaves the clear space over the head, the home page's whole install panel and the
+                  Meetings page's button on the first screen (--head-fit, below). On a window too short for that
+                  it is what it was (46.5 % of the height) less what the clear space over it takes
+                  (--head-floor), so the panel shows as much as it did. Never under 13rem, never over 29rem.
+   --head-clear   the least clear space between the foot of the Dictation / Meetings switch and the head's ink:
+                  5 % of the window's height, 32 px at least (a window 640 px high and shorter), 48 px at most
+                  (960 px and taller). --switch-foot is where the switch ends, from the window's top (it is
+                  lower on a wide window than on a phone, where it is in the top row).
+   --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of the spare height,
+                  and never less than the clear space asks (--hero-top-least). Both pages' heads start there,
+                  so they stand at one place across the switch. (src/styles.css shares out the rest of the
+                  spare height exactly, between the gaps under the head.)
+   --hero-air     the most the gap under the head may take (on the home page, with the gap between the key and the
+                  words where the key stands over them): it stops growing there, and on a taller window what
+                  follows comes directly. 36 px on a wide window (what a desktop has at 1304 x 871), more as the
+                  window narrows, up to 128 px on a phone (480 px and narrower). */
+:root {
+  --screen: 100vh;
+  --hero-foot: clamp(2rem, 1rem + 4vw, 4.5rem);
+  --peek-from: clamp(480px, 700px - 15vw, 640px);
+  --peek: clamp(0px, (var(--screen) - var(--peek-from)) * 1.5, 10rem + var(--hero-foot));
+  /* From the foot of the header to where the home page's panel is to start, and that less the rule's own reckoning
+     of what stands under the head (which --hero-top is three tenths of, once the head's row is off it). */
+  --hero-reach: calc(var(--screen) - var(--peek) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  --hero-rest: calc(var(--hero-reach) - clamp(13rem, 20rem - 9vw, 18rem));
+  /* The home page's headline (its size, and the key's unit) and the step from its paragraph to its panel; what
+     stands under the head there at its least (the hero's half rem, the key in the line, the line's foot, the
+     paragraph's two lines, the step), and on the Meetings page (a rem, the headline's two lines, the paragraph's
+     two, the button and its room, the foot). */
+  --line-f: clamp(2.65rem, 6.5vw, 5.5rem);
+  --line-k: clamp(0.75rem, calc(var(--line-f) / 5.5), 1rem);
+  --hero-step: clamp(2rem, 1.2rem + 2.1vw, 3rem);
+  --head-under: calc(
+    0.5rem + var(--line-k) * 6.875 + max(0.25rem, calc(var(--line-f) * 0.963 - var(--line-k) * 3.4375)) +
+      clamp(1rem, 1.45vw, 1.12rem) * 3.3 + var(--hero-step)
+  );
+  --head-under-meetings: calc(
+    1rem + clamp(2.3rem, 6.2vw, 4.6rem) * 1.96 + 1.15rem + clamp(1rem, 1.65vw, 1.18rem) * 2 * var(--meet-lines, 2) + 5.15rem +
+      max(3rem, var(--hero-foot))
+  );
+  /* The clear space over the head: the head's ink starts no nearer the switch's foot than --head-clear, so its
+     top is at least --hero-top-least under the header's foot. (The ink starts 2 px over the box's reckoned top.) */
+  --switch-foot: 58.5px;
+  --head-clear: clamp(2rem, 5vh, 3rem);
+  --hero-top-least: max(0.5rem, var(--switch-foot) + var(--head-clear) + 2px - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  /* The most the head's room can be with everything under it in its place: on the home page, the whole install
+     panel and the room under it on the first screen (--hero-whole: where the panel then starts); on the Meetings
+     page, the button and its foot in the stage. Under the header there is the head's top, the head's row, and
+     half a rem of air. The head's top goes up as the head grows (--hero-top), so each page gives two lines: one
+     where the top is at its least, one where there is spare height over the head. (The Meetings head's box, from
+     its ink's top to its foot, is 0.595 of the room.) */
+  --hero-whole: calc(var(--screen) - 10rem - var(--hero-foot) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  --head-fit: min(
+    (var(--hero-whole) - var(--head-under) - var(--hero-top-least) - 0.5rem) / 0.625,
+    (var(--hero-whole) - var(--head-under) - 1rem - var(--hero-rest) * 0.3) / 0.4375,
+    (max(34rem, var(--screen)) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-under-meetings) - var(--hero-top-least) - 0.5rem) / 0.595,
+    (max(34rem, var(--screen)) - clamp(1.5rem, 4vh, 2.75rem) - 2rem - var(--head-under-meetings) - 1rem - var(--hero-rest) * 0.3) / 0.4075
+  );
+  /* Where that is less than the head was (a window too short for the whole panel): the head as it was (--head-was:
+     46.5 % of the height, within the width's most), less what the clear space over it now takes from its row;
+     what is under it stays where it was. */
+  --head-wide: max(58vw, 15rem);
+  --head-was: min(var(--head-wide), 46.5vh);
+  --head-floor: calc(
+    var(--head-was) - max(0px, var(--hero-top-least) - 0.5rem - max(0px, var(--hero-rest) - var(--head-was) * 0.625) * 0.3) / 0.625
+  );
+  /* The size of the original Meetings head (the one on dev before this refresh): its box was clamp(9rem, min(30vw, 34vh), 19rem)
+     wide and its ink 0.9445 of that high: 280 px at 1304 x 871, 246 at 1366 x 768, 286 at 1440 x 900, 136 on a phone. Both heads
+     now match it. This head's ink is 0.5625 of the room, so its room is the box's 1.679. It is never smaller than the room above
+     (so a tablet or phone, where this page's head is already larger, keeps its size) and not held to what fits: what is under the
+     head moves down. */
+  --head-original: calc(clamp(9rem, min(30vw, 34vh), 19rem) * 1.679);
+  --head-room: max(clamp(13rem, max(var(--head-floor), min(var(--head-wide), var(--head-fit))), 29rem), var(--head-original));
+  --hero-spare: max(0px, var(--hero-rest) - var(--head-room) * 0.625);
+  --hero-top: max(var(--hero-top-least), 0.5rem + var(--hero-spare) * 0.3);
+  --hero-air: clamp(2.25rem, 20rem - 40vw, 8rem);
+  /* The Dictation headline's line box in its inline-key layout (src/styles.css): where its copy starts, how much
+     height the first screen gives the copy, and how far the copy's flexible lead pushes the line down (up to
+     --hero-air). --line-content mirrors .hero__copy's --copy-content there (the line, its foot and a two-line
+     paragraph); where the paragraph takes three lines (39rem and narrower) --line-extra adds the third.
+     --hero-cap-top is the visible top of the Dictation headline's first-line capitals ("S" of "Speak."): the line
+     box's top, plus the key's 3.4375 units to the line's middle, less 0.373 em of the headline's type. The Meetings
+     headline puts its own first-line cap top there (0.115 of its type under its line box's top, in its 0.98 line),
+     so the two headlines sit on one cap line wherever the key is in the line. */
+  --hero-copy-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + var(--head-room) * 0.625 + 0.5rem);
+  --line-content: calc(
+    var(--line-k) * 6.875 + max(0.25rem, calc(var(--line-f) * 0.963 - var(--line-k) * 3.4375)) +
+      clamp(1rem, 1.45vw, 1.12rem) * 3.3
+  );
+  --line-extra: 0px;
+  --hero-line-top: calc(
+    var(--hero-copy-top) + max(0px, min(var(--screen) - var(--peek) - var(--hero-step) - var(--hero-copy-top),
+      var(--line-content) + var(--hero-air)) - var(--line-content) - var(--line-extra))
+  );
+  --hero-cap-top: calc(var(--hero-line-top) + var(--line-k) * 3.4375 - var(--line-f) * 0.373);
+  --meet-cap: calc(clamp(2.3rem, 6.2vw, 4.6rem) * 0.115);
+  --meet-h1-top: calc(var(--hero-cap-top) - var(--meet-cap));
+}
+
+@supports (height: 1svh) {
+  :root {
+    --screen: 100svh;
+  }
+}
+
+/* (A short wide window: the home page's headline is smaller. A phone: its key stands over the words and its
+   paragraph takes three lines; the Meetings paragraph takes three too.) */
+@media (max-height: 46rem) and (min-width: 40rem) {
+  :root {
+    --line-f: clamp(2.65rem, 6.5vw, 3.4rem);
+  }
+}
+
+@media (max-width: 39rem) {
+  :root {
+    --line-extra: 1.35rem;
+  }
+}
+
+@media (max-width: 30rem) {
+  :root {
+    --head-under: calc(0.5rem + 0.9rem * 6.875 + 0.625rem + 2.65rem * 1.504 + 4.65rem + var(--hero-step));
+  }
+}
+
+@media (max-width: 25rem) {
+  :root {
+    --meet-lines: 3;
+  }
+}
+
+/* (Where the switch ends: in the top row at 640 px and narrower, and smaller at 430 px and narrower; its rules are
+   below.) */
+@media (max-width: 40rem) {
+  :root {
+    --switch-foot: 46.5px;
+  }
+}
+
+@media (max-width: 26.875rem) {
+  :root {
+    --switch-foot: 43px;
+  }
+}
+
+/* The Meetings page (its stage is one window high): its head is the Dictation head's size (--head-room) and starts
+   where the Dictation head starts. Where the Dictation key is in the line, the spacer before its headline puts the
+   first-line cap top on --hero-cap-top; on a phone the spacer takes the spare height between head and headline, up to
+   --hero-air. Its headline, its paragraph and its button keep their own steps, and what is spare beyond that is under
+   the button, at the stage's foot. (Its own style.css puts the headline by the Dictation headline's old place, which
+   this replaces.) */
+html main#page.page {
+  --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + 1px);
+  /* (Its head's box is 0.664 of the Dictation head's box wide: then the two heads' ink is one height, to a
+     pixel or two; the pixel over this is its rim's glow.) */
+  --d-room: var(--head-room);
+  --bean: calc(var(--head-room) * 0.9 * 0.664);
+}
+
+html #page > .hero {
+  padding-bottom: max(3rem, var(--hero-foot));
+}
+
+html #page > .hero > .hero__bean {
+  margin-bottom: 0;
+}
+
+html #page > .hero::before {
+  /* The Meetings headline's first-line cap top stands level with the Dictation headline's (--hero-cap-top): the
+     spacer takes the height that puts the h1 there, between the head and the headline. (On a phone, where the key
+     stands over the words, it keeps its flexible share, above.) */
+  flex: 0 0 auto;
+  height: calc(var(--meet-h1-top) - (var(--d-ink-top) + var(--bean) * 0.9825 - 0.55px));
+  order: 1;
+  content: "";
+}
+
+/* (A phone: the Dictation key stands over the words, so the two line layouts are not shared; the Meetings spacer
+   keeps its flexible share between the head and the headline.) */
+@media (max-width: 30rem) {
+  html #page > .hero::before {
+    flex: 1 0 2rem;
+    height: auto;
+    max-height: calc(1rem + var(--hero-air));
+  }
+}
+
+html #page > .hero > h1 {
+  order: 2;
+}
+
+html #page > .hero > .hero__sub {
+  order: 3;
+}
+
+html #page > .hero > .join {
+  flex: none;
+  order: 4;
+}
+
+/* (The name is on the lockup, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
+.anomaly-nav-home { view-transition-name: anomaly-nav-home; }
+
+.anomaly-github {
+  view-transition-name: anomaly-github;
+}
+
+.section-switch {
+  view-transition-name: anomaly-switch;
+}
+
+/* The switch's pill: its own element, so it can slide from one label to the other across the documents. The frame
+   is a grid of three equal columns (Dictation, Meetings, Annotate) with 0.25rem round and between them. */
+.section-switch__pill {
+  position: absolute;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  width: calc((100% - 1rem) / 3);
+  border-radius: 0.55rem;
+  /* (The surfaces' cool family, src/tones.ts: its --ground-tint, as a plain value for both pages.) */
+  background: rgba(227, 236, 255, 0.1059);
+  pointer-events: none;
+  view-transition-name: hex-switch-pill;
+}
+
+.section-switch[data-at="dictation"] .section-switch__pill {
+  left: 0.25rem;
+}
+
+.section-switch[data-at="meetings"] .section-switch__pill {
+  left: calc(0.5rem + (100% - 1rem) / 3);
+}
+
+.section-switch[data-at="annotate"] .section-switch__pill {
+  right: 0.25rem;
+}
+
+.install__os.section-switch a[aria-current="page"] {
+  background: none;
+}
+
+/* The stage. Each page's WebGPU canvas (Dictation: canvas.stage, the head and the show; Meetings: the canvas in
+   #stage) is a part of its own in the change, ALWAYS: at rest, during the show or a call, and for a reader who asks
+   for less motion. It must never be in the picture of the page itself (the root) or of another part: Chrome 152 draws
+   the old page's picture of a WebGPU canvas as opaque white (see below, where the old picture is hidden). On
+   10 December these rules were lost in a rewrite of this file and the white flash came back; and before that the name
+   was on the stage only at rest, so a change during the show was white. (The pages' other canvases are 2D: the
+   show's glass, the notes' backdrop, the scope. A new WebGPU canvas needs a name here and its old picture hidden.) */
+main.page:not(#page) > canvas.stage,
+main#page > #stage {
+  view-transition-name: hex-stage;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Dictation, at rest (during the show the words and the panel go with the rest of the page). The still stands in
+     the head's box until the canvas has drawn. */
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .show__head {
+    view-transition-name: hex-still-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__line {
+    view-transition-name: hex-line-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__device {
+    view-transition-name: hex-sub-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__action {
+    view-transition-name: hex-more-d;
+  }
+
+  /* Meetings, before the call. The still stands in the head's box until the stage has drawn. */
+  main#page[data-phase="idle"] #bean {
+    view-transition-name: hex-still-m;
+  }
+
+  main#page[data-phase="idle"] #hero > h1 {
+    view-transition-name: hex-line-m;
+  }
+
+  main#page[data-phase="idle"] .hero__sub {
+    view-transition-name: hex-sub-m;
+  }
+
+  main#page[data-phase="idle"] #join {
+    view-transition-name: hex-more-m;
+  }
+}
+
+/* The header holds still: the old page's picture of it, whole, until the change is done. */
+::view-transition-old(anomaly-nav-home),
+::view-transition-old(anomaly-github) {
+  animation: none;
+}
+
+::view-transition-new(anomaly-nav-home),
+::view-transition-new(anomaly-github) {
+  animation: none;
+  opacity: 0;
+}
+
+/* The switch: the labels change strength and the pill slides, on the tabs' own curve. */
+::view-transition-old(anomaly-switch),
+::view-transition-new(anomaly-switch) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+::view-transition-group(hex-switch-pill) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* What is left of the page (its ground, what is under the fold). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+/* The head. */
+::view-transition-old(hex-stage),
+::view-transition-old(hex-still-d),
+::view-transition-old(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 160ms cubic-bezier(0.3, 0, 0.6, 1) both hex-head-out;
+}
+
+::view-transition-new(hex-stage),
+::view-transition-new(hex-still-d),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 300ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-head-in;
+}
+
+::view-transition-old(hex-still-d),
+::view-transition-new(hex-still-d),
+::view-transition-old(hex-still-m),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 50%;
+}
+
+/* The old page's picture of a canvas is never shown. The owner's browser (Chrome 152) cannot take a picture of a
+   WebGPU canvas for a view transition: it gives a WHITE one, opaque, and that picture lay over the whole page while it
+   faded: the white flash at every change. (Chrome 158 takes it properly.) So the old head goes at once, with its still
+   if that is showing, and the new page's canvas comes in as before. See "The stage" above: do not take this out. */
+::view-transition-old(hex-stage) {
+  display: none;
+}
+
+/* The stage starts at the window's top left on both pages but is not the same height on both: its box takes the new
+   page's at once (no scaling of the new head from the old box). */
+::view-transition-group(hex-stage) {
+  animation: none;
+}
+
+/* The words and what is under them: out, then in with a small rise, each block a little after the one above. */
+::view-transition-old(hex-line-d),
+::view-transition-old(hex-line-m),
+::view-transition-old(hex-sub-d),
+::view-transition-old(hex-sub-m),
+::view-transition-old(hex-more-d),
+::view-transition-old(hex-more-m) {
+  animation: 140ms ease-out both hex-out;
+}
+
+::view-transition-new(hex-line-d),
+::view-transition-new(hex-line-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-in;
+}
+
+::view-transition-new(hex-sub-d),
+::view-transition-new(hex-sub-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 120ms both hex-in;
+}
+
+::view-transition-new(hex-more-d),
+::view-transition-new(hex-more-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 160ms both hex-in;
+}
+
+@keyframes hex-head-out {
+  to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes hex-head-in {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes hex-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hex-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+}
+
+/* Less motion: the pages change at once. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* 640 px and narrower: the switch is in the top row, between the lockup and the GitHub mark, on their centre line
+   (28 px from the top), and stays with the row as the page scrolls. It has a width of its own there (--sw), so that
+   its place can be reckoned: the window's middle, unless that leaves less than 12 px to the lockup (which ends at
+   --lockup-end from the left) or to the mark at the right (the GitHub mark starts 36 px from the right; the mute
+   button, while the show plays, 76 px): then it moves over by what is missing.
+   It is drawn smaller than on a desktop (14 px type), and smaller still at 430 px and narrower (13 px type, a frame
+   about 30 px high), where it must be quiet between the two marks. Each link's touch area is 44 px high whatever is
+   drawn (its ::after; the links are wider than 44 px): the focus ring is the link's own, so it follows what is drawn.
+   (html in the selectors: the pages' own rules for the switch are not always before these.) */
+@media (max-width: 40rem) {
+  /* (Three tabs: 15.375rem wide, or what is between the lockup and what stands at the right if that is less. --sw-right
+     is where that starts, from the right edge: the GitHub mark, 48 px; a button beside it, the show's mute button or
+     the Annotate demo's, 88 px.) */
+  html .install__os.section-switch {
+    --sw-right: 48px;
+    --sw-most: 15.375rem;
+    --sw: min(var(--sw-most), calc(100vw - var(--lockup-end) - 12px - var(--sw-right) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    --lockup-end: 77.8px;
+    --sw-from: calc(var(--lockup-end) + 12px + env(safe-area-inset-left, 0px) + var(--sw) / 2);
+    --sw-to: calc(100% - var(--sw-right) - env(safe-area-inset-right, 0px) - var(--sw) / 2);
+    position: fixed;
+    z-index: 41;
+    top: calc(28px + env(safe-area-inset-top, 0px));
+    left: clamp(var(--sw-from), 50%, var(--sw-to));
+    width: var(--sw);
+    max-width: none;
+    gap: 0.125rem;
+    padding: 0.1875rem;
+    border-radius: 0.7rem;
+    transform: translate(-50%, -50%);
+  }
+
+  html .install__os.section-switch a {
+    padding: 0.375rem 0;
+    border-radius: 0.5rem;
+    font-size: 0.875rem;
+  }
+
+  html .install__os.section-switch a::after {
+    position: absolute;
+    top: calc(50% - 22px);
+    right: 0;
+    bottom: calc(50% - 22px);
+    left: 0;
+    content: "";
+  }
+
+  /* (A browser's own focus outline goes round the touch area too. This ring is the link's drawn box.) */
+  html .install__os.section-switch a:focus-visible {
+    outline: 2px solid transparent;
+    box-shadow: 0 0 0 2px #f2f2ef;
+  }
+
+  html .section-switch .section-switch__pill {
+    top: 0.1875rem;
+    bottom: 0.1875rem;
+    width: calc((100% - 0.625rem) / 3);
+    border-radius: 0.5rem;
+  }
+
+  html .section-switch[data-at="dictation"] .section-switch__pill {
+    left: 0.1875rem;
+  }
+
+  html .section-switch[data-at="meetings"] .section-switch__pill {
+    left: calc(0.3125rem + (100% - 0.625rem) / 3);
+  }
+
+  html .section-switch[data-at="annotate"] .section-switch__pill {
+    right: 0.1875rem;
+  }
+
+  html .page[data-phase="started"] .install__os.section-switch,
+  html .install__os.section-switch[data-at="annotate"] {
+    --sw-right: 88px;
+  }
+}
+
+@media (max-width: 26.875rem) {
+  html .install__os.section-switch {
+    --sw-most: 13.5rem;
+    border-radius: 0.6rem;
+  }
+
+  html .install__os.section-switch a {
+    padding: 0.1875rem 0;
+    border-radius: 0.42rem;
+    font-size: 0.8125rem;
+  }
+
+  html .section-switch .section-switch__pill {
+    border-radius: 0.42rem;
+  }
+}
+
+/* 340 px and narrower (an iPhone SE): the lockup is its mark alone, the hexagon, at its own size and place; the word
+   beside it does not fit with the switch and the marks at the right. The link, its name and its menu are the same.
+   (The mark is the first 0.3364 of the lockup's width: 0.866 of the row's 24 px.) */
+@media (max-width: 21.25rem) {
+  html .anomaly-nav-home {
+    width: calc(var(--anomaly-h) * 0.866);
+  }
+
+  html .anomaly-nav-lockup {
+    clip-path: inset(-10% 66.36% -10% -10%);
+  }
+
+  html .install__os.section-switch {
+    --lockup-end: 36.8px;
+  }
+}
+
+/* 374 px and narrower: three labels and a button beside the GitHub mark leave each tab about 58 px, so the type is
+   12 px (always, so that it does not change when the show starts). */
+@media (max-width: 23.375rem) {
+  html .install__os.section-switch a {
+    font-size: 0.75rem;
+  }
+}
