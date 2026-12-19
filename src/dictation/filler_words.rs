@@ -14,9 +14,14 @@
 //!
 //! French and "auto" dictations also lose French hesitations (#4194): "euh",
 //! "euhm", and their drawn-out forms such as "euuuh". "heu" and "heuh" only
-//! go when the dictation is French, since "Heu" is German for hay. Words
-//! like "heure", "heurt", and "eu" stay, as do "hum", "bah", "ben", and "eh",
-//! which carry meaning ("hum" is also English).
+//! go when the dictation is French, since "Heu" is German for hay. The same
+//! goes for "hum", "hmm", "mmh", and "mmm" (#4199): only explicitly French
+//! dictations lose them, since "hum" is an English word, and a plain "mm"
+//! (millimetres) always stays. Words like "heure", "heurt", and "eu" stay, as
+//! do "bah", "ben", and "eh", which carry meaning.
+//!
+//! The same switch also removes stuttered and pause-repeated function words
+//! in French and English dictations; see [super::repeats].
 
 const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "ah"];
 
@@ -91,7 +96,8 @@ fn letter_runs(word: &[char]) -> Option<Vec<(char, usize)>> {
 
 /// Whether `word` is a French hesitation, lowercase or with only its first
 /// letter capitalised, any letter drawn out: "euh", "euhm", and, when
-/// `with_heu` (an explicitly French dictation), "heu" and "heuh".
+/// `with_heu` (an explicitly French dictation), "heu", "heuh", "hum", "hmm",
+/// "mmh", and "mmm" (three or more m's: "mm" is millimetres).
 fn is_french_hesitation(word: &[char], with_heu: bool) -> bool {
     let Some(runs) = letter_runs(word) else {
         return false;
@@ -99,7 +105,8 @@ fn is_french_hesitation(word: &[char], with_heu: bool) -> bool {
     let shape: String = runs.iter().map(|(c, _)| *c).collect();
     match shape.as_str() {
         "euh" | "euhm" => true,
-        "heu" | "heuh" => with_heu,
+        "heu" | "heuh" | "hum" | "hm" | "mh" => with_heu,
+        "m" => with_heu && runs[0].1 >= 3,
         _ => false,
     }
 }
@@ -343,8 +350,9 @@ mod tests {
         }
         for said in [
             "Il est quelle heure ? Il a eu un heurt.",
-            "Hum, bah, ben, eh oui.",
+            "Bah, ben, eh oui.",
             "EUH reste en capitales.",
+            "Une vis de 5 mm.",
             "Um, it stays in French.",
         ] {
             assert_eq!(strip(said), said);
@@ -364,6 +372,34 @@ mod tests {
             assert_eq!(
                 strip_if("Das Heu ist trocken.", language, true).as_deref(),
                 Some("Das Heu ist trocken."),
+                "{language:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicitly_french_dictations_lose_hum_hmm_and_mmm() {
+        let strip = |text| strip_if(text, "fr", true).unwrap();
+        for (heard, written) in [
+            ("Hum, bah, ben, eh oui.", "Bah, ben, eh oui."),
+            ("Je pense, hmm, que oui.", "Je pense, que oui."),
+            ("Mmm... d'accord", "D'accord"),
+            ("Alors mmh on y va", "Alors on y va"),
+            ("Hummm, c'est vrai.", "C'est vrai."),
+        ] {
+            assert_eq!(strip(heard), written, "{heard}");
+        }
+        for said in [
+            "Une vis de 5 mm.",
+            "HUM reste en capitales.",
+            "Humour, humain",
+        ] {
+            assert_eq!(strip(said), said);
+        }
+        for language in ["auto", ""] {
+            assert_eq!(
+                strip_if("Hum, hmm, mmm.", language, true).as_deref(),
+                Some("Hum, hmm, mmm."),
                 "{language:?}"
             );
         }
