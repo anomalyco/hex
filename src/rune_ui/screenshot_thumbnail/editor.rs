@@ -1,8 +1,7 @@
 //! Labs › Screenshots: the editor a click on the thumbnail opens, a panel
 //! floating over the display under the pointer, as CleanShot's is. It
-//! shows the shot with a pen, an arrow, a box, text, a redaction, and a
-//! crop, and the edited shot goes to the clipboard, a new file beside the
-//! first, or an OpenCode session. Nothing changes the shot already saved.
+//! shows the shot with editable marks and a crop. The edited shot goes
+//! to the clipboard, a file, or an OpenCode session.
 //! Escape or ✕ closes it; until then it stays, and the panel moves by its
 //! edges.
 //!
@@ -13,14 +12,23 @@
 //! tools stay hidden.
 
 pub(crate) mod clip;
+mod effects;
 mod export;
 pub(super) mod image_layer;
+mod input;
 mod layers;
 #[cfg(target_os = "macos")]
 mod mac_drop;
 pub(crate) mod marks;
+mod model;
 mod narration;
+mod notes;
+mod render;
 mod shortcuts;
+mod style;
+mod text;
+mod toolbar;
+mod topbar;
 mod view;
 mod zoom;
 
@@ -37,7 +45,9 @@ use rune::{Key, KeyEvent, OverlayHandle, Phase, Tx};
 
 use self::clip::Clip;
 use self::export::{Export, deliver, load_sessions};
-use self::marks::{Mark, Rect, Tool};
+use self::marks::{Ink, Mark, Rect, Tool};
+#[cfg(test)]
+use self::style::Style;
 use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -54,6 +64,18 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
+const TOOLS_H: f32 = 32.0;
+const OPTIONS_H: f32 = 30.0;
+/// Leave room for the widest tool set without resizing small shots on each pick.
+const MARKUP_W: f32 = 1088.0;
+const LEGACY_TOOLS: [Tool; 6] = [
+    Tool::Pen,
+    Tool::Arrow,
+    Tool::Box,
+    Tool::Text,
+    Tool::Redact,
+    Tool::Crop,
+];
 /// Kept clear around the panel on the display.
 const MARGIN: f32 = 48.0;
 /// The most sessions the Send to… list shows.
@@ -163,6 +185,19 @@ pub(crate) struct Editor {
     /// Where it was when a move began.
     grab: [f32; 2],
     tool: Tool,
+    #[cfg(test)]
+    v11_override: Option<bool>,
+    /// Last applied tool set, so a live Lab change can dismiss hidden fields.
+    markup_active: bool,
+    /// Keep the last idle canvas geometry while selection changes on pointer down.
+    idle_layout: std::cell::Cell<Option<Layout>>,
+    model: model::Model,
+    gesture: Option<input::Gesture>,
+    select_click: Option<input::SelectClick>,
+    format: toolbar::Format,
+    notes: notes::Notes,
+    writing: text::Writing,
+    raster: render::Raster,
     marks: Vec<Mark>,
     /// The mark a drag is making.
     draft: Option<Mark>,
@@ -208,11 +243,16 @@ pub(crate) struct Editor {
     overlay: Option<OverlayHandle<Editor>>,
 }
 
-/// Where the panel's parts lie, in the overlay's points.
+/// The panel in display points; all other rectangles relative to the panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Layout {
+pub(crate) struct Layout {
     panel: [f32; 4],
-    /// The shot inside the panel.
+    bar_h: f32,
+    actions: Rect,
+    history_above: bool,
+    extras_above: bool,
+    options: [f32; 4],
+    /// Visible portion of the shot inside the panel.
     image: [f32; 4],
     /// A recording's play button and time, then its filmstrip, under its
     /// picture; empty for a shot.
@@ -242,27 +282,59 @@ fn words_height(words: &str, width: f32) -> f32 {
 }
 
 impl Editor {
+    /// Visible rectangle in original shot pixels. Crop always edits the full source.
+    fn viewport(&self) -> Rect {
+        if self.v11()
+            && self.tool != Tool::Crop
+            && let Some(crop) = self.crop
+        {
+            return crop;
+        }
+        let [w, h] = self.picture().map_or([1, 1], |shot| shot.size);
+        [0.0, 0.0, w.max(1) as f32, h.max(1) as f32]
+    }
+
+    /// Annotate can open a still even when the Screenshots Lab is off.
+    /// Gate the editing controls, never the picture or its existing masks.
+    fn v11(&self) -> bool {
+        if self.shot.is_none() || self.clip.is_some() {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.v11_override.unwrap_or(true)
+        }
+        #[cfg(not(test))]
+        crate::labs::screenshots()
+    }
+
     /// `shot` open on a display `screen` points large, as a still.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn still(shot: Shot, screen: [f32; 2]) -> Self {
-        Self {
-            shot: Some(shot),
-            screen,
-            on: true,
-            ..Self::default()
-        }
+        let mut editor = Self::default();
+        editor.load(shot, screen);
+        editor
     }
 
     fn load(&mut self, shot: Shot, screen: [f32; 2]) {
         self.give_back();
+        #[cfg(test)]
+        let v11_override = self.v11_override;
         *self = Self {
+            #[cfg(test)]
+            v11_override,
             shot: Some(shot),
             screen,
             on: true,
             now: self.now,
             overlay: self.overlay.take(),
-            tool: self.tool,
             ..Self::default()
+        };
+        self.markup_active = self.v11();
+        self.tool = if self.markup_active {
+            Tool::Arrow
+        } else {
+            Tool::Pen
         };
     }
 
@@ -275,7 +347,6 @@ impl Editor {
             on: true,
             now: self.now,
             overlay: self.overlay.take(),
-            tool: self.tool,
             // An export of the recording shown before reports to nothing.
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
@@ -303,71 +374,6 @@ impl Editor {
     /// a dictation in progress, or a recording, which says when it had none.
     fn shows_words(&self) -> bool {
         self.clip.is_some() || !self.words.is_empty() || self.listen != Listen::Idle
-    }
-
-    fn layout(&self) -> Layout {
-        let [sw, sh] = self.screen;
-        let (size, scale) = self
-            .picture()
-            .map_or(([1, 1], 1.0), |shot| (shot.size, shot.scale));
-        let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
-        let words = self.words();
-        let strip_h = if self.clip.is_some() {
-            clip::STRIP_H + GAP
-        } else {
-            0.0
-        };
-        let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
-        let words_shown = self.shows_words();
-        let room_h = (sh
-            - 2.0 * (MARGIN + PAD)
-            - CHIP_H
-            - 2.0 * GAP
-            - strip_h
-            - if words_shown {
-                words_height(&words, room_w)
-            } else {
-                0.0
-            })
-        .max(1.0);
-        // A crop narrower than half the panel is a sliver at 1:1, so it
-        // grows to twice its points (60 × 30 px at 2× fills 60 × 30 points).
-        // Wider shots keep their native size and only ever shrink to the
-        // room, never past it.
-        let native = 1.0 / scale.max(1.0);
-        let cap = if w * native < MIN_W * 0.5 {
-            2.0 * native
-        } else {
-            native
-        };
-        let fit = (room_w / w).min(room_h / h).min(cap);
-        // A one-pixel strip can shrink below half a point when fitted.
-        let iw = (w * fit).round().max(1.0);
-        let ih = (h * fit).round().max(1.0);
-        let pw = (iw + 2.0 * PAD).max(MIN_W);
-        let words_h = if words_shown {
-            words_height(&words, pw - 2.0 * PAD)
-        } else {
-            0.0
-        };
-        let ph = PAD + CHIP_H + GAP + ih + GAP + strip_h + words_h + PAD;
-        let [x, y] = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
-        let [x, y] = clamp_panel([x, y], [pw, ph], self.screen);
-        let iy = PAD + CHIP_H + GAP;
-        let sy = iy + ih + GAP;
-        Layout {
-            panel: [x, y, pw, ph],
-            image: [((pw - iw) * 0.5).round(), iy, iw, ih],
-            transport: [PAD, sy, clip::TRANSPORT_W, strip_h - GAP],
-            strip: [
-                PAD + clip::TRANSPORT_W + GAP,
-                sy,
-                pw - 2.0 * PAD - clip::TRANSPORT_W - GAP,
-                strip_h - GAP,
-            ],
-            words: [PAD, sy + strip_h, pw - 2.0 * PAD, words_h],
-            fit,
-        }
     }
 
     fn close(&mut self, tx: &mut Tx) {
@@ -398,21 +404,26 @@ impl Editor {
     }
 
     fn pick(&mut self, tool: Tool) {
-        self.finish_typing();
+        if self.clip.is_some()
+            || self.gesture.is_some()
+            || self.image_drag.is_some()
+            || (!self.v11() && !LEGACY_TOOLS.contains(&tool))
+        {
+            return;
+        }
+        self.finish_fields();
         self.send = None;
-        self.selected_image = None;
-        self.image_drag = None;
+        self.select_mark(None);
+        self.select_click = None;
         self.tool = tool;
+        self.keys();
     }
 
-    fn finish_typing(&mut self) {
-        let scale = self.scale();
-        if let Some((at, text)) = self.typing.take()
-            && let Some(mark) = (Mark::Text { at, text }).finished(scale)
-        {
-            let before = self.snapshot();
-            self.marks.push(mark);
-            self.push_undo(before);
+    fn finish_fields(&mut self) {
+        if self.clip.is_none() {
+            self.close_format();
+            self.close_note(true);
+            self.finish_typing();
         }
     }
 
@@ -447,67 +458,10 @@ impl Editor {
         self.handle_canvas_drag(phase, at, fit);
     }
 
-    /// Runs the active drawing, text, or crop tool at `at` (already clamped).
-    pub(super) fn draw_tool(&mut self, phase: Phase, at: [f32; 2]) {
-        let Some(shot) = &self.shot else {
-            return;
-        };
-        let (size, scale) = (shot.size, shot.scale);
-        match (self.tool, phase) {
-            (Tool::Text, Phase::Down) => {
-                self.finish_typing();
-                let line = marks::TEXT_PT * scale * 1.2;
-                self.typing = Some(([at[0], at[1] - line * 0.5], String::new()));
-            }
-            (Tool::Text, _) => {}
-            (Tool::Crop, Phase::Down) => self.cropping = Some((at, at)),
-            (Tool::Crop, Phase::Move) => {
-                if let Some((_, to)) = &mut self.cropping {
-                    *to = at;
-                }
-            }
-            (Tool::Crop, Phase::Up) => {
-                if let Some((from, _)) = self.cropping.take() {
-                    let next = marks::crop_rect(from, at, size, scale);
-                    if next != self.crop {
-                        let before = self.snapshot();
-                        self.crop = next;
-                        self.push_undo(before);
-                    }
-                }
-            }
-            (tool, Phase::Down) => {
-                self.draft = Some(match tool {
-                    Tool::Arrow => Mark::Arrow { from: at, to: at },
-                    Tool::Box => Mark::Box { from: at, to: at },
-                    Tool::Redact => Mark::Redact { from: at, to: at },
-                    _ => Mark::Pen(vec![at]),
-                });
-            }
-            (_, Phase::Move) => match &mut self.draft {
-                Some(Mark::Pen(points)) => points.push(at),
-                Some(Mark::Arrow { to, .. } | Mark::Box { to, .. } | Mark::Redact { to, .. }) => {
-                    *to = at;
-                }
-                _ => {}
-            },
-            (_, Phase::Up) => {
-                if let Some(Mark::Redact { to, .. }) = &mut self.draft {
-                    *to = at;
-                }
-                if let Some(mark) = self.draft.take().and_then(|mark| mark.finished(scale)) {
-                    let before = self.snapshot();
-                    self.marks.push(mark);
-                    self.push_undo(before);
-                }
-            }
-        }
-    }
-
     /// Starts a live Hex Annotate capture scoped to the screenshot canvas so
     /// the user can draw and narrate over the image as a separate annotation.
     fn annotate(&mut self, tx: &mut Tx) {
-        self.finish_typing();
+        self.finish_fields();
         self.send = None;
         if !self.on || self.clip.is_some() || self.picture().is_none() {
             return;
@@ -545,10 +499,11 @@ impl Editor {
     }
 
     fn open_send(&mut self) {
-        self.finish_typing();
+        self.finish_fields();
         if self.send.take().is_some() {
             return;
         }
+        self.keys();
         self.send = Some(SendList {
             query: String::new(),
             sessions: Sessions::Loading,
@@ -652,7 +607,7 @@ impl Editor {
     /// Nothing is written, and the button shows no progress, until a path
     /// is chosen; a panel already open stays the one.
     fn choose_save(&mut self, tx: &mut Tx) {
-        self.finish_typing();
+        self.finish_fields();
         self.send = None;
         tx.animated();
         if !self.on || self.saving.is_some() || self.exporting.is_some() {
@@ -702,8 +657,18 @@ impl Editor {
     /// A copy or deferred send mid-drag must include the visible mask.
     fn export_marks(&self) -> Vec<Mark> {
         let mut marks = self.marks.clone();
-        if let Some(redaction @ Mark::Redact { .. }) = &self.draft {
+        if let Some(
+            redaction @ Mark::Ink(Ink {
+                tool: Tool::Redact, ..
+            }),
+        ) = &self.draft
+        {
             marks.push(redaction.clone());
+        }
+        for mark in &mut marks {
+            if let Mark::Ink(ink) = mark {
+                ink.comment = String::new();
+            }
         }
         marks
     }
@@ -711,7 +676,7 @@ impl Editor {
     /// The edited shot, to `out`, on its own thread. A send waits for a
     /// dictation still going.
     fn deliver(&mut self, out: Out, tx: &mut Tx) {
-        self.finish_typing();
+        self.finish_fields();
         self.send = None;
         if self.failed.take().is_some() {
             self.note = None;
@@ -743,6 +708,7 @@ impl Editor {
             size: shot.size,
             scale: shot.scale,
             marks: self.export_marks(),
+            dim: self.model.dim,
             crop: self.crop,
         };
         let source_file = self.file.clone();
@@ -999,7 +965,44 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     tx.animated();
-    if key.is_command('z') {
+    let markup = s.v11();
+    if matches!(key.key, Key::Modifier { .. }) {
+        return markup && s.markup_key(key, tx);
+    }
+    if key.key == Key::Escape
+        && s.send.is_none()
+        && s.typing.is_none()
+        && !s.note_open()
+        && s.gesture.is_none()
+        && s.cancel_listening()
+    {
+        cancel_talking();
+        return true;
+    }
+    // Restore the image before either tool set can discard its drag snapshot.
+    if key.key == Key::Escape
+        && s.send.is_none()
+        && (s.image_drag.is_some() || s.pending_image_click.is_some())
+    {
+        s.cancel_image_drag();
+        if s.gesture.is_some() {
+            s.cancel_gesture();
+        }
+        s.select_mark(None);
+        if markup {
+            s.pick(Tool::Select);
+        }
+        return true;
+    }
+    if markup && s.send.is_none() {
+        if s.markup_key(key, tx) {
+            return true;
+        }
+        if s.note_open() || (tx.text_focused() && !key.is_command('s')) {
+            return false;
+        }
+    }
+    if !markup && s.clip.is_none() && key.is_command('z') {
         if key.mods.shift {
             s.redo();
         } else {
@@ -1019,16 +1022,12 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
         s.choose_save(tx);
         return true;
     }
-    if let Some((_, typed)) = &mut s.typing {
-        match &key.key {
-            Key::Text(t) if !key.mods.cmd => typed.extend(t.chars().filter(|c| !c.is_control())),
-            Key::Backspace => {
-                typed.pop();
-            }
-            Key::Enter | Key::Escape => s.finish_typing(),
-            _ => return false,
+    if !markup && s.typing.is_some() {
+        if key.key == Key::Escape {
+            s.finish_typing();
+            return true;
         }
-        return true;
+        return s.text_key(key, tx);
     }
     if let Some(list) = &mut s.send {
         let shown = match &list.sessions {
@@ -1054,9 +1053,28 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Escape => s.send = None,
             _ => return false,
         }
+        if let Some(list) = &s.send {
+            tx.scroll_into_view(view::send_key(list.selected));
+        }
         return true;
     }
-    if s.pick_shortcut(key, tx) {
+    if !markup
+        && s.shot.is_some()
+        && s.clip.is_none()
+        && key.mods == rune::Mods::NONE
+        && !tx.text_focused()
+        && !tx.key_repeat()
+        && s.saving.is_none()
+        && s.draft.is_none()
+        && s.cropping.is_none()
+        && s.image_drag.is_none()
+        && s.pending_image_click.is_none()
+        && let Key::Text(t) = &key.key
+        && let Some(tool) = LEGACY_TOOLS
+            .into_iter()
+            .find(|tool| t.eq_ignore_ascii_case(tool.shortcut()))
+    {
+        s.pick(tool);
         return true;
     }
     if let (Key::Text(t), Some(clip)) = (&key.key, &mut s.clip)
@@ -1067,7 +1085,7 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::ZERO);
         return true;
     }
-    if matches!(key.key, Key::Backspace | Key::Delete) && s.selected_image.is_some() {
+    if !markup && matches!(key.key, Key::Backspace | Key::Delete) && s.selected_image.is_some() {
         s.delete_selected_image();
         return true;
     }
@@ -1076,8 +1094,8 @@ fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
         // active image layer, before closing the panel.
         if s.cancel_listening() {
             cancel_talking();
-        } else if s.selected_image.take().is_some() {
-            s.image_drag = None;
+        } else if s.selected_image.is_some() {
+            s.select_mark(None);
         } else {
             s.close(tx);
         }
@@ -1090,6 +1108,24 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     let mut moved = s.step_zoom(now, tx);
     moved |= s.settle_shot();
+    let markup = s.v11();
+    if s.on
+        && s.shot.is_some()
+        && s.markup_active != markup
+        && s.gesture.is_none()
+        && s.image_drag.is_none()
+        && s.draft.is_none()
+        && s.cropping.is_none()
+    {
+        // Let in-flight masks land. Switching tools must never discard ink.
+        s.markup_active = markup;
+        s.finish_fields();
+        if s.selected_image.is_none() {
+            s.select_mark(None);
+        }
+        s.tool = if markup { Tool::Arrow } else { Tool::Pen };
+        moved = true;
+    }
     if s.zooming_out() {
         return moved;
     }
@@ -1189,6 +1225,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             ..Default::default()
         })
         .release_gpu_when_hidden()
+        .modifier_keys()
         .on_key(on_key)
         .poll(poll);
     #[cfg(target_os = "macos")]
@@ -1480,3 +1517,187 @@ mod image_layer_tests;
 mod lease_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod integration_tests {
+    use super::tests::shot;
+    use super::*;
+
+    #[test]
+    fn escape_restores_image_position_before_deselecting_in_both_tool_sets() {
+        for enabled in [false, true] {
+            let mut s = Editor {
+                v11_override: Some(enabled),
+                ..Editor::default()
+            };
+            s.load(shot([400, 300], 1.0), [960.0, 640.0]);
+            let image = image_layer::DecodedImage {
+                width: 80,
+                height: 60,
+                rgba: vec![255; 80 * 60 * 4],
+            };
+            let id = s.insert_decoded_image(image, None).unwrap();
+            let rect = s.image_mark(id).unwrap().rect;
+            let center = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+            s.draw(Phase::Down, center);
+            s.draw(Phase::Move, [center[0] + 16.0, center[1]]);
+            assert_ne!(s.image_mark(id).unwrap().rect, rect);
+            let escape = KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::NONE,
+            };
+            assert!(on_key(&mut s, &escape, &mut Tx::default()));
+            assert_eq!(s.image_mark(id).unwrap().rect, rect);
+            assert!(s.on && s.image_drag.is_none() && s.selected_index().is_none());
+            assert!(s.pending_image_click.is_none());
+        }
+    }
+
+    #[test]
+    fn lab_off_still_opens_with_the_original_tools() {
+        let mut editor = Editor {
+            v11_override: Some(false),
+            ..Editor::default()
+        };
+        editor.load(shot([64, 48], 1.0), [960.0, 640.0]);
+        assert!(editor.on && !editor.v11());
+        assert_eq!(editor.tool, Tool::Pen);
+        editor.pick(Tool::Spotlight);
+        assert_eq!(editor.tool, Tool::Pen);
+        for tool in LEGACY_TOOLS {
+            editor.pick(tool);
+            assert_eq!(editor.tool, tool);
+        }
+        let layout = editor.layout();
+        assert_eq!(layout.options[3], 0.0);
+        assert_eq!(layout.image[1], PAD + CHIP_H + GAP);
+    }
+
+    #[test]
+    fn markup_rows_bound_the_canvas_and_narration_on_both_toolbar_layouts() {
+        for width in [640.0, 1440.0] {
+            let mut editor = Editor::still(shot([1024, 256], 1.0), [width, 640.0]);
+            editor.words = "Annotation ".repeat(32);
+            let l = editor.layout();
+            assert_eq!(
+                l.bar_h,
+                if width == 640.0 {
+                    2.0 * TOOLS_H
+                } else {
+                    TOOLS_H
+                }
+            );
+            assert!(l.options[0] > PAD + topbar::TOOLS_W);
+            assert_eq!(l.options[1] + OPTIONS_H * 0.5, PAD + TOOLS_H * 0.5);
+            assert_eq!(l.options[2], toolbar::options_width(&editor));
+            assert_eq!(l.options[3], OPTIONS_H);
+            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
+            assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
+            assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
+        }
+    }
+
+    #[test]
+    fn small_shots_keep_a_stable_panel_and_centered_image_across_tools() {
+        let mut s = Editor::still(shot([80, 40], 1.0), [1440.0, 900.0]);
+        for tool in Tool::ALL {
+            s.pick(tool);
+            let l = s.layout();
+            assert_eq!(l.panel[2], MARKUP_W);
+            assert_eq!(2.0 * l.image[0] + l.image[2], l.panel[2]);
+            assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
+            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.options[2], toolbar::options_width(&s));
+            if l.options[2] == 0.0 {
+                assert_eq!(l.options[3], 0.0);
+                assert_eq!(l.actions[0], PAD + topbar::TOOLS_W);
+            } else {
+                assert_eq!(l.actions[0], l.options[0] + l.options[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn highlight_wraps_actions_before_options_and_shares_the_last_row_at_minimum_width() {
+        for width in [MIN_W, 680.0] {
+            let mut s = Editor::still(shot([120, 80], 1.0), [width, 640.0]);
+            s.pick(Tool::Highlight);
+            let l = s.layout();
+            assert_eq!(l.bar_h, 2.0 * TOOLS_H);
+            assert_eq!(l.options[2], toolbar::options_width(&s));
+            assert_eq!(l.actions[1], PAD + TOOLS_H);
+            if width == MIN_W {
+                assert_eq!(l.options[0], PAD);
+                assert_eq!(l.options[1] + OPTIONS_H * 0.5, l.actions[1] + TOOLS_H * 0.5);
+                assert_eq!(l.actions[0], PAD + l.options[2]);
+            } else {
+                assert!(l.options[0] > PAD + topbar::TOOLS_W);
+                assert!(l.options[1] + OPTIONS_H <= l.actions[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn crop_uses_the_full_source_until_release_and_when_reopened() {
+        let mut s = Editor::still(shot([800, 600], 1.0), [1200.0, 900.0]);
+        s.pick(Tool::Crop);
+        let full = s.layout();
+        assert_eq!(full.options[3], 0.0);
+        s.draw(Phase::Down, [100.0, 80.0]);
+        s.draw(Phase::Move, [500.0, 280.0]);
+        assert_eq!(s.layout(), full);
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        s.draw(Phase::Up, [500.0, 280.0]);
+        let crop = [100.0, 80.0, 400.0, 200.0];
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(s.viewport(), crop);
+        let applied = s.layout();
+        assert_eq!(applied.options[3], 0.0);
+        assert_eq!(&applied.image[2..], &[400.0, 200.0]);
+        s.pick(Tool::Crop);
+        assert_eq!(s.layout(), full);
+        assert_eq!(s.crop, Some(crop));
+        s.pick(Tool::Pen);
+        s.v11_override = Some(false);
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(s.crop, Some(crop));
+    }
+
+    #[test]
+    fn selecting_ink_defers_its_options_until_drag_release() {
+        let mut s = Editor::still(shot([800, 600], 1.0), [900.0, 540.0]);
+        let mut ink = Ink::new(Tool::Arrow, [80.0, 40.0], Style::default());
+        ink.points = vec![[80.0, 40.0], [160.0, 40.0]];
+        s.marks.push(Mark::Ink(ink));
+        s.pick(Tool::Select);
+        let idle = s.layout();
+        assert_eq!(idle.options[3], 0.0);
+        s.draw(Phase::Down, [100.0, 40.0]);
+        s.draw(Phase::Move, [110.0, 50.0]);
+        assert_eq!(s.selected_index(), Some(0));
+        assert_eq!(s.layout(), idle);
+        s.draw(Phase::Up, [110.0, 50.0]);
+        assert_eq!(s.layout().options[3], OPTIONS_H);
+    }
+
+    #[test]
+    fn disabling_markup_keeps_masks_and_strips_comments_only_from_export() {
+        let mut editor = Editor::still(shot([64, 48], 1.0), [960.0, 640.0]);
+        assert_eq!(editor.tool, Tool::Arrow);
+        let mut arrow = Ink::new(Tool::Arrow, [1.0, 2.0], Style::default());
+        arrow.comment = "Private review".into();
+        editor.marks.push(Mark::Ink(arrow));
+        let mut mask = Ink::new(Tool::Redact, [2.0, 3.0], Style::default());
+        mask.points = vec![[2.0, 3.0], [26.0, 17.0]];
+        editor.marks.push(Mark::Ink(mask.clone()));
+        editor.v11_override = Some(false);
+        poll(&mut editor, 0.0, &mut Tx::default());
+        assert_eq!(editor.tool, Tool::Pen);
+        editor.draft = Some(Mark::Ink(mask));
+        let exported = editor.export_marks();
+        assert_eq!(exported.len(), 3);
+        assert!(exported[1..].iter().all(|m| m.redaction().is_some()));
+        assert!(matches!(&exported[0], Mark::Ink(ink) if ink.comment.is_empty()));
+        assert!(matches!(&editor.marks[0], Mark::Ink(ink) if ink.comment == "Private review"));
+    }
+}
