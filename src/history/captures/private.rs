@@ -526,19 +526,52 @@ pub fn archive_list(days: u32) -> io::Result<Vec<ArchiveEntry>> {
     listed
 }
 
-/// Identity-checked removal of one private row. Returns `false` when the row
-/// is gone, expired, or changed on disk; the caller can show "no longer
-/// available" and leave a changed file untouched.
-pub fn archive_remove(id: u64) -> io::Result<bool> {
-    let mut store = shared_archive()?;
-    match store.remove(id)? {
-        ArchiveRemoval::Removed => Ok(true),
-        ArchiveRemoval::NotFound => Ok(false),
-        ArchiveRemoval::Changed => {
-            tracing::warn!("private screenshot changed on disk; not removed");
-            Ok(false)
-        }
+#[cfg(all(target_os = "macos", hex_capture))]
+fn guarded_private_remove(
+    store: &mut ArchiveStore,
+    target: &super::recordings::RecordingTarget<'_>,
+    expected_days: u32,
+    live_days: Option<u32>,
+    now_ms: u64,
+) -> io::Result<bool> {
+    let retention = ArchiveRetention::from_days(expected_days);
+    if live_days
+        .map(ArchiveRetention::from_days)
+        .map(ArchiveRetention::days)
+        != Some(retention.days())
+    {
+        return Ok(false);
     }
+    if now_ms.saturating_sub(target.at_ms) >= retention.max_age_ms() {
+        return Ok(false);
+    }
+    let rows = store.list(now_ms, retention);
+    let mut matching = rows.iter().filter(|entry| entry.id == target.id);
+    let Some(entry) = matching.next() else {
+        return Ok(false);
+    };
+    if matching.next().is_some()
+        || entry.at_ms != target.at_ms
+        || entry.original.as_path() != target.file
+        || super::regular_file_stamp(&entry.original) != Some(target.stamp)
+    {
+        return Ok(false);
+    }
+    Ok(matches!(store.remove(target.id)?, ArchiveRemoval::Removed))
+}
+
+/// Final guarded private removal under the archive lock: live Lab/opt-in gate,
+/// matching expected retention, current expiry, exact snapshot identity, and
+/// the archive's stored file identities must all hold before mutation.
+#[cfg(all(target_os = "macos", hex_capture))]
+pub fn archive_remove_guarded(
+    target: &super::recordings::RecordingTarget<'_>,
+    expected_days: u32,
+) -> io::Result<bool> {
+    let mut store = shared_archive()?;
+    let live_days = super::recordings::live_history_days();
+    let now_ms = super::super::now_ms();
+    guarded_private_remove(&mut store, target, expected_days, live_days, now_ms)
 }
 
 /// Removes the private recording-source copy linked to a durable legacy
@@ -999,6 +1032,64 @@ mod tests {
         assert!(legacy.thumbnail(legacy_id).exists());
         let reloaded = super::super::CaptureStore::open(legacy_folder);
         assert_eq!(reloaded.list("", DAY + 1)[0].id, legacy_id);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    #[test]
+    fn guarded_private_removal_checks_gate_days_retention_and_exact_identity() {
+        let root = folder("guarded-removal");
+        let mut store = ArchiveStore::open(root.join("private"));
+        let at = 10 * DAY;
+        let entry = store
+            .put(draft("guarded", at, b"one"), at, ArchiveRetention::Week)
+            .unwrap();
+        let stamp = super::super::regular_file_stamp(&entry.original).unwrap();
+        let current = super::super::recordings::RecordingTarget {
+            id: entry.id,
+            at_ms: at,
+            file: &entry.original,
+            stamp,
+        };
+
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, None, at + DAY).unwrap(),
+            "Lab or opt-in off"
+        );
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, Some(30), at + DAY).unwrap(),
+            "retention changed while removal was pending"
+        );
+        let wrong_time = super::super::recordings::RecordingTarget {
+            at_ms: at + 1,
+            ..current
+        };
+        assert!(
+            !guarded_private_remove(&mut store, &wrong_time, 7, Some(7), at + DAY).unwrap(),
+            "timestamp mismatch"
+        );
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, Some(7), at + 8 * DAY).unwrap(),
+            "expired under the expected retention"
+        );
+        let stale_stamp = super::super::recordings::RecordingStamp {
+            bytes: stamp.bytes + 1,
+            ..stamp
+        };
+        let stale = super::super::recordings::RecordingTarget {
+            stamp: stale_stamp,
+            ..current
+        };
+        assert!(
+            !guarded_private_remove(&mut store, &stale, 7, Some(7), at + DAY).unwrap(),
+            "identity mismatch"
+        );
+        assert_eq!(store.list(at + DAY, ArchiveRetention::Week).len(), 1);
+        assert!(entry.original.is_file());
+
+        assert!(guarded_private_remove(&mut store, &current, 7, Some(7), at + DAY).unwrap());
+        assert!(store.list(at + DAY, ArchiveRetention::Week).is_empty());
+        assert!(!entry.original.exists());
         let _ = fs::remove_dir_all(root);
     }
 
