@@ -19,7 +19,7 @@ is downloaded on demand by the host app (`CleanupV3ModelStore`, release
 `model-cleanup-tagger-3`) into `Application Support/models/cleanup-v3/`; neither
 `HEX.app` nor `HEXKeyboard.appex` bundles its weights.
 
-Labs › Smart context autocorrect's typing model (`HexTypingLM.mlpackage`) is downloaded
+Keyboard › Use sentence context's typing model (`HexTypingLM.mlpackage`) is downloaded
 on demand by the host app too (`TypingLMModelStore`, release `ios-typing-lm-v1`), compiled
 there, and kept in the App Group's `Application Support/models/typing-lm-v1/` for the
 keyboard to load; neither target bundles its weights. The simulator and the tests have no
@@ -39,7 +39,7 @@ beside `HEX_TYPING_LM_DIR`.
 ### Replaying real typing
 
 `TypingReplayTests` runs converted swipe or tap recordings through the live key plane,
-Swipe typing or Spatial autocorrect, and spacing. Prefix runner variables with
+Swipe typing or Use tap positions, and spacing. Prefix runner variables with
 `TEST_RUNNER_` (`HEX_SWIPE_REPLAY`, `HEX_TAP_REPLAY`, optional `HEX_REPLAY_LIMIT` and
 `HEX_REPLAY_OUT`):
 

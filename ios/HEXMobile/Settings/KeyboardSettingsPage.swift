@@ -56,8 +56,8 @@ private enum HexKeySide: CaseIterable {
     }
 }
 
-/// Settings › Keyboard: grouped by task into Layout, Typing, Feedback and Emoji so the page scans
-/// cleanly instead of one 11-row card.
+/// Settings › Keyboard: grouped by task into Layout, Typing, Look and feel, and Emoji so the page
+/// scans cleanly instead of one long card.
 struct KeyboardSettingsPage: View {
     /// `KeyboardSetupMonitor.fullAccessOn`.
     let fullAccessOn: Bool
@@ -66,6 +66,8 @@ struct KeyboardSettingsPage: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
+    @State private var adaptiveTouchStatus = AdaptiveTouchStatus.sessionOnly
+    @State private var confirmingTouchReset = false
     @State private var emojiHistoryEmpty = EmojiUsageStore().isEmpty
     @State private var confirmingClearEmoji = false
     @State private var practiceText = ""
@@ -86,6 +88,24 @@ struct KeyboardSettingsPage: View {
         return settings.autocorrect
     }
 
+    private var swipeTyping: Bool {
+        _ = revision
+        return settings.swipeTyping
+    }
+
+    /// Adaptive touch as the keyboard runs it: on until turned off, though without Full
+    /// Access only once turned on here (`AdaptiveTouchSettings.isEnabled(fullAccess:)`).
+    private var adaptiveTouchOn: Bool {
+        _ = revision
+        return AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil)
+    }
+
+    /// Use sentence context as the keyboard runs it: its switch, on an iPhone that runs it.
+    private var smartContextOn: Bool {
+        _ = revision
+        return settings.smartContextAutocorrect && TypingLMHardwareGate.isEligible()
+    }
+
     private var haptics: Bool {
         _ = revision
         return settings.haptics
@@ -95,6 +115,19 @@ struct KeyboardSettingsPage: View {
     private var emoji: Bool {
         _ = revision
         return settings.emojiKey || (fullKeyboard && settings.emojiSuggestions)
+    }
+
+    private func toggleBinding(_ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> Binding<Bool> {
+        Binding(
+            get: {
+                _ = revision
+                return get()
+            },
+            set: { value in
+                set(value)
+                revision += 1
+            }
+        )
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<FullKeyboardSettings, T>) -> Binding<T> {
@@ -123,15 +156,24 @@ struct KeyboardSettingsPage: View {
         fullAccessOn ? nil : String(localized: "Needs Full Access")
     }
 
+    /// Use tap positions' detail: the layouts with a bundled typing model enabled.
+    private var tapPositionLanguages: String {
+        _ = revision
+        if FullKeyboardSettings().germanSpatialAutocorrect {
+            return String(localized: "English, Spanish, French, Italian, Portuguese, Polish, Norwegian and German")
+        }
+        return String(localized: "English, Spanish, French, Italian, Portuguese, Polish and Norwegian")
+    }
+
     /// Swipe typing's detail: the layouts that swipe.
     private var swipeLanguages: String {
         _ = revision
         let current = FullKeyboardSettings()
         guard current.swipeMoreLanguages else { return String(localized: "English and Spanish only") }
         guard current.spatialAutocorrect, current.germanSpatialAutocorrect else {
-            return String(localized: "English, Spanish, French and Polish")
+            return String(localized: "English, Spanish, French, Italian, Portuguese, Polish and Norwegian")
         }
-        return String(localized: "English, Spanish, French, Polish and German")
+        return String(localized: "English, Spanish, French, Italian, Portuguese, Polish, Norwegian and German")
     }
 
     var body: some View {
@@ -247,10 +289,87 @@ struct KeyboardSettingsPage: View {
                         SettingsDivider()
 
                         SettingsToggleRow(
-                            title: String(localized: "Spatial autocorrect"),
-                            detail: String(localized: "English, Spanish, French and Polish only"),
+                            title: String(localized: "Use tap positions"),
+                            detail: tapPositionLanguages,
                             isOn: binding(\.spatialAutocorrect)
                         )
+                    }
+
+                    SettingsDivider()
+
+                    SettingsToggleRow(
+                        title: String(localized: "Use sentence context"),
+                        detail: String(localized: "Reads the sentence to catch wrong words"),
+                        isOn: toggleBinding(
+                            { FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible() },
+                            { enabled in
+                                FullKeyboardSettings().smartContextAutocorrect = enabled
+                                if enabled {
+                                    TypingLMDownload.shared.switchTurnedOn()
+                                } else {
+                                    TypingLMDownload.shared.switchTurnedOff()
+                                }
+                            }
+                        )
+                    )
+                    .disabled(!TypingLMHardwareGate.isEligible())
+
+                    // Its model's state while it is on, and wherever the model is still on the
+                    // iPhone, so Remove is always in reach; on an iPhone that can't run it, why.
+                    if smartContextOn || !TypingLMHardwareGate.isEligible() || TypingLMDownload.shared.isInstalled {
+                        SmartContextStatus(download: TypingLMDownload.shared)
+                    }
+
+                    SettingsDivider()
+
+                    SettingsToggleRow(
+                        title: String(localized: "Adaptive touch"),
+                        detail: String(localized: "Learns where you tap each key"),
+                        isOn: toggleBinding(
+                            { AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil) },
+                            { enabled in
+                                AdaptiveTouchSettings().isEnabled = enabled
+                                refreshAdaptiveTouchStatus()
+                            }
+                        )
+                    )
+
+                    if adaptiveTouchOn {
+                        Text(adaptiveTouchStatusText)
+                            .font(.footnote)
+                            .foregroundStyle(HexTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+                            .accessibilityIdentifier("adaptive-touch-status")
+
+                        SettingsDivider()
+
+                        SettingsToggleRow(
+                            title: String(localized: "Move key tap areas"),
+                            detail: String(localized: "Slightly, toward where your thumbs land"),
+                            isOn: binding(\.adaptiveTouchHitTest)
+                        )
+
+                        SettingsDivider()
+
+                        Button {
+                            confirmingTouchReset = true
+                        } label: {
+                            Text("Reset touch learning")
+                                .font(.body)
+                                .foregroundStyle(HexTheme.danger)
+                                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .confirmationDialog("Reset touch learning?", isPresented: $confirmingTouchReset, titleVisibility: .visible) {
+                            Button("Reset touch learning", role: .destructive) {
+                                AdaptiveTouchSettings().requestReset()
+                                refreshAdaptiveTouchStatus()
+                            }
+                        }
                     }
 
                     SettingsDivider()
@@ -260,6 +379,16 @@ struct KeyboardSettingsPage: View {
                         detail: swipeLanguages,
                         isOn: binding(\.swipeTyping)
                     )
+
+                    if swipeTyping {
+                        SettingsDivider()
+
+                        SettingsToggleRow(
+                            title: String(localized: "Swipe typing in more languages"),
+                            detail: String(localized: "French, Italian, Portuguese, Polish and Norwegian, and German with Use tap positions in German"),
+                            isOn: binding(\.swipeMoreLanguages)
+                        )
+                    }
 
                     SettingsDivider()
 
@@ -274,8 +403,8 @@ struct KeyboardSettingsPage: View {
                 }
             }
 
-            // Feedback: key pop-ups and haptics. Emoji has its own card below.
-            SettingsSectionHeader(title: "Feedback")
+            // Look and feel: key pop-ups and haptics. Emoji has its own card below.
+            SettingsSectionHeader(title: "Look and feel")
 
             SettingsCard {
                 if fullKeyboard {
@@ -318,6 +447,24 @@ struct KeyboardSettingsPage: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 50)
+
+                    if fullKeyboard {
+                        SettingsDivider()
+
+                        SettingsToggleRow(
+                            title: String(localized: "Trackpad haptics"),
+                            detail: String(localized: "On the space bar trackpad, ticks at words, lines, and edges"),
+                            isOn: binding(\.trackpadHaptics)
+                        )
+                    }
+
+                    SettingsDivider()
+
+                    SettingsToggleRow(
+                        title: String(localized: "Steadier key haptics"),
+                        detail: String(localized: "Plays key taps directly so fast typing doesn't drop them"),
+                        isOn: binding(\.coreHapticsKeyTicks)
+                    )
                 }
             }
 
@@ -379,11 +526,31 @@ struct KeyboardSettingsPage: View {
         }
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: fullKeyboard)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: autocorrect)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: swipeTyping)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: smartContextOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: haptics)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: emoji)
         .onAppear {
             emojiHistoryEmpty = EmojiUsageStore().isEmpty
+            refreshAdaptiveTouchStatus()
             revision += 1
         }
+    }
+
+    private var adaptiveTouchStatusText: String {
+        switch adaptiveTouchStatus {
+        case .sessionOnly:
+            String(localized: "Without Full Access, resets when the keyboard closes")
+        case .learning(let taps):
+            String(localized: "Learning: \(taps) of \(AdaptiveTouchModel.activeTaps) taps")
+        case .active:
+            String(localized: "Active, using your own key centers")
+        }
+    }
+
+    private func refreshAdaptiveTouchStatus() {
+        adaptiveTouchStatus = SettingsSnapshotFixture.adaptiveTouchStatus
+            ?? AdaptiveTouchStatus.current(fullAccessConfirmed: KeyboardBridge().fullAccessSeenAt != nil)
     }
 }

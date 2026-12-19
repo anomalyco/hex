@@ -93,11 +93,11 @@ final class SettingsHierarchyTests: XCTestCase {
             "Not downloaded · 35\u{00A0}MB"
         )
         XCTAssertEqual(line(.downloading(0.4)), "Downloading…")
-        XCTAssertEqual(line(.preparing), "Preparing model…")
+        XCTAssertEqual(line(.preparing), "Getting ready…")
         XCTAssertEqual(line(.idle, installed: 72_000_000), "Ready")
         XCTAssertEqual(line(.failed("It didn't download."), installed: nil), "It didn't download.")
-        XCTAssertEqual(line(.idle, eligible: false), "Needs an iPhone with 6 GB of memory")
-        XCTAssertEqual(line(.downloading(0.4), eligible: false), "Needs an iPhone with 6 GB of memory")
+        XCTAssertEqual(line(.idle, eligible: false), "Needs an iPhone with 6 GB of memory or more")
+        XCTAssertEqual(line(.downloading(0.4), eligible: false), "Needs an iPhone with 6 GB of memory or more")
 
         // The release Hex downloads is one pinned file from Hex's own releases.
         let release = TypingLMModelStore.release

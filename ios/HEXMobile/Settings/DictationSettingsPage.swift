@@ -92,6 +92,11 @@ struct DictationSettingsPage: View {
         return CleanupTaggerSettings().isEnabled
     }
 
+    private var cohereNanoOn: Bool {
+        _ = revision
+        return CohereNanoSettings().isEnabled
+    }
+
     var body: some View {
         SettingsPageScaffold(title: "Dictation", startsAt: opensAtSpeechModel ? Self.speechModelRow : nil) {
             SettingsCard {
@@ -130,12 +135,44 @@ struct DictationSettingsPage: View {
             SettingsSectionHeader(title: "Formatting")
 
             SettingsCard {
+                SettingsToggleRow(
+                    title: String(localized: "Clean up what I say"),
+                    detail: String(localized: "Drops ums, repeats and corrected words"),
+                    isOn: toggleBinding(
+                        { CleanupTaggerSettings().isEnabled },
+                        { enabled in
+                            CleanupTaggerSettings().isEnabled = enabled
+                            if enabled {
+                                CleanupV3Engine.shared.prepare()
+                            } else {
+                                CleanupV3Engine.shared.unload()
+                            }
+                        }
+                    )
+                )
+
+                if cleanupOn {
+                    // The model is 30 MB, so it says where its download stands and lets a
+                    // cellular-only iPhone get it; English cleanup itself runs in the app.
+                    CleanupV3ModelStatus(download: CleanupV3Download.shared)
+
+                    Text("English cleanup runs in the Hex app; in the keyboard, the smaller rules run.")
+                        .font(.footnote)
+                        .foregroundStyle(HexTheme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                        .accessibilityIdentifier("cleanup-tagger-detail")
+                }
+
+                SettingsDivider()
+
                 // After the style, on every path (`DictationPipeline`). Casual lowercases sentence
                 // starts by itself, which read as this switch not working (TestFlight build 149).
                 SettingsToggleRow(
                     title: String(localized: "Lowercase"),
                     detail: dictation.style == .casual
-                        ? String(localized: "Casual starts sentences lowercase anyway. Pick Polished for capitals.")
+                        ? String(localized: "Casual already starts lowercase")
                         : nil,
                     isOn: toggleBinding(
                         { DictationLowercaseSettings().isEnabled },
@@ -184,7 +221,6 @@ struct DictationSettingsPage: View {
 
                     SettingsToggleRow(
                         title: String(localized: "End with a period"),
-                        detail: String(localized: "Off still keeps ? and !"),
                         isOn: toggleBinding(
                             { DictationPeriodSettings().isEnabled },
                             { DictationPeriodSettings().isEnabled = $0 }
@@ -219,38 +255,6 @@ struct DictationSettingsPage: View {
 
             SettingsCard {
                 SettingsToggleRow(
-                    title: String(localized: "Clean up what I say"),
-                    detail: String(localized: "Drops ums, repeats and corrected words"),
-                    isOn: toggleBinding(
-                        { CleanupTaggerSettings().isEnabled },
-                        { enabled in
-                            CleanupTaggerSettings().isEnabled = enabled
-                            if enabled {
-                                CleanupV3Engine.shared.prepare()
-                            } else {
-                                CleanupV3Engine.shared.unload()
-                            }
-                        }
-                    )
-                )
-
-                if cleanupOn {
-                    // The model is 30 MB, so it says where its download stands and lets a
-                    // cellular-only iPhone get it; English cleanup itself runs in the app.
-                    CleanupV3ModelStatus(download: CleanupV3Download.shared)
-
-                    Text("English cleanup runs in the Hex app; in the keyboard, the smaller rules run.")
-                        .font(.footnote)
-                        .foregroundStyle(HexTheme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
-                        .accessibilityIdentifier("cleanup-tagger-detail")
-                }
-
-                SettingsDivider()
-
-                SettingsToggleRow(
                     title: String(localized: "Custom vocabulary"),
                     detail: String(localized: "Spell names and terms your way"),
                     isOn: toggleBinding(
@@ -259,31 +263,22 @@ struct DictationSettingsPage: View {
                     )
                 )
 
+                // The list itself is on its own page, as from Keyboard.
                 if customVocabularyOn {
-                    CustomVocabularyEditor()
-                        .padding(.horizontal, 16)
-                        .padding(.top, 2)
-                        .padding(.bottom, 14)
+                    SettingsDivider()
+                    DictationVocabularyRow()
                 }
 
                 HexWordsRows(isOn: customVocabularyOn)
             }
 
+            SettingsSectionHeader(title: "Speech model")
+                .id(Self.speechModelRow)
+
             SettingsCard {
-                SettingsToggleRow(
-                    title: String(localized: "Speech model in keyboard"),
-                    detail: keyboardParakeetFits
-                        ? String(localized: "Until it's ready, the keyboard uses Apple's speech recognition")
-                        : String(localized: "Needs an iPhone with 6 GB of memory or more"),
-                    isOn: $keyboardParakeet
-                )
-                .disabled(!keyboardParakeetFits)
-
-                // Where the iPhone has the memory for either model (the switch above says why not).
+                // Where the iPhone has the memory for either model (the switch below says why not).
                 if keyboardParakeetFits {
-                    SettingsDivider()
-
-                    SpeechModelChoiceRow(choice: speechModel) { choice in
+                    SpeechModelChoiceRow(choice: speechModel, cohereNanoOn: cohereNanoOn) { choice in
                         choice.select()
                         withAnimation(HexMotion.settleAnimation(reduceMotion: reduceMotion)) {
                             speechModel = SpeechModelChoice.current
@@ -300,7 +295,18 @@ struct DictationSettingsPage: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 12)
                     }
+
+                    SettingsDivider()
                 }
+
+                SettingsToggleRow(
+                    title: String(localized: "Use in keyboard"),
+                    detail: keyboardParakeetFits
+                        ? String(localized: "Until it's ready, the keyboard uses Apple's speech recognition")
+                        : String(localized: "Needs an iPhone with 6 GB of memory or more"),
+                    isOn: $keyboardParakeet
+                )
+                .disabled(!keyboardParakeetFits)
 
                 if keyboardParakeet {
                     KeyboardParakeetStatus(
@@ -312,7 +318,6 @@ struct DictationSettingsPage: View {
                         .padding(.bottom, 12)
                 }
             }
-            .id(Self.speechModelRow)
 
             // Keep mic warm and the microphone itself, apart from the speech model.
             SettingsSectionHeader(title: "Microphone")

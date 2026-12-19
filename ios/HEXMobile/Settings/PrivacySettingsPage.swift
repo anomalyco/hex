@@ -60,7 +60,7 @@ struct PrivacySettingsPage: View {
                 )
                 .alert("Record typing logs?", isPresented: $confirmingTypingLogs) {
                     Button("Cancel", role: .cancel) {}
-                    Button("Turn On") {
+                    Button("Turn on") {
                         typingLogs = true
                     }
                 } message: {
@@ -88,9 +88,9 @@ struct PrivacySettingsPage: View {
                     .padding(.horizontal, 16)
             }
 
-            // The one request Hex makes by itself, said as Android's Privacy page says its
-            // update check: the model downloads (Parakeet's files, from Hugging Face).
-            Text("Hex downloads its own speech models from Hugging Face; that request carries nothing about you or what you say, though Hugging Face sees your internet address, as with any website.")
+            // The requests Hex makes by itself: model downloads (Parakeet from Hugging Face;
+            // Cohere Transcribe, cleanup, and typing models from GitHub).
+            Text("Hex downloads its speech, cleanup and typing models from Hugging Face and GitHub. Those requests carry nothing about you or what you say, though those sites see your internet address, as any website does.")
                 .font(.footnote)
                 .foregroundStyle(HexTheme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)

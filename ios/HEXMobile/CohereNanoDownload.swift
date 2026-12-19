@@ -214,7 +214,7 @@ final class CohereNanoDownload {
         guard task == nil, !isInstalled else { return }
         if let free = freeBytesCheck(), free < CohereNanoInstaller.freeSpaceNeeded {
             let needed = KeyboardParakeetDownload.format(CohereNanoInstaller.freeSpaceNeeded)
-            state = .failed(String(localized: "Free up \(needed) to download the 14-language speech model."))
+            state = .failed(String(localized: "Free up \(needed) to download Cohere Transcribe."))
             return
         }
         startedAutomatically = automatic
@@ -246,8 +246,8 @@ final class CohereNanoDownload {
                     isNetworkError = true
                 }
                 let message = isNetworkError
-                    ? String(localized: "The 14-language speech model didn't download. Check your connection and try again.")
-                    : String(localized: "The 14-language speech model couldn't be prepared. Try again.")
+                    ? String(localized: "Cohere Transcribe didn't download. Check your connection and try again.")
+                    : String(localized: "Cohere Transcribe couldn't be prepared. Try again.")
                 await self?.finish(.failed(message), generation: generation)
             }
         }
@@ -365,13 +365,13 @@ struct CohereNanoStatus: View {
             Button("Use mobile data") {
                 download.useMobileData()
             }
-            .accessibilityLabel(String(localized: "Use mobile data to download the 14-language speech model"))
+            .accessibilityLabel(String(localized: "Use mobile data to download Cohere Transcribe"))
             .accessibilityIdentifier("multilingual-14-mobile-data")
         case .downloading:
             Button("Cancel") {
                 download.cancel()
             }
-            .accessibilityLabel(String(localized: "Cancel 14-language speech model download"))
+            .accessibilityLabel(String(localized: "Cancel Cohere Transcribe download"))
             .accessibilityIdentifier("multilingual-14-cancel")
         case .preparing:
             EmptyView()
@@ -380,7 +380,7 @@ struct CohereNanoStatus: View {
                 download.retry()
                 onChanged()
             }
-            .accessibilityLabel(String(localized: "Try getting the 14-language speech model ready again"))
+            .accessibilityLabel(String(localized: "Try getting Cohere Transcribe ready again"))
             .accessibilityIdentifier("multilingual-14-try-again")
             if installed {
                 removeButton(bytes: bytes)
@@ -391,7 +391,7 @@ struct CohereNanoStatus: View {
             Button("Download") {
                 download.start()
             }
-            .accessibilityLabel(String(localized: "Download 14-language speech model"))
+            .accessibilityLabel(String(localized: "Download Cohere Transcribe"))
             .accessibilityIdentifier("multilingual-14-download")
         }
     }
@@ -407,7 +407,7 @@ struct CohereNanoStatus: View {
                 Text("Remove")
             }
         }
-        .accessibilityLabel(String(localized: "Remove 14-language speech model"))
+        .accessibilityLabel(String(localized: "Remove Cohere Transcribe"))
         .accessibilityIdentifier("multilingual-14-remove")
     }
 

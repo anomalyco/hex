@@ -14,20 +14,20 @@ actor CohereNanoTranscriber: LocalTranscribing {
         var errorDescription: String? {
             switch self {
             case .notPrepared:
-                String(localized: "The 14-language speech model isn't ready.")
+                String(localized: "Cohere Transcribe isn't ready.")
             case .emptyTranscript:
                 String(localized: "No speech heard.")
             case .notEnoughMemory:
-                String(localized: "Not enough memory for the 14-language speech model.")
+                String(localized: "Not enough memory for Cohere Transcribe.")
             case .notDownloaded:
-                String(localized: "The 14-language speech model isn't downloaded yet.")
+                String(localized: "Cohere Transcribe isn't downloaded yet.")
             }
         }
     }
 
     static let name = DictationEngine.cohereNano.displayName
     nonisolated static var setAsideMessage: String {
-        String(localized: "Hex closed while getting the 14-language speech model ready, likely short of memory.")
+        String(localized: "Hex closed while getting Cohere Transcribe ready, likely short of memory.")
     }
     static let loadGuardModel = "cohereNano"
     static let compileRecordKey = "cohereNano.compiledForSystem"
