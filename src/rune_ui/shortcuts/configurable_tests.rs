@@ -49,9 +49,10 @@ fn binding(key: &str) -> HotkeyBinding {
 }
 
 fn keyed_settings() -> AppSettings {
-    let mut settings = AppSettings::default();
-    settings.dictation_hotkey = binding("j");
-    settings
+    AppSettings {
+        dictation_hotkey: binding("j"),
+        ..AppSettings::default()
+    }
 }
 
 #[test]
