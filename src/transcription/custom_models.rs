@@ -81,9 +81,13 @@ fn takes_language_hint(architecture: &str, language_prompt: bool) -> bool {
 /// Whether an import offers Auto: the header's lang_detect decides, except
 /// that Granite Speech's CTC head transcribes whichever of its languages it
 /// hears, so it offers Auto as its catalog entry does even though the pinned
-/// file leaves lang_detect off.
-fn detects_language(architecture: &str, declared: bool) -> bool {
-    declared || architecture == "granite_speech5_ctc"
+/// file leaves lang_detect off, and a GigaAM with a language table has an
+/// `auto` row the runtime conditions on when it gets no hint
+/// ([`super::definitions::has_auto_slot`]).
+fn detects_language(architecture: &str, declared: bool, language_prompt: bool) -> bool {
+    declared
+        || architecture == "granite_speech5_ctc"
+        || (language_prompt && super::definitions::has_auto_slot(architecture))
 }
 
 /// An imported model's stable ID: `custom-` and the first 16 hex digits of
@@ -397,10 +401,15 @@ fn build(id: CustomModelId, manifest: &Manifest) -> ModelDefinition {
         runtime: ModelRuntime::Gguf(Cow::Owned(artifact)),
         languages,
         accepts_language_hint: takes_language_hint(architecture, manifest.language_prompt),
-        // The header's lang_detect decides Auto (Granite always offers it). A
-        // no-hint family (Parakeet, GigaAM) hears the language itself without
-        // a hint, the way the catalog's v3-type entries do.
-        supports_language_detection: detects_language(architecture, manifest.detects_language),
+        // The header's lang_detect decides Auto (Granite, and a GigaAM with a
+        // language table, always offer it). A no-hint family (Parakeet,
+        // GigaAM) hears the language itself without a hint, the way the
+        // catalog's v3-type entries do.
+        supports_language_detection: detects_language(
+            architecture,
+            manifest.detects_language,
+            manifest.language_prompt,
+        ),
     }
 }
 
@@ -1837,9 +1846,21 @@ mod tests {
         ]);
         assert!(multilingual.accepts_language_hint);
         assert_eq!(multilingual.runtime_language_hint("ru"), Some("ru"));
+        // Its table's `auto` row is what a run with no hint uses, so Auto is
+        // offered though the file leaves lang_detect off (#4209).
+        assert!(multilingual.supports_language_detection);
+        assert_eq!(
+            multilingual.language_choices()[0],
+            super::super::models::AUTO_LANGUAGE
+        );
+        assert_eq!(
+            multilingual.runtime_language_hint(super::super::models::AUTO_LANGUAGE),
+            None
+        );
         // A GigaAM without a language table (v3) still hears Russian itself.
         let russian_only = gigaam(&[("general.languages", &["ru"])]);
         assert!(!russian_only.accepts_language_hint);
+        assert!(!russian_only.supports_language_detection);
         assert_eq!(russian_only.runtime_language_hint("ru"), None);
     }
 

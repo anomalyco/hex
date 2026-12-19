@@ -73,10 +73,12 @@ pub(crate) fn validate_gguf_artifact(
     }
     // Auto gates a hint, so it needs detection only from a model that takes
     // one: a no-hint head (Parakeet v3, Granite) hears the language itself,
-    // whatever its file's lang_detect metadata says.
+    // whatever its file's lang_detect metadata says, and a GigaAM language
+    // table runs its `auto` row when it gets no hint (#4209).
     if selection.language == AUTO_LANGUAGE
         && definition.accepts_language_hint
         && !supports_language_detect
+        && !super::definitions::has_auto_slot(architecture)
     {
         return Err(eyre!(
             "{} does not advertise automatic language detection",
