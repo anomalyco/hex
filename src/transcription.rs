@@ -18,6 +18,8 @@ pub(crate) mod found_models;
 pub(crate) mod gguf_header;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(crate) mod gguf_session;
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+pub(crate) mod gpu_empty_fallback;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) mod gpu_health;
 pub(crate) mod hf_endpoint;
