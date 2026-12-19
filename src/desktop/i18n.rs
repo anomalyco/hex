@@ -40,6 +40,7 @@ mod hungarian;
 mod labs;
 mod last_session;
 mod local_ocr;
+mod longer_meeting_retention;
 mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
@@ -359,6 +360,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         meeting_mute::TRANSLATIONS,
         meeting_pause::TRANSLATIONS,
         meeting_import_cli::TRANSLATIONS,
+        longer_meeting_retention::TRANSLATIONS,
         meeting_exclude_dictation::TRANSLATIONS,
         windows_proxy_sign_in::TRANSLATIONS,
         meeting_radar::TRANSLATIONS,

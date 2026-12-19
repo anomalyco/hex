@@ -291,6 +291,9 @@ impl Feature {
             Self::MeetingImportCli => {
                 "hex meetings import <file> hands a WAV, M4A, MP3, AIFF, or CAF file to the running Hex, which imports it exactly as Meetings › Import audio… does: transcribed locally with your speech model, then summarized and exported like any meeting. --title names the meeting, --started-at places it in the list (the file's creation time by default), and --json prints the new meeting's id. Off, only the Import audio… button imports (macOS)"
             }
+            Self::LongerMeetingRetention => {
+                "Meetings › Settings' Keep meetings and Keep audio, and hex settings set meetings.retention or meetings.audio_retention, also offer 90 days (quarter), 180 days (half_year), and 1 year (year). Off, only 24 hours, 7 days, 30 days, and Forever are offered, and a longer window you already chose stays listed and keeps applying until you pick another"
+            }
             Self::MeetingPause => {
                 "Pause a meeting recording from its capsule without ending it: until Resume, both the microphone and the call's audio stay in place as silence, so nothing said reaches the transcript, and the recording carries on as one meeting with one transcript (macOS)"
             }
