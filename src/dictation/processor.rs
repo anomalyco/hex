@@ -1307,6 +1307,10 @@ fn prepare_transcript(
     let unfilled =
         crate::dictation::filler_words::strip_if(transcript, language, labs.filler_words)
             .unwrap_or_else(|| transcript.to_owned());
+    // The same switch drops stuttered and pause-repeated function words in
+    // French and English, after the fillers so "de euh de" closes up too.
+    let unfilled = crate::dictation::repeats::strip_if(&unfilled, language, labs.filler_words)
+        .unwrap_or(unfilled);
     crate::dictation::italian_cleanup::apply_if(
         &unfilled,
         language,
@@ -2108,6 +2112,33 @@ mod tests {
             )
             .text,
             "open a p r for the api"
+        );
+    }
+
+    #[test]
+    fn remove_filler_words_closes_up_a_repeat_around_a_hesitation() {
+        let labs = DictationLabs {
+            spoken_formatting: false,
+            spoken_symbols: false,
+            filler_words: true,
+            italian_cleanup: false,
+            clean_up_what_i_say: false,
+            dictation_style: None,
+            skip_short_rewrites: false,
+            tech_words: false,
+        };
+        let heard = "le prix de euh de la maison";
+        assert_eq!(
+            prepare_transcript(heard, "fr", Source::Dictation, labs),
+            "le prix de la maison"
+        );
+        let off = DictationLabs {
+            filler_words: false,
+            ..labs
+        };
+        assert_eq!(
+            prepare_transcript(heard, "fr", Source::Dictation, off),
+            heard
         );
     }
 

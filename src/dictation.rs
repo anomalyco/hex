@@ -48,6 +48,7 @@ pub(crate) mod processor;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod prompt_rewrite;
 mod release_tail;
+pub(crate) mod repeats;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) mod screen_vocabulary;
 pub(crate) mod service;
