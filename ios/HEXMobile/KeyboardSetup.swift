@@ -93,7 +93,13 @@ final class KeyboardSetupMonitor {
         let latest = bridge.fullAccess(activeSince: activeSince)
         if fullAccess != latest { fullAccess = latest }
         if let keyboards = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") {
+            #if HEX_RESEARCH
+            keyboardAdded = Self.researchKeyboardAdded(
+                listed: keyboards, fullAccessOnAt: bridge.fullAccessOnReport?.at, activeSince: activeSince
+            )
+            #else
             keyboardAdded = keyboards.contains(Self.keyboardBundleID) || fullAccessOn
+            #endif
         } else {
             keyboardAdded = fullAccessOn ? true : nil
         }
@@ -102,6 +108,19 @@ final class KeyboardSetupMonitor {
         let needsPaste = KeyboardClipboardTracker().needsAllowPasteSetting
         if needsAllowPasteSetting != needsPaste { needsAllowPasteSetting = needsPaste }
     }
+
+    #if HEX_RESEARCH
+    /// Whether Hex Research Keyboard is added when iOS lists the keyboards. A Full Access
+    /// "on" stays in the App Group after the keyboard is removed, so only one reported since
+    /// the app last came to the foreground can outvote the list.
+    static func researchKeyboardAdded(
+        listed keyboards: [String], fullAccessOnAt: TimeInterval?, activeSince: TimeInterval
+    ) -> Bool {
+        if keyboards.contains(keyboardBundleID) { return true }
+        guard let fullAccessOnAt else { return false }
+        return fullAccessOnAt >= activeSince
+    }
+    #endif
 
     func dismissAllowPasteSetting() {
         KeyboardClipboardTracker().dismissAllowPasteSetting()

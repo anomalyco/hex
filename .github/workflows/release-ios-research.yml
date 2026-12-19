@@ -1,0 +1,40 @@
+name: Release Hex Research
+
+# Only a manual ios-research-* tag starts the separate Xcode Cloud research workflow.
+# Cloud owns signing, build numbers, and internal TestFlight distribution.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-hex-research
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Cut research prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          tag="ios-research-${sha:0:12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; no release changed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$sha" \
+            --title "Hex Research · ${sha:0:12}" --prerelease --latest=false \
+            --notes "Internal keyboard research from \`$sha\`. Xcode Cloud builds HEXMobileResearch and distributes it to Hex Internal. No public app release."
+          echo "Cut $tag at $sha." >> "$GITHUB_STEP_SUMMARY"
