@@ -1,21 +1,20 @@
-use std::borrow::Cow;
-
-use rune::{
-    Anim, Cursor, Cx, El, GrowthSpec, PopupItem, PopupMenu, ScrollSpec, SurfaceFit, Tx, col, el,
-    row, text,
+use rune::{Align, Anim, Cx, El, Icon, PopupItem, PopupMenu, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, SegmentedControl,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, ScrollBar};
 
-use super::{Action, Listing, Panel, RAIL, Shot};
-use crate::desktop::i18n::{clock_time, tr};
+use super::{
+    Action, CaptureKey, Command, Filter, Identity, Listing, Panel, collection, inspector, removal,
+};
+use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint, PushSize};
-use crate::rune_ui::list_detail::{scroll_gutter, scroll_style};
+use crate::rune_ui::screenshot_pin;
 
-const THUMB: (f32, f32) = (80., 48.);
-const THUMB_LIMIT: usize = 24;
-
-pub(super) fn key(id: u64) -> String {
-    format!("history-shot-{id}")
+pub(super) fn key(key: CaptureKey) -> String {
+    match key {
+        CaptureKey::Screenshot(id) => format!("history-shot-{id}"),
+        CaptureKey::Recording(id) => format!("history-recording-{id}"),
+    }
 }
 
 pub(super) fn panel(s: &Panel, cx: &mut Cx<Panel>) -> El {
@@ -24,326 +23,370 @@ pub(super) fn panel(s: &Panel, cx: &mut Cx<Panel>) -> El {
     }
     let p = Paint::new(cx.system_dark(), cx.env().scale);
     let k = p.k;
+    let body = if s.rows.is_empty() {
+        empty(s, p)
+    } else if s.inspecting {
+        inspector::body(s, p)
+    } else {
+        collection::body(s, p)
+    };
+    // Keep the overlay shadows outside the mask that clips sticky headings.
+    let content = col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .clip_rounded(CAPSULE.radius)
+        .child(header(s, p))
+        .child(el().h(p.hair).w_full().fill(k.c.border_muted))
+        .children(
+            (matches!(s.listing, Listing::RecordingsOnly(_)) && !s.rows.is_empty()).then(|| {
+                text(tr("Couldn't load screenshots"))
+                    .key("history-screenshot-error")
+                    .role("status")
+                    .font(p.description())
+                    .color(p.muted())
+                    .px(METRICS.row_px)
+                    .py(METRICS.label_gap)
+                    .wrap()
+            }),
+        )
+        .child(body)
+        .children(status(s, p));
     let mut shell = col()
         .key("screenshot-history")
         .role("dialog")
-        .label(tr("Screenshot history"))
+        .label(tr("Capture history"))
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .grow(1.)
         .h_full()
         .fill(k.c.bg_base)
         .radius(CAPSULE.radius)
-        .border(p.hair, k.c.border_base);
+        .border(p.hair, k.c.border_base)
+        .child(content);
     for shadow in &k.elevation.overlay {
         shell = shell.box_shadow(*shadow);
     }
-    let header = row()
-        .h(METRICS.header_h)
-        .w_full()
-        .px(METRICS.row_px)
-        .gap(METRICS.label_gap)
-        .center_y()
-        .child(
-            text(tr("Screenshot history"))
-                .font(p.display())
-                .color(p.text())
-                .truncate(),
-        )
-        .child(el().grow(1.))
-        .children(
-            s.note
-                .map(|note| text(note).font(p.description()).color(p.muted()).truncate()),
-        )
-        .child(
-            IconButton::new(k.glyph.close)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Large)
-                .label(tr("Close"))
-                .help(tr("Close"))
-                .shortcut("Esc")
-                .on_press(|s: &mut Panel| s.close())
-                .build(k)
-                .key("history-close"),
-        );
-    let body = if s.selected().is_some() {
-        row()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .child(rail(s, p))
-            .child(el().w(p.hair).h_full().fill(k.c.border_muted))
-            .child(detail(s, p))
-    } else {
-        let label = match s.listing {
-            Listing::Loading => tr("Loading screenshots…"),
-            Listing::Failed => tr("Couldn't load screenshots"),
-            Listing::Disabled => tr("Screenshot history is off"),
-            Listing::Ready(_) => tr("No screenshots yet"),
-        };
-        col()
-            .w_full()
-            .grow(1.)
-            .center()
-            .child(text(label).font(p.title()).color(p.muted()))
-    };
-    row()
-        .size(s.size.0, s.size.1)
-        .padding(CAPSULE.window_inset)
-        .child(
-            shell
-                .child(header)
-                .child(el().h(p.hair).w_full().fill(k.c.border_muted))
-                .child(body),
-        )
-}
-
-fn rail(s: &Panel, p: Paint) -> El {
-    let count = s.listing.rows().len();
-    let width = CAPSULE.panel_w.min(s.size.0 / 3.);
-    let step = METRICS.row_h_described + CAPSULE.row_gap;
-    let list = col()
-        .role("listbox")
-        .label(tr("Screenshot history"))
-        .w_full()
-        .padding(CAPSULE.row_inset)
-        .pr(scroll_gutter(p.k))
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            count,
-            step,
-            |s: &Panel, i| -> Cow<'_, str> {
-                s.listing
-                    .rows()
-                    .get(i)
-                    .map_or_else(|| Cow::Borrowed("expired"), |shot| key(shot.id).into())
-            },
-            move |s: &Panel, i| {
-                let Some(shot) = s.listing.rows().get(i) else {
-                    return el();
-                };
-                col()
-                    .w_full()
-                    .role("none")
-                    .pb(CAPSULE.row_gap)
-                    .child(line(s, shot, i, p).position_in_set(i + 1, count))
-            },
-        );
-    col()
-        .key(RAIL)
-        .w(width)
-        .h_full()
-        .min_h(0.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(list)
-        .scroll_bar_styled(scroll_style(p.k))
-        .w(width)
-        .h_full()
-        .min_h(0.)
-}
-
-fn line(s: &Panel, shot: &Shot, at: usize, p: Paint) -> El {
-    let id = shot.id;
-    let selected = at == s.cursor;
-    let iso = crate::meeting::query::iso_local(shot.at_ms);
-    let date = iso.get(..10).unwrap_or_default();
-    let clock = clock_time(
-        iso.get(11..13)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_default(),
-        iso.get(14..16)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_default(),
-    );
-    let line = row()
-        .role("option")
-        .label(format!("{date} {clock}"))
-        .a11y_selected(selected)
-        .h(METRICS.row_h_described)
-        .w_full()
-        .px(CAPSULE.row_inset)
-        .gap(METRICS.label_gap)
-        .center_y()
-        .radius(p.k.radius.lg)
-        .child(thumb(s, shot, p))
-        .child(
+    let window = row().size(s.size.0, s.size.1).padding(CAPSULE.window_inset);
+    if let Some(target) = &s.confirm {
+        window.child(shell).child(
             col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(CAPSULE.row_gap)
-                .child(
-                    text(clock)
-                        .font(p.tabular(p.item_title(selected)))
-                        .color(p.text())
-                        .truncate(),
+                .absolute(CAPSULE.window_inset, CAPSULE.window_inset)
+                .size(
+                    s.size.0 - 2. * CAPSULE.window_inset,
+                    s.size.1 - 2. * CAPSULE.window_inset,
                 )
-                .child(
-                    text(date)
-                        .font(p.tabular(p.meta()))
-                        .color(p.muted())
-                        .truncate(),
-                ),
+                .radius(CAPSULE.radius)
+                .fill(k.c.scrim)
+                .center()
+                .child(confirmation(s, p, target.clone())),
         )
-        .hit()
-        .cursor(Cursor::Pointer)
-        .press_on_down()
-        .on_press(move |s: &mut Panel, tx: &mut Tx| {
-            if !s.busy
-                && s.saving.is_none()
-                && s.listing.rows().get(at).is_some_and(|row| row.id == id)
-            {
-                tx.instant();
-                s.select(at);
-            }
-        });
-    if selected {
-        line.fill(p.selection())
     } else {
-        line.hover(p.k.c.hover)
+        window.child(shell)
     }
 }
 
-fn thumb(s: &Panel, shot: &Shot, p: Paint) -> El {
-    let tile = el()
-        .size(THUMB.0, THUMB.1)
-        .fill(p.k.c.layer_02)
-        .radius(p.k.radius.md);
-    let Some(cache) = &s.images else { return tile };
-    let mut thumbs = s.thumbs.borrow_mut();
-    let image = if let Some(i) = thumbs.iter().position(|(id, _)| *id == shot.id) {
-        thumbs.remove(i).unwrap().1
-    } else {
-        cache.file_scaled_with_limits(
-            &shot.thumbnail,
-            THUMB.0,
-            2.,
-            rune::ImageLimits::new()
-                .with_max_side(512)
-                .with_first_frame_only(true),
-        )
-    };
-    let tile = if image.is_ready() && image.error().is_none() {
-        tile.pixels_fit(image.pixels(), SurfaceFit::Fit)
-    } else {
-        tile
-    };
-    thumbs.push_front((shot.id, image));
-    thumbs.truncate(THUMB_LIMIT);
-    tile
-}
-
-fn detail(s: &Panel, p: Paint) -> El {
-    let preview = el()
-        .grow(1.)
+fn header(s: &Panel, p: Paint) -> El {
+    let width = s.size.0 - 2. * CAPSULE.window_inset;
+    let wrap = width <= 630.;
+    let mut top = row()
+        .h(METRICS.header_h)
         .w_full()
-        .min_h(0.)
-        .center()
-        .role("img")
-        .label(tr("Screenshot"))
-        .fill(p.k.c.layer_02)
-        .radius(p.k.radius.lg);
-    let preview = match &s.preview {
-        Some(image) if image.error().is_some() => preview.child(
-            text(tr("Couldn't open"))
-                .font(p.description())
-                .color(p.muted()),
-        ),
-        Some(image) if image.is_ready() => preview.pixels_fit(image.pixels(), SurfaceFit::Fit),
-        _ => preview.child(
-            text(tr("Loading screenshots…"))
-                .font(p.description())
-                .color(p.muted()),
-        ),
-    };
-    col()
-        .grow(1.)
-        .min_w(0.)
-        .h_full()
-        .padding(METRICS.row_px)
-        .gap(METRICS.row_px)
-        .child(preview)
-        .child(footer(s, p))
+        .gap(METRICS.label_gap)
+        .center_y()
+        .child(
+            text(tr("Capture history"))
+                .font(p.display())
+                .color(p.text())
+                .grow(1.)
+                .truncate(),
+        );
+    let mut header = col().w_full().px(METRICS.row_px);
+    let mut second = None;
+    if !s.listing.rows().is_empty() {
+        let filters = [Filter::All, Filter::Screenshots, Filter::Recordings];
+        let labels = [tr("All"), tr("Screenshots"), tr("Recordings")];
+        let selected = filters.iter().position(|filter| *filter == s.filter);
+        let control = SegmentedControl::new(&labels, selected)
+            .label(tr("Capture history"))
+            .on_pick(move |s: &mut Panel, i, tx| s.set_filter(filters[i], tx));
+        let control = if wrap {
+            control.width(Some(width - 2. * METRICS.row_px))
+        } else {
+            control.fit()
+        };
+        let control = control.build(p.k).key("history-filters").role("segmented");
+        let control = if s.blocked() {
+            control.inert()
+        } else {
+            control
+        };
+        if wrap {
+            second = Some(control);
+            header = header.pb(METRICS.label_gap);
+        } else {
+            top = top.child(control);
+        }
+    }
+    header
+        .child(
+            top.child(
+                IconButton::new(p.k.glyph.close)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Large)
+                    .label(tr("Close"))
+                    .help(tr("Close"))
+                    .shortcut("⌘W")
+                    .on_press(|s: &mut Panel| s.close())
+                    .build(p.k)
+                    .key("history-close"),
+            ),
+        )
+        .children(second)
 }
 
-fn footer(s: &Panel, p: Paint) -> El {
-    let bar = row().w_full().center_y().gap(METRICS.label_gap);
-    let selected = s.selected().map(|shot| shot.id);
-    let unchanged = move |s: &Panel| s.selected().map(|shot| shot.id) == selected;
-    if s.confirm {
-        return bar
-            .child(
-                text(tr("Remove from history?"))
+fn empty_photos(p: Paint) -> El {
+    static LANDSCAPE: Icon = Icon {
+        name: "hex-history-empty-landscape",
+        view: 46.,
+        body: r#"<path d="M1 32.5l12-12q2-2 4 0l9 9 5-5q2-2 4 0l10 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><circle cx="30" cy="15.5" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/>"#,
+    };
+    let frame = || {
+        el().size(46., 33.)
+            .radius(p.k.radius.md)
+            .border(1.6, p.muted())
+    };
+    el().size(74., 58.)
+        .mb(10.)
+        .a11y_hidden()
+        .child(
+            frame()
+                .absolute(12., 9.)
+                .rotate((-12_f32).to_radians())
+                .fill(p.k.c.layer_02)
+                .opacity(0.55),
+        )
+        .child(
+            frame()
+                .absolute(18., 14.)
+                .rotate(6_f32.to_radians())
+                .fill(p.k.c.bg_base)
+                .child(icon(&LANDSCAPE, 46.).absolute(0., -6.5).color(p.muted())),
+        )
+}
+
+fn empty(s: &Panel, p: Paint) -> El {
+    let filtered = !s.listing.rows().is_empty();
+    let title = match s.listing {
+        Listing::Loading => tr("Loading screenshots…"),
+        Listing::Failed | Listing::RecordingsOnly(_) => tr("Couldn't load screenshots"),
+        Listing::Disabled => tr("Screenshot history is off"),
+        Listing::Ready(_) if filtered && s.filter == Filter::Screenshots => {
+            tr("No screenshots in history")
+        }
+        Listing::Ready(_) if filtered => tr("No recordings in history"),
+        Listing::Ready(_) => tr("No captures yet"),
+    };
+    let mut body = col()
+        .key("history-empty")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(METRICS.row_px)
+        .center()
+        .gap(METRICS.label_gap);
+    if matches!(s.listing, Listing::Ready(_)) {
+        body = body.child(empty_photos(p));
+    }
+    body = body.child(text(title).font(p.title()).color(p.text()).wrap());
+    if filtered {
+        body.child(
+            Button::new(tr("Show all captures"))
+                .on_press(|s: &mut Panel, tx: &mut Tx| s.set_filter(Filter::All, tx))
+                .build_push(p.k)
+                .key("history-show-all"),
+        )
+    } else if matches!(s.listing, Listing::Ready(_)) {
+        body.child(
+            text(tr(
+                "Take a screenshot or record your screen to see it here.",
+            ))
+            .font(p.description())
+            .color(p.muted())
+            .max_w(176.)
+            .align(Align::Center)
+            .wrap(),
+        )
+    } else {
+        body
+    }
+}
+
+fn confirmation(s: &Panel, p: Paint, target: Identity) -> El {
+    let title = tr("Remove from history?");
+    let description = if target.key.is_recording() {
+        tr(
+            "This removes the recording from both histories and deletes its separate audio tracks. The saved file stays in place.",
+        )
+    } else {
+        tr("This permanently deletes the private screenshot copy. Saved files stay in place.")
+    };
+    let epoch = s.epoch;
+    let cancel = target.clone();
+    let dismiss = target.clone();
+    let mut dialog = col()
+        .key("history-confirm")
+        .role("alertdialog")
+        .label(title)
+        .modal_tx(false, move |s: &mut Panel, tx| {
+            if s.epoch == epoch && s.confirm.as_ref() == Some(&dismiss) {
+                s.cancel(tx);
+            }
+        })
+        .w((s.size.0 - 2. * METRICS.row_px).clamp(1., 400.))
+        .padding(METRICS.row_px)
+        .gap(METRICS.label_gap)
+        .fill(p.k.c.bg_base)
+        .radius(CAPSULE.radius)
+        .border(p.hair, p.k.c.border_base)
+        .child(text(title).font(p.strong()).color(p.text()).wrap())
+        .child(
+            text(description)
+                .font(p.description())
+                .color(p.muted())
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(METRICS.label_gap)
+                .child(el().grow(1.))
+                .child(
+                    Button::new(tr("Cancel"))
+                        .on_press(move |s: &mut Panel, tx: &mut Tx| {
+                            if s.epoch == epoch && s.confirm.as_ref() == Some(&cancel) {
+                                s.cancel(tx);
+                            }
+                        })
+                        .build_push(p.k)
+                        .key("history-cancel"),
+                )
+                .child(
+                    Button::new(tr("Remove"))
+                        .variant(ButtonVariant::Danger)
+                        .on_press(move |s: &mut Panel| {
+                            if s.open
+                                && s.epoch == epoch
+                                && s.confirm.as_ref() == Some(&target)
+                                && s.selected().is_some_and(|shot| shot.matches(&target))
+                            {
+                                s.dispatch(Action::Remove);
+                            }
+                        })
+                        .build_push(p.k)
+                        .key("history-remove"),
+                ),
+        );
+    for shadow in &p.k.elevation.overlay {
+        dialog = dialog.box_shadow(*shadow);
+    }
+    dialog
+}
+
+fn status(s: &Panel, p: Paint) -> Option<El> {
+    let bar = row()
+        .key("history-status")
+        .role("status")
+        .w_full()
+        .center_y()
+        .px(METRICS.row_px)
+        .py(METRICS.label_gap)
+        .gap(METRICS.label_gap)
+        .fill(p.k.c.layer_02);
+    if let Some(target) = s
+        .undo
+        .as_ref()
+        .filter(|target| removal::undoable(target))
+        .cloned()
+    {
+        let epoch = s.epoch;
+        return Some(
+            bar.child(
+                text(tr("Removed from history"))
                     .font(p.strong())
                     .color(p.text())
                     .grow(1.)
                     .truncate(),
             )
             .child(
-                Button::new(tr("Cancel"))
-                    .on_press(|s: &mut Panel| s.confirm = false)
-                    .build_push(p.k)
-                    .key("history-cancel"),
-            )
-            .child(
-                Button::new(tr("Remove"))
-                    .variant(ButtonVariant::Danger)
+                Button::new(tr("Undo"))
+                    .disabled(s.blocked())
                     .on_press(move |s: &mut Panel| {
-                        if unchanged(s) {
-                            s.dispatch(Action::Remove);
+                        if s.epoch == epoch {
+                            s.restore(&target);
                         }
                     })
                     .build_push(p.k)
-                    .key("history-remove"),
-            );
+                    .key("history-undo"),
+            ),
+        );
     }
-    let disabled = s.busy || s.saving.is_some();
-    bar.child(
-        Button::new(tr("More"))
-            .disabled(disabled)
-            .on_press(move |_: &mut Panel, tx: &mut Tx| {
-                let menu = PopupMenu::new()
-                    .item(PopupItem::new("pin", tr("Pin to screen")))
-                    .item(PopupItem::new("save", tr("Save as…")))
-                    .separator()
-                    .item(PopupItem::new("remove", tr("Remove from history…")));
-                tx.popup_menu(menu, "history-more", move |s: &mut Panel, picked, _| {
-                    if !unchanged(s) {
-                        return;
-                    }
-                    match picked {
-                        Some("pin") => s.dispatch(Action::Pin),
-                        Some("save") => s.save_as(),
-                        Some("remove") => s.confirm = true,
-                        _ => {}
-                    }
-                });
-            })
-            .build_push(p.k)
-            .key("history-more"),
-    )
-    .child(el().grow(1.))
-    .child(
-        Button::new(tr("Copy"))
-            .disabled(disabled)
-            .on_press(move |s: &mut Panel| {
-                if unchanged(s) {
-                    s.dispatch(Action::Copy);
-                }
-            })
-            .build_push(p.k)
-            .key("history-copy"),
-    )
-    .child(
-        Button::new(tr("Annotate"))
-            .variant(ButtonVariant::Contrast)
-            .disabled(disabled)
-            .on_press(move |s: &mut Panel| {
-                if unchanged(s) {
-                    s.dispatch(Action::Annotate);
-                }
-            })
-            .build_push(p.k)
-            .key("history-annotate"),
-    )
+    s.note
+        .map(|note| bar.child(text(note).font(p.description()).color(p.text()).truncate()))
+}
+
+pub(super) fn menu(s: &mut Panel, target: Identity, tx: &mut Tx) {
+    let epoch = s.epoch;
+    let anchor = if !s.inspecting {
+        key(target.key)
+    } else if target.key.is_recording() {
+        "history-reveal".into()
+    } else {
+        "history-more".into()
+    };
+    let mut menu = PopupMenu::new();
+    match target.key {
+        CaptureKey::Screenshot(id) => {
+            if !s.inspecting {
+                menu = menu.item(PopupItem::new("inspect", tr("Inspect")));
+            }
+            let pin = if screenshot_pin::history_pinned(id) {
+                tr("Unpin")
+            } else {
+                tr("Pin to screen")
+            };
+            menu = menu
+                .item(PopupItem::new("copy", tr("Copy")))
+                .item(PopupItem::new("annotate", tr("Annotate")))
+                .item(PopupItem::new("pin", pin))
+                .item(PopupItem::new("save", tr("Save as…")));
+        }
+        CaptureKey::Recording(_) => {
+            menu = menu
+                .item(PopupItem::new("edit", tr("Edit recording")))
+                .item(PopupItem::new("copy", tr("Copy")))
+                .item(PopupItem::new("reveal", tr("Show in Finder")));
+        }
+    }
+    let menu = menu
+        .separator()
+        .item(PopupItem::new("remove", tr("Remove from history…")));
+    s.menu = Some(target.key);
+    tx.popup_menu(menu, anchor, move |s: &mut Panel, picked, tx| {
+        if epoch != s.epoch || s.menu != Some(target.key) {
+            return;
+        }
+        s.menu = None;
+        let command = match picked {
+            Some("inspect") => Command::Inspect,
+            Some("copy") => Command::Copy,
+            Some("annotate") => Command::Annotate,
+            Some("pin") => Command::Pin,
+            Some("save") => Command::SaveAs,
+            Some("edit") => Command::EditRecording,
+            Some("reveal") => Command::Reveal,
+            Some("remove") => Command::Remove,
+            _ => return,
+        };
+        s.command(&target, command, tx);
+    });
 }

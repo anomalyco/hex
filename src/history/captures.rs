@@ -20,16 +20,24 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use serde::{Deserialize, Serialize};
 
 mod private;
+#[cfg(all(target_os = "macos", hex_capture))]
+mod recordings;
 
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use self::recordings::{
+    RecordingScript, RecordingStamp, RecordingTarget, SavedRecording, forget_recording_guarded,
+    list_recordings, recording_script, regular_file_stamp, resolve_recording,
+};
+
+#[cfg(all(test, target_os = "macos", hex_capture))]
+pub use private::ArchiveStore;
 #[cfg(all(test, target_os = "macos", hex_capture))]
 pub(crate) use private::RecordingSourceStore;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub use private::{
-    ArchiveDraft, ArchiveEntry, ArchiveFormat, archive_clear, archive_configure, archive_enabled,
-    archive_list, archive_put, archive_remove,
+    ArchiveDraft, ArchiveEntry, ArchiveFormat, ArchiveRetention, archive_clear, archive_configure,
+    archive_enabled, archive_list, archive_put, archive_remove_guarded,
 };
-#[cfg(all(test, target_os = "macos", hex_capture))]
-pub use private::{ArchiveRetention, ArchiveStore};
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use private::{
     RecordingIdentity, RecordingOpenedSource, RecordingSourceAccess, RecordingSourceDraft,
@@ -295,11 +303,15 @@ impl CaptureStore {
     }
 
     fn persist(&self) -> io::Result<()> {
+        self.persist_entries(&self.entries)
+    }
+
+    fn persist_entries(&self, entries: &[CaptureEntry]) -> io::Result<()> {
         bump_revision();
         let saved = Saved {
             version: VERSION,
             next_id: self.next_id,
-            entries: self.entries.clone(),
+            entries: entries.to_vec(),
         };
         let json = serde_json::to_vec(&saved).map_err(io::Error::other)?;
         create_owner_folder(&self.folder)?;

@@ -1,6 +1,7 @@
 //! One independent Rune panel per pinned still. All geometry is in global
 //! macOS points; the primary display is the origin even on another screen.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -23,16 +24,21 @@ use scrawl_capture::screens::{self, Rect, Screen};
 use super::controls::{CAPSULE, METRICS, Paint};
 use crate::desktop::i18n::tr;
 
-type Present = Box<dyn Fn(Image, [u32; 2]) + Send + Sync>;
+type Present = Box<dyn Fn(Image, [u32; 2], Option<HistoryPin>) + Send + Sync>;
 static PRESENT: OnceLock<Present> = OnceLock::new();
 
 pub(crate) fn install<S: 'static>(app: &rune::App<S>) {
     let app = app.handle();
-    let _ = PRESENT.set(Box::new(move |image, size| {
-        let panel = app.overlay(move || build(image, size));
+    let _ = PRESENT.set(Box::new(move |image, size, history| {
+        let panel = app.overlay(move || build(image, size, history));
         let handle = panel.clone();
         panel.update(move |pin, _| {
-            if !crate::labs::screenshots() {
+            if !crate::labs::screenshots()
+                || pin.history.as_ref().is_some_and(|entry| {
+                    !crate::app_settings::screenshot_settings().history_enabled
+                        || !entry.attach(&handle)
+                })
+            {
                 handle.close();
                 return;
             }
@@ -59,7 +65,7 @@ pub(crate) fn open(path: PathBuf) {
     if std::thread::Builder::new()
         .name("hex-screenshot-pin".into())
         .spawn(move || match decode(file) {
-            Some((image, size)) if crate::labs::screenshots() => present(image, size),
+            Some((image, size)) if crate::labs::screenshots() => present(image, size, None),
             Some(_) => {}
             None => failed(),
         })
@@ -67,6 +73,78 @@ pub(crate) fn open(path: PathBuf) {
     {
         failed();
     }
+}
+
+// Reserve the ID through decode and presentation. A new history worker can
+// cancel a pending pin even before Rune has handed it a panel.
+type Slot = Arc<OnceLock<OverlayHandle<Pin>>>;
+static HISTORY: Mutex<BTreeMap<u64, Slot>> = Mutex::new(BTreeMap::new());
+
+fn history() -> std::sync::MutexGuard<'static, BTreeMap<u64, Slot>> {
+    HISTORY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn history_pinned(id: u64) -> bool {
+    history().contains_key(&id)
+}
+
+struct HistoryPin {
+    id: u64,
+    slot: Slot,
+    on_close: fn(),
+}
+
+impl HistoryPin {
+    fn current(&self, pins: &BTreeMap<u64, Slot>) -> bool {
+        pins.get(&self.id)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &self.slot))
+    }
+
+    fn attach(&self, handle: &OverlayHandle<Pin>) -> bool {
+        let pins = history();
+        self.current(&pins) && self.slot.set(handle.clone()).is_ok()
+    }
+}
+
+impl Drop for HistoryPin {
+    fn drop(&mut self) {
+        let mut pins = history();
+        if self.current(&pins) {
+            pins.remove(&self.id);
+            drop(pins);
+            (self.on_close)();
+        }
+    }
+}
+
+/// Run on the history actions worker. Returns the requested pin state, or
+/// None on failure. External dismissal wakes history to requery the ID.
+pub(super) fn toggle_history(id: u64, path: PathBuf, on_close: fn()) -> Option<bool> {
+    let mut pins = history();
+    if let Some(slot) = pins.remove(&id) {
+        drop(pins);
+        if let Some(handle) = slot.get() {
+            handle.close();
+        }
+        return Some(false);
+    }
+    let present = PRESENT.get()?;
+    let entry = HistoryPin {
+        id,
+        slot: Arc::default(),
+        on_close,
+    };
+    pins.insert(id, entry.slot.clone());
+    drop(pins);
+    if !crate::labs::screenshots() || !crate::app_settings::screenshot_settings().history_enabled {
+        return None;
+    }
+    let (image, size) = decode(File::open(path).ok()?)?;
+    if !entry.current(&history()) {
+        return Some(false);
+    }
+    present(image, size, Some(entry));
+    Some(true)
 }
 
 fn decode(file: File) -> Option<(Image, [u32; 2])> {
@@ -146,6 +224,7 @@ impl Drop for DisplayObserver {
 
 struct Pin {
     image: Image,
+    history: Option<HistoryPin>,
     frame: Rect,
     handle: Option<OverlayHandle<Pin>>,
     observer: Option<DisplayObserver>,
@@ -169,7 +248,7 @@ fn placement([x, y, w, h]: Rect) -> OverlayPlacement {
     }
 }
 
-fn build(image: Image, [w, h]: [u32; 2]) -> (OverlaySpec<Pin>, Pin) {
+fn build(image: Image, [w, h]: [u32; 2], history: Option<HistoryPin>) -> (OverlaySpec<Pin>, Pin) {
     let displays = screens::current();
     let pointer = screens::pointer().unwrap_or_default();
     let screen = screens::index_at(&displays, pointer).map(|i| displays[i]);
@@ -214,6 +293,7 @@ fn build(image: Image, [w, h]: [u32; 2]) -> (OverlaySpec<Pin>, Pin) {
         spec,
         Pin {
             image,
+            history,
             frame,
             handle: None,
             observer: None,
@@ -250,6 +330,7 @@ fn resize([x, y, w, h]: Rect, dx: f64, dy: f64) -> Rect {
 
 impl Pin {
     fn close(&mut self) {
+        self.history = None;
         self.observer = None;
         if let Some(handle) = self.handle.take() {
             handle.close();
@@ -436,6 +517,40 @@ mod snapshots;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_pins_survive_other_closes_and_late_teardown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CLOSED: AtomicUsize = AtomicUsize::new(0);
+        let reserve = |id| {
+            let entry = HistoryPin {
+                id,
+                slot: Arc::default(),
+                on_close: || {
+                    CLOSED.fetch_add(1, Ordering::Relaxed);
+                },
+            };
+            history().insert(id, entry.slot.clone());
+            entry
+        };
+        let first = reserve(101);
+        let other = reserve(102);
+        assert_eq!(toggle_history(101, PathBuf::new(), || {}), Some(false));
+        assert!(!history_pinned(101));
+        assert!(history_pinned(102));
+
+        let replacement = reserve(101);
+        drop(first);
+        assert!(history_pinned(101));
+        assert_eq!(CLOSED.load(Ordering::Relaxed), 0);
+        drop(other);
+        assert!(!history_pinned(102));
+        assert!(history_pinned(101));
+        drop(replacement);
+        assert!(!history_pinned(101));
+        assert_eq!(CLOSED.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn resize_projects_onto_the_diagonal_and_keeps_the_anchor() {
