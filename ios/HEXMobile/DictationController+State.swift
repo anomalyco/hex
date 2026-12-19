@@ -123,6 +123,8 @@ extension DictationController {
         let copyToPasteboard: Bool
         /// The transcriber's language (BCP 47) when the capture started.
         let language: String
+        /// Settings › Dictation language when explicitly chosen (nil for Automatic).
+        let explicitDictationLanguage: String?
     }
 
     /// The dictation capture lifecycle. Holding `ActiveCaptureSession` inside `.recording`

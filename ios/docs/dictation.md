@@ -805,6 +805,25 @@ Spanish, German ones (äh, ähm, öhm) in German, and none elsewhere (Norwegian
 "er" is "is", Portuguese "um" is "a"); translation's source is the dictation
 language rather than a guess. Custom vocabulary works in any language.
 
+## Transcribe with OpenCode (Settings › Labs › Transcribe with OpenCode)
+
+Off by default (`HEXMobile/OpenCode/`). Pairs the containing app with an OpenCode server
+via QR scan or pasted pairing link (four formats: `https://opencode.ai/pair#<base64url>`,
+raw JSON, `opencode://pair` / `opencode-ios://pair`, and `http(s)://host[:port]/auth/connect/<code>`),
+redeeming the single-use code once without following redirects and storing the pairing token
+only in the app-private Keychain (never the App Group or `UserDefaults`). Only the containing
+app makes network requests (`/auth/connect/<code>`, `/api/info`, `/api/model?types=transcription`,
+`/api/experimental/generate/transcription`); `HEXKeyboard` makes zero network requests, so
+in-keyboard dictation stays on device. While enabled with a chosen speech model, app-transcribed
+dictations (in-app Dictate, Action Button / Control Center / Shortcuts, and keyboard warm sessions
+or hand-offs) send their temporary 16 kHz mono WAV through a single seam in
+`DictationController.finishRecording()` and run the returned text through `DictationPipeline`.
+Silent recordings are never sent. Any failure (network, timeout `min(20 + clip, 90)` s,
+billing/quota, empty text) or recording over 5 minutes falls back to on-device transcription so no
+dictation is lost, and Forget deletes the Keychain token. While active, Home shows a persistent "Transcribing with OpenCode · not on
+this iPhone" line beside Dictate. Camera scanning and physical-device LAN/OpenTunnel calls are not
+exercised in the simulator.
+
 ## Voice isolation (Settings › Labs › Voice isolation)
 
 Off by default

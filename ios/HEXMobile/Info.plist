@@ -54,6 +54,15 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Hex uses the camera only to scan an OpenCode pairing QR code.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hex connects to your OpenCode server on your local network when Transcribe with OpenCode is on.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
