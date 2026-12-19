@@ -1,0 +1,253 @@
+use rune::{Ime, Key, KeyEvent, Mods, Phase, Tx};
+
+use super::super::clip::{Grip, Handle};
+use super::super::{Clip, Editor, LEAVE_S, NOTE_S, Out, on_key, poll, tests::shot};
+use super::shell::Action;
+use super::state::{AudioSource, EditState};
+use super::timeline::{Event, Target};
+
+// Drive the controller with no player, helper, overlay, or file access.
+fn editor() -> Editor {
+    let mut clip = Clip::new(
+        "Example.mp4".into(),
+        4500,
+        vec![(0, shot([88, 46], 1.0))],
+        vec![],
+    );
+    clip.pixels = [880, 460];
+    let mut editor = Editor::default();
+    editor.load_clip(clip, [1200.0, 960.0]);
+    editor.start_recording_editor();
+    editor
+}
+
+fn press(editor: &mut Editor, key: Key) -> bool {
+    on_key(
+        editor,
+        &KeyEvent {
+            key,
+            mods: Mods::NONE,
+        },
+        &mut Tx::default(),
+    )
+}
+
+#[test]
+fn send_search_leaves_escape_to_the_ime_until_composition_ends() {
+    let mut editor = editor();
+    let r = editor.recording.as_mut().unwrap();
+    r.open = Some(Action::Send);
+    r.search.focused = true;
+    let _ = r.search.ime(&Ime::Commit("team".into()));
+    let _ = r.search.ime(&Ime::Preedit("あ".into(), None, vec![]));
+    assert!(r.search.is_composing());
+
+    assert!(!press(&mut editor, Key::Escape));
+    assert!(editor.on);
+    let r = editor.recording.as_mut().unwrap();
+    assert_eq!(r.open, Some(Action::Send));
+    assert!(r.search.focused);
+    // The input method cancels marked text by sending an empty preedit.
+    let _ = r.search.ime(&Ime::Preedit(String::new(), None, vec![]));
+    assert!(!r.search.is_composing());
+    assert_eq!(r.search.text, "team");
+
+    assert!(!press(&mut editor, Key::Text("p".into())));
+    assert!(press(&mut editor, Key::Escape));
+    assert!(editor.recording.as_ref().unwrap().open.is_none());
+    assert!(editor.on);
+    assert!(press(&mut editor, Key::Escape));
+    assert!(!editor.on);
+}
+
+#[test]
+fn play_restarts_at_in_after_mark_out_or_end_drag_but_not_one_frame_earlier() {
+    let mut editor = editor();
+    let mut tx = Tx::default();
+    editor.recording_timeline(Event::Set(Target::Start, 500_000), &mut tx);
+    editor.recording_timeline(Event::Set(Target::Playhead, 2_000_000), &mut tx);
+    editor.mark_boundary(false, &mut tx);
+    editor.transport_action(Action::PlayPause, &mut tx);
+    assert_eq!(editor.clip.as_ref().unwrap().at_ms, 500);
+
+    for phase in [Phase::Down, Phase::Up] {
+        editor.recording_timeline(
+            Event::Drag {
+                target: Target::End,
+                at_us: 1_567_890,
+                phase,
+                cancelled: false,
+            },
+            &mut tx,
+        );
+    }
+    let last = editor.recording.as_ref().unwrap().edit.time_us();
+    assert!((500_000..1_567_890).contains(&last));
+    editor.transport_action(Action::PlayPause, &mut tx);
+    assert_eq!(editor.clip.as_ref().unwrap().at_ms, 500);
+
+    editor.recording_timeline(Event::Set(Target::Playhead, last), &mut tx);
+    editor.recording_step(Target::Playhead, false, false, &mut tx);
+    let before = editor.recording.as_ref().unwrap().edit.time_us();
+    assert!(before > 500_000 && before < last);
+    editor.transport_action(Action::PlayPause, &mut tx);
+    assert_eq!(editor.recording.as_ref().unwrap().edit.time_us(), before);
+}
+
+#[test]
+fn live_samples_stay_in_the_half_open_trim_and_drive_marks_and_steps() {
+    let mut editor = editor();
+    let mut tx = Tx::default();
+    let r = editor.recording.as_mut().unwrap();
+    r.edit = EditState::new("Example", 4_500_000, vec![], 25, None);
+    r.edit.set_trim_us(400_000, 3_000_000);
+    r.sync_time(0.2);
+    assert_eq!(r.edit.time_us(), 400_000);
+    r.sync_time(3.1);
+    assert_eq!(r.edit.time_us(), 2_999_999);
+    r.sync_time(1.211);
+    r.sync_time(f64::NAN);
+    editor.mark_boundary(true, &mut tx);
+    assert_eq!(editor.clip.as_ref().unwrap().trim, [1200, 3000]);
+    editor.recording.as_mut().unwrap().sync_time(1.615);
+    editor.recording_step(Target::Playhead, true, false, &mut tx);
+    assert_eq!(editor.clip.as_ref().unwrap().at_ms, 1640);
+}
+
+#[test]
+fn card_upgrade_preserves_active_trim_and_adopts_late_probe_rate() {
+    let mut editor = editor();
+    let mut tx = Tx::default();
+    editor.recording_timeline(Event::Set(Target::Start, 800_000), &mut tx);
+    editor.recording_timeline(Event::Set(Target::End, 3_600_000), &mut tx);
+    let clip = editor.clip.as_mut().unwrap();
+    clip.holding = Some(Grip::Handle(Handle::End));
+    let mut loaded = Clip::new(
+        clip.movie.clone(),
+        3000,
+        vec![(0, shot([88, 46], 1.0))],
+        vec![],
+    );
+    loaded.probe_fps = Some(25);
+    clip.upgrade(loaded);
+    assert_eq!(clip.trim, [800, 3000]);
+    assert_eq!(clip.at_ms, 3000);
+    assert_eq!(clip.holding, Some(Grip::Handle(Handle::End)));
+    let r = editor.recording.as_mut().unwrap();
+    r.metadata_wait = 0;
+    assert!(r.refresh_media(clip, &mut tx));
+    assert_eq!(r.edit.trim(), [800_000, 3_000_000]);
+    assert_eq!(r.edit.frame_time_us(1), 40_000);
+    assert!(!r.refresh_media(clip, &mut tx));
+}
+
+#[test]
+fn card_upgrade_extends_an_untouched_out_and_bounds_a_shorter_movie() {
+    let movie = |ms| Clip::new("Example.mp4".into(), ms, vec![], vec![]);
+    let mut clip = movie(2000);
+    clip.trim = [1200, 2000];
+    clip.upgrade(movie(2500));
+    assert_eq!(clip.trim, [1200, 2500]);
+    clip.upgrade(movie(300));
+    assert_eq!(clip.trim, [0, 300]);
+    assert_eq!(clip.at_ms, 300);
+}
+
+#[test]
+fn only_editors_with_retry_keep_export_failures_visible() {
+    let mut editor = editor();
+    let mut tx = Tx::default();
+    editor.failed("Failure".into(), Out::Copy, &mut tx);
+    assert!(editor.note.is_some() && editor.failed.is_none());
+    poll(&mut editor, NOTE_S + 0.1, &mut tx);
+    assert!(editor.note.is_none());
+    editor.load(shot([88, 46], 1.0), editor.screen);
+    editor.failed("Failure".into(), Out::Copy, &mut tx);
+    poll(&mut editor, 2.0 * NOTE_S + 0.2, &mut tx);
+    assert!(editor.note.is_some() && editor.failed.is_some());
+}
+
+#[test]
+fn drag_cancel_restores_trim_and_hover_never_seeks() {
+    let mut editor = editor();
+    let mut tx = Tx::default();
+    editor.recording_timeline(Event::Hover(Some(800_000)), &mut tx);
+    assert_eq!(editor.clip.as_ref().unwrap().at_ms, 0);
+    for (phase, at_us) in [
+        (Phase::Down, 0),
+        (Phase::Move, 1_500_000),
+        (Phase::Up, 1_500_000),
+    ] {
+        editor.recording_timeline(
+            Event::Drag {
+                target: Target::Start,
+                phase,
+                at_us,
+                cancelled: phase == Phase::Up,
+            },
+            &mut tx,
+        );
+        if phase == Phase::Move {
+            assert!(editor.clip.as_ref().unwrap().trim[0] > 0);
+        }
+    }
+    let clip = editor.clip.unwrap();
+    assert_eq!(clip.trim, [0, 4500]);
+    assert_eq!(clip.at_ms, 0);
+}
+
+#[test]
+fn modal_keys_and_reset_stay_in_the_recording() {
+    let mut editor = editor();
+    let text = |s: &str| Key::Text(s.into());
+    assert!(press(&mut editor, text("?")));
+    assert!(!press(&mut editor, text("p")));
+    assert!(press(&mut editor, Key::Escape));
+    assert!(editor.on);
+    let height = editor.layout().panel[3];
+    assert!(press(&mut editor, text("p")));
+    assert!(editor.layout().panel[3] > height);
+    editor.recording_action(Action::Rename("New name".into()), &mut Tx::default());
+    assert_eq!(
+        editor.recording.as_ref().unwrap().filename(),
+        "New name.mp4"
+    );
+    assert!(press(&mut editor, text("r")));
+    assert_eq!(editor.recording.as_ref().unwrap().filename(), "Example.mp4");
+    assert_eq!(editor.layout().panel[3], height);
+    assert!(press(&mut editor, Key::Escape));
+    assert!(!editor.on);
+    poll(&mut editor, LEAVE_S + 0.1, &mut Tx::default());
+    assert!(editor.clip.is_none() && editor.recording.is_none());
+}
+
+#[test]
+fn fixture_uses_real_layout_and_replacement_restores_legacy_paths() {
+    let mut editor = editor();
+    let edit = EditState::new("Fixture", 4_500_000, vec![], 60, Some(AudioSource::Mixed));
+    editor.set_recording_fixture(
+        edit,
+        60,
+        [vec![0.25], vec![0.75]],
+        Some(Action::Audio),
+        None,
+    );
+    assert_eq!(editor.layout().strip[3], 164.0);
+    let recording = editor.recording.as_ref().unwrap();
+    assert_eq!(recording.waves()[1].unwrap().peaks, &[0.75]);
+    assert!(editor.clip.as_ref().unwrap().player.is_none());
+    let screen = editor.screen;
+    let clip = Clip::new(
+        "Legacy.mp4".into(),
+        4500,
+        vec![(0, shot([88, 46], 1.0))],
+        vec![],
+    );
+    editor.load_clip(clip, screen);
+    assert!(editor.recording.is_none());
+    assert!(!press(&mut editor, Key::Text("p".into())));
+    editor.start_recording_editor();
+    editor.load(shot([88, 46], 1.0), screen);
+    assert!(editor.clip.is_none() && editor.recording.is_none());
+    assert!(press(&mut editor, Key::Text("p".into())));
+}

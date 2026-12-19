@@ -164,6 +164,9 @@ struct Entry {
     shot: Shot,
     identity: Option<files::Identity>,
     lease: Option<Lease>,
+    /// True only for a durable card whose lease holds private sources instead
+    /// of the movie file: closing releases that lease and still allows Restore.
+    restorable_lease: bool,
     /// Where it is on the display, heading for its slot: from where it was
     /// taken, or in past the display's edge.
     flight: Flight,
@@ -347,6 +350,18 @@ impl Cards {
         identity: Option<files::Identity>,
         lease: Option<Lease>,
     ) -> u64 {
+        self.insert_with(shot, capture, sharp, identity, lease, false)
+    }
+
+    fn insert_with(
+        &mut self,
+        shot: Shot,
+        capture: Option<[f32; 4]>,
+        sharp: Option<rune::Image>,
+        identity: Option<files::Identity>,
+        lease: Option<Lease>,
+        restorable_lease: bool,
+    ) -> u64 {
         self.next += 1;
         let id = self.next;
         let poster = sharp.clone().filter(|_| shot.recording.is_some());
@@ -355,6 +370,7 @@ impl Cards {
             shot,
             identity,
             lease,
+            restorable_lease,
             flight: Flight::at([0.0; 4], 1.0),
             launch: Launch::new(capture.is_some()),
             drawn: Cell::new(false),
@@ -422,10 +438,14 @@ impl Cards {
             card.lent = Lent::No;
             card.idle = None;
             // Restore is for durable files. A dismissed temporary card
-            // must release its claim on the backing file.
-            if card.lease.is_some() {
+            // must release its claim on the backing file. A durable card whose
+            // lease only holds private sources is restorable once closed:
+            // release that source lease now and restore the movie without it.
+            if card.lease.is_some() && !card.restorable_lease {
                 return;
             }
+            card.lease = None;
+            card.restorable_lease = false;
             self.closed.push(card);
             if self.closed.len() > RECENT {
                 self.closed.remove(0);
@@ -790,3 +810,90 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod source_lease_tests {
+    use super::*;
+    use std::sync::{Arc, Weak};
+
+    fn durable_recording(name: &str) -> (Shot, files::Identity) {
+        let folder =
+            std::env::temp_dir().join(format!("hex-source-card-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("movie.mp4");
+        std::fs::write(&path, b"movie").unwrap();
+        let identity = files::Identity::read(&path).unwrap();
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![255; 4]);
+        (
+            Shot {
+                path,
+                image,
+                size: [1, 1],
+                full_size: Some([1, 1]),
+                scale: 1.0,
+                recording: Some(Recording {
+                    duration_ms: 100,
+                    words: Vec::new(),
+                }),
+            },
+            identity,
+        )
+    }
+
+    fn guard() -> (Lease, Weak<()>) {
+        let concrete = Arc::new(());
+        let weak = Arc::downgrade(&concrete);
+        let lease: Lease = concrete;
+        (lease, weak)
+    }
+
+    #[test]
+    fn durable_source_lease_card_is_restorable_after_releasing_sources() {
+        let (shot, identity) = durable_recording("restorable");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), true);
+        assert!(cards.get(id).unwrap().lease.is_some());
+
+        cards.retire(id);
+        assert!(cards.get(id).is_none());
+        assert!(
+            weak.upgrade().is_none(),
+            "closing the durable card releases its source lease"
+        );
+        assert!(
+            cards
+                .closed
+                .iter()
+                .any(|card| card.id == id && card.lease.is_none())
+        );
+        assert!(cards.restore());
+        let restored = cards.cards.last().unwrap();
+        assert_eq!(restored.shot.path, path);
+        assert!(restored.lease.is_none());
+        assert!(!restored.restorable_lease);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn temporary_movie_lease_cards_are_still_not_restorable() {
+        let (shot, identity) = durable_recording("temporary");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), false);
+        cards.retire(id);
+        assert!(weak.upgrade().is_none());
+        assert!(cards.closed.is_empty());
+        assert!(!cards.restore());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

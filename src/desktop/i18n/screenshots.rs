@@ -91,6 +91,7 @@ pub(super) fn entries(
             super::sound_server::FRENCH,
             super::translate_lab::FRENCH,
             super::screenshot_workflow::FRENCH,
+            super::recording_editor::FRENCH,
             super::local_ocr::FRENCH,
         ],
         Language::Portuguese => &[
@@ -161,6 +162,7 @@ pub(super) fn entries(
             super::sound_server::PORTUGUESE,
             super::translate_lab::PORTUGUESE,
             super::screenshot_workflow::PORTUGUESE,
+            super::recording_editor::PORTUGUESE,
             super::local_ocr::PORTUGUESE,
         ],
         Language::Russian => &[
@@ -231,6 +233,7 @@ pub(super) fn entries(
             super::sound_server::RUSSIAN,
             super::translate_lab::RUSSIAN,
             super::screenshot_workflow::RUSSIAN,
+            super::recording_editor::RUSSIAN,
             super::local_ocr::RUSSIAN,
         ],
         Language::Hungarian => &[
@@ -301,6 +304,7 @@ pub(super) fn entries(
             super::sound_server::HUNGARIAN,
             super::translate_lab::HUNGARIAN,
             super::screenshot_workflow::HUNGARIAN,
+            super::recording_editor::HUNGARIAN,
             super::local_ocr::HUNGARIAN,
         ],
         Language::Turkish => &[
@@ -371,6 +375,7 @@ pub(super) fn entries(
             super::sound_server::TURKISH,
             super::translate_lab::TURKISH,
             super::screenshot_workflow::TURKISH,
+            super::recording_editor::TURKISH,
             super::local_ocr::TURKISH,
         ],
     };
