@@ -11,6 +11,12 @@
 //! (#4190): "э", "эээ", "эм", "хм", "ммм", "аа", and their hyphenated forms
 //! such as "э-э-э" or "м-м". Only these Cyrillic shapes go, so "а", "ну", and
 //! "мм" (millimetres) stay, and so does a word written in capitals.
+//!
+//! French and "auto" dictations also lose French hesitations (#4194): "euh",
+//! "euhm", and their drawn-out forms such as "euuuh". "heu" and "heuh" only
+//! go when the dictation is French, since "Heu" is German for hay. Words
+//! like "heure", "heurt", and "eu" stay, as do "hum", "bah", "ben", and "eh",
+//! which carry meaning ("hum" is also English).
 
 const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "ah"];
 
@@ -28,9 +34,23 @@ fn russian_applies_to(language: &str) -> bool {
     super::spoken_formatting::reads(language, "ru")
 }
 
+/// Whether a dictation in `language` loses French hesitations: French, or
+/// "auto" and no language. "euh" is not an English, German, or Portuguese
+/// word; "heu" is German (hay), so only [explicitly_french] dictations lose it.
+fn french_applies_to(language: &str) -> bool {
+    super::spoken_formatting::reads(language, "fr")
+}
+
+/// Whether `language` names French itself, not "auto" or no language.
+fn explicitly_french(language: &str) -> bool {
+    let language = language.trim();
+    !language.is_empty() && language != "auto" && french_applies_to(language)
+}
+
 /// `transcript` without its filler words when the Labs switch is `enabled`
-/// and the dictation is English, or without its Russian hesitations when it
-/// is Russian or "auto"; `None` leaves the caller's text untouched.
+/// and the dictation is English, or without its Russian and French
+/// hesitations when it is Russian, French, or "auto"; `None` leaves the
+/// caller's text untouched.
 pub fn strip_if(transcript: &str, language: &str, enabled: bool) -> Option<String> {
     if !enabled {
         return None;
@@ -38,7 +58,50 @@ pub fn strip_if(transcript: &str, language: &str, enabled: bool) -> Option<Strin
     if applies_to(language) {
         return Some(apply(transcript));
     }
-    russian_applies_to(language).then(|| apply_matching(transcript, is_russian_hesitation))
+    let russian = russian_applies_to(language);
+    let french = french_applies_to(language);
+    let with_heu = explicitly_french(language);
+    (russian || french).then(|| {
+        apply_matching(transcript, |word| {
+            (russian && is_russian_hesitation(word))
+                || (french && is_french_hesitation(word, with_heu))
+        })
+    })
+}
+
+/// `word` as runs of repeated letters, lowercase or with only its first
+/// letter capitalised; `None` for any other casing.
+fn letter_runs(word: &[char]) -> Option<Vec<(char, usize)>> {
+    let (&first, rest) = word.split_first()?;
+    if rest.iter().any(|c| !c.is_lowercase()) {
+        return None;
+    }
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in std::iter::once(first)
+        .flat_map(char::to_lowercase)
+        .chain(rest.iter().copied())
+    {
+        match runs.last_mut() {
+            Some((last, count)) if *last == c => *count += 1,
+            _ => runs.push((c, 1)),
+        }
+    }
+    Some(runs)
+}
+
+/// Whether `word` is a French hesitation, lowercase or with only its first
+/// letter capitalised, any letter drawn out: "euh", "euhm", and, when
+/// `with_heu` (an explicitly French dictation), "heu" and "heuh".
+fn is_french_hesitation(word: &[char], with_heu: bool) -> bool {
+    let Some(runs) = letter_runs(word) else {
+        return false;
+    };
+    let shape: String = runs.iter().map(|(c, _)| *c).collect();
+    match shape.as_str() {
+        "euh" | "euhm" => true,
+        "heu" | "heuh" => with_heu,
+        _ => false,
+    }
 }
 
 /// Whether `word` is a Russian hesitation, lowercase or with only its first
@@ -52,22 +115,9 @@ fn is_russian_hesitation(word: &[char]) -> bool {
     }
     let hyphenated = parts.len() > 1;
     let letters: Vec<char> = parts.concat();
-    let Some((&first, rest)) = letters.split_first() else {
+    let Some(runs) = letter_runs(&letters) else {
         return false;
     };
-    if rest.iter().any(|c| !c.is_lowercase()) {
-        return false;
-    }
-    let mut runs: Vec<(char, usize)> = Vec::new();
-    for c in std::iter::once(first)
-        .flat_map(char::to_lowercase)
-        .chain(rest.iter().copied())
-    {
-        match runs.last_mut() {
-            Some((last, count)) if *last == c => *count += 1,
-            _ => runs.push((c, 1)),
-        }
-    }
     let shape: String = runs.iter().map(|(c, _)| *c).collect();
     match shape.as_str() {
         "э" | "эм" | "хм" => true,
@@ -268,6 +318,55 @@ mod tests {
             strip_if("Um, please send the draft.", "auto", true).as_deref(),
             Some("Um, please send the draft.")
         );
+    }
+
+    #[test]
+    fn french_and_auto_dictations_lose_french_hesitations() {
+        for language in ["fr", "fr-FR", "auto", ""] {
+            assert_eq!(
+                strip_if("Euh, on se voit mercredi.", language, true).as_deref(),
+                Some("On se voit mercredi."),
+                "{language:?}"
+            );
+        }
+        assert_eq!(strip_if("Euh, on se voit mercredi.", "fr", false), None);
+        assert_eq!(strip_if("Euh, on se voit mercredi.", "it", true), None);
+        let strip = |text| strip_if(text, "fr", true).unwrap();
+        for (heard, written) in [
+            ("Je pense, euh, que oui.", "Je pense, que oui."),
+            ("Heu... je ne sais pas", "Je ne sais pas"),
+            ("Alors euuuh on y va", "Alors on y va"),
+            ("Euhm, heuh, d'accord.", "D'accord."),
+            ("Première ligne.\nEuh deuxième", "Première ligne.\nDeuxième"),
+        ] {
+            assert_eq!(strip(heard), written, "{heard}");
+        }
+        for said in [
+            "Il est quelle heure ? Il a eu un heurt.",
+            "Hum, bah, ben, eh oui.",
+            "EUH reste en capitales.",
+            "Um, it stays in French.",
+        ] {
+            assert_eq!(strip(said), said);
+        }
+        assert_eq!(
+            strip_if("Euh, эээ, hum, d'accord.", "auto", true).as_deref(),
+            Some("Hum, d'accord.")
+        );
+        for language in ["fr", "fr-FR"] {
+            assert_eq!(
+                strip_if("Heu... je ne sais pas", language, true).as_deref(),
+                Some("Je ne sais pas"),
+                "{language:?}"
+            );
+        }
+        for language in ["auto", ""] {
+            assert_eq!(
+                strip_if("Das Heu ist trocken.", language, true).as_deref(),
+                Some("Das Heu ist trocken."),
+                "{language:?}"
+            );
+        }
     }
 
     #[test]
