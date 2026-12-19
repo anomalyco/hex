@@ -34,7 +34,7 @@ fn movie_delivery_muxes_once_and_shares_one_id_across_all_consumers() {
         },
         |path| {
             *poster_path.borrow_mut() = Some(path.to_path_buf());
-            Ok(sample_poster(path, 900))
+            Ok(sample_poster_with(path, 900, Some(5), 2))
         },
     )
     .unwrap();
@@ -78,6 +78,11 @@ fn movie_delivery_muxes_once_and_shares_one_id_across_all_consumers() {
         assert!(card.lease.is_none());
         let recording = card.recording.as_ref().unwrap();
         assert_eq!(recording.duration_ms, 900);
+        assert_eq!(recording.bytes, Some(5), "durable export's byte length");
+        assert!(
+            recording.has_audio,
+            "two audio tracks mean audio is present"
+        );
         assert_eq!(recording.words, words());
         assert_eq!(state.editors.len(), 1);
         let editor = &state.editors[0];
@@ -140,7 +145,7 @@ fn movie_export_failure_keeps_private_temp_for_copy_card_and_editor() {
             std::fs::write(path, b"movie")?;
             Ok(MovieWrite::default())
         },
-        |path| Ok(sample_poster(path, 400)),
+        |path| Ok(sample_poster_with(path, 400, Some(5), 1)),
     )
     .unwrap();
     assert!(report.failure(DeliveryAction::Save).is_some());
@@ -163,6 +168,9 @@ fn movie_export_failure_keeps_private_temp_for_copy_card_and_editor() {
         let card = &state.cards[0];
         assert_eq!(card.taken.path, backing);
         assert!(card.lease.is_some());
+        let recording = card.recording.as_ref().unwrap();
+        assert_eq!(recording.bytes, Some(5), "temporary backing's byte length");
+        assert!(recording.has_audio);
         assert_eq!(state.editors[0].path, backing);
         assert!(state.editors[0].existed);
         assert!(state.editors[0].path.is_file());
@@ -215,7 +223,7 @@ fn movie_mux_failure_signals_error_and_still_delivers_silent_export() {
             std::fs::write(path, b"silent movie")?;
             Ok(MovieWrite { mux_failed: true })
         },
-        |path| Ok(sample_poster(path, 100)),
+        |path| Ok(sample_poster_with(path, 100, Some(12), 0)),
     )
     .unwrap();
     assert!(report.mux_failed);
@@ -224,6 +232,107 @@ fn movie_mux_failure_signals_error_and_still_delivers_silent_export() {
     assert!(report.succeeded(DeliveryAction::QuickAccess));
     assert!(!report.all_failed());
     assert!(report.export.as_deref().unwrap().exists());
+    {
+        let state = presenter.lock();
+        let recording = state.cards[0].recording.as_ref().unwrap();
+        assert_eq!(recording.bytes, Some(12));
+        assert!(
+            !recording.has_audio,
+            "fallback carries the final probe's audio, not the mux failure"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_mux_failure_keeps_audio_detected_in_final_fallback() {
+    let (store, base) = setup("movie-mux-fail-audio");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    config.record_quick_access = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        |path| {
+            std::fs::write(path, b"fallback movie")?;
+            Ok(MovieWrite { mux_failed: true })
+        },
+        |path| Ok(sample_poster_with(path, 200, Some(14), 1)),
+    )
+    .unwrap();
+    assert!(report.mux_failed);
+    assert_eq!(presenter.lock().error_tones, 1);
+    let export = report.export.clone().unwrap();
+    assert!(export.exists());
+    {
+        let state = presenter.lock();
+        let card = &state.cards[0];
+        assert_eq!(card.taken.path, export);
+        let recording = card.recording.as_ref().unwrap();
+        assert_eq!(recording.bytes, Some(14));
+        assert!(
+            recording.has_audio,
+            "an audio track in the fallback file still counts"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_missing_final_size_does_not_block_quick_access() {
+    let (store, base) = setup("movie-unknown-size");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_quick_access = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster_with(path, 700, None, 1)),
+    )
+    .unwrap();
+    assert!(report.succeeded(DeliveryAction::QuickAccess));
+    let backing = report.backing.clone().unwrap();
+    assert!(backing.starts_with(store.root()));
+    {
+        let state = presenter.lock();
+        let card = &state.cards[0];
+        assert_eq!(card.taken.path, backing);
+        assert!(card.lease.is_some());
+        let recording = card.recording.as_ref().unwrap();
+        assert_eq!(recording.duration_ms, 700);
+        assert_eq!(recording.bytes, None);
+        assert!(recording.has_audio);
+    }
+    presenter.dismiss_cards();
     let _ = std::fs::remove_dir_all(&base);
 }
 

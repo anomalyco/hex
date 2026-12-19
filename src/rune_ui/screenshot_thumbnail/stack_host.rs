@@ -23,13 +23,7 @@ impl Thumbnail {
             })
             .frame_latency(1)
             .release_gpu_when_hidden()
-            .poll(poll)
-            .on_created(|created| {
-                #[cfg(target_os = "macos")]
-                trash_drop::attach(created.window_number);
-                #[cfg(not(target_os = "macos"))]
-                let _ = created;
-            });
+            .poll(poll);
         let overlay = app.overlay(spec, Cards::default());
         let handle = overlay.clone();
         overlay.update(move |s, _| {
@@ -113,7 +107,7 @@ impl Thumbnail {
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
             if s.flash.take().is_some() {
-                if s.cards.is_empty() && !s.trash.swallowing() {
+                if s.cards.is_empty() {
                     s.leaving = None;
                     handle.hide();
                 } else {

@@ -838,7 +838,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.unified_capture",
         Kind::Bool,
-        "Labs: with Screenshots on, use one capture bar for screenshots and recordings, Shift to annotate, and a Trash target for cards. Dev builds include this with Screenshots regardless of this saved switch (macOS)",
+        "Labs: with Screenshots on, use one capture bar for screenshots and recordings and hold Shift to annotate. Dev builds include this with Screenshots regardless of this saved switch (macOS)",
     ),
     key(
         "labs.annotate_shortcut_pastes",

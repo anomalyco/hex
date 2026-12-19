@@ -51,6 +51,13 @@ pub(super) fn written(bundle: PathBuf) {
     }
 }
 
+/// The final backing's length in bytes. A missing or unreadable size is left
+/// unknown, and symlinks and non-files never count as the recording.
+fn final_file_bytes(path: &Path) -> Option<u64> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    metadata.is_file().then_some(metadata.len())
+}
+
 fn show(bundle: &Path) -> anyhow::Result<()> {
     use scrawl_capture::helper::{self, FrameTimes};
     let (recorded, words) = clip::recorded(bundle)?;
@@ -73,6 +80,8 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         |path| {
             let probe = helper::probe(path)?;
             let duration_ms = probe.duration_ms;
+            let bytes = final_file_bytes(path);
+            let audio_tracks = probe.audio_tracks;
             let frame = helper::frames(path, FrameTimes::At(&[0]), super::SHARP_PX)?
                 .into_iter()
                 .next()
@@ -102,6 +111,8 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
                     capture,
                 },
                 duration_ms,
+                bytes,
+                audio_tracks,
             })
         },
     )?;
@@ -398,6 +409,25 @@ mod tests {
             writer.write_sample(*sample).unwrap();
         }
         writer.finalize().unwrap();
+    }
+
+    #[test]
+    fn final_size_is_read_only_from_regular_files() {
+        let dir = std::env::temp_dir().join(format!("hex-recording-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let movie = dir.join("recording.mp4");
+        std::fs::write(&movie, b"final").unwrap();
+        assert_eq!(final_file_bytes(&movie), Some(5));
+        assert_eq!(final_file_bytes(&dir), None);
+        assert_eq!(final_file_bytes(&dir.join("missing.mp4")), None);
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.mp4");
+            std::os::unix::fs::symlink(&movie, &link).unwrap();
+            assert_eq!(final_file_bytes(&link), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -8,7 +8,7 @@
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Use unified capture to take screenshots, record your screen or copy text", ["Rób zrzuty ekranu, nagrywaj ekran lub kopiuj tekst jednym narzędziem", "使用统一捕获来截屏、录屏或复制文本", "統合キャプチャでスクリーンショット撮影、画面収録、テキストのコピーができます", "Mit der einheitlichen Aufnahme Screenshots erstellen, den Bildschirm aufnehmen oder Text kopieren", "Usa la captura unificada para hacer capturas, grabar la pantalla o copiar texto", "Використовуйте єдине захоплення, щоб робити знімки, записувати екран або копіювати текст"]),
     ("Unified capture", ["Zunifikowane przechwytywanie", "统一捕获", "統合キャプチャ", "Einheitliche Aufnahme", "Captura unificada", "Єдине захоплення"]),
-    ("One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards", ["Jeden pasek przechwytywania dla zrzutów i nagrań, precyzyjniejszy celownik, Shift do adnotacji i cel Kosza dla kart", "用于截图和录屏的统一捕获栏、更精细的十字准星、按住 Shift 标注以及卡片的废纸篓目标", "スクリーンショットと録画をまとめたキャプチャバー、細いクロスヘア、Shift で注釈、カードのゴミ箱ターゲット", "Eine Aufnahmeleiste für Bildschirmfotos und Aufnahmen, ein feineres Fadenkreuz, Umschalttaste zum Kommentieren und ein Papierkorbziel für Karten", "Una barra de captura para capturas y grabaciones, una mira más fina, Mayús para anotar y un destino de Papelera para las tarjetas", "Єдина панель захоплення для знімків і записів, тонший приціл, Shift для коментування та Кошик для карток"]),
+    ("One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate", ["Jeden pasek przechwytywania dla zrzutów i nagrań, precyzyjniejszy celownik i Shift do adnotacji", "用于截图和录屏的统一捕获栏、更精细的十字准星以及按住 Shift 标注", "スクリーンショットと録画をまとめたキャプチャバー、細いクロスヘア、Shift で注釈", "Eine Aufnahmeleiste für Bildschirmfotos und Aufnahmen, ein feineres Fadenkreuz und die Umschalttaste zum Kommentieren", "Una barra de captura para capturas y grabaciones, una mira más fina y Mayús para anotar", "Єдина панель захоплення для знімків і записів, тонший приціл і Shift для коментування"]),
     ("Hold Shift to annotate", ["Przytrzymaj Shift, aby dodać adnotację", "按住 Shift 进行标注", "Shift キーを押したまま注釈を開始", "Umschalttaste zum Kommentieren gedrückt halten", "Mantén pulsado Mayús para anotar", "Утримуйте Shift для коментування"]),
     ("Capture bar", ["Pasek przechwytywania", "捕获栏", "キャプチャバー", "Aufnahmeleiste", "Barra de captura", "Панель захоплення"]),
     ("Resolution", ["Rozdzielczość", "分辨率", "解像度", "Auflösung", "Resolución", "Роздільність"]),
@@ -26,8 +26,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ),
     ("Unified capture", "Capture unifiée"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Une seule barre pour les captures et enregistrements, un réticule plus fin, Maj pour annoter et une corbeille pour les vignettes",
+        "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate",
+        "Une seule barre pour les captures et enregistrements, un réticule plus fin et Maj pour annoter",
     ),
     ("Hold Shift to annotate", "Maintenez Maj pour annoter"),
     ("Capture bar", "Barre de capture"),
@@ -46,8 +46,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ),
     ("Unified capture", "Captura unificada"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Uma barra para capturas e gravações, mira mais fina, Shift para anotar e um destino de Lixo para os cartões",
+        "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate",
+        "Uma barra para capturas e gravações, mira mais fina e Shift para anotar",
     ),
     ("Hold Shift to annotate", "Segure Shift para anotar"),
     ("Capture bar", "Barra de captura"),
@@ -66,8 +66,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ),
     ("Unified capture", "Единый захват"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Единая панель для снимков и записей, более тонкое перекрестие, Shift для аннотации и Корзина для карточек",
+        "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate",
+        "Единая панель для снимков и записей, более тонкое перекрестие и Shift для аннотации",
     ),
     ("Hold Shift to annotate", "Удерживайте Shift для аннотации"),
     ("Capture bar", "Панель захвата"),
@@ -86,8 +86,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ),
     ("Unified capture", "Egységes rögzítés"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Egy rögzítési sáv képernyőképekhez és felvételekhez, finomabb szálkereszt, Shift a jegyzeteléshez és Kuka cél a kártyákhoz",
+        "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate",
+        "Egy rögzítési sáv képernyőképekhez és felvételekhez, finomabb szálkereszt és Shift a jegyzeteléshez",
     ),
     (
         "Hold Shift to annotate",
@@ -109,8 +109,8 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ),
     ("Unified capture", "Birleşik yakalama"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Ekran görüntüleri ve kayıtlar için tek yakalama çubuğu, daha ince artı imleç, not eklemek için Shift ve kartlar için Çöp Kutusu hedefi",
+        "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate",
+        "Ekran görüntüleri ve kayıtlar için tek yakalama çubuğu, daha ince artı imleç ve not eklemek için Shift",
     ),
     (
         "Hold Shift to annotate",

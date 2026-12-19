@@ -338,6 +338,19 @@ fn words() -> Vec<Word> {
 }
 
 fn sample_poster(path: &Path, duration_ms: u64) -> MoviePoster {
+    let bytes = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len());
+    sample_poster_with(path, duration_ms, bytes, 0)
+}
+
+fn sample_poster_with(
+    path: &Path,
+    duration_ms: u64,
+    bytes: Option<u64>,
+    audio_tracks: u32,
+) -> MoviePoster {
     MoviePoster {
         taken: Taken {
             path: path.to_path_buf(),
@@ -352,6 +365,8 @@ fn sample_poster(path: &Path, duration_ms: u64) -> MoviePoster {
             capture: Some([1.0, 2.0, 4.0, 2.0]),
         },
         duration_ms,
+        bytes,
+        audio_tracks,
     }
 }
 

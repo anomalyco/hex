@@ -799,9 +799,11 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/card.rs"),
         #[cfg(hex_capture)]
-        include_str!("../rune_ui/screenshot_thumbnail/trash_zone.rs"),
+        include_str!("../rune_ui/screenshot_thumbnail/card/actions.rs"),
         #[cfg(hex_capture)]
-        include_str!("../rune_ui/screenshot_thumbnail/trash_view.rs"),
+        include_str!("../rune_ui/screenshot_thumbnail/card/menu.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/card/metadata.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/captures.rs"),
         #[cfg(hex_capture)]
