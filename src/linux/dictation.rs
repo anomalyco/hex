@@ -211,9 +211,13 @@ pub(crate) fn run(
                 OutputJob::Dictation(job) if job.print.is_some() => (*job, OutputKind::Printed),
                 OutputJob::Dictation(job) => (*job, OutputKind::Dictation),
                 OutputJob::PasteLast => {
-                    let result = output::paste_last(&mut paster, last_dictation.as_ref())
-                        .map(|()| String::new())
-                        .map_err(|error| format!("{error:#}"));
+                    let result = output::paste_last(
+                        &mut paster,
+                        output_settings.history.as_ref(),
+                        last_dictation.as_ref(),
+                    )
+                    .map(|()| String::new())
+                    .map_err(|error| format!("{error:#}"));
                     if result_sender
                         .send(OutputResult {
                             kind: OutputKind::PasteLast,

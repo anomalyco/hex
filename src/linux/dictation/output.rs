@@ -10,7 +10,7 @@ use color_eyre::eyre::eyre;
 
 use crate::dictation::modes::output::{
     DeliveryInput, DeliveryOutcome, EMPTY_PROCESSED_ERROR, InsertPlan, InsertResult, OutputAdapter,
-    OutputTarget, deliver, resolve_paste_last,
+    OutputTarget, current_last, deliver, resolve_paste_last,
 };
 use crate::dictation::paste_last::LastDictation;
 use crate::linux::clipboard::Selection;
@@ -29,13 +29,16 @@ pub(crate) struct DictationOutput {
 /// How a finished dictation is inserted (copy-only or paste + optional Return).
 pub(super) type Insert<'a> = &'a mut dyn FnMut(&str, InsertPlan) -> Result<InsertResult>;
 
-/// Paste last dictation: reinsert the remembered text, standing alone when it
-/// carries the signature line so the next dictation never joins it.
+/// Paste last dictation: reinsert the remembered text (or what a Replace in
+/// History made it), standing alone when it carries the signature line so the
+/// next dictation never joins it.
 pub(super) fn paste_last(
     paster: &mut Result<LinuxPaster>,
+    history: Option<&crate::history::History>,
     last: Option<&LastDictation>,
 ) -> Result<()> {
-    let last = resolve_paste_last(last, None).map_err(|error| eyre!(error))?;
+    let last = current_last(last, history);
+    let last = resolve_paste_last(last.as_ref(), None).map_err(|error| eyre!(error))?;
     paster
         .as_mut()
         .map_err(|error| eyre!("{error:#}"))?

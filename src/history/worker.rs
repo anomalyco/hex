@@ -271,6 +271,23 @@ impl History {
         self.synced_read().recording_path(id)
     }
 
+    /// The text entry `id` reads after a Replace or Use this version made
+    /// it differ from `kept`, the text Paste Last remembered; `None` when
+    /// it was never changed (History may have shortened a long `kept`), is
+    /// back to `kept`, or is gone or can't be pasted.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) fn changed_paste_text(&self, id: u64, kept: &str) -> Option<String> {
+        let store = self.synced_read();
+        let now = now_ms();
+        store
+            .entries()
+            .find(|entry| entry.id == id && store.paste_reuse(entry, now) != PasteReuse::None)
+            .filter(|entry| {
+                !entry.versions.is_empty() && entry.final_text != truncated(kept, MAX_TEXT_BYTES)
+            })
+            .map(|entry| entry.final_text.clone())
+    }
+
     /// Labs › Dictation stats' daily rollup, read from disk (the caller
     /// gates it on the lab).
     pub fn usage(&self) -> usage::Usage {
