@@ -465,6 +465,8 @@ pub(crate) fn deliver_movie(
                     taken: poster.taken,
                     recording: Some(Recording {
                         duration_ms: poster.duration_ms,
+                        bytes: poster.bytes,
+                        has_audio: poster.audio_tracks > 0,
                         words: words.clone(),
                     }),
                     lease: backing_lease.clone(),

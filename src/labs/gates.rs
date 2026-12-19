@@ -652,7 +652,7 @@ pub fn screenshot_auto_close() -> bool {
 }
 
 /// Labs › Unified capture: one capture bar for screenshots and recordings,
-/// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
+/// a finer crosshair, and Shift to annotate (macOS).
 /// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards; a
 /// dev build carries it with Screenshots alone, while a stable build keeps its
 /// saved switch independent.

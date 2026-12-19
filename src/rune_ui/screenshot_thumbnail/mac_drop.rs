@@ -1,5 +1,5 @@
 //! Shared AppKit `NSDraggingDestination` view-subclassing and pasteboard
-//! helpers for screenshot overlay panels (corner Trash target and editor).
+//! helpers for the screenshot editor overlay.
 //!
 //! Rune installs `NSDraggingDestination` on ordinary windows, not overlay
 //! panels, so screenshot overlays attach an ivar-free subclass to their panel's

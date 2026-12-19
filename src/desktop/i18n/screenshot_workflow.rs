@@ -5,6 +5,8 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Recording, {}, audio track present", ["Nagranie, {}, ze ścieżką dźwiękową", "录屏，{}，有音轨", "画面収録、{}、音声トラックあり", "Aufnahme, {}, mit Tonspur", "Grabación, {}, con pista de audio", "Запис, {}, зі звуковою доріжкою"]),
+    ("Recording, {}, no audio track", ["Nagranie, {}, bez ścieżki dźwiękowej", "录屏，{}，无音轨", "画面収録、{}、音声トラックなし", "Aufnahme, {}, ohne Tonspur", "Grabación, {}, sin pista de audio", "Запис, {}, без звукової доріжки"]),
     ("Screenshot history", ["Historia zrzutów ekranu", "截图历史记录", "スクリーンショット履歴", "Bildschirmfoto-Verlauf", "Historial de capturas de pantalla", "Історія знімків екрана"]),
     ("Screenshot history is off", ["Historia zrzutów ekranu jest wyłączona", "截图历史记录已关闭", "スクリーンショット履歴はオフです", "Bildschirmfoto-Verlauf ist aus", "El historial de capturas de pantalla está desactivado", "Історію знімків екрана вимкнено"]),
     ("Screenshot history cleared", ["Wyczyszczono historię zrzutów ekranu", "已清除截图历史记录", "スクリーンショット履歴を消去しました", "Bildschirmfoto-Verlauf gelöscht", "Se borró el historial de capturas de pantalla", "Історію знімків екрана очищено"]),
@@ -79,6 +81,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 /// French, for the strings above.
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Recording, {}, audio track present", "Enregistrement, {}, avec piste audio"),
+    ("Recording, {}, no audio track", "Enregistrement, {}, sans piste audio"),
     ("Screenshot history", "Historique des captures d’écran"),
     ("Screenshot history is off", "L’historique des captures d’écran est désactivé"),
     ("Screenshot history cleared", "Historique des captures d’écran effacé"),
@@ -153,6 +157,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 /// Brazilian Portuguese, for the strings above.
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Recording, {}, audio track present", "Gravação, {}, com faixa de áudio"),
+    ("Recording, {}, no audio track", "Gravação, {}, sem faixa de áudio"),
     ("Screenshot history", "Histórico de capturas de tela"),
     ("Screenshot history is off", "O histórico de capturas de tela está desativado"),
     ("Screenshot history cleared", "Histórico de capturas de tela limpo"),
@@ -227,6 +233,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 /// Russian, for the strings above.
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Recording, {}, audio track present", "Запись, {}, со звуковой дорожкой"),
+    ("Recording, {}, no audio track", "Запись, {}, без звуковой дорожки"),
     ("Screenshot history", "История снимков экрана"),
     ("Screenshot history is off", "История снимков экрана отключена"),
     ("Screenshot history cleared", "История снимков экрана очищена"),
@@ -301,6 +309,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Recording, {}, audio track present", "Felvétel, {}, hangsávval"),
+    ("Recording, {}, no audio track", "Felvétel, {}, hangsáv nélkül"),
     ("Screenshot history", "Képernyőkép-előzmények"),
     ("Screenshot history is off", "A képernyőkép-előzmények ki vannak kapcsolva"),
     ("Screenshot history cleared", "Képernyőkép-előzmények törölve"),
@@ -375,6 +385,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 /// Turkish, for the strings above.
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Recording, {}, audio track present", "Kayıt, {}, ses kanalı var"),
+    ("Recording, {}, no audio track", "Kayıt, {}, ses kanalı yok"),
     ("Screenshot history", "Ekran görüntüsü geçmişi"),
     ("Screenshot history is off", "Ekran görüntüsü geçmişi kapalı"),
     ("Screenshot history cleared", "Ekran görüntüsü geçmişi temizlendi"),
