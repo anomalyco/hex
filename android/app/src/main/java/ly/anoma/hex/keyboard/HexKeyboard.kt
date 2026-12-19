@@ -44,10 +44,12 @@ import ly.anoma.hex.R
 import ly.anoma.hex.diagnostics.Diagnostics
 import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
-import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.DictationFixStore
 import ly.anoma.hex.speech.DictationPlace
 import ly.anoma.hex.speech.MicCapture
+import ly.anoma.hex.speech.OPENCODE_FALLBACK_NOTE
+import ly.anoma.hex.speech.OpenCodeStore
+import ly.anoma.hex.speech.speechRecognizer
 import ly.anoma.hex.speech.Signature
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechOptions
@@ -79,6 +81,7 @@ internal fun Context.speechNote(note: String?) = when (note) {
     "Speech model unavailable" -> getString(R.string.keyboard_note_model)
     "Stopped at 1 minute" -> getString(R.string.keyboard_note_minute)
     LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_low_memory)
+    OPENCODE_FALLBACK_NOTE -> getString(R.string.keyboard_note_opencode_fallback)
     else -> note
 }
 
@@ -116,6 +119,10 @@ class HexKeyboard : InputMethodService() {
     /** The field dictations are spoken in, so a text only ever goes back into its own. */
     private val field = DictationField()
     internal val preferences by lazy { SpeechPreferences(this) }
+    private val openCode by lazy { OpenCodeStore(this) }
+    private val openCodeChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (isInputViewShown) showStatus(capture.phase, null)
+    }
     /** Labs › Learn from my fixes: the word pairs, their counts and when each was last made, and the
      * tracker's reports. */
     private val fixes by lazy { DictationFixStore(this) }
@@ -267,8 +274,9 @@ class HexKeyboard : InputMethodService() {
         setTheme(R.style.HexIme)
         super.onCreate()
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
+        getSharedPreferences(OpenCodeStore.FILE, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(openCodeChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
+        capture = MicCapture(applicationContext, speechRecognizer(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)
@@ -556,6 +564,7 @@ class HexKeyboard : InputMethodService() {
     private fun idleHint() = getString(when {
         engine.secure -> R.string.keyboard_hint_password
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> R.string.keyboard_hint_microphone
+        openCode.active -> R.string.opencode_home_indicator
         compactShown -> R.string.keyboard_hint_hardware
         else -> R.string.keyboard_hint_hold
     })
@@ -688,15 +697,18 @@ class HexKeyboard : InputMethodService() {
         view?.status(phase, spoken ?: idleHint(), note != null)
     }
     /** The bar's line for [phase] when there is no note. */
-    private fun barText(phase: SpeechPhase) = getString(when (phase) {
-        SpeechPhase.Opening, SpeechPhase.Listening -> R.string.voice_only_listening
-        SpeechPhase.Transcribing -> R.string.keyboard_transcribing
-        SpeechPhase.Idle -> when {
-            bar?.collapsed != true -> R.string.voice_only_hint
-            kept?.let(::offerable) == true -> R.string.voice_bar_kept
-            else -> R.string.voice_bar_hint
-        }
-    })
+    private fun barText(phase: SpeechPhase): String {
+        val remote = openCode.active
+        return getString(when (phase) {
+            SpeechPhase.Opening, SpeechPhase.Listening -> if (remote) R.string.opencode_bar_listening else R.string.voice_only_listening
+            SpeechPhase.Transcribing -> if (remote) R.string.opencode_bar_transcribing else R.string.keyboard_transcribing
+            SpeechPhase.Idle -> when {
+                bar?.collapsed != true -> if (remote) R.string.opencode_home_indicator else R.string.voice_only_hint
+                kept?.let(::offerable) == true -> R.string.voice_bar_kept
+                else -> if (remote) R.string.opencode_home_indicator else R.string.voice_bar_hint
+            }
+        })
+    }
     private fun showLevel(level: Float) {
         bar?.setLevel(level); view?.setLevel(level)
     }
@@ -846,6 +858,7 @@ class HexKeyboard : InputMethodService() {
     override fun onDestroy() {
         dropKept()
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
+        getSharedPreferences(OpenCodeStore.FILE, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(openCodeChanged)
         contentResolver.unregisterContentObserver(dictionaryChanged); words.shutdownNow()
         viewing = false; watchClipboard()
         clipKeeper.stop()

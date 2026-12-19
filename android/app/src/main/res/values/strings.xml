@@ -475,4 +475,37 @@
     <string name="quick_hint">Speak, then tap Finish dictation</string>
     <string name="quick_copied">Copied. Paste it where you were typing.</string>
     <string name="quick_close">Close</string>
+    <!-- Labs › Dictation › Transcribe with OpenCode (not on-device; billed to OpenCode balance). -->
+    <string name="settings_privacy_opencode">Transcribe with OpenCode, in Labs (off by default), keeps your paired computer’s name, HTTPS addresses, chosen speech model and pairing token (encrypted with Android Keystore) in private app storage left out of backups and transfers; Forget this computer deletes them. While it is on with a model chosen, Hex sends each dictation’s audio over HTTPS to your OpenCode server and the speech model you picked, billed to your OpenCode balance, and falls back to this phone if it can’t answer. Hex keeps no recording or copy.</string>
+    <string name="opencode_title">Transcribe with OpenCode</string>
+    <string name="opencode_labs_detail">Not on-device. With this on, your dictation recordings are sent to your OpenCode server and the speech model you pick, and billed to your OpenCode balance. If OpenCode can’t answer, Hex transcribes on this phone.</string>
+    <string name="opencode_on">On</string>
+    <string name="opencode_warning">Not on-device. With this on, your dictation recordings are sent to your OpenCode server and the speech model you pick, and billed to your OpenCode balance. If OpenCode can’t answer, Hex transcribes on this phone.</string>
+    <string name="opencode_unpaired_detail">Run opencode pair --remote on your computer, or open Pair in OpenCode desktop, copy the pairing link, and paste it here.</string>
+    <string name="opencode_paste_link">Paste pairing link</string>
+    <string name="opencode_default_computer">OpenCode server</string>
+    <string name="opencode_pair_confirm_grant">Not on-device. Pairing gives Hex access to this OpenCode server. Hex uses it only to list speech models and transcribe dictation, billed to your OpenCode balance. Recordings are sent over HTTPS and never saved by Hex.</string>
+    <string name="opencode_pair_action">Pair</string>
+    <string name="opencode_pairing">Pairing…</string>
+    <string name="opencode_cancel">Cancel</string>
+    <string name="opencode_error_clipboard_empty">Clipboard is empty. Copy a pairing link from OpenCode first.</string>
+    <string name="opencode_error_no_https">Pairing requires HTTPS. Run opencode pair --remote or use an https:// address.</string>
+    <string name="opencode_error_invalid_link">That doesn’t look like an OpenCode pairing link.</string>
+    <string name="opencode_error_expired">This pairing code has expired or was already used. Make a new one on your computer.</string>
+    <string name="opencode_error_too_old">This OpenCode server is too old for pairing. Update OpenCode on your computer.</string>
+    <string name="opencode_error_unreachable">Couldn’t reach your computer. Check that OpenCode is running and your phone is online.</string>
+    <string name="opencode_error_save">Couldn’t save the pairing token on this phone.</string>
+    <string name="opencode_use">Use OpenCode for dictation</string>
+    <string name="opencode_paired_computer">Paired with %1$s</string>
+    <string name="opencode_model_heading">Speech model</string>
+    <string name="opencode_models_loading">Loading models…</string>
+    <string name="opencode_models_error">Couldn’t reach your computer</string>
+    <string name="opencode_models_none">No speech models offered by this server</string>
+    <string name="opencode_model_saved">Chosen model</string>
+    <string name="opencode_model_unavailable">No longer offered by this server</string>
+    <string name="opencode_refresh">Refresh</string>
+    <string name="opencode_forget">Forget this computer</string>
+    <string name="opencode_forget_confirm">Forget this computer and delete its token?</string>
+    <string name="opencode_forget_action">Forget</string>
+    <string name="opencode_home_indicator">OpenCode · not on this phone</string>
 </resources>

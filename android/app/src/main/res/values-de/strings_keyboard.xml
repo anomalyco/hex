@@ -110,4 +110,7 @@
     <string name="keyboard_off">Aus</string>
     <string name="settings_auto_capitalisation">Automatische Großschreibung</string>
     <string name="settings_auto_capitalisation_detail">Schreibt den Satzanfang groß</string>
+    <string name="keyboard_note_opencode_fallback">OpenCode hat nicht geantwortet: auf diesem Telefon transkribiert</string>
+    <string name="opencode_bar_listening">OpenCode · Hört zu…</string>
+    <string name="opencode_bar_transcribing">OpenCode · Transkribiert</string>
 </resources>

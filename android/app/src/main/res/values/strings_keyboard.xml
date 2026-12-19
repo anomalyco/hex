@@ -144,4 +144,8 @@
     <!-- Hex's settings › Keyboard. -->
     <string name="settings_auto_capitalisation">Auto-capitalisation</string>
     <string name="settings_auto_capitalisation_detail">Capitalises the start of sentences</string>
+    <!-- Labs › Dictation › Transcribe with OpenCode. -->
+    <string name="keyboard_note_opencode_fallback">OpenCode didn’t answer: transcribed on this phone</string>
+    <string name="opencode_bar_listening">OpenCode · Listening…</string>
+    <string name="opencode_bar_transcribing">OpenCode · Transcribing</string>
 </resources>

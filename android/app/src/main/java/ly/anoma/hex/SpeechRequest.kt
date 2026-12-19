@@ -21,8 +21,9 @@ import android.window.OnBackInvokedDispatcher
 import ly.anoma.hex.keyboard.VoiceBarView
 import ly.anoma.hex.keyboard.speechNote
 import ly.anoma.hex.speech.DictationPlace
-import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
+import ly.anoma.hex.speech.OpenCodeStore
+import ly.anoma.hex.speech.speechRecognizer
 import ly.anoma.hex.speech.OfflineScreen
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
@@ -89,7 +90,7 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
         window.setDecorFitsSystemWindows(false)
         window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         bar = VoiceBarView(this, ::primary, cancel = { close(sound = true) }).apply { isClickable = true }
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.SpeechRequest,
+        capture = MicCapture(applicationContext, speechRecognizer(applicationContext), DictationPlace.SpeechRequest,
             update = ::status, meter = { bar.setLevel(it) }, insert = { text, _, _, _ -> answer(text) })
         // A tap outside the bar returns nothing, as Back does.
         setContentView(FrameLayout(this).apply {
@@ -177,10 +178,11 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
         phase = next
         window.keepAwake(next)
         if (answered) return
+        val remote = OpenCodeStore(applicationContext).active
         bar.status(next, speechNote(note) ?: getString(when (next) {
-            SpeechPhase.Opening, SpeechPhase.Listening -> R.string.voice_only_listening
-            SpeechPhase.Transcribing -> R.string.keyboard_transcribing
-            SpeechPhase.Idle -> R.string.voice_only_hint
+            SpeechPhase.Opening, SpeechPhase.Listening -> if (remote) R.string.opencode_bar_listening else R.string.voice_only_listening
+            SpeechPhase.Transcribing -> if (remote) R.string.opencode_bar_transcribing else R.string.keyboard_transcribing
+            SpeechPhase.Idle -> if (remote) R.string.opencode_home_indicator else R.string.voice_only_hint
         }))
     }
 
