@@ -12,7 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import kotlin.math.log10
 import ly.anoma.hex.speech.DictationPlace
-import ly.anoma.hex.speech.LocalSpeech
+import ly.anoma.hex.speech.dictationRecognizer
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.SpeechEnd
@@ -75,7 +75,7 @@ class HexRecognitionService : RecognitionService() {
 
     override fun onCreate() {
         super.onCreate()
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Recognizer,
+        capture = MicCapture(applicationContext, dictationRecognizer(applicationContext), DictationPlace.Recognizer,
             update = ::status, meter = { rms -> tell { it.rmsChanged(SpeechRecognizerLab.rmsDb(rms)) } },
             insert = { text, _, _, _ -> answer(text) }, speaking = { tell { it.beginningOfSpeech() } })
     }

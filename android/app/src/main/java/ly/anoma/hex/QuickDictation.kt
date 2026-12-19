@@ -41,7 +41,7 @@ import androidx.compose.ui.unit.dp
 import ly.anoma.hex.keyboard.hexClip
 import ly.anoma.hex.keyboard.speechNote
 import ly.anoma.hex.speech.DictationPlace
-import ly.anoma.hex.speech.LocalSpeech
+import ly.anoma.hex.speech.dictationRecognizer
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OfflineScreen
 import ly.anoma.hex.speech.SpeechPhase
@@ -135,7 +135,7 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(0.32f)
-        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.QuickSettings,
+        capture = MicCapture(applicationContext, dictationRecognizer(applicationContext), DictationPlace.QuickSettings,
             update = { next, reason -> phase = next; note = speechNote(reason); window.keepAwake(next) },
             meter = {}, insert = { text, _, _, _ -> copy(text) })
         setContent {
