@@ -7,28 +7,29 @@ use std::time::Duration;
 
 use rune::tok::space;
 use rune::{
-    Anim, Cursor, Cx, Drag, El, Phase, PopupMenu, Spring, SpringPair, TextStyle, Transition, Tx,
-    el, row, text,
+    Anim, Cursor, Cx, Drag, El, Phase, PopupMenu, Spring, SpringPair, Transition, Tx, el, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use super::clip::{Clip, Grip, duration_label, position_label, size_label};
-use super::layers;
-use super::marks::{self, Mark, Tool};
-use super::{Editor, Layout, Listen, Out, PAD, Pressed, Shot, clamp_panel, zoom};
+use super::marks::Tool;
+use super::{
+    Editor, GAP, Layout, Listen, MARGIN, MARKUP_W, MIN_W, Out, PAD, Pressed, SendList, Sessions,
+    Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes, render, toolbar, topbar,
+    words_height, zoom,
+};
 use crate::app_settings::ExportSize;
 use crate::desktop::i18n::tr;
-use crate::rune_ui::capture_capsule::ink::{ink_red, layer};
-use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, SHELL_RADIUS, medium};
-use crate::rune_ui::controls::{PAUSE, PLAY, Paint};
-use crate::rune_ui::icons::{
-    ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDACT_TOOL, REDO, TEXT_TOOL, UNDO,
-};
+use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, CHIP_PX, SHELL_RADIUS, medium};
+use crate::rune_ui::controls::{METRICS, PAUSE, PLAY, Paint};
 
 /// The panel's corner, the capsule's and the thumbnail's.
 const RADIUS: f32 = SHELL_RADIUS;
 /// The shot's and the chips' corners, concentric with the panel's.
 const INNER_RADIUS: f32 = RADIUS - PAD;
+/// The open Send to… list.
+const LIST_W: f32 = 320.0;
+const ROW_H: f32 = 32.0;
 /// Calm critically-damped entrance (`SETTLE`) and faster exit (`SNAP_EXIT`).
 /// Reduce Motion fades.
 const ENTER: Spring = Spring::new(0.28, 0.0);
@@ -37,51 +38,106 @@ const REDUCED: Spring =
     crate::rune_ui::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE);
 /// How small it grows from when opened directly (without a card zoom).
 const ENTER_SCALE: f32 = 0.96;
-/// Toolbar icon buttons at Regular (24 points) leave the 560-point panel
-/// room for six tools, undo and redo, Copy, Send to…, Narrate, and ✕.
-const TOOLBAR_ICON: ControlSize = ControlSize::Regular;
 
-/// The type of a text mark, `size` points.
-pub(super) fn text_style(size: f32) -> TextStyle {
-    TextStyle {
-        size,
-        weight: 700.0,
-        line_height: size * 1.2,
-        ..medium()
+impl Editor {
+    pub(super) fn layout(&self) -> Layout {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        if let (Some(recording), Some(_)) = (&self.recording, &self.clip) {
+            return recording.layout(self);
+        }
+        let markup = self.v11();
+        if markup
+            && (self.gesture.is_some()
+                || self.image_drag.is_some()
+                || self.pending_image_click.is_some())
+            && let Some(layout) = self.idle_layout.get()
+        {
+            return layout;
+        }
+        let [sw, sh] = self.screen;
+        let scale = self.picture().map_or(1.0, |shot| shot.scale);
+        let [_, _, w, h] = self.viewport();
+        let words = self.words();
+        let strip_h = if self.clip.is_some() {
+            clip::STRIP_H + GAP
+        } else {
+            0.0
+        };
+        let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
+        let min_panel = if markup {
+            (sw - 2.0 * PAD).clamp(MIN_W, MARKUP_W).min(sw)
+        } else {
+            MIN_W
+        };
+        let min_inner = (min_panel - 2.0 * PAD).max(1.0);
+        let words_at = |width| {
+            if self.shows_words() {
+                words_height(&words, width)
+            } else {
+                0.0
+            }
+        };
+        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - strip_h;
+        // Only a narrow crop may grow to twice its native size.
+        let native = 1.0 / scale.max(1.0);
+        let cap = if w * native < MIN_W * 0.5 {
+            2.0 * native
+        } else {
+            native
+        };
+        let width_fit = (room_w / w).min(cap);
+        let reserved = words_at(if markup { min_inner } else { room_w });
+        // A one-pixel strip can shrink below half a point when fitted.
+        // A rounded-up crop can reveal a sliver of the adjacent source pixels.
+        let extent = |points: f32| {
+            if markup && self.tool != Tool::Crop && self.crop.is_some() {
+                points
+            } else {
+                points.round().max(1.0)
+            }
+        };
+        // Try the widest possible image first. Each extra row can only shrink
+        // the available width, so at most three row heights need measuring.
+        let fit_at = |bar_h: f32| width_fit.min((room_h - bar_h - reserved).max(1.0) / h);
+        let mut fit = fit_at(if markup { TOOLS_H } else { CHIP_H });
+        let (inner, rows) = loop {
+            let inner = extent(w * fit).max(min_inner);
+            let rows = topbar::rows(self, inner);
+            fit = fit.min(fit_at(rows.height));
+            if extent(w * fit).max(min_inner) == inner {
+                break (inner, rows);
+            }
+        };
+        let iw = extent(w * fit);
+        let ih = extent(h * fit);
+        let pw = inner + 2.0 * PAD;
+        let words_h = words_at(inner);
+        let iy = PAD + rows.height + GAP;
+        let sy = iy + ih + GAP;
+        let ph = sy + strip_h + words_h + PAD;
+        let pos = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
+        let [x, y] = clamp_panel(pos, [pw, ph], self.screen);
+        let layout = Layout {
+            panel: [x, y, pw, ph],
+            bar_h: rows.height,
+            actions: rows.actions,
+            history_above: rows.history_above,
+            extras_above: rows.extras_above,
+            options: rows.options,
+            image: [((pw - iw) * 0.5).round(), iy, iw, ih],
+            transport: [PAD, sy, clip::TRANSPORT_W, strip_h - GAP],
+            strip: [
+                PAD + clip::TRANSPORT_W + GAP,
+                sy,
+                inner - clip::TRANSPORT_W - GAP,
+                strip_h - GAP,
+            ],
+            words: [PAD, sy + strip_h, inner, words_h],
+            fit,
+        };
+        self.idle_layout.set(markup.then_some(layout));
+        layout
     }
-}
-
-/// `mark` drawn on a shot shown at `fit` points a pixel; `scale` is the
-/// shot's pixels per point.
-pub(super) fn mark_el(mark: &Mark, fit: f32, scale: f32) -> Option<El> {
-    if let Mark::Image(img) = mark {
-        return Some(layers::image_mark_el(img, fit));
-    }
-    if let Some([left, top, right, bottom]) = mark.redaction() {
-        // Match the opaque pixels in the exported PNG in either theme.
-        return Some(
-            el().absolute(left * fit, top * fit)
-                .size((right - left) * fit, (bottom - top) * fit)
-                .fill(rune::Color::BLACK),
-        );
-    }
-    if let Mark::Text { at, text: typed } = mark {
-        return Some(
-            text(typed)
-                .font(text_style(marks::TEXT_PT * scale * fit))
-                .color(ink_red())
-                .single_line()
-                .absolute(at[0] * fit, at[1] * fit),
-        );
-    }
-    let at = |p: [f32; 2]| [p[0] * fit, p[1] * fit];
-    layer(
-        mark.segments(scale)
-            .into_iter()
-            .map(|(a, b, width)| (at(a), at(b), width * fit)),
-        ink_red(),
-        1.0,
-    )
 }
 
 pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
@@ -95,6 +151,11 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
         return root;
     };
     let k = p.k;
+    let markup = s.v11();
+    if markup {
+        s.format.set_paint(p);
+        s.notes.set_paint(p);
+    }
     let layout = s.layout();
     let [x, y, w, h] = layout.panel;
     let mut panel = el()
@@ -143,6 +204,9 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
                         [w, h],
                         s.screen,
                     ));
+                    if let Some(list) = &s.send {
+                        tx.scroll_into_view(send_key(list.selected));
+                    }
                 }
             }
             tx.wake_after(Duration::ZERO);
@@ -163,8 +227,16 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .radius(RADIUS)
                 .border(p.hair, k.c.border_weak),
         )
-        .child(toolbar(p, s, w - 2.0 * PAD).absolute(PAD, PAD))
-        .child(canvas_el(p, s, shot, layout));
+        .child(main_bar(p, s, &layout).absolute(PAD, PAD));
+    if layout.options[3] > 0.0 {
+        let options = toolbar::options(s, &layout);
+        panel = panel.child(if layout.options[2] < toolbar::options_width(s) {
+            options.scroll_x()
+        } else {
+            options
+        });
+    }
+    panel = panel.child(canvas_el(p, s, shot, layout));
     if let Some(clip) = &s.clip {
         panel = panel
             .child(transport_el(p, clip, layout))
@@ -172,10 +244,24 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     }
     let mut panel =
         layers::panel_drop_target(panel.child(words_el(p, s, layout)), s.clip.is_none());
-    if let Some(list) = &s.send {
+    if markup && s.send.is_none() {
+        panel = panel
+            .children(notes::overlay(s, &layout))
+            .children(toolbar::popup(s, &layout));
+    }
+    if s.clip.is_some()
+        && let Some(list) = &s.send
+    {
         panel = panel.child(sessions::send_list(p, list, w));
     }
-    root.child(panel).children(zoom::flying(p, s))
+    root.child(panel)
+        .children(
+            s.send
+                .as_ref()
+                .filter(|_| s.clip.is_none())
+                .map(|list| send_list(p, list, &layout, s.screen)),
+        )
+        .children(zoom::flying(p, s))
 }
 
 /// The shot, its marks, and the crop, taking the drags that draw.
@@ -185,7 +271,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     let fit = layout.fit;
     let scale = shot.scale;
     let cursor = match (s.selected_image.is_some(), s.tool) {
-        (true, _) => Cursor::Default,
+        (true, _) | (_, Tool::Select) => Cursor::Default,
         (false, Tool::Text) => Cursor::Text,
         _ => Cursor::Crosshair,
     };
@@ -195,10 +281,26 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
         .size(iw, ih)
         .radius(INNER_RADIUS)
         .fill(k.c.layer_02)
-        .pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit)
         .clip_rounded(INNER_RADIUS)
         .instant_changes();
     let mut image = zoom::panel_shot(s, image);
+    if s.clip.is_some() {
+        image = image.pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit);
+    } else {
+        let marks = render::canvas_marks(s, fit, scale, p);
+        if s.v11() && s.tool != Tool::Crop && s.crop.is_some() {
+            let [x, y, ..] = s.viewport();
+            image = image.child(
+                el().key("crop-source")
+                    .absolute(-x * fit, -y * fit)
+                    .size(shot.size[0] as f32 * fit, shot.size[1] as f32 * fit)
+                    .instant_changes()
+                    .children(marks),
+            );
+        } else {
+            image = image.children(marks);
+        }
+    }
     if let Some(player) = s
         .clip
         .as_ref()
@@ -213,39 +315,8 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
                 .video(player, rune::SurfaceFit::Fit),
         );
     }
-    image = layers::attach_canvas_input(image, s.clip.is_none(), cursor, fit);
-    let marks = s
-        .marks
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (format!("mark-{i}"), m));
-    for (key, mark) in marks.chain(s.draft.iter().map(|m| ("draft".to_owned(), m))) {
-        if let Some(mark) = mark_el(mark, fit, scale) {
-            image = image.child(mark.key(key));
-        }
-    }
-    if let Some(selected) = s.selected_image_mark() {
-        image = image.child(layers::selection_overlay(p, selected.rect, fit));
-    }
     if s.drop_hover {
         image = image.child(layers::drop_hover_overlay(p, [iw, ih], INNER_RADIUS));
-    }
-    if let Some((at, typed)) = &s.typing {
-        let size = marks::TEXT_PT * scale * fit;
-        let caret = el()
-            .size((2.0 * fit * scale).max(1.5), size * 1.2)
-            .fill(p.accent());
-        image = image.child(
-            row()
-                .absolute(at[0] * fit, at[1] * fit)
-                .child(
-                    text(typed)
-                        .font(text_style(size))
-                        .color(ink_red())
-                        .single_line(),
-                )
-                .child(caret),
-        );
     }
     let crop = match s.cropping {
         Some((a, b)) => Some([
@@ -254,7 +325,8 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
             (a[0] - b[0]).abs(),
             (a[1] - b[1]).abs(),
         ]),
-        None => s.crop,
+        None if !s.v11() || s.tool == Tool::Crop => s.crop,
+        None => None,
     };
     if let Some([cx, cy, cw, ch]) = crop {
         let [cx, cy, cw, ch] = [cx * fit, cy * fit, cw * fit, ch * fit];
@@ -269,23 +341,54 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
                 image = image.child(el().absolute(x, y).size(w, h).fill(shade));
             }
         }
-        image = image.child(el().absolute(cx, cy).size(cw, ch).border(1.0, k.c.white));
+        let line = if s.v11() { space::S1 * 0.5 } else { 1.0 };
+        image = image.child(
+            el().key("crop-outline")
+                .absolute(cx, cy)
+                .size(cw, ch)
+                .border(line, k.c.white),
+        );
+        if s.v11() {
+            let side = space::S2;
+            for x in [cx, cx + cw] {
+                for y in [cy, cy + ch] {
+                    image = image.child(
+                        el().absolute(x - side * 0.5, y - side * 0.5)
+                            .size(side, side)
+                            .fill(k.c.white)
+                            .border(p.hair, shade),
+                    );
+                }
+            }
+        }
     }
-    image.child(
+    // Paint passive shading over the marks. Only the clipped viewport owns input.
+    let image = image.child(
         el().absolute(0.0, 0.0)
             .size(iw, ih)
             .radius(INNER_RADIUS)
             .border(p.hair, k.alpha(k.c.text_base, 0.14)),
-    )
+    );
+    layers::attach_canvas_input(image, s.clip.is_none(), cursor, fit)
 }
 
-/// The tools on the left; a note, Copy, Send to…, and ✕ on the
-/// right. Its empty middle moves the panel. A recording has the span kept
-/// and the size it exports at, with that size's estimate, in place of the
-/// tools; while a shrink runs, the button pressed shows how far it is.
-fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
+/// The tools and actions share one row when they fit. A recording shows
+/// export size and trim duration in place of drawing tools.
+fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
     let k = p.k;
-    let mut bar = row().center_y().gap(2.0).size(w, CHIP_H);
+    let [x, y, w, height] = layout.actions;
+    let markup = s.v11();
+    let action = |button: Button| {
+        if markup {
+            button
+                .control_size(ControlSize::Regular)
+                .build(k)
+                .h(METRICS.row_h_compact)
+        } else {
+            push(k, button)
+        }
+    };
+    let mut bar = row().center_y().gap(topbar::ACTION_GAP).size(w, height);
     if let Some(clip) = &s.clip {
         let [from, to] = clip.trim;
         bar = bar.child(export_size(k, s)).child(
@@ -296,67 +399,34 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
                 .single_line()
                 .px(6.0),
         );
+    } else if !markup {
+        bar = topbar::legacy(bar, p, s);
     }
-    if s.clip.is_none() {
-        bar = bar
-            .child(history_button(p, s, false))
-            .child(history_button(p, s, true))
-            .child(el().w(space::S1).h_full());
+    bar = bar.child(topbar::status(p, s));
+    if markup && !layout.history_above {
+        bar = bar.child(topbar::history_group(p, s));
     }
-    for tool in Tool::ALL.into_iter().filter(|_| s.clip.is_none()) {
-        bar = bar.child(
-            IconButton::new(icon(tool))
-                .variant(IconButtonVariant::Ghost)
-                .control_size(TOOLBAR_ICON)
-                .label(tr(tool.name()))
-                .help(tr(tool.name()))
-                .shortcut(tool.shortcut())
-                .expanded(s.tool == tool)
-                .on_press(move |s: &mut Editor| s.pick(tool))
-                .build(k)
-                .key(format!("tool-{}", tr(tool.name()))),
-        );
-    }
-    let note = s.note.as_ref().map(|(note, _)| note.as_str()).unwrap_or("");
-    let ink = if s.failed.is_some() {
-        p.danger()
-    } else {
-        p.muted()
+    let extras = |mut bar: El| {
+        if s.failed.is_some() {
+            bar = bar.child(action(
+                Button::new(tr("Retry"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
+            ));
+        }
+        if topbar::narrate(s) {
+            bar = bar.child(action(
+                Button::new(tr("Narrate"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
+            ));
+        }
+        bar
     };
-    bar = bar.child(
-        row()
-            .grow(1.0)
-            .h_full()
-            .center_y()
-            .justify_end()
-            .px(4.0)
-            .child(
-                text(note)
-                    .key("note")
-                    .font(k.ty.ui)
-                    .color(ink)
-                    .single_line()
-                    .truncate(),
-            ),
-    );
-    if s.failed.is_some() {
-        bar = bar.child(push(
-            k,
-            Button::new(tr("Retry"))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
-        ));
+    if !layout.extras_above {
+        bar = extras(bar);
     }
-    if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
-        bar = bar.child(push(
-            k,
-            Button::new(tr("Narrate"))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
-        ));
-    }
-    bar = bar.child(push(
-        k,
+    bar = bar.child(action(
         Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
             .variant(ButtonVariant::Contrast)
             .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
@@ -369,46 +439,66 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
                 .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
         ));
     }
-    bar.child(push(
-        k,
+    bar = bar.child(action(
         Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
             .variant(ButtonVariant::Ghost)
             .expanded(s.send.is_some())
-            .on_press(|s: &mut Editor| s.open_send()),
-    ))
-    .child(
-        IconButton::new(k.glyph.close)
+            .on_press(|s: &mut Editor, tx: &mut Tx| {
+                tx.blur();
+                s.open_send();
+            }),
+    ));
+    let close = IconButton::new(k.glyph.close);
+    let close = if markup {
+        bar = bar.child(notes::more(p, s));
+        close
+            .control_size(ControlSize::Regular)
+            .side(METRICS.row_h_compact)
+    } else {
+        close.control_size(ControlSize::Large)
+    };
+    let bar = bar.child(
+        close
             .variant(IconButtonVariant::Ghost)
-            .control_size(ControlSize::Large)
             .label(tr("Close"))
             .help(tr("Close"))
             .on_press(|s: &mut Editor, tx: &mut Tx| s.close(tx))
             .build(k)
             .key("close"),
-    )
-}
-
-/// Undo or Redo, greyed until there is a step on that stack.
-fn history_button(p: Paint, s: &Editor, redo: bool) -> El {
-    let k = p.k;
-    let label = if redo { tr("Redo") } else { tr("Undo") };
-    let stack = if redo { &s.redo_stack } else { &s.undo_stack };
-    IconButton::new(if redo { &REDO } else { &UNDO })
-        .variant(IconButtonVariant::Ghost)
-        .control_size(TOOLBAR_ICON)
-        .label(label)
-        .help(label)
-        .shortcut(if redo { "⇧⌘Z" } else { "⌘Z" })
-        .disabled(stack.is_empty())
-        .on_press(move |s: &mut Editor| {
-            if redo {
-                s.redo();
-            } else {
-                s.undo();
-            }
-        })
-        .build(k)
-        .key(if redo { "redo" } else { "undo" })
+    );
+    if !markup {
+        return bar;
+    }
+    let inner = layout.panel[2] - 2.0 * PAD;
+    let inline = layout.options[0] > PAD;
+    let mut result = el()
+        .size(inner, layout.bar_h)
+        .child(topbar::tools(p, s, inner, inline).absolute(0.0, 0.0));
+    if layout.history_above {
+        let start = if inline {
+            layout.options[0] - PAD + layout.options[2]
+        } else {
+            topbar::TOOLS_W
+        };
+        let history = row()
+            .absolute(start, 0.0)
+            .size(inner - start, TOOLS_H)
+            .center_y()
+            .justify_end()
+            .gap(topbar::ACTION_GAP)
+            .child(topbar::history_group(p, s));
+        result = result.child(if layout.extras_above {
+            extras(history)
+        } else {
+            history
+        });
+    }
+    let bar = bar.key("markup-actions").absolute(x - PAD, y - PAD);
+    result.child(if layout.panel[2] < MIN_W {
+        bar.scroll_x()
+    } else {
+        bar
+    })
 }
 
 /// `label`, or how far the export pressed on it is.
@@ -728,14 +818,198 @@ fn push(k: &rune_kit::Kit, button: Button) -> El {
     button.control_size(ControlSize::Large).build(k)
 }
 
-/// A tool's icon, in Hex's line icons, the theme's own stroke.
-fn icon(tool: Tool) -> &'static rune::Icon {
-    match tool {
-        Tool::Pen => &PEN,
-        Tool::Arrow => &ARROW_TOOL,
-        Tool::Box => &BOX_TOOL,
-        Tool::Text => &TEXT_TOOL,
-        Tool::Redact => &REDACT_TOOL,
-        Tool::Crop => &CROP_TOOL,
+pub(super) fn send_key(index: usize) -> String {
+    format!("send-session-{index}")
+}
+
+/// Use display coordinates so a short or moved panel needn't contain the menu.
+/// Prefer below the trigger, flip above when there's more room there.
+fn send_rect(l: &Layout, [sw, sh]: [f32; 2], rows: usize) -> [f32; 4] {
+    let [x, y, w, _] = l.panel;
+    let width = LIST_W.min((sw - 2.0 * PAD).max(1.0));
+    let left = (x + w - PAD - width).clamp(PAD, (sw - PAD - width).max(PAD));
+    let below = y + l.actions[1] + l.actions[3] + space::S1;
+    let above = y + l.actions[1] - space::S1;
+    let free = sh - PAD - below;
+    let header = ROW_H + 2.0 * space::S1;
+    let desired = header + ROW_H * rows.max(1) as f32;
+    let flip = desired > free && above - PAD > free;
+    let available = if flip { above - PAD } else { free };
+    let visible = ((available - header) / ROW_H).floor().max(1.0);
+    let height = desired.min(header + visible * ROW_H);
+    let top = if flip { above - height } else { below };
+    [
+        left,
+        top.clamp(PAD, (sh - PAD - height).max(PAD)),
+        width,
+        height,
+    ]
+}
+
+/// Keep the query fixed while the matched sessions scroll underneath.
+fn send_list(p: Paint, list: &SendList, l: &Layout, screen: [f32; 2]) -> El {
+    let k = p.k;
+    let dests = match &list.sessions {
+        Sessions::Ready(dests) => matching(dests, &list.query),
+        _ => Vec::new(),
+    };
+    let [x, y, w, h] = send_rect(l, screen, dests.len());
+    let mut body = rune::col()
+        .key("send-list")
+        .absolute(x, y)
+        .size(w, h)
+        .padding(space::S1)
+        .radius(INNER_RADIUS + 4.0)
+        .fill(k.c.bg_base)
+        .border(p.hair, k.c.border_weak)
+        .hit()
+        .role("listbox")
+        .label(tr("Send to…"));
+    for shadow in &k.elevation.overlay {
+        body = body.box_shadow(*shadow);
+    }
+    let caret = el().size(1.5, 16.0).radius(0.75).fill(p.accent());
+    let field = if list.query.is_empty() {
+        row()
+            .center_y()
+            .gap(1.0)
+            .child(caret)
+            .child(text(tr("Search sessions")).font(medium()).color(p.faint()))
+    } else {
+        row()
+            .center_y()
+            .gap(1.0)
+            .child(
+                text(&list.query)
+                    .font(medium())
+                    .color(p.text())
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .single_line(),
+            )
+            .child(caret)
+    };
+    body = body.child(
+        row()
+            .h(ROW_H)
+            .px(CHIP_PX - 4.0)
+            .center_y()
+            .child(field)
+            .role("textbox"),
+    );
+    let quiet = |message: &str| {
+        row()
+            .h(ROW_H)
+            .px(CHIP_PX - 4.0)
+            .center_y()
+            .child(text(message).font(medium()).color(p.faint()))
+    };
+    if dests.is_empty() {
+        return body.child(quiet(match &list.sessions {
+            Sessions::Loading => tr("Looking for sessions…"),
+            Sessions::Failed => tr("Couldn't reach OpenCode"),
+            Sessions::Ready(_) => tr("No sessions"),
+        }));
+    }
+    let mut results = rune::col()
+        .key("send-results")
+        .size(w - 2.0 * space::S1, h - ROW_H - 2.0 * space::S1)
+        .scroll(rune::ScrollSpec::default());
+    for (i, dest) in dests.into_iter().enumerate() {
+        let dest = dest.clone();
+        let mut entry = row()
+            .key(send_key(i))
+            .h(ROW_H)
+            .px(CHIP_PX - 4.0)
+            .gap(8.0)
+            .center_y()
+            .radius(INNER_RADIUS)
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .role("option")
+            .checked(i == list.selected)
+            .label(dest.name.clone())
+            .child(
+                text(&dest.name)
+                    .font(medium())
+                    .color(p.text())
+                    .single_line()
+                    .truncate()
+                    .grow(1.0),
+            );
+        if let Some(folder) = &dest.folder {
+            entry = entry.child(
+                text(folder)
+                    .font(surface::small())
+                    .color(p.faint())
+                    .single_line()
+                    .truncate()
+                    .max_w(120.0),
+            );
+        }
+        if i == list.selected {
+            entry = entry.fill(k.c.hover);
+        }
+        results =
+            results.child(entry.on_press(move |s: &mut Editor, tx: &mut Tx| {
+                s.deliver(Out::Send(dest.clone()), tx)
+            }));
+    }
+    body.child(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Ink, LIST_ROWS, Mark, Style, tests::shot};
+    use super::*;
+
+    #[test]
+    fn wide_shots_measure_the_toolbar_at_the_fitted_image_width() {
+        let mut s = Editor::still(shot([1600, 800], 1.0), [1920.0, 1080.0]);
+        s.pick(Tool::Highlight);
+        let l = s.layout();
+        let inner = l.panel[2] - 2.0 * PAD;
+        assert!(inner > MARKUP_W);
+        assert_eq!(inner, l.image[2]);
+        let rows = topbar::rows(&s, inner);
+        assert_eq!(l.bar_h, rows.height);
+        assert_eq!(l.actions, rows.actions);
+        assert_eq!(l.options, rows.options);
+        assert_eq!(l.history_above, rows.history_above);
+        assert_eq!(l.extras_above, rows.extras_above);
+    }
+
+    #[test]
+    fn send_fits_above_or_below_a_short_panel_on_narrow_screens() {
+        for width in [300.0, 420.0, 559.0, 960.0] {
+            let screen = [width, 320.0];
+            let mut s = Editor::still(shot([60, 30], 2.0), screen);
+            for pos in [[0.0, 0.0], screen] {
+                s.pos = Some(pos);
+                let layout = s.layout();
+                assert!(layout.panel[2] <= width);
+                assert_eq!(layout.options[2], toolbar::options_width(&s));
+                assert_eq!(layout.actions[1] + layout.actions[3], PAD + layout.bar_h);
+                let [x, y, w, h] = send_rect(&layout, screen, LIST_ROWS);
+                assert!(x >= PAD && x + w <= width - PAD);
+                assert!(y >= PAD && y + h <= screen[1] - PAD);
+                assert!(h >= ROW_H * 2.0 && h < ROW_H * (LIST_ROWS + 1) as f32);
+            }
+        }
+    }
+
+    #[test]
+    fn opening_send_closes_an_arrow_comment() {
+        let mut s = Editor::still(shot([100, 80], 1.0), [480.0, 640.0]);
+        s.commit_mark(Mark::Ink(Ink::new(
+            Tool::Arrow,
+            [8.0, 8.0],
+            Style::default(),
+        )));
+        s.open_note(0);
+        assert!(s.note_open());
+        s.open_send();
+        assert!(s.send.is_some() && !s.note_open());
     }
 }

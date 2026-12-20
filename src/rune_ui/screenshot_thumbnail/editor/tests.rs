@@ -1,9 +1,71 @@
 use super::*;
 
+mod renders;
+mod v11;
+
 // Use the same fixture media on the Linux golden runner and in Mac previews.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "recording/snapshots.rs"]
 mod recording_snapshots;
+
+/// A mark from a tool and its point(s), with an explicit style.
+pub(super) fn ink<const N: usize>(tool: Tool, points: [[f32; 2]; N], style: Style) -> Mark {
+    let mut mark = Ink::new(tool, points[0], style);
+    mark.points = points.to_vec();
+    Mark::Ink(mark)
+}
+
+/// A text mark anchored at `at`, with an explicit style.
+pub(super) fn text_ink(at: [f32; 2], text: &str, style: Style) -> Mark {
+    let mut mark = Ink::new(Tool::Text, at, style);
+    mark.text = text.to_owned();
+    Mark::Ink(mark)
+}
+
+/// The export the editor currently describes, including its crop and dim.
+fn export_of(editor: &Editor) -> Export {
+    let shot = editor.shot.as_ref().expect("an open shot");
+    Export {
+        image: shot.image.clone(),
+        rgba: shot.rgba.clone(),
+        size: shot.size,
+        scale: shot.scale,
+        marks: editor.export_marks(),
+        dim: editor.model.dim,
+        crop: editor.crop,
+    }
+}
+
+fn runtime(editor: Editor, screen: [f32; 2]) -> rune::Runtime<Editor> {
+    crate::rune_ui::offscreen::runtime(
+        editor,
+        view::view,
+        (screen[0], screen[1]),
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    )
+}
+
+pub(super) fn element_rect(rt: &rune::Runtime<Editor>, key: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map(|e| e.rect)
+}
+
+pub(super) fn button_rect(rt: &rune::Runtime<Editor>, label: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.as_deref() == Some(label))
+        .map(|e| e.rect)
+}
+
+pub(super) fn close_rect(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0)
+}
 
 pub(super) fn shot(size: [u32; 2], scale: f32) -> Shot {
     let [w, h] = size;
@@ -184,6 +246,7 @@ fn a_recording_has_no_marks_and_copies_its_movie() {
     let layout = editor.layout();
     assert!(layout.strip[3] > 0.0, "the filmstrip has room");
     assert!(layout.words[1] >= layout.strip[1] + layout.strip[3]);
+    assert_eq!(editor.active_tool(), Tool::Arrow, "v11 opens on Arrow");
     editor.draw(Phase::Down, [10.0, 10.0]);
     assert!(
         editor.draft.is_none(),
@@ -194,8 +257,8 @@ fn a_recording_has_no_marks_and_copies_its_movie() {
     let mut tx = Tx::default();
     for playing in [false, true] {
         editor.clip.as_mut().unwrap().playing = playing;
-        assert!(!on_key(&mut editor, &key(Key::Text("a".into())), &mut tx));
-        assert_eq!(editor.tool, Tool::Pen);
+        assert!(!on_key(&mut editor, &key(Key::Text("p".into())), &mut tx));
+        assert_eq!(editor.active_tool(), Tool::Arrow);
     }
     assert!(
         on_key(&mut editor, &key(Key::Command('c')), &mut tx),
@@ -313,12 +376,22 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     assert_eq!(layout.fit, 0.5, "720 × 450 points fit");
     assert_eq!(layout.image[2..], [720.0, 450.0]);
     let [x, y, w, h] = layout.panel;
-    assert_eq!(w, 736.0);
+    assert!(w >= 720.0 + 2.0 * PAD, "{w} holds the shot");
+    assert!(w <= 1470.0 - 2.0 * MARGIN, "{w} stays on screen");
+    assert!(h <= 956.0 - 2.0 * MARGIN, "{h} stays on screen");
+    assert_eq!(layout.options[3], OPTIONS_H);
+    assert_eq!(layout.options[2], toolbar::options_width(&editor));
+    assert_eq!(layout.image[0], ((w - 720.0) / 2.0).round());
+    assert!(
+        layout.image[1] >= PAD + TOOLS_H + GAP,
+        "canvas sits below the toolbar"
+    );
     assert_eq!(
         h,
-        PAD + CHIP_H + GAP + 450.0 + GAP + PAD,
+        layout.image[1] + layout.image[3] + GAP + PAD,
         "no words row to show"
     );
+    assert_eq!(layout.words[3], 0.0, "no words row to show");
     assert_eq!(
         [x, y],
         [
@@ -336,10 +409,10 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
 
     let small = Editor::still(shot([200, 100], 2.0), [1470.0, 956.0]);
     let layout = small.layout();
-    assert_eq!(layout.panel[2], MIN_W, "the toolbar always fits");
+    assert!(layout.panel[2] >= MIN_W, "the toolbar always fits");
     assert_eq!(
         layout.image[0],
-        ((MIN_W - 200.0) / 2.0).round(),
+        ((layout.panel[2] - layout.image[2]) / 2.0f32).round(),
         "the shot centres, grown to twice its 100 points"
     );
 }
@@ -348,16 +421,23 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
 fn one_pixel_strips_keep_a_centered_nonempty_canvas() {
     let screen = [960.0, 640.0];
     let room_w = screen[0] - 2.0 * (MARGIN + PAD);
-    let room_h = screen[1] - 2.0 * (MARGIN + PAD) - CHIP_H - 2.0 * GAP;
-    for (size, expected) in [
-        ([4096, 1], [room_w, 1.0]),
-        ([1, 4096], [1.0, room_h]),
-        ([1, 1], [1.0, 1.0]),
-    ] {
-        let layout = Editor::still(shot(size, 2.0), screen).layout();
+    let horizontal = Editor::still(shot([4096, 1], 2.0), screen).layout();
+    assert_eq!(horizontal.image[2], room_w);
+    assert_eq!(horizontal.image[3], 1.0);
+    let vertical = Editor::still(shot([1, 4096], 2.0), screen).layout();
+    assert_eq!(vertical.image[2], 1.0);
+    assert!(vertical.image[3] > 100.0, "{}", vertical.image[3]);
+    let square = Editor::still(shot([1, 1], 2.0), screen).layout();
+    assert_eq!(square.image[2..], [1.0, 1.0]);
+    for layout in [horizontal, vertical, square] {
         let [x, _, w, h] = layout.image;
-        assert_eq!([w, h], expected, "{size:?}");
-        assert_eq!(x, ((layout.panel[2] - w) * 0.5).round(), "{size:?}");
+        let [px, py, pw, ph] = layout.panel;
+        assert_eq!(x, ((pw - w) * 0.5).round());
+        assert!(px >= 0.0 && py >= 0.0);
+        assert!(px + pw <= screen[0] + 0.5 && py + ph <= screen[1] + 0.5);
+        assert!(w <= pw - 2.0 * PAD + 0.5 && h <= ph - 2.0 * PAD + 0.5);
+        assert_eq!(layout.words[3], 0.0);
+        assert_eq!(ph, layout.image[1] + h + GAP + PAD);
     }
 }
 
@@ -469,18 +549,323 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
     );
 
     rt.update(|s: &mut Editor, _| {
-        let before = s.snapshot();
-        s.marks.push(Mark::Box {
-            from: [10.0, 10.0],
-            to: [40.0, 40.0],
-        });
-        s.push_undo(before);
+        s.commit_mark(ink(
+            Tool::Box,
+            [[10.0, 10.0], [40.0, 40.0]],
+            Style::default(),
+        ));
     });
     rt.frame(1.0 / 60.0);
     rt.settle_all();
     rt.frame(0.0);
     assert!(!disabled(&find(&rt, "undo")), "one step to take back");
     assert!(disabled(&find(&rt, "redo")), "nothing to redo yet");
+}
+
+#[test]
+fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() {
+    use crate::rune_ui::controls::METRICS;
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    let editor = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    let options_width = toolbar::options_width(&editor);
+    assert!(
+        toolbar::has_options(&editor),
+        "Arrow has contextual controls"
+    );
+    assert!(options_width > 0.0);
+    let layout = editor.layout();
+    assert_eq!(layout.fit, 1.0, "wide 1440pt shot at scale 1 fits");
+    assert_eq!(layout.image[2..], [1440.0, 900.0]);
+    assert_eq!(layout.options[3], OPTIONS_H);
+    assert_eq!(layout.options[2], options_width);
+
+    let mut rt = runtime(editor, SCREEN);
+    rt.frame(0.0);
+    let rect = |key: &str| element_rect(&rt, key).unwrap_or_else(|| panic!("no {key}"));
+    let button =
+        |label: &str| button_rect(&rt, label).unwrap_or_else(|| panic!("no button {label}"));
+    let panel = rect("panel");
+    let toolbar_center = panel[1] + PAD + TOOLS_H * 0.5;
+    let last_tool = rect("tool-C");
+    let options = rect("annotation-options");
+    assert!(
+        close_rect(
+            options,
+            [
+                panel[0] + layout.options[0],
+                panel[1] + layout.options[1],
+                layout.options[2],
+                layout.options[3],
+            ]
+        ),
+        "rendered options use Layout.options actual position and size: {options:?} / {layout:?}"
+    );
+    assert!(
+        last_tool[0] + last_tool[2] <= options[0] + 0.5,
+        "options sit right of the last tool: {last_tool:?} / {options:?}"
+    );
+    let history = [rect("undo"), rect("redo"), rect("clear-marks")];
+    let actions = [
+        button(tr("Copy")),
+        button(tr("Send to…")),
+        rect("markup-more"),
+        rect("close"),
+    ];
+    let mut row = vec![rect("markup-tools"), options];
+    row.extend(history);
+    row.extend(actions);
+    for r in &row {
+        assert!(
+            (r[1] + r[3] * 0.5 - toolbar_center).abs() <= 1.5,
+            "toolbar control is on one row: {r:?}, center {toolbar_center}"
+        );
+        assert!(
+            r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5,
+            "control within panel width: {r:?}"
+        );
+    }
+    for pair in row.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(
+            b[0] >= a[0] + a[2] - 0.5,
+            "controls overlap or are out of order: {a:?} then {b:?}"
+        );
+    }
+    for key in [
+        "tool-V",
+        "tool-P",
+        "tool-L",
+        "tool-A",
+        "tool-B",
+        "tool-H",
+        "tool-S",
+        "tool-R",
+        "tool-T",
+        "tool-C",
+        "undo",
+        "redo",
+        "clear-marks",
+        "markup-more",
+        "close",
+    ] {
+        let [_, _, _, height] = rect(key);
+        assert!(
+            (24.0..=METRICS.row_h_compact + 0.01).contains(&height),
+            "{key} is compact: {height}"
+        );
+    }
+    let more = rect("markup-more");
+    let close = rect("close");
+    assert!(
+        close[0] >= more[0] + more[2] && close[0] - (more[0] + more[2]) <= 4.0,
+        "More sits immediately before Close: {more:?} then {close:?}"
+    );
+    assert!(
+        ((panel[0] + panel[2] - PAD) - (close[0] + close[2])).abs() <= 1.0,
+        "Close stays at the right padding edge"
+    );
+}
+
+#[test]
+fn crop_and_empty_select_reserve_no_options_row_or_height() {
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    let arrow = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    let baseline = arrow.layout();
+    assert!(toolbar::has_options(&arrow));
+    assert_eq!(baseline.options[3], OPTIONS_H);
+    assert_eq!(baseline.options[2], toolbar::options_width(&arrow));
+
+    let mut crop = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    crop.pick(Tool::Crop);
+    assert!(!toolbar::has_options(&crop), "Crop has no controls");
+    assert_eq!(toolbar::options_width(&crop), 0.0);
+    let crop_layout = crop.layout();
+    assert_eq!(crop_layout.options[3], 0.0, "Crop reserves no empty row");
+    assert_eq!(
+        crop_layout.image[1],
+        PAD + crop_layout.bar_h + GAP,
+        "canvas follows the actual toolbar height"
+    );
+    assert_eq!(crop_layout.image[1], baseline.image[1]);
+    let mut rt = runtime(crop, SCREEN);
+    rt.frame(0.0);
+    assert!(element_rect(&rt, "annotation-options").is_none());
+    assert!(element_rect(&rt, "markup-tools").is_some());
+    assert!(element_rect(&rt, "markup-actions").is_some());
+
+    let mut select = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    select.pick(Tool::Select);
+    assert!(
+        !toolbar::has_options(&select),
+        "empty Select has no controls"
+    );
+    assert_eq!(toolbar::options_width(&select), 0.0);
+    let select_layout = select.layout();
+    assert_eq!(
+        select_layout.options[3], 0.0,
+        "Select reserves no empty row"
+    );
+    assert_eq!(
+        select_layout.image[1],
+        PAD + select_layout.bar_h + GAP,
+        "canvas follows the actual toolbar height"
+    );
+    assert_eq!(select_layout.image[1], baseline.image[1]);
+    let mut rt = runtime(select, SCREEN);
+    rt.frame(0.0);
+    assert!(element_rect(&rt, "annotation-options").is_none());
+    assert!(element_rect(&rt, "markup-tools").is_some());
+
+    let mut selected = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    selected.commit_mark(ink(
+        Tool::Box,
+        [[40.0, 40.0], [300.0, 220.0]],
+        Style::default(),
+    ));
+    selected.pick(Tool::Select);
+    selected.select_mark(Some(0));
+    assert!(
+        toolbar::has_options(&selected),
+        "Select borrows the selected shape's controls"
+    );
+    let width = toolbar::options_width(&selected);
+    assert!(width > 0.0);
+    let selected_layout = selected.layout();
+    assert_eq!(selected_layout.options[3], OPTIONS_H);
+    assert_eq!(selected_layout.options[2], width);
+    assert_eq!(selected_layout.image[1], PAD + selected_layout.bar_h + GAP);
+    let mut rt = runtime(selected, SCREEN);
+    rt.frame(0.0);
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let options = element_rect(&rt, "annotation-options").expect("options");
+    assert!(close_rect(
+        options,
+        [
+            panel[0] + selected_layout.options[0],
+            panel[1] + selected_layout.options[1],
+            selected_layout.options[2],
+            selected_layout.options[3],
+        ]
+    ));
+    let last_tool = element_rect(&rt, "tool-C").expect("last tool");
+    assert!(
+        last_tool[0] + last_tool[2] <= options[0] + 0.5,
+        "options sit right of the last tool: {last_tool:?} / {options:?}"
+    );
+}
+
+#[test]
+fn narrow_toolbar_fits_without_clipping_and_without_fixed_rows() {
+    for screen in [[600.0, 640.0], [MIN_W, 640.0]] {
+        for tool in [Tool::Text, Tool::Highlight] {
+            let mut editor = Editor::still(shot([800, 600], 2.0), screen);
+            editor.pick(tool);
+            let width = toolbar::options_width(&editor);
+            assert!(toolbar::has_options(&editor));
+            assert!(width > 0.0);
+            let layout = editor.layout();
+            let [px, py, pw, ph] = layout.panel;
+            assert!(
+                px >= -0.5 && py >= -0.5,
+                "{screen:?} {tool:?}: {:?}",
+                layout.panel
+            );
+            assert!(
+                px + pw <= screen[0] + 0.5 && py + ph <= screen[1] + 0.5,
+                "{screen:?} {tool:?}: {:?}",
+                layout.panel
+            );
+            let inner = pw - 2.0 * PAD;
+            assert_eq!(layout.options[3], OPTIONS_H, "{screen:?} {tool:?}");
+            assert_eq!(layout.options[2], width.min(inner), "{screen:?} {tool:?}");
+            assert!(
+                layout.options[0] >= PAD - 0.5
+                    && layout.options[0] + layout.options[2] <= pw - PAD + 0.5,
+                "{screen:?} {tool:?} options overflow: {:?}",
+                layout.options
+            );
+            assert!(
+                layout.options[1] >= PAD - 0.5
+                    && layout.options[1] + layout.options[3] <= ph - PAD + 0.5,
+                "{screen:?} {tool:?} options overflow: {:?}",
+                layout.options
+            );
+            assert_eq!(
+                layout.panel[3],
+                layout.image[1] + layout.image[3] + GAP + PAD,
+                "{screen:?} {tool:?} trailing space"
+            );
+
+            let mut rt = runtime(editor, screen);
+            rt.frame(0.0);
+            let panel = element_rect(&rt, "panel").expect("panel");
+            let options = element_rect(&rt, "annotation-options").expect("options");
+            assert!(
+                close_rect(
+                    options,
+                    [
+                        panel[0] + layout.options[0],
+                        panel[1] + layout.options[1],
+                        layout.options[2],
+                        layout.options[3],
+                    ]
+                ),
+                "{screen:?} {tool:?}: {options:?} vs {:?}",
+                layout.options
+            );
+            let mut controls = vec![options];
+            for key in [
+                "tool-V",
+                "tool-P",
+                "tool-L",
+                "tool-A",
+                "tool-B",
+                "tool-H",
+                "tool-S",
+                "tool-R",
+                "tool-T",
+                "tool-C",
+                "undo",
+                "redo",
+                "clear-marks",
+                "markup-more",
+                "close",
+            ] {
+                controls.push(
+                    element_rect(&rt, key)
+                        .unwrap_or_else(|| panic!("missing {key} for {screen:?} {tool:?}")),
+                );
+            }
+            for label in [tr("Copy"), tr("Send to…")] {
+                controls.push(
+                    button_rect(&rt, label)
+                        .unwrap_or_else(|| panic!("missing {label} for {screen:?} {tool:?}")),
+                );
+            }
+            for r in &controls {
+                assert!(r[2] > 0.0 && r[3] > 0.0, "{screen:?} {tool:?}: {r:?}");
+                assert!(
+                    r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5,
+                    "horizontal clipping {screen:?} {tool:?}: {r:?} in {panel:?}"
+                );
+                assert!(
+                    r[1] >= panel[1] - 0.5 && r[1] + r[3] <= panel[1] + panel[3] + 0.5,
+                    "vertical clipping {screen:?} {tool:?}: {r:?} in {panel:?}"
+                );
+            }
+            for i in 0..controls.len() {
+                for j in i + 1..controls.len() {
+                    let (a, b) = (controls[i], controls[j]);
+                    let overlap_w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+                    let overlap_h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+                    assert!(
+                        overlap_w <= 0.5 || overlap_h <= 0.5,
+                        "controls overlap for {screen:?} {tool:?}: {a:?} / {b:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -498,12 +883,22 @@ fn a_moved_panel_stays_on_the_display() {
 #[test]
 fn drags_on_the_shot_draw_each_tool() {
     let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+    assert_eq!(editor.active_tool(), Tool::Arrow, "v11 opens on Arrow");
+    editor.pick(Tool::Pen);
     editor.draw(Phase::Down, [10.0, 10.0]);
     editor.draw(Phase::Move, [40.0, 30.0]);
     editor.draw(Phase::Up, [40.0, 30.0]);
-    assert!(matches!(editor.marks.as_slice(), [Mark::Pen(points)] if points.len() == 2));
+    assert!(matches!(
+        editor.marks.as_slice(),
+        [Mark::Ink(mark)]
+            if mark.tool == Tool::Pen
+                && mark.points.len() >= 2
+                && mark.points.first() == Some(&[10.0, 10.0])
+                && mark.points.last() == Some(&[40.0, 30.0])
+    ));
 
     editor.pick(Tool::Arrow);
+    let arrow_style = editor.active_style();
     editor.draw(Phase::Down, [100.0, 100.0]);
     editor.draw(Phase::Move, [102.0, 101.0]);
     editor.draw(Phase::Up, [102.0, 101.0]);
@@ -511,12 +906,10 @@ fn drags_on_the_shot_draw_each_tool() {
     editor.draw(Phase::Down, [100.0, 100.0]);
     editor.draw(Phase::Move, [900.0, 300.0]);
     editor.draw(Phase::Up, [900.0, 300.0]);
+    let arrow = ink(Tool::Arrow, [[100.0, 100.0], [800.0, 300.0]], arrow_style);
     assert_eq!(
         editor.marks.last(),
-        Some(&Mark::Arrow {
-            from: [100.0, 100.0],
-            to: [800.0, 300.0]
-        }),
+        Some(&arrow),
         "a drag past the shot's edge stops at it"
     );
 
@@ -524,11 +917,110 @@ fn drags_on_the_shot_draw_each_tool() {
     editor.draw(Phase::Down, [50.0, 60.0]);
     editor.draw(Phase::Move, [450.0, 360.0]);
     assert!(editor.cropping.is_some());
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "Crop edits the full source while dragging"
+    );
     editor.draw(Phase::Up, [450.0, 360.0]);
     assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(
+        editor.active_tool(),
+        Tool::Select,
+        "a valid crop applies and returns to Select"
+    );
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+    editor.pick(Tool::Crop);
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "re-entering Crop shows the full source again"
+    );
     editor.draw(Phase::Down, [70.0, 70.0]);
     editor.draw(Phase::Up, [70.0, 70.0]);
     assert_eq!(editor.crop, None, "a click clears the crop");
+    assert_eq!(
+        editor.active_tool(),
+        Tool::Crop,
+        "a crop reset stays in Crop"
+    );
+}
+
+#[test]
+fn crop_drag_applies_viewport_and_exports_pixels_through_undo_and_redo() {
+    let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+    assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+    assert_eq!(export_of(&editor).crop, None);
+
+    editor.pick(Tool::Crop);
+    editor.draw(Phase::Down, [50.0, 60.0]);
+    editor.draw(Phase::Move, [450.0, 360.0]);
+    assert_eq!(
+        editor.viewport(),
+        [0.0, 0.0, 800.0, 600.0],
+        "the live crop still shows the whole shot"
+    );
+    editor.draw(Phase::Up, [450.0, 360.0]);
+    assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(editor.active_tool(), Tool::Select);
+    assert_eq!(editor.selected_index(), None);
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+
+    let layout = editor.layout();
+    assert_eq!(layout.options[3], 0.0, "Select has no empty options row");
+    assert_eq!(
+        layout.image[2..],
+        [400.0, 300.0],
+        "the visible shot is the cropped viewport at native points"
+    );
+
+    let shot_rgba = editor.shot.as_ref().unwrap().rgba.clone();
+    let cropped = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(cropped.size, [400, 300]);
+    assert_eq!(
+        &cropped.rgba[..4],
+        &shot_rgba[(60 * 800 + 50) * 4..(60 * 800 + 50) * 4 + 4]
+    );
+
+    editor.undo();
+    assert_eq!(editor.crop, None, "undo removes the crop");
+    assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+    let restored = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(restored.size, [800, 600]);
+    assert_eq!(&restored.rgba[..4], &shot_rgba[..4]);
+
+    editor.redo();
+    assert_eq!(editor.crop, Some([50.0, 60.0, 400.0, 300.0]));
+    assert_eq!(editor.viewport(), [50.0, 60.0, 400.0, 300.0]);
+    let redone = export::decode_bytes(&export_of(&editor).png().unwrap()).unwrap();
+    assert_eq!(redone.size, [400, 300]);
+    assert_eq!(&redone.rgba[..4], &cropped.rgba[..4]);
+
+    let mut rt = runtime(editor, [1470.0, 956.0]);
+    rt.frame(0.0);
+    let rect = |rt: &rune::Runtime<Editor>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let panel = rect(&rt, "panel");
+    let shot = rect(&rt, "shot");
+    let source = rect(&rt, "crop-source");
+    assert!(
+        ((shot[0] - (panel[0] + layout.image[0])).abs()) <= 1.0
+            && ((shot[1] - (panel[1] + layout.image[1])).abs()) <= 1.0,
+        "visible shot sits at the layout image rect"
+    );
+    assert_eq!((shot[2], shot[3]), (400.0, 300.0), "clipped viewport");
+    assert_eq!(
+        (source[2], source[3]),
+        (800.0, 600.0),
+        "full source content"
+    );
+    assert!(((source[0] - (shot[0] - 50.0 * layout.fit)).abs()) <= 1.0);
+    assert!(((source[1] - (shot[1] - 60.0 * layout.fit)).abs()) <= 1.0);
 }
 
 #[test]
@@ -566,7 +1058,7 @@ fn redaction_covers_the_live_drag_and_the_final_release() {
 #[test]
 fn ink_lands_under_the_pointer_in_the_frame_it_is_drawn() {
     let mut editor = Editor::still(shot([1440, 900], 2.0), [960.0, 640.0]);
-    editor.tool = Tool::Box;
+    editor.pick(Tool::Box);
     let mut rt = crate::rune_ui::offscreen::runtime(
         editor,
         view::view,
@@ -606,12 +1098,13 @@ fn ink_lands_under_the_pointer_in_the_frame_it_is_drawn() {
 }
 
 #[test]
-fn text_is_typed_where_it_was_clicked_and_escape_ends_it() {
+fn text_is_typed_where_it_was_clicked_and_enter_commits_escape_cancels() {
     let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
     let mut tx = Tx::default();
     editor.pick(Tool::Text);
-    editor.draw(Phase::Down, [100.0, 200.0]);
-    editor.draw(Phase::Up, [100.0, 200.0]);
+    let at = [100.0, 200.0];
+    editor.draw(Phase::Down, at);
+    editor.draw(Phase::Up, at);
     for typed in ["H", "i", "!"] {
         assert!(on_key(&mut editor, &key(Key::Text(typed.into())), &mut tx));
     }
@@ -619,7 +1112,31 @@ fn text_is_typed_where_it_was_clicked_and_escape_ends_it() {
     assert_eq!(editor.typing.as_ref().map(|(_, t)| t.as_str()), Some("Hi"));
     on_key(&mut editor, &key(Key::Escape), &mut tx);
     assert!(editor.on, "the first Escape ends the text");
-    assert!(matches!(editor.marks.as_slice(), [Mark::Text { text, .. }] if text == "Hi"));
+    assert!(editor.typing.is_none(), "Escape cancels the draft");
+    assert!(editor.marks.is_empty(), "a cancelled draft leaves no mark");
+
+    editor.draw(Phase::Down, at);
+    editor.draw(Phase::Up, at);
+    for typed in ["H", "i"] {
+        assert!(on_key(&mut editor, &key(Key::Text(typed.into())), &mut tx));
+    }
+    on_key(&mut editor, &key(Key::Enter), &mut tx);
+    assert!(matches!(
+        editor.marks.as_slice(),
+        [Mark::Ink(mark)] if mark.tool == Tool::Text && mark.text == "Hi"
+    ));
+    let [Mark::Ink(mark)] = editor.marks.as_slice() else {
+        panic!("expected a text mark");
+    };
+    assert_eq!(mark.points[0][0], at[0], "typed where it was clicked");
+    assert!(
+        (mark.points[0][1] - at[1]).abs() <= 40.0,
+        "anchored near the clicked line: {:?}",
+        mark.points[0]
+    );
+    on_key(&mut editor, &key(Key::Escape), &mut tx);
+    assert!(editor.on, "Escape deselects the committed text");
+    assert_eq!(editor.selected_index(), None);
     on_key(&mut editor, &key(Key::Escape), &mut tx);
     assert!(!editor.on, "the next closes the editor");
 }
@@ -628,11 +1145,17 @@ fn text_is_typed_where_it_was_clicked_and_escape_ends_it() {
 fn undo_takes_back_the_last_mark_then_the_crop() {
     let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
     let mut tx = Tx::default();
-    editor.crop = Some([0.0, 0.0, 100.0, 100.0]);
-    editor.marks.push(Mark::Box {
-        from: [0.0, 0.0],
-        to: [50.0, 50.0],
-    });
+    editor.pick(Tool::Crop);
+    editor.draw(Phase::Down, [0.0, 0.0]);
+    editor.draw(Phase::Move, [100.0, 100.0]);
+    editor.draw(Phase::Up, [100.0, 100.0]);
+    assert_eq!(editor.crop, Some([0.0, 0.0, 100.0, 100.0]));
+    assert_eq!(editor.active_tool(), Tool::Select);
+    editor.pick(Tool::Box);
+    editor.draw(Phase::Down, [0.0, 0.0]);
+    editor.draw(Phase::Move, [50.0, 50.0]);
+    editor.draw(Phase::Up, [50.0, 50.0]);
+    assert_eq!(editor.marks.len(), 1);
     let undo = KeyEvent {
         key: Key::Command('z'),
         mods: rune::Mods {
@@ -679,6 +1202,7 @@ fn an_export_without_marks_is_the_crop_of_the_shot() {
         size: shot.size,
         scale: 2.0,
         marks: Vec::new(),
+        dim: 0,
         crop: Some([8.0, 4.0, 32.0, 20.0]),
     };
     let png = export.png().unwrap();
@@ -709,15 +1233,18 @@ fn an_export_draws_the_marks_over_the_shot() {
         size: shot.size,
         scale: 2.0,
         marks: vec![
-            Mark::Box {
-                from: [100.0, 100.0],
-                to: [300.0, 200.0],
-            },
-            Mark::Redact {
-                from: [120.0, 90.0],
-                to: [160.0, 130.0],
-            },
+            ink(
+                Tool::Box,
+                [[100.0, 100.0], [300.0, 200.0]],
+                Style::default(),
+            ),
+            ink(
+                Tool::Redact,
+                [[120.0, 90.0], [160.0, 130.0]],
+                Style::default(),
+            ),
         ],
+        dim: 0,
         crop: Some([50.0, 50.0, 300.0, 200.0]),
     };
     let rgba = export
@@ -750,10 +1277,12 @@ fn a_shot_whose_marks_cant_be_drawn_is_not_exported() {
         rgba: shot.rgba.clone(),
         size: [33_000, 2],
         scale: 1.0,
-        marks: vec![Mark::Box {
-            from: [10.0, 0.0],
-            to: [200.0, 2.0],
-        }],
+        marks: vec![ink(
+            Tool::Box,
+            [[10.0, 0.0], [200.0, 2.0]],
+            Style::default(),
+        )],
+        dim: 0,
         crop: None,
     };
     let error = export.png().unwrap_err();
@@ -888,289 +1417,5 @@ fn key(key: Key) -> KeyEvent {
     KeyEvent {
         key,
         mods: rune::Mods::default(),
-    }
-}
-
-/// The editor over a 960 × 640 display: a 1440 × 900 shot at 2× with an
-/// arrow, a box, text, and a crop, then with the Send to… list open, then
-/// with words said over it while a dictation still records, then a tiny
-/// 60 × 30 crop grown to twice its points and a one-pixel strip, against
-/// `tests/golden/screenshot-editor-*.png`. `HEX_UPDATE_GOLDENS=1` rewrites
-/// them and `HEX_GOLDEN_RENDERS` also writes them there. Without a GPU
-/// adapter it skips. Checked on Linux only, like every golden.
-#[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
-fn editor_goldens() {
-    let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
-        eprintln!("skipping screenshot editor golden: no GPU adapter");
-        return;
-    };
-    const SCREEN: [f32; 2] = [960.0, 640.0];
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
-    let mut misses = Vec::new();
-    for (name, send, words, trim) in [
-        ("marks", false, false, false),
-        ("send", true, false, false),
-        ("words", false, true, false),
-        ("trim", false, false, true),
-        ("failed", false, false, false),
-        ("small", false, false, false),
-        ("strip", false, false, false),
-    ] {
-        for dark in [false, true] {
-            let theme = if dark { "dark" } else { "light" };
-            let name = format!("screenshot-editor-{name}-{theme}");
-            let mut editor = Editor::still(shot([1440, 900], 2.0), SCREEN);
-            editor.tool = Tool::Arrow;
-            editor.marks = vec![
-                Mark::Box {
-                    from: [300.0, 260.0],
-                    to: [760.0, 520.0],
-                },
-                Mark::Arrow {
-                    from: [1080.0, 770.0],
-                    to: [790.0, 540.0],
-                },
-                Mark::Text {
-                    at: [1096.0, 750.0],
-                    text: "Too tight".into(),
-                },
-                // A solid block over the shot's white window, where the
-                // fill has to read against what it hides.
-                Mark::Redact {
-                    from: [380.0, 590.0],
-                    to: [700.0, 650.0],
-                },
-            ];
-            editor.crop = Some([160.0, 120.0, 1180.0, 720.0]);
-            if trim {
-                editor.marks.clear();
-                editor.crop = None;
-                let mut recording = clip();
-                recording.drag(clip::Handle::Start, 2_000);
-                recording.drag(clip::Handle::End, 9_000);
-                editor.clip = Some(recording);
-            }
-            if name.starts_with("screenshot-editor-failed") {
-                editor.note = Some((tr("Couldn't draw your marks").into(), 0.0));
-                editor.failed = Some(Out::Copy);
-            }
-            // A 60 × 30 crop at 2× shows upscaled to 60 × 30 points, with a
-            // crop, so a tiny shot still reads and takes marks.
-            if name.starts_with("screenshot-editor-small") {
-                editor = Editor::still(shot([60, 30], 2.0), SCREEN);
-                editor.tool = Tool::Crop;
-                editor.crop = Some([6.0, 3.0, 48.0, 24.0]);
-            }
-            // Fitting the width would round the strip's height to zero.
-            if name.starts_with("screenshot-editor-strip") {
-                editor = Editor::still(shot([4096, 1], 2.0), SCREEN);
-            } else if !trim {
-                // One step of history, as drawing the marks leaves it: Undo
-                // lights and Redo stays grey.
-                let before = editor.snapshot();
-                editor.push_undo(before);
-            }
-            if words {
-                editor.words = WORDS.into();
-                editor.listen = Listen::Recording;
-            }
-            if send {
-                editor.send = Some(SendList {
-                    query: "hex".into(),
-                    sessions: Sessions::Ready(vec![
-                        Dest {
-                            session: "ses_a".into(),
-                            name: "Hex editor".into(),
-                            folder: Some("hex".into()),
-                        },
-                        Dest {
-                            session: "ses_b".into(),
-                            name: "Fix the picker crosshair".into(),
-                            folder: Some("hex".into()),
-                        },
-                    ]),
-                    selected: 0,
-                });
-            }
-            let mut rt = crate::rune_ui::offscreen::runtime(
-                editor,
-                view::view,
-                (SCREEN[0], SCREEN[1]),
-                rune::Env {
-                    system_dark: dark,
-                    scale: 2.0,
-                },
-                rune::text::TextSystem::new(
-                    rune_theme_opencode::FONTS,
-                    rune_theme_opencode::FAMILIES,
-                ),
-            );
-            let (w, h) = ((SCREEN[0] * 2.0) as u32, (SCREEN[1] * 2.0) as u32);
-            let pixels = crate::rune_ui::offscreen::draw(&gpu, &mut rt, w, h);
-            let path = folder.join(format!("{name}.png"));
-            if let Err(miss) =
-                crate::rune_ui::offscreen::compare_golden(&name, &path, w, h, &pixels)
-            {
-                misses.push(miss);
-            }
-        }
-    }
-    assert!(misses.is_empty(), "{}", misses.join("\n"));
-}
-
-/// `HEX_SCREENSHOT_FRAMES=<folder>` writes the editor opening over a 960 ×
-/// 640 display, a box and an arrow drawn, words said over it, then
-/// closing, at 60 fps, dark, to
-/// `<folder>/editor/`. Without the variable or a GPU adapter it does
-/// nothing.
-#[test]
-fn editor_frames() {
-    let Some(folder) = std::env::var_os("HEX_SCREENSHOT_FRAMES") else {
-        return;
-    };
-    let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
-        return;
-    };
-    const SCREEN: [f32; 2] = [960.0, 640.0];
-    let out = PathBuf::from(folder).join("editor");
-    std::fs::create_dir_all(&out).unwrap();
-    let mut editor = Editor::still(shot([1440, 900], 2.0), SCREEN);
-    editor.on = false;
-    editor.tool = Tool::Box;
-    let mut rt = crate::rune_ui::offscreen::runtime(
-        editor,
-        view::view,
-        (SCREEN[0], SCREEN[1]),
-        rune::Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
-    );
-    rt.frame(0.0);
-    let (w, h) = ((SCREEN[0] * 2.0) as u32, (SCREEN[1] * 2.0) as u32);
-    let mut renderer = crate::rune_ui::offscreen::renderer(&gpu.device);
-    let target = crate::rune_ui::offscreen::target(&gpu.device, w, h);
-    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
-    let lerp = |a: [f32; 2], b: [f32; 2], t: f32| {
-        let t = ease(t.clamp(0.0, 1.0));
-        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-    };
-    let drag = |rt: &mut rune::Runtime<Editor>, phase: Phase, at: [f32; 2]| {
-        rt.update(move |s: &mut Editor, tx| {
-            s.draw(phase, at);
-            tx.animated();
-        });
-    };
-    let (box_from, box_to) = ([300.0, 260.0], [760.0, 520.0]);
-    let (arrow_from, arrow_to) = ([1100.0, 770.0], [790.0, 540.0]);
-    for index in 0..=330usize {
-        match index {
-            10 => rt.update(|s: &mut Editor, tx| {
-                s.on = true;
-                tx.animated();
-            }),
-            50 => drag(&mut rt, Phase::Down, box_from),
-            51..=80 => drag(
-                &mut rt,
-                Phase::Move,
-                lerp(box_from, box_to, (index - 50) as f32 / 30.0),
-            ),
-            81 => drag(&mut rt, Phase::Up, box_to),
-            100 => rt.update(|s: &mut Editor, tx| {
-                s.pick(Tool::Arrow);
-                tx.animated();
-            }),
-            115 => drag(&mut rt, Phase::Down, arrow_from),
-            116..=140 => drag(
-                &mut rt,
-                Phase::Move,
-                lerp(arrow_from, arrow_to, (index - 115) as f32 / 25.0),
-            ),
-            141 => drag(&mut rt, Phase::Up, arrow_to),
-            160 => rt.update(|s: &mut Editor, tx| s.listen(Listen::Recording, tx)),
-            220 => rt.update(|s: &mut Editor, tx| s.listen(Listen::Transcribing, tx)),
-            240 => rt.update(|s: &mut Editor, tx| s.heard(Some(WORDS.into()), tx)),
-            300 => rt.update(|s: &mut Editor, tx| s.close(tx)),
-            _ => {}
-        }
-        rt.frame(1.0 / 60.0);
-        let pixels = crate::rune_ui::offscreen::paint(&gpu, &mut renderer, &target, &mut rt);
-        rune::render::write_png(&out.join(format!("{index:04}.png")), w, h, &pixels).unwrap();
-    }
-}
-
-/// `HEX_SCREENSHOT_SNAPS=<folder>` writes the editor open on a recording,
-/// light and dark: its bar's export size and estimate, the same bar while
-/// a 1080p copy is 42% done, while a save to the path the save panel chose
-/// is, and once it's saved.
-#[test]
-fn recording_editor_snapshots() {
-    use crate::app_settings::ExportSize;
-    use crate::rune_ui::offscreen;
-    let Some(folder) = std::env::var_os("HEX_SCREENSHOT_SNAPS") else {
-        return;
-    };
-    let folder = std::path::PathBuf::from(folder);
-    std::fs::create_dir_all(&folder).unwrap();
-    let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
-        eprintln!("skipping editor snapshots: no GPU adapter");
-        return;
-    };
-    let size = (1280.0, 800.0);
-    for (slug, export_size, exporting, note) in [
-        ("editor-recording", ExportSize::Original, None, None),
-        ("editor-recording-1080p", ExportSize::P1080, None, None),
-        (
-            "editor-recording-exporting",
-            ExportSize::P1080,
-            Some((Pressed::Copy, 0.42)),
-            None,
-        ),
-        (
-            "editor-recording-saving",
-            ExportSize::P1080,
-            Some((Pressed::Save, 0.42)),
-            None,
-        ),
-        (
-            "editor-recording-saved",
-            ExportSize::P1080,
-            None,
-            Some("Saved"),
-        ),
-    ] {
-        for dark in [false, true] {
-            let mut recording = clip();
-            recording.bytes = 93_000_000;
-            recording.pixels = [2560, 1600];
-            recording.drag(clip::Handle::Start, 1_200);
-            recording.drag(clip::Handle::End, 9_800);
-            recording.scrub(4_300);
-            let editor = Editor {
-                clip: Some(recording),
-                screen: [size.0, size.1],
-                on: true,
-                export_size,
-                exporting,
-                note: note.map(|note| (tr(note).into(), 0.0)),
-                ..Editor::default()
-            };
-            let env = rune::Env {
-                system_dark: dark,
-                scale: 2.0,
-            };
-            let text = rune::text::TextSystem::new(
-                rune_theme_opencode::FONTS,
-                rune_theme_opencode::FAMILIES,
-            );
-            let mut rt = offscreen::runtime(editor, view::view, size, env, text);
-            let (w, h) = ((size.0 * 2.0) as u32, (size.1 * 2.0) as u32);
-            let pixels = offscreen::draw(&gpu, &mut rt, w, h);
-            let theme = if dark { "dark" } else { "light" };
-            rune::render::write_png(&folder.join(format!("{slug}-{theme}.png")), w, h, &pixels)
-                .unwrap();
-        }
     }
 }

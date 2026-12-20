@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use rune::{Cx, El, OverlayHandle, el};
 
-use super::marks::{self, Mark, Rect};
-use super::view::mark_el;
+use super::marks::{self, Ink, Mark, Rect};
+use super::render;
 use super::{Dest, Editor, Out, Sessions, Shot};
 
 #[cfg(target_os = "macos")]
@@ -102,6 +102,7 @@ pub(super) struct Export {
     pub(super) size: [u32; 2],
     pub(super) scale: f32,
     pub(super) marks: Vec<Mark>,
+    pub(super) dim: u8,
     pub(super) crop: Option<Rect>,
 }
 
@@ -125,15 +126,7 @@ impl Export {
     /// with [`MarksNotDrawn`] rather than give the shot without them.
     fn pixels(&self) -> anyhow::Result<([u32; 4], Vec<u8>)> {
         let rect = marks::pixel_rect(self.crop, self.size);
-        let rgba = if self.marks.iter().all(|m| matches!(m, Mark::Redact { .. })) {
-            let mut pixels = marks::crop(&self.rgba, self.size[0], rect);
-            self.redact(&mut pixels, rect);
-            pixels
-        } else if self.marks.iter().all(|m| matches!(m, Mark::Image(_))) {
-            super::image_layer::composite_all_images(&self.rgba, self.size, rect, &self.marks)
-        } else {
-            self.render(rect).map_err(MarksNotDrawn)?
-        };
+        let rgba = self.render(rect).map_err(MarksNotDrawn)?;
         Ok((rect, rgba))
     }
 
@@ -150,72 +143,169 @@ impl Export {
         encode_jpeg(rect[2], rect[3], &rgba, self.scale, quality)
     }
 
-    /// Replace pixels rather than blend a shape over potentially sensitive content.
-    /// Coordinates are in the original shot; the buffer may already be cropped.
-    fn redact(&self, pixels: &mut [u8], [x, y, w, h]: [u32; 4]) {
-        for [left, top, right, bottom] in self.marks.iter().filter_map(Mark::redaction) {
-            let col = |v: f32| (v as u32).saturating_sub(x).min(w) as usize;
-            let row = |v: f32| (v as u32).saturating_sub(y).min(h) as usize;
-            for i in row(top)..row(bottom) {
-                let offset = i * w as usize;
-                pixels.as_chunks_mut::<4>().0[offset + col(left)..offset + col(right)]
-                    .fill([0, 0, 0, 255]);
-            }
-        }
-    }
-
-    /// The shot inside `rect` with the marks over it, drawn on the GPU.
+    /// The shot inside `rect` with its image layers, effects, ink and
+    /// redactions, rendered as the editor preview shows them. CPU-only edits
+    /// never need a GPU; vector ink is drawn over the composited pixels and
+    /// redactions are written back from the CPU pass as a final fail-closed
+    /// step.
     pub(super) fn render(&self, rect: [u32; 4]) -> anyhow::Result<Vec<u8>> {
-        let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None)
-            .map_err(|error| anyhow::anyhow!("no GPU for the export: {error:?}"))?;
-        let max = gpu.device.limits().max_texture_dimension_2d;
-        anyhow::ensure!(
-            self.size[0].max(self.size[1]) <= max,
-            "the shot is larger than the GPU draws ({max} px)"
-        );
-        // Mask the source before GPU sampling. The normal mark pass also covers
-        // any pasted images below a redaction, preserving layer order.
-        let image = if self.marks.iter().any(|m| matches!(m, Mark::Redact { .. })) {
-            let [w, h] = self.size;
-            let mut pixels = self.rgba.as_ref().clone();
-            self.redact(&mut pixels, [0, 0, w, h]);
-            let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, pixels);
-            image
-                .wait()
-                .map_err(|_| anyhow::anyhow!("could not upload the redacted shot"))?;
-            image
-        } else {
-            self.image.clone()
-        };
-        while image.pixels().size() == (0, 0) {
-            std::thread::yield_now();
-        }
-        for mark in &self.marks {
-            if let Mark::Image(img) = mark {
-                while img.image.pixels().size() == (0, 0) {
-                    std::thread::yield_now();
-                }
-            }
-        }
         let [x, y, w, h] = rect;
-        let state = ExportView {
+        if w == 0 || h == 0 {
+            return Ok(Vec::new());
+        }
+        anyhow::ensure!(
+            x.checked_add(w).is_some_and(|right| right <= self.size[0])
+                && y.checked_add(h)
+                    .is_some_and(|bottom| bottom <= self.size[1]),
+            "the export rectangle lies outside the screenshot"
+        );
+        let full_rect = [0, 0, self.size[0], self.size[1]];
+        let regions = render::regions_for(&self.marks, None, self.scale);
+        let has_images = self.marks.iter().any(|mark| matches!(mark, Mark::Image(_)));
+        let underlay_active =
+            (!regions.lights.is_empty() && self.dim > 0) || !regions.highlights.is_empty();
+        let has_redactions = !regions.redactions.is_empty();
+        let inks: Vec<Ink> = self
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Ink(ink) if render::is_gpu_ink(ink) => Some(ink.clone()),
+                _ => None,
+            })
+            .collect();
+        let needs_gpu = !inks.is_empty();
+        let gpu = if needs_gpu {
+            let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None)
+                .map_err(|error| anyhow::anyhow!("no GPU for the export: {error:?}"))?;
+            let max = gpu.device.limits().max_texture_dimension_2d;
+            anyhow::ensure!(
+                self.size[0].max(self.size[1]) <= max,
+                "the shot is larger than the GPU draws ({max} px)"
+            );
+            Some(gpu)
+        } else {
+            None
+        };
+
+        if !needs_gpu {
+            let (raw, redacted) = if has_redactions {
+                let full_raw = render::compose_base(&self.rgba, self.size, full_rect, &self.marks)?;
+                let redacted_full =
+                    render::apply_redactions(&full_raw, full_rect, &regions.redactions);
+                let redacted = marks::crop(&redacted_full, self.size[0], rect);
+                let raw = if rect == full_rect {
+                    full_raw
+                } else {
+                    marks::crop(&full_raw, self.size[0], rect)
+                };
+                (raw, Some(redacted))
+            } else {
+                (
+                    render::compose_base(&self.rgba, self.size, rect, &self.marks)?,
+                    None,
+                )
+            };
+            if let Some(redacted) = redacted {
+                let mut output = if underlay_active {
+                    render::apply_underlay(
+                        &raw,
+                        rect,
+                        &regions.lights,
+                        &regions.highlights,
+                        self.dim,
+                    )
+                } else {
+                    raw
+                };
+                render::blit_redactions(&mut output, &redacted, rect, &regions.redactions);
+                return Ok(output);
+            }
+            if underlay_active {
+                return Ok(render::apply_underlay(
+                    &raw,
+                    rect,
+                    &regions.lights,
+                    &regions.highlights,
+                    self.dim,
+                ));
+            }
+            return Ok(raw);
+        }
+        let gpu = gpu.expect("a GPU was created for vector ink");
+        let cpu_layers = has_images || underlay_active || has_redactions;
+        if !cpu_layers {
+            let fallback = self.image.clone();
+            let (image, base_size, base_offset) =
+                match render::compose_base(&self.rgba, self.size, rect, &self.marks) {
+                    Ok(raw) => {
+                        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, raw);
+                        image
+                            .wait()
+                            .map_err(|_| anyhow::anyhow!("could not upload the edited shot"))?;
+                        (image, [w, h], [0.0, 0.0])
+                    }
+                    Err(error) => {
+                        if fallback.pixels().size() != (self.size[0], self.size[1]) {
+                            return Err(error);
+                        }
+                        (fallback, self.size, [-(x as f32), -(y as f32)])
+                    }
+                };
+            let view = ExportView {
+                image,
+                base_size,
+                base_offset,
+                shot_size: self.size,
+                scale: self.scale,
+                inks,
+                origin: [x as f32, y as f32],
+            };
+            return Ok(render_offscreen(&gpu, view, [w, h]));
+        }
+
+        let (raw, redacted) = if has_redactions {
+            let full_raw = render::compose_base(&self.rgba, self.size, full_rect, &self.marks)?;
+            let redacted_full = render::apply_redactions(&full_raw, full_rect, &regions.redactions);
+            let redacted = marks::crop(&redacted_full, self.size[0], rect);
+            let raw = if rect == full_rect {
+                full_raw
+            } else {
+                marks::crop(&full_raw, self.size[0], rect)
+            };
+            (raw, Some(redacted))
+        } else {
+            (
+                render::compose_base(&self.rgba, self.size, rect, &self.marks)?,
+                None,
+            )
+        };
+        let mut base = if underlay_active {
+            render::apply_underlay(&raw, rect, &regions.lights, &regions.highlights, self.dim)
+        } else {
+            raw
+        };
+        // Never upload source pixels that a redaction is meant to hide.
+        if has_redactions {
+            render::premask_all(&mut base, rect, &regions.redactions);
+        }
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, base);
+        image
+            .wait()
+            .map_err(|_| anyhow::anyhow!("could not upload the edited shot"))?;
+        let view = ExportView {
             image,
-            size: self.size,
+            base_size: [w, h],
+            base_offset: [0.0, 0.0],
+            shot_size: self.size,
             scale: self.scale,
-            marks: self.marks.clone(),
+            inks,
             origin: [x as f32, y as f32],
         };
-        let mut rt = crate::rune_ui::offscreen::runtime(
-            state,
-            export_view,
-            (w as f32, h as f32),
-            rune::Env {
-                system_dark: true,
-                scale: 1.0,
-            },
-            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
-        );
-        Ok(crate::rune_ui::offscreen::draw(&gpu, &mut rt, w, h))
+        let mut output = render_offscreen(&gpu, view, [w, h]);
+        if let Some(redacted) = redacted {
+            render::blit_redactions(&mut output, &redacted, rect, &regions.redactions);
+        }
+        Ok(output)
     }
 }
 
@@ -632,33 +722,74 @@ fn recent_sessions() -> anyhow::Result<Vec<Dest>> {
     anyhow::bail!("sending a screenshot works on macOS only")
 }
 
-/// What the export's offscreen view draws: the shot at its pixels, shifted
-/// so the crop's corner is the origin, and the marks over it.
+/// What the export's offscreen view draws: the composited base at its pixels,
+/// shifted so the crop's corner is the output's origin, with vector ink in
+/// shot coordinates over it.
 struct ExportView {
     image: rune::Image,
-    size: [u32; 2],
+    base_size: [u32; 2],
+    base_offset: [f32; 2],
+    shot_size: [u32; 2],
     scale: f32,
-    marks: Vec<Mark>,
+    inks: Vec<Ink>,
     origin: [f32; 2],
 }
 
+fn render_offscreen(gpu: &rune::render::Gpu, state: ExportView, size: [u32; 2]) -> Vec<u8> {
+    let [w, h] = size;
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        state,
+        export_view,
+        (w as f32, h as f32),
+        rune::Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    crate::rune_ui::offscreen::draw(gpu, &mut rt, w, h)
+}
+
 fn export_view(s: &ExportView, _: &mut Cx<ExportView>) -> El {
-    let [w, h] = [s.size[0] as f32, s.size[1] as f32];
-    let mut shot = el()
-        .absolute(-s.origin[0], -s.origin[1])
-        .size(w, h)
+    let base = el()
+        .absolute(s.base_offset[0], s.base_offset[1])
+        .size(s.base_size[0] as f32, s.base_size[1] as f32)
         .pixels_fit(s.image.pixels(), rune::SurfaceFit::Fit);
-    for mark in &s.marks {
-        if let Some(mark) = mark_el(mark, 1.0, s.scale) {
-            shot = shot.child(mark);
-        }
+    let mut marks = el()
+        .absolute(-s.origin[0], -s.origin[1])
+        .size(s.shot_size[0] as f32, s.shot_size[1] as f32);
+    for ink in &s.inks {
+        marks = marks.child(render::ink_el(ink, 1.0, s.scale));
     }
-    el().w_full().h_full().child(shot)
+    el().w_full().h_full().child(base).child(marks)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::marks::Tool;
+    use super::super::style::{Redaction, Style};
     use super::*;
+
+    fn redact_mark(from: [f32; 2], to: [f32; 2], style: Style) -> Mark {
+        let mut ink = Ink::new(Tool::Redact, from, style);
+        ink.points = vec![from, to];
+        Mark::Ink(ink)
+    }
+
+    fn solid_export(size: [u32; 2], color: [u8; 4], marks: Vec<Mark>, dim: u8) -> Export {
+        let rgba = Arc::new(color.repeat((size[0] * size[1]) as usize));
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+        image.wait().unwrap();
+        Export {
+            image,
+            rgba,
+            size,
+            scale: 1.0,
+            marks,
+            dim,
+            crop: None,
+        }
+    }
 
     #[test]
     fn a_cropped_png_replaces_every_pixel_touched_by_a_redaction() {
@@ -671,10 +802,8 @@ mod tests {
             rgba,
             size,
             scale: 1.0,
-            marks: vec![Mark::Redact {
-                from: [29.2, 21.7],
-                to: [10.8, 8.5],
-            }],
+            marks: vec![redact_mark([29.2, 21.7], [10.8, 8.5], Style::default())],
+            dim: 0,
             crop: Some([5.0, 4.0, 30.0, 24.0]),
         };
         let png = export.png().unwrap();
@@ -742,6 +871,7 @@ mod tests {
             size,
             scale: 2.0,
             marks: Vec::new(),
+            dim: 0,
             crop: None,
         };
         let jpeg = export.jpeg(90).unwrap();
@@ -754,5 +884,126 @@ mod tests {
             white.iter().all(|channel| *channel > 240),
             "transparent became white: {white:?}"
         );
+    }
+
+    #[test]
+    fn the_shared_spotlight_dim_reaches_the_export() {
+        let mut spotlight = Ink::new(Tool::Spotlight, [10.0, 10.0], Style::default());
+        spotlight.points = vec![[10.0, 10.0], [30.0, 20.0]];
+        let export = solid_export(
+            [40, 30],
+            [200, 200, 200, 255],
+            vec![Mark::Ink(spotlight)],
+            40,
+        );
+        let rgba = export.render([0, 0, 40, 30]).unwrap();
+        let at = |x: usize, y: usize| &rgba[(y * 40 + x) * 4..(y * 40 + x) * 4 + 4];
+        assert_eq!(at(20, 15), [200, 200, 200, 255], "inside the opening");
+        let outside = at(2, 2);
+        assert!(
+            outside[..3]
+                .iter()
+                .all(|channel| channel.abs_diff(120) <= 1),
+            "outside is dimmed by 40%: {outside:?}"
+        );
+        assert_eq!(outside[3], 255, "dimming stays opaque: {outside:?}");
+    }
+
+    #[test]
+    fn secure_redaction_export_is_opaque_and_independent_of_the_shot() {
+        let style = Style {
+            redaction: Redaction::Secure,
+            strength: 40,
+            ..Style::default()
+        };
+        let make = |color: [u8; 4]| {
+            solid_export(
+                [24, 16],
+                color,
+                vec![redact_mark([2.0, 2.0], [22.0, 14.0], style)],
+                0,
+            )
+            .render([0, 0, 24, 16])
+            .unwrap()
+        };
+        let bright = make([240, 240, 240, 255]);
+        let dark = make([10, 20, 30, 255]);
+        for y in 2..14 {
+            for x in 2..22 {
+                let at = (y * 24 + x) * 4;
+                assert_eq!(
+                    &bright[at..at + 4],
+                    &dark[at..at + 4],
+                    "secure pattern must not depend on the shot at ({x}, {y})"
+                );
+                assert_eq!(bright[at + 3], 255, "opaque at ({x}, {y})");
+            }
+        }
+        assert_ne!(&bright[..4], &dark[..4], "outside stays the shot");
+    }
+
+    fn patterned_export(redaction: Redaction, crop: Option<[f32; 4]>) -> Export {
+        let size = [72, 48];
+        let width = size[0];
+        let height = size[1];
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(&[
+                    ((x * 13 + y * 7) % 256) as u8,
+                    ((x * 5 + y * 11) % 256) as u8,
+                    ((x * 17 + y * 3) % 256) as u8,
+                    255,
+                ]);
+            }
+        }
+        let rgba = Arc::new(rgba);
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(width, height, (*rgba).clone());
+        image.wait().unwrap();
+        let style = Style {
+            redaction,
+            strength: 60,
+            ..Style::default()
+        };
+        Export {
+            image,
+            rgba,
+            size,
+            scale: 1.0,
+            marks: vec![redact_mark([6.0, 5.0], [58.0, 40.0], style)],
+            dim: 0,
+            crop,
+        }
+    }
+
+    fn assert_cropped_redaction_matches_full(redaction: Redaction) {
+        let size = [72, 48];
+        let crop = [12, 10, 40, 28];
+        let full = patterned_export(redaction, None)
+            .render([0, 0, size[0], size[1]])
+            .unwrap();
+        let expected = marks::crop(&full, size[0], crop);
+        let cropped = patterned_export(
+            redaction,
+            Some([
+                crop[0] as f32,
+                crop[1] as f32,
+                crop[2] as f32,
+                crop[3] as f32,
+            ]),
+        )
+        .render(crop)
+        .unwrap();
+        assert_eq!(cropped, expected);
+    }
+
+    #[test]
+    fn a_cropped_smooth_redaction_matches_the_full_source_render() {
+        assert_cropped_redaction_matches_full(Redaction::Smooth);
+    }
+
+    #[test]
+    fn a_cropped_pixelate_redaction_matches_the_full_source_render() {
+        assert_cropped_redaction_matches_full(Redaction::Pixelate);
     }
 }

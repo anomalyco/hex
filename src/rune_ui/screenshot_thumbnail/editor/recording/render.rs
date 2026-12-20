@@ -62,6 +62,7 @@ impl Recording {
             strip: slots.timeline,
             words: slots.footer,
             fit,
+            ..Layout::default()
         }
     }
 
