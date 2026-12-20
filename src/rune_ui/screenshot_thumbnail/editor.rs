@@ -791,7 +791,7 @@ impl Editor {
                     Ok(()) => {
                         let note = match &out {
                             Out::Copy => tr("Copied").to_owned(),
-                            Out::Save(path) => return saved(&overlay, path, None),
+                            Out::Save(path) => return saved(&overlay, path, None, false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,
                         };
@@ -825,7 +825,7 @@ impl Editor {
         let settings = crate::app_settings::screenshot_settings();
         let shrink = clip::Shrink::of(self.export_size, &settings);
         let job = export::ClipExport::new(clip, shrink);
-        self.run_export(out, shrink.is_some(), tx, move |out, progress| {
+        self.run_export(out, shrink.is_some(), false, tx, move |out, progress| {
             job.deliver(out, progress)
         });
     }
@@ -834,6 +834,7 @@ impl Editor {
         &mut self,
         out: Out,
         progress: bool,
+        close_recording: bool,
         tx: &mut Tx,
         deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
     ) {
@@ -874,21 +875,20 @@ impl Editor {
                 };
                 match result {
                     Ok(()) => {
-                        let note = match &out {
-                            Out::Copy => tr("Movie copied").to_owned(),
-                            Out::Save(path) => {
-                                return saved(&overlay, path, Some(generation));
-                            }
-                            Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
-                            Out::Preview => String::new(),
-                        };
+                        if let Out::Save(path) = &out {
+                            return saved(
+                                &overlay,
+                                path,
+                                Some(generation),
+                                close_recording,
+                            );
+                        }
+                        let out = out.clone();
                         overlay.update(move |s, tx| {
-                            if s.generation == generation {
-                                s.exporting = None;
-                                if !note.is_empty() {
-                                    s.note(note, tx);
-                                }
+                            if s.generation != generation {
+                                return;
                             }
+                            s.export_succeeded(&out, close_recording, tx);
                         });
                     }
                     Err(error) => {
@@ -896,8 +896,7 @@ impl Editor {
                         let note = export_failure(&error, &out);
                         overlay.update(move |s, tx| {
                             if s.generation == generation {
-                                s.exporting = None;
-                                s.failed(note, out, tx);
+                                s.export_failed(note, out, tx);
                             }
                         });
                     }
@@ -907,6 +906,33 @@ impl Editor {
             tracing::warn!(%error, "could not start a recording export");
             self.exporting = None;
         }
+    }
+
+    /// Applies a completed recording export to the open panel. Successful
+    /// v15 Save, Copy and Send close through the normal leave lifecycle once
+    /// delivery has finished; Preview never closes, and legacy clips keep
+    /// their notes and source-only save close rule.
+    fn export_succeeded(&mut self, out: &Out, close_recording: bool, tx: &mut Tx) {
+        self.exporting = None;
+        match out {
+            Out::Save(path) => {
+                if close_recording || self.source() == Some(path.as_path()) {
+                    self.close(tx);
+                } else {
+                    self.note(tr("Saved").to_owned(), tx);
+                }
+            }
+            Out::Copy if close_recording => self.close(tx),
+            Out::Copy => self.note(tr("Movie copied").to_owned(), tx),
+            Out::Send(_) if close_recording => self.close(tx),
+            Out::Send(dest) => self.note(tr_fill("Sent to {}", &dest.name), tx),
+            Out::Preview => {}
+        }
+    }
+
+    fn export_failed(&mut self, note: String, out: Out, tx: &mut Tx) {
+        self.exporting = None;
+        self.failed(note, out, tx);
     }
 
     /// A recording now exports at `size`, remembered as
@@ -930,12 +956,17 @@ impl Editor {
     }
 }
 
-/// A save to `path` is written: the panel starts in its folder next time,
-/// and the note says so. Saved over the file the editor opened, that file
-/// now holds what the editor shows, so the editor closes rather than let a
-/// second save draw the marks or cut the span again. A recording's
-/// `generation` drops the answer once another is open.
-fn saved(overlay: &OverlayHandle<Editor>, path: &std::path::Path, generation: Option<u64>) {
+/// A save to `path` is written: the panel starts in its folder next time.
+/// A v15 recording export closes once delivery succeeds; older saves show
+/// their note, except when saved over the file the editor opened, since that
+/// file now holds what the editor shows. A recording's `generation` drops
+/// the answer once another is open.
+fn saved(
+    overlay: &OverlayHandle<Editor>,
+    path: &std::path::Path,
+    generation: Option<u64>,
+    close_recording: bool,
+) {
     #[cfg(target_os = "macos")]
     if let Some(folder) = path.parent().map(std::path::Path::to_path_buf) {
         crate::rune_ui::capture_capsule::toolbar::remember("export folder", move |settings| {
@@ -947,12 +978,7 @@ fn saved(overlay: &OverlayHandle<Editor>, path: &std::path::Path, generation: Op
         if generation.is_some_and(|generation| generation != s.generation) {
             return;
         }
-        s.exporting = None;
-        if s.source() == Some(path.as_path()) {
-            s.close(tx);
-        } else {
-            s.note(tr("Saved").to_owned(), tx);
-        }
+        s.export_succeeded(&Out::Save(path), close_recording, tx);
     });
 }
 

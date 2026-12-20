@@ -31,7 +31,7 @@ impl Editor {
             return false;
         }
         if key.key == Key::Escape {
-            self.close(tx);
+            self.recording_action(Action::Close, tx);
             return true;
         }
         if key.is_command('s') || key.is_command('c') {
@@ -112,12 +112,20 @@ impl Editor {
             return;
         }
         if self.exporting.is_some()
-            && matches!(action, Action::Export | Action::Send | Action::Copy)
+            && matches!(
+                action,
+                Action::Close | Action::Export | Action::Send | Action::Copy
+            )
         {
             return;
         }
         tx.instant();
         match action {
+            Action::Close => {
+                r.rename = Default::default();
+                tx.blur();
+                self.close(tx);
+            }
             Action::Previous | Action::Next => {
                 self.recording_step(Target::Playhead, action == Action::Next, false, tx)
             }

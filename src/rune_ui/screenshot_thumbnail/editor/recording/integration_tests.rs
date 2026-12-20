@@ -21,6 +21,147 @@ fn editor() -> Editor {
     editor
 }
 
+fn timeline_runtime() -> rune::Runtime<Editor> {
+    let editor = editor();
+    let [w, h] = editor.screen;
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        editor,
+        super::super::view::view,
+        (w, h),
+        rune::Env::new(true, 2.0),
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn rendered_repeat_matches_precision_toggles_and_allows_close() {
+    let mut rt = timeline_runtime();
+    let (repeat, _) = rt.presented("recording-loop").unwrap();
+    let (precision, _) = rt.presented("recording-precision").unwrap();
+    assert_eq!(repeat[1..], precision[1..], "same row and button size");
+    assert!(repeat[0] + repeat[2] <= precision[0]);
+
+    for expected in [true, false] {
+        rt.click("recording-loop");
+        assert_eq!(
+            rt.state.recording.as_ref().unwrap().edit.looping(),
+            expected
+        );
+    }
+    assert!(rt.state.on);
+    rt.click("recording-close");
+    assert!(!rt.state.on);
+}
+
+#[test]
+fn rendered_trim_handles_capture_from_both_edges_and_follow_motion_outside_the_well() {
+    let mut rt = timeline_runtime();
+    let ([x, y, w, h], _) = rt.presented("recording-well").unwrap();
+    let g = rt.state.recording.as_ref().unwrap().geometry(w);
+    let track = y + h - 32.0;
+    let above = y - 20.0;
+    let duration = 4_500_000;
+    // The initial playhead and start slider occupy the same hit area. Grab
+    // the start by its outer padding and the end by its painted center.
+    for (edge, offset, to, expected, key) in [
+        (
+            0,
+            -9.0,
+            900_000,
+            [900_000, duration],
+            "recording-trim-start",
+        ),
+        (
+            duration,
+            0.0,
+            3_600_000,
+            [900_000, 3_600_000],
+            "recording-trim-end",
+        ),
+    ] {
+        let down = x + g.x(edge) + offset;
+        rt.pointer_move(down, track);
+        rt.frame(0.0);
+        rt.pointer_down(down, track);
+        rt.frame(0.0);
+        assert!(rt.state.recording.as_ref().unwrap().drag.is_some());
+        assert_eq!(rt.presented_focus_key(), Some(key));
+        let dest = x + g.x(to) + offset;
+        rt.pointer_move((down + dest) * 0.5, track);
+        rt.frame(0.0);
+        rt.pointer_move(dest, above);
+        rt.frame(0.0);
+        let trim = rt.state.recording.as_ref().unwrap().edit.trim();
+        assert!(trim[0].abs_diff(expected[0]) <= 1, "{trim:?}");
+        assert!(trim[1].abs_diff(expected[1]) <= 1, "{trim:?}");
+        rt.pointer_up(dest, above);
+        rt.frame(0.0);
+        let r = rt.state.recording.as_ref().unwrap();
+        assert!(r.drag.is_none());
+        assert_eq!(r.edit.trim(), trim);
+        assert!(rt.state.pos.is_none(), "the panel must not move");
+    }
+
+    // Grab the moved handle, cross the other handle, then cancel.
+    let before = rt.state.recording.as_ref().unwrap().edit.trim();
+    rt.pointer_down(x + g.x(before[0]), track);
+    rt.frame(0.0);
+    rt.pointer_move(x + w + 8.0, track);
+    rt.frame(0.0);
+    let during = rt.state.recording.as_ref().unwrap().edit.trim();
+    assert!(during[0] > before[0]);
+    assert_eq!(during[1], before[1]);
+    rt.cancel_pointer();
+    rt.frame(0.0);
+    let r = rt.state.recording.as_ref().unwrap();
+    assert_eq!(r.edit.trim(), before);
+    assert!(r.drag.is_none());
+}
+
+#[test]
+fn rendered_hover_and_scrub_work_over_the_ruler_and_playhead_slider() {
+    let mut rt = timeline_runtime();
+    let ([x, y, w, h], _) = rt.presented("recording-well").unwrap();
+    let center = x + w * 0.5;
+    let track = y + h - 32.0;
+    rt.pointer_move(center, track);
+    rt.frame(0.0);
+    let r = rt.state.recording.as_ref().unwrap();
+    assert_eq!(r.hover, Some(2_250_000));
+    assert_eq!(r.edit.time_us(), 0);
+    rt.pointer_down(center, track);
+    rt.pointer_up(center, track);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.recording.as_ref().unwrap().edit.time_us(),
+        2_250_000
+    );
+
+    // Start on the now-centered playhead and release over the end handle.
+    rt.pointer_down(center, track);
+    rt.pointer_move(x + w - 2.0, track);
+    rt.pointer_up(x + w - 2.0, track);
+    rt.frame(0.0);
+    let r = rt.state.recording.as_ref().unwrap();
+    assert_eq!(r.edit.time_us(), 4_499_999);
+    assert_eq!(r.edit.trim(), [0, 4_500_000]);
+
+    rt.pointer_down(x + 12.0, y + 16.0);
+    rt.pointer_move(center, track);
+    rt.pointer_up(center, track);
+    rt.frame(0.0);
+    let r = rt.state.recording.as_ref().unwrap();
+    assert_eq!(r.edit.time_us(), 2_250_000);
+    assert_eq!(r.edit.trim(), [0, 4_500_000]);
+    rt.pointer_move(x + w + 12.0, track);
+    rt.frame(0.0);
+    assert!(rt.state.recording.as_ref().unwrap().hover.is_none());
+}
+
 fn press(editor: &mut Editor, key: Key) -> bool {
     on_key(
         editor,

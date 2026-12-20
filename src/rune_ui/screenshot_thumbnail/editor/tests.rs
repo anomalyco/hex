@@ -271,6 +271,141 @@ fn a_recording_has_no_marks_and_copies_its_movie() {
     );
 }
 
+fn send_target() -> Dest {
+    Dest {
+        session: "ses_a".into(),
+        name: "Hex editor".into(),
+        folder: Some("hex".into()),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn v15_editor() -> Editor {
+    let mut recording = clip();
+    recording.pixels = [960, 600];
+    let mut editor = Editor::default();
+    editor.load_clip(recording, [960.0, 640.0]);
+    editor.start_recording_editor();
+    assert!(editor.recording.is_some());
+    editor
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn v15_save_copy_and_send_close_the_recording_editor_after_success() {
+    for out in [
+        Out::Save(std::path::PathBuf::from("/tmp/hex-v15-export.mp4")),
+        Out::Copy,
+        Out::Send(send_target()),
+    ] {
+        let mut editor = v15_editor();
+        editor.exporting = Some((out.pressed(), 0.42));
+        let mut tx = Tx::default();
+        editor.export_succeeded(&out, true, &mut tx);
+        assert!(!editor.on, "closes after successful {out:?}");
+        assert_eq!(editor.exporting, None);
+        assert!(editor.leaving.is_some(), "uses the normal leave lifecycle");
+        assert!(
+            editor.clip.is_some(),
+            "the clip waits for the leave animation"
+        );
+        poll(&mut editor, LEAVE_S + 0.01, &mut tx);
+        assert!(editor.clip.is_none() && editor.recording.is_none());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn v15_preview_does_not_close_the_recording_editor() {
+    let mut editor = v15_editor();
+    editor.exporting = Some((Pressed::Save, 0.42));
+    let mut tx = Tx::default();
+    editor.export_succeeded(&Out::Preview, true, &mut tx);
+    assert!(editor.on);
+    assert_eq!(editor.exporting, None);
+    assert!(editor.leaving.is_none());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn v15_failed_save_copy_and_send_leave_the_recording_editor_open() {
+    for out in [
+        Out::Save(std::path::PathBuf::from("/tmp/hex-v15-export.mp4")),
+        Out::Copy,
+        Out::Send(send_target()),
+    ] {
+        let mut editor = v15_editor();
+        editor.exporting = Some((out.pressed(), 0.42));
+        let mut tx = Tx::default();
+        editor.export_failed("Couldn't save".into(), out.clone(), &mut tx);
+        assert!(editor.on, "stays open after {out:?} failure");
+        assert_eq!(editor.exporting, None);
+        assert!(editor.leaving.is_none());
+        assert_eq!(
+            editor.note.as_ref().map(|(note, _)| note.as_str()),
+            Some("Couldn't save")
+        );
+        assert!(editor.failed.is_none(), "v15 keeps its inline failure note");
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn v15_cancelled_save_leaves_the_recording_editor_open() {
+    let mut editor = v15_editor();
+    let mut tx = Tx::default();
+    editor.save_to(Ok(None), &mut tx);
+    assert!(editor.on);
+    assert!(editor.leaving.is_none());
+    assert_eq!(editor.exporting, None);
+    assert!(editor.note.is_none() && editor.failed.is_none());
+}
+
+#[test]
+fn stills_and_legacy_clips_keep_their_export_close_and_note_semantics() {
+    let mut tx = Tx::default();
+    let mut still = Editor::still(shot([64, 40], 2.0), [960.0, 640.0]);
+    still.export_succeeded(&Out::Save("/tmp/other.png".into()), false, &mut tx);
+    assert!(still.on);
+    assert_eq!(
+        still.note.as_ref().map(|(note, _)| note.as_str()),
+        Some(tr("Saved"))
+    );
+    let source = std::path::PathBuf::from("/tmp/hex-still.png");
+    still.file = Some(source.clone());
+    still.export_succeeded(&Out::Save(source), false, &mut tx);
+    assert!(!still.on);
+
+    let mut legacy = Editor {
+        clip: Some(clip()),
+        screen: [960.0, 640.0],
+        on: true,
+        ..Editor::default()
+    };
+    legacy.export_succeeded(&Out::Save("/tmp/other.mp4".into()), false, &mut tx);
+    assert!(legacy.on);
+    assert_eq!(
+        legacy.note.as_ref().map(|(note, _)| note.as_str()),
+        Some(tr("Saved"))
+    );
+    legacy.export_succeeded(&Out::Copy, false, &mut tx);
+    assert!(legacy.on);
+    assert_eq!(
+        legacy.note.as_ref().map(|(note, _)| note.as_str()),
+        Some(tr("Movie copied"))
+    );
+    legacy.export_succeeded(&Out::Send(send_target()), false, &mut tx);
+    assert!(legacy.on);
+    assert_eq!(
+        legacy.note.as_ref().map(|(note, _)| note.as_str()),
+        Some(tr_fill("Sent to {}", "Hex editor").as_str())
+    );
+    legacy.export_succeeded(&Out::Preview, false, &mut tx);
+    assert!(legacy.on);
+    legacy.export_succeeded(&Out::Save("/tmp/recording.mp4".into()), false, &mut tx);
+    assert!(!legacy.on);
+}
+
 #[test]
 fn save_offers_the_recordings_own_name_and_a_cancel_changes_nothing() {
     let mut editor = Editor {

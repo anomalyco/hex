@@ -121,6 +121,7 @@ impl Metrics {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    Close,
     Rename(String),
     Reset,
     Audio,
@@ -341,7 +342,8 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
     } else {
         p.k.ty.text_xsmall
     });
-    let mut right = w;
+    let close_x = w - BUTTON;
+    let mut right = if stacked { w } else { close_x - HEADER_GAP };
     let mut bar = el().key("recording-header");
     if d.audio {
         let audio = tr("Audio");
@@ -413,8 +415,21 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
                 .size(size, BUTTON),
         );
     }
-    let available = if stacked { w } else { right - HEADER_GAP };
+    let available = if stacked { close_x } else { right } - HEADER_GAP;
+    let close = tr("Close");
     bar.child(filename(p, d, b, available).absolute(0.0, 0.0))
+        .child(
+            IconButton::new(p.k.glyph.close)
+                .variant(IconButtonVariant::GhostMuted)
+                .side(BUTTON)
+                .label(close)
+                .help(close)
+                .disabled(d.busy)
+                .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, Action::Close, tx))
+                .build(p.k)
+                .key("recording-close")
+                .absolute(close_x, 0.0),
+        )
 }
 
 fn footer<S: 'static>(p: Paint, width: f32, d: &Data<'_>, b: &Bindings<S>) -> El {
