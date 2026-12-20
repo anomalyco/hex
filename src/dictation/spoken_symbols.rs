@@ -1,7 +1,9 @@
 //! Labs › Spoken symbols: whole spoken words for punctuation and symbols
 //! become the characters, joined to their neighbours as written text joins
 //! them: "hashtag release" is "#release", "my underscore variable" is
-//! "my_variable", and "done comma thanks" is "done, thanks". Spanish words
+//! "my_variable", and "done comma thanks" is "done, thanks". "question
+//! mark" and "exclamation mark" (or "point") end the sentence and replace
+//! the sentence mark a model wrote before them (#4222). Spanish words
 //! ("arroba", "guion bajo", "punto y coma", …) work too, in Spanish and
 //! "auto" dictations only, so Italian or Portuguese "coma" (a coma) stays
 //! a word; "arroba" works in every language. Italian words ("virgola",
@@ -37,6 +39,9 @@ const SYMBOLS: &[(&[&str], char, Join)] = &[
     (&["comma"], ',', Join::Previous),
     (&["semicolon"], ';', Join::Previous),
     (&["colon"], ':', Join::Previous),
+    (&["question", "mark"], '?', Join::Previous),
+    (&["exclamation", "mark"], '!', Join::Previous),
+    (&["exclamation", "point"], '!', Join::Previous),
     (&["arroba"], '@', Join::Next),
 ];
 
@@ -164,6 +169,24 @@ fn skip(chars: &[char], mut index: usize) -> usize {
     index
 }
 
+/// Whether `c` ends a sentence.
+fn ends_sentence(c: char) -> bool {
+    matches!(c, '.' | '?' | '!')
+}
+
+/// Removes trailing spaces, model commas, and the model's own sentence
+/// marks ("ready. Question mark." is "ready?"), never below `floor`.
+fn trim_sentence_end(out: &mut String, floor: usize) {
+    trim_end(out, floor);
+    while out.len() > floor
+        && let Some(last) = out.chars().next_back()
+        && ends_sentence(last)
+    {
+        out.pop();
+    }
+    trim_end(out, floor);
+}
+
 /// Writes `symbol` and returns where the text continues.
 fn emit(
     out: &mut String,
@@ -173,12 +196,23 @@ fn emit(
     chars: &[char],
     end: usize,
 ) -> usize {
-    if join != Join::Next {
+    if ends_sentence(symbol) {
+        trim_sentence_end(out, *floor);
+    } else if join != Join::Next {
         trim_end(out, *floor);
     }
     out.push(symbol);
     *floor = out.len();
-    let next = skip(chars, end);
+    let mut next = skip(chars, end);
+    // The model's own mark after a spoken one: "Question mark?" is "?".
+    if ends_sentence(symbol) {
+        while chars
+            .get(next)
+            .is_some_and(|&c| is_space(c) || matches!(c, ',' | '.' | '?' | '!'))
+        {
+            next += 1;
+        }
+    }
     if join == Join::Previous
         && chars.get(next).is_some_and(|&c| {
             !matches!(
@@ -214,6 +248,25 @@ mod tests {
         assert_eq!(apply("Done, Comma, thanks."), "Done, thanks.");
         assert_eq!(apply("the list COLON."), "the list:");
         assert_eq!(apply("a comma comma b"), "a,, b");
+    }
+
+    #[test]
+    fn spoken_sentence_marks_replace_the_models_own() {
+        assert_eq!(
+            apply("Is the build ready question mark"),
+            "Is the build ready?"
+        );
+        assert_eq!(
+            apply("Is the build ready. Question mark."),
+            "Is the build ready?"
+        );
+        assert_eq!(apply("Is it ready? Question mark?"), "Is it ready?");
+        assert_eq!(apply("We shipped exclamation mark"), "We shipped!");
+        assert_eq!(apply("We shipped. Exclamation point."), "We shipped!");
+        assert_eq!(apply("ready question mark yes"), "ready? yes");
+        assert_eq!(apply("what question mark question mark"), "what??");
+        assert_eq!(apply("Done... question mark"), "Done?");
+        assert_eq!(apply("wait, exclamation mark, now"), "wait! now");
     }
 
     #[test]
@@ -307,6 +360,9 @@ mod tests {
             "hashtags everywhere",
             "a hash browns sign",
             "the colonel",
+            "question marks everywhere",
+            "an exclamation marker",
+            "a question, mark it",
             "Plain text, nothing to do.",
             "",
         ] {
