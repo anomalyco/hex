@@ -1,7 +1,7 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TrySendError};
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use crate::desktop::events::{
 };
 #[cfg(test)]
 use crate::desktop::host::DesktopShortcuts;
+use crate::dictation::listener_wake::{ListenerWake, WakingSender};
 use crate::dictation::paste_last::LastDictation;
 use crate::dictation::service::{DictationQueue, Effect, MICROPHONE_LOST, ServiceDictations};
 use crate::dictation::{DictationCapture, Finish};
@@ -31,6 +32,22 @@ use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
 use crate::transcription::local_transcriber::LocalTranscriber;
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(20);
+/// The service listener's longest wait while idle with the microphone
+/// released. Shortcuts, commands, results, settings, status queries, and
+/// stopping all end it at once ([`wake`]); only polled housekeeping such as
+/// a model swap waits it out.
+const RELEASED_WAIT: Duration = Duration::from_millis(100);
+
+/// The idle wait of this process's one listener (the service's or `hex
+/// dictate`'s). A ring before the wait starts is kept, so work queued after
+/// the listener last looked is never missed.
+static WAKE: LazyLock<ListenerWake> = LazyLock::new(ListenerWake::default);
+
+/// Ends the listener's idle wait at once. Every producer calls it after
+/// queuing work for the listener.
+pub(crate) fn wake() {
+    WAKE.ring();
+}
 
 mod finish;
 mod gap;
@@ -179,6 +196,13 @@ pub(crate) fn run(
     // microphone opens only while a dictation records.
     let mut input = microphone_input(&settings, device);
     let mut release_while_idle = settings.release_microphone_while_idle;
+    // Stopping the service rings [`wake`]; a foreground `hex dictate` only
+    // sees Ctrl-C's flag, so it keeps the short bound.
+    let released_wait = if commands.connected() {
+        RELEASED_WAIT
+    } else {
+        UPDATE_INTERVAL
+    };
     // Labs › Keep mic open after dictating: a finished capture's
     // microphone stays open for its window before release.
     let mut linger = MicrophoneLinger::default();
@@ -198,6 +222,7 @@ pub(crate) fn run(
     let paste_keys = hotkey_status.keys();
     let (jobs, job_receiver) = mpsc::sync_channel::<OutputJob>(2);
     let (result_sender, results) = mpsc::channel();
+    let result_sender = WakingSender::new(result_sender, WAKE.clone());
     let worker_stop = output.stop.clone();
     output.worker = Some(thread::spawn(move || {
         crate::linux::input::activity::start();
@@ -442,6 +467,7 @@ pub(crate) fn run(
     // A local API client's dictation, and its transcripts as they finish.
     let mut service = ServiceDictations::default();
     let (service_results, service_finished) = mpsc::channel::<(u64, Result<String, String>)>();
+    let service_results = WakingSender::new(service_results, WAKE.clone());
     events.emit(&VoiceEvent::SessionStarted {
         timestamp_ms: now_ms(),
     })?;
@@ -1049,14 +1075,18 @@ pub(crate) fn run(
             input.is_recovering(),
         ));
         indicator.update(capture.is_recording() || start_pending, pending);
-        match input.recv_timeout(
-            UPDATE_INTERVAL,
-            crate::audio::capture_idle(
-                capture.is_recording() || timeline.wants_audio(),
-                start_pending || service.is_starting(),
-                finishing.is_some(),
-            ),
-        ) {
+        let capture_idle = crate::audio::capture_idle(
+            capture.is_recording() || timeline.wants_audio(),
+            start_pending || service.is_starting(),
+            finishing.is_some(),
+        );
+        // A released microphone delivers nothing to wait for: sleep until
+        // queued work rings instead of polling every 20 ms (#4244).
+        if release_while_idle && capture_idle && input.is_settled_closed() {
+            WAKE.wait(released_wait);
+            continue;
+        }
+        match input.recv_timeout(UPDATE_INTERVAL, capture_idle) {
             RecoveringAudioInputEvent::Chunk {
                 samples,
                 captured_through,
@@ -2083,5 +2113,21 @@ mod tests {
         assert!(result.is_err());
         assert!(stopped.load(Ordering::Acquire));
         assert!(finished.load(Ordering::Acquire));
+    }
+
+    // #4244: a listener idling with the microphone released waits on [`WAKE`]
+    // rather than polling, so each producer must ring it after queuing.
+    #[test]
+    fn queued_shortcuts_and_capture_controls_end_the_released_wait() {
+        WAKE.clear();
+        let (sender, events) = mpsc::sync_channel(1);
+        assert!(crate::linux::input::send_event(&sender, HotkeyEvent::Cancel).unwrap());
+        assert!(WAKE.wait(Duration::ZERO));
+        assert!(matches!(events.try_recv(), Ok(HotkeyEvent::Cancel)));
+
+        let controls = crate::capture_host::listen_for_controls();
+        crate::capture_host::send_to_listener(crate::capture_host::CaptureControl::Draw).unwrap();
+        assert!(WAKE.wait(Duration::ZERO));
+        assert!(controls.try_recv().is_ok());
     }
 }

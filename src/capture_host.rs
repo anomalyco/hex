@@ -2332,7 +2332,10 @@ pub fn send_to_listener(control: CaptureControl) -> Result<()> {
         .as_ref()
         .ok_or_else(|| eyre!("Hex is not listening"))?
         .try_send(control)
-        .map_err(|_| eyre!("Hex is busy; try again"))
+        .map_err(|_| eyre!("Hex is busy; try again"))?;
+    #[cfg(target_os = "linux")]
+    crate::linux::dictation::wake();
+    Ok(())
 }
 
 /// Makes the calling listener the one capsule commands reach.
