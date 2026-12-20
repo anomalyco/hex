@@ -32,7 +32,8 @@ pub struct LocalTranscriber {
     gpu: Option<transcribe_cpp::Device>,
     /// The device setting it loaded for.
     preference: TranscriptionDevice,
-    /// A warm run of [`PREWARM_SAMPLES`] once loaded, in milliseconds.
+    /// A warm run of [`PREWARM_SAMPLES`] once loaded, in milliseconds;
+    /// zero on the CPU unless Auto timed it against an integrated GPU.
     warm_ms: u128,
     /// It loaded on the CPU because the GPU ran out of memory, as it does
     /// when another copy of a model already fills it (#1170).
@@ -594,12 +595,23 @@ impl LocalTranscriber {
             .session
             .probe_stream(&transcriber.options, &path);
         check_canceled(canceled)?;
-        // Warm now, so this times the device rather than its first run's
-        // shader compiles.
-        let started = Instant::now();
-        transcriber.warm_on_silence()?;
-        transcriber.warm_ms = started.elapsed().as_millis();
+        // Only a GPU's time is read (to spot a slow integrated GPU); a CPU
+        // load skips the second run, which delayed the first dictation after
+        // an idle unload (#4238). Auto times its CPU candidate itself.
+        if transcriber.gpu.is_none() {
+            return Ok(transcriber);
+        }
+        transcriber.time_warm()?;
         Ok(transcriber)
+    }
+
+    /// Times a second [`PREWARM_SAMPLES`] run into `warm_ms`, after the
+    /// first run's shader compiles, so it times the device itself.
+    fn time_warm(&mut self) -> Result<()> {
+        let started = Instant::now();
+        self.warm_on_silence()?;
+        self.warm_ms = started.elapsed().as_millis();
+        Ok(())
     }
 
     /// Runs [`PREWARM_SAMPLES`] of silence through the model, without the
@@ -844,7 +856,9 @@ impl LocalTranscriber {
             None,
             self.preference,
             canceled,
-        ) {
+        )
+        .and_then(|mut cpu| cpu.time_warm().map(|()| cpu))
+        {
             Ok(cpu) => cpu,
             Err(error) => {
                 tracing::warn!(
