@@ -771,6 +771,13 @@ pub(crate) fn voice_prompt_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::VoicePrompt) && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
 }
 
+/// A custom transformation that empties a nonempty dictation ends it
+/// quietly, with no paste and no error (read as each dictation's
+/// transformations finish).
+pub fn quiet_empty_transforms() -> bool {
+    feature_on(Feature::QuietEmptyTransforms)
+}
+
 /// The words that start a voice prompt (read as each dictation's processing
 /// starts, only while [`voice_prompt`] is on).
 pub fn voice_prompt_phrase() -> String {

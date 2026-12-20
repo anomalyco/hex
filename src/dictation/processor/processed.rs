@@ -10,9 +10,10 @@ use super::{CUSTOM_TRANSFORMATIONS, Source};
 
 pub struct Processed {
     pub text: String,
-    /// A voice prompt that deliberately asked nothing: the listeners finish
-    /// quietly instead of failing on empty text. Never true for an ordinary
-    /// empty output.
+    /// A voice prompt that deliberately asked nothing, or (Labs › Transforms
+    /// can paste nothing) transformations that emptied a dictation on
+    /// purpose: the listeners finish quietly instead of failing on empty
+    /// text. Never true for an ordinary empty output.
     pub nothing: bool,
     pub observation: Option<ProcessingObservation>,
     pub transformations: Vec<String>,
@@ -65,8 +66,70 @@ impl Processed {
             .latency_ms
             .saturating_add(started.elapsed().as_millis() as u64);
         match transformed {
-            Ok(text) => self.text = text,
+            Ok(text) => {
+                let custom = self
+                    .transformations
+                    .iter()
+                    .any(|id| !crate::personal_commands::is_builtin_transformation(id));
+                self.nothing |= finishes_quietly(
+                    &self.text,
+                    &text,
+                    source,
+                    custom && crate::labs::quiet_empty_transforms(),
+                );
+                self.text = text;
+            }
             Err(error) => observation.fallback = Some(error),
         }
+    }
+}
+
+/// Whether transformations that turned `before` into `after` handled the
+/// dictation on purpose: with Labs › Transforms can paste nothing on and a
+/// custom transformation in the chain (`lab`), a dictation with words that
+/// comes back empty ends quietly instead of failing as empty output. The
+/// built-in transformations alone never do. Typed text keeps its own
+/// empty-result handling.
+fn finishes_quietly(before: &str, after: &str, source: Source, lab: bool) -> bool {
+    lab && source == Source::Dictation && !before.trim().is_empty() && after.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_emptied_dictation_finishes_quietly_only_with_the_lab_on() {
+        assert!(finishes_quietly(
+            "open the lights",
+            "",
+            Source::Dictation,
+            true
+        ));
+        assert!(finishes_quietly(
+            "open the lights",
+            " \n",
+            Source::Dictation,
+            true
+        ));
+        assert!(!finishes_quietly(
+            "open the lights",
+            "",
+            Source::Dictation,
+            false
+        ));
+        assert!(!finishes_quietly(
+            "open the lights",
+            "ok",
+            Source::Dictation,
+            true
+        ));
+        assert!(!finishes_quietly("  ", "", Source::Dictation, true));
+        assert!(!finishes_quietly(
+            "open the lights",
+            "",
+            Source::TypedText,
+            true
+        ));
     }
 }

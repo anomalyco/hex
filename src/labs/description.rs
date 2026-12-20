@@ -210,6 +210,9 @@ impl Feature {
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
+            Self::QuietEmptyTransforms => {
+                "When a custom transformation in hex.config.ts returns empty text for a dictation that had words, Hex ends the dictation quietly, as if it handled it: nothing is pasted, no error shows, and Paste Last keeps the previous dictation. The built-in transformations alone never do this. Useful for transforms that run an action instead of producing text (Windows and Linux; macOS already ends such a dictation quietly)"
+            }
             Self::CursorContext => {
                 "The mode's OpenCode rewrite uses the text around the cursor to spell names and terms right and fit where it pastes. That text goes to the mode's model, which may be a cloud provider; password fields are never read"
             }

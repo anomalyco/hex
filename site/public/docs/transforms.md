@@ -50,6 +50,14 @@ describes the foreground app, each field present only when known:
 `source` is `"dictation"` for spoken dictation and `"typed-text"` for Labs ›
 Transform typed text (Linux), which runs the same steps on text already typed.
 
+Returning `""` (or only whitespace) for a dictation that had words pastes
+nothing. On macOS the dictation then ends quietly. On Windows and Linux it
+shows an empty-output error unless Labs › Transforms can paste nothing is on,
+which ends it quietly instead: no error shows, and Paste Last keeps the
+previous dictation. Use it for a transform that runs an action (through
+`execFile`, say) instead of producing text. The built-in transformations
+alone never end a dictation this way.
+
 Selected transforms run in order after the mode's word replacements and
 optional AI rewrite. Don't reuse the built-in ids `lowercase`,
 `spongebob-case`, or `no-trailing-punctuation`.
