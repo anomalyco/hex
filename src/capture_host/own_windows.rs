@@ -224,6 +224,10 @@ fn sync_active_hud_exclusions(old: &[u32], new: &[u32]) {
 /// lets clicks through everywhere but its pill. Clicks on the pill never
 /// reach the engine ([`super::CapsulePill`]).
 pub(super) fn own_windows_of(own: &OwnWindowIds) -> OwnWindows {
+    #[cfg_attr(
+        not(all(target_os = "macos", hex_capture)),
+        allow(unused_mut, reason = "HUD window exclusions are macOS-only")
+    )]
     let mut excluded = own.excluded();
 
     #[cfg(all(target_os = "macos", hex_capture))]

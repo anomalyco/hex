@@ -9,6 +9,13 @@
 use super::{CaptureControl, CaptureSnapshot};
 use crate::control::ScrawlCaptureAction;
 
+/// The terminal ack a HUD stop/discard command must receive. Non-macOS builds
+/// have no HUD bridge, so their capture host carries no ack payload.
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) type HudReply = crate::rune_ui::capture_capsule::hud::contract::HudAck;
+#[cfg(not(all(target_os = "macos", hex_capture)))]
+pub(crate) type HudReply = ();
+
 #[cfg(all(target_os = "macos", hex_capture))]
 mod engine;
 #[cfg(all(target_os = "macos", hex_capture))]

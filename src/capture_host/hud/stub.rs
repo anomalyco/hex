@@ -4,14 +4,9 @@
 use std::path::Path;
 
 use crate::audio::CaptureInstant;
-use crate::control::ControlReply;
-use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudCommand};
 
 use super::super::{AudioTimeline, CaptureHost, End};
-use super::HudFailure;
-
-#[derive(Default)]
-pub(crate) struct Engine;
+use super::{HudFailure, HudReply};
 
 pub(crate) struct HudFinish;
 
@@ -28,27 +23,15 @@ impl HudPendingEnd {
 pub(crate) fn spawn_abandon(_pending: HudPendingEnd) {}
 
 impl CaptureHost {
-    pub(crate) fn hud_command(
-        &mut self,
-        _command: HudCommand,
-        _now: CaptureInstant,
-        _audio: &impl AudioTimeline,
-    ) -> color_eyre::eyre::Result<ControlReply> {
-        Ok(ControlReply::error(
-            "feature-off",
-            "Screen recording is not available",
-        ))
-    }
-
     pub(crate) fn hud_tick(&mut self, _now: CaptureInstant, _audio: &impl AudioTimeline) {}
 
-    pub(crate) fn hud_prepare_end(
+    pub(in crate::capture_host) fn hud_prepare_end(
         &mut self,
         _bundle: &Path,
         _end: End,
         _now: CaptureInstant,
         _audio: &impl AudioTimeline,
-        _reply: Option<HudAck>,
+        _reply: Option<HudReply>,
     ) -> Option<HudPendingEnd> {
         None
     }

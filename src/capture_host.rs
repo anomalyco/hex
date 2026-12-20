@@ -387,6 +387,7 @@ pub enum CaptureCommand {
     /// A v15 Screenshots recording HUD command; every command receives a
     /// terminal [`crate::rune_ui::capture_capsule::hud::contract::HudAck`]
     /// through the HUD bridge.
+    #[cfg(all(target_os = "macos", hex_capture))]
     Hud(crate::rune_ui::capture_capsule::hud::contract::HudCommand),
 }
 
@@ -1001,6 +1002,7 @@ pub struct CaptureHost {
     environment: Option<Environment>,
     replay: replay::Controller,
     /// v15 Screenshots recording HUD take, preview, and worker handles.
+    #[cfg(all(target_os = "macos", hex_capture))]
     hud: hud::Engine,
     /// Tests pin the policy; captures otherwise follow "While dictating".
     #[cfg(test)]
@@ -1143,6 +1145,7 @@ impl CaptureHost {
             looking: Arc::default(),
             environment: None,
             replay: replay::Controller::default(),
+            #[cfg(all(target_os = "macos", hex_capture))]
             hud: hud::Engine::default(),
             #[cfg(test)]
             audio_behavior: None,
@@ -1517,6 +1520,7 @@ impl CaptureHost {
                 }
                 self.hand_off(HandOff::Inspect, None)
             }
+            #[cfg(all(target_os = "macos", hex_capture))]
             CaptureCommand::Hud(command) => self.hud_command(command, now, audio),
         };
         result.unwrap_or_else(|error| ControlReply::error("failed", format!("{error:#}")))
@@ -1871,7 +1875,7 @@ impl CaptureHost {
         now: CaptureInstant,
         audio: &impl AudioTimeline,
         end: End,
-        reply: Option<crate::rune_ui::capture_capsule::hud::contract::HudAck>,
+        reply: Option<hud::HudReply>,
     ) -> Result<ControlReply> {
         let Some(mut active) = self.active.take() else {
             #[cfg(target_os = "macos")]
