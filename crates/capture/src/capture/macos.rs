@@ -508,9 +508,43 @@ fn display_of(screens: &[crate::screens::Screen], rect: [f64; 4]) -> (u32, f64) 
     )
 }
 
+fn selectable_window(
+    id: u32,
+    layer: i32,
+    size: (f64, f64),
+    on_screen: bool,
+    owner: Option<(i32, &str)>,
+    our_pid: i32,
+    allowed_own_window: Option<u32>,
+) -> bool {
+    let (width, height) = size;
+    let normal = layer == 0 && width >= 80.0 && height >= 80.0;
+    // Hex's own floating chrome (the full-display picker overlay, HUD, capsules)
+    // is never a target, matching what the display path excludes, except for one
+    // exact own panel explicitly allowed for still window picks.
+    let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
+        && width >= 120.0
+        && height >= 80.0
+        && owner.is_some_and(|(pid, app)| {
+            (pid != our_pid || allowed_own_window == Some(id))
+                && !crate::windows::is_passive_system_owner(app)
+                && !crate::windows::is_system_prompt_owner(app)
+        });
+    on_screen && (normal || panel) && owner.is_some()
+}
+
 /// Lists all on-screen normal (`window_layer == 0`) windows, and substantive floating panels (a
 /// picker, an accessory app's card), in front-to-back order for the Window picker.
 pub fn list_selectable_windows() -> Vec<TargetInfo> {
+    list_selectable_windows_with_allowed_own(None)
+}
+
+/// [`list_selectable_windows`], also admitting the exact own-process window
+/// `allowed_own_window` when it meets the same panel layer, bounds and owner rules. Every
+/// other own-process floating panel stays unavailable.
+pub fn list_selectable_windows_with_allowed_own(
+    allowed_own_window: Option<u32>,
+) -> Vec<TargetInfo> {
     objc2::rc::autoreleasepool(|_| {
         let Ok(content) = SCShareableContent::get() else {
             return Vec::new();
@@ -522,20 +556,21 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
             .into_iter()
             .filter(|w| {
                 let f = w.frame();
-                let layer = w.window_layer();
-                let normal = layer == 0 && f.size.width >= 80.0 && f.size.height >= 80.0;
-                // Hex's own floating chrome (the full-display picker overlay, HUD, capsules)
-                // is never a target, matching what the display path excludes.
-                let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
-                    && f.size.width >= 120.0
-                    && f.size.height >= 80.0
-                    && w.owning_application().as_ref().is_some_and(|a| {
-                        let app = a.application_name();
-                        a.process_id() != our_pid
-                            && !crate::windows::is_passive_system_owner(&app)
-                            && !crate::windows::is_system_prompt_owner(&app)
-                    });
-                w.is_on_screen() && (normal || panel) && w.owning_application().is_some()
+                let owner = w.owning_application();
+                let app = owner
+                    .as_ref()
+                    .map(|a| a.application_name())
+                    .unwrap_or_default();
+                let fact = owner.as_ref().map(|a| (a.process_id(), app.as_str()));
+                selectable_window(
+                    w.window_id(),
+                    w.window_layer(),
+                    (f.size.width, f.size.height),
+                    w.is_on_screen(),
+                    fact,
+                    our_pid,
+                    allowed_own_window,
+                )
             })
             .map(|w| {
                 let f = w.frame();
@@ -1335,6 +1370,116 @@ mod tests {
         // A display with only chrome has no app window: the caller falls back to the frontmost.
         let chrome = [window(25, [0.0, 0.0, 100.0, 40.0], "Control Center")];
         assert_eq!(display_window(&chrome, Some([10.0, 10.0]), display), None);
+    }
+
+    #[test]
+    fn selectable_windows_allow_only_the_exact_permitted_own_panel() {
+        let hex = 9;
+        let own = Some((hex, "Hex"));
+        // A normal own window (Hex's Settings) stays selectable.
+        assert!(selectable_window(
+            1,
+            0,
+            (800.0, 600.0),
+            true,
+            own,
+            hex,
+            None
+        ));
+        // Hex's own floating panels stay excluded without an exact allowance.
+        assert!(!selectable_window(
+            2,
+            27,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            None
+        ));
+        // The exact permitted Capture History panel is admitted.
+        assert!(selectable_window(
+            2,
+            27,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(2)
+        ));
+        // Any other own panel, layer ceiling, bounds, on-screen and owner still apply.
+        assert!(!selectable_window(
+            3,
+            27,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            2,
+            101,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            2,
+            27,
+            (119.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            2,
+            27,
+            (1140.0, 79.0),
+            true,
+            own,
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            2,
+            27,
+            (1140.0, 760.0),
+            false,
+            own,
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            2,
+            27,
+            (1140.0, 760.0),
+            true,
+            None,
+            hex,
+            Some(2)
+        ));
+        // Another app's substantive panel still passes; passive system owners do not.
+        assert!(selectable_window(
+            4,
+            25,
+            (300.0, 200.0),
+            true,
+            Some((42, "Deadbolt")),
+            hex,
+            Some(2)
+        ));
+        assert!(!selectable_window(
+            5,
+            25,
+            (300.0, 200.0),
+            true,
+            Some((42, "Dock")),
+            hex,
+            Some(2)
+        ));
     }
 
     #[test]

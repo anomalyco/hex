@@ -78,11 +78,17 @@ fn toolbar(s: &Panel, p: Paint, shot: &Shot, compact: bool) -> El {
             }
         },
     );
+    let stamp_area = row().grow(1.).min_w(0.).h_full().center();
+    let stamp_area = if s.blocked() {
+        stamp_area
+    } else {
+        stamp_area.window_drag()
+    };
     let mut toolbar = bar()
         .key("history-toolbar")
         .child(back.key("history-back"))
         .child(
-            row().grow(1.).min_w(0.).center().child(
+            stamp_area.child(
                 text(stamp)
                     .font(p.tabular(if compact { p.meta() } else { p.row_title() }))
                     .color(p.muted())

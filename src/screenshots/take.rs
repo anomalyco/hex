@@ -458,21 +458,77 @@ fn source_on(
 }
 
 /// Hex's own overlays (every window of Hex's above the normal layer) and
-/// the picker, left out of the shot. Hex's settings window stays in. Silent
-/// dictation context ([`super::quiet`]) leaves them out too.
+/// the picker, left out of the shot. Visible Capture History is exempt by its
+/// exact panel window ID. Hex's settings window stays in. Silent dictation
+/// context ([`super::quiet`]) leaves them out too.
 pub(super) fn exclusions() -> capture_core::Exclusions {
-    let pid = std::process::id() as i32;
-    let mut windows: Vec<u32> = scrawl_capture::windows::raw_windows()
-        .into_iter()
-        .filter(|w| w.pid == pid && w.layer != 0)
+    still_exclusions_for(
+        &scrawl_capture::windows::raw_windows(),
+        std::process::id() as i32,
+        PICKER_WINDOW.load(Ordering::Acquire),
+        crate::capture_host::history_window(),
+    )
+}
+
+fn still_exclusions_for(
+    windows: &[scrawl_capture::windows::RawWindow],
+    pid: i32,
+    picker: u32,
+    history: Option<u32>,
+) -> capture_core::Exclusions {
+    let history = history.filter(|&id| id != 0 && id != picker);
+    let mut excluded: Vec<u32> = windows
+        .iter()
+        .filter(|w| w.pid == pid && w.layer != 0 && Some(w.id) != history)
         .map(|w| w.id)
         .collect();
-    let picker = PICKER_WINDOW.load(Ordering::Acquire);
-    if picker != 0 && !windows.contains(&picker) {
-        windows.push(picker);
+    if picker != 0 && !excluded.contains(&picker) {
+        excluded.push(picker);
     }
     capture_core::Exclusions {
-        windows,
+        windows: excluded,
         apps: Vec::new(),
     }
+}
+
+#[test]
+fn visible_capture_history_is_not_excluded_but_other_overlays_stay_out() {
+    use scrawl_capture::windows::RawWindow;
+
+    let raw = |id, pid, layer| RawWindow {
+        id,
+        pid,
+        owner: "Hex".into(),
+        title: "Hex screenshot history".into(),
+        bounds: [0.0, 0.0, 1140.0, 760.0],
+        layer,
+        alpha: 1.0,
+    };
+    let windows = [
+        raw(10, 7, 27),
+        raw(11, 7, 25),
+        raw(12, 7, 0),
+        raw(13, 7, 27),
+        raw(14, 9, 27),
+    ];
+    assert_eq!(
+        still_exclusions_for(&windows, 7, 20, Some(10)).windows,
+        vec![11, 13, 20]
+    );
+    assert_eq!(
+        still_exclusions_for(&windows, 7, 20, None).windows,
+        vec![10, 11, 13, 20]
+    );
+    assert_eq!(
+        still_exclusions_for(&windows, 7, 20, Some(13)).windows,
+        vec![10, 11, 20]
+    );
+    assert_eq!(
+        still_exclusions_for(&windows, 7, 20, Some(14)).windows,
+        vec![10, 11, 13, 20]
+    );
+    assert_eq!(
+        still_exclusions_for(&windows, 7, 10, Some(10)).windows,
+        vec![10, 11, 13]
+    );
 }

@@ -12,6 +12,7 @@ pub(super) static OWN_WINDOWS: Mutex<OwnWindowIds> = Mutex::new(OwnWindowIds {
     capsule: None,
     ink: None,
     picker: None,
+    history: None,
     dims: [None; DIM_WINDOWS],
 });
 
@@ -24,6 +25,7 @@ pub(super) struct OwnWindowIds {
     pub(super) capsule: Option<u32>,
     pub(super) ink: Option<u32>,
     pub(super) picker: Option<u32>,
+    pub(super) history: Option<u32>,
     pub(super) dims: [Option<u32>; DIM_WINDOWS],
 }
 
@@ -34,9 +36,10 @@ impl OwnWindowIds {
             capsule,
             ink,
             picker,
+            history,
             dims,
         } = self;
-        [capsule, ink, picker]
+        [capsule, ink, picker, history]
             .into_iter()
             .chain(dims)
             .flatten()
@@ -94,23 +97,47 @@ pub fn exclude_window(role: OwnWindow, window: u32) {
     }
 }
 
-/// Pinned screenshot windows excluded even while Hex's overlays are shown;
-/// active recordings share this list so changes apply as pins open or close.
+/// Private screenshot windows stay out of recordings even when overlays are shown.
 static ALWAYS_EXCLUDED: LazyLock<Arc<Mutex<Vec<u32>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
-/// Replaces a pin-exclusion list with exactly `pins`, clearing closed pins.
+/// Rebuild from current IDs so a closed window cannot leave a stale exclusion.
 #[cfg(any(test, target_os = "macos"))]
 pub(super) fn set_excluded(target: &Mutex<Vec<u32>>, pins: Vec<u32>) {
     *target.lock().unwrap_or_else(|error| error.into_inner()) = pins;
 }
 
-/// Refreshes pinned screenshot window IDs for new and active recordings.
-/// The pin panel calls this whenever its window ID changes (open or close).
+/// Replay observes the role snapshot; active recordings observe the shared list.
+#[cfg(all(target_os = "macos", hex_capture))]
+pub fn set_history_window(id: Option<u32>) {
+    let mut own = OWN_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    own.history = id.filter(|&id| id != 0);
+    sync_private_windows(own.history);
+}
+
+#[cfg(all(target_os = "macos", hex_capture))]
+pub fn history_window() -> Option<u32> {
+    OWN_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .history
+}
+
 #[cfg(all(target_os = "macos", hex_capture))]
 pub fn sync_screenshot_pin_windows() {
-    let pins = crate::rune_ui::screenshot_pin::excluded_windows();
-    set_excluded(&ALWAYS_EXCLUDED, pins);
+    let own = OWN_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    sync_private_windows(own.history);
+}
+
+#[cfg(all(target_os = "macos", hex_capture))]
+fn sync_private_windows(history: Option<u32>) {
+    let mut ids = crate::rune_ui::screenshot_pin::excluded_windows();
+    ids.extend(history);
+    set_excluded(&ALWAYS_EXCLUDED, ids);
 }
 
 /// What a capture leaves out of its recording (every window Hex named) and
@@ -118,8 +145,6 @@ pub fn sync_screenshot_pin_windows() {
 /// lets clicks through everywhere but its pill. Clicks on the pill never
 /// reach the engine ([`super::CapsulePill`]).
 pub(super) fn own_windows_of(own: &OwnWindowIds) -> OwnWindows {
-    #[cfg(all(target_os = "macos", hex_capture))]
-    sync_screenshot_pin_windows();
     OwnWindows {
         excluded: own.excluded(),
         always_excluded: Arc::clone(&ALWAYS_EXCLUDED),

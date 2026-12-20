@@ -59,6 +59,24 @@ fn recording_toggle_stops_a_clip_but_leaves_annotate_alone() {
 }
 
 #[test]
+#[cfg(all(target_os = "macos", hex_capture))]
+fn capture_history_refreshes_active_recordings_and_replay() {
+    let snapshot = || *OWN_WINDOWS.lock().unwrap();
+    let active = own_windows_of(&snapshot());
+    for id in [Some(0), Some(42), Some(43), None] {
+        set_history_window(id);
+        let expected = id.filter(|&n| n != 0);
+        assert_eq!(history_window(), expected);
+        let replay = snapshot().excluded();
+        let recording = active.always_excluded.lock().unwrap();
+        for n in [42, 43] {
+            assert_eq!(recording.contains(&n), expected == Some(n));
+            assert_eq!(replay.contains(&n), expected == Some(n));
+        }
+    }
+}
+
+#[test]
 fn pinned_windows_replace_and_clear_always_excluded_ids() {
     use super::own_windows::set_excluded;
     let list = Mutex::new(Vec::new());
