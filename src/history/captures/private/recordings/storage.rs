@@ -292,6 +292,21 @@ pub(super) fn write_new_owner_file(path: &Path, bytes: &[u8]) -> io::Result<()> 
     file.sync_all()
 }
 
+fn validate_file_layout(
+    files: impl IntoIterator<Item = (RecordingSourceKind, i64)>,
+) -> Result<(), &'static str> {
+    let mut visuals = HashSet::new();
+    for (kind, offset_ms) in files {
+        if !kind.valid_offset(offset_ms) {
+            return Err("private recording sources have an invalid visual offset");
+        }
+        if kind.is_singleton() && !visuals.insert(kind) {
+            return Err("private recording sources allow one clean, camera, and effects file");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_draft(draft: &RecordingSourceDraft) -> io::Result<()> {
     let invalid = |message: &'static str| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     if draft.capture_id.trim().is_empty() || draft.capture_id.len() > MAX_CAPTURE_ID_BYTES {
@@ -303,7 +318,8 @@ pub(super) fn validate_draft(draft: &RecordingSourceDraft) -> io::Result<()> {
     if draft.files.is_empty() || draft.files.len() > MAX_FILES {
         return invalid("private recording sources have an invalid file count");
     }
-    Ok(())
+    validate_file_layout(draft.files.iter().map(|file| (file.kind, file.offset_ms)))
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))
 }
 
 pub(super) fn valid_entry(entry: &RecordingEntry) -> bool {
@@ -314,6 +330,7 @@ pub(super) fn valid_entry(entry: &RecordingEntry) -> bool {
         || entry.history_key.len() > MAX_CAPTURE_ID_BYTES
         || entry.files.is_empty()
         || entry.files.len() > MAX_FILES
+        || validate_file_layout(entry.files.iter().map(|file| (file.kind, file.offset_ms))).is_err()
     {
         return false;
     }

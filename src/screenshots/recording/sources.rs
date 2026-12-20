@@ -1,5 +1,8 @@
-//! Private ownership of raw recording sources (microphone and system audio)
-//! with their movie-relative offsets.
+//! Private ownership of raw recording sources: microphone/system audio with
+//! their signed movie-relative offsets, plus separate visual assets (clean
+//! video, camera, sanitized effects) under the same lease/archive entry.
+//! `Sources::files()` and its `files` field stay audio-only for existing
+//! editor/mux consumers; visual consumers use `Sources::visual()`.
 //!
 //! Sources exist only:
 //! - while effective private history retains a durable recording-history row,
@@ -20,18 +23,46 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::history::captures::{
-    RecordingIdentity, RecordingOpenedSource, RecordingSourceAccess, RecordingSourceDraft,
-    RecordingSourceInput, RecordingSourceKind,
+    RecordingIdentity, RecordingSourceAccess, RecordingSourceDraft, RecordingSourceInput,
+    RecordingSourceKind,
 };
 
 use super::super::artifact::{ArtifactId, ArtifactKind, FileLease, TempStore};
 use super::super::save;
+
+mod visual;
+pub(crate) use visual::{ValidatedVisuals, VisualKind, VisualSourceFile, VisualSources};
+
+/// Result of validating `effects.json` once: the clean movie's host clock
+/// origin is kept even when the timeline has no visual events to bake, so
+/// audio offset calculation never reparses the timeline.
+#[derive(Clone, Debug)]
+pub(crate) struct ValidatedEffects {
+    pub(crate) clean_start_ns: u64,
+    pub(crate) visuals: Option<ValidatedVisuals>,
+}
 
 /// Which raw audio track a source file contains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SourceKind {
     Mic,
     System,
+}
+
+impl SourceKind {
+    fn stem(self) -> &'static str {
+        match self {
+            Self::Mic => "mic",
+            Self::System => "system",
+        }
+    }
+
+    fn default_extension(self) -> &'static str {
+        match self {
+            Self::Mic => "wav",
+            Self::System => "m4a",
+        }
+    }
 }
 
 /// One privately owned recording source and its signed movie-relative offset
@@ -43,11 +74,48 @@ pub(crate) struct SourceFile {
     pub(crate) offset_ms: i64,
 }
 
+/// English key for the localized finish-failure toast (`desktop::i18n::tr`).
+pub(crate) const FINISH_FAILURE_NOTICE: &str = "Could not finish the recording";
+
+/// Audio and visual sources forwarded together from recording delivery.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MovieSources {
+    pub(crate) audio: Vec<SourceFile>,
+    pub(crate) visuals: VisualSources,
+    /// True for a recording HUD bundle; failed writes show the existing
+    /// finish-failure toast even after the HUD has closed.
+    pub(crate) notify_failure: bool,
+}
+
+/// Conversion for delivery: legacy callers pass only `Option<Vec<SourceFile>>`,
+/// while recording delivery passes audio and visual sources together.
+pub(crate) trait MovieSourceInputs {
+    fn into_movie_sources(self) -> MovieSources;
+}
+
+impl MovieSourceInputs for Option<Vec<SourceFile>> {
+    fn into_movie_sources(self) -> MovieSources {
+        MovieSources {
+            audio: self.unwrap_or_default(),
+            visuals: VisualSources::default(),
+            notify_failure: false,
+        }
+    }
+}
+
+impl MovieSourceInputs for MovieSources {
+    fn into_movie_sources(self) -> MovieSources {
+        self
+    }
+}
+
 /// Sources together with the lease that keeps their private files alive.
 /// Clone the returned `Arc<Sources>` into editor/export work; dropping the
-/// last copy releases a temporary source lease immediately.
+/// last copy releases a temporary source lease immediately. `files` and
+/// `files()` contain audio only; visual assets live in `VisualSources`.
 pub(crate) struct Sources {
     pub(crate) files: Vec<SourceFile>,
+    visual: VisualSources,
     _owner: SourceOwner,
 }
 
@@ -56,18 +124,48 @@ impl Sources {
         &self.files
     }
 
+    /// The recording editor/compositor reads visual layers through this,
+    /// using [`VisualSources::file`] or [`VisualSources::validated`].
+    pub(crate) fn visual(&self) -> &VisualSources {
+        &self.visual
+    }
+
     fn from_archive(access: RecordingSourceAccess) -> Self {
         let RecordingSourceAccess { files, lease } = access;
-        let files = files
-            .into_iter()
-            .map(|file: RecordingOpenedSource| SourceFile {
-                file: file.path,
-                kind: source_kind(file.kind),
-                offset_ms: file.offset_ms,
-            })
-            .collect();
+        let mut audio = Vec::new();
+        let mut visual = Vec::new();
+        for file in files {
+            match file.kind {
+                RecordingSourceKind::Mic => audio.push(SourceFile {
+                    file: file.path,
+                    kind: SourceKind::Mic,
+                    offset_ms: file.offset_ms,
+                }),
+                RecordingSourceKind::System => audio.push(SourceFile {
+                    file: file.path,
+                    kind: SourceKind::System,
+                    offset_ms: file.offset_ms,
+                }),
+                RecordingSourceKind::Clean => visual.push(VisualSourceFile {
+                    file: file.path,
+                    kind: VisualKind::Clean,
+                    offset_ms: file.offset_ms,
+                }),
+                RecordingSourceKind::Camera => visual.push(VisualSourceFile {
+                    file: file.path,
+                    kind: VisualKind::Camera,
+                    offset_ms: file.offset_ms,
+                }),
+                RecordingSourceKind::Effects => visual.push(VisualSourceFile {
+                    file: file.path,
+                    kind: VisualKind::Effects,
+                    offset_ms: file.offset_ms,
+                }),
+            }
+        }
         Self {
-            files,
+            files: audio,
+            visual: VisualSources::from_files(visual),
             _owner: SourceOwner::Archived { _lease: lease },
         }
     }
@@ -141,11 +239,12 @@ pub(crate) fn lookup_registered(movie: &Path) -> Option<Arc<Sources>> {
     registered(identity)
 }
 
-/// Preserves extracted sources for a delivered movie. Only a durable legacy
-/// recording-history receipt (`history_key`) may archive an owner-only copy;
-/// temporary/other movies never leave private audio in the archive. An
-/// independent temporary source lease is created only for a live Quick Access
-/// card or editor (`live`), even when the movie backing is a durable export.
+/// Preserves extracted audio sources for a delivered movie. Only a durable
+/// legacy recording-history receipt (`history_key`) may archive an owner-only
+/// copy; temporary/other movies never leave private sources in the archive.
+/// An independent temporary source lease is created only for a live Quick
+/// Access card or editor (`live`), even when the movie backing is a durable
+/// export.
 #[expect(
     clippy::too_many_arguments,
     reason = "delivery handoff carries the movie, optional durable-history link, and live lease context"
@@ -160,8 +259,49 @@ pub(crate) fn preserve(
     history_key: Option<&str>,
     archive: impl FnOnce(RecordingSourceDraft) -> anyhow::Result<Option<RecordingSourceAccess>>,
 ) -> Preserved {
-    if inputs.is_empty() || (history_key.is_none() && !live) {
+    preserve_with_visuals(
+        temp,
+        capture_id,
+        at_ms,
+        movie,
+        inputs,
+        &[],
+        live,
+        history_key,
+        archive,
+    )
+}
+
+/// Preserves audio and visual sources together in one existing archive/temp
+/// entry. Visual kinds share the per-entry file/byte limits and lease.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "delivery handoff carries audio and visual layers beside the movie and retention context"
+)]
+pub(crate) fn preserve_with_visuals(
+    temp: Option<&TempStore>,
+    capture_id: &str,
+    at_ms: u64,
+    movie: &Path,
+    inputs: &[SourceFile],
+    visuals: &[VisualSourceFile],
+    live: bool,
+    history_key: Option<&str>,
+    archive: impl FnOnce(RecordingSourceDraft) -> anyhow::Result<Option<RecordingSourceAccess>>,
+) -> Preserved {
+    if (inputs.is_empty() && visuals.is_empty()) || (history_key.is_none() && !live) {
         return Preserved::none();
+    }
+    if let Err(error) = visual::validate_inputs(inputs.len(), visuals) {
+        tracing::warn!(
+            code = "recording_sources_invalid",
+            %error,
+            "refused invalid private recording sources"
+        );
+        return Preserved {
+            sources: None,
+            failed: true,
+        };
     }
     let Some(identity) = RecordingIdentity::read(movie) else {
         tracing::warn!(
@@ -175,19 +315,25 @@ pub(crate) fn preserve(
     };
     let mut failed = false;
     if let Some(history_key) = history_key {
+        let files = inputs
+            .iter()
+            .map(|source| RecordingSourceInput {
+                path: source.file.clone(),
+                kind: storage_kind(source.kind),
+                offset_ms: source.offset_ms,
+            })
+            .chain(visuals.iter().map(|source| RecordingSourceInput {
+                path: source.file.clone(),
+                kind: source.kind.storage_kind(),
+                offset_ms: source.offset_ms,
+            }))
+            .collect();
         let draft = RecordingSourceDraft {
             capture_id: capture_id.to_owned(),
             history_key: history_key.to_owned(),
             at_ms,
             movie: identity,
-            files: inputs
-                .iter()
-                .map(|source| RecordingSourceInput {
-                    path: source.file.clone(),
-                    kind: storage_kind(source.kind),
-                    offset_ms: source.offset_ms,
-                })
-                .collect(),
+            files,
         };
         match archive(draft) {
             Ok(Some(access)) => {
@@ -214,10 +360,11 @@ pub(crate) fn preserve(
             failed,
         };
     }
-    match lease_temp(temp, inputs) {
-        Ok((files, lease)) => {
+    match lease_temp(temp, inputs, visuals) {
+        Ok((files, stored_visuals, lease)) => {
             let sources = Arc::new(Sources {
                 files,
+                visual: VisualSources::from_files(stored_visuals),
                 _owner: SourceOwner::Temporary { _lease: lease },
             });
             Preserved {
@@ -272,14 +419,21 @@ fn registered(identity: RecordingIdentity) -> Option<Arc<Sources>> {
 fn lease_temp(
     temp: Option<&TempStore>,
     inputs: &[SourceFile],
-) -> anyhow::Result<(Vec<SourceFile>, FileLease)> {
+    visuals: &[VisualSourceFile],
+) -> anyhow::Result<(Vec<SourceFile>, Vec<VisualSourceFile>, FileLease)> {
     let temp = temp.ok_or_else(|| anyhow::anyhow!("no private screenshot folder is available"))?;
     let id = ArtifactId::generate(ArtifactKind::Recording);
     let reservation = temp.reserve(&id)?;
     let mut stored = Vec::with_capacity(inputs.len());
-    let mut manifest = Vec::with_capacity(inputs.len());
+    let mut stored_visuals = Vec::with_capacity(visuals.len());
+    let mut manifest = Vec::with_capacity(inputs.len() + visuals.len());
     for (index, input) in inputs.iter().enumerate() {
-        let name = stored_name(index, input.kind, &input.file);
+        let name = stored_name(
+            index,
+            input.kind.stem(),
+            input.kind.default_extension(),
+            &input.file,
+        );
         let destination = reservation.path(&name)?;
         copy_owner_file(&input.file, &destination)?;
         stored.push(SourceFile {
@@ -287,14 +441,24 @@ fn lease_temp(
             kind: input.kind,
             offset_ms: input.offset_ms,
         });
-        manifest.push(serde_json::json!({
-            "name": name,
-            "kind": match input.kind {
-                SourceKind::Mic => "mic",
-                SourceKind::System => "system",
-            },
-            "offset_ms": input.offset_ms,
-        }));
+        manifest.push(manifest_entry(&name, input.kind.stem(), input.offset_ms));
+    }
+    for (offset, input) in visuals.iter().enumerate() {
+        let index = inputs.len() + offset;
+        let name = stored_name(
+            index,
+            input.kind.stem(),
+            input.kind.default_extension(),
+            &input.file,
+        );
+        let destination = reservation.path(&name)?;
+        copy_owner_file(&input.file, &destination)?;
+        stored_visuals.push(VisualSourceFile {
+            file: destination,
+            kind: input.kind,
+            offset_ms: input.offset_ms,
+        });
+        manifest.push(manifest_entry(&name, input.kind.stem(), input.offset_ms));
     }
     let manifest_name = "sources.json";
     let manifest_path = reservation.path(manifest_name)?;
@@ -305,7 +469,15 @@ fn lease_temp(
     save::write_private(&manifest_path, &bytes, false)?;
     let (_manifest_file, lease) =
         reservation.finish(temp, ArtifactKind::Recording, manifest_name)?;
-    Ok((stored, lease))
+    Ok((stored, stored_visuals, lease))
+}
+
+fn manifest_entry(name: &str, kind: &str, offset_ms: i64) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "kind": kind,
+        "offset_ms": offset_ms,
+    })
 }
 
 fn copy_owner_file(source: &Path, destination: &Path) -> io::Result<()> {
@@ -330,7 +502,7 @@ fn copy_owner_file(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn stored_name(index: usize, kind: SourceKind, source: &Path) -> String {
+fn stored_name(index: usize, stem: &str, default_extension: &str, source: &Path) -> String {
     let extension = source
         .extension()
         .and_then(|extension| extension.to_str())
@@ -340,14 +512,7 @@ fn stored_name(index: usize, kind: SourceKind, source: &Path) -> String {
                 && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
         .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| match kind {
-            SourceKind::Mic => "wav".to_owned(),
-            SourceKind::System => "m4a".to_owned(),
-        });
-    let stem = match kind {
-        SourceKind::Mic => "mic",
-        SourceKind::System => "system",
-    };
+        .unwrap_or_else(|| default_extension.to_owned());
     format!("{stem}-{index}.{extension}")
 }
 
@@ -358,84 +523,216 @@ fn storage_kind(kind: SourceKind) -> RecordingSourceKind {
     }
 }
 
-fn source_kind(kind: RecordingSourceKind) -> SourceKind {
-    match kind {
-        RecordingSourceKind::Mic => SourceKind::Mic,
-        RecordingSourceKind::System => SourceKind::System,
-    }
-}
-
 /// The sound a recording kept, in mux order, with movie-relative offsets:
-/// preferred non-silent microphone audio (native `mic.wav`, else the
-/// manifest's microphone WAV), then each non-silent system-audio file named by
-/// `capture.json`. Kept in staging until delivery hands copies off privately.
-pub(super) fn from_bundle(bundle: &Path) -> Vec<SourceFile> {
-    from_bundle_with(bundle, computer_audio_heard)
+/// preferred non-silent microphone audio (native `mic.wav`, the manifest's
+/// microphone WAV, or a recording HUD bundle's `mic.wav` when no annotation
+/// microphone is kept), then each non-silent legacy system-audio file named by
+/// `capture.json`, or a recording HUD bundle's single padded stereo
+/// `system.wav` anchored at the capture start when no legacy system file is
+/// listed. HUD sidecar discovery accepts only `mic.wav` for the mic and
+/// `system.wav` for the system channel, and only in a HUD bundle carrying
+/// `effects.json` or `hud_audio.json`. Their signed offset prefers the HUD
+/// sidecar anchor against the validated timeline's clean start (or the
+/// capture video start), falling back to the existing annotation offset.
+/// Kept in staging until delivery hands copies off privately.
+pub(super) fn from_bundle(bundle: &Path, clean_start_ns: Option<u64>) -> Vec<SourceFile> {
+    from_bundle_impl(bundle, clean_start_ns, computer_audio_heard, heard)
 }
 
 /// [`from_bundle`] with a test seam for whether computer audio holds sound.
+#[cfg(test)]
 pub(super) fn from_bundle_with(
     bundle: &Path,
     computer_heard: impl Fn(&Path) -> bool,
+) -> Vec<SourceFile> {
+    from_bundle_impl(bundle, None, &computer_heard, &computer_heard)
+}
+
+/// [`from_bundle_with`] carrying the clean movie start already validated from
+/// `effects.json`, so HUD tracks keep their signed host-clock offset without
+/// parsing the timeline again.
+#[cfg(test)]
+pub(super) fn from_bundle_with_clean_start(
+    bundle: &Path,
+    clean_start_ns: Option<u64>,
+    computer_heard: impl Fn(&Path) -> bool,
+) -> Vec<SourceFile> {
+    from_bundle_impl(bundle, clean_start_ns, &computer_heard, &computer_heard)
+}
+
+fn from_bundle_impl(
+    bundle: &Path,
+    clean_start_ns: Option<u64>,
+    computer_heard: impl Fn(&Path) -> bool,
+    system_wav_heard: impl Fn(&Path) -> bool,
 ) -> Vec<SourceFile> {
     let read = |name: &str| -> Option<serde_json::Value> {
         serde_json::from_slice(&fs::read(bundle.join(name)).ok()?).ok()
     };
     let mut sound = Vec::new();
-    let mic = scrawl_capture::bundle::read_manifest(bundle)
-        .ok()
-        .and_then(|m| Some((m.audio?, m.video_offset_ms as i64)))
-        .or_else(|| {
-            if bundle.join(scrawl_capture::bundle::MANIFEST).exists() {
-                return None;
-            }
-            let scrawl = read("scrawl.json")?;
-            let name = scrawl["audio"].as_str()?.to_owned();
-            (!name.is_empty()
-                && Path::new(&name)
-                    .components()
-                    .all(|p| matches!(p, std::path::Component::Normal(_))))
-            .then(|| (name, scrawl["videoOffsetMs"].as_i64().unwrap_or(0)))
-        });
-    if let Some((name, offset)) = mic {
-        let native_mic = bundle.join("mic.wav");
-        let file = if native_mic.is_file() && heard(&native_mic) {
-            Some(native_mic)
-        } else {
-            let fallback = bundle.join(name);
-            heard(&fallback).then_some(fallback)
-        };
-        if let Some(file) = file {
-            sound.push(SourceFile {
-                file,
-                kind: SourceKind::Mic,
-                offset_ms: -offset,
+    let annotation = scrawl_capture::bundle::read_manifest(bundle).ok();
+    let legacy = if bundle.join(scrawl_capture::bundle::MANIFEST).exists() {
+        None
+    } else {
+        read("scrawl.json")
+    };
+    let capture = read("capture.json");
+    let hud_audio_present = is_regular_file(&bundle.join("hud_audio.json"));
+    let hud_audio = if hud_audio_present {
+        read("hud_audio.json").filter(|manifest| {
+            manifest["version"].as_u64() == Some(1) && manifest["files"].is_array()
+        })
+    } else {
+        None
+    };
+    let hud_effects = is_regular_file(&bundle.join("effects.json"));
+    let hud_bundle = hud_audio_present || hud_effects;
+    let hud_track = |kind: &str, expected: &str| -> Option<PathBuf> {
+        if hud_audio_present {
+            let manifest = hud_audio.as_ref()?;
+            let listed = manifest["files"].as_array()?.iter().any(|entry| {
+                entry["kind"].as_str() == Some(kind) && entry["name"].as_str() == Some(expected)
             });
+            listed.then(|| bundle.join(expected))
+        } else if hud_effects {
+            Some(bundle.join(expected))
+        } else {
+            None
         }
-    }
-    if let Some(manifest) = read("capture.json")
-        && let Some(video) = manifest["sources"][0]["start_ns"].as_i64()
-        && let Some(files) = manifest["files"].as_array()
+    };
+    let video_offset = annotation
+        .as_ref()
+        .map(|manifest| manifest.video_offset_ms as i64)
+        .or_else(|| {
+            legacy
+                .as_ref()
+                .and_then(|scrawl| scrawl["videoOffsetMs"].as_i64())
+        })
+        .unwrap_or(0);
+    let hud_clean_start_ns =
+        clean_start_ns.or_else(|| capture.as_ref().and_then(recording_video_start_ns));
+    let hud_offset_ms = hud_audio
+        .as_ref()
+        .and_then(|manifest| manifest["anchor_ns"].as_u64())
+        .zip(hud_clean_start_ns)
+        .map(|(anchor_ns, clean_start_ns)| signed_offset_ms(anchor_ns, clean_start_ns))
+        .unwrap_or_else(|| video_offset.saturating_neg());
+
+    let mut mic_added = false;
+    if hud_bundle
+        && let Some(file) = hud_track("mic", "mic.wav")
+        && is_regular_file(&file)
+        && heard(&file)
     {
-        for entry in files {
-            if entry["kind"]["type"] == "system_audio"
-                && let (Some(name), Some(start)) =
-                    (entry["name"].as_str(), entry["start_ns"].as_i64())
-            {
-                let file = bundle.join(name);
-                if !computer_heard(&file) {
-                    tracing::info!("left the computer's silent audio out of the recording");
-                    continue;
-                }
+        sound.push(SourceFile {
+            file,
+            kind: SourceKind::Mic,
+            offset_ms: hud_offset_ms,
+        });
+        mic_added = true;
+    }
+    if !mic_added {
+        let mic = annotation
+            .as_ref()
+            .and_then(|manifest| {
+                manifest
+                    .audio
+                    .as_ref()
+                    .map(|name| (name.clone(), video_offset))
+            })
+            .or_else(|| {
+                let scrawl = legacy.as_ref()?;
+                let name = scrawl["audio"].as_str()?.to_owned();
+                safe_bundle_name(&name)
+                    .then(|| (name, scrawl["videoOffsetMs"].as_i64().unwrap_or(0)))
+            });
+        if let Some((name, offset)) = mic {
+            let native_mic = bundle.join("mic.wav");
+            let file = if !hud_bundle && native_mic.is_file() && heard(&native_mic) {
+                Some(native_mic)
+            } else if hud_bundle && name == "mic.wav" {
+                None
+            } else {
+                let fallback = bundle.join(name);
+                heard(&fallback).then_some(fallback)
+            };
+            if let Some(file) = file {
                 sound.push(SourceFile {
                     file,
-                    kind: SourceKind::System,
-                    offset_ms: (start - video) / 1_000_000,
+                    kind: SourceKind::Mic,
+                    offset_ms: -offset,
                 });
             }
         }
     }
+    let mut has_legacy_system = false;
+    if let Some(manifest) = capture.as_ref()
+        && let Some(files) = manifest["files"].as_array()
+    {
+        let video = manifest["sources"][0]["start_ns"].as_i64();
+        for entry in files {
+            if entry["kind"]["type"] != "system_audio" {
+                continue;
+            }
+            has_legacy_system = true;
+            let (Some(name), Some(start), Some(video)) =
+                (entry["name"].as_str(), entry["start_ns"].as_i64(), video)
+            else {
+                continue;
+            };
+            let file = bundle.join(name);
+            if !computer_heard(&file) {
+                tracing::info!("left the computer's silent audio out of the recording");
+                continue;
+            }
+            sound.push(SourceFile {
+                file,
+                kind: SourceKind::System,
+                offset_ms: (start - video) / 1_000_000,
+            });
+        }
+    }
+    if !has_legacy_system
+        && hud_bundle
+        && let Some(system) = hud_track("system", "system.wav")
+        && is_regular_file(&system)
+        && system_wav_heard(&system)
+    {
+        sound.push(SourceFile {
+            file: system,
+            kind: SourceKind::System,
+            offset_ms: hud_offset_ms,
+        });
+    }
     sound
+}
+
+fn recording_video_start_ns(manifest: &serde_json::Value) -> Option<u64> {
+    manifest["sources"][0]["start_ns"].as_u64().or_else(|| {
+        manifest["files"].as_array()?.iter().find_map(|entry| {
+            if entry["name"].as_str() == Some("recording.mp4") {
+                entry["start_ns"].as_u64()
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn signed_offset_ms(start_ns: u64, origin_ns: u64) -> i64 {
+    let millis = (i128::from(start_ns) - i128::from(origin_ns)) / 1_000_000;
+    i64::try_from(millis).unwrap_or(if millis < 0 { i64::MIN } else { i64::MAX })
+}
+
+fn safe_bundle_name(name: &str) -> bool {
+    !name.is_empty()
+        && Path::new(name)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
 }
 
 /// Whether a 16-bit WAV holds anything but silence: a capture with no
@@ -512,6 +809,231 @@ mod tests {
             ],
             movie,
         )
+    }
+
+    fn visual_inputs(base: &Path) -> Vec<VisualSourceFile> {
+        let clean = base.join("clean.mp4");
+        fs::write(&clean, b"clean-data").unwrap();
+        let camera = base.join("camera.mov");
+        fs::write(&camera, b"camera-data").unwrap();
+        let effects = base.join("effects.json");
+        fs::write(&effects, b"effects-data").unwrap();
+        vec![
+            VisualSourceFile {
+                file: clean,
+                kind: VisualKind::Clean,
+                offset_ms: 0,
+            },
+            VisualSourceFile {
+                file: camera,
+                kind: VisualKind::Camera,
+                offset_ms: -45,
+            },
+            VisualSourceFile {
+                file: effects,
+                kind: VisualKind::Effects,
+                offset_ms: 0,
+            },
+        ]
+    }
+
+    #[test]
+    fn visual_sources_share_the_temp_lease_without_entering_audio_files() {
+        let base = base("visual-temp");
+        let store = TempStore::open(base.join("private")).unwrap();
+        let (audio, movie) = source_inputs(&base);
+        let visuals = visual_inputs(&base);
+        let outcome = preserve_with_visuals(
+            Some(&store),
+            "rec-visual-1",
+            10,
+            &movie,
+            &audio,
+            &visuals,
+            true,
+            None,
+            |_| panic!("no archive without durable history"),
+        );
+        assert!(!outcome.failed);
+        let sources = outcome.sources.expect("temporary source lease");
+        assert_eq!(sources.files.len(), 2);
+        assert!(
+            sources
+                .files()
+                .iter()
+                .all(|file| matches!(file.kind, SourceKind::Mic | SourceKind::System))
+        );
+        assert_eq!(sources.files[0].offset_ms, -140);
+        assert_eq!(sources.files[1].offset_ms, 25);
+        let stored = sources.visual().files();
+        assert_eq!(stored.len(), 3);
+        assert_eq!(
+            stored.iter().map(|file| file.kind).collect::<Vec<_>>(),
+            [VisualKind::Clean, VisualKind::Camera, VisualKind::Effects]
+        );
+        assert_eq!(
+            stored.iter().map(|file| file.offset_ms).collect::<Vec<_>>(),
+            [0, -45, 0]
+        );
+        assert_eq!(fs::read(&stored[0].file).unwrap(), b"clean-data");
+        assert_eq!(fs::read(&stored[1].file).unwrap(), b"camera-data");
+        assert_eq!(fs::read(&stored[2].file).unwrap(), b"effects-data");
+        assert!(stored.iter().all(|file| file.file.is_file()));
+        let directory = stored[0].file.parent().unwrap().to_path_buf();
+        assert!(
+            sources
+                .files
+                .iter()
+                .all(|file| file.file.parent() == Some(directory.as_path()))
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("sources.json")).unwrap()).unwrap();
+        let manifest_files = manifest["files"].as_array().unwrap();
+        assert_eq!(manifest_files.len(), 5);
+        assert_eq!(
+            manifest_files
+                .iter()
+                .map(|entry| entry["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["mic", "system", "clean", "camera", "effects"]
+        );
+        let found = lookup_registered(&movie).expect("registered by movie identity");
+        assert!(Arc::ptr_eq(&sources, &found));
+        assert_eq!(found.visual().files().len(), 3);
+        drop(found);
+        drop(sources);
+        assert!(!directory.exists());
+        assert!(movie.is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn invalid_visual_sources_are_rejected_before_any_copy_or_archive() {
+        let base = base("visual-invalid");
+        let store = TempStore::open(base.join("private")).unwrap();
+        let (audio, movie) = source_inputs(&base);
+
+        let mut duplicate = visual_inputs(&base);
+        let extra = base.join("clean-2.mp4");
+        fs::write(&extra, b"clean-again").unwrap();
+        duplicate.push(VisualSourceFile {
+            file: extra,
+            kind: VisualKind::Clean,
+            offset_ms: 0,
+        });
+        let outcome = preserve_with_visuals(
+            Some(&store),
+            "rec-visual-dup",
+            10,
+            &movie,
+            &audio,
+            &duplicate,
+            true,
+            None,
+            |_| panic!("invalid visuals must not archive"),
+        );
+        assert!(outcome.failed);
+        assert!(outcome.sources.is_none());
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(), 0);
+
+        let mut bad_offset = visual_inputs(&base);
+        bad_offset[0].offset_ms = 1;
+        let outcome = preserve_with_visuals(
+            Some(&store),
+            "rec-visual-offset",
+            10,
+            &movie,
+            &audio,
+            &bad_offset,
+            true,
+            None,
+            |_| panic!("invalid visuals must not archive"),
+        );
+        assert!(outcome.failed);
+        assert!(outcome.sources.is_none());
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(), 0);
+
+        let mut too_many = audio.clone();
+        too_many.resize(14, audio[0].clone());
+        let visuals = visual_inputs(&base);
+        let outcome = preserve_with_visuals(
+            Some(&store),
+            "rec-visual-cap",
+            10,
+            &movie,
+            &too_many,
+            &visuals,
+            true,
+            None,
+            |_| panic!("over-cap inputs must not archive"),
+        );
+        assert!(outcome.failed);
+        assert!(outcome.sources.is_none());
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(), 0);
+        assert!(lookup_registered(&movie).is_none());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn visual_sources_archive_with_audio_and_keep_lease_after_clear() {
+        use crate::history::captures::{ArchiveRetention, RecordingSourceStore};
+
+        let base = base("visual-archive");
+        let temp_store = TempStore::open(base.join("private")).unwrap();
+        let (audio, movie) = source_inputs(&base);
+        let visuals = visual_inputs(&base);
+        let archive = std::cell::RefCell::new(RecordingSourceStore::open(base.join("archive")));
+        let outcome = preserve_with_visuals(
+            Some(&temp_store),
+            "rec-visual-archive",
+            10,
+            &movie,
+            &audio,
+            &visuals,
+            true,
+            Some("legacy-rec-visual-archive"),
+            |draft| {
+                assert_eq!(draft.files.len(), 5);
+                archive
+                    .borrow_mut()
+                    .put(draft, 10, ArchiveRetention::Week)
+                    .map(Some)
+                    .map_err(anyhow::Error::from)
+            },
+        );
+        assert!(!outcome.failed);
+        assert_eq!(fs::read_dir(temp_store.root()).unwrap().count(), 0);
+        let sources = outcome.sources.expect("archive-owned sources");
+        assert_eq!(sources.files.len(), 2);
+        assert!(sources.files.iter().all(|file| file.file.is_file()));
+        let stored = sources.visual().files();
+        assert_eq!(stored.len(), 3);
+        let files: Vec<_> = sources
+            .files
+            .iter()
+            .map(|file| file.file.clone())
+            .chain(stored.iter().map(|file| file.file.clone()))
+            .collect();
+        assert!(files.iter().all(|file| file.is_file()));
+        assert!(lookup_registered(&movie).is_some());
+        assert_eq!(archive.borrow_mut().clear_all().unwrap(), 1);
+        assert!(
+            files.iter().all(|file| file.is_file()),
+            "active reader lease keeps archive visual and audio files alive"
+        );
+        assert!(
+            archive
+                .borrow()
+                .open_by_identity(RecordingIdentity::read(&movie).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        drop(sources);
+        assert!(files.iter().all(|file| !file.exists()));
+        assert!(movie.is_file());
+        assert!(audio.iter().all(|file| file.file.is_file()));
+        assert!(visuals.iter().all(|file| file.file.is_file()));
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

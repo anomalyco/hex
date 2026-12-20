@@ -175,11 +175,12 @@ impl super::ScreenshotSettings {
     }
 
     /// Options only macOS's capture backend honors: encoding, system audio,
-    /// capture kind, quick-access cards and the video editor. Windows and
-    /// Linux use their fixed backend output and save directly to `folder`,
-    /// so read these defaults at capture time while keeping saved values on
-    /// disk. The explicit save-file choice is preserved: an imported Save off
-    /// preference must never turn into a silent save.
+    /// capture kind, quick-access cards, the video editor and the recording
+    /// HUD's tile visibility. Windows and Linux use their fixed backend output
+    /// and save directly to `folder`, so read these defaults at capture time
+    /// while keeping saved values on disk. The explicit save-file choice is
+    /// preserved: an imported Save off preference must never turn into a
+    /// silent save.
     pub(super) fn restore_unsupported_recording_defaults(&self) -> Self {
         if cfg!(target_os = "macos") {
             return self.clone();
@@ -197,6 +198,8 @@ impl super::ScreenshotSettings {
         settings.export_size = defaults.export_size;
         settings.export_folder = defaults.export_folder;
         settings.record_open_editor = defaults.record_open_editor;
+        settings.show_clicks = defaults.show_clicks;
+        settings.show_shortcuts = defaults.show_shortcuts;
         settings.record_microphone = if self
             .record_microphone
             .trim()

@@ -462,6 +462,7 @@ impl Controller {
                 capture: sealed,
                 audio: Some(RecordedAudio::default()),
                 look,
+                hud_finish: None,
             };
             match jobs.try_send(job) {
                 Ok(()) => {
@@ -625,6 +626,7 @@ impl Controller {
             capture: sealed,
             audio: Some(recorded),
             look,
+            hud_finish: None,
         };
         match jobs.try_send(job) {
             Ok(()) => {

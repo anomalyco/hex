@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::artifact::{self, ArtifactId, ArtifactKind, FileLease};
-use super::super::recording::sources::{self, SourceFile};
+use super::super::recording::sources::{self, FINISH_FAILURE_NOTICE, MovieSourceInputs};
 use super::super::{THUMB_PX, clear_save_error, record_save_error, save, sharp, shrink};
 use super::types::{
     ArchiveRecord, CardEvent, DeliveryAction, DeliveryReport, DestinationChoice, LegacyRecord,
@@ -343,19 +343,27 @@ pub(crate) fn deliver_movie(
     plan: MoviePlan,
     folder: &Path,
     words: Vec<Word>,
-    source_inputs: Option<Vec<SourceFile>>,
+    source_inputs: impl MovieSourceInputs,
     write_movie: impl FnOnce(&Path) -> anyhow::Result<MovieWrite>,
     poster: impl FnOnce(&Path) -> anyhow::Result<MoviePoster>,
 ) -> anyhow::Result<DeliveryReport> {
     anyhow::ensure!(plan.any_action(), "no recording output is enabled");
+    let movie_sources = source_inputs.into_movie_sources();
+    let notify_failure = movie_sources.notify_failure;
     let id = ArtifactId::generate(ArtifactKind::Recording);
     let temp = runtime
         .temp
-        .ok_or_else(|| anyhow::anyhow!("no private screenshot folder is available"))?;
-    let reservation = temp.reserve(&id)?;
+        .ok_or_else(|| anyhow::anyhow!("no private screenshot folder is available"))
+        .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+    let reservation = temp
+        .reserve(&id)
+        .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
     let file_name = save::recording_name(save::Stamp::now());
-    let temp_path = reservation.path(&file_name)?;
-    let write = write_movie(&temp_path)?;
+    let temp_path = reservation
+        .path(&file_name)
+        .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+    let write =
+        write_movie(&temp_path).inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
     if write.mux_failed {
         runtime.presenter.error_tone();
         tracing::warn!(
@@ -363,7 +371,9 @@ pub(crate) fn deliver_movie(
             "could not mix the recording's sound in; the recording is silent"
         );
     }
-    let (temp_file, temp_lease) = reservation.finish(temp, ArtifactKind::Recording, &file_name)?;
+    let (temp_file, temp_lease) = reservation
+        .finish(temp, ArtifactKind::Recording, &file_name)
+        .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
     let mut report = DeliveryReport::new(id.clone(), ArtifactKind::Recording);
     report.mux_failed = write.mux_failed;
 
@@ -437,30 +447,46 @@ pub(crate) fn deliver_movie(
         None
     };
 
-    // Raw sources are retained only for a durable recording history row, or
-    // by an independent owner-only lease for a card/editor/export even when
-    // the movie backing is a durable user export. Clipboard holds know only
-    // the movie lease, so they cannot extend source lifetime.
+    // Raw audio and visual sources are retained only for a durable recording
+    // history row, or by an independent owner-only lease for a card/editor/
+    // export even when the movie backing is a durable user export. Clipboard
+    // holds know only the movie lease, so they cannot extend source lifetime.
     let live_sources = plan.open_editor || (plan.quick_access && poster.is_some());
     let history_key = legacy_receipt
         .as_ref()
         .map(|receipt| receipt.history_key.as_str());
-    let (recording_sources, source_handoff_failed) = match source_inputs.as_deref() {
-        Some(inputs) if !inputs.is_empty() => {
-            let preserved = sources::preserve(
-                runtime.temp,
-                id.as_str(),
-                now_ms(),
-                &backing_path,
-                inputs,
-                live_sources,
-                history_key,
-                |draft| runtime.history.archive_recording(draft),
-            );
+    let source_audio = movie_sources.audio.as_slice();
+    let source_visuals = movie_sources.visuals.files();
+    let (recording_sources, source_handoff_failed) =
+        if source_audio.is_empty() && source_visuals.is_empty() {
+            (None, false)
+        } else {
+            let preserved = if source_visuals.is_empty() {
+                sources::preserve(
+                    runtime.temp,
+                    id.as_str(),
+                    now_ms(),
+                    &backing_path,
+                    source_audio,
+                    live_sources,
+                    history_key,
+                    |draft| runtime.history.archive_recording(draft),
+                )
+            } else {
+                sources::preserve_with_visuals(
+                    runtime.temp,
+                    id.as_str(),
+                    now_ms(),
+                    &backing_path,
+                    source_audio,
+                    source_visuals,
+                    live_sources,
+                    history_key,
+                    |draft| runtime.history.archive_recording(draft),
+                )
+            };
             (preserved.sources, preserved.failed)
-        }
-        _ => (None, false),
-    };
+        };
     report.source_handoff_failed = source_handoff_failed;
 
     if plan.copy {
@@ -549,4 +575,10 @@ pub(crate) fn deliver_movie(
     report.backing = Some(backing_path);
     drop(backing_lease);
     Ok(report)
+}
+
+fn notify_failure_notice(runtime: &Runtime<'_>, notify: bool) {
+    if notify {
+        runtime.presenter.notice(FINISH_FAILURE_NOTICE);
+    }
 }

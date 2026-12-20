@@ -14,6 +14,8 @@ use super::{Dest, Editor, Out, Sessions, Shot};
 #[cfg(target_os = "macos")]
 mod movie;
 #[cfg(target_os = "macos")]
+pub(super) use movie::RemixScratch;
+#[cfg(target_os = "macos")]
 pub(crate) use movie::{MovieEdit, TrackEdit};
 
 /// What a sent shot says in the session.
@@ -425,6 +427,14 @@ struct Written {
 
 impl ClipExport {
     pub(super) fn new(clip: &super::Clip, shrink: Option<super::clip::Shrink>) -> Self {
+        Self::capture(clip, shrink, true)
+    }
+
+    fn capture(
+        clip: &super::Clip,
+        shrink: Option<super::clip::Shrink>,
+        include_sheet: bool,
+    ) -> Self {
         Self {
             movie: clip.movie.clone(),
             _guard: clip.guard.clone(),
@@ -433,7 +443,11 @@ impl ClipExport {
             length_ms: clip.trim[1] - clip.trim[0],
             saved_movies: clip.saved_movies.clone(),
             folder: None,
-            sheet: super::clip::sheet(&clip.sheet_frames()),
+            sheet: if include_sheet {
+                super::clip::sheet(&clip.sheet_frames())
+            } else {
+                None
+            },
             words: clip.words_in_trim(),
             #[cfg(target_os = "macos")]
             edits: None,
@@ -559,9 +573,10 @@ impl ClipExport {
             }
             Out::Send(dest) => {
                 let movie = self.sent_movie(progress)?;
-                let (w, h, rgba) = self
-                    .sheet
+                let rendered = self.rendered_sheet(&movie)?;
+                let (w, h, rgba) = rendered
                     .as_ref()
+                    .or(self.sheet.as_ref())
                     .ok_or_else(|| anyhow::anyhow!("the recording has no frames"))?;
                 let sheet = save::write(&scratch(), &encode(*w, *h, rgba, 1.0)?)?;
                 let text = clip_text(&self.words, &movie, self.length_ms);

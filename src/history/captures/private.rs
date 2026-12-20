@@ -22,11 +22,11 @@ mod store;
 
 type RecordingHistories = HashMap<String, PathBuf>;
 
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use recordings::RecordingSourceLease;
 pub(crate) use recordings::{
     RecordingIdentity, RecordingSourceAccess, RecordingSourceDraft, RecordingSourceStore,
 };
-#[cfg(all(target_os = "macos", hex_capture))]
-pub(crate) use recordings::{RecordingOpenedSource, RecordingSourceLease};
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) use recordings::{RecordingSourceInput, RecordingSourceKind};
 pub use store::ArchiveStore;

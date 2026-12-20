@@ -6,6 +6,121 @@ use super::shell::Action;
 use super::state::{AudioSource, EditState};
 use super::timeline::{Event, Target};
 
+#[test]
+fn visibility_long_copy_wraps_inside_the_layers_popover() {
+    use super::panels;
+    use super::state::{Layers, Visibility};
+    use crate::rune_ui::controls::{METRICS, Paint};
+
+    const CAMERA: &str = "Caméra intégrée à l’écran de l’ordinateur";
+    fn translate(key: &'static str) -> String {
+        match key {
+            "Camera" => CAMERA,
+            "Not captured" => "Non enregistrée pendant cette capture",
+            "Separate layers are unavailable for this recording" => {
+                "Les calques séparés ne sont pas disponibles pour cet enregistrement"
+            }
+            _ => key,
+        }
+        .to_owned()
+    }
+    for captured in [None, Some(Visibility::default())] {
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            Layers::new(captured),
+            |layers, cx| {
+                let p = Paint::new(cx.system_dark(), cx.env().scale);
+                let panel = panels::layers(p, *layers, translate, |_: &mut Layers, _, _| {});
+                rune::el().w_full().h_full().child(panel.absolute(0.0, 0.0))
+            },
+            (panels::AUDIO_W, 480.0),
+            rune::Env::new(true, 2.0),
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let rect = |key: &str| rt.presented(key).unwrap().0;
+        let [x, y, width, height] = rect("recording-layers");
+        let [left, top, w, h] = rect("recording-camera");
+        assert_eq!(rt.find_all_by_role("switch", CAMERA).len(), 1);
+        assert!(h > METRICS.nav_h && top + h <= rect("recording-drawing")[1] + 0.5);
+        assert!(left >= x + METRICS.row_px - 0.5);
+        assert!(left + w <= x + width - METRICS.row_px + 0.5);
+        if captured.is_none() {
+            let [left, top, w, h] = rect("recording-layers-note");
+            assert!(left >= x + METRICS.row_px - 0.5);
+            assert!(left + w <= x + width - METRICS.row_px + 0.5);
+            assert!(h > METRICS.nav_h, "expected a multiline note with padding");
+            assert!(top + h <= y + height - 4.0 + 0.5);
+        }
+    }
+}
+
+#[test]
+fn visibility_baked_only_has_four_named_disabled_switches() {
+    let mut rt = timeline_runtime();
+    rt.click("recording-layers-button");
+    rt.settle_all();
+    rt.frame(0.0);
+    for layer in super::visibility::Layer::ALL {
+        let switches = rt.find_all_by_role("switch", crate::desktop::i18n::tr(layer.title()));
+        assert_eq!(switches.len(), 1);
+        assert!(switches[0].disabled);
+        assert!(!switches[0].focusable);
+    }
+}
+
+#[test]
+fn visibility_panel_edits_the_current_clip_and_survives_metadata_refresh() {
+    use super::state::{Layers, Visibility};
+
+    let mut rt = timeline_runtime();
+    let captured = Visibility {
+        drawing: true,
+        clicks: true,
+        ..Visibility::default()
+    };
+    rt.update(|editor, _| {
+        let edit = &mut editor.recording.as_mut().unwrap().edit;
+        edit.layers = Layers::new(Some(captured));
+        edit.set_trim_us(500_000, 3_500_000);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.click("recording-layers-button");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some("recording-drawing"));
+    rt.click("recording-clicks");
+    rt.update(|editor, tx| {
+        let r = editor.recording.as_mut().unwrap();
+        let clip = editor.clip.as_mut().unwrap();
+        clip.duration_ms = 5_000;
+        r.refresh_media(clip, tx);
+        assert_eq!(r.edit.trim(), [500_000, 3_500_000]);
+        assert_eq!(
+            r.edit.layers.visible(),
+            Visibility {
+                clicks: false,
+                ..captured
+            }
+        );
+        assert!(r.frame(clip, 0).is_none());
+        r.begin_export();
+        assert_eq!(r.draft.layers.visible(), r.edit.layers.visible());
+    });
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some("recording-layers-button"));
+    rt.click("recording-reset");
+    let r = rt.state.recording.as_ref().unwrap();
+    assert_eq!(r.edit.layers.visible(), captured);
+    assert!(!r.edit.is_dirty());
+}
+
 // Drive the controller with no player, helper, overlay, or file access.
 fn editor() -> Editor {
     let mut clip = Clip::new(

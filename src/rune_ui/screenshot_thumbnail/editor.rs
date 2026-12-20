@@ -417,6 +417,13 @@ impl Editor {
             self.send = None;
             self.waiting = None;
             self.pending_shot = None;
+            #[cfg(target_os = "macos")]
+            if let (Some(recording), Some(clip)) = (&self.recording, &self.clip)
+                && !recording.picture_current(clip)
+            {
+                // Never fly an outdated poster back over a changed picture.
+                self.give_back();
+            }
             tx.animated();
             if self.zoom_out() {
                 tx.wake_after(Duration::ZERO);

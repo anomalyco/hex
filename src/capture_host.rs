@@ -71,6 +71,7 @@ pub(crate) mod drawing;
 mod features;
 use features::Features;
 mod handoff;
+mod hud;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -126,17 +127,32 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use own_windows::is_hud_window;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
-    DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
-    own_windows_recorded, pixels_per_point, record_own_windows, set_capsule_pill,
+    DisplaySpace, OwnWindow, display_space_at, exclude_window, own_windows_recorded,
+    pixels_per_point, record_own_windows, set_capsule_pill,
+};
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use own_windows::{
+    HudWindowRegistration, history_window, register_hud_window, set_history_window,
+    sync_screenshot_pin_windows,
 };
 #[cfg(target_os = "linux")]
 pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
-#[cfg(all(target_os = "macos", hex_capture))]
-pub use own_windows::{history_window, set_history_window, sync_screenshot_pin_windows};
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
+
+/// Explicitly allows (or clears) one Hex overlay window in recordings even
+/// when `capture.show_overlays_in_recordings` is off. Private HUD windows
+/// stay excluded regardless.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn allow_own_window_in_capture(window: Option<u32>) {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    let window = window.filter(|&id| !is_hud_window(id));
+    own_windows::allow_own_window_in_capture(window);
+}
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
@@ -368,6 +384,10 @@ pub enum CaptureCommand {
     /// window, and opening the bundle could launch Scrawl.app, which takes
     /// captures over.
     Inspect,
+    /// A v15 Screenshots recording HUD command; every command receives a
+    /// terminal [`crate::rune_ui::capture_capsule::hud::contract::HudAck`]
+    /// through the HUD bridge.
+    Hud(crate::rune_ui::capture_capsule::hud::contract::HudCommand),
 }
 
 /// A started capture.
@@ -906,8 +926,19 @@ enum Seal {
     Finish {
         through: CaptureInstant,
         closed: Option<CaptureSinkClosed>,
+        hud: Option<hud::HudPendingEnd>,
     },
-    Cancel,
+    Cancel {
+        hud: Option<hud::HudPendingEnd>,
+    },
+}
+
+impl Seal {
+    fn into_hud(self) -> Option<hud::HudPendingEnd> {
+        match self {
+            Self::Finish { hud, .. } | Self::Cancel { hud } => hud,
+        }
+    }
 }
 
 struct Active {
@@ -933,6 +964,8 @@ struct FinishJob {
     /// What the router saw when it stopped, handed over once the job was
     /// queued; the sender is dropped without one when captures aren't sent.
     look: Receiver<routing::Look>,
+    /// HUD effects data to validate into `effects.json` before delivery.
+    hud_finish: Option<hud::HudFinish>,
 }
 
 /// The `hex capture` controller, owned by the listener beside its
@@ -967,6 +1000,8 @@ pub struct CaptureHost {
     /// replay) leaves it alone.
     environment: Option<Environment>,
     replay: replay::Controller,
+    /// v15 Screenshots recording HUD take, preview, and worker handles.
+    hud: hud::Engine,
     /// Tests pin the policy; captures otherwise follow "While dictating".
     #[cfg(test)]
     audio_behavior: Option<crate::app_settings::RecordingAudioBehavior>,
@@ -1017,7 +1052,10 @@ impl CaptureHost {
         static RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
         watch_scrawl();
         let features = Features::current();
-        match (host.is_some(), features.any()) {
+        // A v15 HUD recording keeps its host and clip alive until the person
+        // finishes or discards it, even when settings or labs turn off.
+        let wanted = features.any() || host.as_ref().is_some_and(CaptureHost::hud_recording_active);
+        match (host.is_some(), wanted) {
             (false, true) => {
                 let mut retry_at = RETRY_AT.lock().unwrap_or_else(|error| error.into_inner());
                 if retry_at.is_some_and(|at| Instant::now() < at) {
@@ -1105,6 +1143,7 @@ impl CaptureHost {
             looking: Arc::default(),
             environment: None,
             replay: replay::Controller::default(),
+            hud: hud::Engine::default(),
             #[cfg(test)]
             audio_behavior: None,
         })
@@ -1478,6 +1517,7 @@ impl CaptureHost {
                 }
                 self.hand_off(HandOff::Inspect, None)
             }
+            CaptureCommand::Hud(command) => self.hud_command(command, now, audio),
         };
         result.unwrap_or_else(|error| ControlReply::error("failed", format!("{error:#}")))
     }
@@ -1548,6 +1588,7 @@ impl CaptureHost {
             let grace = deadline.max(Instant::now() + RETENTION_GRACE);
             join_by(retention, grace, "capture-retention");
         }
+        self.hud_shutdown();
         lock(&self.outcomes).retire();
     }
 
@@ -1584,6 +1625,7 @@ impl CaptureHost {
     /// access): what it recorded is written, or why it recorded nothing
     /// fails it.
     fn reap(&mut self, now: CaptureInstant, audio: &impl AudioTimeline) {
+        self.hud_tick(now, audio);
         if std::mem::take(&mut lock(&self.outcomes).phone_ended)
             && self
                 .active
@@ -1601,6 +1643,7 @@ impl CaptureHost {
             self.input.recording(None);
             microphone::hide_level();
             let _ = active.microphone.close(audio, now);
+            self.hud_after_reaped(&active.bundle, now, audio);
             self.ended.push(active.collector);
         }
     }
@@ -1781,6 +1824,7 @@ impl CaptureHost {
                         clip,
                         shift_start,
                         words_cancel,
+                        None,
                     );
                 })
                 .inspect_err(|error| {
@@ -1819,6 +1863,16 @@ impl CaptureHost {
         audio: &impl AudioTimeline,
         end: End,
     ) -> Result<ControlReply> {
+        self.end_with_hud_reply(now, audio, end, None)
+    }
+
+    fn end_with_hud_reply(
+        &mut self,
+        now: CaptureInstant,
+        audio: &impl AudioTimeline,
+        end: End,
+        reply: Option<crate::rune_ui::capture_capsule::hud::contract::HudAck>,
+    ) -> Result<ControlReply> {
         let Some(mut active) = self.active.take() else {
             #[cfg(target_os = "macos")]
             if self.replay.is_narrating() {
@@ -1852,15 +1906,22 @@ impl CaptureHost {
             tracing::warn!(%error, "could not close the capture sink");
             None
         });
+        let hud = self.hud_prepare_end(&active.bundle, end, now, audio, reply);
         let seal = match end {
             End::Finish => Seal::Finish {
                 through: now,
                 closed,
+                hud,
             },
-            End::Cancel | End::Discard => Seal::Cancel,
+            End::Cancel | End::Discard => Seal::Cancel { hud },
         };
         lock(&self.outcomes).stopped(&active.bundle, end);
-        let _ = active.seal.send(seal);
+        if let Err(error) = active.seal.send(seal)
+            && let Some(pending) = error.0.into_hud()
+        {
+            tracing::warn!("the capture collector exited before its stop seal");
+            hud::spawn_abandon(pending);
+        }
         self.ended.push(active.collector);
         tracing::info!(bundle = %active.bundle.display(), ?end, "capture ended");
         let ended = (end != End::Discard).then_some(active.bundle);
@@ -2346,34 +2407,24 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
     receive
 }
 
+pub(crate) use hud::owns_bundle as hud_owns_bundle;
+#[cfg(test)]
+pub(crate) use hud::recording_toggle_control;
+
 /// Toggles independent screen recording from any thread: stops an active
 /// recording clip, or starts one on the display under the pointer. An
 /// Annotate capture or replay is refused rather than stopped, and the
 /// recording feature must be on. Returns whether the command reached the
 /// listener; the capture snapshot reports what happened next.
 pub fn toggle_screen_recording() -> bool {
-    if !crate::app_settings::screen_recording_on() {
-        return false;
-    }
-    let Some(control) = recording_toggle_control(&snapshot()) else {
-        return false;
-    };
-    send_to_listener(control).is_ok()
-}
-
-/// The control [`toggle_screen_recording`] sends for `current`: Stop for a
-/// recording clip, a new clip when nothing records, and nothing while
-/// Annotate or a replay owns the active recording.
-fn recording_toggle_control(current: &CaptureSnapshot) -> Option<CaptureControl> {
-    match &current.recording {
-        Some(recording) if recording.clip => {
-            Some(CaptureControl::Scrawl(ScrawlCaptureAction::Stop))
-        }
-        Some(_) => None,
-        None => Some(CaptureControl::Command(CaptureCommand::Clip(
-            CaptureTarget::Pointer,
-        ))),
-    }
+    hud::toggle_first(
+        crate::app_settings::screen_recording_on,
+        hud::toggle_screen_recording,
+        || {
+            hud::recording_toggle_control(&snapshot())
+                .is_some_and(|control| send_to_listener(control).is_ok())
+        },
+    )
 }
 
 impl ShortcutActivity {
@@ -2655,6 +2706,7 @@ fn finish_captures(
         capture,
         audio,
         look,
+        hud_finish,
     } in jobs
     {
         let finished = capture.finish(audio);
@@ -2663,6 +2715,23 @@ fn finish_captures(
         let clip = lock(outcomes).is_clip(&bundle);
         match finished {
             Ok(written) if clip => {
+                if let Some(hud_finish) = hud_finish
+                    && let Err(failure) = hud::finish_recording_effects(&bundle, hud_finish)
+                {
+                    tracing::error!(
+                        code = failure.code,
+                        detail = failure.message,
+                        "could not finish recording effects"
+                    );
+                    crate::rune_ui::live_text::show_notice(
+                        crate::desktop::i18n::tr("Could not finish the recording").to_owned(),
+                        Duration::from_millis(950),
+                    );
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                    staging::after_delivery(&bundle);
+                    lock(outcomes).settle(bundle, CaptureEnd::Failed(failure.message.into()));
+                    continue;
+                }
                 tracing::info!(bundle = %bundle.display(), words = written.words, "recording finished");
                 lock(outcomes).settle(
                     bundle.clone(),

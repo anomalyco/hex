@@ -18,6 +18,9 @@ pub(super) mod shell;
 #[cfg_attr(all(test, target_os = "linux"), allow(dead_code))]
 pub(super) mod state;
 mod timeline;
+mod visibility;
+#[cfg(target_os = "macos")]
+pub(super) mod visual;
 
 use rune::{OverlayHandle, TextEdit};
 
@@ -46,6 +49,8 @@ pub(super) struct Recording {
     /// Snapshot for native cancellation, including whether to resume playback.
     drag: Option<(EditState, bool)>,
     frames: Option<frames::Frames>,
+    #[cfg(target_os = "macos")]
+    picture: visual::Preview,
 }
 
 #[cfg(test)]
@@ -94,6 +99,8 @@ impl Recording {
             keyboard: false,
             drag: None,
             frames: None,
+            #[cfg(target_os = "macos")]
+            picture: visual::Preview::default(),
         }
     }
 
@@ -141,14 +148,31 @@ impl Recording {
         times
     }
 
+    pub(super) fn picture_current(&self, clip: &Clip) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(proxy) = &clip.proxy {
+            return proxy.edit.matches(clip, self.edit.layers.visible());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = clip;
+        !self.edit.layers.needs_clean_preview()
+    }
+
     fn poll_frames(
         &mut self,
         clip: &Clip,
         width: f32,
         overlay: Option<&OverlayHandle<Editor>>,
     ) -> bool {
+        if !self.picture_current(clip) {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         {
+            let movie = clip
+                .proxy
+                .as_ref()
+                .map_or(&clip.movie, |proxy| &proxy.movie);
             let duration_us = self.edit.duration_us().max(1);
             let frame_us = if self.fps == 0 {
                 0
@@ -156,7 +180,7 @@ impl Recording {
                 (1_000_000.0 / f64::from(self.fps)).round().max(1.0) as u64
             };
             let current = self.frames.as_ref().is_some_and(|frames| {
-                frames.movie() == clip.movie.as_path()
+                frames.movie() == movie.as_path()
                     && frames.duration_us() == duration_us
                     && frames.frame_us() == frame_us
             });
@@ -165,13 +189,16 @@ impl Recording {
                     self.frames = None;
                     return false;
                 };
-                if !clip.movie.is_file() {
+                if !movie.is_file() {
                     self.frames = None;
                     return false;
                 }
                 self.frames = Some(frames::Frames::new(
-                    clip.movie.clone(),
-                    clip.guard.clone(),
+                    movie.clone(),
+                    match &clip.proxy {
+                        Some(proxy) => Some(proxy.clone()),
+                        None => clip.guard.clone(),
+                    },
                     duration_us,
                     frame_us,
                     Self::frame_waker(overlay),
@@ -246,6 +273,9 @@ impl Recording {
     }
 
     fn frame<'a>(&'a self, clip: &'a Clip, at_us: u64) -> Option<&'a Shot> {
+        if !self.picture_current(clip) {
+            return None;
+        }
         clip.frames
             .get(clip.frame_at(at_us / 1000))
             .map(|(_, shot)| shot)

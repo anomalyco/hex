@@ -22,6 +22,8 @@ use crate::dictation::{BOTH_SIDES_WINDOW, DOUBLE_TAP_WINDOW, MINIMUM_HOLD_DURATI
 pub(crate) mod dictation_key;
 mod hotkey;
 mod hotkey_action;
+#[cfg(hex_capture)]
+mod hud_effects;
 pub(crate) mod physical_keys;
 pub(crate) mod secure_input;
 mod tap;
@@ -64,6 +66,8 @@ const SCROLL_WHEEL_DELTA_AXIS_2: u32 = 12;
 const EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = u32::MAX - 1;
 const EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = u32::MAX;
 const KEYBOARD_EVENT_KEYCODE: u32 = 9;
+#[cfg(hex_capture)]
+const EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
 const EVENT_SOURCE_USER_DATA: u32 = 42;
 
 // Assistive keyboards inject downstream of HID; observe them alongside hardware input.
@@ -762,6 +766,11 @@ unsafe extern "C" fn event_callback(
             event
         };
     }
+    #[cfg(hex_capture)]
+    {
+        hud_effects::observe_mouse(event_type, event);
+        hud_effects::observe_key_release(event_type, event);
+    }
     // Labs › Middle mouse dictation: the gesture only watches the middle
     // button, whose press, drag, and release still reach the app below. A
     // middle button bound as a shortcut is that shortcut's alone.
@@ -924,6 +933,8 @@ unsafe extern "C" fn event_callback(
     // SAFETY: CoreGraphics supplied a valid event to this callback.
     let capture_at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
     if crate::app_settings::shortcuts_suspended() {
+        #[cfg(hex_capture)]
+        hud_effects::observe_key(event_type, event, true);
         context.activity.observe(input, false);
         context
             .shortcut_suppression
@@ -945,14 +956,18 @@ unsafe extern "C" fn event_callback(
     hotkeys.cancel = policy.cancel();
     hotkeys.cancel_any_mode = policy.cancel_by_key();
     let suppress = suppression.process_all(input, hotkeys, delivered, policy.takes_escape());
+    drop(suppression);
     context.activity.observe(input, suppress);
     // A key Hex consumed (its shortcuts, Escape) was never the app's chord.
     #[cfg(hex_capture)]
-    if let Some(key) = capture_key
-        && !suppress
-        && !list_swallows
     {
-        crate::capture_host::report_input(capture_at, key);
+        hud_effects::observe_key(event_type, event, suppress || list_swallows);
+        if let Some(key) = capture_key
+            && !suppress
+            && !list_swallows
+        {
+            crate::capture_host::report_input(capture_at, key);
+        }
     }
     if suppress || list_swallows {
         ptr::null_mut()
@@ -1279,6 +1294,10 @@ fn report_capture_input(event_type: u32, event: EventRef) -> CaptureTap {
 }
 
 fn send_input(context: &EventTapContext, event: InputEvent, capture_at: CaptureInstant) -> bool {
+    #[cfg(hex_capture)]
+    if matches!(event, InputEvent::TapDisabled) {
+        hud_effects::tap_disabled();
+    }
     let sent = context.sink.send(event, capture_at);
     if !sent {
         // SAFETY: The callback runs on the event-tap thread's run loop.

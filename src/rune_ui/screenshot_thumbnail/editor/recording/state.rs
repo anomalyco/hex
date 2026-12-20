@@ -6,6 +6,8 @@
 //! [`EditState::output_snapshot`] to the export pipeline.
 use std::hash::{Hash, Hasher};
 
+pub(crate) use super::visibility::{Layers, Visibility};
+
 /// The shortest span a trim keeps, unless the whole clip is shorter.
 pub(crate) const MIN_TRIM_SPAN_US: u64 = 100_000;
 /// Frame rate used when a clip has no presentation timestamps.
@@ -158,6 +160,7 @@ impl ExportQuality {
 /// snapshots are equal exactly when they describe the same output.
 #[derive(Clone, Debug)]
 pub(crate) struct OutputSnapshot {
+    visibility: Visibility,
     file_stem: String,
     trim_start_us: u64,
     trim_end_us: u64,
@@ -171,6 +174,7 @@ pub(crate) struct OutputSnapshot {
 impl PartialEq for OutputSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.file_stem() == other.file_stem()
+            && self.visibility() == other.visibility()
             && self.trim() == other.trim()
             && self.mic_gain() == other.mic_gain()
             && self.system_gain() == other.system_gain()
@@ -182,6 +186,7 @@ impl Eq for OutputSnapshot {}
 impl Hash for OutputSnapshot {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.file_stem.hash(state);
+        self.visibility.hash(state);
         self.trim_start_us.hash(state);
         self.trim_end_us.hash(state);
         self.mic_gain.hash(state);
@@ -192,6 +197,9 @@ impl Hash for OutputSnapshot {
 }
 
 impl OutputSnapshot {
+    pub(crate) fn visibility(&self) -> Visibility {
+        self.visibility
+    }
     pub(crate) fn file_stem(&self) -> &str {
         &self.file_stem
     }
@@ -317,6 +325,7 @@ impl FrameClock {
 /// The complete, pure edit state of one open recording.
 #[derive(Clone, Debug)]
 pub(crate) struct EditState {
+    pub(crate) layers: Layers,
     original_stem: String,
     file_stem: String,
     duration_us: u64,
@@ -358,6 +367,7 @@ impl EditState {
         let system = matches!(audio, Some(AudioSource::System) | Some(AudioSource::Mixed))
             .then(|| AudioLane::new(AudioSource::System, SYSTEM_UNITY_GAIN));
         Self {
+            layers: Layers::new(None),
             original_stem: original_stem.clone(),
             file_stem: original_stem,
             duration_us,
@@ -660,7 +670,8 @@ impl EditState {
     /// Seeking alone does not make the state dirty; moving the playhead is
     /// not an edit.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.trim_start_us != 0
+        self.layers.changed()
+            || self.trim_start_us != 0
             || self.trim_end_us != self.duration_us
             || self.speed != PlaybackSpeed::Normal
             || self.looping
@@ -679,6 +690,7 @@ impl EditState {
     /// Restore every edit and preview setting while keeping the source
     /// media identity (duration, timestamps, lanes and original stem).
     pub(crate) fn reset(&mut self) {
+        self.layers.reset();
         self.file_stem.clone_from(&self.original_stem);
         self.trim_start_us = 0;
         self.trim_end_us = self.duration_us;
@@ -703,6 +715,7 @@ impl EditState {
     /// zoom) are not part of its equality or hash identity.
     pub(crate) fn output_snapshot(&self) -> OutputSnapshot {
         OutputSnapshot {
+            visibility: self.layers.visible(),
             file_stem: self.file_stem.clone(),
             trim_start_us: self.trim_start_us,
             trim_end_us: self.trim_end_us,

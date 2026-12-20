@@ -207,6 +207,26 @@ fn act(toolbar: &Toolbar, action: ToolbarAction) {
 /// Starts a recording of `kind`: the picker for an area or a window, or at
 /// once for the display at `at`.
 fn start(kind: RecordKind, at: Option<[f64; 2]>) {
+    if crate::rune_ui::capture_capsule::hud::enabled() {
+        match kind {
+            RecordKind::Area | RecordKind::Window => {
+                let _ = crate::screenshots::hud::open(
+                    crate::screenshots::hud::HudEntry::Toolbar,
+                    Some(kind),
+                );
+            }
+            RecordKind::Screen => {
+                let at = at
+                    .or_else(scrawl_capture::screens::pointer)
+                    .unwrap_or_default();
+                if !crate::screenshots::hud::start_direct(CaptureTarget::Display { at }) {
+                    tracing::warn!("could not start a recording HUD take");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                }
+            }
+        }
+        return;
+    }
     match kind {
         RecordKind::Area => {
             super::open_as_verified(true, false, true);

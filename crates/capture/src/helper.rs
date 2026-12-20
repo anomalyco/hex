@@ -17,6 +17,7 @@ use crate::model::{RgbaFrame, TranscriptData, TranscriptSegment, WordTiming};
 
 mod preview_audio;
 pub use preview_audio::preview_audio;
+pub(crate) mod hud_fx;
 
 pub fn path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("HEX_HELPER").or_else(|| std::env::var_os("SCRAWL_HELPER"))

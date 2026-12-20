@@ -269,6 +269,7 @@ fn movie_mux_failure_keeps_audio_detected_in_final_fallback() {
         plan,
         &base.join("exports"),
         words(),
+        None,
         |path| {
             std::fs::write(path, b"fallback movie")?;
             Ok(MovieWrite { mux_failed: true })
@@ -315,6 +316,7 @@ fn movie_missing_final_size_does_not_block_quick_access() {
         plan,
         &base.join("exports"),
         words(),
+        None,
         |path| {
             std::fs::write(path, b"movie")?;
             Ok(MovieWrite::default())

@@ -975,6 +975,11 @@ support this lab.
   `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and
   Linux). `screenshots.record_microphone` is `none` (None) or `default`
   (Same as dictation), plus an input device's name on macOS.
+- On macOS with Screenshots and Screen recording enabled,
+  `screenshots.show_clicks` and `screenshots.show_shortcuts` control whether
+  the recording controls show the click and keyboard shortcut tiles. Both
+  default to `true`. Each effect starts off for every recording. Hiding a
+  tile turns its effect off; showing it again leaves the effect off.
 - On macOS, recording's dev-build outputs are `screenshots.record_save_file`
   (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and

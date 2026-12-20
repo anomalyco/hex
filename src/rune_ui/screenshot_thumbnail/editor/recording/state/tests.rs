@@ -14,6 +14,67 @@ fn snapshot_hash(snapshot: &OutputSnapshot) -> u64 {
     hasher.finish()
 }
 
+fn visibility(bits: u8) -> Visibility {
+    Visibility {
+        camera: bits & 1 != 0,
+        drawing: bits & 2 != 0,
+        clicks: bits & 4 != 0,
+        shortcuts: bits & 8 != 0,
+    }
+}
+
+#[test]
+fn visibility_distinguishes_all_sixteen_outputs_and_resets_to_capture() {
+    use super::super::visibility::Layer;
+    use std::collections::HashSet;
+
+    let mut state = recording();
+    state.layers = Layers::new(Some(visibility(15)));
+    let original = state.output_snapshot();
+    let mut snapshots = HashSet::new();
+    let mut hashes = HashSet::new();
+    for bits in 0..16 {
+        for (index, layer) in Layer::ALL.into_iter().enumerate() {
+            if bits & (1 << index) == 0 {
+                assert!(state.layers.toggle(layer));
+            }
+        }
+        let output = state.output_snapshot();
+        assert_eq!(output.visibility(), visibility(bits));
+        assert_eq!(output == original, bits == 15);
+        assert_eq!(state.is_dirty(), bits != 15);
+        assert_eq!(state.layers.needs_clean_preview(), bits != 15);
+        assert!(hashes.insert(snapshot_hash(&output)));
+        assert!(snapshots.insert(output.clone()));
+        state.reset();
+        assert!(!state.is_dirty());
+        assert_eq!(state.output_snapshot(), original);
+        assert_eq!(output.visibility(), visibility(bits));
+    }
+}
+
+#[test]
+fn visibility_only_allows_captured_layers_and_never_enables_baked_only_clips() {
+    use super::super::visibility::Layer;
+
+    for captured in std::iter::once(None).chain((0..16).map(|bits| Some(visibility(bits)))) {
+        let mut state = recording();
+        state.layers = Layers::new(captured);
+        assert_eq!(state.layers.baked_only(), captured.is_none());
+        assert!(!state.is_dirty());
+        for layer in Layer::ALL {
+            let available = captured.is_some_and(|mask| mask.contains(layer));
+            assert_eq!(state.layers.available(layer), available);
+            assert_eq!(state.layers.toggle(layer), available);
+        }
+        assert_eq!(state.layers.visible(), Visibility::default());
+        assert_eq!(state.layers.needs_clean_preview(), captured.is_some());
+        state.reset();
+        assert_eq!(state.layers.visible(), captured.unwrap_or_default());
+        assert!(!state.is_dirty());
+    }
+}
+
 fn seek_to_frame(state: &mut EditState, index: usize) {
     let first = state.frame_at_us(state.trim_start_us());
     let last = state.frame_at_us(state.trim_end_us() - 1);

@@ -38,6 +38,10 @@ pub(crate) struct Follow {
     /// The shown capture is a Screenshots recording: once it stops, the
     /// screenshot card takes it and the capsule folds.
     clip: bool,
+    /// The active or most recent v15 recording HUD take's bundle: the HUD
+    /// owns its setup, live controls, and failure notices, so the legacy
+    /// capture capsule stays out of that take.
+    hud_bundle: Option<PathBuf>,
     /// The shown capture's initial clipboard copy failed.
     uncopied: bool,
 }
@@ -79,6 +83,7 @@ impl Follow {
             && !under_way.contains(&failed.bundle)
             && previous.as_ref() != Some(&failed.bundle)
             && failed.stage == Stage::Failed
+            && !crate::capture_host::hud_owns_bundle(&failed.bundle)
             && self
                 .shown
                 .as_ref()
@@ -89,6 +94,21 @@ impl Follow {
             self.began = false;
         }
         if let Some(recording) = &snapshot.recording {
+            if hud_recording_active(snapshot)
+                || self.hud_bundle.as_deref() == Some(recording.bundle.as_path())
+            {
+                let fresh = self.hud_bundle.as_deref() != Some(recording.bundle.as_path());
+                self.hud_bundle = Some(recording.bundle.clone());
+                if fresh && self.shown.take().is_some() {
+                    self.clip = false;
+                    self.worked = false;
+                    self.began = false;
+                    self.route = None;
+                    self.uncopied = false;
+                    inputs.push(Input::Dismiss);
+                }
+                return inputs;
+            }
             let fresh = self
                 .shown
                 .as_ref()
@@ -279,6 +299,19 @@ impl Follow {
         }
         written.or(Some(Input::Stage(stage)))
     }
+}
+
+/// Whether this snapshot's active clip is owned by the v15 recording HUD.
+#[cfg(all(target_os = "macos", hex_capture))]
+fn hud_recording_active(snapshot: &CaptureSnapshot) -> bool {
+    snapshot.recording.as_ref().is_some_and(|recording| {
+        recording.clip && crate::capture_host::hud_owns_bundle(&recording.bundle)
+    })
+}
+
+#[cfg(not(all(target_os = "macos", hex_capture)))]
+fn hud_recording_active(_snapshot: &CaptureSnapshot) -> bool {
+    false
 }
 
 /// Whether the shown capture's summary didn't reach the clipboard.

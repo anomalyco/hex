@@ -14,6 +14,7 @@ use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
 
 mod movie;
+mod movie_visual;
 mod still;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);

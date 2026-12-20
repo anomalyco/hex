@@ -95,6 +95,7 @@ pub(super) fn entries(
             super::screenshot_workflow::FRENCH,
             super::recording_editor::FRENCH,
             super::local_ocr::FRENCH,
+            super::recording_hud::FRENCH,
             v11::FRENCH,
         ],
         Language::Portuguese => &[
@@ -167,6 +168,7 @@ pub(super) fn entries(
             super::screenshot_workflow::PORTUGUESE,
             super::recording_editor::PORTUGUESE,
             super::local_ocr::PORTUGUESE,
+            super::recording_hud::PORTUGUESE,
             v11::PORTUGUESE,
         ],
         Language::Russian => &[
@@ -239,6 +241,7 @@ pub(super) fn entries(
             super::screenshot_workflow::RUSSIAN,
             super::recording_editor::RUSSIAN,
             super::local_ocr::RUSSIAN,
+            super::recording_hud::RUSSIAN,
             v11::RUSSIAN,
         ],
         Language::Hungarian => &[
@@ -311,6 +314,7 @@ pub(super) fn entries(
             super::screenshot_workflow::HUNGARIAN,
             super::recording_editor::HUNGARIAN,
             super::local_ocr::HUNGARIAN,
+            super::recording_hud::HUNGARIAN,
             v11::HUNGARIAN,
         ],
         Language::Turkish => &[
@@ -383,6 +387,7 @@ pub(super) fn entries(
             super::screenshot_workflow::TURKISH,
             super::recording_editor::TURKISH,
             super::local_ocr::TURKISH,
+            super::recording_hud::TURKISH,
             v11::TURKISH,
         ],
     };

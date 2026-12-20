@@ -160,6 +160,8 @@ case "remix":
     audio.append(Mux.Mix(url: URL(filePath: file), offsetMs: offset, gain: value))
   }
   runAsync { emit(try await Mux.remix(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out))) }
+case "hud-fx":
+  runAsync { emit(try await HudFx.run(arguments: arguments)) }
 case "probe":
   guard arguments.count >= 2 else { fail("probe needs MOVIE") }
   runAsync { emit(try await Media.probe(URL(filePath: arguments[1]))) }
