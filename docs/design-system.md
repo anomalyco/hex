@@ -120,6 +120,8 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   What's new follows Labs. A full-width rule separates the two 24 pt
   footer rows from navigation. Update messages appear above the version
   and credit so the refresh button stays put without an empty status row.
+  A channel switch puts its version on a second, muted line under "Switch
+  to Stable", so a long channel or version stays inside the button.
 
 ## Spatial scale (4 pt base)
 

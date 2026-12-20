@@ -91,6 +91,7 @@ mod transcript_edits;
 mod translate_lab;
 mod turkish;
 mod unified_capture;
+mod update_switch;
 mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
@@ -365,6 +366,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         meeting_radar::TRANSLATIONS,
         meeting_shortcut::TRANSLATIONS,
         confirm_cancel::TRANSLATIONS,
+        update_switch::TRANSLATIONS,
         middle_mouse::TRANSLATIONS,
         shortcut_paste::TRANSLATIONS,
         paste_inspector::TRANSLATIONS,
