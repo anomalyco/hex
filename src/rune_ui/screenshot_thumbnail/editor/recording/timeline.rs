@@ -82,6 +82,16 @@ pub(crate) enum Target {
     End,
 }
 
+impl Target {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Playhead => "recording-playhead",
+            Self::Start => "recording-trim-start",
+            Self::End => "recording-trim-end",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Hover(Option<u64>),
@@ -629,14 +639,13 @@ fn sliders<S: 'static>(
     emit: Handler<S>,
 ) -> El {
     let step = data.step_us.max(1);
-    for (i, (key, target, at)) in [
-        ("recording-playhead", Target::Playhead, data.playhead_us),
-        ("recording-trim-start", Target::Start, data.trim[0]),
-        ("recording-trim-end", Target::End, data.trim[1]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let [start, end] = data.trim;
+    let [play_label, start_label, end_label] = data.labels;
+    for (target, at, label) in [
+        (Target::Playhead, data.playhead_us, play_label),
+        (Target::Start, start, start_label),
+        (Target::End, end, end_label),
+    ] {
         let [lo, hi] = bounds(target, data.trim, g.duration);
         let x = g.x(at).clamp(g.well.edge, g.width - g.well.edge);
         let set = move |s: &mut S, value: u64, tx: &mut Tx| {
@@ -644,26 +653,23 @@ fn sliders<S: 'static>(
         };
         let seconds = |us: u64| us as f64 / SECOND as f64;
         well = well.child(
-            el().key(key)
+            el().key(target.key())
                 .absolute(x - REACH, g.well.pad + RULER)
                 .size(REACH * 2.0, g.tracks)
                 .role("slider")
-                .label(data.labels[i])
+                .label(label)
                 .range_value(seconds(at), seconds(lo), seconds(hi))
                 .range_step(seconds(step))
                 .focusable(true)
                 .focus_ring(2.0, 0.0, p.k.c.border_focus)
                 .on_step(move |s: &mut S, n, tx| {
                     let delta = step.saturating_mul(u64::from(n.unsigned_abs()));
-                    set(
-                        s,
-                        if n < 0 {
-                            at.saturating_sub(delta)
-                        } else {
-                            at.saturating_add(delta)
-                        },
-                        tx,
-                    )
+                    let next = if n < 0 {
+                        at.saturating_sub(delta)
+                    } else {
+                        at.saturating_add(delta)
+                    };
+                    set(s, next, tx)
                 })
                 .on_step_limit(move |s: &mut S, end, tx| set(s, if end { hi } else { lo }, tx))
                 .on_set_value(move |s: &mut S, value, tx| {
@@ -674,11 +680,14 @@ fn sliders<S: 'static>(
     well
 }
 
-fn input<S: 'static>(well: El, g: Geometry, trim: [u64; 2], emit: Handler<S>) -> El {
-    well.hit()
+fn input<S: 'static>(g: Geometry, trim: [u64; 2], emit: Handler<S>) -> El {
+    el().key("recording-timeline-input")
+        .absolute(0.0, 0.0)
+        .size(g.width, g.height())
+        .hit()
         .cursor(Cursor::ResizeColumn)
         .on_pointer_move_local(move |s: &mut S, e, tx| {
-            if !e.pressing && g.duration > 0 {
+            if !e.pressing {
                 emit(s, Event::Hover(Some(seek(trim, g.time(e.x)))), tx);
             }
         })
@@ -697,21 +706,18 @@ fn input<S: 'static>(well: El, g: Geometry, trim: [u64; 2], emit: Handler<S>) ->
             true
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx| {
-            if g.duration == 0 {
-                return;
-            }
             if d.phase == Phase::Down {
                 let Some(target) = g.hit(d.x, d.y, trim) else {
                     return;
                 };
+                tx.focus(target.key(), false);
                 // Preserve both the original target and grab offset across
                 // redraws, even when handles meet or the viewport pans.
-                let grab = match target {
+                d.set_data_xy(match target {
                     Target::Start => [1.0, g.x(trim[0]) - d.x],
                     Target::End => [2.0, g.x(trim[1]) - d.x],
                     Target::Playhead => [0.0, 0.0],
-                };
-                d.set_data_xy(grab);
+                });
             }
             let [kind, offset] = d.data_xy();
             let target = match kind as u8 {
@@ -725,17 +731,14 @@ fn input<S: 'static>(well: El, g: Geometry, trim: [u64; 2], emit: Handler<S>) ->
                 (Phase::Down, Target::End) => trim[1],
                 _ => g.time(d.x + offset).clamp(lo, hi),
             };
+            let event = Event::Drag {
+                target,
+                at_us,
+                phase: d.phase,
+                cancelled: d.cancelled(),
+            };
             tx.instant();
-            emit(
-                s,
-                Event::Drag {
-                    target,
-                    at_us,
-                    phase: d.phase,
-                    cancelled: d.cancelled(),
-                },
-                tx,
-            );
+            emit(s, event, tx);
         })
 }
 
@@ -782,7 +785,9 @@ pub(crate) fn view<S: 'static>(p: Paint, data: &View<'_>, emit: Handler<S>) -> E
         }
     }
     if g.duration > 0 {
-        well = input(sliders(well, p, g, data, emit), g, data.trim, emit);
+        // Rune captures the topmost focusable hit without bubbling the drag.
+        // Keep one stationary pointer surface above all three moving sliders.
+        well = sliders(well, p, g, data, emit).child(input(g, data.trim, emit));
     }
     root = root.child(well);
     if let Some(frame) = data.hover.filter(|f| g.visible(f.at_us)) {

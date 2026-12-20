@@ -282,7 +282,7 @@ impl Editor {
         };
         #[cfg(not(target_os = "macos"))]
         let job = export::ClipExport::new(clip, shrink);
-        self.run_export(out, true, tx, move |out, progress| {
+        self.run_export(out, true, true, tx, move |out, progress| {
             job.deliver(out, progress)
         });
     }

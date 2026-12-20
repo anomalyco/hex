@@ -27,7 +27,11 @@ const AUDIO_GAP: f32 = 6.0;
 const SUMMARY_LINE_H: f32 = 21.0;
 const EXPORT_BUTTON_H: f32 = 30.0;
 const AUDIO_ROW_H: f32 = 72.0;
-const SESSION_ROWS: usize = 8;
+// Reserve the five-row viewport even while loading or filtering. The search
+// field sits at the top of a panel anchored by its bottom edge.
+const SESSION_VIEWPORT_H: f32 = 5.0 * ROW_H;
+const SEND_INSET: f32 = 4.0;
+pub(super) const SEND_H: f32 = 3.0 * SEND_INSET + ROW_H + SESSION_VIEWPORT_H;
 const SHEET_W: f32 = 390.0;
 const INSET: f32 = 12.0;
 const RESOLUTION_W: f32 = 218.0;
@@ -342,10 +346,6 @@ impl<'a> Search<'a> {
             })
             .collect()
     }
-
-    pub(crate) fn height(&self) -> f32 {
-        12.0 + ROW_H * (1 + self.results().len().clamp(1, SESSION_ROWS)) as f32
-    }
 }
 
 static SESSION: rune::Icon = rune::Icon {
@@ -404,8 +404,10 @@ pub(crate) fn send_to<S: 'static>(
         .build(p.k)
         .key(SEARCH_KEY);
     let body = popover(p, "recording-send", SEND_W, t("Send to"), send)
-        .padding(4.0)
-        .gap(4.0)
+        .transition(rune::Transition::none())
+        .h(SEND_H)
+        .padding(SEND_INSET)
+        .gap(SEND_INSET)
         .child(search);
     if hits.is_empty() {
         let message = t(match data.sessions {
@@ -466,7 +468,7 @@ pub(crate) fn send_to<S: 'static>(
     body.child(
         col()
             .key("recording-session-scroll")
-            .h(ROW_H * count.min(SESSION_ROWS) as f32)
+            .h(SESSION_VIEWPORT_H)
             .scroll(rune::ScrollSpec {
                 stick_bottom: false,
             })

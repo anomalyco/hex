@@ -55,6 +55,14 @@ fn control<S: 'static>(
         .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, action.clone(), tx))
 }
 
+fn toggle(p: Paint, glyph: &'static Icon, selected: bool) -> IconButton {
+    let ink = if selected { p.text() } else { p.muted() };
+    IconButton::from_el(icon(glyph, 18.0).color(ink))
+        .variant(IconButtonVariant::GhostMuted)
+        .side(TRANSPORT)
+        .pressed(selected)
+}
+
 fn playback<S: 'static>(p: Paint, d: &Data<'_>, b: &Bindings<S>) -> El {
     let (glyph, label) = if d.playing {
         (&PAUSE, "Pause")
@@ -112,6 +120,7 @@ fn clock<S: 'static>(p: Paint, width: f32, d: &Data<'_>, b: &Bindings<S>) -> El 
     };
     let speed = format!("{}×", d.rate);
     let label = (b.tr)("Playback speed");
+    let loop_label = (b.tr)("Loop selection");
     let mut clock = row().center_y().min_w(0.0).shrink().child(
         text(time(d.at_ms))
             .font(font)
@@ -160,8 +169,10 @@ fn clock<S: 'static>(p: Paint, width: f32, d: &Data<'_>, b: &Bindings<S>) -> El 
                 ),
         )
         .child(
-            control(b, &LOOP, 18.0, "Loop selection", Action::Loop)
-                .pressed(d.looping)
+            toggle(p, &LOOP, d.looping)
+                .label(loop_label)
+                .help(loop_label)
+                .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, Action::Loop, tx))
                 .shortcut("L")
                 .build(p.k)
                 .key("recording-loop"),
@@ -207,7 +218,6 @@ fn zoom<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -> 
             .key(key)
     };
     let precision = layout.precision.is_some();
-    let ink = if precision { p.text() } else { p.muted() };
     row()
         .key("recording-zoom-tools")
         .center_y()
@@ -234,12 +244,9 @@ fn zoom<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -> 
         )
         .child(el().w(if narrow { ZOOM_GAP } else { space::S3 }))
         .child(
-            IconButton::from_el(icon(&PRECISION, 18.0).color(ink))
+            toggle(p, &PRECISION, precision)
                 .label((b.tr)("Precision"))
                 .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, Action::Precision, tx))
-                .variant(IconButtonVariant::GhostMuted)
-                .side(TRANSPORT)
-                .pressed(precision)
                 .help((b.tr)(if precision {
                     "Hide neighboring frames"
                 } else {
