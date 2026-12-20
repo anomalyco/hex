@@ -619,17 +619,20 @@ pub(crate) fn correct_sound_alikes_in(
 fn sound_alike_texts<'a>(
     terms: &[&str],
     language: &str,
-    text: &mut String,
+    text: &'a mut String,
     segments: impl Iterator<Item = &'a mut String>,
     words: impl Iterator<Item = &'a mut String>,
 ) {
-    use crate::dictation::sound_alike::apply;
-    *text = apply(terms, text, language);
-    for segment in segments {
-        *segment = apply(terms, segment, language);
-    }
-    for word in words {
-        *word = apply(terms, word, language);
+    // Prepared on the first nonempty field and shared by the rest, since a
+    // long saved list costs far more to prepare than one timed word to check.
+    let mut matcher = None;
+    for part in std::iter::once(text).chain(segments).chain(words) {
+        if part.is_empty() {
+            continue;
+        }
+        let matcher = matcher
+            .get_or_insert_with(|| crate::dictation::sound_alike::Matcher::new(terms, language));
+        *part = matcher.apply(part);
     }
 }
 

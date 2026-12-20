@@ -298,3 +298,20 @@ fn respell_a_benchmark_run() {
     }
     std::fs::write(output, out).unwrap();
 }
+
+/// One prepared vocabulary serves a transcript's text, segments and timed
+/// words, each read in its own context.
+#[test]
+fn a_prepared_vocabulary_reads_each_text_on_its_own() {
+    let matcher = Matcher::new(&["Geoff", "OpenCode"], "en");
+    assert_eq!(
+        matcher.apply("Let's invite Jeff to open code."),
+        "Let's invite Geoff to OpenCode."
+    );
+    assert_eq!(matcher.apply("Jeff"), "Jeff");
+    assert_eq!(matcher.apply(""), "");
+    assert_eq!(
+        matcher.apply("Let's invite Jeff."),
+        apply(&["Geoff", "OpenCode"], "Let's invite Jeff.", "en")
+    );
+}

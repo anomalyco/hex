@@ -1,13 +1,193 @@
-//! Keyboard routing for the still annotation editor: editing fields first,
-//! then selection, history, tools and size shortcuts.
+//! Keyboard routing for the still annotation editor and the recording editor:
+//! editing fields first, then selection, history, tools and size shortcuts.
 
 use rune::{Key, KeyEvent, Mods, Tx};
+use std::time::Duration;
 
-use super::Editor;
 use super::marks::Tool;
 use super::style::{FONT_SIZES, Style, WIDTHS};
+use super::{Editor, cancel_talking};
+
+pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.on {
+        return false;
+    }
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    if s.recording.is_some() && s.clip.is_some() {
+        return s.recording_key(key, tx);
+    }
+    tx.animated();
+    let markup = s.v11();
+    if matches!(key.key, Key::Modifier { .. }) {
+        return markup && s.markup_key(key, tx);
+    }
+    if key.key == Key::Escape
+        && s.send.is_none()
+        && s.typing.is_none()
+        && !s.note_open()
+        && s.gesture.is_none()
+        && s.cancel_listening()
+    {
+        cancel_talking();
+        return true;
+    }
+    // Restore the image before either tool set can discard its drag snapshot.
+    if key.key == Key::Escape
+        && s.send.is_none()
+        && (s.image_drag.is_some() || s.pending_image_click.is_some())
+    {
+        s.cancel_image_drag();
+        if s.gesture.is_some() {
+            s.cancel_gesture();
+        }
+        s.select_mark(None);
+        if markup {
+            s.pick(Tool::Select);
+        }
+        return true;
+    }
+    if markup && s.send.is_none() {
+        if s.markup_key(key, tx) {
+            return true;
+        }
+        if s.note_open() || (tx.text_focused() && !key.is_command('s')) {
+            return false;
+        }
+    }
+    if s.command_key(key, tx) {
+        return true;
+    }
+    if !markup && s.typing.is_some() {
+        if key.key == Key::Escape {
+            s.finish_typing();
+            return true;
+        }
+        return s.text_key(key, tx);
+    }
+    if s.send.is_some() {
+        return s.send_key(key, tx);
+    }
+    if !markup && s.pick_shortcut(key, tx) {
+        return true;
+    }
+    if let (Key::Text(t), Some(clip)) = (&key.key, &mut s.clip)
+        && t == " "
+        && !key.mods.cmd
+    {
+        clip.toggle_play();
+        tx.wake_after(Duration::ZERO);
+        return true;
+    }
+    if !markup && matches!(key.key, Key::Backspace | Key::Delete) && s.selected_image.is_some() {
+        s.delete_selected_image();
+        return true;
+    }
+    if key.key == Key::Escape {
+        // Escape first cancels a dictation over the shot, then deselects any
+        // active image layer, before closing the panel.
+        if s.cancel_listening() {
+            cancel_talking();
+        } else if s.selected_image.is_some() {
+            s.select_mark(None);
+        } else {
+            s.close(tx);
+        }
+        return true;
+    }
+    false
+}
 
 impl Editor {
+    fn command_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if key.is_command('z') {
+            if self.v11() || self.clip.is_some() {
+                return false;
+            }
+            if key.mods.shift {
+                self.redo();
+            } else {
+                self.undo();
+            }
+        } else if key.is_command('v')
+            && self.typing.is_none()
+            && self.send.is_none()
+            && self.clip.is_none()
+        {
+            self.request_paste(tx);
+        } else if key.is_command('c') && self.typing.is_none() {
+            self.deliver(super::Out::Copy, tx);
+        } else if key.is_command('s') {
+            self.choose_save(tx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn send_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        use super::{Out, Sessions, matching};
+        let Some(list) = &mut self.send else {
+            return false;
+        };
+        match &key.key {
+            Key::Text(t) if !key.mods.cmd => {
+                list.query.extend(t.chars().filter(|c| !c.is_control()));
+                list.selected = 0;
+            }
+            Key::Backspace => {
+                list.query.pop();
+                list.selected = 0;
+            }
+            Key::Up => list.selected = list.selected.saturating_sub(1),
+            Key::Down | Key::Enter => {
+                let shown = match &list.sessions {
+                    Sessions::Ready(dests) => matching(dests, &list.query),
+                    _ => Vec::new(),
+                };
+                if key.key == Key::Down {
+                    list.selected = (list.selected + 1).min(shown.len().saturating_sub(1));
+                } else if let Some(dest) = shown.get(list.selected).copied().cloned() {
+                    self.deliver(Out::Send(dest), tx);
+                }
+            }
+            Key::Escape => self.send = None,
+            _ => return false,
+        }
+        if let Some(list) = &self.send {
+            tx.scroll_into_view(super::view::send_key(list.selected));
+        }
+        true
+    }
+
+    /// Called after text marks and session search have handled their keys.
+    /// Leave focused Rune fields (including IME preedit) and drags alone.
+    pub(super) fn pick_shortcut(&mut self, key: &KeyEvent, tx: &Tx) -> bool {
+        let Key::Text(text) = &key.key else {
+            return false;
+        };
+        if key.mods != Mods::NONE
+            || tx.text_focused()
+            || tx.key_repeat()
+            || self.shot.is_none()
+            || self.clip.is_some()
+            || self.saving.is_some()
+            || self.draft.is_some()
+            || self.cropping.is_some()
+            || self.image_drag.is_some()
+            || self.pending_image_click.is_some()
+        {
+            return false;
+        }
+        let Some(tool) = super::LEGACY_TOOLS
+            .into_iter()
+            .find(|tool| text.eq_ignore_ascii_case(tool.shortcut()))
+        else {
+            return false;
+        };
+        self.pick(tool);
+        true
+    }
+
     /// Handles keys that belong to still markup without stealing focused
     /// editing or IME input. Returns whether the key was consumed.
     pub(super) fn markup_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

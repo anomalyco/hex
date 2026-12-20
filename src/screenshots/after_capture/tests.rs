@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::super::artifact::{ArtifactId, ArtifactKind, ClipboardSnapshot, FileLease, TempStore};
+use super::super::recording::sources::{SourceFile, SourceKind, Sources, lookup_registered};
 use super::runner::{deliver_movie, deliver_still};
 use super::types::*;
 use crate::app_settings::{ScreenshotDestination, ScreenshotSettings};
-use crate::history::captures::CaptureKind;
+use crate::history::captures::{CaptureKind, RecordingSourceAccess, RecordingSourceDraft};
 use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
 
@@ -153,12 +154,12 @@ struct PinObservation {
     leased: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 struct EditorObservation {
     id: String,
     path: PathBuf,
     existed: bool,
     words: Vec<Word>,
+    sources: bool,
 }
 
 #[derive(Default)]
@@ -170,6 +171,7 @@ struct PresenterState {
     notices: Vec<&'static str>,
     error_tones: usize,
     held: Vec<FileLease>,
+    held_sources: Vec<Arc<Sources>>,
     fail_card: bool,
     fail_markup: bool,
     fail_pin: bool,
@@ -195,6 +197,7 @@ impl FakePresenter {
     fn release_held(&self) {
         let mut state = self.lock();
         state.held.clear();
+        state.held_sources.clear();
         state.editors.clear();
     }
 }
@@ -244,6 +247,7 @@ impl Presenter for FakePresenter {
         path: PathBuf,
         words: Vec<Word>,
         lease: Option<FileLease>,
+        sources: Option<Arc<Sources>>,
     ) -> bool {
         let existed = path.is_file();
         let mut state = self.lock();
@@ -256,9 +260,13 @@ impl Presenter for FakePresenter {
             path,
             existed,
             words,
+            sources: sources.is_some(),
         });
         if keep && let Some(lease) = lease {
             state.held.push(lease);
+        }
+        if keep && let Some(sources) = sources {
+            state.held_sources.push(sources);
         }
         true
     }
@@ -276,7 +284,11 @@ impl Presenter for FakePresenter {
 struct HistoryState {
     legacy: Vec<LegacyRecord>,
     archives: Vec<ArchiveRecord>,
+    recording_drafts: Vec<RecordingSourceDraft>,
+    issue_recording_receipt: bool,
+    fail_legacy_recording: bool,
     fail_archive: bool,
+    fail_recording: bool,
 }
 
 #[derive(Default)]
@@ -291,8 +303,18 @@ impl FakeHistory {
 }
 
 impl HistorySink for FakeHistory {
-    fn record_legacy(&self, record: LegacyRecord) {
-        self.lock().legacy.push(record);
+    fn record_legacy(&self, record: LegacyRecord) -> Option<LegacyReceipt> {
+        let mut state = self.lock();
+        let legacy_id = state.legacy.len() + 1;
+        let recording = record.kind == CaptureKind::Recording;
+        state.legacy.push(record);
+        if recording && state.issue_recording_receipt && !state.fail_legacy_recording {
+            Some(LegacyReceipt {
+                history_key: format!("legacy-test-{legacy_id}"),
+            })
+        } else {
+            None
+        }
     }
 
     fn archive_private(&self, record: ArchiveRecord) -> anyhow::Result<()> {
@@ -302,6 +324,18 @@ impl HistorySink for FakeHistory {
         }
         state.archives.push(record);
         Ok(())
+    }
+
+    fn archive_recording(
+        &self,
+        draft: RecordingSourceDraft,
+    ) -> anyhow::Result<Option<RecordingSourceAccess>> {
+        let mut state = self.lock();
+        state.recording_drafts.push(draft);
+        if state.fail_recording {
+            anyhow::bail!("archive writer refused recording sources");
+        }
+        Ok(None)
     }
 }
 
@@ -338,6 +372,19 @@ fn words() -> Vec<Word> {
 }
 
 fn sample_poster(path: &Path, duration_ms: u64) -> MoviePoster {
+    let bytes = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len());
+    sample_poster_with(path, duration_ms, bytes, 0)
+}
+
+fn sample_poster_with(
+    path: &Path,
+    duration_ms: u64,
+    bytes: Option<u64>,
+    audio_tracks: u32,
+) -> MoviePoster {
     MoviePoster {
         taken: Taken {
             path: path.to_path_buf(),
@@ -352,6 +399,8 @@ fn sample_poster(path: &Path, duration_ms: u64) -> MoviePoster {
             capture: Some([1.0, 2.0, 4.0, 2.0]),
         },
         duration_ms,
+        bytes,
+        audio_tracks,
     }
 }
 
@@ -359,4 +408,23 @@ fn temp_dirs(store: &TempStore) -> usize {
     std::fs::read_dir(store.root())
         .map(|entries| entries.flatten().count())
         .unwrap_or(0)
+}
+
+fn source_files(base: &Path) -> Vec<SourceFile> {
+    let mic = base.join("staging-mic.wav");
+    std::fs::write(&mic, b"mic").unwrap();
+    let system = base.join("staging-system.m4a");
+    std::fs::write(&system, b"system").unwrap();
+    vec![
+        SourceFile {
+            file: mic,
+            kind: SourceKind::Mic,
+            offset_ms: -140,
+        },
+        SourceFile {
+            file: system,
+            kind: SourceKind::System,
+            offset_ms: 25,
+        },
+    ]
 }

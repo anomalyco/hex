@@ -3,7 +3,9 @@
 //! "unquote" around words, #1167) become line breaks
 //! and quotation marks, in English and Spanish ("nuevo párrafo", "nueva
 //! línea", "abre comillas", …), and in Italian and "auto" dictations also
-//! Italian ("a capo", "nuovo paragrafo", "apri virgolette", …; #4059).
+//! Italian ("a capo", "nuovo paragrafo", "apri virgolette", …; #4059), and
+//! in Russian and "auto" dictations also Russian ("новая строка", "новый
+//! абзац", "открыть кавычки", …; #4190).
 //! Matching ignores case and accents and needs word boundaries, so
 //! "newline" or "new liner" stay as they are. The commas, periods, and
 //! spaces a model puts around a command go with it.
@@ -44,6 +46,20 @@ const ITALIAN: &[(&[&str], Command)] = &[
     (&["chiuse", "virgolette"], Command::CloseQuote),
 ];
 
+/// The Russian phrases, read only in Russian and "auto" dictations. "ё" is
+/// matched as "е", so "перенос строки" and "Новая строка" both match.
+const RUSSIAN: &[(&[&str], Command)] = &[
+    (&["новыи", "абзац"], Command::Break("\n\n")),
+    (&["новая", "строка"], Command::Break("\n")),
+    (&["перенос", "строки"], Command::Break("\n")),
+    (&["открыть", "кавычки"], Command::OpenQuote),
+    (&["открои", "кавычки"], Command::OpenQuote),
+    (&["открываю", "кавычки"], Command::OpenQuote),
+    (&["закрыть", "кавычки"], Command::CloseQuote),
+    (&["закрои", "кавычки"], Command::CloseQuote),
+    (&["закрываю", "кавычки"], Command::CloseQuote),
+];
+
 /// Words after "a capo" that make it "at the head of" rather than a break.
 const HEAD_OF: &[&str] = &[
     "di", "del", "della", "dello", "dell", "dei", "degli", "delle", "d",
@@ -58,8 +74,9 @@ pub(super) fn reads(language: &str, code: &str) -> bool {
     language.is_empty() || language == "auto" || primary.eq_ignore_ascii_case(code)
 }
 
-/// `c` lowercased with Spanish and Italian accents dropped, as the phrase
-/// lists are written: "Párrafo" reads as "parrafo".
+/// `c` lowercased with Spanish and Italian accents dropped, and Russian "ё"
+/// and "й" read as "е" and "и", as the phrase lists are written: "Párrafo"
+/// reads as "parrafo" and "Новый" as "новыи".
 pub(super) fn fold(c: char) -> char {
     let mut lower = c.to_lowercase();
     let lower = match (lower.next(), lower.next()) {
@@ -72,6 +89,8 @@ pub(super) fn fold(c: char) -> char {
         'í' | 'ì' => 'i',
         'ó' | 'ò' => 'o',
         'ú' | 'ù' | 'ü' => 'u',
+        'ё' => 'е',
+        'й' => 'и',
         other => other,
     }
 }
@@ -79,15 +98,27 @@ pub(super) fn fold(c: char) -> char {
 /// `transcript`, dictated in `language`, with its spoken formatting phrases
 /// applied.
 pub fn apply(transcript: &str, language: &str) -> String {
-    apply_commands(transcript, true, reads(language, "it"))
+    let languages = Languages {
+        italian: reads(language, "it"),
+        russian: reads(language, "ru"),
+    };
+    apply_commands(transcript, true, languages)
+}
+
+/// Which language-specific phrase lists a dictation reads, beyond the
+/// English and Spanish ones every dictation reads.
+#[derive(Clone, Copy, Default)]
+struct Languages {
+    italian: bool,
+    russian: bool,
 }
 
 /// Only an explicit, nonempty quote/end-quote pair; other commands stay literal.
 pub fn apply_paired_quotes(transcript: &str) -> String {
-    apply_commands(transcript, false, false)
+    apply_commands(transcript, false, Languages::default())
 }
 
-fn apply_commands(transcript: &str, all_commands: bool, italian: bool) -> String {
+fn apply_commands(transcript: &str, all_commands: bool, languages: Languages) -> String {
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     let mut index = 0;
@@ -115,7 +146,7 @@ fn apply_commands(transcript: &str, all_commands: bool, italian: bool) -> String
         }
         if all_commands
             && word_start
-            && let Some((command, end)) = command_at(&chars, index, italian)
+            && let Some((command, end)) = command_at(&chars, index, languages)
         {
             index = emit(&mut out, command, &chars, end);
             continue;
@@ -136,34 +167,39 @@ fn apply_commands(transcript: &str, all_commands: bool, italian: bool) -> String
 }
 
 /// The command whose words start at `start`, and where they end.
-fn command_at(chars: &[char], start: usize, italian: bool) -> Option<(Command, usize)> {
-    let italian = if italian { ITALIAN } else { &[] };
-    COMMANDS.iter().chain(italian).find_map(|(words, command)| {
-        let mut position = start;
-        for (number, word) in words.iter().enumerate() {
-            if number > 0 {
-                let spaces = chars[position..]
-                    .iter()
-                    .take_while(|c| c.is_whitespace())
-                    .count();
-                if spaces == 0 {
-                    return None;
+fn command_at(chars: &[char], start: usize, languages: Languages) -> Option<(Command, usize)> {
+    let italian = if languages.italian { ITALIAN } else { &[] };
+    let russian = if languages.russian { RUSSIAN } else { &[] };
+    COMMANDS
+        .iter()
+        .chain(italian)
+        .chain(russian)
+        .find_map(|(words, command)| {
+            let mut position = start;
+            for (number, word) in words.iter().enumerate() {
+                if number > 0 {
+                    let spaces = chars[position..]
+                        .iter()
+                        .take_while(|c| c.is_whitespace())
+                        .count();
+                    if spaces == 0 {
+                        return None;
+                    }
+                    position += spaces;
                 }
-                position += spaces;
-            }
-            for expected in word.chars() {
-                match chars.get(position) {
-                    Some(&c) if fold(c) == expected => position += 1,
-                    _ => return None,
+                for expected in word.chars() {
+                    match chars.get(position) {
+                        Some(&c) if fold(c) == expected => position += 1,
+                        _ => return None,
+                    }
                 }
             }
-        }
-        let word_end = chars
-            .get(position)
-            .is_none_or(|next| !next.is_alphanumeric());
-        let head_of = words.ends_with(&["a", "capo"]) && head_of_follows(chars, position);
-        (word_end && !head_of).then_some((*command, position))
-    })
+            let word_end = chars
+                .get(position)
+                .is_none_or(|next| !next.is_alphanumeric());
+            let head_of = words.ends_with(&["a", "capo"]) && head_of_follows(chars, position);
+            (word_end && !head_of).then_some((*command, position))
+        })
 }
 
 /// Whether "di", "del", "dell'", … follows `from` on the same line.
@@ -392,6 +428,33 @@ mod tests {
         }
         for language in ["en", "es", "pt-BR"] {
             assert_eq!(super::apply("uno a capo due", language), "uno a capo due");
+        }
+    }
+
+    #[test]
+    fn russian_phrases_work_in_russian_and_auto_dictations() {
+        for language in ["ru", "ru-RU", "auto", ""] {
+            let apply = |text| super::apply(text, language);
+            assert_eq!(
+                apply("Привет. Новая строка. Как дела?"),
+                "Привет.\nКак дела?"
+            );
+            assert_eq!(apply("раз, перенос строки, два"), "раз\nдва");
+            assert_eq!(apply("Раз. Новый абзац. Два."), "Раз.\n\nДва.");
+            assert_eq!(apply("раз НОВЫЙ АБЗАЦ два"), "раз\n\nдва");
+            assert_eq!(
+                apply("он сказал открыть кавычки да закрыть кавычки и ушёл"),
+                "он сказал \"да\" и ушёл"
+            );
+            assert_eq!(apply("Открой кавычки ёлка, закрой кавычки"), "\"ёлка\"");
+            assert_eq!(apply("новая строчка кода"), "новая строчка кода");
+            assert_eq!(apply("новые строки"), "новые строки");
+        }
+        for language in ["en", "uk", "it"] {
+            assert_eq!(
+                super::apply("раз новая строка два", language),
+                "раз новая строка два"
+            );
         }
     }
 

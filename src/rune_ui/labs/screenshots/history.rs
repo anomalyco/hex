@@ -1,4 +1,4 @@
-//! Only the private screenshot archive participates in these controls.
+//! Retention also limits which recordings appear. Clearing only deletes private copies.
 use super::*;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -82,23 +82,25 @@ fn clear_controls(ui: &Ui, p: Paint) -> El {
                 .child(lists::row_button(
                     p,
                     "confirm-clear-history",
-                    tr("Confirm delete"),
+                    tr("Delete copies"),
                     ButtonKind::Danger,
                     |ui, _| clear(ui),
                 ));
-            tr("Remove all private screenshots from history?")
+            tr(
+                "Permanently delete private screenshots and separate microphone and system audio tracks? Saved files stay in place.",
+            )
         }
         Clear::Idle | Clear::Failed => {
             actions = actions.child(small_button(
                 p,
                 "clear-screenshot-history",
-                tr("Clear screenshot history…"),
+                tr("Clear private copies…"),
                 |ui, _| ui.screenshot_folder.clear = Clear::Confirm,
             ));
             if matches!(ui.screenshot_folder.clear, Clear::Failed) {
-                tr("Couldn’t clear screenshot history")
+                tr("Couldn’t clear private copies")
             } else {
-                tr("Saved files stay in their folder")
+                tr("Saved files and recording listings stay in place")
             }
         }
     };
@@ -133,9 +135,9 @@ pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let mut rows = vec![toggle_row(
         p,
         "screenshot-history-enabled",
-        tr("Keep screenshot history"),
+        tr("Keep capture history"),
         Some(tr(
-            "Keep up to 500 private copies (512 MiB) on this Mac. Saved files stay separate.",
+            "Hex keeps up to 500 screenshots (512 MiB) and separate microphone and system audio tracks on this Mac for editing. Saved recordings stay listed even when Screen recording is off.",
         )),
         s.history_enabled,
         |ui| {
@@ -166,20 +168,16 @@ pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
         days,
         change_days,
     ));
-    if let Some(days) = ui
+    if let Some((days, _, duration)) = ui
         .screenshot_folder
         .shorter_history
         .filter(|days| *days < s.history_days)
+        .and_then(|selected| days.into_iter().find(|(value, _, _)| *value == selected))
     {
         let label = crate::desktop::i18n::tr_fill(
-            "Remove screenshots older than {} days from history?",
-            &days.to_string(),
+            "Shorten history to {}? Hex deletes older private copies and hides older recordings.",
+            duration,
         );
-        let label: &str = if days == 1 {
-            tr("Remove screenshots older than 1 day from history?")
-        } else {
-            &label
-        };
         rows.push(
             row()
                 .key("history-confirm")

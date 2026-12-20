@@ -38,47 +38,78 @@ const MAX_SPAN: usize = 3;
 /// `text` with every name and compound in `terms` written as listed where the
 /// transcript spelled or split it another way. `language` is the dictation's
 /// language code; sound matching is English only, spelling matching is not.
+#[cfg(test)]
 pub(crate) fn apply(terms: &[&str], text: &str, language: &str) -> String {
-    if text.is_empty() || terms.is_empty() {
-        return text.to_string();
+    Matcher::new(terms, language).apply(text)
+}
+
+/// The names and compounds of one vocabulary, prepared once so a transcript's
+/// text, segments and timed words share them instead of rebuilding them per
+/// field. Each [`Matcher::apply`] still reads only its own text.
+pub(crate) struct Matcher<'a> {
+    english: bool,
+    listed: std::collections::HashSet<String>,
+    names: Vec<Term<'a>>,
+    compounds: Vec<Term<'a>>,
+}
+
+impl<'a> Matcher<'a> {
+    pub(crate) fn new(terms: &[&'a str], language: &str) -> Self {
+        let english = language.is_empty()
+            || language.eq_ignore_ascii_case("auto")
+            || language.to_ascii_lowercase().starts_with("en");
+        let listed = terms
+            .iter()
+            .map(|term| surface(term))
+            .filter(|surface| !surface.is_empty())
+            .collect();
+        let names = terms.iter().filter_map(|term| Term::name(term)).collect();
+        let compounds = terms
+            .iter()
+            .filter_map(|term| Term::compound(term))
+            .collect();
+        Self {
+            english,
+            listed,
+            names,
+            compounds,
+        }
     }
-    let english = language.is_empty()
-        || language.eq_ignore_ascii_case("auto")
-        || language.to_ascii_lowercase().starts_with("en");
-    let listed: std::collections::HashSet<String> = terms
-        .iter()
-        .map(|term| surface(term))
-        .filter(|surface| !surface.is_empty())
-        .collect();
-    let names: Vec<Term> = terms.iter().filter_map(|term| Term::name(term)).collect();
-    let compounds: Vec<Term> = terms
-        .iter()
-        .filter_map(|term| Term::compound(term))
-        .collect();
-    if names.is_empty() && compounds.is_empty() {
-        return text.to_string();
+
+    /// `text` with this vocabulary's spellings, as [`apply`] describes.
+    pub(crate) fn apply(&self, text: &str) -> String {
+        let Self {
+            english,
+            listed,
+            names,
+            compounds,
+        } = self;
+        let english = *english;
+        if text.is_empty() || (names.is_empty() && compounds.is_empty()) {
+            return text.to_string();
+        }
+        let words = words(text);
+        let mut output = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut index = 0;
+        while index < words.len() {
+            let found = compound_at(&words, index, text, compounds, listed, english)
+                .or_else(|| name_at(&words, index, text, names, listed, english).map(|t| (t, 1)));
+            let Some((term, span)) = found else {
+                index += 1;
+                continue;
+            };
+            let first = &words[index];
+            let last = &words[index + span - 1];
+            output.push_str(&text[copied..first.start]);
+            output.push_str(term);
+            output.push_str(last.possessive);
+            copied = last.end;
+            index += span;
+        }
+        output.push_str(&text[copied..]);
+        output
     }
-    let words = words(text);
-    let mut output = String::with_capacity(text.len());
-    let mut copied = 0;
-    let mut index = 0;
-    while index < words.len() {
-        let found = compound_at(&words, index, text, &compounds, &listed, english)
-            .or_else(|| name_at(&words, index, text, &names, &listed, english).map(|t| (t, 1)));
-        let Some((term, span)) = found else {
-            index += 1;
-            continue;
-        };
-        let first = &words[index];
-        let last = &words[index + span - 1];
-        output.push_str(&text[copied..first.start]);
-        output.push_str(term);
-        output.push_str(last.possessive);
-        copied = last.end;
-        index += span;
-    }
-    output.push_str(&text[copied..]);
-    output
 }
 
 struct Term<'a> {

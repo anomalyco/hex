@@ -1,13 +1,15 @@
-//! One deletion path for the toolbar, menu and drag target. It either asks
-//! for confirmation or starts moving the file to Trash at once, and never
-//! assumes that a drag acceptance means a filesystem operation has succeeded.
+//! The card button and menu share one deletion path. With or without
+//! confirmation, the card stays until the move to Trash succeeds.
 
-use super::{Cards, INSET, files};
+use super::{Cards, files};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint, PushSize};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 use std::time::Duration;
+
+/// The confirmation panel keeps its own margin from the work area edges.
+const INSET: f32 = crate::rune_ui::controls::METRICS.row_px;
 
 #[derive(Clone, Copy)]
 pub(super) struct Deletion {
@@ -92,12 +94,6 @@ impl Cards {
         if ok {
             self.discard(id, tx);
         } else {
-            // A failed drag-to-trash drop must put the card back on screen.
-            if self.dragging == Some(id) {
-                super::trash_zone::finish_swallow(id);
-                self.drag_ended(id, tx);
-            }
-            self.trash.cancel_swallow(id);
             self.note(id, tr("Couldn’t move to Trash").to_owned(), tx);
             tx.focus(format!("card-{id}"), tx.focus_visible());
         }

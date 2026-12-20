@@ -3,6 +3,11 @@ use super::*;
 mod renders;
 mod v11;
 
+// Use the same fixture media on the Linux golden runner and in Mac previews.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "recording/snapshots.rs"]
+mod recording_snapshots;
+
 /// A mark from a tool and its point(s), with an explicit style.
 pub(super) fn ink<const N: usize>(tool: Tool, points: [[f32; 2]; N], style: Style) -> Mark {
     let mut mark = Ink::new(tool, points[0], style);

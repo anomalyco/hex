@@ -15,6 +15,13 @@ impl Library {
 
     /// Every readable meeting, newest first.
     pub fn scan(&self) -> Result<Scan> {
+        self.scan_where(|_| true)
+    }
+
+    /// Readable meetings whose folder name passes `wanted`, newest first.
+    /// Every folder still counts as present, so other cached meetings stay
+    /// warm and only deleted folders leave the cache.
+    fn scan_where(&self, wanted: impl Fn(&str) -> bool) -> Result<Scan> {
         let mut meetings = Vec::new();
         let mut skipped = Vec::new();
         let entries = match fs::read_dir(&self.root) {
@@ -39,6 +46,9 @@ impl Library {
                 continue;
             }
             seen.insert(id.clone());
+            if !wanted(id.as_str()) {
+                continue;
+            }
             let fingerprint = fingerprint(&directory);
             let cached = self
                 .cache
@@ -101,16 +111,16 @@ impl Library {
     /// A meeting by exact id, or by a unique prefix of at least six characters.
     pub fn meeting(&self, id: &str) -> Result<Arc<Meeting>> {
         let id = id.trim();
-        let meetings = self.scan()?.meetings;
-        if let Some(meeting) = meetings.iter().find(|meeting| meeting.id == id) {
+        // A meeting's id is its folder name, so only candidate folders load.
+        let prefix_allowed = id.len() >= 6;
+        let matches = self
+            .scan_where(|name| name == id || (prefix_allowed && name.starts_with(id)))?
+            .meetings;
+        if let Some(meeting) = matches.iter().find(|meeting| meeting.id == id) {
             return Ok(meeting.clone());
         }
-        let matches = meetings
-            .iter()
-            .filter(|meeting| id.len() >= 6 && meeting.id.starts_with(id))
-            .collect::<Vec<_>>();
         match matches.as_slice() {
-            [meeting] => Ok((*meeting).clone()),
+            [meeting] => Ok(meeting.clone()),
             [] => Err(eyre!(
                 "No meeting with id {id:?}. Use list_meetings to find meeting ids."
             )),

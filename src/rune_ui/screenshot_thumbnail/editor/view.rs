@@ -1,6 +1,8 @@
 //! The editor's panel: its toolbar, the shot with its marks and crop, and
 //! the Send to… list.
 
+mod sessions;
+
 use std::time::Duration;
 
 use rune::tok::space;
@@ -39,6 +41,10 @@ const ENTER_SCALE: f32 = 0.96;
 
 impl Editor {
     pub(super) fn layout(&self) -> Layout {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        if let (Some(recording), Some(_)) = (&self.recording, &self.clip) {
+            return recording.layout(self);
+        }
         let markup = self.v11();
         if markup
             && (self.gesture.is_some()
@@ -205,7 +211,16 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
             }
             tx.wake_after(Duration::ZERO);
         })
-        .transition(travel)
+        .transition(travel);
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    if let (Some(recording), Some(clip)) = (&s.recording, &s.clip) {
+        let panel = recording.view(p, s, clip, shot, panel, cx.is_reduced_motion());
+        return root
+            .child(panel)
+            .children(zoom::flying(p, s))
+            .children(recording.export_sheet(p, s));
+    }
+    panel = panel
         .child(
             el().absolute(0.0, 0.0)
                 .size(w, h)
@@ -234,10 +249,16 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
             .children(notes::overlay(s, &layout))
             .children(toolbar::popup(s, &layout));
     }
+    if s.clip.is_some()
+        && let Some(list) = &s.send
+    {
+        panel = panel.child(sessions::send_list(p, list, w));
+    }
     root.child(panel)
         .children(
             s.send
                 .as_ref()
+                .filter(|_| s.clip.is_none())
                 .map(|list| send_list(p, list, &layout, s.screen)),
         )
         .children(zoom::flying(p, s))

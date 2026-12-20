@@ -4,6 +4,8 @@
 //! has one). Small BGRA copies made the same way are the keyframe candidates.
 //!
 //! Decoding (`frames`, `probe`, `export_audio`) goes through the Media Foundation source reader.
+//! Of those, only `frames` can decode on the GPU (`media_decode`), and only for full-size
+//! keyframes at several times; it decodes again in software if that fails.
 
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
@@ -868,8 +870,13 @@ struct VideoReader {
 }
 
 impl VideoReader {
-    fn open(movie: &Path) -> Result<Self> {
-        let reader = reader(movie, true)?;
+    fn open(movie: &Path, hardware: bool) -> Result<Self> {
+        let reader = if hardware {
+            media_startup();
+            crate::win::media_decode::hardware_reader(movie)?
+        } else {
+            reader(movie, true)?
+        };
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         unsafe {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
@@ -880,6 +887,9 @@ impl VideoReader {
             wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             reader.SetCurrentMediaType(stream, None, &wanted)?;
+        }
+        if hardware {
+            crate::win::media_decode::keep_source_frame_times(&reader, stream)?;
         }
         let current = unsafe { reader.GetCurrentMediaType(stream) }?;
         let (width, height) = unpack(unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }?);
@@ -1096,7 +1106,35 @@ fn shrink_to_edge(frame: Decoded, max_edge: u32) -> Decoded {
 }
 
 pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<RgbaFrame>> {
-    let video = VideoReader::open(movie)?;
+    // Only full-size keyframes at several times are measured to be faster on the GPU; small
+    // frames, single frames and dense sampling stay on the software decoder.
+    if let FrameTimes::At(at) = times
+        && at.len() > 1
+        && max_edge == 0
+    {
+        match frames_with(movie, &times, max_edge, true) {
+            Ok(frames) if frames.len() == at.len() => return Ok(frames),
+            Ok(frames) => scrawl_log(format!(
+                "Hardware video decoding returned {} of {} frames, decoding in software",
+                frames.len(),
+                at.len()
+            )),
+            Err(error) => scrawl_log(format!(
+                "Hardware video decoding failed, decoding in software: {}",
+                error.root_cause()
+            )),
+        }
+    }
+    frames_with(movie, &times, max_edge, false)
+}
+
+fn frames_with(
+    movie: &Path,
+    times: &FrameTimes,
+    max_edge: u32,
+    hardware: bool,
+) -> Result<Vec<RgbaFrame>> {
+    let video = VideoReader::open(movie, hardware)?;
     let (requested, sampled): (Vec<u64>, bool) = match times {
         FrameTimes::At(times) => {
             if times.is_empty() {
@@ -1106,7 +1144,7 @@ pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<Rgba
         }
         FrameTimes::Every(ms) => (
             (0..video.duration_ms.max(1))
-                .step_by(ms.max(1) as usize)
+                .step_by((*ms).max(1) as usize)
                 .collect(),
             true,
         ),

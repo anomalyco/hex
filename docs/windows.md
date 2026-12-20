@@ -39,7 +39,9 @@ key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
 switch, or another dictation shortcut) still masks that release when shared.
 In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
-`Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
+`Ctrl+Alt+V`. After **Transcribe again › Replace** or **Use this version** on
+the last dictation in History, Paste Last pastes the text History now shows, as
+on macOS (#4197). Settings changes apply live or through an automatic listener
 restart.
 
 The Settings card reads **Enabled** when the shortcut works system-wide in every

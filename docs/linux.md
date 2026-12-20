@@ -464,6 +464,9 @@ Paste last dictation, and copied instead of pasted (never with Live typing or a
 YOLO Return), since whatever stopped the microphone may have moved focus. A
 press still under the hold threshold reopens the microphone for the same press,
 and one with nothing worth keeping fails as before (#3939).
+After **Transcribe again › Replace** or **Use this version** on the last
+dictation in History, Paste last dictation pastes the text History now shows,
+as on macOS and Windows (#4197).
 
 Cancelling shortcut capture preserves the old binding unless the new binding
 has already been saved; listening resumes only if it was previously running.

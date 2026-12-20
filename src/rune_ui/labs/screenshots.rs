@@ -156,7 +156,7 @@ fn dev_page(ui: &Ui, p: Paint) -> El {
         page = page.child(controls::section(
             p,
             "screenshot-history",
-            tr("History"),
+            tr("Capture history"),
             history_rows(ui, p),
         ));
     }

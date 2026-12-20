@@ -365,7 +365,9 @@ pub fn run(
                         &mode_runtime,
                         transformations.as_ref(),
                     ),
-                    OutputJob::PasteLast => process_paste_last(&mut paster, &last_dictation),
+                    OutputJob::PasteLast => {
+                        process_paste_last(&mut paster, history.as_ref(), &last_dictation)
+                    }
                 };
                 if result_sender.send(result).is_err() {
                     break;

@@ -91,8 +91,8 @@ mod tests {
         let frame = RgbaFrame::new(0, 2, 2, pixels.clone());
         let scaled = resize(&frame, 1, 1);
         assert_eq!((scaled.width, scaled.height), (1, 1));
-        assert_eq!(scaled.rgba, vec![128, 128, 64, 255]);
+        assert_eq!(*scaled.rgba, vec![128, 128, 64, 255]);
         let same = resize(&frame, 2, 2);
-        assert_eq!(same.rgba, pixels);
+        assert_eq!(*same.rgba, pixels);
     }
 }

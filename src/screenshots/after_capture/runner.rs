@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::artifact::{self, ArtifactId, ArtifactKind, FileLease};
+use super::super::recording::sources::{self, SourceFile};
 use super::super::{THUMB_PX, clear_save_error, record_save_error, save, sharp, shrink};
 use super::types::{
     ArchiveRecord, CardEvent, DeliveryAction, DeliveryReport, DestinationChoice, LegacyRecord,
@@ -186,7 +187,7 @@ pub(crate) fn deliver_still(
     if let Some(export_path) = &export
         && let Some(thumbs) = &thumbs
     {
-        runtime.history.record_legacy(LegacyRecord {
+        let _ = runtime.history.record_legacy(LegacyRecord {
             kind: CaptureKind::Shot,
             file: export_path.clone(),
             size: [image.width, image.height],
@@ -255,6 +256,7 @@ pub(crate) fn deliver_still(
                     taken,
                     recording: None,
                     lease: backing_is_temp.then(|| temp_lease.clone()).flatten(),
+                    sources: None,
                 };
                 if runtime.presenter.show_card(event) {
                     report.succeed(DeliveryAction::QuickAccess);
@@ -341,6 +343,7 @@ pub(crate) fn deliver_movie(
     plan: MoviePlan,
     folder: &Path,
     words: Vec<Word>,
+    source_inputs: Option<Vec<SourceFile>>,
     write_movie: impl FnOnce(&Path) -> anyhow::Result<MovieWrite>,
     poster: impl FnOnce(&Path) -> anyhow::Result<MoviePoster>,
 ) -> anyhow::Result<DeliveryReport> {
@@ -408,8 +411,11 @@ pub(crate) fn deliver_movie(
         None
     };
 
-    // Legacy history keeps indexing durable recording exports only.
-    if let Some(export_path) = &export
+    // Legacy history keeps indexing durable recording exports only. Only a
+    // durable history receipt may link private audio retention; temp-only
+    // backing, failed poster creation, and failed history creation must not
+    // leave orphan private audio in the archive.
+    let legacy_receipt = if let Some(export_path) = &export
         && let Some(poster) = &poster
     {
         runtime.history.record_legacy(LegacyRecord {
@@ -426,8 +432,36 @@ pub(crate) fn deliver_movie(
                 height: poster.taken.height,
                 rgba: poster.taken.rgba.clone(),
             },
-        });
-    }
+        })
+    } else {
+        None
+    };
+
+    // Raw sources are retained only for a durable recording history row, or
+    // by an independent owner-only lease for a card/editor/export even when
+    // the movie backing is a durable user export. Clipboard holds know only
+    // the movie lease, so they cannot extend source lifetime.
+    let live_sources = plan.open_editor || (plan.quick_access && poster.is_some());
+    let history_key = legacy_receipt
+        .as_ref()
+        .map(|receipt| receipt.history_key.as_str());
+    let (recording_sources, source_handoff_failed) = match source_inputs.as_deref() {
+        Some(inputs) if !inputs.is_empty() => {
+            let preserved = sources::preserve(
+                runtime.temp,
+                id.as_str(),
+                now_ms(),
+                &backing_path,
+                inputs,
+                live_sources,
+                history_key,
+                |draft| runtime.history.archive_recording(draft),
+            );
+            (preserved.sources, preserved.failed)
+        }
+        _ => (None, false),
+    };
+    report.source_handoff_failed = source_handoff_failed;
 
     if plan.copy {
         report.attempt(DeliveryAction::Copy);
@@ -465,9 +499,12 @@ pub(crate) fn deliver_movie(
                     taken: poster.taken,
                     recording: Some(Recording {
                         duration_ms: poster.duration_ms,
+                        bytes: poster.bytes,
+                        has_audio: poster.audio_tracks > 0,
                         words: words.clone(),
                     }),
                     lease: backing_lease.clone(),
+                    sources: recording_sources.clone(),
                 };
                 if runtime.presenter.show_card(event) {
                     report.succeed(DeliveryAction::QuickAccess);
@@ -496,6 +533,7 @@ pub(crate) fn deliver_movie(
             backing_path.clone(),
             words,
             backing_lease.clone(),
+            recording_sources.clone(),
         ) {
             report.succeed(DeliveryAction::MovieEditor);
         } else {

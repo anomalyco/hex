@@ -467,6 +467,25 @@ fn notes_are_read_and_their_absence_is_explicit() {
 }
 
 #[test]
+fn looking_up_one_meeting_loads_only_its_candidates() {
+    let library = library();
+    let cached = |library: &Library| library.cache.lock().unwrap().len();
+    let weekly = library.meeting(WEEKLY).unwrap();
+    assert_eq!(cached(&library), 1);
+    assert!(library.meeting("1799999999999-9999").is_err());
+    assert_eq!(cached(&library), 1);
+
+    // The broken folder shares this prefix but never resolves.
+    assert_eq!(library.meeting("1790001").unwrap().id, STANDUP);
+    assert_eq!(cached(&library), 2);
+    // Earlier lookups stay cached rather than reloading.
+    assert!(Arc::ptr_eq(&weekly, &library.meeting(WEEKLY).unwrap()));
+
+    let ambiguous = library.meeting("179000").unwrap_err().to_string();
+    assert!(ambiguous.contains("matches 3 meetings"), "{ambiguous}");
+}
+
+#[test]
 fn a_held_lock_marks_the_meeting_in_progress() {
     let root = std::env::temp_dir().join(format!(
         "hex-meeting-query-{}-{}",
@@ -721,6 +740,8 @@ fn parses_times_offsets_and_words() {
     assert_eq!(soundex("dax"), soundex("dack"));
     assert_ne!(soundex("dax"), soundex("max"));
     assert_eq!(fold("Café DAX"), "cafe dax");
+    // Non-ASCII still lowercases, then drops accents and compatibility forms.
+    assert_eq!(fold("ÉCOLE Ｋｅｙ ﬁle Ångström"), "ecole key file angstrom");
     assert_eq!(edit_distance("cron", "corn", 1), Some(1));
     assert_eq!(edit_distance("cron", "crane", 1), None);
 }

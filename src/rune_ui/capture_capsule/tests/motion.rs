@@ -1024,7 +1024,7 @@ fn picker_scripts() -> Vec<PickerScript> {
             start: picker_aim(Mode::Area, [240.0, 160.0]),
             beats: vec![
                 (0.1, Do::Want(Some(Mode::Area))),
-                // Too small to record: it closes onto the release.
+                // A small drag still records, grown to the 36-point minimum.
                 (0.6, Do::Press([240.0, 160.0])),
                 (0.6, Do::Drag([262.0, 178.0], 0.15)),
                 (1.0, Do::Move([300.0, 180.0], 0.5)),
@@ -1256,7 +1256,7 @@ fn the_picker_records_what_it_shows_and_comes_to_rest() {
             (
                 "onscreen-area",
                 vec![Action::Start(CaptureTarget::Area {
-                    rect: [300.0, 180.0, 360.0, 260.0]
+                    rect: [240.0, 160.0, 36.0, 36.0]
                 })]
             ),
             ("onscreen-modes", vec![]),

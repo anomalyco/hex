@@ -908,14 +908,17 @@ fn screenshots(ui: &Ui, c: &mut Catalog) {
             )
             .keywords("trash delete confirmation quick access");
         }
-        let history = Some(tr("History"));
+        let history = Some(tr("Capture history"));
         c.add(
             pane,
             "screenshot-history-enabled",
             history,
-            tr_both("Keep screenshot history"),
+            tr_both("Keep capture history"),
         )
-        .keywords("local private archive retention days clear delete remove");
+        .about(tr("Keep screenshot history"))
+        .keywords(
+            "keep screenshot history recordings local private archive retention days clear delete remove",
+        );
         if s.history_enabled {
             c.add(
                 pane,
@@ -980,6 +983,14 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
     assert!(has(&ui, "screenshot-window-shortcut"));
     assert!(has(&ui, "screenshot-confirm-delete"));
     assert!(has(&ui, "screenshot-history-enabled"));
+    for query in ["keep capture history", "keep screenshot history"] {
+        assert!(
+            entries(&ui).iter().any(|entry| entry.link
+                == Link::Setting(Pane::Screenshots, "screenshot-history-enabled")
+                && rank::hit(entry, query).is_some()),
+            "{query}"
+        );
+    }
     assert!(!has(&ui, "screenshot-history-days"));
     ui.settings.screenshots.history_enabled = true;
     assert!(has(&ui, "screenshot-history-days"));
@@ -989,7 +1000,12 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
     assert!(!has(&ui, "screenshot-destination"));
     ui.settings.labs.screenshots = false;
     assert!(!has(&ui, "screenshot-area-shortcut"));
-    for query in ["open capture toolbar", "capture area"] {
+    for query in [
+        "open capture toolbar",
+        "capture area",
+        "keep capture history",
+        "keep screenshot history",
+    ] {
         assert!(
             entries(&ui).iter().any(|entry| entry.link
                 == Link::Lab(labs::Lab::Feature(Feature::Screenshots))

@@ -110,7 +110,9 @@ const PHRASES: &[(&str, &str)] = &[
     ("发送", "傳送"), ("打开", "開啟"), ("重命名", "重新命名"), ("废纸篓", "垃圾桶"),
     ("内置", "內建"), ("合并", "合併"), ("汇总", "彙總"),
     ("工具栏", "工具列"), ("快速访问", "快速存取"), ("存储", "儲存"),
-    ("坐标", "座標"), ("截屏", "截圖"),
+    ("坐标", "座標"), ("截屏", "截圖"), ("标注", "標註"), ("批注", "批註"),
+    ("周日", "週日"), ("周一", "週一"), ("周二", "週二"), ("周三", "週三"),
+    ("周四", "週四"), ("周五", "週五"), ("周六", "週六"), ("每周", "每週"),
 ];
 
 /// Simplified-to-Traditional characters, one `简繁` pair per token, for the
@@ -222,6 +224,16 @@ mod tests {
             convert("{model} 已被语言筛选隐藏"),
             "{model} 已被語言篩選隱藏"
         );
+    }
+
+    #[test]
+    fn annotations_and_weekdays_use_word_dependent_characters() {
+        assert_eq!(convert("听写、标注和截图"), "聽寫、標註和截圖");
+        assert_eq!(convert("批注已复制"), "批註已複製");
+        assert_eq!(convert("周日"), "週日");
+        assert_eq!(convert("每周五"), "每週五");
+        assert_eq!(convert("窗口周围"), "視窗周圍");
+        assert_eq!(convert("关注注意"), "關注注意");
     }
 
     #[test]

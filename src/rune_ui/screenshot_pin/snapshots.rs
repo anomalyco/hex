@@ -56,6 +56,7 @@ fn pinned_screenshot_snapshots() {
     for (theme, dark) in [("light", false), ("dark", true)] {
         let pin = Pin {
             image: image.clone(),
+            history: None,
             frame: [0., 0., size.0.into(), size.1.into()],
             handle: None,
             observer: None,

@@ -7,11 +7,13 @@
 //   scrawl-helper speech-model [--install] [--locale ID] the speech model's status; install it (JSON lines)
 //   scrawl-helper frames MOVIE --out-dir DIR (--every MS | --at MS,MS…) [--max-edge PX]
 //   scrawl-helper audio MOVIE OUT.wav                   16 kHz mono PCM of every audio track, mixed
+//   scrawl-helper preview-audio MOVIE OUT.wav           48 kHz stereo PCM of every audio track, mixed
 //   scrawl-helper probe MOVIE                           duration and video size
 //   scrawl-helper shrink MOVIE --out FILE.mov|.mp4 [--max-edge PX] [--bitrate BPS | --quality 0-1]
 //                        [--fps N] [--from MS --to MS] [--progress]   HEVC copy, same timeline
 //   scrawl-helper trim MOVIE --out FILE.mp4 --from MS --to MS
 //   scrawl-helper mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]…
+//   scrawl-helper remix MOVIE --out FILE.mp4 [--audio FILE --offset MS --gain 0…1]…
 //   scrawl-helper permissions                           what Scrawl has been granted, as JSON
 //
 // Every timestamp in the output is integer milliseconds. Scrawl drives the long-running
@@ -86,6 +88,9 @@ case "frames":
 case "audio":
   guard arguments.count >= 3 else { fail("audio needs MOVIE OUT.wav") }
   runAsync { emit(try await Media.exportAudio(movie: URL(filePath: arguments[1]), wav: URL(filePath: arguments[2]))) }
+case "preview-audio":
+  guard arguments.count >= 3 else { fail("preview-audio needs MOVIE OUT.wav") }
+  runAsync { emit(try await PreviewAudio.run(movie: URL(filePath: arguments[1]), wav: URL(filePath: arguments[2]))) }
 case "shrink":
   guard arguments.count >= 2, let out = option("--out", in: arguments) else { fail("shrink needs MOVIE --out FILE.mov") }
   let maxEdge = option("--max-edge", in: arguments).flatMap(Int.init) ?? 1600
@@ -118,11 +123,48 @@ case "mux":
     audio.append(Mux.Audio(url: URL(filePath: arguments[index + 1]), offsetMs: offset))
   }
   runAsync { emit(try await Mux.run(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out))) }
+case "remix":
+  guard arguments.count >= 2, let out = option("--out", in: arguments) else {
+    fail("remix needs MOVIE --out FILE.mp4 [--audio FILE --offset MS --gain 0…1]…")
+  }
+  var audio: [Mux.Mix] = []
+  var index = 2
+  while index < arguments.count {
+    guard arguments[index] == "--audio" else {
+      index += 1
+      continue
+    }
+    guard index + 1 < arguments.count else { fail("remix --audio needs FILE") }
+    let file = arguments[index + 1]
+    var offset = 0
+    var gain: Float?
+    index += 2
+    while index < arguments.count && arguments[index] != "--audio" {
+      if arguments[index] == "--offset" {
+        guard index + 1 < arguments.count, let value = Int(arguments[index + 1]) else {
+          fail("remix --offset needs an integer")
+        }
+        offset = value
+        index += 2
+      } else if arguments[index] == "--gain" {
+        guard index + 1 < arguments.count, let value = Float(arguments[index + 1]) else {
+          fail("remix --gain needs a number")
+        }
+        gain = value
+        index += 2
+      } else {
+        index += 1
+      }
+    }
+    guard let value = gain else { fail("remix --audio needs --gain") }
+    audio.append(Mux.Mix(url: URL(filePath: file), offsetMs: offset, gain: value))
+  }
+  runAsync { emit(try await Mux.remix(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out))) }
 case "probe":
   guard arguments.count >= 2 else { fail("probe needs MOVIE") }
   runAsync { emit(try await Media.probe(URL(filePath: arguments[1]))) }
 case "permissions":
   emit(Permissions.statuses())
 default:
-  fail("usage: scrawl-helper devices|mirror|transcribe|speech-model|frames|audio|probe|shrink|trim|mux|permissions …")
+  fail("usage: scrawl-helper devices|mirror|transcribe|speech-model|frames|audio|preview-audio|probe|shrink|trim|mux|remix|permissions …")
 }

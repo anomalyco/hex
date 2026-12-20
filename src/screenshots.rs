@@ -25,7 +25,7 @@ mod ocr;
 mod permission;
 mod picker;
 pub(crate) mod quiet;
-mod recording;
+pub(crate) mod recording;
 mod resolution;
 pub(crate) mod save;
 mod shift;

@@ -590,10 +590,11 @@ impl SearchEntry {
             #[cfg(target_os = "macos")]
             Lab::Feature(Feature::Screenshots) if !row.on && crate::dev_build::is_dev_build() => {
                 format!(
-                    "{} {} {} {} {} {} ocr pin markup desktop icons toolbar cursor shortcut",
+                    "{} {} {} {} {} {} {} keep screenshot history capture ocr pin markup desktop icons toolbar cursor shortcut",
                     about,
                     tr("Capture window"),
                     tr("Capture full screen"),
+                    tr("Keep capture history"),
                     tr("Keep screenshot history"),
                     tr("Quick access"),
                     tr("Toolbar position")
