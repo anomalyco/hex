@@ -139,6 +139,7 @@ fn size_label(w: f32, h: f32) -> String {
 }
 
 /// The front-most non-own window holding `p`; `windows` run front to back.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn window_at(windows: &[Window], point: [f32; 2]) -> Option<&Window> {
     hit(windows, point, false)
 }
