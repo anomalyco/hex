@@ -1,4 +1,4 @@
-//! Pure time-rail geometry: local days, capture bursts, visual rows and
+//! Pure time-rail geometry: local days, capture groups, visual rows and
 //! keyboard movement over the filtered newest-first rows.
 
 use super::{CaptureKey, Shot};
@@ -24,6 +24,7 @@ const COMPACT_GAP_Y: f32 = 12.0;
 const MINUTE_MS: u64 = 60_000;
 const ADJACENT_BREAK_MIN: u64 = 30;
 const SPAN_BREAK_MIN: u64 = 60;
+const MIN_GROUP: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Plan {
@@ -175,16 +176,16 @@ pub(super) fn plan(rows: &[Shot], width: f32) -> Plan {
                 count: day_end - day_start,
             },
         });
-        let bursts = bursts(rows, day_start, day_end);
-        let last_burst = bursts.len().saturating_sub(1);
-        for (burst_index, &(burst_start, burst_end)) in bursts.iter().enumerate() {
-            let group_len = burst_end - burst_start;
-            let last_group = burst_index == last_burst;
-            let mut row_start = burst_start;
-            while row_start < burst_end {
-                let row_end = (row_start + columns).min(burst_end);
-                let first = row_start == burst_start;
-                let last = row_end == burst_end;
+        let groups = day_groups(rows, day_start, day_end);
+        let last_group_index = groups.len().saturating_sub(1);
+        for (group_index, &(group_start, group_end)) in groups.iter().enumerate() {
+            let group_len = group_end - group_start;
+            let last_group = group_index == last_group_index;
+            let mut row_start = group_start;
+            while row_start < group_end {
+                let row_end = (row_start + columns).min(group_end);
+                let first = row_start == group_start;
+                let last = row_end == group_end;
                 let mut height = tile_h + CAPTION_H;
                 if compact && first {
                     height += LABEL_BAND;
@@ -197,7 +198,7 @@ pub(super) fn plan(rows: &[Shot], width: f32) -> Plan {
                         range: row_start..row_end,
                         first,
                         last,
-                        group_start: burst_start,
+                        group_start,
                         group_len,
                         last_group,
                     },
@@ -238,6 +239,56 @@ fn bursts(rows: &[Shot], start: usize, end: usize) -> Vec<(usize, usize)> {
         group_start = next;
     }
     bursts
+}
+
+/// Keep the 30/60 minute bursts, then merge groups smaller than three
+/// captures inside the same filtered local day. Adjacent undersized groups
+/// combine first so sparse captures form their own groups instead of being
+/// absorbed one at a time into a full burst. Otherwise the undersized group
+/// joins its nearest adjacent group by elapsed time; equal gaps pick the
+/// newer pair (the earlier range in newest-first order). A day with one or
+/// two captures ends as a single group of its available captures.
+fn day_groups(rows: &[Shot], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut groups = bursts(rows, start, end);
+    while groups.len() > 1 {
+        let mut merged = None;
+        for sparse_only in [true, false] {
+            let mut best: Option<(u64, usize)> = None;
+            for index in 0..groups.len() - 1 {
+                let left_short = groups[index].1 - groups[index].0 < MIN_GROUP;
+                let right_short = groups[index + 1].1 - groups[index + 1].0 < MIN_GROUP;
+                let eligible = if sparse_only {
+                    left_short && right_short
+                } else {
+                    left_short || right_short
+                };
+                if !eligible {
+                    continue;
+                }
+                let gap = group_gap(rows, groups[index], groups[index + 1]);
+                if match best {
+                    Some((best_gap, _)) => gap < best_gap,
+                    None => true,
+                } {
+                    best = Some((gap, index));
+                }
+            }
+            if let Some((_, index)) = best {
+                merged = Some(index);
+                break;
+            }
+        }
+        let Some(index) = merged else {
+            break;
+        };
+        groups[index].1 = groups[index + 1].1;
+        groups.remove(index + 1);
+    }
+    groups
+}
+
+fn group_gap(rows: &[Shot], newer: (usize, usize), older: (usize, usize)) -> u64 {
+    rows[newer.1 - 1].at_ms.saturating_sub(rows[older.0].at_ms)
 }
 
 fn minute(ms: u64) -> u64 {
@@ -358,14 +409,36 @@ mod tests {
     }
 
     fn group_lengths(plan: &Plan) -> Vec<usize> {
+        group_ranges(plan)
+            .iter()
+            .map(|range| range.end - range.start)
+            .collect()
+    }
+
+    fn group_ranges(plan: &Plan) -> Vec<std::ops::Range<usize>> {
         plan.lines
             .iter()
             .filter_map(|line| match &line.kind {
                 Kind::Cards {
                     first: true,
+                    group_start,
                     group_len,
                     ..
-                } => Some(*group_len),
+                } => Some(*group_start..*group_start + *group_len),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last_group_flags(plan: &Plan) -> Vec<bool> {
+        plan.lines
+            .iter()
+            .filter_map(|line| match &line.kind {
+                Kind::Cards {
+                    first: true,
+                    last_group,
+                    ..
+                } => Some(*last_group),
                 _ => None,
             })
             .collect()
@@ -480,11 +553,14 @@ mod tests {
             shot(4, minutes(61)),
             shot(5, minutes(92)),
         ];
-        assert_eq!(group_lengths(&plan(&rows, 1132.0)), [3, 1, 1]);
+        assert_eq!(bursts(&rows, 0, rows.len()), [(0, 3), (3, 4), (4, 5)]);
+        assert_eq!(group_lengths(&plan(&rows, 1132.0)), [5]);
+        assert_eq!(last_group_flags(&plan(&rows, 1132.0)), [true]);
 
         // A 31-minute adjacent gap breaks even inside the 60-minute span.
         let adjacent = [shot(1, minutes(0)), shot(2, minutes(31))];
-        assert_eq!(group_lengths(&plan(&adjacent, 1132.0)), [1, 1]);
+        assert_eq!(bursts(&adjacent, 0, adjacent.len()), [(0, 1), (1, 2)]);
+        assert_eq!(group_lengths(&plan(&adjacent, 1132.0)), [2]);
 
         // A 61-minute span breaks with only a 1-minute adjacent step. The
         // 30-minute steps reach 60 minutes together before the 61st breaks it.
@@ -494,22 +570,135 @@ mod tests {
             shot(3, minutes(60)),
             shot(4, minutes(61)),
         ];
-        assert_eq!(group_lengths(&plan(&span, 1132.0)), [3, 1]);
+        assert_eq!(bursts(&span, 0, span.len()), [(0, 3), (3, 4)]);
+        assert_eq!(group_lengths(&plan(&span, 1132.0)), [4]);
+    }
 
+    #[test]
+    fn full_bursts_keep_exact_boundaries_and_stay_separate() {
+        let base = at("2026-11-18T12:00:00");
+        let minutes = |n: u64| base - n * MINUTE_MS;
+
+        let adjacent = [
+            shot(1, minutes(0)),
+            shot(2, minutes(1)),
+            shot(3, minutes(2)),
+            shot(4, minutes(33)),
+            shot(5, minutes(34)),
+            shot(6, minutes(35)),
+        ];
+        assert_eq!(bursts(&adjacent, 0, adjacent.len()), [(0, 3), (3, 6)]);
+        let adjacent_plan = plan(&adjacent, 1132.0);
+        assert_eq!(group_ranges(&adjacent_plan), [0..3, 3..6]);
+        assert_eq!(last_group_flags(&adjacent_plan), [false, true]);
+
+        let span = [
+            shot(1, minutes(0)),
+            shot(2, minutes(30)),
+            shot(3, minutes(60)),
+            shot(4, minutes(61)),
+            shot(5, minutes(91)),
+            shot(6, minutes(121)),
+        ];
+        assert_eq!(bursts(&span, 0, span.len()), [(0, 3), (3, 6)]);
+        let span_plan = plan(&span, 1132.0);
+        assert_eq!(group_ranges(&span_plan), [0..3, 3..6]);
+        assert_eq!(last_group_flags(&span_plan), [false, true]);
+    }
+
+    #[test]
+    fn short_groups_merge_with_nearest_adjacent_group_and_ties_pick_newer() {
+        let base = at("2026-11-18T12:00:00");
+        let minutes = |n: u64| base - n * MINUTE_MS;
+        let rows = |short_min: u64, next_min: u64| {
+            [
+                shot(1, minutes(0)),
+                shot(2, minutes(1)),
+                shot(3, minutes(2)),
+                shot(4, minutes(short_min)),
+                shot(5, minutes(next_min)),
+                shot(6, minutes(next_min + 1)),
+                shot(7, minutes(next_min + 2)),
+            ]
+        };
+
+        // Base bursts are [3, 1, 3]; the singleton joins the closer older burst.
+        let older = rows(34, 65);
+        assert_eq!(bursts(&older, 0, older.len()), [(0, 3), (3, 4), (4, 7)]);
+        assert_eq!(group_ranges(&plan(&older, 1132.0)), [0..3, 3..7]);
+
+        // The singleton joins the closer newer burst.
+        let newer = rows(33, 65);
+        assert_eq!(group_ranges(&plan(&newer, 1132.0)), [0..4, 4..7]);
+
+        // Equal 31-minute gaps break toward the earlier, newer pair.
+        let tied = rows(33, 64);
+        assert_eq!(group_ranges(&plan(&tied, 1132.0)), [0..4, 4..7]);
+    }
+
+    #[test]
+    fn sparse_neighbors_combine_before_attaching_to_full_groups() {
+        let base = at("2026-11-18T12:00:00");
+        let minutes = |n: u64| base - n * MINUTE_MS;
+        let rows = [
+            shot(1, minutes(0)),
+            shot(2, minutes(1)),
+            shot(3, minutes(2)),
+            shot(4, minutes(33)),
+            shot(5, minutes(100)),
+            shot(6, minutes(131)),
+            shot(7, minutes(132)),
+            shot(8, minutes(133)),
+        ];
+        assert_eq!(
+            bursts(&rows, 0, rows.len()),
+            [(0, 3), (3, 4), (4, 5), (5, 8)]
+        );
+        // The two singletons merge across their 67-minute gap before the pair
+        // attaches to the newer burst on the tied 31-minute boundary gap.
+        assert_eq!(group_ranges(&plan(&rows, 1132.0)), [0..5, 5..8]);
+    }
+
+    #[test]
+    fn all_singleton_day_forms_several_groups_instead_of_one() {
+        let base = at("2026-11-18T20:00:00");
+        let singletons = |gaps: &[u64]| {
+            let mut at_ms = base;
+            let mut rows = vec![shot(1, at_ms)];
+            for (index, &gap) in gaps.iter().enumerate() {
+                at_ms -= gap * MINUTE_MS;
+                rows.push(shot(index as u64 + 2, at_ms));
+            }
+            rows
+        };
+        let uniform = singletons(&[120; 8]);
+        assert_eq!(bursts(&uniform, 0, uniform.len()).len(), 9);
+        let uniform_plan = plan(&uniform, 1132.0);
+        assert_eq!(group_ranges(&uniform_plan), [0..3, 3..6, 6..9]);
+        assert_eq!(last_group_flags(&uniform_plan), [false, false, true]);
+
+        // Decreasing gaps would let one greedy chain swallow the whole day.
+        let decreasing = singletons(&[120, 115, 110, 105, 100, 95, 90]);
+        assert_eq!(bursts(&decreasing, 0, decreasing.len()).len(), 8);
+        let decreasing_plan = plan(&decreasing, 1132.0);
+        assert_eq!(group_ranges(&decreasing_plan), [0..5, 5..8]);
+        assert_eq!(last_group_flags(&decreasing_plan), [false, true]);
+    }
+
+    #[test]
+    fn days_with_one_or_two_captures_stay_single_groups_without_crossing_midnight() {
+        let next_day = at("2026-11-19T00:00:00");
+        let late = at("2026-11-18T23:59:30");
+        let early = at("2026-11-18T20:00:00");
+        let rows = [shot(1, next_day), shot(2, late), shot(3, early)];
         let plan = plan(&rows, 1132.0);
-        let last_groups: Vec<bool> = plan
-            .lines
-            .iter()
-            .filter_map(|line| match &line.kind {
-                Kind::Cards {
-                    first: true,
-                    last_group,
-                    ..
-                } => Some(*last_group),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(last_groups, [false, false, true]);
+        assert_eq!(plan.lines.len(), 4);
+        assert_eq!(plan.lines[0].kind, Kind::Day { at: 0, count: 1 });
+        assert_eq!(plan.lines[0].key, "history-day-2026-11-19");
+        assert_eq!(plan.lines[2].kind, Kind::Day { at: 1, count: 2 });
+        assert_eq!(plan.lines[2].key, "history-day-2026-11-18");
+        assert_eq!(group_ranges(&plan), [0..1, 1..3]);
+        assert_eq!(group_lengths(&plan), [1, 2]);
     }
 
     #[test]
@@ -627,38 +816,55 @@ mod tests {
         ];
         let plan = plan(&rows, 600.0);
         assert_eq!(plan.columns, 2);
-        assert_eq!(plan.lines.len(), 6);
+        assert_eq!(plan.lines.len(), 5);
         assert_eq!(plan.lines[0].kind, Kind::Day { at: 0, count: 4 });
-        assert_eq!(plan.lines[4].kind, Kind::Day { at: 4, count: 1 });
+        assert_eq!(plan.lines[3].kind, Kind::Day { at: 4, count: 1 });
+        let Kind::Cards {
+            range,
+            first,
+            last,
+            group_start,
+            group_len,
+            last_group,
+        } = &plan.lines[1].kind
+        else {
+            panic!("expected first visual row");
+        };
+        assert_eq!(range, &(0..2));
+        assert!(*first);
+        assert!(!*last);
+        assert_eq!(*group_start, 0);
+        assert_eq!(*group_len, 4);
+        assert!(*last_group);
         let Kind::Cards {
             range, last_group, ..
         } = &plan.lines[2].kind
         else {
             panic!("expected second visual row");
         };
-        assert_eq!(range, &(2..3));
-        assert!(!*last_group);
+        assert_eq!(range, &(2..4));
+        assert!(*last_group);
         let Kind::Cards {
             last_group: day_end,
             ..
-        } = &plan.lines[3].kind
+        } = &plan.lines[4].kind
         else {
-            panic!("expected single-capture burst");
+            panic!("expected older day's capture");
         };
         assert!(*day_end);
 
         assert_eq!(plan.vertical(0, 1), 2);
-        assert_eq!(plan.vertical(1, 1), 2);
-        assert_eq!(plan.vertical(2, 1), 3);
+        assert_eq!(plan.vertical(1, 1), 3);
+        assert_eq!(plan.vertical(2, 1), 4);
         assert_eq!(plan.vertical(3, 1), 4);
         assert_eq!(plan.vertical(4, 1), 4);
         assert_eq!(plan.vertical(4, -1), 3);
-        assert_eq!(plan.vertical(3, -1), 2);
+        assert_eq!(plan.vertical(3, -1), 1);
         assert_eq!(plan.vertical(2, -1), 0);
         assert_eq!(plan.vertical(0, -1), 0);
         assert_eq!(plan.vertical(1, -1), 1);
-        assert_eq!(plan.vertical(0, 2), 3);
-        assert_eq!(plan.vertical(4, -8), 0);
+        assert_eq!(plan.vertical(0, 2), 4);
+        assert_eq!(plan.vertical(4, -8), 1);
         assert_eq!(plan.vertical(99, 1), 99);
     }
 

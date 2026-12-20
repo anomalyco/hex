@@ -5,6 +5,7 @@ use rune_kit::{
 
 use super::{
     Action, CaptureKey, Command, Filter, Identity, Listing, Panel, collection, inspector, removal,
+    window,
 };
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint, PushSize};
@@ -80,8 +81,10 @@ pub(super) fn panel(s: &Panel, cx: &mut Cx<Panel>) -> El {
                 .center()
                 .child(confirmation(s, p, target.clone())),
         )
-    } else {
+    } else if s.blocked() {
         window.child(shell)
+    } else {
+        window.child(shell).children(window::edges(s.size))
     }
 }
 
@@ -101,6 +104,9 @@ fn header(s: &Panel, p: Paint) -> El {
                 .truncate(),
         );
     let mut header = col().w_full().px(METRICS.row_px);
+    if !s.blocked() {
+        header = header.window_drag();
+    }
     let mut second = None;
     if !s.listing.rows().is_empty() {
         let filters = [Filter::All, Filter::Screenshots, Filter::Recordings];
@@ -114,7 +120,11 @@ fn header(s: &Panel, p: Paint) -> El {
         } else {
             control.fit()
         };
-        let control = control.build(p.k).key("history-filters").role("segmented");
+        let control = control
+            .build(p.k)
+            .key("history-filters")
+            .role("segmented")
+            .no_window_drag();
         let control = if s.blocked() {
             control.inert()
         } else {

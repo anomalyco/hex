@@ -126,8 +126,6 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
-#[cfg(all(target_os = "macos", hex_capture))]
-pub use own_windows::sync_screenshot_pin_windows;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
     DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
@@ -135,6 +133,8 @@ pub use own_windows::{
 };
 #[cfg(target_os = "linux")]
 pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use own_windows::{history_window, set_history_window, sync_screenshot_pin_windows};
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
 
@@ -2976,6 +2976,7 @@ mod tests {
             capsule: Some(capsule),
             ink: Some(ink),
             picker: None,
+            history: None,
             dims,
         };
         let OwnWindows {

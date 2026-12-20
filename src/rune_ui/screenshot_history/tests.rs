@@ -462,16 +462,63 @@ fn time_rail_groups_are_independent_of_viewport_width() {
             assert_eq!(headings, days);
             assert_eq!(next, count);
             match sample {
-                Sample::Today => assert_eq!(groups, [12, 1, 7, 5, 7, 4, 8, 5, 6, 2]),
+                Sample::Empty => assert!(groups.is_empty()),
+                Sample::One => assert_eq!(groups, [1]),
+                Sample::Sparse => assert_eq!(groups, [1, 1, 1, 1]),
+                Sample::Everyday => assert_eq!(groups, [3, 7, 5, 5]),
+                Sample::Today => assert_eq!(groups, [13, 7, 5, 7, 4, 8, 5, 8]),
                 Sample::Burst => assert_eq!(groups, [80]),
-                _ => assert_eq!(groups.iter().sum::<usize>(), count),
+                Sample::Busy => assert_eq!(groups, [17_usize, 8, 5].repeat(4)),
+                Sample::Full => {
+                    assert_eq!(groups, [12_usize, 3, 5, 15, 7, 8].repeat(10))
+                }
             }
+            assert_eq!(groups.iter().sum::<usize>(), count);
         }
     }
 }
 
 #[test]
-fn vertical_keys_follow_visual_rows_and_cross_single_capture_groups() {
+fn filtered_days_group_each_local_day_without_crossing_sparse_days() {
+    let mut s = Sample::Everyday.panel();
+    let tx = &mut Tx::default();
+    let cases: [(Filter, Vec<usize>, usize); 3] = [
+        (Filter::All, vec![3, 7, 5, 5], 3),
+        (Filter::Screenshots, vec![7, 3, 4], 3),
+        (Filter::Recordings, vec![3, 2, 1], 3),
+    ];
+    for (filter, expected, days) in cases {
+        s.set_filter(filter, tx);
+        assert_eq!(s.filter, filter);
+        assert_eq!(s.rows.len(), expected.iter().sum::<usize>());
+        let plan = s.plan();
+        let headings = plan
+            .lines
+            .iter()
+            .filter(|line| matches!(&line.kind, layout::Kind::Day { .. }))
+            .count();
+        assert_eq!(headings, days, "{filter:?}");
+        let mut groups = Vec::new();
+        for line in &plan.lines {
+            if let layout::Kind::Cards {
+                range,
+                first,
+                group_start,
+                group_len,
+                ..
+            } = &line.kind
+                && *first
+            {
+                assert_eq!(*group_start, range.start);
+                groups.push(*group_len);
+            }
+        }
+        assert_eq!(groups, expected, "{filter:?}");
+    }
+}
+
+#[test]
+fn vertical_keys_follow_visual_rows_and_cross_merged_groups() {
     for (size, columns) in [(SIZE, 4), (NARROW, 2)] {
         let mut s = Sample::Today.panel();
         s.size = size;
@@ -482,7 +529,7 @@ fn vertical_keys_follow_visual_rows_and_cross_single_capture_groups() {
             (Key::Down, 12),
             (Key::Down, 13),
             (Key::Up, 12),
-            (Key::Up, 11),
+            (Key::Up, 12 - columns),
         ] {
             press_from_card(&mut s, key);
             assert_eq!(s.cursor, cursor);

@@ -12,6 +12,7 @@ mod playback;
 mod recordings;
 mod removal;
 mod view;
+mod window;
 
 #[cfg(test)]
 mod fixtures;
@@ -45,6 +46,7 @@ struct Panel {
     epoch: u64,
     open: bool,
     size: (f32, f32),
+    resize: Option<window::Resize>,
     listing: Listing,
     filter: Filter,
     rows: Arc<[Shot]>,
@@ -74,10 +76,11 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             keys: KeyPolicy::OnDemand,
             input: OverlayInput::All,
             level: OverlayLevel::AboveOverlays,
-            exclude_from_capture: true,
+            exclude_from_capture: false,
             ..Default::default()
         })
         .release_gpu_when_hidden()
+        .on_created(|created| crate::capture_host::set_history_window(created.window_number))
         .setup(|s: &mut Panel, wake| {
             s.image_wake = Some(wake.clone());
             s.images = Some(ImageCache::new(wake));
@@ -236,6 +239,7 @@ impl Panel {
             image_wake: self.image_wake.take(),
             ..Self::default()
         };
+        crate::capture_host::set_history_window(None);
         if let Some(handle) = PANEL.get() {
             handle.hide();
         }
