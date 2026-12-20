@@ -86,9 +86,9 @@ enum Typing {
     /// Type the text as fast as its events post: Chromium 155 and 156 can drop
     /// a ⌘V that races their own pasteboard change notification.
     Burst,
-    /// Type one character at a time, paced: Microsoft's Windows App reads a
-    /// synthetic shortcut as its bare key (#1048), so it gets typed text, as
-    /// does Omnissa Horizon with Labs › Type into Omnissa Horizon on.
+    /// Type one character at a time, paced: Windows App and Screen Sharing read
+    /// a synthetic shortcut as its bare key (#1048, #4249); Omnissa Horizon
+    /// gets typed text too with Labs › Type into Omnissa Horizon on.
     Paced,
 }
 
@@ -116,8 +116,12 @@ const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const BAD_PASTEBOARD_FLAVOR: i32 = -25133;
 // Microsoft's Windows App (formerly Microsoft Remote Desktop) reads Hex's
 // synthetic ⌘V as a bare "v" (#1048), so Hex types its dictation instead,
-// one paced key at a time.
-const REMOTE_DESKTOP_CLIENTS: &[&str] = &["com.microsoft.rdc.macos", "com.microsoft.windowsapp"];
+// one paced key at a time. Apple Screen Sharing does the same (#4249).
+const REMOTE_DESKTOP_CLIENTS: &[&str] = &[
+    "com.microsoft.rdc.macos",
+    "com.microsoft.windowsapp",
+    "com.apple.ScreenSharing",
+];
 // Omnissa Horizon deployments often disable clipboard redirection, so a paste
 // inserts nothing (#3601). With Labs › Type into Omnissa Horizon on, Hex types
 // into its client the same paced way.
@@ -1149,14 +1153,16 @@ mod tests {
         );
     }
 
-    /// Microsoft's Windows App and the Remote Desktop client it replaced are
-    /// the apps whose dictation is typed instead of pasted (#1048).
+    /// Microsoft's Windows App, the Remote Desktop client it replaced (#1048),
+    /// and Apple Screen Sharing (#4249) get their dictation typed.
     #[test]
     fn recognises_the_remote_desktop_clients_by_bundle_identifier() {
         assert!(is_remote_desktop_client("com.microsoft.rdc.macos"));
         assert!(is_remote_desktop_client("com.microsoft.windowsapp"));
         assert!(is_remote_desktop_client("COM.MICROSOFT.WINDOWSAPP"));
+        assert!(is_remote_desktop_client("com.apple.ScreenSharing"));
         for other in [
+            "com.apple.ScreenSharing.beta",
             "com.apple.Safari",
             "com.microsoft.Word",
             "com.microsoft.rdc.macos.beta",
