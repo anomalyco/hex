@@ -79,7 +79,7 @@ impl crate::control::host::Host for LinuxControl {
 
     fn capture(&self) -> std::result::Result<crate::control::CaptureSnapshot, ControlError> {
         if self.state()?.listener.running {
-            self.dictations.snapshot(|| {})
+            self.dictations.snapshot(crate::linux::dictation::wake)
         } else {
             Ok(Default::default())
         }
