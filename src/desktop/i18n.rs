@@ -39,6 +39,7 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod launch_at_login_service;
 mod local_ocr;
 mod meet_app;
 mod meeting_audio_source;
@@ -420,6 +421,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
+        launch_at_login_service::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())

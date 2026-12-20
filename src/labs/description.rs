@@ -394,6 +394,9 @@ impl Feature {
             Self::WindowsProxySignIn => {
                 "When an HTTP proxy answers a model download, update check, or transformation fetch with 407 and offers Negotiate or NTLM, Hex signs in to that proxy as the signed-in Windows user (Kerberos or NTLM, as Windows chooses) and retries the CONNECT, like a browser or PowerShell's -ProxyUseDefaultCredentials. Only the proxy receives the sign-in, never the destination; nothing is stored or logged, and certificate checks are unchanged. A proxy URL with its own user name, an HTTPS proxy, and a proxy that doesn't ask are handled as before (Windows)"
             }
+            Self::LaunchAtLoginService => {
+                "When Hex starts at login through its systemd user service and you enabled it yourself (systemctl --user enable hex.service), turning Launch at login off runs systemctl --user disable hex.service instead of refusing. A service Home Manager or Nix declares is left alone, since a rebuild would turn it back on; change programs.hex.autostart there (Linux)"
+            }
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported. On macOS, this requires Screen Recording permission"
             }

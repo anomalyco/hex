@@ -92,6 +92,7 @@ pub(super) fn entries(
             super::translate_lab::FRENCH,
             super::screenshot_workflow::FRENCH,
             super::recording_editor::FRENCH,
+            super::launch_at_login_service::FRENCH,
             super::local_ocr::FRENCH,
         ],
         Language::Portuguese => &[
@@ -163,6 +164,7 @@ pub(super) fn entries(
             super::translate_lab::PORTUGUESE,
             super::screenshot_workflow::PORTUGUESE,
             super::recording_editor::PORTUGUESE,
+            super::launch_at_login_service::PORTUGUESE,
             super::local_ocr::PORTUGUESE,
         ],
         Language::Russian => &[
@@ -234,6 +236,7 @@ pub(super) fn entries(
             super::translate_lab::RUSSIAN,
             super::screenshot_workflow::RUSSIAN,
             super::recording_editor::RUSSIAN,
+            super::launch_at_login_service::RUSSIAN,
             super::local_ocr::RUSSIAN,
         ],
         Language::Hungarian => &[
@@ -305,6 +308,7 @@ pub(super) fn entries(
             super::translate_lab::HUNGARIAN,
             super::screenshot_workflow::HUNGARIAN,
             super::recording_editor::HUNGARIAN,
+            super::launch_at_login_service::HUNGARIAN,
             super::local_ocr::HUNGARIAN,
         ],
         Language::Turkish => &[
@@ -376,6 +380,7 @@ pub(super) fn entries(
             super::translate_lab::TURKISH,
             super::screenshot_workflow::TURKISH,
             super::recording_editor::TURKISH,
+            super::launch_at_login_service::TURKISH,
             super::local_ocr::TURKISH,
         ],
     };

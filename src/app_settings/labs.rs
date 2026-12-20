@@ -284,6 +284,10 @@ pub struct LabsSettings {
     /// signed-in user's, so model downloads get through (Windows; Labs ›
     /// Sign in to proxies with Windows, issue 4131).
     pub windows_proxy_sign_in: bool,
+    /// Turning Launch at login off also disables a `hex.service` the user
+    /// enabled with `systemctl --user enable`, never a Home Manager one
+    /// (Linux; Labs › Turn off Hex's login service, issue 4231).
+    pub launch_at_login_service: bool,
     /// The ISO section key, left of 1, may be a shortcut on its own (Linux
     /// and macOS, issue 1050).
     pub section_key_alone: bool,
@@ -802,6 +806,7 @@ impl Default for LabsSettings {
             k_quant_models: false,
             picker_downloaded: false,
             windows_proxy_sign_in: false,
+            launch_at_login_service: false,
             section_key_alone: false,
             microphone_key: false,
             keep_recordings: false,

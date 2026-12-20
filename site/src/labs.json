@@ -1349,6 +1349,17 @@
       "title": "Sign in to proxies with Windows"
     },
     {
+      "added": "2026-12-20",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "launch-at-login-service",
+      "oses": [
+        "linux"
+      ],
+      "summary": "Turning off Launch at login also turns off Hex's systemd service if you turned it on yourself. A Home Manager setup is left alone.",
+      "title": "Turn off Hex's login service"
+    },
+    {
       "added": "2026-12-18",
       "group": "dictation",
       "groupTitle": "Dictation",

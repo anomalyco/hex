@@ -290,7 +290,15 @@ General › **Launch at login** turns that autostart entry on or off
 Where the desktop has the Background portal (GNOME, KDE), Hex asks it at startup
 to run in the background, and Launch at login goes through it: the portal writes
 and removes that same autostart entry (marked `X-XDP-Autostart=anomaly.hex`).
-Elsewhere Hex writes the entry itself. The launcher entry below is written only
+Elsewhere Hex writes the entry itself. When a target in
+`~/.config/systemd/user` wants `hex.service` (`systemctl --user enable` or Home
+Manager's `programs.hex.autostart`), Launch at login shows on and turning it off
+is refused with a pointer to where it was enabled (#1164). With **Labs › Turn
+off Hex's login service** on (`labs.launch_at_login_service`, off by default,
+#4231), turning it off runs `systemctl --user disable hex.service` instead,
+unless the unit or a target's link to it resolves into `/nix/store` (Home
+Manager or Nix declares it, and a rebuild would enable it again); the CLI's
+`hex launch-at-login off` does the same. The launcher entry below is written only
 when no installed package or data directory provides one, and left as it is
 while the program it starts is there. Installed by a version manager (mise,
 asdf), both entries start its shim (`~/.local/share/mise/shims/hex`), which
