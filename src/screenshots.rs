@@ -244,6 +244,37 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
     open_picker(purpose, mode, verified, picker::Launch::Toolbar)
 }
 
+/// Opens the direct area screenshot picker without its toolbar. Safe from any
+/// thread.
+pub(crate) fn open_area() -> bool {
+    direct::open_area()
+}
+
+/// Opens the direct window screenshot picker without its toolbar. Safe from
+/// any thread.
+pub(crate) fn open_window() -> bool {
+    direct::open_window()
+}
+
+/// Captures the full display under the pointer immediately. Safe from any
+/// thread.
+pub(crate) fn capture_screen() -> bool {
+    direct::capture_screen()
+}
+
+/// Toggles the private screenshot history overlay. Safe from any thread.
+pub(crate) fn toggle_history() {
+    direct::toggle_history();
+}
+
+/// Opens the configured screenshots/recordings folder in Finder, creating it
+/// first when it does not yet exist.
+pub(crate) fn open_folder() {
+    let folder = crate::app_settings::screenshot_settings().folder();
+    let _ = std::fs::create_dir_all(&folder);
+    crate::meeting::open_folder(&folder);
+}
+
 pub(crate) fn open_text() -> bool {
     if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
         return false;

@@ -27,4 +27,13 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Thu", ["Czw", "周四", "木", "Do", "Jue", "Чт"]),
     ("Fri", ["Pt", "周五", "金", "Fr", "Vie", "Пт"]),
     ("Sat", ["Sob", "周六", "土", "Sa", "Sáb", "Сб"]),
+    ("Take screenshot", ["Zrób zrzut ekranu", "截屏", "スクリーンショットを撮る", "Bildschirmfoto aufnehmen", "Hacer captura de pantalla", "Зробити знімок екрана"]),
+    ("Copy text (OCR)", ["Kopiuj tekst (OCR)", "复制文本（OCR）", "テキストをコピー（OCR）", "Text kopieren (OCR)", "Copiar texto (OCR)", "Копіювати текст (OCR)"]),
+    ("Stop screen recording", ["Zatrzymaj nagrywanie ekranu", "停止屏幕录制", "画面収録を停止", "Bildschirmaufnahme stoppen", "Detener la grabación de pantalla", "Зупинити запис екрана"]),
+    ("Recording screen · {}", ["Nagrywanie ekranu · {}", "正在录制屏幕 · {}", "画面を収録中 · {}", "Bildschirmaufnahme · {}", "Grabando pantalla · {}", "Запис екрана · {}"]),
+    ("Recording screen…", ["Nagrywanie ekranu…", "正在录制屏幕…", "画面を収録中…", "Bildschirmaufnahme…", "Grabando pantalla…", "Запис екрана…"]),
+    ("More capture", ["Więcej opcji przechwytywania", "更多捕获选项", "その他のキャプチャ", "Weitere Aufnahmeoptionen", "Más opciones de captura", "Більше варіантів захоплення"]),
+    ("Open screenshots folder", ["Otwórz folder zrzutów ekranu", "打开截图文件夹", "スクリーンショットフォルダーを開く", "Bildschirmfoto-Ordner öffnen", "Abrir la carpeta de capturas de pantalla", "Відкрити теку знімків екрана"]),
+    ("Open recordings folder", ["Otwórz folder nagrań", "打开屏幕录制文件夹", "画面収録フォルダーを開く", "Aufnahmeordner öffnen", "Abrir la carpeta de grabaciones", "Відкрити теку записів"]),
+    ("View history", ["Zobacz historię", "查看历史记录", "履歴を表示", "Verlauf anzeigen", "Ver historial", "Переглянути історію"]),
 ];
