@@ -243,7 +243,9 @@ it, then the piece is tried again. Otherwise the command answers
 `model-unavailable` and names `hex model install`.
 
 The service skips silence (a piece the speech detector hears nothing in, once
-it is installed), and only a file with no speech at all answers `no-speech`
+it is installed, unless a second of it rises clearly over a steady background
+noise such as a fan; a stock phrase like "Thank you." decoded from such a piece
+is dropped), and only a file with no speech at all answers `no-speech`
 (exit 4). stdout carries only the transcript or the `--json` reply (the same
 `transcript` status `dictation stop --print` uses); a progress line goes to
 stderr only when it is a terminal. Ctrl-C ends the command and its service,

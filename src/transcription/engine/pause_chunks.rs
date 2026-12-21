@@ -393,9 +393,16 @@ pub(super) fn take_usable(
 /// speech level ([`VOICED_RUN_FRAMES`]) is decoded; only a piece that is
 /// quiet by both measures is skipped. A key click in a quiet room lasts a
 /// frame or two, and decoding it alone lets Whisper invent text (#4097).
+/// Speech only a few dB over steady background noise reaches neither, so a
+/// piece with a voiced run over its own steady floor is decoded too (#4284).
 /// `unheard` is [`detector_heard_nothing`] for the same samples.
 fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
-    !unheard || speech_level(samples)
+    !unheard
+        || speech_level(samples)
+        || crate::transcription::noisy_speech::voiced(
+            samples,
+            crate::transcription::noisy_speech::PIECE,
+        )
 }
 
 /// Whether the speech detector ran and heard no speech in `samples`, so the
@@ -1406,6 +1413,20 @@ mod tests {
         assert!(!worth_decoding_alone(&clicks));
         let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
         assert!(worth_decoding_alone(&noise(800, -60.0, &mut seed)));
+    }
+
+    #[test]
+    fn a_last_phrase_a_few_db_over_steady_noise_is_still_decoded() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        let mut seed = 9;
+        // A fan at -27 dBFS, a short phrase 5 dB over it, then the fan again (#4284).
+        let mut tail = noise(800, -27.0, &mut seed);
+        tail.extend(noise(600, -22.0, &mut seed));
+        tail.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding_alone(&tail));
+        // The fan alone stays skipped.
+        assert!(!worth_decoding_alone(&noise(4_000, -27.0, &mut seed)));
     }
 
     #[test]

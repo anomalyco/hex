@@ -1496,12 +1496,15 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
+        // Kept to check a stock phrase against: only a clip the detector
+        // heard nothing in loses one (#4284).
+        let audio = clip.clone();
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, clip)
         })
         .map(|heard| Transcribed {
             model: model_id(model),
-            text: heard.text.trim().to_string(),
+            text: keep_heard(&audio, heard.text.trim()),
             language: heard.language,
             ocr_prompt: heard.ocr_prompt,
             source,
@@ -1513,9 +1516,43 @@ impl Worker {
     }
 }
 
+/// `text` decoded from the whole `clip`, or nothing when it is only a stock
+/// phrase from a clip kept by its level over steady noise alone, which the
+/// speech detector heard nothing in (#4284, #3573).
+fn keep_heard(clip: &[f32], text: &str) -> String {
+    let invented = crate::transcription::subtitle_credits::is_silence_phrase(text)
+        && !crate::transcription::noisy_speech::Hearing::of(
+            pause_chunks::detector_heard_nothing(clip),
+            clip,
+            crate::transcription::noisy_speech::CLIP,
+        )
+        .keeps(text);
+    if invented {
+        String::new()
+    } else {
+        text.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stock_phrase_from_a_clip_kept_over_steady_noise_is_dropped() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let mut seed = 19;
+        let mut clip = noise(1_000, -27.0, &mut seed);
+        clip.extend(noise(2_000, -22.0, &mut seed));
+        clip.extend(noise(1_000, -27.0, &mut seed));
+        {
+            let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+            assert_eq!(keep_heard(&clip, "Thank you."), "");
+            assert_eq!(keep_heard(&clip, "or the left"), "or the left");
+        }
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
+        assert_eq!(keep_heard(&clip, "Thank you."), "Thank you.");
+    }
 
     #[test]
     fn source_labels_distinguish_fallbacks() {
