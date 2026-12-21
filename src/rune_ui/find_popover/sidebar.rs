@@ -1,9 +1,8 @@
-//! Labs › New settings window: the find field sits at the top of the
-//! sidebar, and its results take the navigation's place, grouped by sidebar
-//! item, until the field is cleared. A result opens its row and the results
-//! stay, so the next one is a click away. ⌘K (Ctrl+K) focuses the field.
+//! The find field at the top of the sidebar: its results take the
+//! navigation's place, grouped by sidebar item, until the field is cleared. A
+//! result opens its row and the results stay, so the next one is a click away.
+//! ⌘F (Ctrl+F) focuses the field.
 use super::*;
-use crate::labs::Feature;
 use crate::rune_ui::sidebar::SIDEBAR_PAD;
 use rune::{Key, LiveRegion};
 
@@ -21,13 +20,9 @@ const LAB_CAP: usize = 3;
 
 pub(super) const FIELD: &str = "sidebar-search";
 
-pub(in crate::rune_ui) fn on(ui: &Ui) -> bool {
-    Feature::NewSettingsWindow.on(&ui.settings)
-}
-
 /// Whether results show in place of the navigation.
 pub(in crate::rune_ui) fn active(ui: &Ui) -> bool {
-    on(ui) && !query(ui).is_empty()
+    !query(ui).is_empty()
 }
 
 fn query(ui: &Ui) -> &str {
@@ -62,7 +57,6 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui, name: &str) {
         }
         _ => "mic",
     };
-    ui.settings.labs.new_settings_window = true;
     ui.find.sidebar.field = TextEdit::new(typed.to_owned());
     if name == "picked" {
         let entry = entries(ui)
@@ -96,7 +90,8 @@ fn shown(ui: &Ui) -> Vec<(&'static str, Vec<Row>)> {
     let all = entries(ui);
     let mut groups: Vec<(&'static str, Vec<Row>)> = Vec::new();
     let mut labs = 0;
-    for entry in rank(&all, query(ui)) {
+    let shortcuts = catalog::shortcut_hits(ui, query(ui));
+    for entry in rank(&all, query(ui)).into_iter().chain(&shortcuts) {
         if matches!(entry.link, Link::Lab(_)) {
             labs += 1;
             if labs > LAB_CAP {
@@ -171,7 +166,7 @@ fn changed(ui: &mut Ui, tx: &mut Tx) {
     if query(ui).is_empty() {
         return;
     }
-    let found = rank(&entries(ui), query(ui)).len();
+    let found = rank(&entries(ui), query(ui)).len() + catalog::shortcut_hits(ui, query(ui)).len();
     let said = match found {
         0 => tr("No matching settings or labs").to_owned(),
         1 => tr("1 result").to_owned(),

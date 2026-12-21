@@ -10,11 +10,7 @@ const SOURCE_ICON: f32 = 14.0;
 pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) -> El {
     let pane = &ui.meetings;
     let active = meeting.status.is_active();
-    let copied = |what: &str| {
-        pane.copied
-            .as_ref()
-            .is_some_and(|(id, copied)| id == &meeting.id && copied == what)
-    };
+    let copied = |what: &str| pane.copied(&meeting.id, what);
     let armed = pane.delete_armed.as_deref() == Some(meeting.id.as_str());
     let renaming = pane.renaming.as_deref() == Some(meeting.id.as_str());
     let can_select = selectable(ui, meeting);
@@ -343,11 +339,7 @@ pub(super) fn overflow(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>
     }
     if let Some(summary) = meeting.summary.clone() {
         let id = meeting.id.clone();
-        let copied = ui
-            .meetings
-            .copied
-            .as_ref()
-            .is_some_and(|(copied, what)| copied == &meeting.id && what == "notes");
+        let copied = ui.meetings.copied(&meeting.id, "notes");
         // Stays open so "Copied" confirms the copy.
         menu = menu.item(
             MenuItem::new(if copied {

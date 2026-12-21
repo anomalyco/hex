@@ -31,9 +31,8 @@ its title in the interface language, its English source, English keywords
 (former titles included), and the heading the row sits under.
 `scripts/check find_popover` renders every scene and fails when a row has no
 entry or its title or section drifts; a row of a feature that is off says so
-("Meetings is off") and leads to where it turns on. Labs › New settings
-layout (off by default, `labs.new_settings_window`) turns the button into a
-filled field as tall as the sidebar's items: typing replaces the
+("Meetings is off") and leads to where it turns on. The sidebar's search
+field is a filled field as tall as the sidebar's items: typing replaces the
 navigation with results grouped by sidebar item, and labs stop at three before
 "Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
 its own search; ⌘K still opens the popover. Results stay after a pick, the first
@@ -45,6 +44,16 @@ pointer without a wheel still finds a thumb to drag. The Paste Last picker's
 list is the one exception: its scroll bar rests in view when the list
 overflows, so its length reads while ⌥⇧V is held. Hex keeps its own information, sections, and
 copy; the look comes from the kit.
+
+The screenshot and recording editor
+([`rune_ui/screenshot_thumbnail/editor/`](../src/rune_ui/screenshot_thumbnail/editor.rs))
+runs as a native Rune `WindowSpec` window with `Titlebar` and `ChromeInsets`
+clearance: macOS traffic lights sit at the top-left (`insets.leading`), Windows
+and Linux keep OS-native or Rune-drawn trailing caption controls
+(`insets.trailing`), row 1 of the still topbar and recording header clears both
+edges by 8 pt and exposes a `.window_drag()` header band (wrapped row 2 sits
+below the traffic-light band), and neither toolbar draws a duplicate close
+button.
 
 The dictation HUD ([`rune_hud.rs`](../src/rune_hud.rs)) is outside the
 system: Dot scope is a shader (`rune_hud.wgsl`) drawn
@@ -123,9 +132,10 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
 
 ## Spatial scale (4 pt base)
 
-Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 8,
-12, 16, 24, 32, 48**. 6, 10, and 14 exist only as derived concentric capsule
-values and inside kit controls. The page has two edges on each side:
+Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 6,
+8, 10, 12, 16, 24, 32, 48**. Use 6 and 10 pt for intermediate gaps and padding.
+Reserve 14 pt for derived concentric capsule values and kit controls.
+The page has two edges on each side:
 the pane title, toolbar actions, cards and fields sit 16 pt into the
 panel. Section headings, row icons and controls sit 32 pt in. A heading
 with an action uses that same inset at both ends. A fold button or chip
@@ -300,7 +310,7 @@ missing capability omits the row instead of imitating it.
 
 To try the panel without starting the service or reading your settings,
 run `cargo run --features live-knobs -- app -- --scene mac-settings`.
-Use `mac-settings-rows` for the new layout; on macOS,
+`mac-settings-rows` renders the settings layout; on macOS,
 `mac-settings-rows-knobs` is the same fixture with Capture (Screenshots
 and Annotate) available in the sidebar. To run the full app with a
 separate data folder on macOS:
@@ -341,7 +351,7 @@ or document for Reading panes. Pick an empty state’s badge to adjust its
 size and spacing. Pick a settings description for its type, color and gap,
 a row for its title and icon, or a push button for its size and corners.
 Controls labeled “Extra” add to each component’s own measurements.
-The same controls work with Labs › New settings layout on or off.
+The same controls work in every settings view.
 
 Drag a slider or choose a token. Copy puts the current group’s values on
 the clipboard. Reset restores the group and Undo steps back through edits.

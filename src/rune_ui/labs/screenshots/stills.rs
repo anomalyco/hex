@@ -44,22 +44,9 @@ pub(super) fn capture_rows(ui: &Ui, p: Paint) -> Vec<El> {
     vec![timer_row(p, still.timer_seconds), freeze_row(ui, p)]
 }
 
-/// A still's pixel scale, what it is saved as, and a JPEG's quality while
-/// JPEG is chosen.
-pub(super) fn image_rows(ui: &Ui, p: Paint) -> Vec<El> {
+/// What a still is saved as, and a JPEG's quality while JPEG is chosen.
+pub(super) fn format_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let still = &ui.settings.screenshots;
-    let one_x = toggle_row(
-        p,
-        "screenshot-image-1x",
-        tr("Scale Retina to 1x"),
-        None,
-        still.image_1x,
-        |ui| {
-            ui.update(|settings| {
-                settings.screenshots.image_1x = !settings.screenshots.image_1x;
-            });
-        },
-    );
     let selected = ScreenshotFormat::ALL
         .iter()
         .position(|format| *format == still.format)
@@ -78,10 +65,13 @@ pub(super) fn image_rows(ui: &Ui, p: Paint) -> Vec<El> {
     );
     let description = (still.format == ScreenshotFormat::Jpeg)
         .then(|| tr("JPEG files fill transparent areas with white"));
-    let mut rows = vec![
-        one_x,
-        setting_row(p, "screenshot-format", tr("Format"), description, format),
-    ];
+    let mut rows = vec![setting_row(
+        p,
+        "screenshot-format",
+        tr("Format"),
+        description,
+        format,
+    )];
     if still.format == ScreenshotFormat::Jpeg {
         rows.push(quality_row(ui, p));
     }

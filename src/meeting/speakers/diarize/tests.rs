@@ -11,21 +11,21 @@ use super::seeds::{Seed, SoloFloorHold};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
-const VOICE_1: u32 = 1;
-const VOICE_2: u32 = 2;
+pub(super) const VOICE_1: u32 = 1;
+pub(super) const VOICE_2: u32 = 2;
 const VOICE_3: u32 = 3;
 const VOICE_4: u32 = 4;
 const VOICE_1_LAPTOP_MIC: u32 = 11;
-const OVERLAP_1_2: u32 = 99;
+pub(super) const OVERLAP_1_2: u32 = 99;
 
 #[derive(Clone, Copy)]
-struct AudioSpan {
+pub(super) struct AudioSpan {
     start_ms: u64,
     end_ms: u64,
     voice: u32,
 }
 
-fn span(start_ms: u64, end_ms: u64, voice: u32) -> AudioSpan {
+pub(super) fn span(start_ms: u64, end_ms: u64, voice: u32) -> AudioSpan {
     AudioSpan {
         start_ms,
         end_ms,
@@ -41,7 +41,7 @@ fn wt(text: &str, start_ms: u64, end_ms: u64) -> WordTiming {
     }
 }
 
-fn temp_folder(tag: &str) -> PathBuf {
+pub(super) fn temp_folder(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "hex-diarize-{tag}-{}-{}",
         std::process::id(),
@@ -86,7 +86,7 @@ fn encode_proto_bytes(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
 
 /// Minimal ONNX v6 (opset 11) model computing `ReduceMean(Abs(x), axes=[1], keepdims=0)`
 /// over `[1, 200, 80] -> [1, 80]` so tests exercise `CampPlus` + fbank + diarizer end-to-end.
-fn write_synthetic_onnx(path: &Path) {
+pub(super) fn write_synthetic_onnx(path: &Path) {
     let tensor_float_type = {
         let mut tensor = Vec::new();
         tensor.extend_from_slice(&[0x08, 0x01]);
@@ -199,7 +199,7 @@ fn synth_voice_sample(voice: u32, k: usize, phase: &mut f32, phase2: &mut f32) -
     }
 }
 
-fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
+pub(super) fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
     let total_samples = (total_ms as usize) * 16;
     let mut pcm = vec![0.0_f32; total_samples];
     for span in spans {
@@ -224,7 +224,7 @@ fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
     writer.finalize().unwrap();
 }
 
-fn sys(start_ms: u64, end_ms: u64, text: &str) -> TranscriptEntry {
+pub(super) fn sys(start_ms: u64, end_ms: u64, text: &str) -> TranscriptEntry {
     TranscriptEntry::new(MeetingSource::System, start_ms, end_ms, text)
 }
 

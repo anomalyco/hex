@@ -1,17 +1,22 @@
-//! One confirmation for the toolbar, menu and drag target. Never assume
-//! that a drag acceptance means a filesystem operation has succeeded.
+//! The card button and menu share one deletion path. With or without
+//! confirmation, the card stays until the move to Trash succeeds.
 
-use super::{Cards, INSET, files};
+use super::{Cards, files};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint, PushSize};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 use std::time::Duration;
 
+/// The confirmation panel keeps its own margin from the work area edges.
+const INSET: f32 = crate::rune_ui::controls::METRICS.row_px;
+
 #[derive(Clone, Copy)]
 pub(super) struct Deletion {
     pub id: u64,
     pub pending: bool,
+    /// The alertdialog is open, asking before moving the file.
+    pub confirming: bool,
 }
 
 impl Cards {
@@ -19,28 +24,57 @@ impl Cards {
         if self.deletion.is_some() || self.get(id).is_none() {
             return;
         }
-        self.deletion = Some(Deletion { id, pending: false });
         self.hover(None);
-        if let Some(overlay) = &self.overlay {
-            overlay.request_keys();
+        if self.confirm_delete {
+            self.deletion = Some(Deletion {
+                id,
+                pending: false,
+                confirming: true,
+            });
+            if let Some(overlay) = &self.overlay {
+                overlay.request_keys();
+            }
+            tx.focus("keep-file", tx.focus_visible());
+        } else {
+            self.deletion = Some(Deletion {
+                id,
+                pending: true,
+                confirming: false,
+            });
+            self.start_delete(id, tx);
         }
-        tx.focus("keep-file", tx.focus_visible());
         tx.wake_after(Duration::ZERO);
     }
 
     pub(super) fn cancel_delete(&mut self, tx: &mut Tx) {
-        if let Some(d) = self.deletion.filter(|d| !d.pending) {
+        if let Some(d) = self.deletion.filter(|d| d.confirming && !d.pending) {
             self.deletion = None;
             tx.focus(format!("card-{}", d.id), tx.focus_visible());
             tx.wake_after(Duration::ZERO);
         }
     }
 
-    pub(super) fn confirm_delete(&mut self, id: u64, tx: &mut Tx) {
-        let Some(d) = self.deletion.as_mut().filter(|d| d.id == id && !d.pending) else {
+    pub(super) fn confirm_delete_file(&mut self, id: u64, tx: &mut Tx) {
+        let Some(d) = self
+            .deletion
+            .as_mut()
+            .filter(|d| d.id == id && d.confirming && !d.pending)
+        else {
             return;
         };
         d.pending = true;
+        self.start_delete(id, tx);
+    }
+
+    fn start_delete(&mut self, id: u64, tx: &mut Tx) {
+        #[cfg(test)]
+        if let Some(launch) = self.delete_with.as_mut() {
+            let started = launch(id);
+            if !started {
+                self.deleted(id, false, tx);
+            }
+            return;
+        }
         let started = self
             .get(id)
             .zip(self.overlay.clone())
@@ -66,7 +100,7 @@ impl Cards {
     }
 
     pub(super) fn confirmation(&self, p: Paint) -> Option<El> {
-        let d = self.deletion?;
+        let d = self.deletion.filter(|d| d.confirming)?;
         let card = self.get(d.id)?;
         let title = tr("Move this file to Trash?");
         let [x, y, w, h] = self.area();
@@ -89,7 +123,7 @@ impl Cards {
             .build_push(p.k)
             .key("trash-file")
             .grow(1.)
-            .on_press(move |s: &mut Cards, tx: &mut Tx| s.confirm_delete(d.id, tx));
+            .on_press(move |s: &mut Cards, tx: &mut Tx| s.confirm_delete_file(d.id, tx));
         let mut panel = col()
             .key("confirm-file")
             .role("alertdialog")

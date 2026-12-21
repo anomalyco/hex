@@ -38,14 +38,9 @@ use stack_host::pin_display;
 pub(crate) use stack_host::reconcile_stack;
 #[cfg(test)]
 mod stack_tests;
-#[cfg(target_os = "macos")]
-mod trash_drop;
-mod trash_motion;
-mod trash_view;
-mod trash_zone;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -59,20 +54,12 @@ use self::shutter::Launch;
 pub(crate) const NOMINAL: (f32, f32) = (1440.0, 900.0);
 /// The display a fixture card rests on, small enough to read in a golden.
 const PREVIEW: (f32, f32) = (400.0, 300.0);
-const CARD_MAX: (f32, f32) = (240.0, 168.0);
-/// The corner the card's own corner follows. macOS gives no display's
-/// corner radius (and a MacBook's bottom corners are square glass), so this
-/// is a design constant: the card's corner is concentric with it.
-const SCREEN_RADIUS: f32 = 30.0;
-/// From the display's edges to the cards'.
-const INSET: f32 = 16.0;
+const CARD_MAX: (f32, f32) = (204.0, 144.0);
+/// From the visible work area's edges to the cards.
+const INSET: f32 = rune::tok::space::S6;
 /// Between stacked cards.
 const GAP: f32 = 12.0;
-/// Concentric with [`SCREEN_RADIUS`], and so the capture capsule's shell.
-const RADIUS: f32 = SCREEN_RADIUS - INSET;
-/// ✕ sits inside the card's corner, its corner concentric with the card's.
-const CLOSE_INSET: f32 = 6.0;
-const CLOSE_RADIUS: f32 = RADIUS - CLOSE_INSET;
+const RADIUS: f32 = super::capture_capsule::surface::SHELL_RADIUS;
 const FADE: Spring = Spring::new(0.15, 0.0);
 /// Out past the display's edge: short, critically damped, no bounce.
 const LEAVE: Spring = Spring::new(0.18, 0.0);
@@ -85,11 +72,10 @@ const LEAVE_S: f64 = 0.26;
 /// How long a note such as "Copied" shows on its card.
 const NOTE_S: f64 = 1.6;
 /// How long a resting card waits, with the pointer off it, no note on it and
-/// not open in the editor, before it closes itself while auto-close is on: long enough to come back to a shot, short enough
-/// that cards don't pile up in the corner.
+/// not open in the editor, before it closes itself while auto-close is on:
+/// long enough to come back to a shot, short enough that cards don't pile up
+/// in the corner.
 const AUTO_CLOSE_S: f64 = 30.0;
-/// The recording pill's height, inside the card's bottom-left corner.
-const PILL_H: f32 = 24.0;
 
 /// How many closed cards Restore Last Capture can bring back.
 const RECENT: usize = 10;
@@ -152,8 +138,21 @@ pub(crate) struct Shot {
 #[derive(Clone, Debug)]
 pub(crate) struct Recording {
     pub(crate) duration_ms: u64,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) has_audio: bool,
     /// The words said over it, for the editor.
     pub(crate) words: Vec<editor::clip::Word>,
+}
+
+/// Whether `a` and `b` name the same recording file.
+fn same_recording(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// A delivery-owned guard keeps temporary URLs alive across asynchronous handoffs.
@@ -165,6 +164,9 @@ struct Entry {
     shot: Shot,
     identity: Option<files::Identity>,
     lease: Option<Lease>,
+    /// True only for a durable card whose lease holds private sources instead
+    /// of the movie file: closing releases that lease and still allows Restore.
+    restorable_lease: bool,
     /// Where it is on the display, heading for its slot: from where it was
     /// taken, or in past the display's edge.
     flight: Flight,
@@ -263,6 +265,9 @@ pub(crate) struct Cards {
     /// Oldest first; the last is nearest the corner.
     cards: Vec<Entry>,
     layout: stack::Layout,
+    /// Ask before moving a card's file to Trash, synced from the saved
+    /// screenshot settings whenever the stack is positioned or reconciled.
+    confirm_delete: bool,
     #[cfg(target_os = "macos")]
     observer: Option<stack_host::DisplayObserver>,
     // The open editor can outlive an overflowed card.
@@ -279,10 +284,6 @@ pub(crate) struct Cards {
     screen: (f32, f32),
     /// The card under the pointer.
     hovered: Option<u64>,
-    /// The card being dragged out while Labs › Unified capture is on.
-    dragging: Option<u64>,
-    /// The Trash zone's motion while a card drags, and as it takes one.
-    trash: trash_motion::Trash,
     /// The shutter's flash over the area just shot.
     flash: Option<shutter::Flash>,
     next: u64,
@@ -295,6 +296,10 @@ pub(crate) struct Cards {
     /// Whether Reduce Motion is on, as the view last saw it.
     reduced: Cell<bool>,
     overlay: Option<OverlayHandle<Cards>>,
+    #[cfg(test)]
+    /// Stands in for the filesystem worker in tests: true leaves the deletion
+    /// pending for `deleted`, false fails to start it.
+    delete_with: Option<Box<dyn FnMut(u64) -> bool + Send>>,
 }
 
 impl Cards {
@@ -341,6 +346,18 @@ impl Cards {
         identity: Option<files::Identity>,
         lease: Option<Lease>,
     ) -> u64 {
+        self.insert_with(shot, capture, sharp, identity, lease, false)
+    }
+
+    fn insert_with(
+        &mut self,
+        shot: Shot,
+        capture: Option<[f32; 4]>,
+        sharp: Option<rune::Image>,
+        identity: Option<files::Identity>,
+        lease: Option<Lease>,
+        restorable_lease: bool,
+    ) -> u64 {
         self.next += 1;
         let id = self.next;
         let poster = sharp.clone().filter(|_| shot.recording.is_some());
@@ -349,6 +366,7 @@ impl Cards {
             shot,
             identity,
             lease,
+            restorable_lease,
             flight: Flight::at([0.0; 4], 1.0),
             launch: Launch::new(capture.is_some()),
             drawn: Cell::new(false),
@@ -416,10 +434,14 @@ impl Cards {
             card.lent = Lent::No;
             card.idle = None;
             // Restore is for durable files. A dismissed temporary card
-            // must release its claim on the backing file.
-            if card.lease.is_some() {
+            // must release its claim on the backing file. A durable card whose
+            // lease only holds private sources is restorable once closed:
+            // release that source lease now and restore the movie without it.
+            if card.lease.is_some() && !card.restorable_lease {
                 return;
             }
+            card.lease = None;
+            card.restorable_lease = false;
             self.closed.push(card);
             if self.closed.len() > RECENT {
                 self.closed.remove(0);
@@ -438,10 +460,6 @@ impl Cards {
         if self.hovered == Some(id) {
             self.hover(None);
         }
-        if self.dragging == Some(id) {
-            self.dragging = None;
-            trash_zone::clear();
-        }
         with_home(|home| {
             if home.is_some_and(|(lent, _)| lent == id) {
                 *home = None;
@@ -458,6 +476,18 @@ impl Cards {
     fn hover(&mut self, id: Option<u64>) {
         self.hovered = id;
         HOVERED.store(id.is_some(), Ordering::Release);
+    }
+
+    fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.file_drag = Some(id);
+        tx.wake_after(Duration::ZERO);
+    }
+
+    fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
+        if self.file_drag == Some(id) {
+            self.file_drag = None;
+            tx.wake_after(Duration::ZERO);
+        }
     }
 
     /// Closes card `id`: it leaves, and the cards above it move down.
@@ -549,6 +579,20 @@ impl Cards {
         tx.wake_after(Duration::ZERO);
     }
 
+    /// Updates the words on every recording card backed by `movie`.
+    fn update_recording_words(&mut self, movie: &Path, words: Vec<editor::clip::Word>) -> bool {
+        let mut changed = false;
+        for card in self.cards.iter_mut().chain(self.closed.iter_mut()) {
+            if let Some(recording) = &mut card.shot.recording
+                && same_recording(&card.shot.path, movie)
+            {
+                recording.words = words.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Card `id` lent to the editor, still showing until the editor draws
     /// it: where it is now, for the editor's shot to start from.
     fn lend_out(&mut self, id: u64) -> Option<editor::From> {
@@ -620,6 +664,21 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Pushes late-arriving words to a matching recording card and the open editor.
+#[allow(dead_code)]
+pub(crate) fn update_recording_words(movie: &Path, words: Vec<editor::clip::Word>) {
+    if let Some(cards) = CARDS.get() {
+        let movie_for_cards = movie.to_path_buf();
+        let words_for_cards = words.clone();
+        cards.update(move |s, tx| {
+            if s.update_recording_words(&movie_for_cards, words_for_cards) {
+                tx.wake_after(Duration::ZERO);
+            }
+        });
+    }
+    editor::update_recording_words(movie, words);
+}
+
 /// Follows `capture.show_overlays_in_recordings` on the thumbnail cards overlay.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn show_in_recordings(shown: bool) {
@@ -629,16 +688,14 @@ pub(crate) fn show_in_recordings(shown: bool) {
 }
 
 /// Where card `id`, open in the editor, rests now; none once it's gone.
+#[cfg(test)]
 fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
 }
 
-/// A card's size: its shot fitted into [`CARD_MAX`].
-fn card_size(shot: &Shot) -> (f32, f32) {
-    let [w, h] = shot.size;
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let fit = (CARD_MAX.0 / w).min(CARD_MAX.1 / h);
-    ((w * fit).round().max(48.0), (h * fit).round().max(32.0))
+/// Every card uses the same fixed size before the stack clamps it to the work area.
+fn card_size(_shot: &Shot) -> (f32, f32) {
+    CARD_MAX
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
@@ -668,16 +725,6 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
                 changed = true;
             }
             shutter::Phase::Waiting(until) => soonest(until),
-        }
-    }
-    let (trash_changed, trash_wake) = s.step_trash(now, dt, reduced);
-    if trash_changed {
-        changed = true;
-    }
-    if let Some(wake) = trash_wake {
-        soonest(wake);
-        if wake <= now {
-            flying = true;
         }
     }
     let hovered = s.hovered;
@@ -736,7 +783,6 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
             && deleting != Some(card.id)
             && s.menu != Some(card.id)
             && s.file_drag != Some(card.id)
-            && s.dragging != Some(card.id)
             && card.note.is_none()
             && card.flight.resting();
         if waiting {
@@ -760,7 +806,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         soonest(now);
         changed = true;
     }
-    if s.cards.is_empty() && s.flash.is_none() && !s.trash.swallowing() {
+    if s.cards.is_empty() && s.flash.is_none() {
         let at = *s.leaving.get_or_insert(now);
         if now - at >= LEAVE_S {
             s.leaving = None;
@@ -785,3 +831,92 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod source_lease_tests {
+    use super::*;
+    use std::sync::{Arc, Weak};
+
+    fn durable_recording(name: &str) -> (Shot, files::Identity) {
+        let folder =
+            std::env::temp_dir().join(format!("hex-source-card-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("movie.mp4");
+        std::fs::write(&path, b"movie").unwrap();
+        let identity = files::Identity::read(&path).unwrap();
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![255; 4]);
+        (
+            Shot {
+                path,
+                image,
+                size: [1, 1],
+                full_size: Some([1, 1]),
+                scale: 1.0,
+                recording: Some(Recording {
+                    duration_ms: 100,
+                    bytes: None,
+                    has_audio: false,
+                    words: Vec::new(),
+                }),
+            },
+            identity,
+        )
+    }
+
+    fn guard() -> (Lease, Weak<()>) {
+        let concrete = Arc::new(());
+        let weak = Arc::downgrade(&concrete);
+        let lease: Lease = concrete;
+        (lease, weak)
+    }
+
+    #[test]
+    fn durable_source_lease_card_is_restorable_after_releasing_sources() {
+        let (shot, identity) = durable_recording("restorable");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), true);
+        assert!(cards.get(id).unwrap().lease.is_some());
+
+        cards.retire(id);
+        assert!(cards.get(id).is_none());
+        assert!(
+            weak.upgrade().is_none(),
+            "closing the durable card releases its source lease"
+        );
+        assert!(
+            cards
+                .closed
+                .iter()
+                .any(|card| card.id == id && card.lease.is_none())
+        );
+        assert!(cards.restore());
+        let restored = cards.cards.last().unwrap();
+        assert_eq!(restored.shot.path, path);
+        assert!(restored.lease.is_none());
+        assert!(!restored.restorable_lease);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn temporary_movie_lease_cards_are_still_not_restorable() {
+        let (shot, identity) = durable_recording("temporary");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), false);
+        cards.retire(id);
+        assert!(weak.upgrade().is_none());
+        assert!(cards.closed.is_empty());
+        assert!(!cards.restore());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

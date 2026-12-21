@@ -5,13 +5,16 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGBlendMode, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
     kCGColorSpaceSRGB,
 };
-use screencapturekit::screenshot_manager::SCScreenshotManager;
+use screencapturekit::error::SCError;
+use screencapturekit::screenshot_manager::{
+    CGImage as SCImage, SCScreenshotConfiguration, SCScreenshotDynamicRange, SCScreenshotManager,
+};
 use screencapturekit::shareable_content::SCShareableContent;
 use screencapturekit::stream::configuration::SCStreamConfiguration;
 
 use crate::error::Error;
 use crate::native::Target;
-use crate::plan::{Encoder, Exclusions, Source, SourcePlan};
+use crate::plan::{Encoder, Exclusions, Rect, Source, SourcePlan};
 
 /// A screenshot, tightly packed premultiplied sRGB RGBA.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,17 +124,18 @@ impl ScreenshotSession {
             &options.exclude,
             options.hide_desktop_icons,
         )?;
-        let mut config =
-            target.configure(SCStreamConfiguration::new().with_shows_cursor(options.cursor));
-        if matches!(source, Source::Window(_)) {
-            // Keep single-window screenshots pixel-exact 1:1 with `window.frame`
-            // rather than shrinking window + drop shadow into `window.frame`.
-            config = config
-                .with_ignores_shadows_single_window(true)
-                .map_err(|error| Error::ConfigureStream(error.to_string()))?;
-        }
-        let image = SCScreenshotManager::capture_image(&target.filter, &config)
-            .map_err(|error| Error::Screenshot(error.to_string()))?;
+        let image = if !matches!(source, Source::Window(_)) {
+            match capture_modern(&target, options.cursor) {
+                Ok(Some(image)) => image,
+                Ok(None) => capture_legacy(&target, *source, options.cursor)?,
+                Err(error) => {
+                    tracing::warn!(%error, "captureScreenshot failed, falling back to captureImage");
+                    capture_legacy(&target, *source, options.cursor)?
+                }
+            }
+        } else {
+            capture_legacy(&target, *source, options.cursor)?
+        };
         let width = u32::try_from(image.width()).map_err(|_| Error::InvalidDimensions)?;
         let height = u32::try_from(image.height()).map_err(|_| Error::InvalidDimensions)?;
         if width == 0 || height == 0 {
@@ -146,6 +150,80 @@ impl ScreenshotSession {
             rgba,
         })
     }
+}
+
+/// Takes one display/region still through macOS 26's `captureScreenshot` API
+/// with `ignoreShadows = false` so WindowServer window/panel shadows are
+/// preserved (the legacy `captureImage` path drops them on macOS 26+).
+///
+/// Returns `Ok(None)` on macOS < 26 so the caller falls back cleanly without
+/// logging a warning.
+fn capture_modern(target: &Target, cursor: bool) -> Result<Option<SCImage>, Error> {
+    let config = match SCScreenshotConfiguration::new() {
+        Ok(config) => config,
+        Err(SCError::FeatureNotAvailable { .. }) => return Ok(None),
+        Err(error) => return Err(Error::Screenshot(error.to_string())),
+    };
+    let config = configure_modern_screenshot(
+        config,
+        target.width,
+        target.height,
+        target.source_rect,
+        cursor,
+    )?;
+    let output = SCScreenshotManager::capture_screenshot(&target.filter, &config)
+        .map_err(|error| Error::Screenshot(error.to_string()))?;
+    output
+        .sdr_image()
+        .map(Some)
+        .ok_or_else(|| Error::Screenshot("captureScreenshot returned no SDR image".into()))
+}
+
+/// Configures a macOS 26 screenshot still. `SCScreenshotConfiguration.ignoreShadows`
+/// defaults to `true`, so it must be explicitly set to `false` to preserve
+/// WindowServer shadows.
+fn configure_modern_screenshot(
+    config: SCScreenshotConfiguration,
+    width: u32,
+    height: u32,
+    source_rect: Option<Rect>,
+    cursor: bool,
+) -> Result<SCScreenshotConfiguration, Error> {
+    let width = usize::try_from(width).map_err(|_| Error::InvalidDimensions)?;
+    let height = usize::try_from(height).map_err(|_| Error::InvalidDimensions)?;
+    let config = config
+        .with_width(width)
+        .with_height(height)
+        .with_shows_cursor(cursor)
+        .with_ignore_shadows(false)
+        .with_ignore_clipping(false)
+        .with_include_child_windows(true)
+        .with_dynamic_range(SCScreenshotDynamicRange::SDR);
+    Ok(match source_rect {
+        Some(rect) => config.with_source_rect(screencapturekit::cg::CGRect::new(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        )),
+        None => config,
+    })
+}
+
+/// Takes one still through the legacy `capture_image` path. Used before
+/// macOS 26 and for single-window stills, which ignore the window shadow to
+/// stay pixel-exact 1:1 with `window.frame`.
+fn capture_legacy(target: &Target, source: Source, cursor: bool) -> Result<SCImage, Error> {
+    let mut config = target.configure(SCStreamConfiguration::new().with_shows_cursor(cursor));
+    if matches!(source, Source::Window(_)) {
+        // Keep single-window screenshots pixel-exact 1:1 with `window.frame`
+        // rather than shrinking window + drop shadow into `window.frame`.
+        config = config
+            .with_ignores_shadows_single_window(true)
+            .map_err(|error| Error::ConfigureStream(error.to_string()))?;
+    }
+    SCScreenshotManager::capture_image(&target.filter, &config)
+        .map_err(|error| Error::Screenshot(error.to_string()))
 }
 
 /// Takes one screenshot of `source` from a fresh shareable-content snapshot.
@@ -222,6 +300,35 @@ fn srgb_pixels(image: &CGImage, width: u32, height: u32) -> Result<Vec<u8>, Erro
     CGContext::draw_image(Some(&context), bounds, Some(image));
     drop(context);
     Ok(pixels)
+}
+
+#[test]
+fn modern_screenshot_configuration_keeps_shadows_and_passes_region_rect() {
+    let base = match SCScreenshotConfiguration::new() {
+        Ok(config) => config,
+        Err(SCError::FeatureNotAvailable { .. }) => return,
+        Err(error) => panic!("SCScreenshotConfiguration::new failed: {error}"),
+    };
+    let region = Rect {
+        x: 12.0,
+        y: 34.0,
+        width: 400.0,
+        height: 300.0,
+    };
+    let config = configure_modern_screenshot(base, 800, 600, Some(region), true).unwrap();
+    let rect = config.source_rect();
+    assert!(!config.ignore_shadows());
+    assert!(config.include_child_windows());
+    assert_eq!(config.dynamic_range(), Ok(SCScreenshotDynamicRange::SDR));
+    assert_eq!(
+        (
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height
+        ),
+        (12.0, 34.0, 400.0, 300.0)
+    );
 }
 
 #[test]

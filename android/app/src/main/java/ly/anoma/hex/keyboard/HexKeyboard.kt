@@ -25,6 +25,7 @@ import android.util.Size
 import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
@@ -122,15 +123,13 @@ class HexKeyboard : InputMethodService() {
     internal var nextEnglish: Boolean? = null
     /** The options the dictation in flight started with: its language decides mid-sentence case. */
     internal val feedback by lazy { TypingPreferences(this) }
-    /** The layout the keys draw: the pinned one, unless it is العربية's while Labs › Keyboard › Arabic layout is off
+    /** The layout the keys draw: the pinned one, unless it is a Labs layout (العربية, 한국어) whose switch is off
      * (it stays pinned, so turning the lab back on restores it), else the dictation language's own, else English's. */
-    internal val layoutLanguage get() = feedback.layout?.takeIf { !it.labs || feedback.arabicLayout }
-        ?: preferences.spoken.layout ?: Spoken.English
+    internal val layoutLanguage get() = feedback.pinnedLayout ?: preferences.spoken.layout ?: Spoken.English
     /** The keys' typing model, or none when the layout is only English's stand-in for a dictation language
      * without one: English keys and accents, but no English next words or autocorrections for its text. A pinned
-     * العربية reads like Русский: no model of its own, and nothing English in its place. */
-    internal val typingLanguage get() = typingLayout(feedback.layout?.takeIf { !it.labs || feedback.arabicLayout },
-        preferences.spoken)?.layoutCode
+     * العربية or 한국어 reads like Русский: no model of its own, and nothing English in its place. */
+    internal val typingLanguage get() = typingLayout(feedback.pinnedLayout, preferences.spoken)?.layoutCode
     // Android's personal dictionary is read off the main thread, and again whenever it changes.
     private val words = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue(),
         { Thread(it, "Hex personal words") }, ThreadPoolExecutor.DiscardPolicy())
@@ -164,7 +163,7 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.COMPACT_GERMAN) engine.compactGermanChanged()
         if (key == TypingPreferences.HUNGARIAN_QWERTY) engine.hungarianQwertyChanged()
         // Labs › Keyboard › Arabic layout: turning it on or off draws العربية's keys, or the layout it falls back to.
-        if (key == TypingPreferences.ARABIC_LAYOUT) engine.configureTyping()
+        if (key == TypingPreferences.ARABIC_LAYOUT || key == TypingPreferences.KOREAN_LAYOUT) engine.configureTyping()
         if (key == TypingPreferences.LOCAL_CURRENCY) engine.localCurrencyChanged()
         if (key == TypingPreferences.EMOJI_SUGGESTIONS) engine.emojiSuggestionsChanged()
         if (key == TypingPreferences.KEYBOARD_TOOLS) { engine.keyboardToolsChanged(); watchClipboard() }
@@ -200,6 +199,11 @@ class HexKeyboard : InputMethodService() {
     private var compactShown = false
     /** The keys Hex took in [onKeyDown], so their lift goes with them. */
     private val taken = HashSet<Int>()
+    // Labs › Keyboard › Hardware keyboard: the dictation shortcut's Space is down, so its repeats are swallowed even
+    // once the modifier is let go first, and whether this press started a dictation that its release finishes (Hold
+    // the shortcut to talk).
+    private var shortcutDown = false
+    private var shortcutHolds = false
     private fun watchClipboard() {
         val watch = viewing && feedback.keyboardTools && bar == null
         if (watch == watchingClipboard) return
@@ -553,12 +557,14 @@ class HexKeyboard : InputMethodService() {
         capture.cancel()
         if (!switchToNextInputMethod(false)) getSystemService(InputMethodManager::class.java).showInputMethodPicker()
     }
-    private fun idleHint() = getString(when {
-        engine.secure -> R.string.keyboard_hint_password
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> R.string.keyboard_hint_microphone
-        compactShown -> R.string.keyboard_hint_hardware
-        else -> R.string.keyboard_hint_hold
-    })
+    private fun idleHint(): String = when {
+        engine.secure -> getString(R.string.keyboard_hint_password)
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+            getString(R.string.keyboard_hint_microphone)
+        // Labs › Keyboard › Hardware keyboard: the hint names the chord picked, or only the Hex key with none.
+        compactShown -> feedback.hardwareShortcut.hint(this)
+        else -> getString(R.string.keyboard_hint_hold)
+    }
     // Labs › Keyboard › Learn new words: what this process added, touched only on the words thread.
     private val added = HashSet<String>()
     /** Labs › Keyboard › Learn new words: [word] joins Android's personal dictionary off the main thread (the content
@@ -585,7 +591,7 @@ class HexKeyboard : InputMethodService() {
     /** A swipe in a dictation language without a typing model types nothing: the strip names the language until typing
      * starts, a tap or its ✕ (in place of Hex Preview's update line, which comes back in the next field). */
     private fun swipeUnavailable() {
-        val language = swipeUnreadableIn(feedback.layout, preferences.spoken) ?: return
+        val language = swipeUnreadableIn(feedback.pinnedLayout, preferences.spoken) ?: return
         view?.notice(StripNotice(getString(R.string.keyboard_note_swipe, language), getString(R.string.keyboard_note_dismiss),
             tap = {}, dismiss = {}))
     }
@@ -768,6 +774,8 @@ class HexKeyboard : InputMethodService() {
         bar?.removeCallbacks(pendingLeave)
         viewing = false; watchClipboard()
         taken.clear()
+        // The chord's Space may lift elsewhere: a later plain Space must neither be swallowed nor finish a dictation.
+        shortcutDown = false; shortcutHolds = false
         clearInline(); view?.reset(); view?.cancelGestures(); engine.leave(); nextEnglish = null
         if (fieldGone) capture.leave() else finishSpeech()
         if (kept?.offered == true) { dropKept(); view?.notice(null) }
@@ -787,12 +795,20 @@ class HexKeyboard : InputMethodService() {
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && view?.searchingEmoji == true) { event.startTracking(); return true }
-        // Labs › Keyboard › Hardware keyboard: Ctrl+Space dictates and, in a field Hex can correct, letters, spaces and
-        // marks are typed through its own model; every other key stays the app's. The lab off, no key is looked at.
+        // Labs › Keyboard › Hardware keyboard: Ctrl+Space (or the shortcut picked) dictates and, in a field Hex can
+        // correct, letters, spaces and marks are typed through its own model; every other key stays the app's. The
+        // lab off, no key is looked at.
         if (keysOfHardwareKeyboard()) {
-            when (HardwareKeyboard.action(keyCode, event.metaState, event.unicodeChar)) {
+            if (shortcutDown && keyCode == KeyEvent.KEYCODE_SPACE && event.repeatCount > 0) return true
+            when (HardwareKeyboard.action(keyCode, event.metaState, event.unicodeChar, feedback.hardwareShortcut)) {
                 HardwareKeyboard.Action.Dictate -> {
-                    if (event.repeatCount == 0) toggleSpeech()
+                    if (event.repeatCount == 0) {
+                        shortcutDown = true
+                        shortcutHolds = when (capture.phase) {
+                            SpeechPhase.Idle, SpeechPhase.Transcribing -> beginSpeech() && feedback.hardwareShortcutHold
+                            SpeechPhase.Opening, SpeechPhase.Listening -> { finishSpeech(); false }
+                        }
+                    }
                     taken.add(keyCode); return true
                 }
                 HardwareKeyboard.Action.Delete -> if (typesHardwareKeys()) {
@@ -819,6 +835,13 @@ class HexKeyboard : InputMethodService() {
         if (keyCode == KeyEvent.KEYCODE_BACK && view?.searchingEmoji == true) {
             if (event.isTracking && !event.isCanceled) leaveEmojiSearch()
             return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE && shortcutDown) {
+            shortcutDown = false
+            // Hold the shortcut to talk: held past the hold delay, letting go finishes; a tap stays hands-free.
+            if (shortcutHolds && HardwareShortcut.held(event.eventTime - event.downTime,
+                    feedback.holdSpaceMillis(ViewConfiguration.getLongPressTimeout().toLong()))) finishSpeech()
+            shortcutHolds = false
         }
         if (taken.remove(keyCode)) return true
         return super.onKeyUp(keyCode, event)

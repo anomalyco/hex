@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Find {
     pub(super) open: bool,
-    clear_layer: Cell<bool>,
+    pub(super) clear_layer: Cell<bool>,
     field: TextEdit,
     highlight: controls::Highlight,
     entries: Vec<Entry>,
@@ -135,13 +135,10 @@ impl Find {
 }
 
 pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
-    // ⌘K opens the pop-up. ⌘F finds where Labs has no search of its own:
-    // the sidebar's field while Labs › New settings window is on, else
-    // the pop-up from General.
-    let local_find = !ui.labs_open && ui.find.local_find_allowed(e);
-    let sidebar_find = local_find && sidebar::on(ui);
-    let general_find = local_find && ui.pane == Pane::General;
-    if !(e.is_command('k') || sidebar_find || general_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
+    // ⌘K opens the pop-up. ⌘F focuses the sidebar's field outside Labs,
+    // which keeps its own search.
+    let sidebar_find = !ui.labs_open && ui.find.local_find_allowed(e);
+    if !(e.is_command('k') || sidebar_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
         || !ui.find.clear_layer.get() || ui.tour.is_some() || ui.open.is_some()
         // Rune Kit's TextInput and TextArea focus their inner `input` element.
         || matches!(ui.capture, settings::Capture::Listening { .. } | settings::Capture::Saving { .. })
@@ -157,16 +154,6 @@ pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-const TRIGGER: &str = "find-settings";
-
-fn shortcut_hint() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    }
-}
-
 /// The sidebar field's shortcut, as OpenCode's Settings search uses.
 fn find_hint() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -178,57 +165,7 @@ fn find_hint() -> &'static str {
 
 /// Global search is available even on setup screens, where there is no pane header.
 pub(super) fn trigger(ui: &Ui, p: Paint) -> El {
-    if sidebar::on(ui) {
-        return sidebar::field(ui, p);
-    }
-    let c = &p.k.c;
-    let shortcut = shortcut_hint();
-    row()
-        .key(TRIGGER)
-        .role("button")
-        .label(tr("Find a setting or lab"))
-        .description(shortcut)
-        .expanded(ui.find.open)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, c.border_focus)
-        .h(tune!(p, search_h, METRICS.nav_h))
-        .px(METRICS.label_gap)
-        .gap(8.0)
-        .center_y()
-        .radius(tune!(p, search_radius, corner, p.k.radius.md))
-        .fill(tune!(p, search_fill, surface, c.bg_base))
-        .border(
-            p.hair,
-            if ui.find.open {
-                c.border_focus
-            } else {
-                c.border_base
-            },
-        )
-        .hover(c.hover)
-        .press(c.pressed)
-        .on_press(|ui: &mut Ui| {
-            if ui.find.clear_layer.get() && ui.tour.is_none() && ui.open.is_none() {
-                settings::cancel_capture(ui);
-                open(ui);
-            }
-        })
-        .child(
-            icon(p.k.glyph.search, METRICS.icon)
-                .color(c.icon_muted)
-                .a11y_hidden(),
-        )
-        .child(
-            text(tr("Search settings"))
-                .font(p.row_title())
-                .color(p.muted())
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .child(text(shortcut).font(p.meta()).color(p.muted()).a11y_hidden())
+    sidebar::field(ui, p)
 }
 
 fn open(ui: &mut Ui) {
@@ -266,7 +203,11 @@ pub(super) fn landing(ui: &Ui) -> Option<&'static str> {
 /// typing elsewhere is still waiting to be saved.
 fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
     // A service update can remove a destination between opening and Return.
-    if !entries(ui).iter().any(|e| e.link == link) {
+    let exists = match link {
+        Link::Setting(Pane::Shortcuts, key) => shortcuts::entries(ui).iter().any(|e| e.id == key),
+        _ => entries(ui).iter().any(|e| e.link == link),
+    };
+    if !exists {
         close(ui);
         return false;
     }
@@ -287,18 +228,37 @@ fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
         Link::Setting(pane, key) => {
             ui.select_pane(pane, tx);
             match pane {
+                // Clear both the local filter and its field before scrolling.
+                Pane::Shortcuts => ui.shortcuts = Default::default(),
                 Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
                 #[cfg(hex_capture)]
-                Pane::Annotate => scrawl::select_view(ui, scrawl::View::Settings, tx),
+                Pane::Capture => {
+                    capture::select_view(ui, scrawl::View::Settings, tx);
+                    capture::open_fold_for_key(ui, key);
+                }
                 _ => {}
             }
             tx.scroll_into_view(key);
-            tx.focus(key, true); // Focus the row’s control, never press it.
+            tx.focus(focus_key(key), true); // Focus the row’s control, never press it.
             ui.find.landing = Some((key, Instant::now()));
             tx.wake_after(LANDING);
         }
     }
     true
+}
+
+/// Focuses a shortcut row's recorder rather than a preceding Clear button.
+fn focus_key(key: &'static str) -> &'static str {
+    match key {
+        "screenshot-area-shortcut" => "screenshot-area-hotkey",
+        "screenshot-window-shortcut" => "screenshot-window-hotkey",
+        "screenshot-screen-shortcut" => "screenshot-screen-hotkey",
+        "screenshot-history-shortcut" => "screenshot-history-hotkey",
+        "screenshot-text-shortcut" => "screenshot-text-hotkey",
+        "screenshot-record-shortcut" => "screenshot-record-hotkey",
+        "capture-replay-shortcut" => "capture-replay-hotkey",
+        _ => key,
+    }
 }
 
 /// Why a result didn't open, while typing elsewhere waits to be saved.

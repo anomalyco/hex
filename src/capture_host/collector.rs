@@ -42,11 +42,16 @@ pub(super) fn collect(
     clip: bool,
     shift_start: bool,
     words_cancel: transcribe_cpp::CancelToken,
+    hud_start: Option<SyncSender<bool>>,
 ) {
     let bundle = bundle.to_path_buf();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
-        let capture = engine.start(start)?;
+        let started = engine.start(start);
+        if let Some(probe) = &hud_start {
+            let _ = probe.try_send(started.is_ok());
+        }
+        let capture = started?;
         if !clip && let Some(sink) = capture.input() {
             let mods = scrawl_capture::capture::held_modifiers();
             let shift = drawing::await_shift_on_attach(mods, shift_start);
@@ -112,9 +117,14 @@ pub(super) fn collect(
     }
     input.detach(&bundle);
     match sealed.recv() {
-        Ok(Seal::Finish { through, closed }) => {
+        Ok(Seal::Finish {
+            through,
+            closed,
+            hud,
+        }) => {
             // The screen stops now, not when the finisher gets to it.
             let mut capture = capture.stop();
+            let hud_finish = hud.and_then(hud::HudPendingEnd::finish);
             // Stop-time context (current tab, terminal directory) is fresher, but only for
             // the app the capture began on: a popup that took the front and closed again
             // doesn't become the capture's app. See `stopped_context`.
@@ -139,6 +149,7 @@ pub(super) fn collect(
                 capture,
                 audio,
                 look,
+                hud_finish,
             };
             match jobs.try_send(job) {
                 Ok(()) => {
@@ -148,12 +159,20 @@ pub(super) fn collect(
                     return;
                 }
                 Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
-                    tracing::warn!("no room to write the capture; discarding it");
-                    job.capture.cancel();
+                    discard_finished(bundle, job, outcomes);
+                    return;
                 }
             }
         }
-        Ok(Seal::Cancel) | Err(_) => {
+        Ok(Seal::Cancel { hud }) => {
+            // Stop the HUD camera/effects/audio before the bundle is removed.
+            timeline.discard();
+            if let Some(hud) = hud {
+                hud.cancel();
+            }
+            capture.cancel();
+        }
+        Err(_) => {
             // Close and remove the partial audio before the bundle is removed.
             timeline.discard();
             capture.cancel();
@@ -162,10 +181,71 @@ pub(super) fn collect(
     lock(outcomes).settle(bundle, CaptureEnd::Cancelled);
 }
 
+/// A stopped capture that could not be queued for writing: cancel it, settle
+/// a visible failure, and close any HUD Processing pill that owned it.
+fn discard_finished(bundle: PathBuf, job: FinishJob, outcomes: &SharedOutcomes) {
+    tracing::warn!("no room to write the capture; discarding it");
+    job.capture.cancel();
+    if let Some(hud_finish) = job.hud_finish {
+        hud_finish.discard_camera();
+    }
+    lock(outcomes).settle(
+        bundle.clone(),
+        CaptureEnd::Failed("no room to write the capture".into()),
+    );
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if let Some(session_id) = crate::capture_host::hud::session_for_bundle(&bundle) {
+        crate::screenshots::hud::delivery_finished(
+            session_id,
+            Err(
+                crate::rune_ui::capture_capsule::hud::contract::HudError::new(
+                    "finish_failed",
+                    "Could not finish the recording",
+                ),
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use scrawl_capture::capture::RouteContext;
+
+    struct CancellingSealed(Arc<AtomicBool>);
+
+    impl Sealed for CancellingSealed {
+        fn cancel(self: Box<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+
+        fn finish(self: Box<Self>, _: Option<RecordedAudio>) -> anyhow::Result<Written> {
+            unreachable!("a discarded finish is never written")
+        }
+    }
+
+    #[test]
+    fn a_finish_that_cannot_be_queued_settles_failed_and_cancels_the_capture() {
+        let outcomes = SharedOutcomes::default();
+        let bundle = PathBuf::from("/tmp/unsendable-finish.scrawl");
+        let (look, look_rx) = mpsc::sync_channel(1);
+        drop(look);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = FinishJob {
+            bundle: bundle.clone(),
+            capture: Box::new(CancellingSealed(Arc::clone(&cancelled))),
+            audio: None,
+            look: look_rx,
+            hud_finish: None,
+        };
+        discard_finished(bundle.clone(), job, &outcomes);
+        assert!(cancelled.load(Ordering::SeqCst));
+        let outcomes = lock(&outcomes);
+        let last = outcomes.last.as_ref().expect("failed outcome settled");
+        assert_eq!(last.bundle, bundle);
+        assert_eq!(last.stage, Stage::Failed);
+        assert_eq!(last.error.as_deref(), Some("no room to write the capture"));
+    }
 
     fn context(front: Option<&str>, pid: Option<i32>) -> RouteContext {
         RouteContext {

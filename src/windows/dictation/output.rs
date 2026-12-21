@@ -10,8 +10,8 @@ use color_eyre::eyre::Result;
 use crate::control::PrintedTranscript;
 use crate::dictation::modes::output::{
     DeliveryInput, DeliveryOutcome, EMPTY_PROCESSED_ERROR, EMPTY_TRANSCRIPT_ERROR, InsertPlan,
-    InsertResult, OutputAdapter, OutputTarget, PreparedTranscript, deliver, prepare_transcript,
-    resolve_paste_last,
+    InsertResult, OutputAdapter, OutputTarget, PreparedTranscript, current_last, deliver,
+    prepare_transcript, resolve_paste_last,
 };
 use crate::dictation::paste_last::LastDictation;
 use crate::windows::paste::{CaptureWindow, Paste, WindowsPaster};
@@ -92,6 +92,7 @@ pub(super) fn process_dictation_job(
     let inference_started = Instant::now();
     let mut transcription_model = None;
     let mut heard_language = None;
+    let mut ocr_prompt = None;
     let transcription = job.transcript.wait().map(|transcribed| {
         tracing::info!(
             source = transcribed.source.label(),
@@ -101,6 +102,7 @@ pub(super) fn process_dictation_job(
         );
         transcription_model = transcribed.model;
         heard_language = transcribed.language;
+        ocr_prompt = transcribed.ocr_prompt;
         transcribed.text
     });
     let inference_ms = inference_started.elapsed().as_millis() as u64;
@@ -142,6 +144,7 @@ pub(super) fn process_dictation_job(
             target,
             raw_text,
             text: processed.text,
+            ocr_prompt,
             nothing: processed.nothing,
             application: context.application,
             bundle_name: None,
@@ -196,6 +199,7 @@ pub(super) fn process_dictation_job(
 
 pub(super) fn process_paste_last(
     paster: &mut Result<WindowsPaster>,
+    history: Option<&crate::history::History>,
     last_dictation: &Mutex<Option<LastDictation>>,
 ) -> JobResult {
     let started = Instant::now();
@@ -204,6 +208,7 @@ pub(super) fn process_paste_last(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
+    let last = current_last(last.as_ref(), history);
     let result = resolve_paste_last(last.as_ref(), None)
         .map_err(str::to_owned)
         .and_then(|last| {

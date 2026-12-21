@@ -34,6 +34,10 @@ internal object KeyboardLetters {
         // 11, 11 and 9 letters. The hamza seats and the forms a letter takes are its held options
         // (LetterFeedback), and ، ؛ ؟ are its punctuation (KeyboardLayout).
         "ar" to listOf("ضصثقفغعهخحج", "شسيبلاتنمكة", "ءظطذدزروى"),
+        // Labs › Keyboard › Korean layout: the standard 두벌식 rows of Apple's Korean keyboard, as iPhone Hex draws them
+        // (#2339), 10, 9 and 7 jamo. Shift doubles ㅂㅈㄷㄱㅅ and gives ㅒ ㅖ (LetterCase), and HangulComposer joins the
+        // jamo into syllables as they are typed.
+        "ko" to listOf("ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ", "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ", "ㅋㅌㅊㅍㅠㅜㅡ"),
     )
 
     /** Arabic's Eastern Arabic digits, in the same order as [DIGITS], as Apple's Arabic keyboard types them. */

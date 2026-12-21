@@ -2,7 +2,7 @@
 //! registry to keep each source file under the code-shape cap.
 
 use super::{Key, Kind, dev, key, optional};
-use crate::app_settings::{HotkeySlot, ScreenshotFormat};
+use crate::app_settings::{HotkeySlot, RECORD_CAMERA_FRAME_CHOICES, ScreenshotFormat};
 
 pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
     key(
@@ -120,10 +120,35 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
          uses, the default), or on macOS an input device's name (macOS, Windows, Linux)",
     ),
     key(
+        "screenshots.record_camera",
+        Kind::Text,
+        "Labs: the camera a screen recording uses: default (the system default camera, the \
+         default), or a camera's stable ID; it remembers only the selection and never turns \
+         the camera on (macOS)",
+    ),
+    key(
+        "screenshots.record_camera_frame",
+        Kind::Choice(RECORD_CAMERA_FRAME_CHOICES),
+        "Labs: the camera overlay's frame shape on the Screenshots recording HUD: circle (the \
+         default), square, or portrait (macOS)",
+    ),
+    key(
         "screenshots.record_system_audio",
         Kind::Bool,
         "Labs: a screen recording also keeps what the computer plays, through the Screen \
          Recording grant it already has; off by default (macOS)",
+    ),
+    key(
+        "screenshots.show_clicks",
+        Kind::Bool,
+        "Labs: show the Click highlights tile on the Screenshots recording HUD; on by \
+         default, and only shows or hides the tile, never turns clicks on (macOS)",
+    ),
+    key(
+        "screenshots.show_shortcuts",
+        Kind::Bool,
+        "Labs: show the Keyboard shortcuts tile on the Screenshots recording HUD; on by \
+         default, and only shows or hides the tile, never turns keystrokes on (macOS)",
     ),
     dev(
         "screenshots.format",
@@ -221,6 +246,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Close a quick-access card by itself after it rests 30 seconds with the pointer off it and not open in the editor; on by default. Restore Last Capture brings it back (macOS, dev builds)",
     ),
     dev(
+        "screenshots.confirm_delete",
+        Kind::Bool,
+        "Ask before moving a quick-access screenshot card to Trash; off by default (macOS, dev builds)",
+    ),
+    dev(
         "screenshots.destination",
         Kind::Choice(&["none", "markup", "pin"]),
         "Where a still screenshot opens automatically: none (default), markup, or pin (macOS, dev builds)",
@@ -248,3 +278,197 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Open a finished recording in the video editor; off by default (macOS, dev builds)",
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_settings::{AppSettings, HotkeyKey};
+    use crate::control::settings::{ShortcutRules, apply, get, unavailable};
+    use serde_json::Value;
+
+    const NEW_KEYS: [&str; 2] = ["screenshots.show_clicks", "screenshots.show_shortcuts"];
+    const CAMERA_KEYS: [&str; 2] = [
+        "screenshots.record_camera",
+        "screenshots.record_camera_frame",
+    ];
+
+    fn rules() -> ShortcutRules {
+        ShortcutRules {
+            key_named: |name| Ok(HotkeyKey::named(name)),
+            rule: |_, _| Ok(()),
+        }
+    }
+
+    fn registered(name: &str) -> &'static Key {
+        SCREENSHOT_KEYS
+            .iter()
+            .find(|key| key.key == name)
+            .unwrap_or_else(|| panic!("`{name}` is not registered"))
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_are_registered_with_expected_kinds_and_defaults() {
+        let clicks = registered("screenshots.show_clicks");
+        assert!(matches!(clicks.kind, Kind::Bool));
+        assert!(!clicks.optional && !clicks.dev_build);
+        assert!(clicks.about.contains("never turns clicks on"));
+        assert!(clicks.about.contains("macOS"));
+
+        let shortcuts = registered("screenshots.show_shortcuts");
+        assert!(matches!(shortcuts.kind, Kind::Bool));
+        assert!(!shortcuts.optional && !shortcuts.dev_build);
+        assert!(shortcuts.about.contains("never turns keystrokes on"));
+        assert!(shortcuts.about.contains("macOS"));
+
+        let defaults = AppSettings::default();
+        assert_eq!(
+            get(&defaults, "screenshots.show_clicks").unwrap()[0].value,
+            Value::Bool(true)
+        );
+        assert_eq!(
+            get(&defaults, "screenshots.show_shortcuts").unwrap()[0].value,
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_apply_round_trip() {
+        let settings = AppSettings::default();
+        let rules = rules();
+        for (name, raw, expected) in [
+            ("screenshots.show_clicks", "off", false),
+            ("screenshots.show_clicks", "on", true),
+            ("screenshots.show_shortcuts", "off", false),
+            ("screenshots.show_shortcuts", "on", true),
+        ] {
+            let change = apply(&settings, name, raw, &rules).unwrap();
+            assert_eq!(
+                get(&change.settings, name).unwrap()[0].value,
+                Value::Bool(expected),
+                "{name} {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_belong_to_screenshots_and_are_macos_only() {
+        for name in NEW_KEYS {
+            assert_eq!(
+                crate::labs::Feature::for_settings_key(name),
+                Some(crate::labs::Feature::Screenshots),
+                "{name}"
+            );
+            assert!(
+                crate::labs::Feature::Screenshots
+                    .extra_settings_keys()
+                    .contains(&name),
+                "{name}"
+            );
+            if cfg!(target_os = "macos") {
+                assert!(unavailable(name).is_none(), "{name}");
+            } else {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn camera_settings_are_registered_with_expected_kinds_and_defaults() {
+        let camera = registered("screenshots.record_camera");
+        assert!(matches!(camera.kind, Kind::Text));
+        assert!(!camera.optional && !camera.dev_build);
+        assert!(camera.about.contains("stable ID"));
+        assert!(camera.about.contains("never turns the camera on"));
+        assert!(camera.about.contains("macOS"));
+
+        let frame = registered("screenshots.record_camera_frame");
+        match frame.kind {
+            Kind::Choice(choices) => assert_eq!(choices, RECORD_CAMERA_FRAME_CHOICES),
+            _ => panic!("record_camera_frame must be a choice"),
+        }
+        assert!(!frame.optional && !frame.dev_build);
+        assert!(frame.about.contains("circle"));
+        assert!(frame.about.contains("macOS"));
+
+        let defaults = AppSettings::default();
+        assert_eq!(
+            get(&defaults, "screenshots.record_camera").unwrap()[0].value,
+            Value::String("default".into())
+        );
+        assert_eq!(
+            get(&defaults, "screenshots.record_camera_frame").unwrap()[0].value,
+            Value::String("circle".into())
+        );
+    }
+
+    #[test]
+    fn camera_settings_apply_round_trip_and_reject_unsafe_values() {
+        let settings = AppSettings::default();
+        let rules = rules();
+
+        for (raw, expected) in [
+            ("default", "default"),
+            ("DEFAULT", "default"),
+            (" camera-1 ", "camera-1"),
+        ] {
+            let change = apply(&settings, "screenshots.record_camera", raw, &rules).unwrap();
+            assert_eq!(change.settings.screenshots.record_camera, expected);
+            assert_eq!(
+                get(&change.settings, "screenshots.record_camera").unwrap()[0].value,
+                Value::String(expected.into())
+            );
+        }
+        for raw in ["", "   ", "none", "on", "off", "true", "false", "camera\n1"] {
+            let error = apply(&settings, "screenshots.record_camera", raw, &rules).unwrap_err();
+            assert_eq!(error.code, "invalid-value", "{raw:?}");
+        }
+        let too_long = "c".repeat(crate::app_settings::MAX_RECORD_CAMERA_ID_LEN + 1);
+        assert_eq!(
+            apply(&settings, "screenshots.record_camera", &too_long, &rules)
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
+
+        for raw in ["circle", "square", "portrait", "SQUARE"] {
+            let expected = raw.to_ascii_lowercase();
+            let change = apply(&settings, "screenshots.record_camera_frame", raw, &rules).unwrap();
+            assert_eq!(change.settings.screenshots.record_camera_frame, expected);
+            assert_eq!(
+                get(&change.settings, "screenshots.record_camera_frame").unwrap()[0].value,
+                Value::String(expected)
+            );
+        }
+        for raw in ["round", "none", "on"] {
+            let error =
+                apply(&settings, "screenshots.record_camera_frame", raw, &rules).unwrap_err();
+            assert_eq!(error.code, "invalid-value", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn camera_settings_belong_to_screenshots_and_are_macos_only_in_stable_and_dev() {
+        for name in CAMERA_KEYS {
+            assert_eq!(
+                crate::labs::Feature::for_settings_key(name),
+                Some(crate::labs::Feature::Screenshots),
+                "{name}"
+            );
+            assert!(
+                crate::labs::Feature::Screenshots
+                    .extra_settings_keys()
+                    .contains(&name),
+                "{name}"
+            );
+            if cfg!(target_os = "macos") {
+                assert!(unavailable(name).is_none(), "{name}");
+                let _stable = crate::dev_build::pretend_stable();
+                assert!(unavailable(name).is_none(), "{name} in stable");
+            } else {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+            }
+        }
+    }
+}

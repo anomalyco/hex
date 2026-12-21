@@ -657,7 +657,12 @@ mod tests {
         let window = (content * layout.width as usize + content) * 4;
         assert_eq!(&styled.rgba[window..window + 4], &original.rgba[..4]);
         assert!(
-            styled.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255),
+            styled
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
             "the wallpaper leaves no transparent border"
         );
     }

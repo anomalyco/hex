@@ -9,7 +9,10 @@
 
 use std::collections::VecDeque;
 mod held_model;
+mod idle;
 mod model_lease;
+#[cfg(not(target_os = "macos"))]
+mod ocr;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
@@ -85,8 +88,6 @@ const JOB_SECONDS_PER_AUDIO_SECOND: u32 = 8;
 /// How often a waiter whose job has not started checks whether the job ahead
 /// of it timed out, leaving the engine wedged.
 const QUEUE_POLL: Duration = Duration::from_millis(250);
-/// How often an idle engine looks again at Labs › Free memory when idle.
-const IDLE_RECHECK: Duration = Duration::from_secs(30);
 /// How long dropping the engine waits for its thread. A native run that cannot
 /// be aborted is left to finish on its own.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
@@ -283,6 +284,8 @@ pub struct Transcribed {
     pub text: String,
     /// The language every piece of the clip was heard in; none for a stream.
     pub language: Option<String>,
+    /// The local OCR text that prompted this transcription, when one did.
+    pub ocr_prompt: Option<String>,
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
@@ -1283,56 +1286,6 @@ impl Worker {
         }
     }
 
-    /// The next command. With Labs › Free memory when idle on, it unloads
-    /// the model once nothing has used it for the chosen time and nothing
-    /// records (a dictation or a meeting); between commands no request runs.
-    fn wait(&mut self, commands: &Receiver<Command>) -> Option<Command> {
-        loop {
-            let Some(after) = crate::labs::unload_idle() else {
-                // Settings may turn it on meanwhile.
-                match commands.recv_timeout(IDLE_RECHECK) {
-                    Ok(command) => return Some(command),
-                    Err(RecvTimeoutError::Timeout) => {
-                        // An idle tick, so a toggle change while nothing
-                        // records reaches the model before a capture opens.
-                        if !recording() {
-                            self.refresh_stream();
-                        }
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return None,
-                }
-            };
-            let idle = self.idle_since.elapsed();
-            let wait = after
-                .saturating_sub(idle)
-                .clamp(Duration::from_millis(1), IDLE_RECHECK);
-            match commands.recv_timeout(wait) {
-                Ok(command) => return Some(command),
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => {
-                    if !recording() {
-                        self.refresh_stream();
-                        if self.idle_since.elapsed() >= after {
-                            self.park();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Unloads a loaded GGUF model, freeing its memory, and keeps its
-    /// selection to reload. Apple Speech stays: it holds no model of Hex's.
-    fn park(&mut self) {
-        let Some(selection) = self.slot.park() else {
-            return;
-        };
-        tracing::info!(model = ?selection.model, "unloaded the idle speech model");
-        // The device goes with the model: `hex status` must not keep naming it.
-        self.publish_slot();
-    }
-
     /// Adopts a changed Labs › Faster live text or env geometry while
     /// nothing records. A loaded model re-probes; an unloaded one takes the
     /// change when it next loads, and one the gated probe never cleared
@@ -1466,6 +1419,7 @@ impl Worker {
                         model: model_id(model),
                         text,
                         language: None,
+                        ocr_prompt: None,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
                     })),
@@ -1549,6 +1503,7 @@ impl Worker {
             model: model_id(model),
             text: heard.text.trim().to_string(),
             language: heard.language,
+            ocr_prompt: heard.ocr_prompt,
             source,
             finish_ms: started.elapsed().as_millis() as u64,
         });
@@ -1710,6 +1665,7 @@ mod tests {
         job.finish(Ok(Transcribed {
             text: "streamed 8".into(),
             language: None,
+            ocr_prompt: None,
             source: Source::Stream,
             finish_ms: 0,
             model: None,
@@ -2962,6 +2918,7 @@ mod tests {
             job.finish(Ok(Transcribed {
                 text: "late but fine".into(),
                 language: None,
+                ocr_prompt: None,
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,

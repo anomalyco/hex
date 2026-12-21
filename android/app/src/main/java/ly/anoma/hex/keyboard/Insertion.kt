@@ -1,14 +1,35 @@
 package ly.anoma.hex.keyboard
 
-/** Add only the separators missing at the cursor (or on either side of a selection). */
+/** Add only the separators missing at the cursor (or on either side of a selection). Chinese and Japanese set their
+ * characters and full-width marks (。，「」) without spaces, so none goes in between two such characters or beside a
+ * full-width mark ([joinsWithoutSpace]); a Latin word or number next to Chinese keeps its space, as on desktop. */
 internal fun insertion(transcript: String, before: Char?, after: Char?): String {
     val words = transcript.trim()
     if (words.isEmpty()) return ""
     val opening = "([{“‘"
     val closing = ".,!?:;)]}”’"
-    val left = before != null && !before.isWhitespace() && before !in opening && words.first() !in closing
-    val right = after != null && !after.isWhitespace() && after !in closing && words.last() !in opening
+    val left = before != null && !before.isWhitespace() && before !in opening && words.first() !in closing &&
+        !joinsWithoutSpace(before, words.first())
+    val right = after != null && !after.isWhitespace() && after !in closing && words.last() !in opening &&
+        !joinsWithoutSpace(words.last(), after)
     return (if (left) " " else "") + words + (if (right) " " else "")
+}
+
+/** Desktop's cjk_join_space with its default spacing on: no space when either side is CJK or full-width punctuation, or
+ * both are ideographs or kana. Anything else (Han beside a Latin letter or digit included) takes the Latin rule. */
+internal fun joinsWithoutSpace(previous: Char, next: Char): Boolean =
+    widePunctuation(previous) || widePunctuation(next) || (spaceless(previous) && spaceless(next))
+
+/** CJK ideographs and kana, desktop's is_han and is_kana ranges in the Basic Multilingual Plane. */
+private fun spaceless(c: Char): Boolean = when (c.code) {
+    in 0x3400..0x4DBF, in 0x4E00..0x9FFF, in 0xF900..0xFAFF, in 0x3040..0x30FF, in 0x31F0..0x31FF -> true
+    else -> widePunctuation(c)
+}
+
+/** CJK and full-width punctuation (。，、？！：；「」（）), desktop's is_wide_punctuation ranges. */
+private fun widePunctuation(c: Char): Boolean = when (c.code) {
+    in 0x3000..0x303F, in 0xFF01..0xFF0F, in 0xFF1A..0xFF20, in 0xFF3B..0xFF40, in 0xFF5B..0xFF65 -> true
+    else -> false
 }
 
 /** A dictation going in at the cursor: [insertion]'s spacing around [before], and, when it starts a line

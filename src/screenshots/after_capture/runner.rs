@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::artifact::{self, ArtifactId, ArtifactKind, FileLease};
+use super::super::recording::sources::{self, FINISH_FAILURE_NOTICE, MovieSourceInputs};
 use super::super::{THUMB_PX, clear_save_error, record_save_error, save, sharp, shrink};
 use super::types::{
     ArchiveRecord, CardEvent, DeliveryAction, DeliveryReport, DestinationChoice, LegacyRecord,
     MoviePlan, MoviePoster, MovieWrite, Preview, Runtime, StillPlacement, StillPlan,
 };
 use crate::app_settings::ScreenshotSettings;
+use crate::capture_host::ClipPresented;
 use crate::history::captures::{CaptureKind, CaptureWord};
-use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
+use crate::rune_ui::screenshot_thumbnail::editor::clip::{DirectRecordingPreview, Word};
 use crate::rune_ui::screenshot_thumbnail::{Recording, Taken};
 
 struct Thumbs {
@@ -186,7 +188,7 @@ pub(crate) fn deliver_still(
     if let Some(export_path) = &export
         && let Some(thumbs) = &thumbs
     {
-        runtime.history.record_legacy(LegacyRecord {
+        let _ = runtime.history.record_legacy(LegacyRecord {
             kind: CaptureKind::Shot,
             file: export_path.clone(),
             size: [image.width, image.height],
@@ -255,6 +257,7 @@ pub(crate) fn deliver_still(
                     taken,
                     recording: None,
                     lease: backing_is_temp.then(|| temp_lease.clone()).flatten(),
+                    sources: None,
                 };
                 if runtime.presenter.show_card(event) {
                     report.succeed(DeliveryAction::QuickAccess);
@@ -331,47 +334,89 @@ pub(crate) fn deliver_still(
     Ok(report)
 }
 
-/// Muxes once into a private temporary backing, attempts the optional user
-/// export, then runs copy, card and editor actions independently. The
-/// producer closures receive the exact backing path; `poster` is called with
-/// the final backing (the export when saved, else the temporary) and its
-/// failure does not block copy or editor delivery.
+fn direct_recording_preview(poster: &MoviePoster) -> DirectRecordingPreview {
+    let (width, height, rgba) = match &poster.taken.sharp {
+        Some((width, height, rgba)) => (*width, *height, rgba.clone()),
+        None => (
+            poster.taken.width,
+            poster.taken.height,
+            poster.taken.rgba.clone(),
+        ),
+    };
+    DirectRecordingPreview {
+        rgba: std::sync::Arc::from(rgba),
+        width,
+        height,
+        movie_pixels: poster.taken.full_size.unwrap_or([width, height]),
+        duration_ms: poster.duration_ms,
+        has_audio: poster.audio_tracks > 0,
+        scale: poster.taken.scale,
+    }
+}
+
+/// Muxes once into the destination backing — the user's export when Save is
+/// on, else a private temporary — then runs copy, card and editor actions
+/// independently. The producer closures receive the exact backing path;
+/// `poster` is called with the final backing (the export when saved, else the
+/// temporary) and its failure does not block copy or editor delivery.
+#[allow(dead_code, reason = "no-callback wrapper used by delivery tests")]
 pub(crate) fn deliver_movie(
     runtime: &Runtime<'_>,
     plan: MoviePlan,
     folder: &Path,
     words: Vec<Word>,
-    write_movie: impl FnOnce(&Path) -> anyhow::Result<MovieWrite>,
+    source_inputs: impl MovieSourceInputs,
+    write_movie: impl FnMut(&Path) -> anyhow::Result<MovieWrite>,
+    poster: impl FnOnce(&Path) -> anyhow::Result<MoviePoster>,
+) -> anyhow::Result<DeliveryReport> {
+    deliver_movie_presenting(
+        runtime,
+        plan,
+        folder,
+        words,
+        source_inputs,
+        None,
+        write_movie,
+        poster,
+    )
+}
+
+/// [`deliver_movie`] with a completion callback fired as soon as the user's
+/// card or editor is presented (or delivery finishes without one). The
+/// callback receives an error when the requested UI could not be shown.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "movie delivery carries its runtime, plan, media, completion and producer closures"
+)]
+pub(crate) fn deliver_movie_presenting(
+    runtime: &Runtime<'_>,
+    plan: MoviePlan,
+    folder: &Path,
+    words: Vec<Word>,
+    source_inputs: impl MovieSourceInputs,
+    mut on_presented: Option<ClipPresented>,
+    mut write_movie: impl FnMut(&Path) -> anyhow::Result<MovieWrite>,
     poster: impl FnOnce(&Path) -> anyhow::Result<MoviePoster>,
 ) -> anyhow::Result<DeliveryReport> {
     anyhow::ensure!(plan.any_action(), "no recording output is enabled");
+    let mut movie_sources = source_inputs.into_movie_sources();
+    let notify_failure = movie_sources.notify_failure;
     let id = ArtifactId::generate(ArtifactKind::Recording);
-    let temp = runtime
-        .temp
-        .ok_or_else(|| anyhow::anyhow!("no private screenshot folder is available"))?;
-    let reservation = temp.reserve(&id)?;
     let file_name = save::recording_name(save::Stamp::now());
-    let temp_path = reservation.path(&file_name)?;
-    let write = write_movie(&temp_path)?;
-    if write.mux_failed {
-        runtime.presenter.error_tone();
-        tracing::warn!(
-            code = "recording_mux_failed",
-            "could not mix the recording's sound in; the recording is silent"
-        );
-    }
-    let (temp_file, temp_lease) = reservation.finish(temp, ArtifactKind::Recording, &file_name)?;
     let mut report = DeliveryReport::new(id.clone(), ArtifactKind::Recording);
-    report.mux_failed = write.mux_failed;
 
+    // Save writes the movie directly into the export folder through a
+    // hidden owner-only partial, avoiding a private temp plus full copy.
     let mut export: Option<PathBuf> = None;
+    let mut write: Option<MovieWrite> = None;
     if plan.save {
         report.attempt(DeliveryAction::Save);
-        match save::copy_recording(folder, &temp_file.path) {
-            Ok(path) => {
+        match save::stage_recording(folder, &file_name, |path| write_movie(path)) {
+            Ok((path, written)) => {
                 clear_save_error();
                 export = Some(path);
                 report.succeed(DeliveryAction::Save);
+                write = Some(written);
             }
             Err(error) => {
                 record_save_error(folder, &error);
@@ -384,16 +429,63 @@ pub(crate) fn deliver_movie(
         }
     }
 
+    // Private temporary backing: only when Save is off or staging in the
+    // export folder failed. A write failure here is the delivery's failure.
+    let reserved = if write.is_none() {
+        let temp = runtime
+            .temp
+            .ok_or_else(|| anyhow::anyhow!("no private screenshot folder is available"))
+            .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+        let reservation = temp
+            .reserve(&id)
+            .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+        let temp_path = reservation
+            .path(&file_name)
+            .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+        let written = write_movie(&temp_path)
+            .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+        let (temp_file, temp_lease) = reservation
+            .finish(temp, ArtifactKind::Recording, &file_name)
+            .inspect_err(|_| notify_failure_notice(runtime, notify_failure))?;
+        write = Some(written);
+        Some((temp_file, temp_lease))
+    } else {
+        None
+    };
+    let write = write.expect("movie write result");
+    if write.mux_failed {
+        runtime.presenter.error_tone();
+        tracing::warn!(
+            code = "recording_mux_failed",
+            "could not mix the recording's sound in; the recording is silent"
+        );
+    }
+    report.mux_failed = write.mux_failed;
+    if let Some(audible) = &write.audible_inputs
+        && !write.mux_failed
+    {
+        sources::retain_audible(&mut movie_sources.audio, audible);
+    }
+
+    let (temp_file, temp_lease) = match reserved {
+        Some((file, lease)) => (Some(file), Some(lease)),
+        None => (None, None),
+    };
     let (backing_path, backing_lease, backing_is_temp) = match &export {
         Some(path) => {
             drop(temp_lease);
             (path.clone(), None, false)
         }
-        None => (temp_file.path.clone(), Some(temp_lease), true),
+        None => {
+            let file = temp_file.expect("temporary backing when no export");
+            let lease = temp_lease.expect("temporary lease when no export");
+            (file.path.clone(), Some(lease), true)
+        }
     };
 
-    // A poster is needed for a card or legacy history (durable export only).
-    let poster = if plan.quick_access || export.is_some() {
+    // A poster is needed for a card, an open editor's direct preview, or
+    // legacy history (durable export only).
+    let poster = if plan.quick_access || export.is_some() || plan.open_editor {
         match poster(&backing_path) {
             Ok(poster) => Some(poster),
             Err(_) => {
@@ -408,8 +500,11 @@ pub(crate) fn deliver_movie(
         None
     };
 
-    // Legacy history keeps indexing durable recording exports only.
-    if let Some(export_path) = &export
+    // Legacy history keeps indexing durable recording exports only. Only a
+    // durable history receipt may link private audio retention; temp-only
+    // backing, failed poster creation, and failed history creation must not
+    // leave orphan private audio in the archive.
+    let legacy_receipt = if let Some(export_path) = &export
         && let Some(poster) = &poster
     {
         runtime.history.record_legacy(LegacyRecord {
@@ -426,7 +521,131 @@ pub(crate) fn deliver_movie(
                 height: poster.taken.height,
                 rgba: poster.taken.rgba.clone(),
             },
-        });
+        })
+    } else {
+        None
+    };
+    report.history_recorded = legacy_receipt.is_some();
+
+    // Raw audio and visual sources are retained only for a durable recording
+    // history row, or by an independent owner-only lease for a card/editor/
+    // export even when the movie backing is a durable user export. Clipboard
+    // holds know only the movie lease, so they cannot extend source lifetime.
+    let live_sources = plan.open_editor || (plan.quick_access && poster.is_some());
+    let history_key = legacy_receipt
+        .as_ref()
+        .map(|receipt| receipt.history_key.as_str());
+    let source_audio = movie_sources.audio.as_slice();
+    let source_visuals = movie_sources.visuals.files();
+    let (recording_sources, source_handoff_failed) =
+        if source_audio.is_empty() && source_visuals.is_empty() {
+            (None, false)
+        } else {
+            let preserved = if source_visuals.is_empty() {
+                sources::preserve(
+                    runtime.temp,
+                    id.as_str(),
+                    now_ms(),
+                    &backing_path,
+                    source_audio,
+                    live_sources,
+                    history_key,
+                    |draft| runtime.history.archive_recording(draft),
+                )
+            } else {
+                sources::preserve_with_visuals(
+                    runtime.temp,
+                    id.as_str(),
+                    now_ms(),
+                    &backing_path,
+                    source_audio,
+                    source_visuals,
+                    live_sources,
+                    history_key,
+                    |draft| runtime.history.archive_recording(draft),
+                )
+            };
+            (preserved.sources, preserved.failed)
+        };
+    report.source_handoff_failed = source_handoff_failed;
+
+    // Present the card or editor as soon as it is ready, before clipboard
+    // bookkeeping. The editor's progressive open owns the completion
+    // callback until it shows its window (or drops it on failure).
+    let preview = if plan.open_editor {
+        poster.as_ref().map(direct_recording_preview)
+    } else {
+        None
+    };
+    let card_presented = if plan.quick_access {
+        report.attempt(DeliveryAction::QuickAccess);
+        match poster {
+            Some(poster) => {
+                let event = CardEvent {
+                    id: id.clone(),
+                    kind: ArtifactKind::Recording,
+                    taken: poster.taken,
+                    recording: Some(Recording {
+                        duration_ms: poster.duration_ms,
+                        bytes: poster.bytes,
+                        has_audio: poster.audio_tracks > 0,
+                        words: words.clone(),
+                    }),
+                    lease: backing_lease.clone(),
+                    sources: recording_sources.clone(),
+                };
+                if runtime.presenter.show_card(event) {
+                    report.succeed(DeliveryAction::QuickAccess);
+                    Some(true)
+                } else {
+                    report.fail(DeliveryAction::QuickAccess);
+                    tracing::warn!(
+                        action = DeliveryAction::QuickAccess.id(),
+                        "recording action failed"
+                    );
+                    Some(false)
+                }
+            }
+            None => {
+                report.fail(DeliveryAction::QuickAccess);
+                tracing::warn!(
+                    action = DeliveryAction::QuickAccess.id(),
+                    "recording action failed"
+                );
+                Some(false)
+            }
+        }
+    } else {
+        None
+    };
+
+    if plan.open_editor {
+        report.attempt(DeliveryAction::MovieEditor);
+        let on_presented = on_presented.take();
+        if runtime.presenter.open_movie_editor(
+            &id,
+            backing_path.clone(),
+            words.clone(),
+            preview,
+            backing_lease.clone(),
+            recording_sources.clone(),
+            on_presented,
+        ) {
+            report.succeed(DeliveryAction::MovieEditor);
+        } else {
+            report.fail(DeliveryAction::MovieEditor);
+            tracing::warn!(
+                action = DeliveryAction::MovieEditor.id(),
+                "recording action failed"
+            );
+        }
+    } else if plan.quick_access
+        && let Some(on_presented) = on_presented.take()
+    {
+        match card_presented {
+            Some(true) => on_presented(Ok(())),
+            _ => on_presented(Err("recording card failed".into())),
+        }
     }
 
     if plan.copy {
@@ -455,55 +674,14 @@ pub(crate) fn deliver_movie(
         }
     }
 
-    if plan.quick_access {
-        report.attempt(DeliveryAction::QuickAccess);
-        match poster {
-            Some(poster) => {
-                let event = CardEvent {
-                    id: id.clone(),
-                    kind: ArtifactKind::Recording,
-                    taken: poster.taken,
-                    recording: Some(Recording {
-                        duration_ms: poster.duration_ms,
-                        words: words.clone(),
-                    }),
-                    lease: backing_lease.clone(),
-                };
-                if runtime.presenter.show_card(event) {
-                    report.succeed(DeliveryAction::QuickAccess);
-                } else {
-                    report.fail(DeliveryAction::QuickAccess);
-                    tracing::warn!(
-                        action = DeliveryAction::QuickAccess.id(),
-                        "recording action failed"
-                    );
-                }
-            }
-            None => {
-                report.fail(DeliveryAction::QuickAccess);
-                tracing::warn!(
-                    action = DeliveryAction::QuickAccess.id(),
-                    "recording action failed"
-                );
-            }
-        }
-    }
-
-    if plan.open_editor {
-        report.attempt(DeliveryAction::MovieEditor);
-        if runtime.presenter.open_movie_editor(
-            &id,
-            backing_path.clone(),
-            words,
-            backing_lease.clone(),
-        ) {
-            report.succeed(DeliveryAction::MovieEditor);
+    if !plan.open_editor
+        && !plan.quick_access
+        && let Some(on_presented) = on_presented.take()
+    {
+        if report.all_failed() {
+            on_presented(Err("recording was not delivered".into()));
         } else {
-            report.fail(DeliveryAction::MovieEditor);
-            tracing::warn!(
-                action = DeliveryAction::MovieEditor.id(),
-                "recording action failed"
-            );
+            on_presented(Ok(()));
         }
     }
 
@@ -511,4 +689,10 @@ pub(crate) fn deliver_movie(
     report.backing = Some(backing_path);
     drop(backing_lease);
     Ok(report)
+}
+
+fn notify_failure_notice(runtime: &Runtime<'_>, notify: bool) {
+    if notify {
+        runtime.presenter.notice(FINISH_FAILURE_NOTICE);
+    }
 }

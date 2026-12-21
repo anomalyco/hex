@@ -16,6 +16,7 @@ pub mod handoff;
 #[cfg_attr(target_os = "linux", path = "linux/helper.rs")]
 pub mod helper;
 pub mod hosted_input;
+pub mod hud_fx;
 pub mod keyframes;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -26,6 +27,7 @@ pub mod pipeline;
 pub mod recover;
 pub mod render;
 pub mod retention;
+pub mod scale;
 pub mod screens;
 pub mod sketch;
 pub mod slim_zip;

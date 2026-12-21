@@ -216,6 +216,7 @@ pub(crate) fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prom
     drop_terms_echo(transcript, &terms);
 }
 
+#[cfg(test)]
 pub(crate) fn drop_vocabulary_echo(
     transcript: &mut transcribe_cpp::Transcript,
     vocabulary: &[String],

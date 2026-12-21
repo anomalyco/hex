@@ -5,7 +5,11 @@
 use super::*;
 
 #[cfg(test)]
+mod camera_tests;
+#[cfg(test)]
 mod default_tests;
+#[cfg(test)]
+mod recording_hud_tests;
 mod workflow;
 
 /// Recording became its own Lab; legacy settings inherit it only when it was
@@ -142,6 +146,8 @@ pub struct ScreenshotSettings {
     /// by default; macOS dev builds; stable builds read Labs › Auto-close
     /// screenshot cards instead).
     pub auto_close: bool,
+    /// Asks before moving a quick-access card's file to Trash (off by default).
+    pub confirm_delete: bool,
     /// Where a still screenshot opens automatically (none by default).
     pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
@@ -164,6 +170,15 @@ pub struct ScreenshotSettings {
     /// The microphone a recording keeps: `none`, `default` (the one
     /// dictation uses), or an input device's name.
     pub record_microphone: String,
+    /// The camera a recording uses: `default` (the system default camera) or
+    /// a camera's stable ID. Selection only: whether the camera runs is a
+    /// per-take choice, never persisted here.
+    #[serde(deserialize_with = "deserialize_record_camera")]
+    pub record_camera: String,
+    /// The camera overlay's frame shape: `circle` (default), `square`, or
+    /// `portrait`.
+    #[serde(deserialize_with = "deserialize_record_camera_frame")]
+    pub record_camera_frame: String,
     /// A recording keeps what the computer plays.
     pub record_system_audio: bool,
     /// Saves a recording as a movie file in `folder`.
@@ -174,6 +189,14 @@ pub struct ScreenshotSettings {
     pub record_copy_file: bool,
     /// Opens a finished recording in the video editor (off by default).
     pub record_open_editor: bool,
+    /// Shows the Click highlights tile on the recording HUD. It only shows or
+    /// hides the tile; clicks start off every take and are never turned on by
+    /// this preference. On by default.
+    pub show_clicks: bool,
+    /// Shows the Keyboard shortcuts tile on the recording HUD. It only shows
+    /// or hides the tile; keystrokes start off every take and are never turned
+    /// on by this preference. On by default.
+    pub show_shortcuts: bool,
 }
 
 /// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
@@ -185,6 +208,26 @@ where
 {
     let seconds = u32::deserialize(deserializer)?;
     Ok(normalize_timer_seconds(seconds))
+}
+
+/// A saved camera selection normalizes on load: a stale, empty, or malformed
+/// value falls back to the default camera.
+fn deserialize_record_camera<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let camera = String::deserialize(deserializer)?;
+    Ok(normalize_record_camera(&camera))
+}
+
+/// A saved camera frame normalizes on load: an unknown value falls back to
+/// the circular overlay.
+fn deserialize_record_camera_frame<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let frame = String::deserialize(deserializer)?;
+    Ok(normalize_record_camera_frame(&frame))
 }
 
 /// `seconds` when it is an offered timer delay, else the 2-second default.
@@ -231,6 +274,7 @@ impl ScreenshotSettings {
             copy_file: true,
             quick_access: true,
             auto_close: true,
+            confirm_delete: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
@@ -241,11 +285,15 @@ impl ScreenshotSettings {
             export_folder: None,
             record_kind: RecordKind::Area,
             record_microphone: RECORD_MICROPHONE_DEFAULT.into(),
+            record_camera: RECORD_CAMERA_DEFAULT.into(),
+            record_camera_frame: RECORD_CAMERA_FRAME_CIRCLE.into(),
             record_system_audio: false,
             record_save_file: true,
             record_quick_access: true,
             record_copy_file: false,
             record_open_editor: false,
+            show_clicks: true,
+            show_shortcuts: true,
         }
     }
 }
@@ -272,6 +320,72 @@ impl Default for ScreenshotSettings {
 pub const RECORD_MICROPHONE_NONE: &str = "none";
 /// `record_microphone`'s value for the microphone dictation uses.
 pub const RECORD_MICROPHONE_DEFAULT: &str = "default";
+
+/// `record_camera`'s value for the system default camera.
+pub const RECORD_CAMERA_DEFAULT: &str = "default";
+/// The longest stable camera ID `record_camera` accepts, in bytes.
+pub const MAX_RECORD_CAMERA_ID_LEN: usize = 256;
+/// The camera overlay frames Settings and `hex settings` offer, in order.
+pub const RECORD_CAMERA_FRAME_CHOICES: &[&str] = &[
+    RECORD_CAMERA_FRAME_CIRCLE,
+    RECORD_CAMERA_FRAME_SQUARE,
+    RECORD_CAMERA_FRAME_PORTRAIT,
+];
+/// `record_camera_frame`'s default: the circular overlay.
+pub const RECORD_CAMERA_FRAME_CIRCLE: &str = "circle";
+/// The square camera overlay.
+pub const RECORD_CAMERA_FRAME_SQUARE: &str = "square";
+/// The tall portrait camera overlay.
+pub const RECORD_CAMERA_FRAME_PORTRAIT: &str = "portrait";
+
+/// Canonicalizes `record_camera`: `default` (in any case) or a trimmed,
+/// non-empty stable camera ID up to [`MAX_RECORD_CAMERA_ID_LEN`] bytes with
+/// no control characters. `none`, `on`, `off`, `true`, and `false` are not
+/// camera selections: camera on/off is a per-take choice.
+pub fn canonical_record_camera(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > MAX_RECORD_CAMERA_ID_LEN
+        || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    if value.eq_ignore_ascii_case(RECORD_CAMERA_DEFAULT) {
+        return Some(RECORD_CAMERA_DEFAULT.to_owned());
+    }
+    if ["none", "on", "off", "true", "false"]
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+/// Normalizes a saved `record_camera`: a valid value keeps its canonical
+/// form; an empty, malformed, or over-long value falls back to the default
+/// camera.
+pub fn normalize_record_camera(value: &str) -> String {
+    canonical_record_camera(value).unwrap_or_else(|| RECORD_CAMERA_DEFAULT.to_owned())
+}
+
+/// Canonicalizes `record_camera_frame`: `circle`, `square`, or `portrait`
+/// (in any case).
+pub fn canonical_record_camera_frame(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    RECORD_CAMERA_FRAME_CHOICES
+        .iter()
+        .copied()
+        .find(|choice| choice.eq_ignore_ascii_case(value))
+}
+
+/// Normalizes a saved `record_camera_frame`: a valid frame becomes its
+/// canonical lowercase value; anything else falls back to `circle`.
+pub fn normalize_record_camera_frame(value: &str) -> String {
+    canonical_record_camera_frame(value)
+        .unwrap_or(RECORD_CAMERA_FRAME_CIRCLE)
+        .to_owned()
+}
 
 /// What a recording takes: an area dragged out, a window, or a whole
 /// display.
@@ -783,12 +897,64 @@ pub fn screenshot_annotate_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// The record shortcut the session tap takes, while it takes effect.
+/// The runtime record shortcut: the ordinary active binding, and the saved
+/// binding kept for stopping a HUD recording after the Labs turn off.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct RecordHotkey {
+    active: Option<RuntimeHotkey>,
+    stop_only: Option<RuntimeHotkey>,
+}
+
+impl RecordHotkey {
+    fn for_settings(settings: &AppSettings) -> Self {
+        let active = settings
+            .active_screenshot_record_hotkey()
+            .map(HotkeyBinding::runtime);
+        let stop_only = if settings.screenshot_recording_available() {
+            None
+        } else {
+            settings
+                .screenshots
+                .record_hotkey
+                .as_ref()
+                .filter(|binding| !settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
+                .map(HotkeyBinding::runtime)
+        };
+        Self { active, stop_only }
+    }
+
+    /// The ordinary active shortcut wins; the stop-only fallback exists only
+    /// while a HUD recording is still running.
+    fn selected(self, hud_recording: bool) -> Option<RuntimeHotkey> {
+        self.active
+            .or(if hud_recording { self.stop_only } else { None })
+    }
+}
+
+fn recording_hud_recording_active() -> bool {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    {
+        crate::screenshots::hud::is_recording()
+    }
+    #[cfg(not(all(target_os = "macos", hex_capture)))]
+    {
+        false
+    }
+}
+
+/// The record shortcut the session tap takes, while it takes effect. When
+/// Labs turn off during an active HUD recording, the saved binding stays
+/// available for stopping only; it is not returned once no HUD recording runs.
 pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
-    *SCREENSHOT_RECORD_HOTKEY
+    let runtime = *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .read()
-        .unwrap_or_else(|error| error.into_inner())
+        .unwrap_or_else(|error| error.into_inner());
+    if runtime.active.is_some() {
+        return runtime.active;
+    }
+    runtime.stop_only?;
+    runtime.selected(recording_hud_recording_active())
 }
 
 /// The text (OCR) shortcut the session tap takes, while it takes effect;
@@ -802,6 +968,7 @@ pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
 }
 
 pub(super) fn apply_screenshots(settings: &AppSettings) {
+    let record_hotkey = RecordHotkey::for_settings(settings);
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -812,9 +979,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
     *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = settings
-        .active_screenshot_record_hotkey()
-        .map(HotkeyBinding::runtime);
+        .unwrap_or_else(|error| error.into_inner()) = record_hotkey;
     *SCREENSHOT_TEXT_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -847,7 +1012,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
-static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<RecordHotkey>> = OnceLock::new();
 static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
@@ -1363,6 +1528,7 @@ mod tests {
         assert_eq!(defaults.stack_corner, ScreenshotCorner::BottomLeft);
         assert!(defaults.save_file && defaults.copy_file && defaults.quick_access);
         assert_eq!(defaults.destination, ScreenshotDestination::None);
+        assert!(!defaults.confirm_delete);
         assert!(defaults.record_save_file && defaults.record_quick_access);
         assert!(!defaults.record_copy_file && !defaults.record_open_editor);
 
@@ -1459,6 +1625,7 @@ mod tests {
             save_file: false,
             copy_file: false,
             quick_access: false,
+            confirm_delete: true,
             destination: ScreenshotDestination::Markup,
             record_save_file: false,
             record_quick_access: false,
@@ -1470,6 +1637,7 @@ mod tests {
         assert_eq!(json["screen_hotkey"], serde_json::Value::Null);
         assert_eq!(json["toolbar_position"], "center");
         assert_eq!(json["stack_corner"], "top_left");
+        assert_eq!(json["confirm_delete"], true);
         assert_eq!(json["destination"], "markup");
         assert_eq!(
             serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
@@ -1486,6 +1654,7 @@ mod tests {
         assert_eq!(legacy.toolbar_position, ScreenshotToolbar::Top);
         assert_eq!(legacy.stack_corner, ScreenshotCorner::BottomLeft);
         assert_eq!(legacy.destination, ScreenshotDestination::None);
+        assert!(!legacy.confirm_delete);
         assert_eq!(legacy.history_days, 7);
         assert!(legacy.save_file && legacy.copy_file && legacy.quick_access);
         assert!(legacy.auto_close, "cards auto-close unless turned off");
@@ -1609,6 +1778,74 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn record_hotkey_runtime_keeps_a_stop_only_binding_when_labs_turn_off() {
+        let record = HotkeyBinding::screenshot_record_default();
+        let mut on = AppSettings::default();
+        on.labs.screenshots = true;
+        on.labs.screen_recording = true;
+        let active = RecordHotkey::for_settings(&on);
+        assert_eq!(active.active, Some(record.runtime()));
+        assert_eq!(active.stop_only, None);
+        assert_eq!(active.selected(false), Some(record.runtime()));
+
+        apply_screenshots(&on);
+        assert_eq!(screenshot_record_hotkey(), Some(record.runtime()));
+
+        let mut off = on.clone();
+        off.labs.screenshots = false;
+        off.labs.screen_recording = false;
+        assert!(off.active_screenshot_record_hotkey().is_none());
+        let runtime = RecordHotkey::for_settings(&off);
+        assert_eq!(runtime.active, None);
+        assert_eq!(runtime.stop_only, Some(record.runtime()));
+        assert_eq!(
+            runtime.selected(false),
+            None,
+            "off with no HUD recording must not start or swallow the record chord"
+        );
+        assert_eq!(
+            runtime.selected(true),
+            Some(record.runtime()),
+            "an active HUD take keeps its stop-only chord"
+        );
+
+        // Turning Labs off must keep the fallback in the runtime state instead
+        // of overwriting it with None; the getter still returns None here
+        // because no HUD recording runs in this test process.
+        apply_screenshots(&off);
+        let stored = *SCREENSHOT_RECORD_HOTKEY
+            .get_or_init(Default::default)
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        assert_eq!(stored, runtime);
+        assert_eq!(screenshot_record_hotkey(), None);
+
+        // Turning only Screen recording off drops the ordinary shortcut and
+        // keeps the stop-only fallback; turning only Screenshots off leaves
+        // the independent Screen recording shortcut active.
+        let mut no_recording = on.clone();
+        no_recording.labs.screen_recording = false;
+        let runtime = RecordHotkey::for_settings(&no_recording);
+        assert_eq!(runtime.active, None);
+        assert_eq!(runtime.stop_only, Some(record.runtime()));
+        let mut no_screenshots = on.clone();
+        no_screenshots.labs.screenshots = false;
+        let runtime = RecordHotkey::for_settings(&no_screenshots);
+        assert_eq!(runtime.active, Some(record.runtime()));
+        assert_eq!(runtime.stop_only, None);
+
+        // A saved binding that conflicts with another shortcut is not revived
+        // as stop-only either.
+        let mut conflicted = off.clone();
+        conflicted.dictation_hotkey = record.clone();
+        conflicted.screenshots.record_hotkey = Some(record.clone());
+        assert_eq!(RecordHotkey::for_settings(&conflicted).stop_only, None);
+
+        apply_screenshots(&AppSettings::default());
+    }
+
+    #[test]
     #[cfg(not(target_os = "macos"))]
     fn non_mac_record_shortcut_defaults_unbound_and_configured_choice_runs() {
         let defaults = ScreenshotSettings::default();
@@ -1696,6 +1933,7 @@ mod tests {
     fn effective_screenshot_settings_preserves_portable_save_off_and_clears_quick_access() {
         let saved = ScreenshotSettings {
             area_hotkey: Some(HotkeyBinding::screenshot_default()),
+            confirm_delete: true,
             record_save_file: false,
             record_quick_access: true,
             record_copy_file: true,
@@ -1705,6 +1943,8 @@ mod tests {
         let dev = effective_screenshot_settings(saved, true);
         assert!(stable.area_hotkey.is_none());
         assert!(dev.area_hotkey.is_some());
+        assert!(!stable.confirm_delete);
+        assert!(dev.confirm_delete);
         if cfg!(target_os = "macos") {
             assert!(stable.record_save_file);
             assert!(stable.record_quick_access);

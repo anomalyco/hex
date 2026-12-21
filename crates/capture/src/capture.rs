@@ -17,6 +17,8 @@ mod host;
 pub use candidates::CandidateBuffer;
 pub use host::{ChannelHost, Host, OwnWindows};
 #[cfg(target_os = "macos")]
+pub mod hud_camera;
+#[cfg(target_os = "macos")]
 #[path = "capture/macos_recording.rs"]
 mod macos_recording;
 #[cfg_attr(target_os = "macos", path = "capture/macos.rs")]
@@ -234,7 +236,7 @@ pub struct RouteContext {
     pub app_pid: Option<i32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Finished {
     pub dir: PathBuf,
     pub bundle: crate::model::ScrawlBundle,
@@ -244,6 +246,11 @@ pub struct Finished {
     pub route_hint: RouteContext,
     pub gaps: usize,
     pub missing_transcript: Option<String>,
+    /// The clip's transcript is still being transcribed in the background:
+    /// `words` is 0 and `missing_transcript` is `None` until it lands.
+    pub transcript_pending: bool,
+    /// The clip's transcription still running after its manifest was published.
+    pub deferred_transcript: Option<crate::pipeline::DeferredTranscript>,
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]

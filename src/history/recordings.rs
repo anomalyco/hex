@@ -7,6 +7,8 @@
 //! leaves History (retention, the entry and text caps, Delete, Clear all)
 //! loses its file at the next save, and the recordings have their own byte
 //! cap, past which the oldest entries keep their text but lose their audio.
+//! `labs.dictation_audio_max_count` adds an optional count cap that works
+//! the same way.
 
 use std::fs;
 use std::io::{self, BufReader, BufWriter};
@@ -269,6 +271,7 @@ mod tests {
                 kind: crate::history::HistoryKind::Dictation,
                 raw_text: "hello".into(),
                 final_text: "hello".into(),
+                ocr_prompt: None,
                 application: None,
                 processing: None,
                 audio_ms: 1_000,

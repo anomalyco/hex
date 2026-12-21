@@ -27,6 +27,7 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod screenshot_exports;
 mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
@@ -52,23 +53,7 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
-#[allow(unused_imports)]
-#[cfg(test)]
-pub use screenshots::SCREENSHOT_HISTORY_DAYS;
-#[cfg_attr(any(not(test), not(target_os = "macos")), allow(unused_imports))]
-pub use screenshots::{
-    ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, SCREENSHOT_TIMER_SECONDS,
-    ScreenshotCorner, ScreenshotDestination, ScreenshotFormat, ScreenshotSettings,
-    ScreenshotToolbar, screen_recording_on, screenshot_annotate_hotkey, screenshot_area_hotkey,
-    screenshot_history_hotkey, screenshot_hotkey, screenshot_record_hotkey,
-    screenshot_screen_hotkey, screenshot_settings, screenshot_text_hotkey,
-    screenshot_window_hotkey,
-};
-#[cfg(target_os = "macos")]
-pub use screenshots::{
-    pending_screenshot_choices, queue_screenshot_choice, settle_screenshot_choices,
-};
+pub use screenshot_exports::*;
 pub use slots::{HotkeySlot, ShortcutRefusal, ShortcutValidationError, validate_shortcut};
 pub use typing_speed::{
     DEFAULT_TYPING_WPM, MAX_TYPING_WPM, MIN_TYPING_WPM, clamp as clamp_typing_wpm,
@@ -230,6 +215,7 @@ pub enum UpdateChannel {
 }
 
 impl UpdateChannel {
+    #[cfg(test)]
     pub const ALL: [Self; 2] = [Self::Stable, Self::Dev];
 
     pub const fn name(self) -> &'static str {
@@ -489,7 +475,6 @@ const MIGRATIONS: &[&str] = &[
     SCREENSHOT_TIMER_DEFAULT_MIGRATION,
     SCREENSHOT_FREEZE_MIGRATION,
     screenshots::SCREEN_RECORDING_LAB_MIGRATION,
-    labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -1071,7 +1056,6 @@ impl AppSettings {
         self.migrate_meeting_summaries();
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
-        self.migrate_sidebar_search_lab();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1754,29 +1738,37 @@ mod tests {
         assert!(AppSettings::default().has_migration(MEETING_LABS_SETTINGS_MIGRATION));
     }
 
-    /// The retired Inline settings search lab is part of New settings window
-    /// now: a saved switch turns that lab on once, and is never written back.
+    /// The graduated New settings window switches and Inline settings search
+    /// load cleanly, are never written back, and the General agent setup's
+    /// finished flag still reads the key it first shipped under.
     #[test]
-    fn retired_sidebar_search_becomes_new_settings_window_once() {
-        let migrated = |json: &str| {
-            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
-            settings.apply_one_time_migrations_with(|_| true);
-            assert!(settings.has_migration(labs::SIDEBAR_SEARCH_MERGE_MIGRATION));
-            let written = serde_json::to_value(&settings).unwrap();
-            assert!(written["labs"].get("sidebar_search").is_none());
-            settings.labs
-        };
-        assert!(migrated(r#"{"labs":{"sidebar_search":true}}"#).new_settings_window);
-        assert!(!migrated(r#"{"labs":{"sidebar_search":false}}"#).new_settings_window);
-        assert!(!migrated("{}").new_settings_window);
-
-        let mut settings: AppSettings = serde_json::from_str(
-            r#"{"labs":{"new_settings_window":false,"sidebar_search":true},"migrations":["sidebar-search-merge"]}"#,
+    fn retired_new_settings_window_keys_are_ignored_and_agents_done_keeps_its_alias() {
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"labs":{"sidebar_search":true,"settings_rows":true,"settings_rows_icons":"none","new_settings_window":true,"new_settings_window_icons":"limited","settings_rows_agents_done":true}}"#,
         )
         .unwrap();
-        settings.apply_one_time_migrations_with(|_| true);
-        assert!(!settings.labs.new_settings_window, "a later choice sticks");
-        assert!(AppSettings::default().has_migration(labs::SIDEBAR_SEARCH_MERGE_MIGRATION));
+        assert!(settings.labs.new_settings_window_agents_done);
+        let written = serde_json::to_value(&settings).unwrap();
+        for retired in [
+            "sidebar_search",
+            "settings_rows",
+            "settings_rows_icons",
+            "new_settings_window",
+            "new_settings_window_icons",
+        ] {
+            assert!(
+                written["labs"].get(retired).is_none(),
+                "{retired} is never written"
+            );
+        }
+        assert_eq!(
+            written["labs"]["new_settings_window_agents_done"],
+            serde_json::json!(true)
+        );
+
+        let current: AppSettings =
+            serde_json::from_str(r#"{"labs":{"new_settings_window_agents_done":true}}"#).unwrap();
+        assert!(current.labs.new_settings_window_agents_done);
     }
 
     /// The retired Yearly stats lab is part of Dictation stats now: a saved

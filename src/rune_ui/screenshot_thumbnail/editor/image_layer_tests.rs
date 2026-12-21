@@ -7,12 +7,13 @@ use rune::{ClipboardContent, ClipboardImage, Key, KeyEvent, Mods, Phase, Tx};
 
 use super::export::Export;
 use super::image_layer::{
-    Corner, DecodedImage, composite_all_images, decode_png_bytes, hit_corner, initial_rect,
-    is_image_path, move_rect, resize_rect,
+    Corner, DecodedImage, build_image_mark, build_image_mark_with_cache, composite_all_images,
+    decode_png_bytes, hit_corner, initial_rect, is_image_path, move_rect, resize_rect,
 };
 use super::marks::{self, Mark, Tool};
-use super::tests::shot;
-use super::{Editor, on_key};
+use super::style::Style;
+use super::tests::{ink, shot};
+use super::{Editor, SendList, Sessions, on_key};
 
 fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixels = rgba.repeat((width * height) as usize);
@@ -46,11 +47,27 @@ fn cardless_markup_owns_the_decoded_pixels_and_has_no_return_target() {
         }),
         ..Editor::default()
     };
+    editor.pick(Tool::Box);
+    editor.set_dim(80);
+    editor
+        .marks
+        .push(ink(Tool::Box, [[0.0, 0.0], [10.0, 10.0]], Style::default()));
+    editor.crop = Some([1.0, 2.0, 10.0, 10.0]);
+    editor.select_mark(Some(0));
+    editor.pick(Tool::Text);
+    editor.start_text([4.0, 4.0], None);
     editor.load(shot, [960.0, 640.0]);
     assert!(editor.on && editor.zoom.is_none() && editor.source().is_none());
     assert!(editor.words.is_empty() && editor.narration.is_none());
     assert_eq!(editor.listen, super::Listen::Idle);
     assert!(editor.waiting.is_none());
+    assert_eq!(editor.active_tool(), Tool::Arrow);
+    assert_eq!(editor.model.dim, 40);
+    assert_eq!(editor.viewport(), [0.0, 0.0, 4.0, 3.0]);
+    assert!(editor.marks.is_empty() && editor.crop.is_none());
+    assert!(editor.selected_index().is_none());
+    assert!(editor.typing.is_none() && editor.writing.index.is_none());
+    assert!(!editor.note_open());
     assert_eq!(editor.picture().unwrap().rgba.as_slice(), pixel.repeat(12));
     assert!(!editor.zoom_out());
     assert!(super::open_markup(b"invalid").is_err());
@@ -62,6 +79,104 @@ fn decoded_solid(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
         height,
         rgba: rgba.repeat((width * height) as usize),
     }
+}
+
+#[test]
+fn build_image_mark_accepts_a_shared_cache_and_warms_the_image() {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let shared = build_image_mark_with_cache(
+        7,
+        [10.0, 20.0, 24.0, 16.0],
+        decoded_solid(24, 16, [10, 20, 30, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    assert_eq!(shared.id, 7);
+    assert_eq!(shared.rect, [10.0, 20.0, 24.0, 16.0]);
+    assert_eq!(shared.source_size, [24, 16]);
+    assert_eq!(shared.rgba.as_slice(), [10, 20, 30, 255].repeat(24 * 16));
+    assert_eq!(shared.image.wait().unwrap(), [24, 16]);
+
+    // Without a shared cache the fallback still decodes and warms the image.
+    let local =
+        build_image_mark(8, [0.0, 0.0, 4.0, 4.0], decoded_solid(4, 4, [1, 2, 3, 4])).unwrap();
+    assert_eq!(local.source_size, [4, 4]);
+    assert_eq!(local.image.wait().unwrap(), [4, 4]);
+}
+
+#[test]
+fn image_layers_interleave_with_ink_in_shared_mark_order() {
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    let first = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [255, 0, 0, 255]),
+            Some([200.0, 180.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(first).unwrap().rect = [100.0, 100.0, 120.0, 80.0];
+
+    // Ink drawn after the first image sits above it in the shared mark stack.
+    editor.commit_mark(ink(
+        Tool::Box,
+        [[120.0, 110.0], [200.0, 160.0]],
+        Style::default(),
+    ));
+    assert!(matches!(&editor.marks[0], Mark::Image(image) if image.id == first));
+    assert!(matches!(editor.marks[1], Mark::Ink(_)));
+
+    // A later image lands above both the ink and the first image.
+    let second = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [0, 255, 0, 255]),
+            Some([240.0, 220.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(second).unwrap().rect = [140.0, 120.0, 120.0, 80.0];
+    assert_eq!(editor.marks.len(), 3);
+    assert!(matches!(&editor.marks[2], Mark::Image(image) if image.id == second));
+    assert_eq!(editor.image_at([150.0, 130.0]), Some(second));
+
+    // Bringing the first image to the front moves it above the ink and second image.
+    assert!(editor.bring_image_to_front(first));
+    assert!(matches!(&editor.marks[0], Mark::Ink(_)));
+    assert!(matches!(&editor.marks[1], Mark::Image(image) if image.id == second));
+    assert!(matches!(&editor.marks[2], Mark::Image(image) if image.id == first));
+    assert_eq!(editor.image_at([150.0, 130.0]), Some(first));
+}
+
+#[test]
+fn composite_all_images_respects_stack_order_around_interleaved_ink() {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let red = build_image_mark_with_cache(
+        1,
+        [0.0, 0.0, 20.0, 40.0],
+        decoded_solid(20, 40, [240, 20, 20, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    let green = build_image_mark_with_cache(
+        2,
+        [10.0, 0.0, 20.0, 40.0],
+        decoded_solid(20, 40, [20, 220, 20, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    let marks = vec![
+        Mark::Image(red),
+        ink(Tool::Box, [[0.0, 0.0], [5.0, 5.0]], Style::default()),
+        Mark::Image(green),
+    ];
+
+    let base = [10u8, 20, 40, 255].repeat(40 * 40);
+    let out = composite_all_images(&base, [40, 40], [0, 0, 40, 40], &marks);
+    let pixel = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * 40 + x) * 4) as usize;
+        [out[i], out[i + 1], out[i + 2], out[i + 3]]
+    };
+
+    assert_eq!(pixel(5, 10), [240, 20, 20, 255], "red only");
+    assert_eq!(pixel(25, 10), [20, 220, 20, 255], "green over base");
+    assert_eq!(pixel(15, 10), [20, 220, 20, 255], "green over red");
 }
 
 fn cmd(c: char, shift: bool) -> KeyEvent {
@@ -328,7 +443,7 @@ fn z_order_selection_move_resize_delete_and_undo_redo() {
     assert_eq!(editor.selected_image, None);
 
     // Clicking an unselected image selects it without leaving a stray Pen mark.
-    editor.tool = Tool::Pen;
+    editor.pick(Tool::Pen);
     editor.handle_canvas_drag(Phase::Down, [150.0, 150.0], 1.0);
     editor.handle_canvas_drag(Phase::Up, [150.0, 150.0], 1.0);
     assert_eq!(editor.selected_image, Some(id_a));
@@ -386,6 +501,7 @@ fn full_resolution_export_composites_stacked_and_resized_images_at_exact_coordin
         size: [200, 120],
         scale: 1.0,
         marks: editor.marks.clone(),
+        dim: 0,
         crop: Some([10.0, 10.0, 100.0, 60.0]),
     };
     let png = export.png().unwrap();
@@ -476,10 +592,113 @@ fn cmd_v_requests_clipboard_read_only_when_not_typing_or_sending() {
     let mut tx = Tx::default();
     assert!(on_key(&mut editor, &cmd('v', false), &mut tx));
 
-    // While typing text, ⌘V does not hijack the label to paste an image.
-    editor.typing = Some(([20.0, 20.0], "hello".into()));
+    // While typing text, ⌘V belongs to the text field's paste, not an image layer.
+    editor.pick(Tool::Text);
+    editor.start_text([20.0, 20.0], None);
     let mut tx2 = Tx::default();
-    assert!(!on_key(&mut editor, &cmd('v', false), &mut tx2));
+    assert!(on_key(&mut editor, &cmd('v', false), &mut tx2));
+    assert!(editor.typing.is_some(), "still editing text");
+    assert!(editor.marks.is_empty(), "no image layer inserted");
+
+    // With the Send list open, ⌘V is not an image paste either.
+    let mut sending = Editor::still(shot([800, 600], 2.0), [1200.0, 800.0]);
+    sending.send = Some(SendList {
+        query: String::new(),
+        sessions: Sessions::Loading,
+        selected: 0,
+    });
+    let mut tx3 = Tx::default();
+    assert!(!on_key(&mut sending, &cmd('v', false), &mut tx3));
+}
+
+#[test]
+fn cropped_viewport_translates_pointer_and_drop_coordinates_to_shot_pixels() {
+    let dir = std::env::temp_dir().join(format!("hex-cropped-drop-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img_path = dir.join("sticker.png");
+    std::fs::write(&img_path, solid_png(120, 80, [255, 80, 40, 255])).unwrap();
+
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    editor.pick(Tool::Crop);
+    editor.draw(Phase::Down, [0.0, 0.0]);
+    editor.draw(Phase::Move, [100.0, 80.0]);
+    editor.draw(Phase::Up, [100.0, 80.0]);
+    assert_eq!(editor.crop, Some([100.0, 80.0, 700.0, 520.0]));
+    assert_eq!(editor.tool, Tool::Crop);
+    editor.apply_crop();
+    assert_eq!(editor.viewport(), [100.0, 80.0, 700.0, 520.0]);
+
+    let id = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [240, 20, 20, 255]),
+            Some([180.0, 140.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(id).unwrap().rect = [120.0, 100.0, 120.0, 80.0];
+    editor.pick(Tool::Select);
+    assert_eq!(editor.selected_image, None);
+
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        editor,
+        super::view::view,
+        (1200.0, 800.0),
+        rune::Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.frame(0.0);
+    let screen = |rt: &rune::Runtime<Editor>, shot_point: [f32; 2]| {
+        let layout = rt.state.layout();
+        let [vx, vy, ..] = rt.state.viewport();
+        [
+            layout.panel[0] + layout.image[0] + (shot_point[0] - vx) * layout.fit,
+            layout.panel[1] + layout.image[1] + (shot_point[1] - vy) * layout.fit,
+        ]
+    };
+
+    // Native pointer drag in the cropped viewport moves the image in shot pixels.
+    let start = screen(&rt, [150.0, 130.0]);
+    let end = screen(&rt, [170.0, 140.0]);
+    rt.pointer_move(start[0], start[1]);
+    rt.frame(0.0);
+    rt.pointer_down(start[0], start[1]);
+    rt.frame(0.0);
+    rt.pointer_move(end[0], end[1]);
+    rt.frame(0.0);
+    rt.pointer_up(end[0], end[1]);
+    rt.frame(0.0);
+    assert_eq!(rt.state.selected_image, Some(id));
+    assert_eq!(
+        rt.state.image_mark(id).unwrap().rect,
+        [140.0, 110.0, 120.0, 80.0]
+    );
+
+    // Dropping on the same visible canvas centers the layer on the shot point,
+    // not the viewport's local origin.
+    let [drop_x, drop_y] = screen(&rt, [300.0, 260.0]);
+    let drop_point = (drop_x, drop_y);
+    rt.drag_files(vec![img_path.clone()], Some(drop_point));
+    rt.drop_files(vec![img_path], Some(drop_point));
+    rt.frame(1.0 / 60.0);
+    let images: Vec<_> = rt
+        .state
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Image(image) => Some(image.rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        *images.last().unwrap(),
+        [240.0, 220.0, 120.0, 80.0],
+        "120×80 centered on shot (300, 260)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -506,16 +725,18 @@ fn mixed_image_and_vector_export_preserves_z_order_on_gpu() {
         .unwrap();
     editor.image_mark_mut(id).unwrap().rect = [100.0, 50.0, 100.0, 100.0];
     // Draw a red box right across the pasted green image so z-order puts red over green.
-    editor.marks.push(Mark::Box {
-        from: [120.0, 70.0],
-        to: [180.0, 130.0],
-    });
+    editor.commit_mark(ink(
+        Tool::Box,
+        [[120.0, 70.0], [180.0, 130.0]],
+        Style::default(),
+    ));
     let export = Export {
         image: base.image,
         rgba: base.rgba,
         size: base.size,
         scale: 1.0,
         marks: editor.marks,
+        dim: 0,
         crop: None,
     };
     let rgba = export.render([0, 0, 300, 200]).unwrap();

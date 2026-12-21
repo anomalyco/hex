@@ -356,3 +356,26 @@ line_icon!(
     "hex-row-redo",
     ["m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13"]
 );
+#[cfg(all(target_os = "macos", hex_capture))]
+line_icon!(
+    SCAN_TEXT,
+    "hex-row-scan-text",
+    [
+        "M3 7V5a2 2 0 0 1 2-2h2",
+        "M17 3h2a2 2 0 0 1 2 2v2",
+        "M21 17v2a2 2 0 0 1-2 2h-2",
+        "M7 21H5a2 2 0 0 1-2-2v-2",
+        "M7 8h8",
+        "M7 12h10",
+        "M7 16h6",
+    ]
+);
+#[cfg(all(target_os = "macos", hex_capture))]
+line_icon!(
+    CORNER,
+    "hex-row-corner",
+    [
+        "M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4",
+        "M14 13h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z",
+    ]
+);

@@ -1,9 +1,8 @@
-//! Labs › New settings window: the Figma sidebar, wider, with taller items
-//! that lead with a glyph on a shaded tile.
+//! The sidebar: wide items that lead with a glyph on a shaded tile.
 
 use super::*;
 
-/// The sidebar's width under the lab.
+/// The sidebar's width.
 pub(super) const WIDTH: f32 = 220.0;
 
 /// From the sidebar's edge to its items.
@@ -11,16 +10,6 @@ pub(super) const EDGE: f32 = 10.0;
 
 /// From an item's edge to its tile, and the footer's lines to their words.
 pub(super) const INSET: f32 = 6.0;
-
-/// From a footer line's edge to its words: Labs › New settings window's
-/// wider sidebar edge leaves less room inside, so the words stay 16 pt in.
-pub(super) fn footer_pad(p: Paint) -> f32 {
-    if p.rows_v2 {
-        INSET
-    } else {
-        super::sidebar::SIDEBAR_PAD
-    }
-}
 
 /// The corner of Search and the items: the design's 12 pt, past the
 /// theme's largest (10 pt).
@@ -100,7 +89,7 @@ pub(super) fn tile(p: Paint, key: &str, fallback: &'static Icon) -> El {
         "nav-general" => Some(&GENERAL),
         "nav-output" => Some(&OUTPUT),
         "nav-history" => Some(&HISTORY),
-        "nav-annotate" => Some(&CAPTURE),
+        "nav-capture" => Some(&CAPTURE),
         "nav-whats-new" => Some(&WHATS_NEW),
         "nav-labs" => Some(&LABS),
         "nav-meetings" => Some(&MEETINGS),

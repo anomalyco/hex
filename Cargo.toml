@@ -1,6 +1,6 @@
 [package]
 name = "hex"
-version = "3.8.1"
+version = "3.9.1"
 edition = "2024"
 default-run = "hex"
 license = "MIT"
@@ -176,6 +176,8 @@ png = "0.18"
 # The screenshot editor's JPEG export and JPEG image layers. Already in
 # Cargo.lock through Rune, so it adds no crate.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Bounded, pure-Rust JPEG encoding for local window captures.
+jpeg-encoder = "0.6"
 # The local API's `/profile/vitals`; it reports nothing off macOS.
 procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 # Explicit Rune features: omit `embedded-fonts` (Hex supplies `rune_theme_opencode::FONTS`,
@@ -202,6 +204,8 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Networking_WinHttp",
   "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_DataExchange",

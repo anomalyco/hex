@@ -231,6 +231,8 @@ fn call_recognition<T, M: From<DictationControl>>(
     if controls.try_send(M::from(build(reply))).is_err() {
         return Err(HttpResponse::code(503, "service-capture-busy"));
     }
+    #[cfg(target_os = "linux")]
+    crate::linux::dictation::wake();
     match response.recv_timeout(timeout) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(code)) => Err(HttpResponse::code(409, &code)),

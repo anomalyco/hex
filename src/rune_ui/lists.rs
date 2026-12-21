@@ -79,12 +79,9 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
         )
 }
 
-/// The Lab tag on a row a lab adds. Under Labs › New settings window it is
-/// the Figma Badge: 16 pt tall, 4 pt in, layer-04 fill, base text, no border.
+/// The Lab tag on a row a lab adds: 16 pt tall, 4 pt in, layer-04 fill,
+/// base text, no border.
 pub(super) fn lab_tag(p: Paint) -> El {
-    if !p.rows_v2 {
-        return tone_tag(p, "lab", tr("Lab"), Tone::Accent);
-    }
     let label = tr("Lab");
     row()
         .key("lab")
@@ -780,7 +777,9 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
                 .role("heading")
                 .level(1)
                 .font(p.display())
-                .color(p.text()),
+                .color(p.text())
+                .align(rune::Align::Center)
+                .wrap(),
         )
         .child(
             text(hint)
@@ -790,7 +789,8 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
                 .color(p.muted())
                 .align(rune::Align::Center)
                 .wrap()
-                .w(METRICS.setup_w),
+                .w_full()
+                .max_w(METRICS.setup_w),
         )
 }
 

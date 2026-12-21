@@ -462,6 +462,7 @@ impl Controller {
                 capture: sealed,
                 audio: Some(RecordedAudio::default()),
                 look,
+                hud_finish: None,
             };
             match jobs.try_send(job) {
                 Ok(()) => {
@@ -625,6 +626,7 @@ impl Controller {
             capture: sealed,
             audio: Some(recorded),
             look,
+            hud_finish: None,
         };
         match jobs.try_send(job) {
             Ok(()) => {
@@ -1153,6 +1155,8 @@ impl SealedReplay {
             gaps,
             audio_stopped_at_ms: bundle.audio_stopped_at_ms,
             missing_transcript,
+            transcript_pending: false,
+            deferred_transcript: None,
         })
     }
 }

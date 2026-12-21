@@ -186,6 +186,17 @@ impl Pump {
             ControlCommand::MeetingRestoreTranscript { id } => Some(control::meeting_again(
                 crate::meeting::retranscribe::Request::Restore(id),
             )),
+            ControlCommand::MeetingImport {
+                path,
+                title,
+                started_at_ms,
+            } => Some(
+                self.meeting_import(crate::meeting::import_request::ImportRequest {
+                    title,
+                    started_at_ms,
+                    ..crate::meeting::import_request::ImportRequest::file(path)
+                }),
+            ),
             ControlCommand::MeetingCopyLast => Some(
                 crate::meeting::latest_transcript_markdown()
                     .and_then(|markdown| {
@@ -419,6 +430,33 @@ impl Pump {
             deadline: Instant::now() + CONFIRM_WAIT,
         });
         None
+    }
+
+    /// `hex meetings import` (Labs › Import audio from the command line):
+    /// hands the file to the recorder, answering with the new meeting's id
+    /// once it is on its way. Meetings shows any later failure, as for
+    /// Import audio…. The one-import claim is taken here, before sending, so
+    /// a second command right behind this one answers `busy`; a refusal or
+    /// failed send drops it again.
+    fn meeting_import(
+        &self,
+        request: crate::meeting::import_request::ImportRequest,
+    ) -> ControlReply {
+        let (request, answer) = match control::meetings::plan_import(
+            &self.meeting_state,
+            control::meetings::ImportGates::current(),
+            request,
+            crate::desktop::events::now_ms(),
+            crate::meeting::import_request::ImportClaim::try_claim(),
+            control::meetings::meeting_exists,
+        ) {
+            Ok(planned) => planned,
+            Err(reply) => return reply,
+        };
+        match self.runtime.meeting(request) {
+            Ok(()) => answer,
+            Err(error) => ControlReply::error("unavailable", error),
+        }
     }
 
     /// Confirms waiting `meetings record|stop` commands from the

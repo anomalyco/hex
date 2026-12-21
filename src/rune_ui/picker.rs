@@ -18,7 +18,7 @@ use rune::{El, col, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Placement, Select, SelectAppearance};
 
 use super::controls::{
-    ButtonKind, Paint, button, modal_sheet, pressable_row, row_switch, segmented,
+    ButtonKind, MODAL, Paint, button, modal_sheet, pressable_row, row_switch, segmented,
 };
 use super::lists::{Tone, error_panel};
 use super::{Modal, Request, Ui};
@@ -571,7 +571,13 @@ fn compare_heading(ui: &Ui, p: Paint, language: &str, menus: &mut Vec<El>) -> El
     let (before, after) = template
         .split_once("{language}")
         .map_or((template.trim(), ""), |(b, a)| (b.trim(), a.trim()));
-    let mut line = row().key("picker-title").gap(8.0).center_y().grow(1.0);
+    let mut line = row()
+        .key("picker-title")
+        .gap(8.0)
+        .center_y()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
     if !before.is_empty() {
         line = line.child(
             text(before.to_owned())
@@ -579,7 +585,9 @@ fn compare_heading(ui: &Ui, p: Paint, language: &str, menus: &mut Vec<El>) -> El
                 .role("heading")
                 .level(2)
                 .font(p.k.ty.body_medium)
-                .color(p.text()),
+                .color(p.text())
+                .shrink()
+                .truncate(),
         );
     }
     line = line.child(picker_select);
@@ -587,7 +595,9 @@ fn compare_heading(ui: &Ui, p: Paint, language: &str, menus: &mut Vec<El>) -> El
         let mut trailing = text(after.to_owned())
             .key("title-after")
             .font(p.k.ty.body_medium)
-            .color(p.text());
+            .color(p.text())
+            .shrink()
+            .truncate();
         if before.is_empty() {
             trailing = trailing.role("heading").level(2);
         }
@@ -603,7 +613,13 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
     let language = language(ui).to_owned();
     let mut menus = Vec::new();
     let view = ui.picker.view;
+    let panel_width = if p.viewport.0 > 0.0 {
+        PANEL_WIDTH.min((p.viewport.0 - 2.0 * MODAL.margin).max(0.0))
+    } else {
+        PANEL_WIDTH
+    };
     let inset = match view {
+        View::Compare if panel_width < PANEL_WIDTH => 16.0,
         View::Compare => 24.0,
         View::All => 16.0,
     };
@@ -664,9 +680,9 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
                 &transcription_models::picker_models(&language),
             );
             header = header
-                .pl(24.0)
+                .pl(inset)
                 .child(compare_heading(ui, p, &language, &mut menus));
-            compare::body(ui, p, &entries, &language)
+            compare::body(ui, p, &entries, &language, panel_width)
         }
         View::All => {
             let shown = shown_models(ui, &language);
@@ -720,7 +736,8 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
         .key("transcription-picker")
         .role("dialog")
         .label(title)
-        .w(PANEL_WIDTH)
+        .w_full()
+        .max_w(PANEL_WIDTH)
         .radius(p.k.radius.xl)
         .fill(c.bg_base)
         .border(p.hair, c.border_weak)
@@ -730,10 +747,15 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
         // Presses inside the panel stay inside.
         .on_press(|_: &mut Ui| {})
         .child(header);
-    // The comparison fits; the list scrolls inside the window's height.
+    // The comparison hugs its content and scrolls when a zoomed or short
+    // window constrains it; the full list scrolls inside the window's height.
     panel = match view {
-        View::Compare => panel.child(content),
-        View::All => panel.h(PANEL_HEIGHT).child(super::faded_body(
+        View::Compare => panel.child(super::list_detail::fit_scroll_body(
+            p.k,
+            "picker-compare-scroll",
+            content,
+        )),
+        View::All => panel.h_full().max_h(PANEL_HEIGHT).child(super::faded_body(
             p.k,
             "model-scroll",
             content,

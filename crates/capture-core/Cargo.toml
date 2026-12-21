@@ -41,7 +41,7 @@ objc2-core-media = "0.3.2"
 # workspace are not resolved.
 objc2-core-video = "0.3.2"
 objc2-foundation = "0.3.2"
-screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
+screencapturekit = { version = "=11.0.0", features = ["macos_15_0", "macos_26_0"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tracing = "0.1.44"

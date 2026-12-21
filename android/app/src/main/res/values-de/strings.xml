@@ -269,6 +269,8 @@
     <string name="hungarian_qwerty_detail">Ungarisch auf QWERTY statt QWERTZ, mit denselben gehaltenen Akzenten</string>
     <string name="arabic_layout">Arabisches Layout</string>
     <string name="arabic_layout_detail">Fügt العربية zu Tastatur › Tastaturlayout hinzu, mit den arabischen Tasten von Apple; Buchstaben werden getippt wie angetippt (noch kein Tippmodell)</string>
+    <string name="korean_layout">Koreanisches Layout</string>
+    <string name="korean_layout_detail">Fügt 한국어 zu Tastatur › Tastaturlayout hinzu, mit den 두벌식-Tasten; Jamo werden beim Tippen zu Silben verbunden (noch kein Tippmodell)</string>
     <string name="learn_words">Neue Wörter lernen</string>
     <string name="learn_words_detail">Ein Wort, das du so behältst, wie du es getippt hast, kommt in dein persönliches Wörterbuch, wenn kein Wörterbuch es kennt</string>
     <string name="fast_taps">Großzügigeres schnelles Tippen</string>
@@ -299,7 +301,15 @@
     <string name="voice_bar_first">Als Sprachleiste öffnen</string>
     <string name="voice_bar_first_detail">Mit eingeschalteter Sprachleiste aus dem Hex-Menü öffnet sich die Tastatur als kleine Diktierleiste. „Tastatur anzeigen“ holt die Tasten zurück, bis sich die Tastatur schließt. Passwortfelder bekommen immer ihre Tasten.</string>
     <string name="hardware_keyboard">Hardwaretastatur</string>
-    <string name="hardware_keyboard_detail">Wenn eine Bluetooth- oder USB-Tastatur verbunden ist, bleibt eine Leiste mit Mikrofon und Vorschlägen, statt die Tastatur auszublenden, und was du darauf tippst, wird korrigiert. Strg+Leertaste diktiert</string>
+    <string name="hardware_keyboard_detail">Wenn eine Bluetooth- oder USB-Tastatur verbunden ist, bleibt eine Leiste mit Mikrofon und Vorschlägen, statt die Tastatur auszublenden, und was du darauf tippst, wird korrigiert</string>
+    <string name="hardware_shortcut">Diktier-Tastenkürzel</string>
+    <string name="hardware_shortcut_detail">Die Tasten, die ein Diktat starten und beenden. Strg+Leertaste wechselt in Android auch die Tastatur, wähl also ein anderes, um das zu behalten</string>
+    <string name="hardware_shortcut_ctrl_space">Strg+Leertaste</string>
+    <string name="hardware_shortcut_ctrl_shift_space">Strg+Umschalt+Leertaste</string>
+    <string name="hardware_shortcut_shift_space">Umschalt+Leertaste</string>
+    <string name="hardware_shortcut_off">Keins</string>
+    <string name="hardware_shortcut_hold">Tastenkürzel zum Sprechen halten</string>
+    <string name="hardware_shortcut_hold_detail">Halte das Tastenkürzel, während du sprichst, und lass los, um den Text einzufügen. Kurz drücken startet weiter das freihändige Diktat</string>
     <string name="hex_key_left">Hex-Taste links</string>
     <string name="hex_key_left_detail">Verschiebt die Hex-Taste, die du zum Sprechen hältst, an das linke Ende der Vorschlagsleiste</string>
     <string name="volume_in_menu">Lautstärke im Hex-Menü</string>

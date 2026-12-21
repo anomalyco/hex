@@ -7,25 +7,20 @@ use crate::rune_ui::{settings, shortcut_rule};
 
 pub(super) fn shortcut(ui: &Ui, p: Paint, key: &str, title: &str, target: ShortcutTarget) -> El {
     let slot = shortcut_rule::slot_of(target);
-    let mut control = row()
-        .key("control")
-        .gap(4.0)
-        .center_y()
-        .child(keys_button(ui, p, target));
+    let mut control = row().key("control").gap(4.0).center_y();
     let mut description = None;
     if let Some(binding) = slot.get(&ui.settings) {
         if ui.settings.hotkey_in_use(slot, binding) {
             description = Some(tr("Already in use"));
         }
-        control = control.child(icon_button(
+        control = control.child(clear_shortcut_button(
             p,
             &format!("clear-{key}"),
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
             move |ui| settings::erase(ui, target),
         ));
     }
-    setting_row(p, key, title, description, control)
+    control = control.child(keys_button(ui, p, target));
+    setting_row(p, key, title, description, control).hover_group()
 }
 
 pub(super) fn choice<T: Copy + Eq + 'static, const N: usize>(
@@ -151,6 +146,18 @@ fn output(ui: &mut Ui, media: Media, change: impl FnOnce(&mut ScreenshotSettings
     ui.update(|settings| settings.screenshots = s);
 }
 
+pub(super) fn set_output_error(ui: &mut Ui, media: Media, on: bool) {
+    if on {
+        ui.screenshot_folder.output_error = Some(media);
+    } else if ui.screenshot_folder.output_error == Some(media) {
+        ui.screenshot_folder.output_error = None;
+    }
+}
+
+pub(super) fn has_output_error(ui: &Ui, media: Media) -> bool {
+    ui.screenshot_folder.output_error == Some(media)
+}
+
 pub(super) fn output_rows(ui: &Ui, p: Paint, media: Media) -> Vec<El> {
     let s = &ui.settings.screenshots;
     let mut rows = match media {
@@ -238,6 +245,7 @@ fn editing_a_screenshot_shortcut_keeps_the_following_row_in_place() {
     use crate::rune_ui::settings::{Capture, cancel_capture};
 
     let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     let window = rt.state.settings.screenshots.window_hotkey.clone().unwrap();
     rt.update(|ui, _| ui.settings.screenshots.window_hotkey = None);
     rt.frame(0.0);

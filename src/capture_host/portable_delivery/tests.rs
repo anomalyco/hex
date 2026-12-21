@@ -374,7 +374,10 @@ fn mux_embeds_audio_uses_manifest_offset_and_removes_staging() {
     let folder = base.join("exports");
     let observed_offset = RefCell::new(None);
     let observed_wav = RefCell::new(None);
-    let expected_wav = fs::canonicalize(bundle.join("audio.wav")).unwrap();
+    let expected_wav = scrawl_capture::bundle::load_bundle_in(None, &bundle)
+        .unwrap()
+        .0
+        .join("audio.wav");
     let report = deliver_with_mux(
         &bundle,
         &settings(&folder),
@@ -479,7 +482,10 @@ fn silent_mic_prefers_audible_manifest_audio() {
     );
     let folder = base.join("exports");
     let observed_wav = RefCell::new(None);
-    let expected_wav = fs::canonicalize(bundle.join("audio.wav")).unwrap();
+    let expected_wav = scrawl_capture::bundle::load_bundle_in(None, &bundle)
+        .unwrap()
+        .0
+        .join("audio.wav");
     let report = deliver_with_mux(
         &bundle,
         &settings(&folder),

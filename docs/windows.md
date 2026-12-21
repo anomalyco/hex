@@ -39,7 +39,9 @@ key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
 switch, or another dictation shortcut) still masks that release when shared.
 In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
-`Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
+`Ctrl+Alt+V`. After **Transcribe again › Replace** or **Use this version** on
+the last dictation in History, Paste Last pastes the text History now shows, as
+on macOS (#4197). Settings changes apply live or through an automatic listener
 restart.
 
 The Settings card reads **Enabled** when the shortcut works system-wide in every
@@ -66,8 +68,9 @@ PC; choose **More info**, then **Run anyway**.
 
 **x64** decodes on the GPU through Vulkan 1.2, which a current NVIDIA, AMD, or
 Intel graphics driver supplies (`vulkan-1.dll`). With a missing or older
-driver Hex still starts and decodes on the CPU, and Settings › Speech engine
-says so. **ARM64** decodes on the CPU. Both are
+driver, or a Vulkan loader that lists no GPU (a driver whose Vulkan isn't
+registered), Hex still starts and decodes on the CPU, and Settings › Speech
+engine says so. **ARM64** decodes on the CPU. Both are
 self-contained: no Visual C++ Redistributable is required. Hex then keeps
 itself current through the signed update feed. Uninstalling removes every
 installed version, the shortcut, and Launch at login, and keeps settings and
@@ -378,6 +381,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | Live model, shortcut, and microphone selection | Implemented |
 | Double-tap lock and Paste Last Dictation | Implemented |
 | Clipboard preservation and generation-safe restoration | Implemented |
+| Focused-window screenshot and local OCR (Labs, `labs.local_ocr`) | Implemented, off by default on every OS: Windows.Graphics.Capture (`crates/capture/src/win/media_once.rs`) takes one foreground-window frame into memory as a bounded JPEG (long edge 1280, no upscale), scaled on the CPU; local PP-OCRv6 OCR runs on this device and adds text to prompt-reading models within the 500-character prompt budget, recorded as `ocr_prompt` on the History entry and never logged. No picker, permission prompt, file, or full-screen fallback |
 | Recording tones and click-through recording/processing HUD | Implemented; a CPU port of the macOS Metal shader drawn in a Rune overlay, never run on Windows |
 | History retention, list, detail, search, copy, delete, and clear | Implemented |
 | Text replacements | Implemented in the Windows Modes pane using the shared phrase-boundary replacement engine |
@@ -395,6 +399,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | Meeting call detection and call site names | Implemented on the shared detector: Windows audio sessions and executables map to the macOS keys, and a browser's call page is read from its windows through UI Automation, with whole-window titles reduced to the page's (Edge's profile and other-tab count removed); not observed on a real Windows call |
 | Speaker names (Slack huddles, `meetings.speaker_names`) | Implemented, on by default when Meetings is enabled: while a meeting records a Slack desktop huddle, a helper thread searches Slack's windows (shown, minimized or hidden) through UI Automation for the huddle's tiles every half second, each window asked once through MSAA for its web tree, every look bounded to 400 ms and one look in flight; a late look is recorded as untrusted and names nothing. The tiles feed the shared Slack adapter and naming rules. With `meetings.speaker_names` off no reader starts and Slack is never asked for its tree; not yet observed on a real Windows huddle |
 | Google Meet speaker names (Labs, `labs.meet_app_speaker_names`) | Implemented, off by default: with Speaker names on, a recording whose call app is Chrome, Edge or Brave reads only the browser's windows titled `Google Meet` (the installed Google Meet app, never a browser tab), each nudged once through MSAA, and reads the whole small page from the window's `Chrome_RenderWidgetHostHWND` child every half second under the same 400 ms budget. Meet's tiles carry no DOM ids, so the shared Google Meet adapter goes by Meet's class names and layout, names people by the name their tile shows (two remote people with one name merge), tells the user's own tile by its place, and names nobody when the shape stops matching. Read against a contributor's capture of the 2-person layout; grid layout, screen sharing and a minimized window are not yet observed |
+| Proxy sign-in with the Windows account (Labs, `labs.windows_proxy_sign_in`) | Implemented, off by default (#4131): an HTTP proxy's 407 offering `Negotiate` or `NTLM` gets the signed-in user's SSPI sign-in and the CONNECT is retried; see [`downloads.md`](downloads.md). Tested against a scripted proxy; the Windows sign-in code is not yet built or observed on Windows |
 | Managed installer with Start Menu integration and clean uninstall | Implemented as `.github/release/install-windows.ps1`; it creates the self-updating versions layout, and updates retarget the managed shortcut, Desktop shortcuts and taskbar pins pointed at an old `versions\<version>\hex.exe` (and an icon from that version), and the Launch-at-login entry |
 | First-run onboarding | Implemented; a fresh install picks a dictation language, downloads its recommended model with live progress, and starts listening only once setup is recorded — the shared first-run story, with a Microphone page only while the privacy switch is off and the practice game on the real shortcut |
 | Activity pane with the live session and recent dictations | Implemented in developer builds; the shared read-only pane (phases and timing; the event log keeps no dictated text) |

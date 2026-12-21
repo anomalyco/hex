@@ -5,14 +5,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::marks::{self, Mark, Rect};
+use super::marks::{Mark, Rect};
 
 /// File extensions accepted as dropped or clipboard-pasted image layers.
 pub(super) const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "tiff", "tif", "heic", "bmp",
 ];
 
-/// Maximum number of undo snapshots retained per open editor session.
 /// Maximum fraction of the canvas an inserted image initially fills on each axis.
 const INITIAL_FIT: f32 = 0.70;
 /// Minimum layer dimension, in points, so resized layers remain grabbable.
@@ -95,11 +94,13 @@ impl Corner {
     }
 }
 
-/// An undo/redo checkpoint of the editor's marks, crop, and active image selection.
+/// An undo/redo checkpoint of the editor's marks, crop, spotlight dimming, and
+/// active image selection. Index-based selection is cleared on restore.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Snapshot {
     pub(super) marks: Vec<Mark>,
     pub(super) crop: Option<Rect>,
+    pub(super) dim: u8,
     pub(super) selected_image: Option<u64>,
 }
 
@@ -190,6 +191,12 @@ pub(super) fn hit_corner(rect: Rect, at: [f32; 2], reach: f32) -> Option<Corner>
 /// Returns whether `at` lies inside `rect`.
 pub(super) fn hit_body([x, y, w, h]: Rect, at: [f32; 2]) -> bool {
     at[0] >= x && at[0] <= x + w && at[1] >= y && at[1] <= y + h
+}
+
+/// Translates a point in the visible viewport's local shot pixels to the
+/// original full-shot pixel coordinates used by all marks and image layers.
+pub(super) fn viewport_point(viewport: [f32; 4], at: [f32; 2]) -> [f32; 2] {
+    [viewport[0] + at[0], viewport[1] + at[1]]
 }
 
 /// Moves `start` by `delta`, keeping at least a small grab margin inside `canvas`.
@@ -423,18 +430,29 @@ pub(super) fn read_macos_clipboard_image() -> Option<DecodedImage> {
     })
 }
 
-/// Uploads `decoded` pixels into a `rune::Image` and wraps them as an `ImageMark`.
-pub(super) fn build_image_mark(
+/// Uploads `decoded` pixels into a `rune::Image` on `cache` (or a local
+/// throwaway cache when `None`) and wraps them as an `ImageMark`. Warms the
+/// image so Rune starts its GPU upload immediately instead of deferring it
+/// and skipping the image's first frame.
+pub(super) fn build_image_mark_with_cache(
     id: u64,
     rect: Rect,
     decoded: DecodedImage,
+    cache: Option<&rune::ImageCache>,
 ) -> anyhow::Result<ImageMark> {
     let rgba = Arc::new(decoded.rgba);
-    let image =
-        rune::ImageCache::new(Arc::new(|| {})).rgba(decoded.width, decoded.height, (*rgba).clone());
+    let image = match cache {
+        Some(cache) => cache.rgba(decoded.width, decoded.height, (*rgba).clone()),
+        None => rune::ImageCache::new(Arc::new(|| {})).rgba(
+            decoded.width,
+            decoded.height,
+            (*rgba).clone(),
+        ),
+    };
     image
         .wait()
         .map_err(|_| anyhow::anyhow!("could not upload image layer"))?;
+    image.warm();
     Ok(ImageMark {
         id,
         rect,
@@ -442,6 +460,16 @@ pub(super) fn build_image_mark(
         source_size: [decoded.width, decoded.height],
         image,
     })
+}
+
+/// Uploads `decoded` pixels with a local throwaway image cache.
+#[cfg(test)]
+pub(super) fn build_image_mark(
+    id: u64,
+    rect: Rect,
+    decoded: DecodedImage,
+) -> anyhow::Result<ImageMark> {
+    build_image_mark_with_cache(id, rect, decoded, None)
 }
 
 // ─── High-quality CPU compositing ────────────────────────────────────────────
@@ -609,13 +637,14 @@ pub(super) fn composite_image(
 }
 
 /// Crops `base_rgba` to `crop_rect` and composites every `Mark::Image` in z-order.
+#[cfg(test)]
 pub(super) fn composite_all_images(
     base_rgba: &[u8],
     base_size: [u32; 2],
     crop_rect: [u32; 4],
     marks: &[Mark],
 ) -> Vec<u8> {
-    let mut out = marks::crop(base_rgba, base_size[0], crop_rect);
+    let mut out = super::marks::crop(base_rgba, base_size[0], crop_rect);
     let origin = [crop_rect[0] as f32, crop_rect[1] as f32];
     let dst_size = [crop_rect[2], crop_rect[3]];
     for mark in marks {

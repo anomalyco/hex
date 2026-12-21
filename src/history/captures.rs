@@ -10,6 +10,7 @@
 //! like History is.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,14 +20,29 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use serde::{Deserialize, Serialize};
 
 mod private;
+#[cfg(all(target_os = "macos", hex_capture))]
+mod recordings;
 
 #[cfg(all(target_os = "macos", hex_capture))]
-pub use private::{
-    ArchiveDraft, ArchiveEntry, ArchiveFormat, archive_clear, archive_configure, archive_enabled,
-    archive_list, archive_put, archive_remove,
+pub use self::recordings::{
+    RecordingScript, RecordingStamp, RecordingTarget, SavedRecording, forget_recording_guarded,
+    list_recordings, recording_script, regular_file_stamp, resolve_recording,
 };
+
 #[cfg(all(test, target_os = "macos", hex_capture))]
-pub use private::{ArchiveRetention, ArchiveStore};
+pub use private::ArchiveStore;
+#[cfg(all(test, target_os = "macos", hex_capture))]
+pub(crate) use private::RecordingSourceStore;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use private::{
+    ArchiveDraft, ArchiveEntry, ArchiveFormat, ArchiveRetention, archive_clear, archive_configure,
+    archive_enabled, archive_list, archive_put, archive_remove_guarded,
+};
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use private::{
+    RecordingIdentity, RecordingSourceAccess, RecordingSourceDraft, RecordingSourceInput,
+    RecordingSourceKind, RecordingSourceLease, archive_open_recording, archive_put_recording,
+};
 
 const VERSION: u32 = 1;
 /// How long a capture stays listed.
@@ -177,8 +193,9 @@ impl CaptureStore {
             words: truncated(&draft.words, MAX_WORDS_BYTES),
             timed,
         });
-        self.expire(now_ms);
+        let expired_sources = self.expire(now_ms);
         self.persist()?;
+        remove_recording_sources(&expired_sources);
         Ok(id)
     }
 
@@ -200,20 +217,74 @@ impl CaptureStore {
     /// Forgets the capture saved at `file` (it went to the Trash).
     pub fn forget(&mut self, file: &Path) -> io::Result<bool> {
         let before = self.entries.len();
-        let gone: Vec<u64> = self
+        let gone: Vec<(u64, CaptureKind)> = self
             .entries
             .iter()
             .filter(|entry| entry.file == file)
-            .map(|entry| entry.id)
+            .map(|entry| (entry.id, entry.kind))
             .collect();
         self.entries.retain(|entry| entry.file != file);
-        for id in gone {
-            let _ = fs::remove_file(self.thumbnail(id));
+        for (id, _) in &gone {
+            let _ = fs::remove_file(self.thumbnail(*id));
         }
         if self.entries.len() == before {
             return Ok(false);
         }
-        self.persist().map(|()| true)
+        self.persist()?;
+        let keys: Vec<_> = gone
+            .into_iter()
+            .filter(|(_, kind)| *kind == CaptureKind::Recording)
+            .map(|(id, _)| legacy_history_key(id, file))
+            .collect();
+        remove_recording_sources(&keys);
+        Ok(true)
+    }
+
+    /// Snapshot of durable legacy recording rows by their private-source link.
+    pub(crate) fn recording_histories(&self) -> HashMap<String, PathBuf> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.kind == CaptureKind::Recording)
+            .map(|entry| {
+                (
+                    legacy_history_key(entry.id, &entry.file),
+                    entry.file.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Replaces the words of the durable recording saved at `file`, when one
+    /// exists. Late background transcription calls this once its words land.
+    #[cfg_attr(
+        not(all(target_os = "macos", hex_capture)),
+        allow(dead_code, reason = "wired by the recording delivery handoff")
+    )]
+    pub(crate) fn update_recording_words(
+        &mut self,
+        file: &Path,
+        words: &[CaptureWord],
+    ) -> io::Result<bool> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.kind == CaptureKind::Recording && entry.file == file)
+        else {
+            return Ok(false);
+        };
+        let mut timed = words.to_vec();
+        timed.truncate(MAX_TIMED_WORDS);
+        let joined = timed
+            .iter()
+            .map(|word| word.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        entry.words = truncated(&joined, MAX_WORDS_BYTES);
+        entry.timed = timed;
+        self.persist()?;
+        Ok(true)
     }
 
     /// Append one accepted dictation to its shot, even after its editor closes.
@@ -240,8 +311,8 @@ impl CaptureStore {
     }
 
     /// Drops entries past the window, then the oldest past the cap, with
-    /// their thumbnails.
-    fn expire(&mut self, now_ms: u64) {
+    /// their thumbnails. Returns private recording-source links to remove.
+    fn expire(&mut self, now_ms: u64) -> Vec<String> {
         let over = self.entries.len().saturating_sub(MAX_ENTRIES);
         let mut index = 0;
         let mut dropped = Vec::new();
@@ -249,21 +320,30 @@ impl CaptureStore {
             let keep = index >= over && now_ms.saturating_sub(entry.at_ms) < WINDOW_MS;
             index += 1;
             if !keep {
-                dropped.push(entry.id);
+                dropped.push((entry.id, entry.kind, entry.file.clone()));
             }
             keep
         });
-        for id in dropped {
-            let _ = fs::remove_file(self.thumbnail(id));
+        for (id, _, _) in &dropped {
+            let _ = fs::remove_file(self.thumbnail(*id));
         }
+        dropped
+            .into_iter()
+            .filter(|(_, kind, _)| *kind == CaptureKind::Recording)
+            .map(|(id, _, file)| legacy_history_key(id, &file))
+            .collect()
     }
 
     fn persist(&self) -> io::Result<()> {
+        self.persist_entries(&self.entries)
+    }
+
+    fn persist_entries(&self, entries: &[CaptureEntry]) -> io::Result<()> {
         bump_revision();
         let saved = Saved {
             version: VERSION,
             next_id: self.next_id,
-            entries: self.entries.clone(),
+            entries: entries.to_vec(),
         };
         let json = serde_json::to_vec(&saved).map_err(io::Error::other)?;
         create_owner_folder(&self.folder)?;
@@ -308,6 +388,33 @@ fn shared() -> Option<MutexGuard<'static, CaptureStore>> {
         .map(|store| store.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
+/// Stable, non-reversible link between a durable legacy history row and its
+/// private recording-source copy. Keeps user export paths out of the archive.
+pub(crate) fn legacy_history_key(id: u64, file: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(id.to_le_bytes());
+    digest.update(file.as_os_str().as_encoded_bytes());
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut key = String::with_capacity(64);
+    for byte in digest.finalize() {
+        key.push(char::from(HEX[usize::from(byte >> 4)]));
+        key.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    key
+}
+
+fn remove_recording_sources(keys: &[String]) {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    for key in keys {
+        if let Err(error) = private::archive_remove_recording_for_history(key) {
+            tracing::warn!(%error, "could not remove private recording sources");
+        }
+    }
+    #[cfg(not(all(target_os = "macos", hex_capture)))]
+    let _ = keys;
+}
+
 /// Remembers a capture. Safe from any thread; a failure is logged.
 pub fn record(draft: CaptureDraft) {
     if let Some(mut store) = shared()
@@ -315,6 +422,24 @@ pub fn record(draft: CaptureDraft) {
     {
         tracing::warn!(%error, "could not remember the capture");
     }
+}
+
+/// Synchronously remembers a durable recording history row and returns its
+/// id so the caller can link private audio sources only once history exists.
+pub(crate) fn record_durable(draft: CaptureDraft) -> io::Result<u64> {
+    let Some(mut store) = shared() else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "capture history is unavailable",
+        ));
+    };
+    store.record(draft, super::now_ms())
+}
+
+/// Snapshot of durable recording-history links without holding the capture
+/// lock across private recording-source store work.
+pub(crate) fn durable_recording_histories() -> Option<HashMap<String, PathBuf>> {
+    shared().map(|store| store.recording_histories())
 }
 
 /// [`CaptureStore::list`] on the shared store.
@@ -335,6 +460,20 @@ pub fn forget(file: &Path) {
         && let Err(error) = store.forget(file)
     {
         tracing::warn!(%error, "could not forget the capture");
+    }
+}
+
+/// Replaces the stored words of the durable recording history row for
+/// `file`, when there is one.
+#[cfg_attr(
+    not(all(target_os = "macos", hex_capture)),
+    allow(dead_code, reason = "wired by the recording delivery handoff")
+)]
+pub(crate) fn update_recording_words(file: &Path, words: &[CaptureWord]) {
+    if let Some(mut store) = shared()
+        && let Err(error) = store.update_recording_words(file, words)
+    {
+        tracing::warn!(%error, "could not update the recording's words");
     }
 }
 
@@ -395,6 +534,46 @@ mod tests {
             timed: Vec::new(),
             thumbnail_png: b"thumb".to_vec(),
         }
+    }
+
+    #[test]
+    fn recording_history_key_is_stable_and_scoped_by_id_and_path() {
+        let a = legacy_history_key(7, Path::new("/tmp/one.mp4"));
+        assert_eq!(a.len(), 64);
+        assert_eq!(a, legacy_history_key(7, Path::new("/tmp/one.mp4")));
+        assert_ne!(a, legacy_history_key(8, Path::new("/tmp/one.mp4")));
+        assert_ne!(a, legacy_history_key(7, Path::new("/tmp/two.mp4")));
+        assert!(!a.contains("one"));
+    }
+
+    #[test]
+    fn expiry_returns_only_recording_history_links() {
+        let saved = folder("expiry-links");
+        let mut store = CaptureStore::open(saved.join("captures"));
+        let shot = draft(&saved, "still", "");
+        let recording_file = saved.join("movie.mp4");
+        std::fs::write(&recording_file, b"movie").unwrap();
+        let recording = CaptureDraft {
+            kind: CaptureKind::Recording,
+            file: recording_file.clone(),
+            size: [1280, 720],
+            duration_ms: 1_000,
+            words: String::new(),
+            timed: Vec::new(),
+            thumbnail_png: b"thumb".to_vec(),
+        };
+        store.record(shot, 0).unwrap();
+        let recording_id = store.record(recording, 100).unwrap();
+        let key = legacy_history_key(recording_id, &recording_file);
+        let histories = store.recording_histories();
+        assert_eq!(histories.get(&key), Some(&recording_file));
+        assert!(!histories.contains_key("missing"));
+        let expired = store.expire(100 + WINDOW_MS + 1);
+        assert_eq!(expired, vec![key.clone()]);
+        assert!(!store.recording_histories().contains_key(&key));
+        assert!(recording_file.is_file(), "user export is untouched");
+        assert!(store.entries.is_empty());
+        std::fs::remove_dir_all(&saved).unwrap();
     }
 
     #[test]
@@ -484,6 +663,55 @@ mod tests {
             .iter()
             .find(|e| e.name() == MAX_ENTRIES.to_string());
         assert_eq!(long.unwrap().words.len(), MAX_WORDS_BYTES);
+        fs::remove_dir_all(&saved).unwrap();
+    }
+
+    #[test]
+    fn late_words_replace_a_recordings_stored_words() {
+        let saved = folder("late-words");
+        let mut store = CaptureStore::open(saved.join("captures"));
+        let file = saved.join("movie.mp4");
+        fs::write(&file, b"movie").unwrap();
+        let id = store
+            .record(
+                CaptureDraft {
+                    kind: CaptureKind::Recording,
+                    file: file.clone(),
+                    size: [1280, 720],
+                    duration_ms: 1_000,
+                    words: String::new(),
+                    timed: Vec::new(),
+                    thumbnail_png: b"thumb".to_vec(),
+                },
+                DAY,
+            )
+            .unwrap();
+        let words = vec![
+            CaptureWord {
+                t0: 100,
+                t1: 200,
+                text: " late ".into(),
+            },
+            CaptureWord {
+                t0: 200,
+                t1: 300,
+                text: "words".into(),
+            },
+        ];
+        assert!(store.update_recording_words(&file, &words).unwrap());
+        let entry = &store.list("", DAY)[0];
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.words, "late words");
+        assert_eq!(entry.timed.len(), 2);
+        assert_eq!(entry.timed[0].text, " late ");
+        assert!(
+            !store
+                .update_recording_words(&saved.join("other.mp4"), &words)
+                .unwrap()
+        );
+        let reopened = CaptureStore::open(saved.join("captures"));
+        assert_eq!(reopened.list("", DAY)[0].words, "late words");
+        assert_eq!(reopened.list("", DAY)[0].timed, words);
         fs::remove_dir_all(&saved).unwrap();
     }
 

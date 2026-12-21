@@ -559,6 +559,13 @@ impl RecoveringAudioInput {
         self.is_open() || self.is_opening() || self.is_recovering()
     }
 
+    /// Nothing is open, opening, recovering, or due to be tried again, so
+    /// [`Self::recv_timeout`] would only sleep.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn is_settled_closed(&self) -> bool {
+        !self.is_active() && self.recovery.next_attempt.is_none()
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn has_hardware_pre_roll(&self) -> bool {
         self.input

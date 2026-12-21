@@ -103,7 +103,7 @@ fn timer_and_record_hide_the_cache_and_text_and_disarming_restore_it() {
     assert!(state.frozen_display().is_none());
     state.aim.as_mut().unwrap().pointer = Some([20., 20.]);
     assert!(matches!(
-        state.aim().unwrap().target(),
+        state.aim().unwrap().target(state.purpose()),
         Some(crate::capture_host::CaptureTarget::Display { .. })
     ));
     assert!(state.frozen_display().is_some());

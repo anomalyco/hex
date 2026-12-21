@@ -33,7 +33,7 @@ fn show(rt: &mut Runtime<Ui>, pane: Pane) {
         match pane {
             Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
             #[cfg(hex_capture)]
-            Pane::Annotate => scrawl::select_view(ui, scrawl::View::Settings, tx),
+            Pane::Capture => capture::select_view(ui, scrawl::View::Settings, tx),
             _ => {}
         }
     });
@@ -214,7 +214,7 @@ fn capture_shortcuts_focus_their_own_recorders_without_editing() {
             "region hotkey",
         ),
     ] {
-        let link = Link::Setting(Pane::Screenshots, key);
+        let link = Link::Setting(Pane::Capture, key);
         assert_eq!(top(&all, title), Some(link));
         let entry = all.iter().find(|entry| entry.link == link).unwrap();
         assert_eq!(entry.section, Some(tr("Shortcuts")));
@@ -338,7 +338,7 @@ fn find_restores_focus_and_respects_local_search() {
     send(&mut rt, Key::Tab);
     let initial = focus(&rt);
     assert!(initial.is_some());
-    send(&mut rt, Key::Command('f'));
+    send(&mut rt, Key::Command('k'));
     assert!(rt.state.find.open);
     send(&mut rt, Key::Escape);
     assert_eq!(focus(&rt), initial);
@@ -478,6 +478,41 @@ fn a_sidebar_result_opens_its_row_and_the_results_stay() {
     assert_eq!(landing(&rt.state), Some("vocabulary"));
     assert!(rt.state.settings == before);
     assert_eq!(rt.state.saved, 0);
+}
+
+#[test]
+fn sidebar_shortcut_results_follow_visibility_and_reveal_the_unfiltered_row() {
+    use crate::labs::Feature;
+
+    let mut rt = sidebar_runtime();
+    assert!(catalog::shortcut_hits(&rt.state, "⇧").is_empty());
+    rt.update(|ui, _| {
+        Feature::KeyboardShortcuts.set(&mut ui.settings, true);
+        ui.shortcuts.replace_text("xylophone");
+    });
+    let before = rt.state.settings.clone();
+    let query = "⌘K";
+    let hits = catalog::shortcut_hits(&rt.state, query);
+    let Link::Setting(Pane::Shortcuts, key) = hits[0].link else {
+        panic!("a shortcut result must lead to its own row");
+    };
+    assert!(catalog::shortcut_hits(&rt.state, "").is_empty());
+    send(&mut rt, Key::Command('f'));
+    send(&mut rt, Key::Text(query.into()));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.pane, Pane::Shortcuts);
+    assert!(rt.state.shortcuts.text.is_empty());
+    assert!(rt.find(key).is_some());
+    assert_eq!(landing(&rt.state), Some(key));
+    assert!(sidebar::active(&rt.state));
+    assert!(rt.state.settings == before);
+    assert_eq!(rt.state.saved, 0);
+
+    let _stable = crate::dev_build::pretend_stable();
+    assert!(catalog::shortcut_hits(&rt.state, query).is_empty());
+    rt.update(move |ui, tx| {
+        assert!(!reveal(ui, tx, Link::Setting(Pane::Shortcuts, key)));
+    });
 }
 
 #[test]

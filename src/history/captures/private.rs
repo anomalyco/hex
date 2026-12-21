@@ -4,8 +4,11 @@
 //! CaptureStore policy. This archive is separate: it stores private copies
 //! of encoded screenshot originals and their previews only while history is
 //! enabled, with its own 1/3/7/30-day policy, count cap, and byte budget.
-//! Exports, recordings, annotations, and legacy v1 entries are never touched.
+//! Exports, annotations, legacy v1 entries, and unrelated recording files
+//! are never touched. Raw recording sources have their own owner-only
+//! retention subfolder tied to the same policy below.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -14,8 +17,18 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+mod recordings;
 mod store;
 
+type RecordingHistories = HashMap<String, PathBuf>;
+
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use recordings::RecordingSourceLease;
+pub(crate) use recordings::{
+    RecordingIdentity, RecordingSourceAccess, RecordingSourceDraft, RecordingSourceStore,
+};
+#[cfg(any(test, all(target_os = "macos", hex_capture)))]
+pub(crate) use recordings::{RecordingSourceInput, RecordingSourceKind};
 pub use store::ArchiveStore;
 
 const VERSION: u32 = 1;
@@ -206,6 +219,22 @@ fn policy_lock() -> MutexGuard<'static, ArchivePolicy> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+fn recording_policy_lock() -> MutexGuard<'static, ArchivePolicy> {
+    static POLICY: OnceLock<Mutex<ArchivePolicy>> = OnceLock::new();
+    POLICY
+        .get_or_init(|| Mutex::new(ArchivePolicy::default()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn recording_policy() -> ArchivePolicy {
+    *recording_policy_lock()
+}
+
+fn configure_recording_policy(enabled: bool, history_days: u32) {
+    *recording_policy_lock() = ArchivePolicy::new(enabled, history_days);
+}
+
 /// The current opt-in policy used by producers and the hourly pruner.
 pub fn archive_policy() -> ArchivePolicy {
     *policy_lock()
@@ -225,6 +254,11 @@ pub fn archive_enabled() -> bool {
 pub fn archive_configure(enabled: bool, history_days: u32) {
     let policy = ArchivePolicy::new(enabled, history_days);
     *policy_lock() = policy;
+    let recording_enabled = cfg!(all(target_os = "macos", hex_capture))
+        && enabled
+        && crate::labs::screenshots()
+        && crate::labs::screen_recording();
+    configure_recording_policy(recording_enabled, history_days);
     if cfg!(test) {
         return;
     }
@@ -349,13 +383,130 @@ fn shared_archive() -> io::Result<MutexGuard<'static, ArchiveStore>> {
         })
 }
 
+fn shared_recording_sources() -> io::Result<MutexGuard<'static, RecordingSourceStore>> {
+    static STORE: OnceLock<Option<Mutex<RecordingSourceStore>>> = OnceLock::new();
+    let store = STORE.get_or_init(|| match crate::app_paths::support_dir() {
+        Ok(support) => Some(Mutex::new(RecordingSourceStore::open(
+            support.join("captures").join("private"),
+        ))),
+        Err(error) => {
+            tracing::warn!(%error, "no private recording source retention");
+            None
+        }
+    });
+    store
+        .as_ref()
+        .map(|store| store.lock().unwrap_or_else(|error| error.into_inner()))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "private recording source folder is unavailable",
+            )
+        })
+}
+
+/// Caller holds the recording-source store lock; the recording policy is read
+/// under it so disabling history cannot race with cleanup.
+fn prune_recording_store(
+    store: &mut RecordingSourceStore,
+    now_ms: u64,
+    histories: Option<&RecordingHistories>,
+) -> io::Result<()> {
+    let policy = recording_policy();
+    if !policy.enabled {
+        store.clear_all()?;
+        return Ok(());
+    }
+    if let Some(histories) = histories {
+        store.reconcile(now_ms, policy.retention(), histories)?;
+    } else {
+        store.prune(now_ms, policy.retention())?;
+    }
+    if !recording_policy().enabled {
+        store.clear_all()?;
+    }
+    Ok(())
+}
+
+/// Caller holds the recording-source store lock; the recording policy is read
+/// and rechecked under it to close the disable-versus-put race.
+fn put_recording_store(
+    store: &mut RecordingSourceStore,
+    draft: RecordingSourceDraft,
+    now_ms: u64,
+    histories: Option<&RecordingHistories>,
+) -> io::Result<Option<RecordingSourceAccess>> {
+    let policy = recording_policy();
+    if !policy.enabled {
+        return Ok(None);
+    }
+    let Some(histories) = histories else {
+        return Ok(None);
+    };
+    let Some(movie) = histories.get(&draft.history_key) else {
+        return Ok(None);
+    };
+    if RecordingIdentity::read(movie) != Some(draft.movie) {
+        return Ok(None);
+    }
+    store.reconcile(now_ms, policy.retention(), histories)?;
+    let history_key = draft.history_key.clone();
+    let access = store.put(draft, now_ms, policy.retention())?;
+    if !recording_policy().enabled {
+        let _ = store.remove_by_history_key(&history_key);
+        drop(access);
+        return Ok(None);
+    }
+    Ok(Some(access))
+}
+
+/// Caller holds the recording-source store lock; an open never runs after
+/// history or the recording policy was disabled.
+fn open_recording_store(
+    store: &mut RecordingSourceStore,
+    movie: RecordingIdentity,
+    now_ms: u64,
+    histories: Option<&RecordingHistories>,
+) -> io::Result<Option<RecordingSourceAccess>> {
+    let policy = recording_policy();
+    if !policy.enabled {
+        return Ok(None);
+    }
+    if let Some(histories) = histories {
+        store.reconcile(now_ms, policy.retention(), histories)?;
+    } else {
+        store.prune(now_ms, policy.retention())?;
+    }
+    if !recording_policy().enabled {
+        return Ok(None);
+    }
+    store.open_by_identity(movie)
+}
+
+fn prune_recording_sources(now_ms: u64) {
+    let histories = super::durable_recording_histories();
+    let Ok(mut store) = shared_recording_sources() else {
+        return;
+    };
+    if let Err(error) = prune_recording_store(&mut store, now_ms, histories.as_ref()) {
+        tracing::warn!(%error, "could not prune private recording sources");
+    }
+}
+
 /// Prunes the shared private archive at `now_ms` with `days` retained.
 pub fn archive_prune_at(now_ms: u64, days: u32) -> io::Result<ArchivePruneReport> {
-    let mut store = shared_archive()?;
-    store.prune(now_ms, ArchiveRetention::from_days(days))
+    let pruned = (|| -> io::Result<ArchivePruneReport> {
+        let mut store = shared_archive()?;
+        store.prune(now_ms, ArchiveRetention::from_days(days))
+    })();
+    prune_recording_sources(now_ms);
+    pruned
 }
 
 /// Prunes the shared private archive using the configured policy and now.
+/// Recording sources follow their own policy: turning history off or leaving
+/// the recording labs releases them, while still-image history keeps its
+/// existing retention behavior.
 pub fn archive_prune() -> io::Result<ArchivePruneReport> {
     let policy = archive_policy();
     archive_prune_at(super::super::now_ms(), policy.days)
@@ -366,31 +517,87 @@ pub fn archive_prune() -> io::Result<ArchivePruneReport> {
 pub fn archive_list(days: u32) -> io::Result<Vec<ArchiveEntry>> {
     let now_ms = super::super::now_ms();
     let retention = ArchiveRetention::from_days(days);
-    let mut store = shared_archive()?;
-    store.prune(now_ms, retention)?;
-    Ok(store.list(now_ms, retention))
+    let listed = (|| -> io::Result<Vec<ArchiveEntry>> {
+        let mut store = shared_archive()?;
+        store.prune(now_ms, retention)?;
+        Ok(store.list(now_ms, retention))
+    })();
+    prune_recording_sources(now_ms);
+    listed
 }
 
-/// Identity-checked removal of one private row. Returns `false` when the row
-/// is gone, expired, or changed on disk; the caller can show "no longer
-/// available" and leave a changed file untouched.
-pub fn archive_remove(id: u64) -> io::Result<bool> {
-    let mut store = shared_archive()?;
-    match store.remove(id)? {
-        ArchiveRemoval::Removed => Ok(true),
-        ArchiveRemoval::NotFound => Ok(false),
-        ArchiveRemoval::Changed => {
-            tracing::warn!("private screenshot changed on disk; not removed");
-            Ok(false)
-        }
+#[cfg(all(target_os = "macos", hex_capture))]
+fn guarded_private_remove(
+    store: &mut ArchiveStore,
+    target: &super::recordings::RecordingTarget<'_>,
+    expected_days: u32,
+    live_days: Option<u32>,
+    now_ms: u64,
+) -> io::Result<bool> {
+    let retention = ArchiveRetention::from_days(expected_days);
+    if live_days
+        .map(ArchiveRetention::from_days)
+        .map(ArchiveRetention::days)
+        != Some(retention.days())
+    {
+        return Ok(false);
     }
+    if now_ms.saturating_sub(target.at_ms) >= retention.max_age_ms() {
+        return Ok(false);
+    }
+    let rows = store.list(now_ms, retention);
+    let mut matching = rows.iter().filter(|entry| entry.id == target.id);
+    let Some(entry) = matching.next() else {
+        return Ok(false);
+    };
+    if matching.next().is_some()
+        || entry.at_ms != target.at_ms
+        || entry.original.as_path() != target.file
+        || super::regular_file_stamp(&entry.original) != Some(target.stamp)
+    {
+        return Ok(false);
+    }
+    Ok(matches!(store.remove(target.id)?, ArchiveRemoval::Removed))
 }
 
-/// Clears every private archive entry and its owner-only files. Exports,
-/// recordings, annotations, and legacy index entries are untouched.
-pub fn archive_clear() -> io::Result<usize> {
+/// Final guarded private removal under the archive lock: live Lab/opt-in gate,
+/// matching expected retention, current expiry, exact snapshot identity, and
+/// the archive's stored file identities must all hold before mutation.
+#[cfg(all(target_os = "macos", hex_capture))]
+pub fn archive_remove_guarded(
+    target: &super::recordings::RecordingTarget<'_>,
+    expected_days: u32,
+) -> io::Result<bool> {
     let mut store = shared_archive()?;
-    store.clear()
+    let live_days = super::recordings::live_history_days();
+    let now_ms = super::super::now_ms();
+    guarded_private_remove(&mut store, target, expected_days, live_days, now_ms)
+}
+
+/// Removes the private recording-source copy linked to a durable legacy
+/// capture-history row. User exports are untouched.
+pub(crate) fn archive_remove_recording_for_history(history_key: &str) -> io::Result<bool> {
+    let mut store = shared_recording_sources()?;
+    store
+        .remove_by_history_key(history_key)
+        .map(|removed| removed > 0)
+}
+
+/// Clears every private archive entry and its owner-only files, including
+/// private recording-source copies. Exports, annotations, and legacy index
+/// entries are untouched.
+pub fn archive_clear() -> io::Result<usize> {
+    let cleared = (|| -> io::Result<usize> {
+        let mut store = shared_archive()?;
+        store.clear()
+    })();
+    let recordings_cleared = (|| -> io::Result<usize> {
+        let mut store = shared_recording_sources()?;
+        store.clear_all()
+    })();
+    let cleared = cleared?;
+    recordings_cleared?;
+    Ok(cleared)
 }
 
 /// Synchronously stores a private screenshot when history is enabled.
@@ -404,6 +611,30 @@ pub fn archive_put(draft: ArchiveDraft) -> io::Result<Option<ArchiveEntry>> {
     let now_ms = super::super::now_ms();
     let mut store = shared_archive()?;
     store.put(draft, now_ms, policy.retention()).map(Some)
+}
+
+/// Retains a recording's raw mic/system sources privately while the separate
+/// recording policy is enabled and a durable matching movie row exists.
+/// Returns `None` when history or either recording Lab is off, or when the
+/// movie file no longer has the recorded identity.
+pub fn archive_put_recording(
+    draft: RecordingSourceDraft,
+) -> io::Result<Option<RecordingSourceAccess>> {
+    let histories = super::durable_recording_histories();
+    let now_ms = super::super::now_ms();
+    let mut store = shared_recording_sources()?;
+    put_recording_store(&mut store, draft, now_ms, histories.as_ref())
+}
+
+/// Opens the retained private recording sources whose movie still has
+/// `movie`'s stable identity, with a lease that survives concurrent removal.
+pub fn archive_open_recording(
+    movie: RecordingIdentity,
+) -> io::Result<Option<RecordingSourceAccess>> {
+    let histories = super::durable_recording_histories();
+    let now_ms = super::super::now_ms();
+    let mut store = shared_recording_sources()?;
+    open_recording_store(&mut store, movie, now_ms, histories.as_ref())
 }
 
 #[cfg(test)]
@@ -804,6 +1035,64 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(all(target_os = "macos", hex_capture))]
+    #[test]
+    fn guarded_private_removal_checks_gate_days_retention_and_exact_identity() {
+        let root = folder("guarded-removal");
+        let mut store = ArchiveStore::open(root.join("private"));
+        let at = 10 * DAY;
+        let entry = store
+            .put(draft("guarded", at, b"one"), at, ArchiveRetention::Week)
+            .unwrap();
+        let stamp = super::super::regular_file_stamp(&entry.original).unwrap();
+        let current = super::super::recordings::RecordingTarget {
+            id: entry.id,
+            at_ms: at,
+            file: &entry.original,
+            stamp,
+        };
+
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, None, at + DAY).unwrap(),
+            "Lab or opt-in off"
+        );
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, Some(30), at + DAY).unwrap(),
+            "retention changed while removal was pending"
+        );
+        let wrong_time = super::super::recordings::RecordingTarget {
+            at_ms: at + 1,
+            ..current
+        };
+        assert!(
+            !guarded_private_remove(&mut store, &wrong_time, 7, Some(7), at + DAY).unwrap(),
+            "timestamp mismatch"
+        );
+        assert!(
+            !guarded_private_remove(&mut store, &current, 7, Some(7), at + 8 * DAY).unwrap(),
+            "expired under the expected retention"
+        );
+        let stale_stamp = super::super::recordings::RecordingStamp {
+            bytes: stamp.bytes + 1,
+            ..stamp
+        };
+        let stale = super::super::recordings::RecordingTarget {
+            stamp: stale_stamp,
+            ..current
+        };
+        assert!(
+            !guarded_private_remove(&mut store, &stale, 7, Some(7), at + DAY).unwrap(),
+            "identity mismatch"
+        );
+        assert_eq!(store.list(at + DAY, ArchiveRetention::Week).len(), 1);
+        assert!(entry.original.is_file());
+
+        assert!(guarded_private_remove(&mut store, &current, 7, Some(7), at + DAY).unwrap());
+        assert!(store.list(at + DAY, ArchiveRetention::Week).is_empty());
+        assert!(!entry.original.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn opening_pruning_clearing_and_removing_an_empty_archive_create_nothing() {
         let root = folder("empty");
@@ -868,5 +1157,98 @@ mod tests {
             b"maybe-recoverable"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    static RECORDING_POLICY_TEST: Mutex<()> = Mutex::new(());
+
+    struct PolicyReset;
+
+    impl Drop for PolicyReset {
+        fn drop(&mut self) {
+            configure_recording_policy(false, DEFAULT_ARCHIVE_DAYS);
+            *policy_lock() = ArchivePolicy::default();
+        }
+    }
+
+    fn recording_draft(
+        root: &std::path::Path,
+        id: &str,
+        at_ms: u64,
+    ) -> (RecordingSourceDraft, PathBuf) {
+        let movie = root.join(format!("{id}.mp4"));
+        fs::write(&movie, b"movie").unwrap();
+        let mic = root.join(format!("{id}-mic.wav"));
+        fs::write(&mic, b"mic").unwrap();
+        let draft = RecordingSourceDraft {
+            capture_id: id.into(),
+            history_key: format!("legacy-{id}"),
+            at_ms,
+            movie: RecordingIdentity::read(&movie).unwrap(),
+            files: vec![RecordingSourceInput {
+                path: mic,
+                kind: RecordingSourceKind::Mic,
+                offset_ms: -120,
+            }],
+        };
+        (draft, movie)
+    }
+
+    #[test]
+    fn recording_policy_is_separate_and_disable_beats_put_and_clears_audio() {
+        let _lock = RECORDING_POLICY_TEST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _reset = PolicyReset;
+        configure_recording_policy(true, ArchiveRetention::Week.days());
+        let root = folder("recording-policy");
+        let private = root.join("private");
+        let mut store = RecordingSourceStore::open(private);
+        let (draft, movie) = recording_draft(&root, "rec-policy", DAY);
+        let histories = HashMap::from([(draft.history_key.clone(), movie.clone())]);
+        let movie_identity = draft.movie;
+        let access = put_recording_store(&mut store, draft, DAY, Some(&histories))
+            .unwrap()
+            .unwrap();
+        let files: Vec<_> = access.files.iter().map(|file| file.path.clone()).collect();
+        drop(access);
+        assert!(
+            open_recording_store(&mut store, movie_identity, DAY, Some(&histories))
+                .unwrap()
+                .is_some()
+        );
+        configure_recording_policy(false, ArchiveRetention::Week.days());
+        let (second, second_movie) = recording_draft(&root, "rec-policy-second", DAY);
+        let second_histories = HashMap::from([(second.history_key.clone(), second_movie.clone())]);
+        assert!(
+            put_recording_store(&mut store, second, DAY, Some(&second_histories))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            open_recording_store(&mut store, movie_identity, DAY, Some(&histories))
+                .unwrap()
+                .is_none()
+        );
+        prune_recording_store(&mut store, DAY, Some(&histories)).unwrap();
+        assert!(files.iter().all(|file| !file.exists()));
+        assert!(movie.is_file(), "user export is untouched");
+        assert!(second_movie.is_file(), "user export is untouched");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recording_labs_do_not_change_still_history_policy() {
+        let _lock = RECORDING_POLICY_TEST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _reset = PolicyReset;
+        archive_configure(true, 3);
+        assert!(archive_policy().enabled);
+        assert_eq!(archive_policy().days, 3);
+        assert!(!recording_policy().enabled);
+        archive_configure(false, 7);
+        assert!(!archive_policy().enabled);
+        assert_eq!(archive_policy().days, 7);
+        assert!(!recording_policy().enabled);
     }
 }

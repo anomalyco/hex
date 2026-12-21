@@ -12,6 +12,8 @@ API. Served at https://anoma.ly/hex/docs/transforms.
 - Hex runs it in an embedded JavaScript engine (QuickJS, ES2023 modules) and
   reloads it about a third of a second after a file in the folder changes. A
   config that fails to load keeps the previous one; the error shows in Hex.
+  A load that runs past its 2 s limit (a busy system at login can cause this)
+  is retried after 1 s, 5 s, 15 s, 1 min, and 5 min.
 - TypeScript works by erasing types. Enums, namespaces, constructor parameter
   properties, and `import x = require()` are rejected.
 - Imports: `@hex/commands`, `node:child_process`, `node:util`, and files in the

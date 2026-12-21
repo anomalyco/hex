@@ -274,6 +274,8 @@
     <string name="hungarian_qwerty_detail">Венгерский на QWERTY вместо QWERTZ, с той же диакритикой при удержании</string>
     <string name="arabic_layout">Арабская раскладка</string>
     <string name="arabic_layout_detail">Добавляет العربية в Клавиатура › Раскладка клавиатуры, с арабскими клавишами Apple; буквы вводятся как нажаты (модели ввода пока нет)</string>
+    <string name="korean_layout">Корейская раскладка</string>
+    <string name="korean_layout_detail">Добавляет 한국어 в Клавиатура › Раскладка клавиатуры, с клавишами 두벌식; чамо собираются в слоги при вводе (модели ввода пока нет)</string>
     <string name="learn_words">Запоминать новые слова</string>
     <string name="learn_words_detail">Слово, которое вы оставляете как напечатали и которого нет ни в одном словаре, попадает в ваш пользовательский словарь</string>
     <string name="fast_taps">Свободнее читать быстрые нажатия</string>
@@ -304,7 +306,15 @@
     <string name="voice_bar_first">Открывать как голосовую панель</string>
     <string name="voice_bar_first_detail">Когда включена голосовая панель из меню Hex, клавиатура открывается как небольшая панель диктовки. «Показать клавиатуру» возвращает клавиши, пока клавиатура не закроется. В полях пароля клавиши показываются всегда.</string>
     <string name="hardware_keyboard">Физическая клавиатура</string>
-    <string name="hardware_keyboard_detail">Когда подключена клавиатура Bluetooth или USB, оставляет панель с микрофоном и подсказками вместо того, чтобы скрывать клавиатуру, и исправляет то, что вы на ней печатаете. Ctrl+Space — диктовка</string>
+    <string name="hardware_keyboard_detail">Когда подключена клавиатура Bluetooth или USB, оставляет панель с микрофоном и подсказками вместо того, чтобы скрывать клавиатуру, и исправляет то, что вы на ней печатаете</string>
+    <string name="hardware_shortcut">Сочетание клавиш для диктовки</string>
+    <string name="hardware_shortcut_detail">Клавиши, которые начинают и заканчивают диктовку. Ctrl+Space в Android также переключает клавиатуры, поэтому выберите другое, чтобы сохранить это</string>
+    <string name="hardware_shortcut_ctrl_space">Ctrl+Space</string>
+    <string name="hardware_shortcut_ctrl_shift_space">Ctrl+Shift+Space</string>
+    <string name="hardware_shortcut_shift_space">Shift+Space</string>
+    <string name="hardware_shortcut_off">Нет</string>
+    <string name="hardware_shortcut_hold">Удерживать сочетание, чтобы говорить</string>
+    <string name="hardware_shortcut_hold_detail">Удерживайте сочетание, пока говорите, и отпустите, чтобы вставить текст. Короткое нажатие по-прежнему начинает диктовку без рук</string>
     <string name="hex_key_left">Клавиша Hex слева</string>
     <string name="hex_key_left_detail">Переносит клавишу Hex, которую вы удерживаете, чтобы говорить, на левый край панели подсказок</string>
     <string name="volume_in_menu">Громкость в меню Hex</string>

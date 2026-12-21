@@ -104,6 +104,21 @@ fn only_a_call_app_hex_can_read_gets_a_reader() {
     let slack = readable("com.tinyspeck.slackmacgap").unwrap();
     assert_eq!(slack.bundle_id, "com.tinyspeck.slackmacgap");
     assert_eq!(slack.app, CallApp::Bundle("com.tinyspeck.slackmacgap"));
+    // Blood Slack folds to Slack's canonical bundle ID; on macOS the AX reader
+    // targets only Electron Slack's bundle ID and degrades to NoCallWindow when
+    // Blood Slack is in the huddle.
+    let blood_slack = readable("anomaly.blood-slack").unwrap();
+    assert_eq!(blood_slack.bundle_id, "com.tinyspeck.slackmacgap");
+    assert_eq!(
+        blood_slack.app,
+        CallApp::Bundle("com.tinyspeck.slackmacgap")
+    );
+    assert_eq!(
+        blood_slack
+            .adapter
+            .observe(&crate::accessibility::tree::Snapshot::default()),
+        crate::meeting::speakers::adapter::Observation::NoCallWindow
+    );
     for other in [
         "us.zoom.xos",
         "com.google.Chrome",

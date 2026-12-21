@@ -175,6 +175,7 @@ mod tests {
                 "screenshots.save_file",
                 "screenshots.copy_file",
                 "screenshots.quick_access",
+                "screenshots.confirm_delete",
                 "screenshots.destination",
                 "screenshots.record_save_file",
                 "screenshots.record_quick_access",
@@ -371,6 +372,7 @@ mod tests {
                     "screenshots.save_file",
                     "screenshots.copy_file",
                     "screenshots.quick_access",
+                    "screenshots.confirm_delete",
                     "screenshots.destination",
                     "screenshots.history_enabled",
                 ] {

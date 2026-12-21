@@ -12,18 +12,24 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rune::{Align, Cursor, El, Icon, TextEdit, col, el, row, text};
+#[cfg(not(target_os = "macos"))]
+use rune::{Align, Cursor, col, el, row, text};
+use rune::{El, Icon, TextEdit};
+#[cfg(not(target_os = "macos"))]
 use rune_kit::TextInput;
 
 use super::Ui;
 use super::controls::Paint;
 use super::list_detail as ld;
-use crate::desktop::i18n::{event_age, tr};
+#[cfg(not(target_os = "macos"))]
+use crate::desktop::i18n::event_age;
+use crate::desktop::i18n::tr;
 use crate::history::annotations::{self, Annotation};
 #[cfg(any(target_os = "macos", test))]
 use crate::history::captures::CaptureWord;
 use crate::history::captures::{self, CaptureEntry, CaptureKind};
 
+#[cfg(not(target_os = "macos"))]
 pub(super) static CAPTURES_ICON: Icon = Icon {
     name: "hex-captures",
     view: 24.0,
@@ -32,8 +38,10 @@ pub(super) static CAPTURES_ICON: Icon = Icon {
 pub(super) static FINDER_ICON: &Icon = &rune_theme_opencode::icons::FOLDER;
 
 /// A row's thumbnail, the shape of a display.
+#[cfg(not(target_os = "macos"))]
 const THUMB: (f32, f32) = (72.0, 45.0);
 /// How far the list fades as rows slide under the pane header.
+#[cfg(not(target_os = "macos"))]
 const FADE: (f32, f32) = (18.0, 28.0);
 /// The most thumbnails kept decoded.
 const MAX_THUMBS: usize = 240;
@@ -48,6 +56,7 @@ struct ThumbCache {
 }
 
 impl ThumbCache {
+    #[cfg(not(target_os = "macos"))]
     fn get(&mut self, id: u64) -> Option<&rune::Image> {
         let slot = self.entries.get_mut(&id)?;
         self.clock = self.clock.wrapping_add(1);
@@ -212,6 +221,7 @@ impl CapturesPane {
 
     /// Entry `id`'s thumbnail, asked for the first time it shows; none
     /// while it decodes or when it has none.
+    #[cfg(not(target_os = "macos"))]
     fn thumbnail(&self, entry: &Listed) -> Option<rune::Pixels> {
         let id = entry.id();
         let mut thumbs = self.thumbs.borrow_mut();
@@ -517,8 +527,22 @@ pub(super) fn reveal(ui: &mut Ui, id: u64) {
     }
 }
 
-/// Arms two-step delete confirmation on the first click, and moves entry
-/// `id`'s file or annotation bundle to the Trash on the confirming click.
+/// Whether moving a capture to the Trash asks for a second confirming click.
+/// `screenshots.confirm_delete` only exists in the macOS dev-build Screenshots
+/// lab; stable builds, non-macOS builds, and Annotate-only users cannot reach
+/// that toggle and always require two-step confirmation.
+pub(super) fn confirm_delete(ui: &Ui) -> bool {
+    if crate::dev_build::is_dev_build() && crate::labs::Feature::Screenshots.saved_on(&ui.settings)
+    {
+        ui.settings.screenshots.confirm_delete
+    } else {
+        true
+    }
+}
+
+/// With delete confirmation enabled, arms two-step confirmation on the first
+/// click and moves entry `id`'s file or annotation bundle to the Trash on the
+/// confirming click. Otherwise moves it to the Trash immediately.
 pub(super) fn trash(ui: &mut Ui, id: u64) {
     let Some(at) = ui
         .captures
@@ -536,9 +560,13 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
             Listed::Saved(e) => e.file.clone(),
         },
     );
-    if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
-        ui.captures.confirm_trash = Some(target);
-        return;
+    if confirm_delete(ui) {
+        if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
+            ui.captures.confirm_trash = Some(target);
+            return;
+        }
+    } else {
+        ui.captures.confirm_trash = None;
     }
     let path = match ui.captures.entries.remove(at) {
         Listed::Saved(entry) => entry.file,
@@ -553,6 +581,7 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
 /// The list's search, at the pane header's end as Labs' is: a pane that is
 /// one full-width list searches from its header. None while there is
 /// nothing to search.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
     let pane = &ui.captures;
     if pane.entries.is_empty() && pane.searched.trim().is_empty() {
@@ -560,26 +589,32 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
     }
     Some(
         TextInput::new(&pane.search)
-            .placeholder(if ui.settings.labs.screenshots {
-                tr("Search captures")
-            } else {
-                tr("Search annotations")
-            })
+            .placeholder(
+                if ui.settings.labs.screenshots || ui.settings.screen_recording_on() {
+                    tr("Search captures")
+                } else {
+                    tr("Search annotations")
+                },
+            )
             .width(Some(SEARCH_WIDTH))
             .leading_icon(p.k.glyph.search)
             .on_edit(|ui: &mut Ui| &mut ui.captures.search)
             .build(p.k)
-            .key("captures-search"),
+            .key("captures-search")
+            .shrink()
+            .min_w(88.0),
     )
 }
 
 /// As wide as Labs' search.
+#[cfg(not(target_os = "macos"))]
 const SEARCH_WIDTH: f32 = 220.0;
 
 /// The list, or the empty state.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
     let pane = &ui.captures;
-    let screenshots = ui.settings.labs.screenshots;
+    let screenshots = ui.settings.labs.screenshots || ui.settings.screen_recording_on();
     let searching = !pane.searched.trim().is_empty();
     if pane.entries.is_empty() && !searching {
         let (icon, title, detail) = if screenshots {
@@ -670,6 +705,7 @@ pub(super) fn copy_action(ui: &Ui, p: Paint, id: u64, in_row: bool) -> El {
 /// One capture: its thumbnail, its words (or file name) over its kind and
 /// length, and its time, which Copy, Show in Finder, and Move to Trash take
 /// the place of on hover.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
     let c = &p.k.c;
     let id = entry.id();
@@ -693,6 +729,7 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
             .border(p.hair, c.border_weak),
     );
     let copied = ui.captures.copied == Some(id);
+    let confirm = confirm_delete(ui);
     let actions = vec![
         ld::row_action(
             p,
@@ -716,15 +753,20 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
             p,
             "row-trash",
             ld::TRASH_ICON,
-            tr("Move to Trash"),
+            if confirm {
+                tr("Move to Trash…")
+            } else {
+                tr("Move to Trash")
+            },
             move |ui: &mut Ui, _| trash(ui, id),
         ),
     ];
-    let confirming = ui
-        .captures
-        .confirm_trash
-        .as_ref()
-        .is_some_and(|(armed, _)| *armed == id);
+    let confirming = confirm
+        && ui
+            .captures
+            .confirm_trash
+            .as_ref()
+            .is_some_and(|(armed, _)| *armed == id);
     // The actions keep their room whether or not they show, so a long title
     // trims before them rather than running under them; a confirmation's two
     // actions keep the three's room, so the title holds still.
@@ -856,26 +898,76 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_capture_always_requires_confirmation() {
+    fn deleting_a_capture_only_requires_confirmation_when_enabled() {
         let mut ui = super::super::scenes::portal_fixture();
         ui.captures = CapturesPane::fixture();
+        assert!(!ui.settings.labs.screenshots, "lab off by default");
+        assert!(!ui.settings.screenshots.confirm_delete, "off by default");
+
+        // 1. Screenshots lab off: always requires two-step confirmation even
+        // when `confirm_delete` is false.
+        assert!(confirm_delete(&ui));
         let before = ui.captures.entries.len();
         let id = ui.captures.entries[0].id();
-
-        // First click arms confirmation and keeps the row.
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before);
         assert_eq!(
             ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
             Some(id)
         );
+        trash(&mut ui, id);
+        assert_eq!(ui.captures.entries.len(), before - 1);
+        assert!(ui.captures.confirm_trash.is_none());
 
-        // Second click on the same row removes it and disarms.
+        // Stable builds cannot reach the dev-only toggle, so they always
+        // require confirmation even when `labs.screenshots` is set.
+        ui.settings.labs.screenshots = true;
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert!(confirm_delete(&ui));
+        }
+
+        // 2. Screenshots lab on + `confirm_delete` off: deletes immediately on
+        // first click on macOS dev builds where the lab is active; non-macOS
+        // builds keep confirmation because the lab does not ship there.
+        let before = ui.captures.entries.len();
+        let id = ui.captures.entries[0].id();
+        if cfg!(target_os = "macos") {
+            assert!(!confirm_delete(&ui));
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before - 1);
+            assert!(ui.captures.confirm_trash.is_none());
+        } else {
+            assert!(confirm_delete(&ui));
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before);
+            assert_eq!(
+                ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
+                Some(id)
+            );
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before - 1);
+            assert!(ui.captures.confirm_trash.is_none());
+        }
+
+        // 3. Screenshots lab on + `confirm_delete` on: first click arms and
+        // keeps the row; second click removes it and disarms.
+        ui.settings.screenshots.confirm_delete = true;
+        assert!(confirm_delete(&ui));
+        let before = ui.captures.entries.len();
+        let id = ui.captures.entries[0].id();
+        trash(&mut ui, id);
+        assert_eq!(ui.captures.entries.len(), before);
+        assert_eq!(
+            ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
+            Some(id)
+        );
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before - 1);
         assert!(ui.captures.confirm_trash.is_none());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn thumb_cache_evicts_least_recently_used_without_clearing_map() {
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
@@ -892,7 +984,7 @@ mod tests {
         assert!(thumbs.get(MAX_THUMBS as u64).is_some());
     }
 
-    #[cfg(hex_capture)]
+    #[cfg(all(hex_capture, not(target_os = "macos")))]
     #[test]
     fn large_captures_list_virtualizes_rows_outside_viewport() {
         use crate::rune_ui::{Pane, offscreen, scenes::portal_fixture, view};
@@ -920,7 +1012,7 @@ mod tests {
             })
             .collect();
         ui.captures = pane;
-        ui.pane = Pane::Annotate;
+        ui.pane = Pane::Capture;
 
         let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
         let mut rt = offscreen::runtime(ui, view, (980.0, 760.0), Env::new(true, 2.0), text);

@@ -12,7 +12,7 @@ fn stack(corner: ScreenshotCorner) -> Cards {
 }
 
 #[test]
-fn four_corners_share_slots_entry_exit_drag_and_editor_home() {
+fn four_corners_share_slots_entry_exit_and_editor_home() {
     assert_eq!(ScreenshotCorner::default(), BottomLeft);
     for (corner, left, top) in [
         (BottomLeft, true, false),
@@ -33,11 +33,6 @@ fn four_corners_share_slots_entry_exit_drag_and_editor_home() {
                 y - GAP - slots[0].1[3]
             }
         );
-        let [fx, _, fw, _] = s.field();
-        assert!(if left { fx >= x + w } else { fx + fw <= x });
-        let [zx, zy, zw, zh] = s.zone();
-        assert!(zx >= fx && zx + zw <= fx + fw);
-        assert_eq!(zy, if top { y } else { y + h - zh });
         s.lend_out(id).unwrap();
         let next = s.push(shot([32, 24]), None, None);
         let flight = s.get(next).unwrap().flight;
@@ -49,6 +44,140 @@ fn four_corners_share_slots_entry_exit_drag_and_editor_home() {
         s.discard(id, &mut Tx::default());
         assert_eq!(home(id), None);
     }
+}
+
+#[test]
+fn fixed_cards_stay_in_the_work_area_across_corners_and_tiny_displays() {
+    // Different capture shapes all fill the same 204 × 144 slot.
+    let mut roomy = Cards::still(
+        vec![shot([1600, 400]), shot([300, 900]), shot([32, 32])],
+        (960., 720.),
+        None,
+    );
+    roomy.layout.area = Some([40., 32., 900., 640.]);
+    roomy.land();
+    let slots = roomy.slots();
+    assert_eq!(slots.len(), 3);
+    for pair in slots.windows(2) {
+        assert_eq!(pair[1].1[1] - (pair[0].1[1] + pair[0].1[3]), GAP);
+    }
+    for (_, [x, y, w, h]) in &slots {
+        assert_eq!((*w, *h), (204., 144.));
+        assert!(*x >= 40. + INSET && x + w <= 940. - INSET);
+        assert!(*y >= 32. + INSET && y + h <= 672. - INSET);
+    }
+
+    // A narrow work area clamps the card width, keeps the corner and the
+    // 12pt gap between the two cards that fit.
+    let area = [24., 18., 220., 420.];
+    let [ax, ay, aw, ah] = area;
+    for (corner, left, top) in [
+        (BottomLeft, true, false),
+        (BottomRight, false, false),
+        (TopLeft, true, true),
+        (TopRight, false, true),
+    ] {
+        let mut narrow = Cards::still(
+            vec![shot([1600, 400]), shot([300, 900])],
+            (500., 500.),
+            None,
+        );
+        narrow.layout.corner = corner;
+        narrow.layout.area = Some(area);
+        narrow.land();
+        let slots = narrow.slots();
+        assert_eq!(slots.len(), 2, "{corner:?}");
+        let (oldest, newest) = (slots[0].1, slots[1].1);
+        for [x, y, w, h] in [oldest, newest] {
+            assert_eq!((w, h), (aw - 2. * INSET, 144.), "{corner:?}");
+            assert!(x >= ax + INSET && x + w <= ax + aw - INSET);
+            assert!(y >= ay + INSET && y + h <= ay + ah - INSET);
+        }
+        let corner_x = if left {
+            ax + INSET
+        } else {
+            ax + aw - INSET - newest[2]
+        };
+        let corner_y = if top {
+            ay + INSET
+        } else {
+            ay + ah - INSET - newest[3]
+        };
+        assert_eq!((newest[0], newest[1]), (corner_x, corner_y), "{corner:?}");
+        assert_eq!(oldest[0], corner_x, "{corner:?}");
+        if top {
+            assert_eq!(oldest[1] - (newest[1] + newest[3]), GAP, "{corner:?}");
+        } else {
+            assert_eq!(newest[1] - (oldest[1] + oldest[3]), GAP, "{corner:?}");
+        }
+    }
+
+    // A work area shorter than one card keeps only the newest card,
+    // clamped to its height.
+    let mut short = Cards::still(
+        vec![shot([1600, 400]), shot([300, 900])],
+        (500., 300.),
+        None,
+    );
+    short.layout.area = Some([24., 18., 300., 150.]);
+    short.land();
+    let slots = short.slots();
+    assert_eq!(slots.len(), 1);
+    let [x, y, w, h] = slots[0].1;
+    assert_eq!(
+        (x, y, w, h),
+        (
+            24. + 300. - INSET - 204.,
+            18. + INSET,
+            204.,
+            150. - 2. * INSET
+        )
+    );
+}
+
+#[test]
+fn fixed_height_overflow_evicts_oldest_and_protects_busy_cards() {
+    // Room for exactly two 144pt cards with a 12pt gap and 24pt insets.
+    let screen = (800., 348.);
+    let mut s = Cards::still(Vec::new(), screen, None);
+    let ids: Vec<u64> = (0..4).map(|_| s.push(shot([80, 50]), None, None)).collect();
+    let kept: Vec<u64> = s.cards.iter().map(|card| card.id).collect();
+    assert_eq!(kept, ids[2..]);
+    let retired: Vec<u64> = s.closed.iter().map(|card| card.id).collect();
+    assert_eq!(retired, ids[..2]);
+    assert_eq!(s.slots().len(), 2);
+    assert_eq!(s.slots()[0].1[3], 144.);
+    assert_eq!(s.slots()[1].1[1] - (s.slots()[0].1[1] + 144.), GAP);
+
+    // A busy oldest card is skipped so the next non-busy card makes room.
+    for kind in 0..3 {
+        let mut busy = Cards::still(vec![shot([80, 50]), shot([60, 40])], screen, None);
+        let (oldest, newer) = (busy.cards[0].id, busy.cards[1].id);
+        let mut tx = Tx::default();
+        match kind {
+            0 => busy.drag_began(oldest, &mut tx),
+            1 => busy.menu = Some(oldest),
+            _ => {
+                busy.confirm_delete = true;
+                busy.ask_delete(oldest, &mut tx);
+            }
+        }
+        assert!(busy.busy(oldest), "{kind}");
+        let third = busy.push(shot([32, 24]), None, None);
+        let kept: Vec<u64> = busy.cards.iter().map(|card| card.id).collect();
+        assert_eq!(kept, vec![oldest, third], "{kind}");
+        assert!(busy.get(newer).is_none(), "{kind}");
+    }
+
+    // When every existing card is busy, an eviction round stops instead of
+    // discarding live work even though the work area is now too short.
+    let mut all_busy = Cards::still(vec![shot([80, 50]), shot([60, 40])], screen, None);
+    let (oldest, newer) = (all_busy.cards[0].id, all_busy.cards[1].id);
+    all_busy.drag_began(oldest, &mut Tx::default());
+    all_busy.menu = Some(newer);
+    all_busy.position_on(None, (800., 220.), None);
+    let kept: Vec<u64> = all_busy.cards.iter().map(|card| card.id).collect();
+    assert_eq!(kept, vec![oldest, newer]);
 }
 
 #[test]
@@ -128,15 +257,24 @@ fn capture_starts_on_the_shutter_even_when_an_older_flight_is_running() {
 #[test]
 fn deletion_waits_for_confirmation_and_the_matching_success() {
     let mut s = stack(BottomLeft);
+    assert!(!s.confirm_delete);
+    s.confirm_delete = true;
     let id = s.cards[1].id;
     let mut tx = Tx::default();
     s.act(id, CardKey::Trash, &mut tx);
-    assert!(!s.deletion.unwrap().pending);
+    let d = s.deletion.unwrap();
+    assert!(!d.pending && d.confirming);
+    let paint = crate::rune_ui::controls::Paint::new(true, 1.0);
+    assert!(
+        s.confirmation(paint).is_some(),
+        "the opt-in alertdialog opens before deleting"
+    );
     s.cancel_delete(&mut tx);
     assert!(s.deletion.is_none() && s.get(id).is_some());
+    assert!(s.confirmation(paint).is_none());
     s.act(id, CardKey::Trash, &mut tx);
     // No overlay worker in this fixture: launch fails and the card stays.
-    s.confirm_delete(id, &mut tx);
+    s.confirm_delete_file(id, &mut tx);
     assert!(s.deletion.is_none() && s.get(id).unwrap().note.is_some());
     s.act(id, CardKey::Trash, &mut tx);
     s.deletion.as_mut().unwrap().pending = true;
@@ -153,6 +291,124 @@ fn deletion_waits_for_confirmation_and_the_matching_success() {
     s.deleted(id, true, &mut tx);
     assert!(s.get(id).is_none());
     assert!(s.closed.iter().all(|c| c.id != id));
+}
+
+#[test]
+fn default_off_delete_dispatches_at_once_and_discards_on_success() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    s.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let mut tx = Tx::default();
+    s.act(id, CardKey::Trash, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let d = s.deletion.expect("pending delete");
+    assert!(d.id == id && d.pending && !d.confirming);
+    assert!(
+        s.confirmation(crate::rune_ui::controls::Paint::new(true, 1.0))
+            .is_none(),
+        "no confirmation dialog opens"
+    );
+    assert!(s.get(id).is_some(), "the card waits for deleted()");
+
+    // A second trigger while pending does nothing.
+    s.act(id, CardKey::Trash, &mut tx);
+    s.ask_delete(id, &mut tx);
+    s.act(id, CardKey::Close, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(s.get(id).is_some());
+
+    // Another card's completion is ignored.
+    s.deleted(id + 1, true, &mut tx);
+    assert!(s.deletion.is_some() && s.get(id).is_some());
+
+    s.deleted(id, true, &mut tx);
+    assert!(s.deletion.is_none() && s.get(id).is_none());
+    assert!(s.closed.iter().all(|card| card.id != id));
+}
+
+#[test]
+fn default_off_delete_failure_keeps_the_card_and_shows_the_note() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // A worker failure after the delete started.
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counted = starts.clone();
+    s.delete_with = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let mut tx = Tx::default();
+    s.act(id, CardKey::Trash, &mut tx);
+    assert!(s.deletion.unwrap().pending);
+    s.deleted(id, false, &mut tx);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(s.deletion.is_none());
+    let card = s.get(id).expect("the card stays after a failed delete");
+    assert_eq!(
+        card.note.as_ref().map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+
+    // The worker could not start at all.
+    let mut s = stack(BottomLeft);
+    let id = s.cards[1].id;
+    s.delete_with = Some(Box::new(|_| false));
+    s.act(id, CardKey::Trash, &mut tx);
+    assert!(s.deletion.is_none());
+    let card = s.get(id).expect("the card stays when launch fails");
+    assert_eq!(
+        card.note.as_ref().map(|(note, _)| note.as_str()),
+        Some("Couldn’t move to Trash")
+    );
+}
+
+#[test]
+fn delete_controls_name_when_confirmation_is_on_or_off() {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|child| find(child, key))
+    }
+
+    for (confirm_delete, label) in [(false, "Delete"), (true, "Delete…")] {
+        let mut cards = Cards::one(shot([40, 100]), false);
+        cards.confirm_delete = confirm_delete;
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            cards,
+            card::view,
+            PREVIEW,
+            rune::Env {
+                system_dark: true,
+                scale: 2.,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("card-1", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        let button = find(&tree, "card-1-delete")
+            .unwrap_or_else(|| panic!("no delete button for confirm_delete={confirm_delete}"));
+        assert_eq!(button["name"].as_str(), Some(label));
+    }
 }
 
 #[test]
@@ -198,7 +454,7 @@ fn focus_menu_and_drag_each_pause_auto_close() {
         match interaction {
             0 => s.focus_card(id, true, &mut tx),
             1 => s.menu = Some(id),
-            _ => s.file_drag = Some(id),
+            _ => s.drag_began(id, &mut tx),
         }
         step(&mut s, 0., &mut tx, true);
         let held = AUTO_CLOSE_S + 1.;
@@ -235,6 +491,8 @@ fn keyboard_focus_exposes_the_correct_actions_without_hover() {
         if movie {
             capture.recording = Some(Recording {
                 duration_ms: 1200,
+                bytes: None,
+                has_audio: false,
                 words: vec![],
             });
         }
@@ -261,5 +519,16 @@ fn keyboard_focus_exposes_the_correct_actions_without_hover() {
         let (bar, _) = rt.presented("actions-1").unwrap();
         let (card, _) = rt.presented("card-1").unwrap();
         assert!(bar[0] >= card[0] && bar[0] + bar[2] <= card[0] + card[2]);
+
+        // Center the pair as a group, for both the pencil and the scissors.
+        let (copy, _) = rt.presented("card-1-copy").unwrap();
+        let (edit, _) = rt.presented("card-1-edit").unwrap();
+        for target in [copy, edit] {
+            assert_eq!(target[0] + target[2] / 2., card[0] + card[2] / 2.);
+        }
+        assert!(copy[1] + copy[3] <= edit[1]);
+        let top = copy[1] - card[1];
+        let bottom = card[1] + card[3] - (edit[1] + edit[3]);
+        assert_eq!(top, bottom, "movie={movie}");
     }
 }

@@ -288,6 +288,8 @@
     <string name="hungarian_qwerty_detail">Hungarian on QWERTY instead of QWERTZ, the same held accents</string>
     <string name="arabic_layout">Arabic layout</string>
     <string name="arabic_layout_detail">Adds العربية to Keyboard › Keyboard layout, with Apple\'s Arabic keys; letters type as tapped (no typing model yet)</string>
+    <string name="korean_layout">Korean layout</string>
+    <string name="korean_layout_detail">Adds 한국어 to Keyboard › Keyboard layout, with the 두벌식 keys; jamo join into syllables as you type (no typing model yet)</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
     <string name="fast_taps">Looser fast taps</string>
@@ -318,7 +320,15 @@
     <string name="voice_bar_first">Open as the voice bar</string>
     <string name="voice_bar_first_detail">With Voice bar from the Hex menu on, the keyboard opens as the small dictation bar. Show keyboard brings the keys back until the keyboard closes. Password fields always get their keys.</string>
     <string name="hardware_keyboard">Hardware keyboard</string>
-    <string name="hardware_keyboard_detail">With a Bluetooth or USB keyboard connected, keeps a strip with the mic and suggestions instead of hiding the keyboard, and corrects what you type on it. Ctrl+Space dictates</string>
+    <string name="hardware_keyboard_detail">With a Bluetooth or USB keyboard connected, keeps a strip with the mic and suggestions instead of hiding the keyboard, and corrects what you type on it</string>
+    <string name="hardware_shortcut">Dictation shortcut</string>
+    <string name="hardware_shortcut_detail">The keys that start and stop a dictation. Ctrl+Space is also Android\'s shortcut for switching keyboards, so pick another to keep that</string>
+    <string name="hardware_shortcut_ctrl_space">Ctrl+Space</string>
+    <string name="hardware_shortcut_ctrl_shift_space">Ctrl+Shift+Space</string>
+    <string name="hardware_shortcut_shift_space">Shift+Space</string>
+    <string name="hardware_shortcut_off">None</string>
+    <string name="hardware_shortcut_hold">Hold the shortcut to talk</string>
+    <string name="hardware_shortcut_hold_detail">Hold the shortcut while you speak and let go to put the text in. A quick press still starts hands-free dictation</string>
     <string name="hex_key_left">Hex key on the left</string>
     <string name="hex_key_left_detail">Moves the Hex key you hold to talk to the left end of the suggestion strip</string>
     <string name="volume_in_menu">Volume in the Hex menu</string>

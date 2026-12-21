@@ -1,11 +1,16 @@
 //! Plans, events, adapters traits and the delivery report.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::super::artifact::{ArtifactId, ArtifactKind, FileLease, TempStore};
+use super::super::recording::sources::Sources;
 use crate::app_settings::{ScreenshotDestination, ScreenshotSettings};
-use crate::history::captures::{CaptureKind, CaptureWord};
-use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
+use crate::capture_host::ClipPresented;
+use crate::history::captures::{
+    CaptureKind, CaptureWord, RecordingSourceAccess, RecordingSourceDraft,
+};
+use crate::rune_ui::screenshot_thumbnail::editor::clip::{DirectRecordingPreview, Word};
 use crate::rune_ui::screenshot_thumbnail::{Recording, Taken};
 
 /// What a still capture does after it has been taken.
@@ -120,12 +125,19 @@ pub(crate) trait Presenter {
     fn show_card(&self, event: CardEvent) -> bool;
     fn open_markup(&self, id: &ArtifactId, bytes: &[u8]) -> anyhow::Result<()>;
     fn open_pin(&self, id: &ArtifactId, path: PathBuf, lease: Option<FileLease>) -> bool;
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the presenter handoff carries the movie, preview, leases and completion"
+    )]
     fn open_movie_editor(
         &self,
         id: &ArtifactId,
         path: PathBuf,
         words: Vec<Word>,
+        preview: Option<DirectRecordingPreview>,
         lease: Option<FileLease>,
+        sources: Option<Arc<Sources>>,
+        on_presented: Option<ClipPresented>,
     ) -> bool;
     fn notice(&self, _text: &'static str) {}
     fn error_tone(&self) {}
@@ -133,13 +145,16 @@ pub(crate) trait Presenter {
 
 /// Card payload handed to the quick-access overlay. `lease` is Some only
 /// when the backing is a private temporary; J stores it in the card guard
-/// (covering card, drag, copy and editor overflow).
+/// (covering card, drag, copy and editor overflow). `sources` is an
+/// independent private source lease for recordings, passed through the
+/// existing opaque card/editor guard even when the movie itself is durable.
 pub(crate) struct CardEvent {
     pub(crate) id: ArtifactId,
     pub(crate) kind: ArtifactKind,
     pub(crate) taken: Taken,
     pub(crate) recording: Option<Recording>,
     pub(crate) lease: Option<FileLease>,
+    pub(crate) sources: Option<Arc<Sources>>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +173,12 @@ pub(crate) struct LegacyRecord {
     pub(crate) preview: Preview,
 }
 
+/// Durable legacy history creation receipt. Private recording sources are
+/// retained only after this succeeds, linked by the non-reversible key.
+pub(crate) struct LegacyReceipt {
+    pub(crate) history_key: String,
+}
+
 /// Private opt-in archive request. F owns the archive writer; recordings
 /// are excluded from this archive. The original bytes are the same encoded
 /// bytes used for export/copy, never a second encode.
@@ -174,8 +195,16 @@ pub(crate) struct ArchiveRecord {
 /// (never private temporaries or archive paths). The private archive runs
 /// whenever history is enabled, independent of whether a card is shown.
 pub(crate) trait HistorySink {
-    fn record_legacy(&self, record: LegacyRecord);
+    /// Records durable legacy history. Recordings return a receipt once the
+    /// row exists so private audio is archived only for durable recordings.
+    fn record_legacy(&self, record: LegacyRecord) -> Option<LegacyReceipt>;
     fn archive_private(&self, record: ArchiveRecord) -> anyhow::Result<()>;
+    /// Retains raw recording sources through the same effective opt-in
+    /// history policy as private stills. Returns `None` when history is off.
+    fn archive_recording(
+        &self,
+        draft: RecordingSourceDraft,
+    ) -> anyhow::Result<Option<RecordingSourceAccess>>;
 }
 
 /// Everything the runner needs, injectable for tests.
@@ -229,6 +258,10 @@ pub(crate) struct DeliveryReport {
     pub(crate) succeeded: Vec<DeliveryAction>,
     pub(crate) failures: Vec<ActionFailure>,
     pub(crate) mux_failed: bool,
+    /// A required private source handoff failed; keep staging for recovery.
+    pub(crate) source_handoff_failed: bool,
+    /// A durable legacy recording history row exists for `export`.
+    pub(crate) history_recorded: bool,
 }
 
 impl DeliveryReport {
@@ -242,6 +275,8 @@ impl DeliveryReport {
             succeeded: Vec::new(),
             failures: Vec::new(),
             mux_failed: false,
+            source_handoff_failed: false,
+            history_recorded: false,
         }
     }
 
@@ -284,15 +319,22 @@ impl DeliveryReport {
     }
 }
 
-/// What the movie producer reports after writing into the reserved private
-/// backing. `mux_failed` means the silent fallback was written.
-#[derive(Clone, Copy, Debug, Default)]
+/// What the movie producer reports after writing the final movie.
+/// `mux_failed` means the silent fallback was written. `audible_inputs` is
+/// `Some` when the audio mux ran and reports which candidate indices it laid
+/// in; silent candidates not listed are dropped from retained sources.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct MovieWrite {
     pub(crate) mux_failed: bool,
+    pub(crate) audible_inputs: Option<Vec<usize>>,
 }
 
 /// The first-frame card data for a delivered movie.
 pub(crate) struct MoviePoster {
     pub(crate) taken: Taken,
     pub(crate) duration_ms: u64,
+    /// Final file length in bytes, when it is a readable regular file.
+    pub(crate) bytes: Option<u64>,
+    /// Audio tracks the media probe found in the final file.
+    pub(crate) audio_tracks: u32,
 }

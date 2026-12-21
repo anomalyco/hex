@@ -430,6 +430,7 @@ mod tests {
             kind: HistoryKind::Send,
             raw_text: "a message".into(),
             final_text: "a message".into(),
+            ocr_prompt: None,
             application: None,
             processing: None,
             audio_ms: 1_000,

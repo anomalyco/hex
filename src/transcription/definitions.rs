@@ -23,6 +23,15 @@ use super::artifacts::{
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
 
+/// Whether a family that takes a language hint runs a language-agnostic
+/// `auto` mode when it gets none, though its runtime reports no detection:
+/// GigaAM Multilingual's language table keeps a learned `auto` row (slot 0)
+/// ahead of its codes, and a run with no hint conditions on it. The model
+/// does not report which language it heard.
+pub(crate) fn has_auto_slot(architecture: &str) -> bool {
+    architecture == "gigaam"
+}
+
 /// A model definition: the catalog's, or one built from an import's manifest.
 ///
 /// Catalog entries keep every string 'static. An import owns the strings its

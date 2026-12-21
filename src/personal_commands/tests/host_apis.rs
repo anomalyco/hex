@@ -281,6 +281,7 @@ fn a_throwing_or_slow_transformation_pastes_the_text_unchanged() {
                     trust_file: None,
                     generation: 0,
                     loaded: None,
+                    retry: Retry::default(),
                     status: StatusSnapshot::default(),
                 }
                 .run(&receiver, &stop);

@@ -20,25 +20,35 @@ fn press(rt: &mut Runtime<Ui>, key: &str) {
     rt.pointer_up(x, y);
     settle(rt);
 }
-fn select(rt: &mut Runtime<Ui>, label: &str) {
-    let e = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.text.as_deref() == Some(label) && e.path.contains("history-types"))
-        .unwrap_or_else(|| {
-            panic!(
-                "missing {label}: {:?}",
-                rt.elements()
-                    .iter()
-                    .filter_map(|e| e.text.as_ref().map(|t| (t, &e.path)))
-                    .collect::<Vec<_>>()
-            )
-        });
-    let [x, y, w, h] = e.rect;
-    let (x, y) = (x + w * 0.5, y + h * 0.5);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
+fn open_runtime(ui: Ui) -> Runtime<Ui> {
+    let mut rt = offscreen::runtime(
+        ui,
+        window::view,
+        (980., 760.),
+        Env {
+            scale: 1.,
+            system_dark: true,
+        },
+        TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    settle(&mut rt);
+    rt
+}
+fn assert_tab(rt: &Runtime<Ui>, key: &str, name: &str, count: usize) {
+    let elements = rt.elements();
+    let el = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing tab {key}"));
+    let expected = format!("{name} ({count})");
+    assert_eq!(el.role, "tab", "{key}");
+    assert_eq!(el.label.as_deref(), Some(expected.as_str()), "{key}");
+    let suffix = format!("/{key}/count");
+    let count_text = elements
+        .iter()
+        .find(|e| e.path.ends_with(&suffix))
+        .and_then(|e| e.text.as_deref());
+    assert_eq!(count_text, Some(count.to_string().as_str()), "{key} count");
 }
 fn frames() -> impl FnMut(&mut Runtime<Ui>, &str) {
     let target = std::env::var_os("HEX_UNIFIED_HISTORY_RENDER_DIR").map(|dir| {
@@ -88,6 +98,7 @@ fn walkthrough(recover: bool) {
                     kind: HistoryKind::Dictation,
                     raw_text: words.into(),
                     final_text: words.into(),
+                    ocr_prompt: None,
                     application: None,
                     processing: None,
                     audio_ms: 1200,
@@ -190,6 +201,7 @@ fn walkthrough(recover: bool) {
         roots: vec![root.clone()],
         days: Some(7),
         library: true,
+        recordings: false,
         annotate: true,
     };
     let (entries, receipts) = capture_rows_from(&sources, now, index.list("", now));
@@ -216,32 +228,32 @@ fn walkthrough(recover: bool) {
         "The label overlaps the chart."
     );
     assert!(!picker.iter().any(|row|row.preview=="Legacy annotation"||row.preview.contains("Scroll through")));
-    let mut rt = offscreen::runtime(
-        ui,
-        window::view,
-        (980., 760.),
-        Env {
-            scale: 1.,
-            system_dark: true,
-        },
-        TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
-    );
-    settle(&mut rt);
+    let mut rt = open_runtime(ui);
+    let dictations = 11 + usize::from(recover);
+    let total = dictations + 4;
     assert!(rt.find("nav-history").is_some());
-    assert!(rt.find("nav-captures").is_none());
+    assert!(rt.find("nav-capture").is_none());
+    assert!(rt.find("history-type-trigger").is_none());
+    assert!(rt.find("history-filter-rail").is_some());
     assert_eq!(
         rows(&rt.state)[usize::from(recover)].kind(),
         Filter::Annotations
     );
+    assert_tab(&rt, "history-tab-all", "All", total);
+    assert_tab(&rt, "history-tab-dictations", "Dictations", dictations);
+    assert_tab(&rt, "history-tab-screenshots", "Screenshots", 1);
+    assert_tab(&rt, "history-tab-recordings", "Recordings", 1);
+    assert_tab(&rt, "history-tab-annotations", "Annotations", 2);
     frame(&mut rt, "dark-all");
-    press(&mut rt, "history-type-trigger");
-    frame(&mut rt, "dark-types");
-    select(&mut rt, "Screenshots");
+    press(&mut rt, "history-tab-screenshots");
     assert_eq!(rows(&rt.state).len(), 1);
     assert_eq!(rows(&rt.state)[0].kind(), Filter::Screenshots);
+    assert_tab(&rt, "history-tab-all", "All", total);
+    assert_tab(&rt, "history-tab-dictations", "Dictations", dictations);
+    assert_tab(&rt, "history-tab-screenshots", "Screenshots", 1);
     frame(&mut rt, "dark-screenshots");
-    press(&mut rt, "history-type-trigger");
-    select(&mut rt, "All types");
+    press(&mut rt, "history-tab-all");
+    assert_eq!(rows(&rt.state).len(), total);
     frame(&mut rt, "dark-restored");
     press(&mut rt, "history-search");
     rt.paste("older dictation");
@@ -250,8 +262,69 @@ fn walkthrough(recover: bool) {
     settle(&mut rt);
     assert_eq!(rows(&rt.state).len(), 1);
     assert!(rt.find("history-entry1").is_some());
+    assert_tab(&rt, "history-tab-all", "All", 1);
+    assert_tab(&rt, "history-tab-dictations", "Dictations", 1);
+    assert_tab(&rt, "history-tab-screenshots", "Screenshots", 0);
+    assert_tab(&rt, "history-tab-recordings", "Recordings", 0);
+    assert_tab(&rt, "history-tab-annotations", "Annotations", 0);
     frame(&mut rt, "dark-search");
     drop(rt);
     drop(h);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn empty_filter_tab_keeps_rail_mounted_and_restores_all() {
+    let mut ui = window::scenes::mac_fixture();
+    ui.settings.capture.enabled = true;
+    ui.settings.labs.screenshots = true;
+    ui.pane = Destination::History;
+    ui.history = HistoryPane::fixture();
+    ui.history.unified.enabled = true;
+    ui.captures = captures::CapturesPane::fixture_empty();
+    let dictations = ui.history.entries.len();
+    assert!(dictations > 0);
+    let mut rt = open_runtime(ui);
+    assert_tab(&rt, "history-tab-all", "All", dictations);
+    assert_tab(&rt, "history-tab-screenshots", "Screenshots", 0);
+    press(&mut rt, "history-tab-screenshots");
+    assert!(rows(&rt.state).is_empty());
+    assert!(rt.find("history-filter-rail").is_some());
+    assert!(rt.find("history-search").is_some());
+    assert!(rt.find("history-empty").is_some());
+    let shown: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(shown.iter().any(|t| t == "No matching items"));
+    assert!(!shown.iter().any(|t| t == "Nothing here yet"));
+    assert_tab(&rt, "history-tab-all", "All", dictations);
+    press(&mut rt, "history-tab-all");
+    assert_eq!(rows(&rt.state).len(), dictations);
+}
+
+#[test]
+fn filter_rail_follows_enabled_capture_modes() {
+    let mut ui = window::scenes::mac_fixture();
+    ui.settings.capture.enabled = false;
+    ui.settings.labs.screenshots = false;
+    crate::labs::Feature::ScreenRecording.set(&mut ui.settings, true);
+    ui.pane = Destination::History;
+    ui.history = HistoryPane::fixture();
+    ui.history.unified.enabled = true;
+    ui.captures = captures::CapturesPane::fixture();
+    let dictations = ui.history.entries.len();
+    let mut rt = open_runtime(ui);
+    assert!(rt.find("history-filter-rail").is_some());
+    assert_tab(&rt, "history-tab-all", "All", dictations + 1);
+    assert_tab(&rt, "history-tab-dictations", "Dictations", dictations);
+    assert_tab(&rt, "history-tab-recordings", "Recordings", 1);
+    assert!(rt.find("history-tab-screenshots").is_none());
+    assert!(rt.find("history-tab-annotations").is_none());
+
+    // Turning off the active tab's mode falls back to All instead of stranding
+    // History on an empty hidden filter.
+    press(&mut rt, "history-tab-recordings");
+    assert_eq!(rows(&rt.state).len(), 1);
+    crate::labs::Feature::ScreenRecording.set(&mut rt.state.settings, false);
+    settle(&mut rt);
+    assert!(rt.find("history-filter-rail").is_none());
+    assert_eq!(rows(&rt.state).len(), dictations);
 }

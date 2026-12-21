@@ -172,6 +172,8 @@ test("every agent file exists and points at every new page", () => {
   expect(index).toContain("offline")
   expect(full).toContain("hex mcp")
   expect(skill).toStartWith("---\nname: hex\n")
+  // The app installs skills/hex/SKILL.md; the page serves the same words.
+  expect(skill).toBe(read("../skills/hex/SKILL.md"))
   expect(skill).toContain("list_meetings")
   expect(skill).toContain("claude mcp add")
 })

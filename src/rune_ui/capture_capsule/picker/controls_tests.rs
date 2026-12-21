@@ -1,11 +1,171 @@
 use super::unified::{BarAction, Purpose, text_enabled};
 use super::unified_tests::{runtime, sample_bar, unified_state};
-use super::{BADGE_MARGIN, Mode, tests::aim};
+use super::{Action, BADGE_MARGIN, Mode, PickerState, tests::aim};
 use crate::app_settings::ScreenshotToolbar;
 use crate::capture_host::{CaptureTarget, DisplaySpace};
 use crate::desktop::overlay_dock::Edge;
 use crate::rune_ui::controls::CAPSULE;
 use rune::{Phase, Tx};
+use std::sync::{Arc, Mutex};
+
+fn drag_area(
+    state: &mut PickerState,
+    from: [f32; 2],
+    to: [f32; 2],
+    cancelled: bool,
+) -> Option<CaptureTarget> {
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&starts);
+    state.set_act(Arc::new(move |action| {
+        if let Action::Start(target) = action {
+            sink.lock().unwrap().push(target);
+        }
+    }));
+    let mut tx = Tx::default();
+    state.dragged(Phase::Down, from, false, &mut tx);
+    state.dragged(Phase::Move, to, false, &mut tx);
+    let shortcut = state.shared.lock().unwrap().shortcut;
+    if let Some(CaptureTarget::Area { rect }) = shortcut {
+        // These fixtures have a zero display origin and 1× scale.
+        assert_eq!(state.scene.target.map(f64::from), rect);
+        if state.purpose() == Purpose::Record {
+            assert_eq!(
+                state.badge.text,
+                super::size_label(rect[2] as f32, rect[3] as f32)
+            );
+        }
+    } else {
+        assert_eq!(shortcut, None);
+        assert_eq!(state.scene.kind, super::Kind::None);
+    }
+    state.dragged(Phase::Up, to, cancelled, &mut tx);
+    let started = starts.lock().unwrap().clone();
+    assert!(started.len() <= 1);
+    assert_eq!(
+        started.first().copied(),
+        if cancelled { None } else { shortcut }
+    );
+    started.first().copied()
+}
+
+fn classic_picker(purpose: Purpose) -> PickerState {
+    let mut state = PickerState::still(aim(Mode::Area, [100.0, 100.0]), true);
+    let mut tx = Tx::default();
+    state.classic_purpose = purpose;
+    state.open_session(1, Mode::Area, "Full screen", None, Vec::new(), &mut tx);
+    state
+}
+
+#[test]
+fn standalone_picker_snaps_reverse_drags_without_open_session() {
+    let mut state = PickerState::new();
+    let mut tx = Tx::default();
+    state.want = Some(Mode::Area);
+    assert!(state.place_on_display(
+        None,
+        &DisplaySpace::default(),
+        Mode::Area,
+        [0.0, 0.0, 960.0, 600.0],
+        [100.0, 100.0],
+        &mut tx,
+    ));
+    state.scene.on = true;
+    state.lifecycle = super::Lifecycle::Open;
+    assert_eq!(state.purpose(), Purpose::Record);
+    assert_eq!(
+        drag_area(&mut state, [100.0, 100.0], [99.0, 98.0], false),
+        Some(CaptureTarget::Area {
+            rect: [64.0, 64.0, 36.0, 36.0]
+        })
+    );
+    assert!(state.lifecycle.is_picked());
+}
+
+#[test]
+fn classic_area_limits_accept_tiny_shot_and_text_and_keep_36pt_for_record() {
+    let tiny = [100.0, 100.0, 1.0, 0.5];
+    for purpose in [Purpose::Shot, Purpose::Text] {
+        let mut state = classic_picker(purpose);
+        assert_eq!(state.purpose(), purpose);
+        assert_eq!(
+            drag_area(&mut state, [100.0, 100.0], [101.0, 100.5], false),
+            Some(CaptureTarget::Area { rect: tiny })
+        );
+        assert!(state.lifecycle.is_picked());
+    }
+    for purpose in [Purpose::Shot, Purpose::Text, Purpose::Record] {
+        for (to, cancelled) in [
+            ([100.0, 100.0], false),
+            ([100.0, 150.0], false),
+            ([150.0, 100.0], false),
+            ([101.0, 100.5], true),
+        ] {
+            let mut state = classic_picker(purpose);
+            assert_eq!(drag_area(&mut state, [100.0, 100.0], to, cancelled), None);
+            assert!(!state.lifecycle.is_picked());
+            assert!(state.aim().unwrap().drag.is_none());
+        }
+    }
+    let mut record = classic_picker(Purpose::Record);
+    assert_eq!(record.purpose(), Purpose::Record);
+    assert_eq!(
+        drag_area(&mut record, [100.0, 100.0], [135.0, 180.0], false),
+        Some(CaptureTarget::Area {
+            rect: [100.0, 100.0, 36.0, 80.0]
+        })
+    );
+    assert!(record.lifecycle.is_picked());
+}
+
+#[test]
+fn unified_area_limits_accept_tiny_shot_and_text_and_keep_36pt_for_record() {
+    let tiny = [100.0, 100.0, 1.0, 0.5];
+    for purpose in [Purpose::Shot, Purpose::Text] {
+        if purpose == Purpose::Text && !text_enabled() {
+            continue;
+        }
+        let mut bar = sample_bar(purpose, true);
+        bar.show_toolbar = false;
+        let mut state = unified_state(aim(Mode::Area, [100.0, 100.0]), bar);
+        assert_eq!(state.purpose(), purpose);
+        assert_eq!(
+            drag_area(&mut state, [100.0, 100.0], [101.0, 100.5], false),
+            Some(CaptureTarget::Area { rect: tiny })
+        );
+        assert!(state.lifecycle.is_picked());
+    }
+    for purpose in [Purpose::Shot, Purpose::Text, Purpose::Record] {
+        if purpose == Purpose::Text && !text_enabled() {
+            continue;
+        }
+        for (to, cancelled) in [([100.0, 100.0], false), ([101.0, 100.5], true)] {
+            let mut state =
+                unified_state(aim(Mode::Area, [100.0, 100.0]), sample_bar(purpose, true));
+            assert_eq!(drag_area(&mut state, [100.0, 100.0], to, cancelled), None);
+            assert!(!state.lifecycle.is_picked());
+            assert!(state.aim().unwrap().drag.is_none());
+        }
+    }
+    let mut record = unified_state(
+        aim(Mode::Area, [100.0, 100.0]),
+        sample_bar(Purpose::Record, true),
+    );
+    record.unified.as_mut().unwrap().purpose = Purpose::Shot;
+    assert_eq!(
+        drag_area(&mut record, [100.0, 100.0], [101.0, 100.5], false),
+        Some(CaptureTarget::Area { rect: tiny })
+    );
+    let mut record = unified_state(
+        aim(Mode::Area, [100.0, 100.0]),
+        sample_bar(Purpose::Record, true),
+    );
+    assert_eq!(
+        drag_area(&mut record, [958.0, 598.0], [959.0, 599.0], false),
+        Some(CaptureTarget::Area {
+            rect: [924.0, 564.0, 36.0, 36.0]
+        })
+    );
+}
 
 #[test]
 fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
@@ -29,7 +189,7 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
     assert_eq!(s.badge.text, "120, 80");
     assert_eq!(s.aim().unwrap().pointer, Some([120.0, 80.0]));
     assert_eq!(
-        s.aim().unwrap().shortcut(),
+        s.aim().unwrap().shortcut(s.purpose()),
         Some(CaptureTarget::Display {
             at: [-1680.0, -40.0]
         })
@@ -38,7 +198,7 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
     s.dragged(Phase::Move, [320.0, 180.0], false, &mut tx);
     assert_eq!(s.badge.text, "200 × 100");
     assert_eq!(
-        s.aim().unwrap().target(),
+        s.aim().unwrap().target(s.purpose()),
         Some(CaptureTarget::Area {
             rect: [-1680.0, -40.0, 400.0, 200.0]
         })
@@ -51,7 +211,7 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
 fn cursor_badges_follow_the_capture_purpose_while_aiming_and_dragging() {
     for (purpose, label, drag) in [
         (Purpose::Shot, "120, 80", "200 × 100"),
-        (Purpose::Record, "Record · 120, 80", "200 × 100"),
+        (Purpose::Record, "120, 80", "200 × 100"),
         (Purpose::Text, "OCR", "OCR"),
     ] {
         if purpose == Purpose::Text && !text_enabled() {
@@ -61,15 +221,48 @@ fn cursor_badges_follow_the_capture_purpose_while_aiming_and_dragging() {
             let mut bar = sample_bar(purpose, true);
             bar.controls.cursor_info = cursor_info;
             let mut s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
-            let visible = cursor_info || purpose == Purpose::Text;
+            // Aiming an Area, the Text reticle carries its own "OCR" tag, so
+            // its floating badge stays hidden until the drag fades the reticle.
+            let aiming = (cursor_info && purpose != Purpose::Text).then_some(label);
             assert_eq!(
                 s.scene.badge.as_ref().map(|b| b.text.as_str()),
-                visible.then_some(label)
+                aiming,
+                "{purpose:?} cursor_info={cursor_info}"
             );
             let mut tx = Tx::default();
             s.dragged(Phase::Down, [120.0, 80.0], false, &mut tx);
+            if purpose == Purpose::Text {
+                // Pressing down fades the reticle immediately, so the floating
+                // "OCR" badge takes over before the pointer even moves.
+                assert_eq!(s.scene.badge.as_ref().map(|b| b.text.as_str()), Some("OCR"));
+            }
             s.dragged(Phase::Move, [320.0, 180.0], false, &mut tx);
+            assert_eq!(
+                s.scene.badge.as_ref().map(|b| b.text.as_str()),
+                Some(drag),
+                "{purpose:?} dragging"
+            );
             assert_eq!(s.badge.text, drag);
+        }
+    }
+    if text_enabled() {
+        // Away from the Area reticle (Window and Screen use the pointer disc,
+        // which carries no text) Text keeps its floating "OCR" badge, whatever
+        // cursor info says.
+        for (mode, pointer) in [
+            (Mode::Window, [500.0, 300.0]),
+            (Mode::Screen, [640.0, 380.0]),
+        ] {
+            for cursor_info in [false, true] {
+                let mut bar = sample_bar(Purpose::Text, true);
+                bar.controls.cursor_info = cursor_info;
+                let s = unified_state(aim(mode, pointer), bar);
+                assert_eq!(
+                    s.scene.badge.as_ref().map(|b| b.text.as_str()),
+                    Some("OCR"),
+                    "{mode:?} cursor_info={cursor_info}"
+                );
+            }
         }
     }
 }
@@ -93,9 +286,12 @@ fn cursor_flips_at_every_corner_and_hides_over_controls() {
     s.unified.as_mut().unwrap().over = true;
     assert!(runtime(s, false).presented("badge").is_none());
     if text_enabled() {
+        // Text's Area reticle carries its own "OCR" tag, so aiming shows no
+        // floating badge, over the controls or not.
         let mut bar = sample_bar(Purpose::Text, true);
         bar.over = true;
         let s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
+        assert!(s.scene.badge.is_none());
         assert!(runtime(s, false).presented("badge").is_none());
     }
 }
@@ -190,7 +386,7 @@ fn none_unmounts_the_entire_toolbar_and_keeps_window_picking() {
         assert!(rt.presented(key).is_none(), "{key}");
     }
     assert!(matches!(
-        rt.state.aim().unwrap().shortcut(),
+        rt.state.aim().unwrap().shortcut(rt.state.purpose()),
         Some(CaptureTarget::Window { .. })
     ));
     rt.state
@@ -242,7 +438,7 @@ fn direct_picker_hides_the_toolbar_without_hit_regions() {
 }
 
 /// Additional stills for the existing HEX_UNIFIED_PICKER_SNAPS fixture.
-pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Bar); 3] {
+pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Bar); 5] {
     let mut bottom = sample_bar(Purpose::Record, true);
     bottom.options_open = true;
     bottom.controls.position = ScreenshotToolbar::Bottom;
@@ -254,8 +450,14 @@ pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Ba
     let mut center = sample_bar(Purpose::Shot, true);
     center.controls.cursor_info = true;
     center.controls.position = ScreenshotToolbar::Center;
+    let mut record = sample_bar(Purpose::Record, true);
+    record.controls.cursor_info = true;
+    let mut reverse = aim(Mode::Area, [474.0, 295.0]);
+    reverse.drag = Some([480.0, 300.0]);
     [
+        ("record-reverse", reverse, sample_bar(Purpose::Record, true)),
         ("record-bottom", aim(Mode::Area, [200.0, 150.0]), bottom),
+        ("area-record", aim(Mode::Area, [480.0, 300.0]), record),
         ("cursor-none", aim(Mode::Area, [949.0, 590.0]), cursor),
         ("cursor-center", aim(Mode::Area, [200.0, 150.0]), center),
     ]

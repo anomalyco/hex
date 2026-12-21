@@ -1,104 +1,204 @@
 use std::io::Read;
-use std::path::PathBuf;
 
-use super::{PANEL, Panel, archive};
+use super::{Action, CaptureKey, PANEL, Panel, Shot, archive, recordings, removal};
 use crate::desktop::{file_dialog, i18n::tr};
 use crate::rune_ui::{screenshot_pin, screenshot_thumbnail};
 use crate::screenshots::save;
 
-pub(super) enum Action {
-    Copy,
-    Annotate,
-    Pin,
-    Save(PathBuf),
-    Remove,
+const MAX_STILL_BYTES: u64 = 256 * 1024 * 1024;
+
+fn history_on() -> bool {
+    crate::labs::screenshots() && crate::app_settings::screenshot_settings().history_enabled
+}
+
+fn read_still(shot: &Shot) -> Option<Vec<u8>> {
+    if shot.is_recording() {
+        return None;
+    }
+    let file = std::fs::File::open(&shot.original).ok()?;
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_STILL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_STILL_BYTES
+        || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(b"\xff\xd8\xff"))
+    {
+        return None;
+    }
+    Some(bytes)
 }
 
 impl Action {
-    /// A successful handoff closes history. Copy and Save As leave it open.
-    pub(super) fn run(self, id: u64) -> Option<&'static str> {
-        if !crate::labs::screenshots()
-            || !crate::app_settings::screenshot_settings().history_enabled
-        {
+    /// Worker-only operation after re-resolving the exact snapshot identity.
+    /// None closes history after a successful handoff; Some keeps it open with
+    /// a localized outcome.
+    pub(super) fn run(self, shot: Shot) -> Option<&'static str> {
+        if !history_on() {
             return Some(tr("Screenshot history is off"));
         }
-        if matches!(self, Self::Remove) {
-            return Some(if archive::remove(id).is_ok() {
-                tr("Removed")
+        let target = shot.identity();
+        if removal::hidden(&target) {
+            return Some(if matches!(&self, Self::Remove) {
+                tr("Removed from history")
             } else {
-                tr("Couldn't remove screenshot")
+                tr("Couldn't open")
             });
         }
-        let Some(path) = archive::original(id) else {
-            return Some(tr("Couldn't open"));
+        let Some(live) = archive::resolve(&target).filter(|row| row.matches(&target)) else {
+            return Some(if matches!(&self, Self::Remove) {
+                tr("Couldn't remove screenshot")
+            } else {
+                tr("Couldn't open")
+            });
         };
-        if matches!(self, Self::Pin) {
-            screenshot_pin::open(path);
-            return None;
-        }
-        let Ok(file) = std::fs::File::open(path) else {
-            return Some(tr("Couldn't open"));
-        };
-        const MAX_BYTES: u64 = 256 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
-            || bytes.len() as u64 > MAX_BYTES
-            || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(b"\xff\xd8\xff"))
-        {
-            return Some(tr("Couldn't open"));
-        }
-        if !crate::labs::screenshots()
-            || !crate::app_settings::screenshot_settings().history_enabled
-        {
-            return Some(tr("Screenshot history is off"));
-        }
         match self {
-            // A private archive URL must never reach the pasteboard.
-            Self::Copy => Some(if save::copy(&bytes, None).is_ok() {
-                tr("Copied")
-            } else {
-                tr("Couldn't copy")
-            }),
-            Self::Save(path) => Some(if save::write_to(&path, &bytes).is_ok() {
-                tr("Saved")
-            } else {
-                tr("Couldn't save")
-            }),
-            Self::Annotate => screenshot_thumbnail::editor::open_markup(&bytes)
-                .err()
-                .map(|_| tr("Couldn't open")),
-            Self::Pin | Self::Remove => unreachable!(),
+            Self::Remove => {
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                Some(if removal::schedule(live.identity()) {
+                    tr("Removed from history")
+                } else {
+                    tr("Couldn't remove screenshot")
+                })
+            }
+            Self::Reveal => {
+                if !live.is_recording() {
+                    return Some(tr("Couldn't open"));
+                }
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                crate::meeting::reveal(&live.original);
+                Some(tr("Reveal"))
+            }
+            Self::EditRecording => {
+                if !live.is_recording() {
+                    return Some(tr("Couldn't open"));
+                }
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                if recordings::edit(&live) {
+                    None
+                } else {
+                    Some(tr("Couldn't open"))
+                }
+            }
+            Self::Pin => {
+                let CaptureKey::Screenshot(id) = live.key else {
+                    return Some(tr("Couldn't open"));
+                };
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                match screenshot_pin::toggle_history(id, live.original.clone(), super::refresh_pins)
+                {
+                    Some(true) => Some(tr("Pin to screen")),
+                    Some(false) => Some(tr("Unpin")),
+                    None => Some(tr("Couldn't open")),
+                }
+            }
+            Self::Copy => {
+                if live.is_recording() {
+                    if !live.original.is_file() {
+                        return Some(tr("Couldn't copy"));
+                    }
+                    if !history_on() {
+                        return Some(tr("Screenshot history is off"));
+                    }
+                    Some(if save::copy_saved(&live.original, true).is_ok() {
+                        tr("Movie copied")
+                    } else {
+                        tr("Couldn't copy")
+                    })
+                } else {
+                    let Some(bytes) = read_still(&live) else {
+                        return Some(tr("Couldn't open"));
+                    };
+                    if !history_on() {
+                        return Some(tr("Screenshot history is off"));
+                    }
+                    // A private archive URL must never reach the pasteboard.
+                    Some(if save::copy(&bytes, None).is_ok() {
+                        tr("Copied")
+                    } else {
+                        tr("Couldn't copy")
+                    })
+                }
+            }
+            Self::Save(path) => {
+                if live.is_recording() {
+                    return Some(tr("Couldn't save"));
+                }
+                let Some(bytes) = read_still(&live) else {
+                    return Some(tr("Couldn't open"));
+                };
+                if path == live.original {
+                    return Some(tr("Couldn't save"));
+                }
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                Some(if save::write_to(&path, &bytes).is_ok() {
+                    tr("Saved")
+                } else {
+                    tr("Couldn't save")
+                })
+            }
+            Self::Annotate => {
+                let Some(bytes) = read_still(&live) else {
+                    return Some(tr("Couldn't open"));
+                };
+                if !history_on() {
+                    return Some(tr("Screenshot history is off"));
+                }
+                screenshot_thumbnail::editor::open_markup(&bytes)
+                    .err()
+                    .map(|_| tr("Couldn't open"))
+            }
         }
     }
 }
 
 impl Panel {
     pub(super) fn dispatch(&mut self, action: Action) {
-        let Some(id) = self.selected().map(|shot| shot.id) else {
-            return;
-        };
-        if self.busy || self.saving.is_some() || self.confirm != matches!(action, Action::Remove) {
+        if self.blocked() {
             return;
         }
-        self.confirm = false;
+        let Some(shot) = self.selected().cloned() else {
+            return;
+        };
+        let target = shot.identity();
+        let compatible = match &action {
+            Action::Copy | Action::Remove => true,
+            Action::Annotate | Action::Pin | Action::Save(_) => !shot.is_recording(),
+            Action::EditRecording | Action::Reveal => shot.is_recording(),
+        };
+        if !compatible || removal::hidden(&target) {
+            return;
+        }
         self.note = None;
         self.busy = self
             .actions
             .as_ref()
-            .is_some_and(|queue| queue.try_send((id, action)).is_ok());
+            .is_some_and(|queue| queue.try_send((shot, action)).is_ok());
         if !self.busy {
             self.note = Some(tr("Couldn't open"));
         }
     }
 
     pub(super) fn save_as(&mut self) {
-        if self.busy || self.confirm || self.saving.is_some() {
+        if self.blocked() {
             return;
         }
-        let (Some(shot), Some(handle)) = (self.selected(), PANEL.get()) else {
+        let (Some(shot), Some(handle)) = (self.selected().cloned(), PANEL.get()) else {
             return;
         };
-        let id = shot.id;
+        if shot.is_recording() {
+            return;
+        }
         let extensions: &'static [&'static str] =
             match shot.original.extension().and_then(|e| e.to_str()) {
                 Some("jpg" | "jpeg") => &["jpg", "jpeg"],
@@ -122,24 +222,29 @@ impl Panel {
             },
         };
         let epoch = self.epoch;
+        let target = shot.identity();
+        let identity = target.clone();
         self.saving = Some((
-            id,
+            target,
             file_dialog::open_over_overlays(dialog, move || {
-                handle.update(move |s, _| {
+                let identity = identity.clone();
+                handle.app.update(move |s, _| {
                     if s.epoch != epoch {
                         return;
                     }
-                    let Some((pending_id, pending)) = &s.saving else {
+                    let Some((pending, dialog)) = &s.saving else {
                         return;
                     };
-                    if *pending_id != id {
+                    if pending != &identity {
                         return;
                     }
-                    let Some(answer) = pending.poll() else { return };
+                    let Some(answer) = dialog.poll() else { return };
                     s.saving = None;
-                    handle.request_keys();
+                    handle.window.focus();
                     match answer {
-                        Ok(Some(path)) if s.selected().is_some_and(|shot| shot.id == id) => {
+                        Ok(Some(path))
+                            if s.selected().is_some_and(|shot| shot.matches(&identity)) =>
+                        {
                             s.dispatch(Action::Save(path));
                         }
                         Err(_) => s.note = Some(tr("Couldn't save")),
@@ -148,5 +253,119 @@ impl Panel {
                 });
             }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rune_ui::screenshot_history::model::{CaptureKey, Command, Listing};
+    use std::path::PathBuf;
+    use std::sync::mpsc::sync_channel;
+
+    fn still(id: u64) -> Shot {
+        Shot {
+            key: CaptureKey::Screenshot(id),
+            at_ms: 1_795_262_400_000 + id,
+            original: PathBuf::from(format!("{id}.png")),
+            thumbnail: PathBuf::from(format!("{id}-preview.png")),
+            duration_ms: 0,
+            has_audio: false,
+            file: None,
+        }
+    }
+
+    fn recording(id: u64) -> Shot {
+        Shot {
+            key: CaptureKey::Recording(id),
+            at_ms: 1_795_262_400_000 + id,
+            original: PathBuf::from(format!("{id}.mp4")),
+            thumbnail: PathBuf::from(format!("{id}-preview.png")),
+            duration_ms: 4_200,
+            has_audio: true,
+            file: None,
+        }
+    }
+
+    fn panel(rows: Vec<Shot>) -> Panel {
+        let mut s = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        assert!(s.replace(0, Listing::Ready(rows)));
+        s
+    }
+
+    #[test]
+    fn remove_dispatches_immediately_for_matching_identity_and_blocks_while_busy() {
+        let mut s = panel(vec![still(2), still(1)]);
+        let (send, receive) = sync_channel(2);
+        s.actions = Some(send);
+        let target = s.rows[0].identity();
+        let missing = still(99).identity();
+
+        s.command(&missing, Command::Remove, &mut rune::Tx::default());
+        assert!(receive.try_recv().is_err());
+        assert!(!s.busy);
+
+        let shot = s.rows[0].clone();
+        s.command(&target, Command::Remove, &mut rune::Tx::default());
+        assert_eq!(receive.try_recv().unwrap(), (shot, Action::Remove));
+        assert!(s.busy);
+
+        s.dispatch(Action::Copy);
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn typed_actions_reject_the_other_media_kind_and_open_menus() {
+        let mut s = panel(vec![recording(1)]);
+        let (send, receive) = sync_channel(2);
+        s.actions = Some(send);
+        s.dispatch(Action::Annotate);
+        s.dispatch(Action::Pin);
+        s.dispatch(Action::Save(PathBuf::from("out.png")));
+        assert!(receive.try_recv().is_err());
+        assert!(!s.busy);
+
+        s.menu = Some(CaptureKey::Recording(1));
+        s.dispatch(Action::Copy);
+        s.dispatch(Action::Reveal);
+        assert!(receive.try_recv().is_err());
+        assert!(!s.busy);
+        s.menu = None;
+
+        s.dispatch(Action::Reveal);
+        assert_eq!(
+            receive.try_recv().unwrap(),
+            (s.rows[0].clone(), Action::Reveal)
+        );
+        assert!(s.busy);
+
+        let mut stills = panel(vec![still(1)]);
+        let (still_send, still_receive) = sync_channel(1);
+        stills.actions = Some(still_send);
+        stills.dispatch(Action::EditRecording);
+        stills.dispatch(Action::Reveal);
+        assert!(still_receive.try_recv().is_err());
+        assert!(!stills.busy);
+    }
+
+    #[test]
+    fn save_as_never_opens_for_recordings_or_blocked_panels() {
+        let mut s = panel(vec![recording(1)]);
+        s.save_as();
+        assert!(s.saving.is_none());
+
+        let mut stills = panel(vec![still(1)]);
+        let (send, _receive) = sync_channel(1);
+        stills.actions = Some(send);
+        stills.busy = true;
+        stills.save_as();
+        assert!(stills.saving.is_none());
+        stills.busy = false;
+        stills.menu = Some(CaptureKey::Screenshot(1));
+        stills.save_as();
+        assert!(stills.saving.is_none());
     }
 }
