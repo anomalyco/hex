@@ -5,31 +5,18 @@ use rune::{Cursor, El, Icon, Tx, el, icon, row, text};
 use rune_theme_opencode::icons;
 
 use super::super::{CardKey, Cards, Entry, files};
-use super::{delete_label, edit_label, menu};
+use super::{delete_label, edit_label, glyphs, menu};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 
 const TARGET: f32 = METRICS.row_h;
 const COPY_W: f32 = 4. * rune::tok::space::S6;
-const SCISSORS_SIZE: f32 = 18.;
 const CORNER: f32 = CAPSULE.row_gap;
-pub(super) const DISMISS_RIGHT: f32 = CORNER + (TARGET + CAPSULE.close) * 0.5;
+pub(super) const DELETE_INSET: f32 = CORNER + (TARGET - CAPSULE.row_h) * 0.5;
 const HELP_DELAY: f64 = 0.8;
 
-static PIN: Icon = Icon {
-    name: "hex-pin",
-    view: 16.,
-    body: r#"<path d="M9 1.5 14.5 7M10 2.5 6 6.5 3.5 6 2 7.5 8.5 14 10 12.5 9.5 10 13.5 6M5.25 10.75 1.5 14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-static SCISSORS: Icon = Icon {
-    name: "hex-video-scissors",
-    view: 16.,
-    body: r#"<path d="M5.5 4.5a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 1 1 4.2 0ZM5.5 11.5a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 1 1 4.2 0ZM5 5.9l9.6 6.2M5 10.1l9.6-6.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>"#,
-};
-
 enum Face {
-    Corner(&'static Icon),
+    Corner(&'static Icon, f32),
     Edit { recording: bool },
     Trash,
 }
@@ -46,7 +33,22 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
             .key(format!("card-{id}-{key}"))
             .on_press(move |s: &mut Cards, tx: &mut Tx| s.act(id, kind, tx))
     };
-    let mut layer = el()
+    let top_right = if recording {
+        action(
+            "play",
+            tr("Play"),
+            Face::Corner(&glyphs::PLAY, glyphs::PLAY_SIZE),
+            CardKey::Play,
+        )
+    } else {
+        action(
+            "pin",
+            tr("Pin to screen"),
+            Face::Corner(&glyphs::PIN, glyphs::PIN_SIZE),
+            CardKey::Pin,
+        )
+    };
+    let layer = el()
         .key(format!("actions-{id}"))
         .absolute(0., 0.)
         .size(w, h)
@@ -54,19 +56,13 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
             action(
                 "dismiss",
                 tr("Dismiss"),
-                Face::Corner(&icons::CLOSE),
+                Face::Corner(&glyphs::DISMISS, glyphs::DISMISS_SIZE),
                 CardKey::Close,
             )
             .help_above()
             .absolute(CORNER, CORNER),
-        );
-    if !recording {
-        layer = layer.child(
-            action("pin", tr("Pin to screen"), Face::Corner(&PIN), CardKey::Pin)
-                .help_above()
-                .absolute(right, CORNER),
-        );
-    }
+        )
+        .child(top_right.help_above().absolute(right, CORNER));
     let copied = card
         .note
         .as_ref()
@@ -75,17 +71,21 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
         action(
             "reveal",
             tr("Show in Finder"),
-            Face::Corner(&icons::FOLDER),
+            Face::Corner(&glyphs::FOLDER, glyphs::FOLDER_SIZE),
             CardKey::Reveal,
         )
     } else {
-        icon_target(p, tr("More"), Face::Corner(&icons::OUTLINE_DOTS))
-            .key(format!("card-more-{id}"))
-            .has_popup(rune::HasPopup::Menu)
-            .on_press(move |s: &mut Cards, tx: &mut Tx| {
-                s.menu = Some(id);
-                menu::more(id, tx);
-            })
+        icon_target(
+            p,
+            tr("More"),
+            Face::Corner(&icons::OUTLINE_DOTS, CAPSULE.icon),
+        )
+        .key(format!("card-more-{id}"))
+        .has_popup(rune::HasPopup::Menu)
+        .on_press(move |s: &mut Cards, tx: &mut Tx| {
+            s.menu = Some(id);
+            menu::more(id, tx);
+        })
     };
     layer
         .child(
@@ -131,6 +131,12 @@ fn target(p: Paint, label: &'static str, width: f32, face: El) -> El {
         .child(face.a11y_hidden())
 }
 
+pub(super) fn dark_face(p: Paint, face: El) -> El {
+    let dark = rune_theme_opencode::kit(true);
+    face.fill(dark.alpha(dark.c.layer_01, 0.82))
+        .border(p.hair, dark.light(0.16))
+}
+
 // White controls share a quiet shadow regardless of the desktop appearance.
 fn soft_shadow(mut face: El) -> El {
     let k = rune_theme_opencode::kit(false);
@@ -142,25 +148,28 @@ fn soft_shadow(mut face: El) -> El {
 }
 
 fn icon_target(p: Paint, label: &'static str, style: Face) -> El {
-    let k = p.k;
     let (glyph, size, side) = match style {
-        Face::Corner(glyph) => (glyph, CAPSULE.icon, CAPSULE.close),
-        Face::Edit { recording: true } => (&SCISSORS, SCISSORS_SIZE, CAPSULE.row_h),
-        Face::Edit { recording: false } => (&icons::PENCIL_LINE, CAPSULE.icon, CAPSULE.row_h),
-        Face::Trash => (&icons::TRASH, CAPSULE.icon, CAPSULE.row_h),
+        Face::Corner(glyph, size) => (glyph, size, CAPSULE.close),
+        Face::Edit { recording: true } => (&glyphs::SCISSORS, glyphs::SCISSORS_SIZE, CAPSULE.row_h),
+        Face::Edit { recording: false } => (&glyphs::PENCIL, glyphs::PENCIL_SIZE, CAPSULE.row_h),
+        Face::Trash => (&glyphs::TRASH, glyphs::TRASH_SIZE, CAPSULE.row_h),
     };
     let face = el().size(side, side).radius(side * 0.5).center();
-    let face = if matches!(style, Face::Trash) {
-        face.fill(k.alpha(k.c.black, 0.44))
-            .border(p.hair, k.light(0.24))
-            .group_fill(k.c.black)
-            .child(icon(glyph, size).color(k.c.white))
-    } else {
-        let face = face
-            .fill(k.alpha(k.c.white, 0.94))
-            .group_fill(k.c.white)
-            .child(icon(glyph, size).color(k.c.black));
-        soft_shadow(face)
+    let face = match style {
+        Face::Corner(..) | Face::Trash => {
+            let dark = rune_theme_opencode::kit(true);
+            dark_face(p, face)
+                .group_fill(dark.c.layer_03)
+                .child(icon(glyph, size).color(dark.c.text_base))
+        }
+        Face::Edit { .. } => {
+            let k = p.k;
+            let face = face
+                .fill(k.alpha(k.c.white, 0.94))
+                .group_fill(k.c.white)
+                .child(icon(glyph, size).color(k.c.black));
+            soft_shadow(face)
+        }
     };
     target(p, label, TARGET, face)
         .help(label)
@@ -170,10 +179,10 @@ fn icon_target(p: Paint, label: &'static str, style: Face) -> El {
 fn copy_target(p: Paint, copied: bool) -> El {
     // The pill stays white over both light and dark captures.
     let k = rune_theme_opencode::kit(false);
-    let (label, glyph, ink) = if copied {
-        (tr("Copied"), &icons::CHECK, k.c.success.fg)
+    let (label, glyph, size, ink) = if copied {
+        (tr("Copied"), &icons::CHECK, CAPSULE.icon, k.c.success.fg)
     } else {
-        (tr("Copy"), &icons::COPY, k.c.text_base)
+        (tr("Copy"), &glyphs::COPY, glyphs::COPY_SIZE, k.c.text_base)
     };
     let face = row()
         .size(COPY_W, CAPSULE.header_h)
@@ -182,7 +191,7 @@ fn copy_target(p: Paint, copied: bool) -> El {
         .gap(CAPSULE.icon_gap)
         .fill(k.c.white)
         .group_fill(k.c.bg_base)
-        .child(icon(glyph, CAPSULE.icon).color(ink))
+        .child(icon(glyph, size).color(ink))
         .child(
             text(label)
                 .font(p.strong())

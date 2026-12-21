@@ -249,6 +249,8 @@ pub(crate) enum CardKey {
     Edit,
     /// Right-click: Open in Preview (macOS) or the default viewer.
     Preview,
+    /// Recording only: open the movie in the default player.
+    Play,
     Pin,
     /// ⌘W or Escape.
     Close,
@@ -530,6 +532,8 @@ impl Cards {
         match key {
             CardKey::Edit => self.open(id, tx),
             CardKey::Preview => files::open_in_preview(path),
+            CardKey::Play if recording => files::open_in_player(path),
+            CardKey::Play => {}
             CardKey::Close | CardKey::Keep => self.close(id, tx),
             CardKey::Copy => files::copy(
                 path,
