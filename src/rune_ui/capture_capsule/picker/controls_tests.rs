@@ -211,7 +211,7 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
 fn cursor_badges_follow_the_capture_purpose_while_aiming_and_dragging() {
     for (purpose, label, drag) in [
         (Purpose::Shot, "120, 80", "200 × 100"),
-        (Purpose::Record, "Record · 120, 80", "200 × 100"),
+        (Purpose::Record, "120, 80", "200 × 100"),
         (Purpose::Text, "OCR", "OCR"),
     ] {
         if purpose == Purpose::Text && !text_enabled() {

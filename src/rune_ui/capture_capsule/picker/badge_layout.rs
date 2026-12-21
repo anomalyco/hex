@@ -28,12 +28,9 @@ impl BadgeLayout {
             Anchor, BADGE_MARGIN, Badge, place_badge,
             unified::{Purpose, READOUT_GAP, READOUT_H, READOUT_PX, readout_style},
         };
-        use crate::desktop::i18n::tr;
-
         let (px, py) = (x.round() as i32, y.round() as i32);
         let label = match purpose {
-            Purpose::Shot => format!("{px}, {py}"),
-            Purpose::Record => format!("{} · {px}, {py}", tr("Record")),
+            Purpose::Shot | Purpose::Record => format!("{px}, {py}"),
             Purpose::Text => "OCR".into(),
         };
         let max = (size[0] - 2.0 * (BADGE_MARGIN + READOUT_PX)).max(0.0);

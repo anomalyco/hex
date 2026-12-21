@@ -51,10 +51,11 @@ pub(super) fn flip_for_edge(
     }
 }
 
-/// Unified capture Area-mode reticle: a continuous 18 × 18 pt crossing over a
-/// 7 pt center disc, with an isolated dark halo so the crossing never
-/// double-darkens, plus bottom-right micro-cues for Recording and OCR (flipped
-/// inward at display edges via `flip = [flip_x, flip_y]`).
+/// Unified capture Area-mode reticle: continuous 18 × 18 pt dark crossing bars
+/// over an isolated translucent white halo (so the crossing never
+/// double-brightens) and a dark behind-arms 7 pt center disc, plus bottom-right
+/// micro-cues for Recording and OCR (flipped inward at display edges via
+/// `flip = [flip_x, flip_y]`).
 pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -> El {
     let k = p.k;
     // On a 1× display the cross moves half a point onto the pointer's own pixel.
@@ -72,7 +73,7 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
         cy + RECORD_DOT_OFFSET - RECORD_DOT * 0.5
     };
 
-    // Layer 2: isolated halo container holding opaque black twins so the
+    // Layer 2: isolated halo container holding opaque white twins so the
     // crossing bars and record dot halo composite at one uniform opacity.
     let mut halo = el()
         .key("reticle-halo")
@@ -83,19 +84,19 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
         .child(
             el().absolute(cx - ARM - p.hair, cy - ARM_W * 0.5 - p.hair)
                 .size(2.0 * ARM + 2.0 * p.hair, ARM_W + 2.0 * p.hair)
-                .fill(k.c.black),
+                .fill(k.c.white),
         )
         .child(
             el().absolute(cx - ARM_W * 0.5 - p.hair, cy - ARM - p.hair)
                 .size(ARM_W + 2.0 * p.hair, 2.0 * ARM + 2.0 * p.hair)
-                .fill(k.c.black),
+                .fill(k.c.white),
         );
     if purpose == Purpose::Record {
         halo = halo.child(
             el().absolute(dot_x - p.hair, dot_y - p.hair)
                 .size(RECORD_DOT + 2.0 * p.hair, RECORD_DOT + 2.0 * p.hair)
                 .radius(RECORD_DOT * 0.5 + p.hair)
-                .fill(k.c.black),
+                .fill(k.c.white),
         );
     }
 
@@ -126,18 +127,18 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
                 .radius(CENTER_DISC * 0.5)
                 .fill(k.alpha(k.c.black, CENTER_OPACITY)),
         )
-        // Layer 2: front isolated halo container.
+        // Layer 2: isolated translucent white halo container.
         .child(halo)
-        // Layer 3: continuous crossing white arms.
+        // Layer 3: continuous crossing black arms.
         .child(
             el().absolute(cx - ARM, cy - ARM_W * 0.5)
                 .size(2.0 * ARM, ARM_W)
-                .fill(k.c.white),
+                .fill(k.c.black),
         )
         .child(
             el().absolute(cx - ARM_W * 0.5, cy - ARM)
                 .size(ARM_W, 2.0 * ARM)
-                .fill(k.c.white),
+                .fill(k.c.black),
         );
 
     // Layer 4: per-purpose micro-cues (bottom-right by default, flipped at edges).
