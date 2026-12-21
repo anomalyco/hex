@@ -2258,6 +2258,36 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_s_tabs_are_queried_by_its_canonical_id() {
+        use std::sync::Mutex;
+        static QUERIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn recorded(bundle_id: &str) -> Result<ContextSnapshot> {
+            QUERIED.lock().unwrap().push(bundle_id.to_string());
+            Ok(banshee_tab())
+        }
+        // Windows names the browser holding the microphone by its executable.
+        let chrome = ActiveMicrophoneApplication {
+            pid: 3,
+            bundle_id: "chrome.exe".into(),
+            name: "Google Chrome".into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut watch = BrowserWatch::new(recorded);
+        while watch.context(Some(&chrome), |_| false) == ContextSnapshot::default() {
+            assert!(Instant::now() < deadline, "the tab query never answered");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut watch = BrowserWatch::new(recorded);
+        while watch.recording_context(&chrome) == ContextSnapshot::default() {
+            assert!(Instant::now() < deadline, "the tab query never answered");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let queried = QUERIED.lock().unwrap();
+        assert!(!queried.is_empty());
+        assert!(queried.iter().all(|bundle| bundle == "com.google.Chrome"));
+    }
+
+    #[test]
     fn a_reset_drops_the_answer_in_flight_without_starting_a_second_query() {
         use std::sync::atomic::AtomicUsize;
         static QUERIES: AtomicUsize = AtomicUsize::new(0);
