@@ -181,7 +181,9 @@ fn pointer<S: SetupHost>(host: &mut S, d: &mut rune::Drag, tx: &mut Tx) {
             && area[3] >= MIN_SELECTION_SIDE
             && area != frame
         {
-            state.released = Some(area);
+            let timeout = std::time::Duration::from_secs(1);
+            state.released = Some((area, tx.clock() + timeout.as_secs_f64()));
+            tx.wake_after(timeout);
             host.dispatch(HudAction::Area(area), tx);
         }
     }
@@ -196,6 +198,7 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
     let [left, top, width, height] = hud.selection.display.frame;
     let preview = state
         .released
+        .map(|(area, _)| area)
         .or_else(|| state.drag.and_then(|drag| drag.preview))
         .filter(|_| setup);
     let empty = setup && hud.selection.is_empty_area();

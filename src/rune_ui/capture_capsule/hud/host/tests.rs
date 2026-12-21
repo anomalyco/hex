@@ -148,26 +148,38 @@ fn release_keeps_the_drawn_frame_until_the_controller_commits() {
             .unwrap()
             .rect
     };
-    for step in 0..4 {
-        match step {
-            0 => {}
-            1 => rt.pointer_up(100.0, 80.0),
-            _ => {
-                if step == 3 {
-                    hud.selection.frame = [-860.0, 180.0, 380.0, 270.0];
-                }
-                // An unrelated publication can beat the action to the UI.
-                rt.update(|host, tx| {
-                    host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
-                });
-            }
-        }
+    let check = |rt: &mut Runtime<Host>, committed: bool| {
         rt.frame(0.0);
-        assert_eq!(outline(&rt), [100.0, 80.0, 380.0, 270.0]);
+        assert_eq!(outline(rt), [100.0, 80.0, 380.0, 270.0]);
         assert!(rt.find("hud-prompt").is_none());
-        assert_eq!(rt.find("hud-record").is_some(), step == 3);
-        assert_eq!(rt.find("hud-width").is_some(), step == 3);
-    }
+        assert_eq!(rt.find("hud-record").is_some(), committed);
+        assert_eq!(rt.find("hud-width").is_some(), committed);
+    };
+    check(&mut rt, false);
+    rt.pointer_up(100.0, 80.0);
+    check(&mut rt, false);
+    // An unrelated publication can beat the action to the UI.
+    rt.update(|host, tx| {
+        host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
+    });
+    check(&mut rt, false);
+    hud.selection.frame = [-860.0, 180.0, 380.0, 270.0];
+    rt.update(|host, tx| {
+        host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
+    });
+    check(&mut rt, true);
+}
+
+#[test]
+fn rejected_area_change_can_be_cancelled_or_expire() {
+    let mut state = SetupState::default();
+    state.released = Some(([10.0, 10.0, 150.0, 100.0], 2.0));
+    assert!(state.cancel());
+    assert!(!state.dragging());
+    state.released = Some(([10.0, 10.0, 150.0, 100.0], 2.0));
+    assert!(!state.expire_release(1.9));
+    assert!(state.expire_release(2.0));
+    assert!(!state.dragging());
 }
 
 #[test]

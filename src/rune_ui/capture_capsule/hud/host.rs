@@ -428,6 +428,12 @@ impl Host {
         let reduced = self.reduced.get();
         let host_ns = self.host_ns();
         let mut dirty = self.setup.tooltip.poll(tx.clock());
+        if self.setup.expire_release(tx.clock()) {
+            tx.instant();
+            dirty = true;
+        } else if let Some((_, deadline)) = self.setup.released {
+            tx.wake_after(std::time::Duration::from_secs_f64(deadline - tx.clock()));
+        }
         dirty |= live::poll(self, &hud, host_ns, reduced, tx);
         dirty |= self.drawing.expire(host_ns, tx);
         #[cfg(all(target_os = "macos", hex_capture))]

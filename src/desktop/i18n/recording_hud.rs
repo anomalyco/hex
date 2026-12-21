@@ -91,6 +91,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Faites glisser pour sélectionner la zone à enregistrer"),
+    ("Press Space to select the full screen or Esc to cancel", "Appuyez sur Espace pour sélectionner tout l’écran ou sur Échap pour annuler"),
     ("Recording options", "Options d’enregistrement"),
     ("Video", "Vidéo"),
     ("Video codec", "Codec vidéo"),
@@ -174,6 +176,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Arraste para selecionar a área a gravar"),
+    ("Press Space to select the full screen or Esc to cancel", "Pressione Espaço para selecionar a tela inteira ou Esc para cancelar"),
     ("Recording options", "Opções de gravação"),
     ("Video", "Vídeo"),
     ("Video codec", "Codec de vídeo"),
@@ -257,6 +261,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Выделите мышью область для записи"),
+    ("Press Space to select the full screen or Esc to cancel", "Нажмите пробел, чтобы выбрать весь экран, или Esc для отмены"),
     ("Recording options", "Параметры записи"),
     ("Video", "Видео"),
     ("Video codec", "Видеокодек"),
@@ -340,6 +346,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Húzással jelölje ki a rögzítendő területet"),
+    ("Press Space to select the full screen or Esc to cancel", "A teljes képernyő kijelöléséhez nyomja meg a szóközt, a megszakításhoz az Esc billentyűt"),
     ("Recording options", "Felvételi opciók"),
     ("Video", "Videó"),
     ("Video codec", "Videokodek"),
@@ -423,6 +431,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Kaydedilecek alanı seçmek için sürükleyin"),
+    ("Press Space to select the full screen or Esc to cancel", "Tüm ekranı seçmek için Boşluk, iptal etmek için Esc tuşuna basın"),
     ("Recording options", "Kayıt seçenekleri"),
     ("Video", "Video"),
     ("Video codec", "Video kodeği"),

@@ -46,7 +46,7 @@ pub(crate) struct SetupState {
     pub(super) drag: Option<Drag>,
     // Keep the release frame on screen across intervening meter publications.
     // The controller replaces the original frame asynchronously.
-    pub(super) released: Option<[f32; 4]>,
+    pub(super) released: Option<([f32; 4], f64)>,
     pub(super) fields: [TextEdit; 2],
     /// Call `tooltip.poll(tx.clock())` on wake and redraw when it returns true.
     pub(crate) tooltip: Tooltip,
@@ -71,7 +71,11 @@ impl SetupState {
             self.drag = None;
             self.released = None;
         }
-        if self.released == Some(hud.selection.frame) || !editable(hud) {
+        if self
+            .released
+            .is_some_and(|(area, _)| area == hud.selection.frame)
+            || !editable(hud)
+        {
             self.released = None;
         }
         if hud.phase == HudPhase::Setup {
@@ -106,7 +110,15 @@ impl SetupState {
 
     pub(super) fn cancel(&mut self) -> bool {
         let dragging = self.drag.take().is_some();
-        std::mem::take(&mut self.crop) || dragging
+        let released = self.released.take().is_some();
+        std::mem::take(&mut self.crop) || dragging || released
+    }
+
+    // A rejected area change may leave the controller's snapshot unchanged.
+    pub(super) fn expire_release(&mut self, now: f64) -> bool {
+        self.released
+            .take_if(|(_, deadline)| now >= *deadline)
+            .is_some()
     }
 }
 
