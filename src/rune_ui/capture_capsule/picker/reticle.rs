@@ -8,16 +8,21 @@ use rune::{El, TextStyle, el, text};
 use super::unified::Purpose;
 use crate::rune_ui::controls::Paint;
 
-/// Continuous 18 × 18 pt crosshair span (9 pt each side from center).
-pub(super) const RETICLE: f32 = 18.0;
+/// Reticle bounding box: matches the 20 × 20 pt Screenshot crosshair span so
+/// all three Area modes center on the exact pointer pixel with zero shift.
+pub(super) const RETICLE: f32 = 20.0;
 /// Compact 18 pt pointer disc diameter for Window and Full screen modes.
 pub(super) const POINTER_DISC: f32 = 18.0;
 
+/// 20 pt total crosshair span for Screenshot (`Purpose::Shot`).
+const SHOT_ARM: f32 = 10.0;
+/// 18 pt total crosshair span for OCR (`Purpose::Text`) and Recording (`Purpose::Record`).
 const ARM: f32 = 9.0;
 const ARM_W: f32 = 1.0;
 const CENTER_DISC: f32 = 7.0;
 const CENTER_OPACITY: f32 = 0.3;
 const HALO_OPACITY: f32 = 0.5;
+const OCR_HALO_OPACITY: f32 = 0.75;
 const RECORD_DOT: f32 = 4.5;
 const RECORD_DOT_OFFSET: f32 = 7.0;
 const OCR_TAG_OFFSET: f32 = 4.5;
@@ -51,17 +56,28 @@ pub(super) fn flip_for_edge(
     }
 }
 
-/// Unified capture Area-mode reticle: continuous 18 × 18 pt dark crossing bars
-/// over an isolated translucent white halo (so the crossing never
-/// double-brightens) and a dark behind-arms 7 pt center disc, plus bottom-right
-/// micro-cues for Recording and OCR (flipped inward at display edges via
-/// `flip = [flip_x, flip_y]`).
+/// Unified capture Area-mode reticle: continuous dark crossing bars (20 pt
+/// span for Screenshot, 18 pt span for OCR and Recording) over an isolated
+/// translucent white halo (0.5 opacity for Screenshot and Recording, 0.75 for
+/// OCR, so the crossing never double-brightens) and a white-haloed dark
+/// behind-arms 7 pt center disc, plus bottom-right micro-cues for Recording
+/// and OCR (flipped inward at display edges via `flip = [flip_x, flip_y]`).
 pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -> El {
     let k = p.k;
     // On a 1× display the cross moves half a point onto the pointer's own pixel.
     let nudge = (p.hair - 0.5).max(0.0);
     let cx = RETICLE * 0.5 + nudge;
     let cy = RETICLE * 0.5 + nudge;
+    let arm = if purpose == Purpose::Shot {
+        SHOT_ARM
+    } else {
+        ARM
+    };
+    let halo_opacity = if purpose == Purpose::Text {
+        OCR_HALO_OPACITY
+    } else {
+        HALO_OPACITY
+    };
     let dot_x = if flip_x {
         cx - RECORD_DOT_OFFSET - RECORD_DOT * 0.5
     } else {
@@ -80,15 +96,15 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
         .trace_name("reticle-halo")
         .absolute(0.0, 0.0)
         .size(RETICLE, RETICLE)
-        .opacity(HALO_OPACITY)
+        .opacity(halo_opacity)
         .child(
-            el().absolute(cx - ARM - p.hair, cy - ARM_W * 0.5 - p.hair)
-                .size(2.0 * ARM + 2.0 * p.hair, ARM_W + 2.0 * p.hair)
+            el().absolute(cx - arm - p.hair, cy - ARM_W * 0.5 - p.hair)
+                .size(2.0 * arm + 2.0 * p.hair, ARM_W + 2.0 * p.hair)
                 .fill(k.c.white),
         )
         .child(
-            el().absolute(cx - ARM_W * 0.5 - p.hair, cy - ARM - p.hair)
-                .size(ARM_W + 2.0 * p.hair, 2.0 * ARM + 2.0 * p.hair)
+            el().absolute(cx - ARM_W * 0.5 - p.hair, cy - arm - p.hair)
+                .size(ARM_W + 2.0 * p.hair, 2.0 * arm + 2.0 * p.hair)
                 .fill(k.c.white),
         );
     if purpose == Purpose::Record {
@@ -106,8 +122,7 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
         .absolute(0.0, 0.0)
         .size(RETICLE, RETICLE)
         .a11y_hidden()
-        // Layer 1: behind-arms smoked center hub (0.5 outer disc + 0.3 inner
-        // disc gives a stepped dark hub with a softer 1 px rim on light paper).
+        // Layer 1: white-haloed dark behind-arms center disc.
         .child(
             el().key("reticle-center-halo")
                 .trace_name("reticle-center-halo")
@@ -117,7 +132,7 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
                 )
                 .size(CENTER_DISC + 2.0 * p.hair, CENTER_DISC + 2.0 * p.hair)
                 .radius(CENTER_DISC * 0.5 + p.hair)
-                .fill(k.alpha(k.c.black, HALO_OPACITY)),
+                .fill(k.alpha(k.c.white, halo_opacity)),
         )
         .child(
             el().key("reticle-center")
@@ -131,13 +146,13 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
         .child(halo)
         // Layer 3: continuous crossing black arms.
         .child(
-            el().absolute(cx - ARM, cy - ARM_W * 0.5)
-                .size(2.0 * ARM, ARM_W)
+            el().absolute(cx - arm, cy - ARM_W * 0.5)
+                .size(2.0 * arm, ARM_W)
                 .fill(k.c.black),
         )
         .child(
-            el().absolute(cx - ARM_W * 0.5, cy - ARM)
-                .size(ARM_W, 2.0 * ARM)
+            el().absolute(cx - ARM_W * 0.5, cy - arm)
+                .size(ARM_W, 2.0 * arm)
                 .fill(k.c.black),
         );
 
