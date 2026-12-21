@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::app_settings::{RecordKind, screenshot_settings};
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    HudAck, HudAckBody, HudAction, HudCommand, HudCommandBody, HudError, HudInputChannel, HudPhase,
-    HudStatus, HudWindow,
+    HudAck, HudAckBody, HudAction, HudCommand, HudCommandBody, HudCommandKind, HudError,
+    HudInputChannel, HudPhase, HudStatus, HudWindow,
 };
 use crate::rune_ui::capture_capsule::hud::host::{Body, Event, Overlay};
 use crate::screenshots::hud_audio::PreviewAudio;
@@ -291,6 +291,11 @@ impl Runner {
                 let _ = reply.try_send(data);
                 false
             }
+            Command::Delivery { session_id, result } => {
+                let out = self.controller.finish_delivery(session_id, result);
+                self.apply_output(out, now);
+                false
+            }
             Command::Shutdown => true,
         }
     }
@@ -442,7 +447,7 @@ impl Runner {
             return;
         }
         match self.controller.snapshot().map(|snapshot| snapshot.phase) {
-            Some(HudPhase::Recording) => {
+            Some(HudPhase::Recording | HudPhase::Processing) => {
                 self.unavailable_epoch = None;
             }
             None => {
@@ -530,7 +535,12 @@ impl Runner {
         if !self.sync_gate(now) {
             return;
         }
-        if self.controller.is_recording() {
+        if self.controller.is_recording()
+            || self
+                .controller
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.phase == HudPhase::Processing)
+        {
             tracing::info!(
                 code = "hud_recording_busy",
                 "recording HUD will not replace an active recording"
@@ -626,7 +636,7 @@ impl Runner {
         let out = self.controller.handle_ack(ack, now);
         if let Some(epoch) = old_epoch {
             if finished
-                && old_phase == Some(HudPhase::Recording)
+                && matches!(old_phase, Some(HudPhase::Recording | HudPhase::Processing))
                 && let Some(data) = self.effects.finish(epoch.session_id, now)
             {
                 store_finished_effects(epoch.session_id, data);
@@ -705,7 +715,12 @@ impl Runner {
                     "recording HUD presentation is unavailable"
                 );
                 self.awaiting_start = None;
-                if self.controller.is_recording() {
+                if self.controller.is_recording()
+                    || self
+                        .controller
+                        .snapshot()
+                        .is_some_and(|snapshot| snapshot.phase == HudPhase::Processing)
+                {
                     let out = self.controller.presentation_unavailable(now);
                     if !out.is_empty() {
                         self.apply_output(out, now);
@@ -840,6 +855,17 @@ impl Runner {
                         .start(session_id, generation, start_host_ns, &snapshot);
                 }
             }
+            HudEffect::RecordingFinished {
+                session_id,
+                generation,
+            } => {
+                if let Some(data) = self.effects.finish(session_id, now) {
+                    store_finished_effects(session_id, data);
+                }
+                let _ = self.overlay.shift(session_id, generation, false);
+                self.stop_camera_preview();
+                frames::clear_session(session_id);
+            }
             HudEffect::Closed { session_id, reason } => {
                 let _ = self.overlay.hide(session_id);
                 self.awaiting_start = None;
@@ -868,8 +894,13 @@ impl Runner {
             HudEffect::InputFallback { .. }
             | HudEffect::InputFailed { .. }
             | HudEffect::WorkerFailed { .. } => {}
-            #[cfg(test)]
-            HudEffect::DeliveryFailed { .. } => {}
+            HudEffect::DeliveryFailed { session_id, error } => {
+                tracing::warn!(
+                    code = error.code,
+                    session_id,
+                    "recording HUD delivery failed"
+                );
+            }
             HudEffect::BarMoved { .. } => {}
             #[cfg(test)]
             HudEffect::PermissionDenied => {}
@@ -985,13 +1016,20 @@ impl Runner {
     }
 
     fn sync_effects(&mut self) {
-        if let Some(snapshot) = self.controller.snapshot()
-            && snapshot.phase == HudPhase::Recording
-        {
-            self.effects.sync(snapshot);
+        let Some(snapshot) = self.controller.snapshot() else {
+            self.effects.discard(None);
             return;
+        };
+        match snapshot.phase {
+            HudPhase::Recording => self.effects.sync(snapshot),
+            // Keep effects live while Finish is in flight so final clicks and
+            // strokes are captured until the engine acknowledges the stop.
+            HudPhase::Processing
+                if snapshot
+                    .pending_cmd
+                    .is_some_and(|pending| pending.kind == HudCommandKind::Finish) => {}
+            _ => self.effects.discard(None),
         }
-        self.effects.discard(None);
     }
 
     fn publish(&mut self) {
@@ -1007,7 +1045,7 @@ impl Runner {
             self.dirty = false;
             return;
         };
-        if !snapshot.devices.camera_on {
+        if snapshot.phase == HudPhase::Processing || !snapshot.devices.camera_on {
             frames::clear_all();
         }
         let windows: Arc<[HudWindow]> = Arc::from(self.windows.clone());

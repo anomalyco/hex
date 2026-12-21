@@ -67,6 +67,11 @@ pub(crate) mod annotate_read;
 mod capsule_keys;
 mod collector;
 use collector::collect;
+mod delivery;
+#[cfg(target_os = "macos")]
+pub use delivery::on_clip_written;
+#[cfg(target_os = "macos")]
+pub(crate) use delivery::{ClipHandoff, ClipPresented};
 pub(crate) mod drawing;
 mod features;
 use features::Features;
@@ -439,6 +444,10 @@ struct Written {
     audio_stopped_at_ms: Option<u64>,
     /// Why it has no transcript, if it has none.
     missing_transcript: Option<String>,
+    /// The clip's transcript is still being transcribed in the background.
+    transcript_pending: bool,
+    /// The clip's transcription still running after its manifest was published.
+    deferred_transcript: Option<scrawl_capture::pipeline::DeferredTranscript>,
 }
 
 impl CaptureEngine for scrawl_capture::capture::Engine {
@@ -493,6 +502,8 @@ impl Sealed for scrawl_capture::capture::SealedCapture {
             gaps: finished.gaps,
             audio_stopped_at_ms: finished.bundle.audio_stopped_at_ms,
             missing_transcript: finished.missing_transcript,
+            transcript_pending: finished.transcript_pending,
+            deferred_transcript: finished.deferred_transcript,
         })
     }
 
@@ -1128,7 +1139,7 @@ impl CaptureHost {
             let route_jobs = route_jobs.clone();
             thread::Builder::new()
                 .name("capture-finish".into())
-                .spawn(move || finish_captures(queued, &outcomes, &route_jobs))?
+                .spawn(move || delivery::finish_captures(queued, outcomes, &route_jobs))?
         };
         Ok(Self {
             engine,
@@ -2414,6 +2425,19 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
 pub(crate) use hud::owns_bundle as hud_owns_bundle;
 #[cfg(test)]
 pub(crate) use hud::recording_toggle_control;
+pub(crate) use hud::session_for_bundle;
+
+/// Updates the settled capture outcome when a clip's deferred transcript lands.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn update_clip_transcript(bundle: &Path, words: usize, missing: Option<String>) {
+    let outcomes = LIVE_OUTCOMES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .upgrade();
+    if let Some(outcomes) = outcomes {
+        lock(&outcomes).update_transcript_words(bundle, words, missing);
+    }
+}
 
 /// Toggles independent screen recording from any thread: stops an active
 /// recording clip, or starts one on the display under the pointer. An
@@ -2695,127 +2719,6 @@ fn log_events(events: Receiver<Event>) {
             }
         }
     }
-}
-
-/// The `capture-finish` thread: writes stopped captures in order, one at a
-/// time, copies each to the clipboard, settles each outcome, and hands
-/// written ones to the `capture-route` thread.
-fn finish_captures(
-    jobs: Receiver<FinishJob>,
-    outcomes: &Mutex<Outcomes>,
-    route_jobs: &Mutex<Option<SyncSender<routing::Job>>>,
-) {
-    for FinishJob {
-        bundle,
-        capture,
-        audio,
-        look,
-        hud_finish,
-    } in jobs
-    {
-        let finished = capture.finish(audio);
-        let look = look.recv().ok();
-        restrict_bundle(&bundle);
-        let clip = lock(outcomes).is_clip(&bundle);
-        match finished {
-            Ok(written) if clip => {
-                if let Some(hud_finish) = hud_finish
-                    && let Err(failure) = hud::finish_recording_effects(&bundle, hud_finish)
-                {
-                    tracing::error!(
-                        code = failure.code,
-                        detail = failure.message,
-                        "could not finish recording effects"
-                    );
-                    crate::rune_ui::live_text::show_notice(
-                        crate::desktop::i18n::tr("Could not finish the recording").to_owned(),
-                        Duration::from_millis(950),
-                    );
-                    crate::feedback::play(crate::feedback::Tone::Error);
-                    staging::after_delivery(&bundle);
-                    lock(outcomes).settle(bundle, CaptureEnd::Failed(failure.message.into()));
-                    continue;
-                }
-                tracing::info!(bundle = %bundle.display(), words = written.words, "recording finished");
-                lock(outcomes).settle(
-                    bundle.clone(),
-                    CaptureEnd::Written {
-                        audio: written,
-                        copy_error: None,
-                        route: None,
-                    },
-                );
-                #[cfg(target_os = "macos")]
-                if let Some(written) = CLIP_WRITTEN.get() {
-                    written(bundle);
-                }
-                #[cfg(not(target_os = "macos"))]
-                portable_delivery::written(bundle);
-            }
-            Ok(written) => {
-                tracing::info!(
-                    bundle = %bundle.display(),
-                    words = written.words,
-                    gaps = written.gaps,
-                    missing_transcript = written.missing_transcript.as_deref(),
-                    "capture finished"
-                );
-                let copy_error = copy_bundle(&bundle).err().map(|error| format!("{error:#}"));
-                // Routing exists only while Annotate is on; if it was
-                // turned off while this capture finished, leave it unrouted
-                // rather than starting or waking a router.
-                let jobs = route_jobs
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone();
-                let annotate_on = jobs.is_some();
-                let routed = look.is_some() && annotate_on;
-                let route = routed.then(CaptureRoute::looking);
-                #[cfg(target_os = "macos")]
-                if annotate_on
-                    && let Err(error) = paste_source::mark_ready(&bundle, crate::history::now_ms())
-                {
-                    tracing::warn!(%error, "capture written without Paste Last provenance");
-                }
-                lock(outcomes).settle(
-                    bundle.clone(),
-                    CaptureEnd::Written {
-                        audio: written,
-                        copy_error,
-                        route,
-                    },
-                );
-                if let (Some(look), Some(jobs)) = (look, jobs) {
-                    let job = routing::Job::Written {
-                        bundle: bundle.clone(),
-                        look,
-                    };
-                    if !routing::send(&jobs, job) {
-                        lock(outcomes).routed(&bundle, routing::unrouted());
-                    }
-                }
-            }
-            Err(error) => {
-                if let Some(hud_finish) = hud_finish {
-                    hud_finish.discard_camera();
-                }
-                let error = format!("{error:#}");
-                tracing::error!(error, "capture failed");
-                lock(outcomes).settle(bundle, CaptureEnd::Failed(error));
-            }
-        }
-    }
-}
-
-/// Who learns of each written Screenshots recording, on the
-/// `capture-finish` thread: it must only hand the bundle on.
-static CLIP_WRITTEN: OnceLock<fn(PathBuf)> = OnceLock::new();
-
-/// Sends each written Screenshots recording to `written`; the first caller
-/// wins.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn on_clip_written(written: fn(PathBuf)) {
-    let _ = CLIP_WRITTEN.set(written);
 }
 
 /// `hex dev capture-replay`: runs a capture through [`CaptureHost`] on a
@@ -3562,6 +3465,8 @@ mod tests {
                 gaps,
                 audio_stopped_at_ms: None,
                 missing_transcript: bundle.transcript.missing.map(|missing| missing.reason),
+                transcript_pending: false,
+                deferred_transcript: None,
             })
         }
     }
@@ -5209,6 +5114,8 @@ mod tests {
                     gaps: 0,
                     audio_stopped_at_ms: None,
                     missing_transcript: None,
+                    transcript_pending: false,
+                    deferred_transcript: None,
                 },
                 copy_error: None,
                 route: None,

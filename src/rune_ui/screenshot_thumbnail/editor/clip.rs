@@ -11,6 +11,12 @@ use std::sync::{Arc, Mutex};
 use super::Shot;
 use crate::app_settings::{ExportSize, RecordingQuality};
 
+mod progressive;
+pub(crate) use progressive::update_recording_words;
+#[cfg(target_os = "macos")]
+pub(crate) use progressive::{DirectRecordingPreview, open_recording_progressive};
+pub(super) use progressive::{Presented, finish_presented, shared_presented};
+
 /// Frames along the filmstrip, read when the recording opens.
 pub(super) const FRAMES: usize = 12;
 /// Filmstrip frame long edge, in pixels (also used for 2×2 contact sheets).
@@ -223,6 +229,9 @@ impl Clip {
             loaded.sources = loaded.sources.or_else(|| self.sources.take());
         }
         loaded.saved_movies = self.saved_movies.clone();
+        if loaded.words.is_empty() && !self.words.is_empty() {
+            loaded.words = std::mem::take(&mut self.words);
+        }
         loaded.live = self.live;
         loaded.moved = self.moved;
         loaded.playing = self.playing;
@@ -280,6 +289,12 @@ impl Clip {
     /// Whether the span kept is less than the whole recording.
     pub(crate) fn trimmed(&self) -> bool {
         self.trim != [0, self.duration_ms]
+    }
+
+    /// Replaces the words said over the movie (live transcription updates).
+    #[allow(dead_code)]
+    pub(crate) fn set_words(&mut self, words: Vec<Word>) {
+        self.words = words;
     }
 
     /// The words said inside the span kept, joined.

@@ -443,7 +443,7 @@ fn finish_and_hotkey_stop_have_debounce_error_continuity_and_close_scope() {
     let stop = controller.press_record_hotkey(START_NS + STOP_DEBOUNCE_NS);
     assert_eq!(stop.outcome, HudHotkeyOutcome::Finish);
     let finish = command(&stop.output, HudCommandKind::Finish).clone();
-    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Recording);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
     assert_eq!(
         controller
             .press_record_hotkey(START_NS + STOP_DEBOUNCE_NS + 100)
@@ -463,14 +463,34 @@ fn finish_and_hotkey_stop_have_debounce_error_continuity_and_close_scope() {
     let retry = controller.press_record_hotkey(START_NS + STOP_DEBOUNCE_NS + 200);
     assert_eq!(retry.outcome, HudHotkeyOutcome::Finish);
     let finish = command(&retry.output, HudCommandKind::Finish).clone();
+    let session_id = finish.session_id;
     let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), START_NS + 1_000);
-    assert!(controller.snapshot().is_none());
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
+    assert!(snapshot.pending_cmd.is_none());
     assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::RecordingFinished {
+            session_id: finished,
+            ..
+        } if *finished == session_id
+    )));
+    assert!(!out.effects.iter().any(|effect| matches!(
         effect,
         HudEffect::Closed {
             reason: HudCloseReason::Finished,
             ..
         }
+    )));
+
+    let closed = controller.finish_delivery(session_id, Ok(()));
+    assert!(controller.snapshot().is_none());
+    assert!(closed.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Closed {
+            reason: HudCloseReason::Finished,
+            session_id: closed_id,
+        } if *closed_id == session_id
     )));
 
     let (mut controller, _) = setup(
@@ -489,7 +509,10 @@ fn finish_and_hotkey_stop_have_debounce_error_continuity_and_close_scope() {
             .commands
             .is_empty()
     );
+    let session_id = finish.session_id;
     let _ = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    let _ = controller.finish_delivery(session_id, Ok(()));
     assert!(controller.snapshot().is_none());
 }
 
@@ -503,27 +526,75 @@ fn stop_ack_and_delivery_failure_are_distinct() {
         area(),
     );
     let _ = start_recording(&mut controller, T0);
+    let session_id = controller.snapshot().unwrap().session_id;
     let out = controller.handle_action(HudAction::Finish, T0);
     let finish = command(&out, HudCommandKind::Finish).clone();
-    let closed = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0);
-    assert!(closed.effects.iter().any(|effect| matches!(
+    let stopped = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0);
+    assert!(stopped.commands.is_empty());
+    assert!(
+        stopped
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::RecordingFinished { .. }))
+    );
+    assert!(
+        !stopped
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::Closed { .. }))
+    );
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    assert!(controller.snapshot().unwrap().pending_cmd.is_none());
+
+    let delivered = controller.finish_delivery(session_id, Ok(()));
+    assert!(delivered.commands.is_empty());
+    assert!(delivered.effects.iter().any(|effect| matches!(
         effect,
         HudEffect::Closed {
             reason: HudCloseReason::Finished,
-            ..
-        }
+            session_id: closed,
+        } if *closed == session_id
+    )));
+    assert!(
+        !delivered
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::DeliveryFailed { .. }))
+    );
+    assert!(controller.snapshot().is_none());
+
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let _ = start_recording(&mut controller, T0);
+    let session_id = controller.snapshot().unwrap().session_id;
+    let out = controller.handle_action(HudAction::Finish, T0);
+    let finish = command(&out, HudCommandKind::Finish).clone();
+    let _ = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0);
+    let delivery_error = HudError::new("delivery_failed", "Could not save the recording");
+    let failed = controller.finish_delivery(session_id, Err(delivery_error.clone()));
+    assert!(failed.commands.is_empty());
+    assert!(failed.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Closed {
+            reason: HudCloseReason::Finished,
+            session_id: closed,
+        } if *closed == session_id
+    )));
+    assert!(failed.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::DeliveryFailed {
+            session_id: failed_id,
+            error,
+        } if *failed_id == session_id && *error == delivery_error
     )));
     assert!(controller.snapshot().is_none());
 
-    let delivery_error = HudError::new("delivery_failed", "Could not save the recording");
-    let failed = controller.delivery_failed(delivery_error.clone());
-    assert!(failed.commands.is_empty());
-    assert!(failed.effects.iter().any(
-        |effect| matches!(effect, HudEffect::DeliveryFailed { error } if *error == delivery_error)
-    ));
-    assert!(controller.snapshot().is_none());
-
-    let (controller, _) = setup(
+    let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
         environment(),
@@ -531,7 +602,8 @@ fn stop_ack_and_delivery_failure_are_distinct() {
         area(),
     );
     let before = controller.snapshot().unwrap().clone();
-    let out = controller.delivery_failed(delivery_error);
+    let out = controller.finish_delivery(before.session_id + 100, Ok(()));
     assert!(out.commands.is_empty());
+    assert!(out.effects.is_empty());
     assert_eq!(controller.snapshot().unwrap(), &before);
 }

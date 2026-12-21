@@ -31,7 +31,10 @@ fn movie_delivery_muxes_once_and_shares_one_id_across_all_consumers() {
         |path| {
             writes.set(writes.get() + 1);
             std::fs::write(path, b"movie")?;
-            Ok(MovieWrite { mux_failed: false })
+            Ok(MovieWrite {
+                mux_failed: false,
+                ..Default::default()
+            })
         },
         |path| {
             *poster_path.borrow_mut() = Some(path.to_path_buf());
@@ -111,6 +114,302 @@ fn movie_delivery_muxes_once_and_shares_one_id_across_all_consumers() {
         assert_eq!(legacy.timed[0].text, "hello");
     }
     assert_eq!(temp_dirs(&store), 0, "export removed the temporary backing");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_save_writes_directly_into_export_folder_without_private_temp() {
+    let (store, base) = setup("movie-direct-save");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let exports = base.join("exports");
+    let write_path = std::cell::RefCell::new(None);
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &exports,
+        words(),
+        None,
+        |path| {
+            *write_path.borrow_mut() = Some(path.to_path_buf());
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 900)),
+    )
+    .unwrap();
+    let export = report.export.clone().unwrap();
+    assert!(report.succeeded(DeliveryAction::Save));
+    assert_eq!(temp_dirs(&store), 0, "no private temp was reserved");
+    let written = write_path.borrow().clone().unwrap();
+    assert_eq!(written.parent(), Some(exports.as_path()));
+    assert!(
+        written
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".partial")
+    );
+    assert_ne!(written, export);
+    assert!(!written.exists());
+    assert_eq!(std::fs::read(&export).unwrap(), b"movie");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_editor_gets_direct_preview_and_on_presented_callback() {
+    let (store, base) = setup("movie-editor-preview");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_open_editor = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let poster_called = std::cell::Cell::new(false);
+    let presented = Arc::new(Mutex::new(Vec::new()));
+    let presented_callback = Arc::clone(&presented);
+    let report = deliver_movie_presenting(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        None,
+        Some(Box::new(move |result| {
+            presented_callback.lock().unwrap().push(result);
+        })),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| {
+            poster_called.set(true);
+            Ok(sample_poster_with(path, 900, Some(5), 2))
+        },
+    )
+    .unwrap();
+    assert!(
+        poster_called.get(),
+        "open_editor needs a poster for its preview"
+    );
+    assert!(report.succeeded(DeliveryAction::MovieEditor));
+    assert_eq!(presenter.lock().editors[0].preview, Some(([2, 1], 2.0)));
+    assert_eq!(*presented.lock().unwrap(), vec![Ok(())]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_editor_preview_preserves_a_small_retina_recordings_scale() {
+    let (store, base) = setup("movie-editor-retina-scale");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_open_editor = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        None,
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| {
+            // A 400 × 300 point Retina area: 800 × 600 pixels at scale 2.0.
+            let mut poster = sample_poster_with(path, 900, Some(5), 2);
+            poster.taken.width = 2;
+            poster.taken.height = 1;
+            poster.taken.full_size = Some([800, 600]);
+            poster.taken.capture = Some([0.0, 0.0, 400.0, 300.0]);
+            poster.taken.scale = 2.0;
+            Ok(poster)
+        },
+    )
+    .unwrap();
+    assert_eq!(presenter.lock().editors[0].preview, Some(([2, 1], 2.0)));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_editor_open_failure_reports_error_through_on_presented() {
+    let (store, base) = setup("movie-editor-refused");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    presenter.lock().fail_editor = true;
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_open_editor = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let presented = Arc::new(Mutex::new(Vec::new()));
+    let presented_callback = Arc::clone(&presented);
+    let report = deliver_movie_presenting(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        None,
+        Some(Box::new(move |result| {
+            presented_callback.lock().unwrap().push(result);
+        })),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 900)),
+    )
+    .unwrap();
+    assert!(report.failure(DeliveryAction::MovieEditor).is_some());
+    assert!(matches!(
+        presented.lock().unwrap().as_slice(),
+        [Err(message)] if message.contains("editor")
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_delivery_retains_only_audible_audio_sources() {
+    use crate::history::captures::RecordingSourceKind;
+
+    let (store, base) = setup("movie-audible-sources");
+    let inputs = source_files(&base);
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    history.lock().issue_recording_receipt = true;
+    let mut config = settings(&base);
+    config.record_save_file = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let report = deliver_movie(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        Some(inputs),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite {
+                mux_failed: false,
+                audible_inputs: Some(vec![0]),
+            })
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    assert!(report.succeeded(DeliveryAction::Save));
+    let state = history.lock();
+    assert_eq!(state.recording_drafts.len(), 1);
+    assert_eq!(
+        state.recording_drafts[0]
+            .files
+            .iter()
+            .map(|file| file.kind)
+            .collect::<Vec<_>>(),
+        vec![RecordingSourceKind::Mic],
+        "the silent system candidate is dropped from retained sources"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn movie_card_presentation_reports_its_result_through_on_presented() {
+    let (store, base) = setup("movie-card-presented");
+    let clipboard = FakeClipboard::default();
+    let presenter = FakePresenter::default();
+    let history = FakeHistory::default();
+    let mut config = settings(&base);
+    config.record_quick_access = true;
+    let plan = MoviePlan::from_settings(&config);
+    let runtime = Runtime {
+        temp: Some(&store),
+        clipboard: &clipboard,
+        presenter: &presenter,
+        history: &history,
+        watch_clipboard: false,
+    };
+    let presented = Arc::new(Mutex::new(Vec::new()));
+    let presented_callback = Arc::clone(&presented);
+    deliver_movie_presenting(
+        &runtime,
+        plan.clone(),
+        &base.join("exports"),
+        words(),
+        None,
+        Some(Box::new(move |result| {
+            presented_callback.lock().unwrap().push(result);
+        })),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    assert_eq!(*presented.lock().unwrap(), vec![Ok(())]);
+
+    presenter.lock().fail_card = true;
+    let presented = Arc::new(Mutex::new(Vec::new()));
+    let presented_callback = Arc::clone(&presented);
+    deliver_movie_presenting(
+        &runtime,
+        plan,
+        &base.join("exports"),
+        words(),
+        None,
+        Some(Box::new(move |result| {
+            presented_callback.lock().unwrap().push(result);
+        })),
+        |path| {
+            std::fs::write(path, b"movie")?;
+            Ok(MovieWrite::default())
+        },
+        |path| Ok(sample_poster(path, 200)),
+    )
+    .unwrap();
+    assert!(matches!(
+        presented.lock().unwrap().as_slice(),
+        [Err(message)] if message.contains("card")
+    ));
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -224,7 +523,10 @@ fn movie_mux_failure_signals_error_and_still_delivers_silent_export() {
         None,
         |path| {
             std::fs::write(path, b"silent movie")?;
-            Ok(MovieWrite { mux_failed: true })
+            Ok(MovieWrite {
+                mux_failed: true,
+                ..Default::default()
+            })
         },
         |path| Ok(sample_poster_with(path, 100, Some(12), 0)),
     )
@@ -272,7 +574,10 @@ fn movie_mux_failure_keeps_audio_detected_in_final_fallback() {
         None,
         |path| {
             std::fs::write(path, b"fallback movie")?;
-            Ok(MovieWrite { mux_failed: true })
+            Ok(MovieWrite {
+                mux_failed: true,
+                ..Default::default()
+            })
         },
         |path| Ok(sample_poster_with(path, 200, Some(14), 1)),
     )

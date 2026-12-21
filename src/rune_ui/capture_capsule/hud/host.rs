@@ -169,6 +169,14 @@ impl Host {
         let first = !self.shown || prior.is_none_or(|prev| prev.hud.session_id != hud.session_id);
         let moved = first || prior.is_none_or(|prev| prev.hud.selection.display != display);
         let phase = first || prior.is_none_or(|prev| prev.hud.phase != hud.phase);
+        // The live bar and Processing pill share one placement across their
+        // transition, including a Finish-error revert back to Recording.
+        let keeps_live = !first
+            && !moved
+            && matches!(hud.phase, HudPhase::Recording | HudPhase::Processing)
+            && prior.is_some_and(|prev| {
+                matches!(prev.hud.phase, HudPhase::Recording | HudPhase::Processing)
+            });
         if hud.phase == HudPhase::Setup
             && prior.is_some_and(|prev| {
                 prev.hud.selection != hud.selection || prev.generation != scene.generation
@@ -197,7 +205,9 @@ impl Host {
             self.effects.clear();
             self.menu = None;
             self.setup = SetupState::default();
-            self.live = LiveState::default();
+            if !keeps_live {
+                self.live = LiveState::default();
+            }
             self.drawing = drawing::Drawing::default();
             self.busy = None;
             tx.blur();
@@ -212,7 +222,10 @@ impl Host {
             // on a setup control that survives the device change.
             tx.return_focus("hud-options", tx.focus_visible());
         }
-        if !hud.effects.draw && !scene.shift || hud.confirming_discard {
+        if !hud.effects.draw && !scene.shift
+            || hud.confirming_discard
+            || hud.phase == HudPhase::Processing
+        {
             self.drawing.cancel();
         }
         if first {
@@ -223,7 +236,8 @@ impl Host {
         }
         let [x, y, width, height] = display.frame;
         let setup = hud.phase == HudPhase::Setup;
-        let needs_keys = setup || hud.confirming_discard || hud.effects.draw;
+        let needs_keys = setup
+            || (hud.phase == HudPhase::Recording && (hud.confirming_discard || hud.effects.draw));
         if let Some(busy) = &mut self.busy {
             let status = busy.status.take();
             busy.clone_from(hud);
@@ -437,7 +451,7 @@ impl Host {
         dirty |= live::poll(self, &hud, host_ns, reduced, tx);
         dirty |= self.drawing.expire(host_ns, tx);
         #[cfg(all(target_os = "macos", hex_capture))]
-        if self.desktop.is_some() && self.presented {
+        if self.desktop.is_some() && self.presented && hud.phase != HudPhase::Processing {
             let scene = self.scene.as_ref().expect("shown HUD");
             dirty |= self.camera.poll(scene, host_ns, tx);
         }
@@ -522,6 +536,9 @@ fn on_key(host: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let hud = host.scene.as_ref().expect("shown HUD").hud.clone();
+    if hud.phase == HudPhase::Processing {
+        return false;
+    }
     if hud.phase == HudPhase::Recording {
         return event.key == Key::Escape && live::escape(host, &hud, tx);
     }
@@ -559,10 +576,11 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
     let root = el()
         .key("recording-hud")
         .size(w, h)
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(selection::view(p, host, reduced));
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     match hud.phase {
+        HudPhase::Processing => root.child(live_view::view::<Host>(p, hud, &host.live)),
         HudPhase::Setup => {
+            let root = root.child(selection::view(p, host, reduced));
             if hud.selection.is_empty_area() {
                 return root;
             }
@@ -586,9 +604,11 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
             }
             root
         }
-        HudPhase::Recording => host
-            .camera
-            .view(root.child(drawing::view(p, host, scene)), p, hud)
-            .child(live_view::view::<Host>(p, hud, &host.live)),
+        HudPhase::Recording => {
+            let root = root.child(selection::view(p, host, reduced));
+            host.camera
+                .view(root.child(drawing::view(p, host, scene)), p, hud)
+                .child(live_view::view::<Host>(p, hud, &host.live))
+        }
     }
 }

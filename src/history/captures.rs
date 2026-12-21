@@ -254,6 +254,39 @@ impl CaptureStore {
             .collect()
     }
 
+    /// Replaces the words of the durable recording saved at `file`, when one
+    /// exists. Late background transcription calls this once its words land.
+    #[cfg_attr(
+        not(all(target_os = "macos", hex_capture)),
+        allow(dead_code, reason = "wired by the recording delivery handoff")
+    )]
+    pub(crate) fn update_recording_words(
+        &mut self,
+        file: &Path,
+        words: &[CaptureWord],
+    ) -> io::Result<bool> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.kind == CaptureKind::Recording && entry.file == file)
+        else {
+            return Ok(false);
+        };
+        let mut timed = words.to_vec();
+        timed.truncate(MAX_TIMED_WORDS);
+        let joined = timed
+            .iter()
+            .map(|word| word.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        entry.words = truncated(&joined, MAX_WORDS_BYTES);
+        entry.timed = timed;
+        self.persist()?;
+        Ok(true)
+    }
+
     /// Append one accepted dictation to its shot, even after its editor closes.
     pub fn append_words(&mut self, file: &Path, words: &str) -> io::Result<bool> {
         let Some(entry) = self
@@ -427,6 +460,20 @@ pub fn forget(file: &Path) {
         && let Err(error) = store.forget(file)
     {
         tracing::warn!(%error, "could not forget the capture");
+    }
+}
+
+/// Replaces the stored words of the durable recording history row for
+/// `file`, when there is one.
+#[cfg_attr(
+    not(all(target_os = "macos", hex_capture)),
+    allow(dead_code, reason = "wired by the recording delivery handoff")
+)]
+pub(crate) fn update_recording_words(file: &Path, words: &[CaptureWord]) {
+    if let Some(mut store) = shared()
+        && let Err(error) = store.update_recording_words(file, words)
+    {
+        tracing::warn!(%error, "could not update the recording's words");
     }
 }
 
@@ -616,6 +663,55 @@ mod tests {
             .iter()
             .find(|e| e.name() == MAX_ENTRIES.to_string());
         assert_eq!(long.unwrap().words.len(), MAX_WORDS_BYTES);
+        fs::remove_dir_all(&saved).unwrap();
+    }
+
+    #[test]
+    fn late_words_replace_a_recordings_stored_words() {
+        let saved = folder("late-words");
+        let mut store = CaptureStore::open(saved.join("captures"));
+        let file = saved.join("movie.mp4");
+        fs::write(&file, b"movie").unwrap();
+        let id = store
+            .record(
+                CaptureDraft {
+                    kind: CaptureKind::Recording,
+                    file: file.clone(),
+                    size: [1280, 720],
+                    duration_ms: 1_000,
+                    words: String::new(),
+                    timed: Vec::new(),
+                    thumbnail_png: b"thumb".to_vec(),
+                },
+                DAY,
+            )
+            .unwrap();
+        let words = vec![
+            CaptureWord {
+                t0: 100,
+                t1: 200,
+                text: " late ".into(),
+            },
+            CaptureWord {
+                t0: 200,
+                t1: 300,
+                text: "words".into(),
+            },
+        ];
+        assert!(store.update_recording_words(&file, &words).unwrap());
+        let entry = &store.list("", DAY)[0];
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.words, "late words");
+        assert_eq!(entry.timed.len(), 2);
+        assert_eq!(entry.timed[0].text, " late ");
+        assert!(
+            !store
+                .update_recording_words(&saved.join("other.mp4"), &words)
+                .unwrap()
+        );
+        let reopened = CaptureStore::open(saved.join("captures"));
+        assert_eq!(reopened.list("", DAY)[0].words, "late words");
+        assert_eq!(reopened.list("", DAY)[0].timed, words);
         fs::remove_dir_all(&saved).unwrap();
     }
 

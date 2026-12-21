@@ -2,7 +2,7 @@
 //! the contents of the middle slot change when discard is armed.
 use super::contract::{HudPhase, HudSnapshot};
 use super::icons;
-use super::live::{self, ACTIONS, CELL, Control, GRIP, LiveHost, LiveState, TIMER, WIDTH};
+use super::live::{self, ACTIONS, CELL, Control, EDGE, GRIP, LiveHost, LiveState, TIMER, WIDTH};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
@@ -16,13 +16,26 @@ const TIMER_GAP: f32 = 8.0;
 const DOT_PITCH: f32 = 5.0;
 const DOT: f32 = 2.0;
 const DIVIDER: f32 = 1.0;
+const PROCESSING: &str = "hud-processing";
+const PROCESSING_PX: f32 = 16.0;
+const PROCESSING_SPIN: f32 = 18.0;
+const PROCESSING_GAP: f32 = 8.0;
+const SPIN_RADIUS: f32 = 6.2;
+const SPIN_DOT: f32 = 2.7;
+const SHIMMER_SECONDS: f32 = 1.8;
+const SHIMMER_WIDTH: f32 = 0.14;
 
 /// Add to a display-sized root, after selection/ink. Only the controls take
 /// pointer input. `LiveState::placement().bounds()` is the native hit rect.
 pub(crate) fn view<H: LiveHost>(p: Paint, s: &HudSnapshot, local: &LiveState) -> El {
-    if s.phase != HudPhase::Recording {
-        return el();
+    match s.phase {
+        HudPhase::Setup => el(),
+        HudPhase::Recording => recording::<H>(p, s, local),
+        HudPhase::Processing => processing(p, s, local),
     }
+}
+
+fn recording<H: LiveHost>(p: Paint, s: &HudSnapshot, local: &LiveState) -> El {
     let place = local.placement(s);
     let [x, y, w, h] = place.bounds();
     let mut panel = el()
@@ -102,6 +115,98 @@ pub(crate) fn view<H: LiveHost>(p: Paint, s: &HudSnapshot, local: &LiveState) ->
         );
     }
     root
+}
+
+fn processing_glyphs(label: &str, style: rune::TextStyle) -> Vec<(char, f32, f32)> {
+    let mut out = Vec::new();
+    for (at, glyph) in label.char_indices() {
+        let end = at + glyph.len_utf8();
+        let x = if at == 0 {
+            0.0
+        } else {
+            surface::measure(&label[..at], style)
+        };
+        out.push((glyph, x, surface::measure(&label[..end], style) - x));
+    }
+    out
+}
+
+/// The compact centered pill shown after Stop while the take finalizes and
+/// delivers. Its placement is centered on the live bar's midpoint, same Y.
+fn processing(p: Paint, s: &HudSnapshot, local: &LiveState) -> El {
+    let label = tr("Processing…");
+    let style = p.label();
+    let text_width = surface::measure(label, style).max(1.0);
+    let width = PROCESSING_PX * 2.0 + PROCESSING_SPIN + PROCESSING_GAP + text_width;
+    let place = local.placement(s);
+    let [bar_x, bar_y, bar_w, _] = place.bounds();
+    let [_, _, display_w, display_h] = s.selection.display.frame;
+    let x = (bar_x + bar_w * 0.5 - width * 0.5).clamp(EDGE, (display_w - width - EDGE).max(EDGE));
+    let y = bar_y.clamp(EDGE, (display_h - CELL - EDGE).max(EDGE));
+    let mut pill = el()
+        .key(PROCESSING)
+        .absolute(x, y)
+        .size(width, CELL)
+        .role("status")
+        .label(label)
+        .fill(p.k.c.bg_base)
+        .radius(CAPSULE.radius);
+    for shadow in &p.k.elevation.overlay {
+        pill = pill.box_shadow(*shadow);
+    }
+    let time = local.processing_seconds();
+    let mut spinner = el()
+        .absolute(PROCESSING_PX, (CELL - PROCESSING_SPIN) * 0.5)
+        .size(PROCESSING_SPIN, PROCESSING_SPIN)
+        .a11y_hidden();
+    let head = (time * 8.0).rem_euclid(8.0);
+    for k in 0..8 {
+        let angle = k as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+        let cx = PROCESSING_SPIN * 0.5 + SPIN_RADIUS * angle.cos();
+        let cy = PROCESSING_SPIN * 0.5 + SPIN_RADIUS * angle.sin();
+        let phase = (head - k as f32).rem_euclid(8.0);
+        let opacity = (1.0 - phase / 7.5).clamp(0.18, 1.0);
+        spinner = spinner.child(
+            el().absolute(cx - SPIN_DOT * 0.5, cy - SPIN_DOT * 0.5)
+                .size(SPIN_DOT, SPIN_DOT)
+                .radius(SPIN_DOT * 0.5)
+                .fill(p.text())
+                .opacity(opacity),
+        );
+    }
+    pill = pill.child(spinner);
+    let reduced = local.reduced();
+    let sweep = (time / SHIMMER_SECONDS).fract();
+    let centre = -0.3 + 1.6 * (0.5 - 0.5 * (std::f32::consts::PI * sweep).cos());
+    let mut glyphs = el()
+        .absolute(PROCESSING_PX + PROCESSING_SPIN + PROCESSING_GAP, 0.0)
+        .size(text_width, CELL)
+        .a11y_hidden();
+    for (glyph, gx, gw) in processing_glyphs(label, style) {
+        let at = (gx + gw * 0.5) / text_width;
+        let d = (at - centre) / SHIMMER_WIDTH;
+        let opacity = if reduced {
+            1.0
+        } else {
+            0.62 + 0.38 * (-d * d).exp()
+        };
+        glyphs = glyphs.child(
+            row()
+                .center_y()
+                .absolute(gx, 0.0)
+                .h(CELL)
+                .w(gw)
+                .opacity(opacity)
+                .child(text(glyph).font(style).color(p.text())),
+        );
+    }
+    pill.child(glyphs).child(
+        el().absolute(0.0, 0.0)
+            .size(width, CELL)
+            .radius(CAPSULE.radius)
+            .border(p.hair, p.k.c.border_base)
+            .a11y_hidden(),
+    )
 }
 
 fn button<H: LiveHost>(p: Paint, s: &HudSnapshot, control: Control, width: f32) -> El {

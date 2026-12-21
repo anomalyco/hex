@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureNeed, CaptureTarget, HudWindowRegistration};
-use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudStatus};
+use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudError, HudStatus};
 use crate::rune_ui::capture_capsule::hud::host::Overlay;
 use crate::screenshots::hud_effects::{EffectsData, HudInputState};
 
@@ -163,6 +163,16 @@ fn send_to_worker(command: Command) -> bool {
     transport::send_command(command)
 }
 
+fn send_to_worker_blocking(command: Command) -> bool {
+    if !INSTALLED.load(Ordering::Acquire) {
+        return false;
+    }
+    if !ensure_worker() {
+        return false;
+    }
+    transport::send_command_blocking(command)
+}
+
 fn begin_permission_check(token: u64) -> bool {
     let spawned = std::thread::Builder::new()
         .name("hex-hud-open".into())
@@ -241,7 +251,7 @@ pub(crate) fn start_direct(target: CaptureTarget) -> bool {
     if !crate::rune_ui::capture_capsule::hud::enabled() || !INSTALLED.load(Ordering::Acquire) {
         return false;
     }
-    if transport::session_recording() {
+    if transport::session_recording() || transport::session_processing() {
         return true;
     }
     if crate::capture_host::snapshot().recording.is_some() {
@@ -325,6 +335,13 @@ pub(crate) fn resume_after_permission() -> Option<bool> {
 /// turns the silence into a visible error.
 pub(crate) fn ack(ack: HudAck) {
     transport::send_ack(ack);
+}
+
+/// Complete post-stop delivery for a HUD session. The controller closes the
+/// Processing HUD only for this exact session; stale ids are ignored. Sent
+/// reliably so a full command queue can never leave the Processing pill stuck.
+pub(crate) fn delivery_finished(session_id: u64, result: Result<(), HudError>) {
+    let _ = send_to_worker_blocking(Command::Delivery { session_id, result });
 }
 
 /// Bounded worker status/level sender for capture workers. Frames carry a

@@ -1155,6 +1155,8 @@ impl SealedReplay {
             gaps,
             audio_stopped_at_ms: bundle.audio_stopped_at_ms,
             missing_transcript,
+            transcript_pending: false,
+            deferred_transcript: None,
         })
     }
 }

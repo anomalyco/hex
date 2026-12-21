@@ -164,6 +164,25 @@ impl Follow {
         inputs
     }
 
+    /// Release a Screenshots recording's `clip` flag only once it settles.
+    /// In-flight finishing stages keep it so the clean write folds the capsule
+    /// and a post-stop failure still reopens the recording picker.
+    fn settle_clip(&mut self) {
+        if !self.clip {
+            return;
+        }
+        match self.shown.as_ref().map(|(_, stage)| *stage) {
+            Some(
+                Stage::Recording
+                | Stage::Stopping
+                | Stage::Transcribing
+                | Stage::Rendering
+                | Stage::Writing,
+            ) => {}
+            _ => self.clip = false,
+        }
+    }
+
     /// What a helper this capture opens should return to: a Screenshots
     /// recording (`clip`) reopens its picker, any other capture records the
     /// screen.
@@ -519,11 +538,10 @@ pub(crate) fn follow(capsule: CaptureCapsule, ink: InkOverlay) {
                 if screenless && screen_off() {
                     show_helper(&capsule, CaptureNeed::ScreenRecording, follow.asked_by());
                 }
-                // The capture the clip flag describes settled: a later
-                // failure is its own.
-                if follow.clip && !matches!(follow.shown, Some((_, Stage::Recording))) {
-                    follow.clip = false;
-                }
+                // The clip flag stays set through finishing so the settled
+                // write folds the capsule; a terminal failure releases it
+                // after its helper has asked for the picker.
+                follow.settle_clip();
             }
         });
     if let Err(error) = spawned {
@@ -878,6 +896,33 @@ mod tests {
             [Input::Stage(Stage::Writing)]
         );
         assert_eq!(follow.next(&settled("a", Stage::Done)), [Input::Gone]);
+    }
+
+    #[test]
+    fn a_clip_keeps_its_flag_through_finishing_until_written_folds_it() {
+        let mut follow = Follow::default();
+        let mut clip = recording("a");
+        clip.recording.as_mut().unwrap().clip = true;
+        assert_eq!(
+            follow.next(&clip),
+            [Input::Clip(true), Input::Stage(Stage::Recording)]
+        );
+        follow.settle_clip();
+        for stage in [
+            Stage::Stopping,
+            Stage::Transcribing,
+            Stage::Rendering,
+            Stage::Writing,
+        ] {
+            let inputs = follow.next(&finishing("a", stage, false));
+            follow.settle_clip();
+            assert_eq!(inputs, [Input::Stage(stage)]);
+            assert!(follow.clip, "clip stays set through {stage:?}");
+        }
+        let inputs = follow.next(&settled("a", Stage::Done));
+        follow.settle_clip();
+        assert_eq!(inputs, [Input::Gone], "the clip folds, never writes");
+        assert!(!follow.clip);
     }
 
     /// A Screenshots recording that fails (whether immediately or after

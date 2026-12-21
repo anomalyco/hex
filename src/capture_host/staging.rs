@@ -210,6 +210,17 @@ fn is_real_dir(path: &Path) -> bool {
     )
 }
 
+fn is_temp_wav_name(name: &str) -> bool {
+    name.starts_with("scrawl-clip-audio-") && name.ends_with(".wav")
+}
+
+fn is_real_file(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Ok(meta) if meta.file_type().is_file() && !meta.file_type().is_symlink()
+    )
+}
+
 fn has_candidates(root: &Path) -> bool {
     if !is_real_dir(root) {
         return false;
@@ -218,7 +229,11 @@ fn has_candidates(root: &Path) -> bool {
         return false;
     };
     entries.flatten().any(|entry| {
-        entry.file_name().to_str().is_some_and(is_bundle_name) && is_real_dir(&entry.path())
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        (is_bundle_name(&name) && is_real_dir(&entry.path()))
+            || (is_temp_wav_name(&name) && is_real_file(&entry.path()))
     })
 }
 
@@ -274,14 +289,33 @@ fn sweep_root(root: &Path, now: SystemTime, live: &[PathBuf]) -> usize {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if !is_bundle_name(&name) {
+        let is_temp_wav = is_temp_wav_name(&name);
+        if !is_bundle_name(&name) && !is_temp_wav {
             continue;
         }
         let path = root.join(&name);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if is_temp_wav {
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let Ok(age) = now.duration_since(modified) else {
+                continue;
+            };
+            if age >= RECOVERY_WINDOW && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        if !meta.file_type().is_dir() {
             continue;
         }
         if live.iter().any(|live_path| live_path == &path) {

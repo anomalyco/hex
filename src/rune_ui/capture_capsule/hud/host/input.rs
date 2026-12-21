@@ -8,7 +8,7 @@ type Rect = [f32; 4];
 pub(super) struct Input {
     state: HudInputState,
     focused: bool,
-    regions: Option<(Rect, Option<Rect>)>,
+    regions: Option<(Option<Rect>, Option<Rect>)>,
 }
 
 impl Input {
@@ -87,18 +87,21 @@ impl Host {
         let display = hud.selection.display.frame;
         // Setup really takes OverlayInput::All for target picking. In
         // recording only the bar is display-local; ink is already global.
+        // Processing takes no pointer input at all, so clicks reach the desktop.
         let primary = match hud.phase {
-            HudPhase::Setup => display,
+            HudPhase::Setup => Some(display),
             HudPhase::Recording => {
                 let [x, y, w, h] = self.live.placement(hud).bounds();
-                [display[0] + x, display[1] + y, w, h]
+                Some([display[0] + x, display[1] + y, w, h])
             }
+            HudPhase::Processing => None,
         };
         let ink = (hud.phase == HudPhase::Recording && drawing::armed(scene))
             .then_some(hud.selection.frame);
         if input.regions != Some((primary, ink)) {
             input.regions = Some((primary, ink));
-            let mut regions = vec![primary.map(f64::from)];
+            let mut regions = Vec::new();
+            regions.extend(primary.map(|rect| rect.map(f64::from)));
             regions.extend(ink.map(|rect| rect.map(f64::from)));
             input.state.set_hit_regions(regions);
         }

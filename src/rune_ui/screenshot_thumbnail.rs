@@ -39,7 +39,7 @@ pub(crate) use stack_host::reconcile_stack;
 mod stack_tests;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -140,6 +140,17 @@ pub(crate) struct Recording {
     pub(crate) has_audio: bool,
     /// The words said over it, for the editor.
     pub(crate) words: Vec<editor::clip::Word>,
+}
+
+/// Whether `a` and `b` name the same recording file.
+fn same_recording(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// A delivery-owned guard keeps temporary URLs alive across asynchronous handoffs.
@@ -566,6 +577,20 @@ impl Cards {
         tx.wake_after(Duration::ZERO);
     }
 
+    /// Updates the words on every recording card backed by `movie`.
+    fn update_recording_words(&mut self, movie: &Path, words: Vec<editor::clip::Word>) -> bool {
+        let mut changed = false;
+        for card in self.cards.iter_mut().chain(self.closed.iter_mut()) {
+            if let Some(recording) = &mut card.shot.recording
+                && same_recording(&card.shot.path, movie)
+            {
+                recording.words = words.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Card `id` lent to the editor, still showing until the editor draws
     /// it: where it is now, for the editor's shot to start from.
     fn lend_out(&mut self, id: u64) -> Option<editor::From> {
@@ -635,6 +660,21 @@ fn lend(id: u64, lent: Lent) {
     }
     #[cfg(test)]
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
+}
+
+/// Pushes late-arriving words to a matching recording card and the open editor.
+#[allow(dead_code)]
+pub(crate) fn update_recording_words(movie: &Path, words: Vec<editor::clip::Word>) {
+    if let Some(cards) = CARDS.get() {
+        let movie_for_cards = movie.to_path_buf();
+        let words_for_cards = words.clone();
+        cards.update(move |s, tx| {
+            if s.update_recording_words(&movie_for_cards, words_for_cards) {
+                tx.wake_after(Duration::ZERO);
+            }
+        });
+    }
+    editor::update_recording_words(movie, words);
 }
 
 /// Follows `capture.show_overlays_in_recordings` on the thumbnail cards overlay.

@@ -344,7 +344,15 @@ fn unavailable_pending_start_discards_without_preview_and_gate_disabled_recordin
     assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Recording);
     let out = controller.stop_recording(START_NS + 1);
     let finish = command(&out, HudCommandKind::Finish).clone();
+    let session_id = finish.session_id;
     let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), START_NS + 2);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    assert!(
+        !out.effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::Closed { .. }))
+    );
+    let out = controller.finish_delivery(session_id, Ok(()));
     assert!(controller.snapshot().is_none());
     assert!(out.effects.iter().any(|effect| matches!(
         effect,
@@ -547,7 +555,10 @@ fn unavailable_pending_start_keeps_active_take_or_closes_failed_start() {
     );
     let out = controller.stop_recording(START_NS + 1);
     let finish = command(&out, HudCommandKind::Finish).clone();
+    let session_id = finish.session_id;
     let _ = controller.handle_ack(ok(&finish, HudAckBody::Finished), START_NS + 2);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    let _ = controller.finish_delivery(session_id, Ok(()));
     assert!(controller.snapshot().is_none());
 
     let (mut controller, _) = setup(

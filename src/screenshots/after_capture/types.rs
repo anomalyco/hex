@@ -6,10 +6,11 @@ use std::sync::Arc;
 use super::super::artifact::{ArtifactId, ArtifactKind, FileLease, TempStore};
 use super::super::recording::sources::Sources;
 use crate::app_settings::{ScreenshotDestination, ScreenshotSettings};
+use crate::capture_host::ClipPresented;
 use crate::history::captures::{
     CaptureKind, CaptureWord, RecordingSourceAccess, RecordingSourceDraft,
 };
-use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
+use crate::rune_ui::screenshot_thumbnail::editor::clip::{DirectRecordingPreview, Word};
 use crate::rune_ui::screenshot_thumbnail::{Recording, Taken};
 
 /// What a still capture does after it has been taken.
@@ -124,13 +125,19 @@ pub(crate) trait Presenter {
     fn show_card(&self, event: CardEvent) -> bool;
     fn open_markup(&self, id: &ArtifactId, bytes: &[u8]) -> anyhow::Result<()>;
     fn open_pin(&self, id: &ArtifactId, path: PathBuf, lease: Option<FileLease>) -> bool;
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the presenter handoff carries the movie, preview, leases and completion"
+    )]
     fn open_movie_editor(
         &self,
         id: &ArtifactId,
         path: PathBuf,
         words: Vec<Word>,
+        preview: Option<DirectRecordingPreview>,
         lease: Option<FileLease>,
         sources: Option<Arc<Sources>>,
+        on_presented: Option<ClipPresented>,
     ) -> bool;
     fn notice(&self, _text: &'static str) {}
     fn error_tone(&self) {}
@@ -253,6 +260,8 @@ pub(crate) struct DeliveryReport {
     pub(crate) mux_failed: bool,
     /// A required private source handoff failed; keep staging for recovery.
     pub(crate) source_handoff_failed: bool,
+    /// A durable legacy recording history row exists for `export`.
+    pub(crate) history_recorded: bool,
 }
 
 impl DeliveryReport {
@@ -267,6 +276,7 @@ impl DeliveryReport {
             failures: Vec::new(),
             mux_failed: false,
             source_handoff_failed: false,
+            history_recorded: false,
         }
     }
 
@@ -309,11 +319,14 @@ impl DeliveryReport {
     }
 }
 
-/// What the movie producer reports after writing into the reserved private
-/// backing. `mux_failed` means the silent fallback was written.
-#[derive(Clone, Copy, Debug, Default)]
+/// What the movie producer reports after writing the final movie.
+/// `mux_failed` means the silent fallback was written. `audible_inputs` is
+/// `Some` when the audio mux ran and reports which candidate indices it laid
+/// in; silent candidates not listed are dropped from retained sources.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct MovieWrite {
     pub(crate) mux_failed: bool,
+    pub(crate) audible_inputs: Option<Vec<usize>>,
 }
 
 /// The first-frame card data for a delivered movie.

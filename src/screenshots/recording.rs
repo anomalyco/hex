@@ -10,19 +10,22 @@
 //! and live or finishing bundles are protected from it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod poster;
 pub(crate) mod sources;
 pub(crate) use sources::{
     MovieSources, SourceKind, Sources, ValidatedEffects, ValidatedVisuals, VisualKind,
     VisualSourceFile, VisualSources, lookup,
 };
 
-use super::after_capture::{self, MoviePlan, MoviePoster, MovieWrite};
+use super::after_capture::{self, MoviePlan, MovieWrite};
 use super::save;
-use crate::capture_host::staging;
-use crate::rune_ui::screenshot_thumbnail::Taken;
+use crate::capture_host::{ClipHandoff, ClipPresented, staging};
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
+use poster::build_poster;
+use scrawl_capture::helper::{FrameTimes, MuxInfo};
 use scrawl_capture::hud_fx::{Timeline, Visibility};
 
 /// Startup cleanup hook for `screenshots.rs` (next to
@@ -35,13 +38,21 @@ pub(super) fn cleanup_abandoned_startup() {
 
 /// The capture host's hook for each written recording, on its finishing
 /// thread: the movie is delivered and the card read on a thread of its own.
-pub(super) fn written(bundle: PathBuf) {
+pub(super) fn written(handoff: ClipHandoff) {
+    let ClipHandoff {
+        bundle,
+        hud_session,
+        deferred_transcript,
+        on_presented,
+    } = handoff;
+    let _ = hud_session;
     let live = staging::DeliveryLive::protect(bundle.clone());
+    let completion = CompletionTicket::new(on_presented);
     let spawned = std::thread::Builder::new()
         .name("hex-recording-card".into())
         .spawn(move || {
             let _live = live;
-            let delivered = show(&bundle);
+            let delivered = show(&bundle, completion, deferred_transcript);
             if delivered.is_err() {
                 tracing::warn!(
                     code = "recording_delivery_failed",
@@ -57,6 +68,38 @@ pub(super) fn written(bundle: PathBuf) {
             "could not deliver the recording"
         );
         staging::ensure_sweeper();
+    }
+}
+
+/// Completes one recording handoff exactly once: explicitly with the
+/// delivery result, or with an error if dropped before presentation or
+/// delivery finished (thread spawn failure, early return, or panic).
+struct CompletionTicket {
+    callback: Option<ClipPresented>,
+}
+
+impl CompletionTicket {
+    fn new(callback: Option<ClipPresented>) -> Self {
+        Self { callback }
+    }
+
+    fn complete(mut self, result: Result<(), String>) {
+        if let Some(callback) = self.callback.take() {
+            callback(result);
+        }
+    }
+
+    fn into_callback(self) -> Option<ClipPresented> {
+        self.callback.as_ref()?;
+        Some(Box::new(move |result| self.complete(result)))
+    }
+}
+
+impl Drop for CompletionTicket {
+    fn drop(&mut self) {
+        if let Some(callback) = self.callback.take() {
+            callback(Err("could not deliver the recording".into()));
+        }
     }
 }
 
@@ -186,14 +229,27 @@ fn show_finish_failure_notice() {
     );
 }
 
-fn show(bundle: &Path) -> anyhow::Result<()> {
-    use scrawl_capture::helper::{self, FrameTimes};
+/// A first frame and media metadata captured while the movie was written.
+#[derive(Default)]
+struct CapturedPoster {
+    frame: Option<scrawl_capture::model::RgbaFrame>,
+    duration_ms: Option<u64>,
+    pixels: Option<[u32; 2]>,
+    audio_tracks: Option<u32>,
+}
+
+fn show(
+    bundle: &Path,
+    completion: CompletionTicket,
+    deferred_transcript: Option<scrawl_capture::pipeline::DeferredTranscript>,
+) -> anyhow::Result<()> {
     let (recorded, words) = clip::recorded(bundle)?;
     let settings = crate::app_settings::screenshot_settings();
     let folder = settings.folder();
     let plan = MoviePlan::from_settings(&settings);
     anyhow::ensure!(plan.any_action(), "no recording output is enabled");
     let save_requested = plan.save;
+    let poster_needed = plan.quick_access || plan.save || plan.open_editor;
     let in_staging = staging::is_clip_staging(bundle);
     let hud_recording = is_hud_bundle(bundle);
     let (visuals, bake, clean_start_ns) = prepare_visuals(bundle, || {
@@ -217,53 +273,46 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     // Read the recorded area before possibly cleaning up the staging bundle.
     let (display_id, screen, capture) = recorded_area(bundle);
     let runtime = after_capture::system_runtime()?;
+    let scratch_root = runtime.temp.map(|temp| temp.root().to_path_buf());
+    let poster_cache = Mutex::new(None);
     // Bake captured visual effects from the clean staging movie before the
-    // single audio mux. A bake or validation failure returns an error so the
-    // delivery hook reports it and staging stays recoverable.
-    let report = after_capture::deliver_movie(
+    // single audio mux; frame-0 decode runs in parallel with that mux. A bake
+    // or validation failure returns an error so the delivery hook reports it
+    // and staging stays recoverable.
+    let report = after_capture::deliver_movie_presenting(
         &runtime,
         plan,
         &folder,
         words.clone(),
         source_inputs,
-        |path| write_movie(&recorded, &sound, bake.as_ref(), path),
+        completion.into_callback(),
         |path| {
-            let probe = helper::probe(path)?;
-            let duration_ms = probe.duration_ms;
-            let bytes = final_file_bytes(path);
-            let audio_tracks = probe.audio_tracks;
-            let frame = helper::frames(path, FrameTimes::At(&[0]), super::SHARP_PX)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("the recording has no frames"))?;
-            let sharp = super::sharp(frame.width, frame.height, &frame.rgba);
-            let (width, height, small) =
-                super::shrink(frame.width, frame.height, &frame.rgba, super::THUMB_PX);
-            let display_scale = {
-                use scrawl_capture::screens;
-                let displays = screens::displays();
-                display_id
-                    .and_then(|id| displays.iter().find(|d| d.id == id))
-                    .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
-            };
-            let poster_scale = poster_scale([frame.width, frame.height], capture, display_scale);
-            Ok(MoviePoster {
-                taken: Taken {
-                    path: path.to_path_buf(),
-                    width,
-                    height,
-                    rgba: small,
-                    sharp,
-                    full_size: Some([frame.width, frame.height]),
-                    scale: poster_scale,
-                    display_id,
-                    screen,
-                    capture,
-                },
-                duration_ms,
-                bytes,
-                audio_tracks,
-            })
+            if poster_needed {
+                write_movie_capturing(
+                    &recorded,
+                    &sound,
+                    bake.as_ref(),
+                    path,
+                    scratch_root.as_deref(),
+                    &poster_cache,
+                )
+            } else {
+                write_movie(
+                    &recorded,
+                    &sound,
+                    bake.as_ref(),
+                    path,
+                    scratch_root.as_deref(),
+                )
+            }
+        },
+        |path| {
+            let captured = poster_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+                .unwrap_or_default();
+            build_poster(path, captured, display_id, screen, capture)
         },
     )?;
     if report.all_failed() {
@@ -275,6 +324,12 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
             action = failure.action.id(),
             "recording action failed"
         );
+    }
+    if let Some(deferred) = deferred_transcript
+        && let Some(movie) = report.backing.clone()
+    {
+        let history = report.export.clone().filter(|_| report.history_recorded);
+        spawn_transcript_update(deferred, bundle.to_path_buf(), movie, history);
     }
     let remove_staging = staging_can_be_removed(
         in_staging,
@@ -298,6 +353,65 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         "recording delivered"
     );
     Ok(())
+}
+
+/// Waits for a clip's deferred transcription off the delivery path and
+/// pushes its words to the capture outcome, any live recording card, the open
+/// editor, and the durable history row.
+fn spawn_transcript_update(
+    deferred: scrawl_capture::pipeline::DeferredTranscript,
+    bundle: PathBuf,
+    movie: PathBuf,
+    history: Option<PathBuf>,
+) {
+    let bundle_for_failure = bundle.clone();
+    let spawned = std::thread::Builder::new()
+        .name("hex-recording-transcript".into())
+        .spawn(move || {
+            let (raw, missing) = deferred.wait_movie_transcript();
+            if raw.is_empty() {
+                tracing::info!(
+                    code = "recording_transcript_empty",
+                    missing = missing.as_deref(),
+                    "recording transcript finished with no words"
+                );
+                crate::capture_host::update_clip_transcript(&bundle, 0, missing);
+                return;
+            }
+            let words: Vec<clip::Word> = raw
+                .into_iter()
+                .map(|word| clip::Word {
+                    t0: word.t0,
+                    t1: word.t1,
+                    text: word.text,
+                })
+                .collect();
+            crate::capture_host::update_clip_transcript(&bundle, words.len(), missing);
+            crate::rune_ui::screenshot_thumbnail::update_recording_words(&movie, words.clone());
+            if let Some(export) = history {
+                let timed: Vec<crate::history::captures::CaptureWord> = words
+                    .iter()
+                    .map(|word| crate::history::captures::CaptureWord {
+                        t0: word.t0,
+                        t1: word.t1,
+                        text: word.text.clone(),
+                    })
+                    .collect();
+                crate::history::captures::update_recording_words(&export, &timed);
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(
+            code = "recording_transcript_worker_failed",
+            %error,
+            "could not start the recording's background transcript update"
+        );
+        crate::capture_host::update_clip_transcript(
+            &bundle_for_failure,
+            0,
+            Some("transcript_worker_failed".into()),
+        );
+    }
 }
 
 /// The staging bundle holds the original movie and its separate audio tracks.
@@ -363,49 +477,126 @@ fn recorded_area(bundle: &Path) -> (Option<u32>, (f32, f32), Option<[f32; 4]>) {
     }
 }
 
-/// Writes the movie into a reserved private path, baking validated visual
-/// layers first when present, then mixing `sound` once. A mix failure falls
-/// back to the baked silent movie and reports `mux_failed` so the delivery
-/// runner can sound the error tone while still delivering the silent movie.
-/// A bake failure is never replaced by an unbaked copy.
+fn bake_scrawl(
+    clean: &Path,
+    camera: Option<&Path>,
+    timeline: &Timeline,
+    visibility: Visibility,
+    output: &Path,
+) -> anyhow::Result<()> {
+    scrawl_capture::hud_fx::bake(clean, camera, timeline, visibility, output)
+}
+
+fn mux_scrawl(
+    source: &Path,
+    audio: &[sources::SourceFile],
+    output: &Path,
+) -> anyhow::Result<MuxInfo> {
+    let audio: Vec<_> = audio
+        .iter()
+        .map(|audio| scrawl_capture::helper::MuxAudio {
+            file: &audio.file,
+            offset_ms: audio.offset_ms,
+        })
+        .collect();
+    scrawl_capture::helper::mux_with_info(source, &audio, output, true)
+}
+
+/// Writes the movie into the delivery's path, baking validated visual layers
+/// first when present, then mixing `sound` once. A mix failure falls back to
+/// the baked silent movie and reports `mux_failed` so the delivery runner can
+/// sound the error tone while still delivering the silent movie. A bake
+/// failure is never replaced by an unbaked copy.
 fn write_movie(
     movie: &Path,
     sound: &[sources::SourceFile],
     bake: Option<&ValidatedVisuals>,
     path: &Path,
+    scratch_root: Option<&Path>,
 ) -> anyhow::Result<MovieWrite> {
-    write_movie_with(
+    let poster_cache = Mutex::new(None);
+    write_movie_with_poster(
         movie,
         sound,
         bake,
         path,
-        |clean, camera, timeline, visibility, output| {
-            scrawl_capture::hud_fx::bake(clean, camera, timeline, visibility, output)
-        },
-        |source, audio, output| {
-            let audio: Vec<_> = audio
-                .iter()
-                .map(|audio| scrawl_capture::helper::MuxAudio {
-                    file: &audio.file,
-                    offset_ms: audio.offset_ms,
-                })
-                .collect();
-            scrawl_capture::helper::mux(source, &audio, output)
-        },
+        scratch_root,
+        false,
+        &poster_cache,
+        bake_scrawl,
+        mux_scrawl,
     )
 }
 
+/// [`write_movie`] that also decodes frame zero while the mux runs, leaving
+/// it in `poster_cache` for the final poster and the direct editor preview.
+fn write_movie_capturing(
+    movie: &Path,
+    sound: &[sources::SourceFile],
+    bake: Option<&ValidatedVisuals>,
+    path: &Path,
+    scratch_root: Option<&Path>,
+    poster_cache: &Mutex<Option<CapturedPoster>>,
+) -> anyhow::Result<MovieWrite> {
+    write_movie_with_poster(
+        movie,
+        sound,
+        bake,
+        path,
+        scratch_root,
+        true,
+        poster_cache,
+        bake_scrawl,
+        mux_scrawl,
+    )
+}
+
+#[cfg(test)]
 fn write_movie_with(
     movie: &Path,
     sound: &[sources::SourceFile],
     bake: Option<&ValidatedVisuals>,
     path: &Path,
+    scratch_root: &Path,
     bake_video: impl FnOnce(&Path, Option<&Path>, &Timeline, Visibility, &Path) -> anyhow::Result<()>,
-    mux_audio: impl FnOnce(&Path, &[sources::SourceFile], &Path) -> anyhow::Result<()>,
+    mux_audio: impl FnOnce(&Path, &[sources::SourceFile], &Path) -> anyhow::Result<MuxInfo>,
+) -> anyhow::Result<MovieWrite> {
+    let poster_cache = Mutex::new(None);
+    write_movie_with_poster(
+        movie,
+        sound,
+        bake,
+        path,
+        Some(scratch_root),
+        false,
+        &poster_cache,
+        bake_video,
+        mux_audio,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the writer carries its media, bake plan, scratch root, poster sink and two test seams"
+)]
+fn write_movie_with_poster(
+    movie: &Path,
+    sound: &[sources::SourceFile],
+    bake: Option<&ValidatedVisuals>,
+    path: &Path,
+    scratch_root: Option<&Path>,
+    poster_needed: bool,
+    poster_cache: &Mutex<Option<CapturedPoster>>,
+    bake_video: impl FnOnce(&Path, Option<&Path>, &Timeline, Visibility, &Path) -> anyhow::Result<()>,
+    mux_audio: impl FnOnce(&Path, &[sources::SourceFile], &Path) -> anyhow::Result<MuxInfo>,
 ) -> anyhow::Result<MovieWrite> {
     let (scratch, baked) = match bake {
         Some(validated) => {
-            let (scratch, baked) = new_bake_scratch(path)?;
+            let root = match scratch_root {
+                Some(root) => root.to_path_buf(),
+                None => private_bake_root()?,
+            };
+            let (scratch, baked) = new_bake_scratch(&root)?;
             if let Err(error) = bake_video(
                 &validated.clean,
                 validated.camera.as_deref(),
@@ -432,10 +623,31 @@ fn write_movie_with(
         None => (None, None),
     };
     let source = baked.as_deref().unwrap_or(movie);
+    let mut captured = CapturedPoster::default();
     let mut mux_failed = false;
+    let mut audible_inputs = None;
     if !sound.is_empty() {
-        match mux_audio(source, sound, path) {
-            Ok(()) => return Ok(MovieWrite { mux_failed: false }),
+        let (mux_result, frame) = std::thread::scope(|scope| {
+            let frame_handle = poster_needed.then(|| {
+                scope.spawn(|| {
+                    scrawl_capture::helper::frames(source, FrameTimes::At(&[0]), super::SHARP_PX)
+                })
+            });
+            let mux_result = mux_audio(source, sound, path);
+            let frame = frame_handle
+                .and_then(|handle| handle.join().ok())
+                .and_then(|result| result.ok())
+                .and_then(|mut frames| frames.pop());
+            (mux_result, frame)
+        });
+        captured.frame = frame;
+        match mux_result {
+            Ok(info) => {
+                captured.duration_ms = info.duration_ms;
+                captured.pixels = info.pixels();
+                captured.audio_tracks = Some(u32::try_from(info.audio_tracks).unwrap_or(u32::MAX));
+                audible_inputs = Some(info.audible_inputs);
+            }
             Err(_) => {
                 tracing::warn!(
                     code = "recording_mux_failed",
@@ -443,12 +655,44 @@ fn write_movie_with(
                 );
                 let _ = std::fs::remove_file(path);
                 mux_failed = true;
+                std::fs::copy(source, path)?;
             }
         }
+    } else if poster_needed {
+        let (frame, probe) = std::thread::scope(|scope| {
+            let frame_handle = scope.spawn(|| {
+                scrawl_capture::helper::frames(source, FrameTimes::At(&[0]), super::SHARP_PX)
+            });
+            let probe_handle = scope.spawn(|| scrawl_capture::helper::probe(source));
+            let frame = frame_handle
+                .join()
+                .ok()
+                .and_then(|result| result.ok())
+                .and_then(|mut frames| frames.pop());
+            let probe = probe_handle.join().ok().and_then(|result| result.ok());
+            (frame, probe)
+        });
+        captured.frame = frame;
+        if let Some(probe) = probe {
+            captured.duration_ms = Some(probe.duration_ms);
+            captured.pixels =
+                (probe.width > 0 && probe.height > 0).then_some([probe.width, probe.height]);
+            captured.audio_tracks = Some(probe.audio_tracks);
+        }
+        std::fs::copy(source, path)?;
+    } else {
+        std::fs::copy(source, path)?;
     }
-    std::fs::copy(source, path)?;
     drop(scratch);
-    Ok(MovieWrite { mux_failed })
+    if poster_needed {
+        *poster_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(captured);
+    }
+    Ok(MovieWrite {
+        mux_failed,
+        audible_inputs,
+    })
 }
 
 struct BakeScratch(PathBuf);
@@ -466,15 +710,25 @@ impl Drop for BakeScratch {
     }
 }
 
-fn new_bake_scratch(next_to: &Path) -> anyhow::Result<(BakeScratch, PathBuf)> {
+/// The owner-only root for private bake scratch: the same temporary store
+/// delivery uses, never the user's export folder.
+fn private_bake_root() -> anyhow::Result<PathBuf> {
+    if let Some(store) = super::artifact::temp_store() {
+        return Ok(store.root().to_path_buf());
+    }
+    let root = crate::app_paths::support_dir()
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .join("screenshots")
+        .join("tmp");
+    crate::app_paths::create_private_dir(&root)?;
+    Ok(root)
+}
+
+fn new_bake_scratch(root: &Path) -> anyhow::Result<(BakeScratch, PathBuf)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = next_to
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| anyhow::anyhow!("recording backing has no folder"))?;
     for _ in 0..64 {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = parent.join(format!(".hud-fx-bake-{}-{serial}", std::process::id()));
+        let dir = root.join(format!(".hud-fx-bake-{}-{serial}", std::process::id()));
         match create_private_bake_dir(&dir) {
             Ok(()) => return Ok((BakeScratch(dir.clone()), dir.join("baked.mp4"))),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -508,6 +762,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_recording_completion_fires_exactly_once_on_success_or_drop() {
+        use std::sync::{Arc, Mutex};
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let ticket = CompletionTicket::new(Some(Box::new(move |result| {
+            sink.lock().unwrap().push(result);
+        })));
+        drop(ticket);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(matches!(
+            seen.lock().unwrap().as_slice(),
+            [Err(message)] if !message.is_empty()
+        ));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let ticket = CompletionTicket::new(Some(Box::new(move |result| {
+            sink.lock().unwrap().push(result);
+        })));
+        let callback = ticket.into_callback().unwrap();
+        callback(Ok(()));
+        assert_eq!(seen.lock().unwrap().as_slice(), [Ok::<(), String>(())]);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let ticket = CompletionTicket::new(Some(Box::new(move |result| {
+            sink.lock().unwrap().push(result);
+        })));
+        let callback = ticket.into_callback().unwrap();
+        drop(callback);
+        assert!(matches!(
+            seen.lock().unwrap().as_slice(),
+            [Err(message)] if !message.is_empty()
+        ));
+    }
+
+    #[test]
     fn staging_cleanup_respects_save_off_and_keeps_failed_mux_or_save_original() {
         assert!(!staging_can_be_removed(true, true, true, true));
         assert!(!staging_can_be_removed(true, true, false, false));
@@ -526,7 +818,7 @@ mod tests {
         let source = root.join("recorded.mp4");
         std::fs::write(&source, b"movie").unwrap();
         let private = root.join("private.mp4");
-        let write = write_movie(&source, &[], None, &private).unwrap();
+        let write = write_movie(&source, &[], None, &private, None).unwrap();
         assert!(!write.mux_failed);
         assert_eq!(std::fs::read(&private).unwrap(), b"movie");
         let first = crate::screenshots::save::copy_recording(&folder, &private).unwrap();
@@ -1230,6 +1522,7 @@ mod tests {
             &sound,
             Some(&validated),
             &final_path,
+            &root,
             |clean_path, camera_path, baked_timeline, visibility, output| {
                 bake_calls.set(bake_calls.get() + 1);
                 assert_eq!(clean_path, clean.as_path());
@@ -1240,7 +1533,7 @@ mod tests {
                 std::fs::write(output, b"baked-camera")?;
                 Ok(())
             },
-            |_, _, _| -> anyhow::Result<()> {
+            |_, _, _| -> anyhow::Result<MuxInfo> {
                 panic!("camera-only delivery must not run an audio mux")
             },
         )
@@ -1398,11 +1691,14 @@ mod tests {
         let bake_calls = Cell::new(0);
         let mux_calls = Cell::new(0);
         let scratch = RefCell::new(None);
+        let private = root.join("private");
+        std::fs::create_dir_all(&private).unwrap();
         let written = write_movie_with(
             &clean,
             &sound,
             Some(&validated),
             &final_path,
+            &private,
             |clean, camera, timeline, visibility, output| {
                 bake_calls.set(bake_calls.get() + 1);
                 assert_eq!(clean, validated.clean.as_path());
@@ -1410,6 +1706,12 @@ mod tests {
                 assert_eq!(timeline, &validated.timeline);
                 assert_eq!(visibility, validated.visibility);
                 assert!(!output.exists());
+                assert_ne!(
+                    output.parent(),
+                    final_path.parent(),
+                    "bake scratch stays out of the export folder"
+                );
+                assert!(output.starts_with(&private));
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -1438,7 +1740,13 @@ mod tests {
                 let mut mixed = b"muxed:".to_vec();
                 mixed.extend_from_slice(&bytes);
                 std::fs::write(output, mixed)?;
-                Ok(())
+                Ok(MuxInfo {
+                    audio_tracks: 1,
+                    duration_ms: Some(1_000),
+                    width: Some(320),
+                    height: Some(200),
+                    audible_inputs: vec![0],
+                })
             },
         )
         .unwrap();
@@ -1447,13 +1755,9 @@ mod tests {
         assert_eq!(mux_calls.get(), 1);
         assert_eq!(std::fs::read(&final_path).unwrap(), b"muxed:baked-video");
         let scratch = scratch.borrow().clone().expect("scratch path");
+        assert_eq!(scratch.parent(), Some(private.as_path()));
         assert!(!scratch.exists());
-        assert!(!root.read_dir().unwrap().flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".hud-fx-bake-")
-        }));
+        assert_eq!(std::fs::read_dir(&private).unwrap().count(), 0);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1481,10 +1785,17 @@ mod tests {
             &sound,
             Some(&validated),
             &final_path,
+            &root,
             |_, _, _, _, _| anyhow::bail!("synthetic bake failure"),
             |_, _, _| {
                 muxed.set(true);
-                Ok(())
+                Ok(MuxInfo {
+                    audio_tracks: 0,
+                    duration_ms: None,
+                    width: None,
+                    height: None,
+                    audible_inputs: Vec::new(),
+                })
             },
         )
         .unwrap_err();
@@ -1525,6 +1836,7 @@ mod tests {
             &sound,
             Some(&validated),
             &final_path,
+            &root,
             |_, _, _, _, output| {
                 std::fs::write(output, b"baked-video")?;
                 Ok(())

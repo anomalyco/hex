@@ -12,7 +12,7 @@
 //   scrawl-helper shrink MOVIE --out FILE.mov|.mp4 [--max-edge PX] [--bitrate BPS | --quality 0-1]
 //                        [--fps N] [--from MS --to MS] [--progress]   HEVC copy, same timeline
 //   scrawl-helper trim MOVIE --out FILE.mp4 --from MS --to MS
-//   scrawl-helper mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]…
+//   scrawl-helper mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]… [--skip-silent]
 //   scrawl-helper remix MOVIE --out FILE.mp4 [--audio FILE --offset MS --gain 0…1]…
 //   scrawl-helper permissions                           what Scrawl has been granted, as JSON
 //   scrawl-helper camera-list                           authorization + normal Mac video devices as JSON (no prompt)
@@ -112,14 +112,15 @@ case "trim":
   }
 case "mux":
   guard arguments.count >= 2, let out = option("--out", in: arguments) else {
-    fail("mux needs MOVIE --out FILE.mp4 [--audio FILE --offset MS]…")
+    fail("mux needs MOVIE --out FILE.mp4 [--audio FILE --offset MS]… [--skip-silent]")
   }
+  let skipSilent = arguments.contains("--skip-silent")
   var audio: [Mux.Audio] = []
   for (index, argument) in arguments.enumerated() where argument == "--audio" && index + 1 < arguments.count {
     let offset = index + 3 < arguments.count && arguments[index + 2] == "--offset" ? Int(arguments[index + 3]) ?? 0 : 0
     audio.append(Mux.Audio(url: URL(filePath: arguments[index + 1]), offsetMs: offset))
   }
-  runAsync { emit(try await Mux.run(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out))) }
+  runAsync { emit(try await Mux.run(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out), skipSilent: skipSilent)) }
 case "remix":
   guard arguments.count >= 2, let out = option("--out", in: arguments) else {
     fail("remix needs MOVIE --out FILE.mp4 [--audio FILE --offset MS --gain 0…1]…")

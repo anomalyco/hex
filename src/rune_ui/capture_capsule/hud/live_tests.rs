@@ -54,6 +54,66 @@ fn geometry_is_local_uniformly_scaled_and_reset_for_a_new_session() {
 }
 
 #[test]
+fn processing_keeps_live_bar_placement_and_advances_its_animation() {
+    let mut s = recording();
+    let display = s.selection.display;
+    let mut local = LiveState::default();
+    assert!(local.sync(&s, 0.0, 0, false));
+    let moved = local.move_to(display, [120.0, 200.0]);
+    match moved {
+        HudAction::MoveBar { origin, .. } => assert_eq!(origin, [120.0, 200.0]),
+        other => panic!("unexpected action {other:?}"),
+    }
+    let bounds = local.placement(&s).bounds();
+    s.phase = HudPhase::Processing;
+    assert!(local.sync(&s, 1.0, 0, false));
+    assert_eq!(local.placement(&s).bounds(), bounds);
+    assert_eq!(local.processing_seconds(), 0.0);
+    assert!(!local.reduced());
+    assert!(local.sync(&s, 1.5, 0, true));
+    assert!((local.processing_seconds() - 0.5).abs() < 1e-6);
+    assert!(local.reduced());
+    s.phase = HudPhase::Recording;
+    assert!(local.sync(&s, 2.0, 0, false));
+    assert_eq!(local.placement(&s).bounds(), bounds);
+    assert_eq!(local.processing_seconds(), 0.0);
+}
+
+#[test]
+fn processing_pill_is_centered_on_the_live_bar_with_status_semantics() {
+    let mut snapshot = recording();
+    snapshot.phase = HudPhase::Processing;
+    let mut fixture = Fixture {
+        host: Host::default(),
+        snapshot,
+    };
+    poll(
+        &mut fixture.host,
+        &fixture.snapshot,
+        0,
+        true,
+        &mut Tx::default(),
+    );
+    let mut rt = Runtime::new(fixture, view, (960.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let pill = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("hud-processing"))
+        .unwrap();
+    // The live bar rests at [307, 602, 346, 44], centered at x = 480.
+    assert_eq!(pill.rect[1], 602.0);
+    assert_eq!(pill.rect[3], 44.0);
+    assert!((pill.rect[0] + pill.rect[2] * 0.5 - 480.0).abs() < 0.5);
+    assert_eq!(pill.radius, 14.0);
+    assert_eq!(pill.role, "status");
+    assert_eq!(pill.accessible_name.as_deref(), Some(tr("Processing…")));
+    assert!(rt.find("hud-live").is_none());
+    assert!(rt.find(Control::Finish.key()).is_none());
+    assert!(rt.hit_regions().is_empty());
+}
+
+#[test]
 fn timer_tracks_ack_and_confirmation_only_expires_while_idle() {
     let mut s = recording();
     let mut local = LiveState::default();

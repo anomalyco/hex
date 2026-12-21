@@ -328,6 +328,7 @@ pub(crate) struct HudMeters {
 pub(crate) enum HudPhase {
     Setup,
     Recording,
+    Processing,
 }
 
 /// A terminal error or visible inline notice. `code` is a stable machine

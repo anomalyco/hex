@@ -222,6 +222,136 @@ fn a_recording_opens_on_its_poster_and_keeps_its_size_once_its_frames_are_read()
 }
 
 #[test]
+fn upgrading_a_recording_keeps_live_words_that_arrived_first() {
+    let mut recording = Clip::new(
+        "/tmp/recording.mp4".into(),
+        12_000,
+        vec![(0, shot([800, 600], 2.0))],
+        Vec::new(),
+    );
+    let arrived = vec![clip::Word {
+        t0: 100,
+        t1: 400,
+        text: "Arrived".into(),
+    }];
+    recording.set_words(arrived.clone());
+    let loaded = Clip::new(
+        "/tmp/recording.mp4".into(),
+        12_000,
+        vec![(0, shot([800, 600], 1.0))],
+        Vec::new(),
+    );
+    recording.upgrade(loaded);
+    assert_eq!(recording.words, arrived);
+    assert_eq!(recording.words_in_trim(), "Arrived");
+
+    // A loaded clip with its own words still replaces an empty snapshot.
+    let mut empty = Clip::new(
+        "/tmp/recording.mp4".into(),
+        12_000,
+        vec![(0, shot([800, 600], 2.0))],
+        Vec::new(),
+    );
+    let loaded_words = vec![clip::Word {
+        t0: 0,
+        t1: 100,
+        text: "Final".into(),
+    }];
+    empty.upgrade(Clip::new(
+        "/tmp/recording.mp4".into(),
+        12_000,
+        vec![(0, shot([800, 600], 1.0))],
+        loaded_words.clone(),
+    ));
+    assert_eq!(empty.words, loaded_words);
+}
+
+#[test]
+fn presented_callback_receives_the_open_result_once() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let presented = clip::shared_presented(Some(Box::new(move |result| {
+        sink.lock().unwrap().push(result);
+    })));
+    clip::finish_presented(
+        &presented,
+        Err("the screenshot editor is unavailable".into()),
+    );
+    clip::finish_presented(&presented, Ok(()));
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [Err("the screenshot editor is unavailable".into())]
+    );
+}
+
+#[test]
+fn late_words_reach_only_the_matching_open_recording() {
+    let mut editor = Editor {
+        clip: Some(clip()),
+        screen: [960.0, 640.0],
+        on: true,
+        ..Editor::default()
+    };
+    let arrived = vec![clip::Word {
+        t0: 200,
+        t1: 900,
+        text: "Late".into(),
+    }];
+    assert!(
+        !editor.set_recording_words(std::path::Path::new("/tmp/other.mp4"), arrived.clone()),
+        "another movie is left alone"
+    );
+    assert!(
+        editor
+            .clip
+            .as_ref()
+            .unwrap()
+            .words_in_trim()
+            .contains("picker")
+    );
+    assert!(
+        editor.set_recording_words(std::path::Path::new("/tmp/recording.mp4"), arrived.clone())
+    );
+    assert_eq!(editor.clip.as_ref().unwrap().words_in_trim(), "Late");
+}
+
+#[test]
+fn recording_cards_take_late_words_only_for_their_movie() {
+    let movie = std::path::PathBuf::from("/tmp/card-recording.mp4");
+    let image = rune::ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![255; 4]);
+    let shot = crate::rune_ui::screenshot_thumbnail::Shot {
+        path: movie.clone(),
+        image,
+        size: [1, 1],
+        full_size: Some([1, 1]),
+        scale: 1.0,
+        recording: Some(crate::rune_ui::screenshot_thumbnail::Recording {
+            duration_ms: 4_000,
+            bytes: None,
+            has_audio: true,
+            words: Vec::new(),
+        }),
+    };
+    let mut cards = crate::rune_ui::screenshot_thumbnail::Cards::one(shot, false);
+    let arrived = vec![clip::Word {
+        t0: 100,
+        t1: 400,
+        text: "arrived".into(),
+    }];
+    assert!(!cards.update_recording_words(std::path::Path::new("/tmp/other.mp4"), arrived.clone()));
+    assert!(
+        cards
+            .cards
+            .first()
+            .and_then(|card| card.shot.recording.as_ref())
+            .is_some_and(|recording| recording.words.is_empty())
+    );
+    assert!(cards.update_recording_words(&movie, arrived.clone()));
+    let card = cards.cards.first().unwrap();
+    assert_eq!(card.shot.recording.as_ref().unwrap().words, arrived);
+}
+
+#[test]
 fn a_recording_sends_a_sheet_of_the_frames_it_keeps() {
     let mut recording = clip();
     recording.drag(clip::Handle::End, 3_000);

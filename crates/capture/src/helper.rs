@@ -461,11 +461,47 @@ pub struct MuxAudio<'a> {
     pub offset_ms: i64,
 }
 
+/// What [`mux_with_info`] wrote: the audio track count, the output movie's duration and video
+/// pixels, and the input audio tracks laid into the mix (0-based `--audio` indices).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuxInfo {
+    pub audio_tracks: usize,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub audible_inputs: Vec<usize>,
+}
+
+impl MuxInfo {
+    /// The output movie's video size in pixels, when the helper reported both sides.
+    pub fn pixels(&self) -> Option<[u32; 2]> {
+        match (self.width, self.height) {
+            (Some(width), Some(height)) if width > 0 && height > 0 => Some([width, height]),
+            _ => None,
+        }
+    }
+}
+
 /// `movie`'s video copied into `out` (an `.mp4`) with `audio` mixed into one AAC track,
-/// trimmed to the movie. Runs at normal priority because the user waits for the recording card.
-pub fn mux(movie: &Path, audio: &[MuxAudio<'_>], out: &Path) -> Result<()> {
+/// trimmed to the movie. When `skip_silent` is true, silent input tracks are skipped in memory
+/// and [`MuxInfo::audible_inputs`] names the inputs that were laid in. Runs at normal priority
+/// because the user waits for the recording card.
+pub fn mux_with_info(
+    movie: &Path,
+    audio: &[MuxAudio<'_>],
+    out: &Path,
+    skip_silent: bool,
+) -> Result<MuxInfo> {
     let offsets: Vec<String> = audio.iter().map(|a| a.offset_ms.to_string()).collect();
     let mut args = vec![os("mux"), movie.as_os_str(), os("--out"), out.as_os_str()];
+    if skip_silent {
+        args.push(os("--skip-silent"));
+    }
     for (input, offset) in audio.iter().zip(&offsets) {
         args.extend([
             os("--audio"),
@@ -474,8 +510,13 @@ pub fn mux(movie: &Path, audio: &[MuxAudio<'_>], out: &Path) -> Result<()> {
             os(offset),
         ]);
     }
-    let _: serde_json::Value = run(&args, Duration::from_secs(600))?;
-    Ok(())
+    run(&args, Duration::from_secs(600))
+}
+
+/// `movie`'s video copied into `out` (an `.mp4`) with `audio` mixed into one AAC track,
+/// trimmed to the movie. Runs at normal priority because the user waits for the recording card.
+pub fn mux(movie: &Path, audio: &[MuxAudio<'_>], out: &Path) -> Result<()> {
+    mux_with_info(movie, audio, out, false).map(|_| ())
 }
 
 /// One audio file [`remix`] lays into a movie: its time zero sits `offset_ms` after the movie's
@@ -881,6 +922,177 @@ mod tests {
         }];
         assert!(remix(&movie, &valid, &audio).is_err());
         assert_eq!(std::fs::read(&audio).unwrap(), b"audio");
+    }
+
+    fn write_silence(path: &Path, seconds: f32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..(48_000.0 * seconds) as u32 {
+            writer.write_sample(0_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn write_tone_peak(path: &Path, seconds: f32, peak: i16) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        let samples = (48_000.0 * seconds) as u32;
+        for i in 0..samples {
+            let phase = i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0;
+            writer
+                .write_sample((phase.sin() * f32::from(peak)) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    #[test]
+    fn mux_info_parses_full_and_minimal_helper_results() {
+        let full: MuxInfo = serde_json::from_str(
+            r#"{"path":"out.mp4","audioTracks":2,"durationMs":2500,"width":1280,"height":720,"audibleInputs":[0,2]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            full,
+            MuxInfo {
+                audio_tracks: 2,
+                duration_ms: Some(2_500),
+                width: Some(1_280),
+                height: Some(720),
+                audible_inputs: vec![0, 2],
+            }
+        );
+        assert_eq!(full.pixels(), Some([1_280, 720]));
+
+        let minimal: MuxInfo = serde_json::from_str(r#"{"audioTracks":0}"#).unwrap();
+        assert_eq!(minimal.audio_tracks, 0);
+        assert_eq!(minimal.duration_ms, None);
+        assert_eq!(minimal.width, None);
+        assert_eq!(minimal.height, None);
+        assert!(minimal.audible_inputs.is_empty());
+        assert_eq!(minimal.pixels(), None);
+
+        let zero = MuxInfo {
+            audio_tracks: 0,
+            duration_ms: Some(0),
+            width: Some(0),
+            height: Some(720),
+            audible_inputs: Vec::new(),
+        };
+        assert_eq!(zero.pixels(), None);
+    }
+
+    #[test]
+    fn mux_with_info_reports_output_metadata_and_skips_silent_inputs() {
+        if path().is_err() {
+            eprintln!("skipped: needs scrawl-helper");
+            return;
+        }
+        let dir = TempDir::new("mux-info");
+        let movie = dir.join("movie.mp4");
+        let tone = dir.join("tone.m4a");
+        let silent = dir.join("silent.wav");
+        std::fs::write(
+            &movie,
+            include_bytes!("../../../tests/fixtures/media/rgbw.mp4"),
+        )
+        .unwrap();
+        std::fs::write(
+            &tone,
+            include_bytes!("../../../tests/fixtures/media/sine-aac.m4a"),
+        )
+        .unwrap();
+        write_silence(&silent, 0.5);
+        let expected = probe(&movie).unwrap();
+        let inputs = [
+            MuxAudio {
+                file: &silent,
+                offset_ms: 0,
+            },
+            MuxAudio {
+                file: &tone,
+                offset_ms: 0,
+            },
+        ];
+        let out = dir.join("kept.mp4");
+        let info = mux_with_info(&movie, &inputs, &out, true).unwrap();
+        assert_eq!(info.audio_tracks, 1);
+        assert_eq!(info.audible_inputs, vec![1]);
+        assert_eq!(
+            info.pixels(),
+            Some([expected.width, expected.height]),
+            "{info:?} vs {expected:?}"
+        );
+        assert!(
+            info.duration_ms.unwrap().abs_diff(expected.duration_ms) <= 50,
+            "{info:?} vs {expected:?}"
+        );
+
+        let all_silent_out = dir.join("silent.mp4");
+        let info = mux_with_info(&movie, &inputs[..1], &all_silent_out, true).unwrap();
+        assert_eq!(info.audio_tracks, 0);
+        assert!(info.audible_inputs.is_empty());
+        assert_eq!(info.pixels(), Some([expected.width, expected.height]));
+        assert_eq!(probe(&all_silent_out).unwrap().audio_tracks, 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&out, &all_silent_out] {
+                let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{} should stay owner-only", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn mux_with_info_keeps_quiet_audio_near_minus_75_dbfs_and_drops_exact_silence() {
+        if path().is_err() {
+            eprintln!("skipped: needs scrawl-helper");
+            return;
+        }
+        let dir = TempDir::new("mux-quiet");
+        let movie = dir.join("movie.mp4");
+        let quiet = dir.join("quiet.wav");
+        let silent = dir.join("silent.wav");
+        std::fs::write(
+            &movie,
+            include_bytes!("../../../tests/fixtures/media/rgbw.mp4"),
+        )
+        .unwrap();
+        // 6/32768 is about -75 dBFS: above the 5/32768 floor, below the old 0.0005 one.
+        write_tone_peak(&quiet, 0.5, 6);
+        write_silence(&silent, 0.5);
+        let inputs = [
+            MuxAudio {
+                file: &quiet,
+                offset_ms: 0,
+            },
+            MuxAudio {
+                file: &silent,
+                offset_ms: 0,
+            },
+        ];
+        let out = dir.join("quiet-kept.mp4");
+        let info = mux_with_info(&movie, &inputs, &out, true).unwrap();
+        assert_eq!(info.audio_tracks, 1, "quiet audible audio must be kept");
+        assert_eq!(info.audible_inputs, vec![0]);
+        assert_eq!(probe(&out).unwrap().audio_tracks, 1);
+
+        let silent_out = dir.join("silence-dropped.mp4");
+        let info = mux_with_info(&movie, &inputs[1..], &silent_out, true).unwrap();
+        assert_eq!(info.audio_tracks, 0, "exact silence is still dropped");
+        assert!(info.audible_inputs.is_empty());
     }
 
     #[test]

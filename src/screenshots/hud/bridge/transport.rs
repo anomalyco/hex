@@ -8,7 +8,9 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::app_settings::RecordKind;
 use crate::capture_host::CaptureTarget;
-use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudPhase, HudSnapshot, HudStatus};
+use crate::rune_ui::capture_capsule::hud::contract::{
+    HudAck, HudError, HudPhase, HudSnapshot, HudStatus,
+};
 use crate::screenshots::hud_effects::EffectsData;
 
 use super::super::session::Epoch;
@@ -39,6 +41,10 @@ pub(super) enum Command {
         session_id: u64,
         stop_host_ns: u64,
         reply: SyncSender<Option<EffectsData>>,
+    },
+    Delivery {
+        session_id: u64,
+        result: Result<(), HudError>,
     },
     Shutdown,
 }
@@ -128,6 +134,29 @@ pub(super) fn send_command(command: Command) -> bool {
     sent
 }
 
+/// Sends a command that must never be dropped (post-stop delivery) even when
+/// the bounded queue is full, waiting for the controller to make room.
+pub(super) fn send_command_blocking(command: Command) -> bool {
+    let transport = transport();
+    let sent = send_reliably(&transport.commands, command);
+    if !sent {
+        tracing::warn!(
+            code = "hud_bridge_closed",
+            "recording HUD controller is not running"
+        );
+    }
+    wake();
+    sent
+}
+
+fn send_reliably<T>(commands: &SyncSender<T>, command: T) -> bool {
+    match commands.try_send(command) {
+        Ok(()) => true,
+        Err(mpsc::TrySendError::Full(command)) => commands.send(command).is_ok(),
+        Err(mpsc::TrySendError::Disconnected(_)) => false,
+    }
+}
+
 pub(super) fn send_ack(ack: HudAck) {
     let transport = transport();
     if transport.acks.try_send(ack).is_err() {
@@ -147,6 +176,7 @@ pub(super) fn notices() -> SyncSender<HudStatus> {
 pub(super) static SESSION_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub(super) static SESSION_RECORDING: AtomicBool = AtomicBool::new(false);
+pub(super) static SESSION_PROCESSING: AtomicBool = AtomicBool::new(false);
 pub(super) static SESSION_LIVE_ESCAPE: AtomicBool = AtomicBool::new(false);
 pub(super) static SESSION_EPOCH: Mutex<Option<Epoch>> = Mutex::new(None);
 static NEXT_REQUEST_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -158,6 +188,10 @@ pub(super) fn session_active() -> bool {
 
 pub(super) fn session_recording() -> bool {
     SESSION_RECORDING.load(Ordering::Acquire)
+}
+
+pub(super) fn session_processing() -> bool {
+    SESSION_PROCESSING.load(Ordering::Acquire)
 }
 
 pub(super) fn live_escape_allowed(snapshot: &HudSnapshot) -> bool {
@@ -177,8 +211,10 @@ pub(super) fn session_epoch() -> Option<Epoch> {
 pub(super) fn update_session_state(snapshot: Option<&HudSnapshot>, epoch: Option<Epoch>) {
     let active = snapshot.is_some();
     let recording = snapshot.is_some_and(|snapshot| snapshot.phase == HudPhase::Recording);
+    let processing = snapshot.is_some_and(|snapshot| snapshot.phase == HudPhase::Processing);
     SESSION_ACTIVE.store(active, Ordering::Release);
     let was_recording = SESSION_RECORDING.swap(recording, Ordering::AcqRel);
+    SESSION_PROCESSING.store(processing, Ordering::Release);
     SESSION_LIVE_ESCAPE.store(snapshot.is_some_and(live_escape_allowed), Ordering::Release);
     *SESSION_EPOCH
         .lock()
@@ -290,4 +326,34 @@ pub(super) fn take_finished_effects(session_id: u64) -> Option<EffectsData> {
         .iter()
         .position(|(stored, _)| *stored == session_id)?;
     finished.remove(index).map(|(_, data)| data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_full_command_queue_still_delivers_a_required_command() {
+        let (commands, received) = mpsc::sync_channel(1);
+        commands.try_send(0_u64).unwrap();
+        let consumer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(received.try_recv().unwrap(), 0);
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(2)).unwrap(),
+                1,
+                "the required command waits for room instead of being dropped"
+            );
+        });
+        assert!(send_reliably(&commands, 1_u64));
+        consumer.join().unwrap();
+    }
+
+    #[test]
+    fn a_closed_command_queue_reports_failure_without_hanging() {
+        let (commands, received) = mpsc::sync_channel::<u64>(1);
+        drop(received);
+        assert!(!send_reliably(&commands, 1));
+    }
 }
