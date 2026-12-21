@@ -95,11 +95,14 @@ fn pins_follow_the_tail_and_popups_stay_inside_narrow_panels() {
     );
     assert_eq!(tail, [l.image[0] + 20.0 * l.fit, l.image[1] + 30.0 * l.fit]);
     let [_, top, width, height] = l.panel;
-    for point in [[0.0, height], [width, l.image[1]], tail] {
-        let [x, y, w, h] = bubble_rect(&s, &l, point);
-        assert!(x >= 0.0 && x + w <= width);
-        assert!(top + y >= 0.0 && top + y + h <= s.screen[1]);
+    for expanded in [false, true] {
+        for point in [[0.0, height], [width, l.image[1]], tail] {
+            let [x, y, w, h] = bubble_rect(&s, &l, point, expanded);
+            assert!(x >= 0.0 && x + w <= width);
+            assert!(top + y >= 0.0 && top + y + h <= s.screen[1]);
+        }
     }
+    assert!(bubble_rect(&s, &l, tail, false)[3] < bubble_rect(&s, &l, tail, true)[3]);
     s.toggle_notes_panel(Popup::Marks);
     assert!(!s.note_open());
     assert_eq!(overlay(&s, &l).len(), 1);
@@ -150,37 +153,33 @@ fn shallow_panels_anchor_menus_to_the_trigger_and_flip_near_the_display_edge() {
     }
 }
 
-#[test]
-fn outside_press_commits_once_and_more_dismisses_each_panel() {
-    fn panel(s: &Editor, _: &mut rune::Cx<Editor>) -> El {
-        let l = s.layout();
-        let [x, y, w, h] = l.panel;
-        el().w_full().h_full().child(
-            el().absolute(x, y)
-                .size(w, h)
-                .hit()
-                .child(
-                    el().key("outside")
-                        .absolute(4.0, 4.0)
-                        .size(16.0, 16.0)
-                        .hit(),
-                )
-                .child(more(s.notes.paint(), s).absolute(w - 64.0, 8.0))
-                .children(overlay(s, &l)),
-        )
-    }
+fn panel(s: &Editor, _: &mut rune::Cx<Editor>) -> El {
+    let l = s.layout();
+    let [x, y, w, h] = l.panel;
+    el().w_full().h_full().child(
+        el().absolute(x, y)
+            .size(w, h)
+            .hit()
+            .child(
+                el().key("outside")
+                    .absolute(4.0, 4.0)
+                    .size(16.0, 16.0)
+                    .hit(),
+            )
+            .child(more(s.notes.paint(), s).absolute(w - 64.0, 8.0))
+            .children(overlay(s, &l)),
+    )
+}
 
-    fn click(rt: &mut rune::Runtime<Editor>, key: &str) {
-        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-        rt.pointer_down(x, y);
-        rt.frame(0.0);
-        rt.pointer_up(x, y);
-        rt.frame(0.0);
-    }
+fn click(rt: &mut rune::Runtime<Editor>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
 
-    let mut s = editor();
-    s.screen = [720.0, 300.0];
-    key(&mut s, Key::Text("Local".into()));
+fn runtime(s: Editor) -> rune::Runtime<Editor> {
     let mut rt = crate::rune_ui::offscreen::runtime(
         s,
         panel,
@@ -190,6 +189,74 @@ fn outside_press_commits_once_and_more_dismisses_each_panel() {
     );
     rt.frame(0.0);
     rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn comment_popup_inlines_save_when_empty_and_expands_below_when_non_empty() {
+    let mut s = editor();
+    s.screen = [720.0, 300.0];
+    let mut rt = runtime(s);
+    assert!(rt.find("delete-arrow").is_none());
+    assert!(rt.find("delete-comment").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("save-comment") && item.disabled)
+    );
+    let ([_, _, _, compact_h], _) = rt.presented("comment-0").unwrap();
+    let ([ix, iy, iw, _], _) = rt.presented(FIELD).unwrap();
+    let ([sx, sy, sw, sh], _) = rt.presented("save-comment").unwrap();
+    assert!(sx >= ix + iw - 1.0);
+    assert!((sy - iy).abs() <= 4.0);
+    assert!((sw - sh).abs() <= 0.5);
+
+    rt.update(|s: &mut Editor, tx| {
+        key(s, Key::Text("Saved note".into()));
+        tx.animated();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("delete-arrow").is_none());
+    assert!(rt.find("delete-comment").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("save-comment") && !item.disabled)
+    );
+    let ([_, _, _, expanded_h], _) = rt.presented("comment-0").unwrap();
+    assert!(expanded_h > compact_h);
+    let ([ix, iy, iw, ih], _) = rt.presented(FIELD).unwrap();
+    let ([sx, sy, sw, _], _) = rt.presented("save-comment").unwrap();
+    assert!(sy >= iy + ih);
+    assert!((sx + sw - (ix + iw)).abs() <= 1.0);
+
+    click(&mut rt, "save-comment");
+    assert!(!rt.state.note_open());
+    assert_eq!(comment(&rt.state), "Saved note");
+
+    rt.update(|s: &mut Editor, tx| {
+        s.open_note(0);
+        tx.animated();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("delete-arrow").is_none());
+    let ([ix, iy, iw, ih], _) = rt.presented(FIELD).unwrap();
+    let ([dx, dy, dw, _], _) = rt.presented("delete-comment").unwrap();
+    let ([sx, sy, sw, _], _) = rt.presented("save-comment").unwrap();
+    assert!(sy >= iy + ih);
+    assert!(dy >= iy + ih);
+    assert!(dx + dw <= sx);
+    assert!((sx + sw - (ix + iw)).abs() <= 1.0);
+}
+
+#[test]
+fn outside_press_commits_once_and_more_dismisses_each_panel() {
+    let mut s = editor();
+    s.screen = [720.0, 300.0];
+    key(&mut s, Key::Text("Local".into()));
+    let mut rt = runtime(s);
     assert!(rt.find("marks").is_none());
     let ([x, y, w, h], _) = rt.presented(MORE).unwrap();
     assert_eq!([w, h], [28.0, 28.0]);

@@ -516,11 +516,16 @@ pub(crate) fn recorded(bundle: &std::path::Path) -> anyhow::Result<(PathBuf, Vec
     Ok((movie, words))
 }
 
-/// Reads the recording `movie`, with the `words` said over it: its length
-/// and filmstrip. `recorded` above only resolves the package, without starting a helper.
+/// Reads the recording `movie` with `cache` for its decoded filmstrip and poster
+/// images, or a local throwaway cache when `None`.
+/// `recorded` above only resolves the package, without starting a helper.
 /// Takes a second or so; off the main thread.
 #[cfg(target_os = "macos")]
-pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     use crate::history::captures::RecordingIdentity;
     // Acquire the independent reader lease before the slower filmstrip decode.
     let (identity, sources) =
@@ -532,7 +537,7 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
         } else {
             (None, None)
         };
-    let mut clip = load_media(movie, words)?;
+    let mut clip = load_media_with_cache(movie, words, cache)?;
     if let (Some(identity), Some(sources)) = (identity, sources)
         && RecordingIdentity::read(&clip.movie) == Some(identity)
     {
@@ -542,9 +547,14 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
     Ok(clip)
 }
 
-/// Decode a private preview without looking up a second archive entry.
+/// Decode a private preview's filmstrip and poster with `cache`, or a local
+/// throwaway cache when `None`.
 #[cfg(target_os = "macos")]
-pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_media_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     use scrawl_capture::helper::{self, FrameTimes};
     let probe = helper::probe(&movie)?;
     let duration_ms = probe.duration_ms.max(1);
@@ -564,14 +574,20 @@ pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Cli
     let decode_shot =
         |frame: scrawl_capture::model::RgbaFrame, scale: f32| -> anyhow::Result<Shot> {
             let rgba = frame.rgba;
-            let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
-                frame.width,
-                frame.height,
-                (*rgba).clone(),
-            );
+            let image = match cache {
+                Some(cache) => cache.rgba(frame.width, frame.height, (*rgba).clone()),
+                None => rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
+                    frame.width,
+                    frame.height,
+                    (*rgba).clone(),
+                ),
+            };
             image
                 .wait()
                 .map_err(|_| anyhow::anyhow!("could not decode a frame"))?;
+            // Start GPU upload now so filmstrip frames and the poster never
+            // cold-flash by being deferred past their first draw.
+            image.warm();
             Ok(Shot {
                 image,
                 rgba,
@@ -617,7 +633,11 @@ pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Cli
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn load(_: PathBuf, _: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_with_cache(
+    _: PathBuf,
+    _: Vec<Word>,
+    _: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     anyhow::bail!("recordings open on macOS only")
 }
 
@@ -674,7 +694,7 @@ fn annotation_packages_open_in_the_editor_with_hexs_own_decoder() {
         fs::write(&video, movie).unwrap();
         let (file, words) = recorded(dir).unwrap();
         assert_eq!(words[0].t0, 280, "on the movie's clock");
-        let clip = load(file, words).unwrap();
+        let clip = load_with_cache(file, words, None).unwrap();
         assert!(!clip.frames.is_empty());
         assert!(clip.picture().is_some());
         assert_eq!(clip.words[1].text, "this");

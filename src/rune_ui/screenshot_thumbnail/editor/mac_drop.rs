@@ -144,8 +144,8 @@ fn image_bytes_from_item(item: &NSPasteboardItem) -> Option<Vec<u8>> {
 }
 
 fn set_hover(over: bool) {
-    if let Some(overlay) = EDITOR.get() {
-        overlay.update(move |s, tx| {
+    if let Some(editor) = EDITOR.get() {
+        editor.app.update(move |s, tx| {
             if s.on && s.clip.is_none() && s.drop_hover != over {
                 s.drop_hover = over;
                 tx.instant();
@@ -213,19 +213,19 @@ unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> B
                 return Bool::NO;
             };
             let payload = read_pasteboard(&pb);
-            let Some(overlay) = EDITOR.get() else {
+            let Some(editor) = EDITOR.get() else {
                 return Bool::NO;
             };
             match payload {
                 DragPayload::Files(files) => {
-                    overlay.update(move |s, tx| {
+                    editor.app.update(move |s, tx| {
                         let at = s.overlay_point_to_canvas(point);
                         s.drop_image_files(&files, at, tx);
                     });
                     Bool::YES
                 }
                 DragPayload::Images(images) => {
-                    overlay.update(move |s, tx| {
+                    editor.app.update(move |s, tx| {
                         let at = s.overlay_point_to_canvas(point);
                         s.spawn_decode_bytes(images, at, tx);
                     });

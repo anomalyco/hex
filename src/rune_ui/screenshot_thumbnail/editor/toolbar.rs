@@ -7,23 +7,32 @@ mod slider;
 use std::cell::Cell;
 
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::TextInput;
-use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN, COMMENT as COMMENT_ICON};
 
 use super::marks::Tool;
 use super::style::{HIGHLIGHTERS, Redaction, Style, parse_hex};
 use super::{Editor, Layout, PAD};
 use crate::desktop::i18n::tr;
+use crate::rune_ui::capture_capsule::surface::{self, CHIP_PX};
 use crate::rune_ui::controls::Paint;
 use picker::Picker;
 
 const HEX: &str = "annotation-hex";
 const APPLY: &str = "annotation-apply";
+const COMMENT: &str = "annotation-comment";
+const FILL: &str = "annotation-fill";
+const CROP_RESET: &str = "crop-reset";
+const CROP_DONE: &str = "crop-done";
 const MENU_WIDTH: f32 = 180.0;
+const MAX_POPUP_H: f32 = 280.0;
 const ITEM_HEIGHT: f32 = 26.0;
 const CUSTOM_HEIGHT: f32 = 30.0;
 const SWATCH_WIDTH: f32 = 26.0;
 const GAP: f32 = 4.0;
+const TRIGGER_PX: f32 = 6.0;
+const CHEVRON: f32 = 16.0;
+const TOGGLE_ICON: f32 = 16.0;
 
 #[derive(Default)]
 pub(crate) struct Format {
@@ -104,7 +113,9 @@ impl Editor {
         let Some(picker) = self.format.open else {
             return false;
         };
-        if !picker::controls(self.active_tool(), self.active_style()).contains(&picker) {
+        if crop_options(self)
+            || !picker::controls(self.active_tool(), self.active_style()).contains(&picker)
+        {
             self.close_format();
             return false;
         }
@@ -180,25 +191,51 @@ fn button(p: Paint, key: &str, name: &str) -> El {
 }
 
 fn swatch_width(width: f32) -> f32 {
-    ((width - Picker::Opacity.width() - GAP) / HIGHLIGHTERS.len() as f32)
+    ((width - picker::OPACITY_WIDTH - GAP) / HIGHLIGHTERS.len() as f32)
         .floor()
         .clamp(22.0, SWATCH_WIDTH)
 }
 
-fn trigger_extent(tool: Tool, style: Style) -> f32 {
+fn crop_options(s: &Editor) -> bool {
+    s.v11() && s.tool == Tool::Crop
+}
+
+fn crop_button_width(label: &str) -> f32 {
+    surface::measure(label, surface::medium()).ceil() + 2.0 * CHIP_PX
+}
+
+fn crop_options_width() -> f32 {
+    crop_button_width(tr("Reset")) + GAP + crop_button_width(tr("Done"))
+}
+
+fn trigger_extent(tool: Tool, style: Style, p: Paint) -> f32 {
     let controls = picker::controls(tool, style);
     let swatches = if tool == Tool::Highlight {
         SWATCH_WIDTH * HIGHLIGHTERS.len() as f32 + GAP
     } else {
         0.0
     };
+    let toggle = if matches!(tool, Tool::Arrow | Tool::Box) {
+        GAP + ITEM_HEIGHT
+    } else {
+        0.0
+    };
     swatches
-        + controls.iter().map(|p| p.width()).sum::<f32>()
+        + controls
+            .iter()
+            .map(|picker| picker.width(style, p))
+            .sum::<f32>()
         + controls.len().saturating_sub(1) as f32 * GAP
+        + toggle
 }
 
 /// Unscrolled horizontal bounds relative to the options row.
-fn triggers(tool: Tool, style: Style, width: f32) -> impl Iterator<Item = (Picker, f32, f32)> {
+fn triggers(
+    tool: Tool,
+    style: Style,
+    width: f32,
+    p: Paint,
+) -> impl Iterator<Item = (Picker, f32, f32)> {
     let start = if tool == Tool::Highlight {
         swatch_width(width) * HIGHLIGHTERS.len() as f32 + GAP
     } else {
@@ -207,14 +244,122 @@ fn triggers(tool: Tool, style: Style, width: f32) -> impl Iterator<Item = (Picke
     picker::controls(tool, style)
         .iter()
         .scan(start, move |x, &picker| {
-            let mut w = picker.width();
+            let mut w = picker.width(style, p);
             if picker == Picker::Text {
-                w = (w - (trigger_extent(tool, style) - width).max(0.0)).max(120.0);
+                w = (w - (trigger_extent(tool, style, p) - width).max(0.0)).max(w.min(80.0));
             }
             let bounds = (picker, *x, w);
             *x += w + GAP;
             Some(bounds)
         })
+}
+
+fn icon_toggle(
+    p: Paint,
+    key: &str,
+    title: &str,
+    help: &str,
+    icon: &'static rune::Icon,
+    on: bool,
+) -> El {
+    let mut toggle = button(p, key, title)
+        .role("switch")
+        .checked(on)
+        .press_on_return()
+        .help(help)
+        .size(ITEM_HEIGHT, ITEM_HEIGHT);
+    if on {
+        toggle = toggle
+            .fill(p.k.c.bg_icon_button_contrast)
+            .hover(p.k.on(p.k.c.submit_hover, p.k.c.bg_icon_button_contrast))
+            .press(p.k.on(p.k.c.contrast_pressed, p.k.c.bg_icon_button_contrast))
+            .child(
+                rune::icon(icon, TOGGLE_ICON)
+                    .color(p.k.c.submit_icon)
+                    .a11y_hidden(),
+            );
+    } else {
+        toggle = toggle
+            .fill(p.k.c.layer_02)
+            .child(rune::icon(icon, TOGGLE_ICON).color(p.text()).a11y_hidden());
+    }
+    toggle
+}
+
+fn arrow_comment_toggle(p: Paint, on: bool) -> El {
+    icon_toggle(
+        p,
+        COMMENT,
+        tr("Comment on arrows"),
+        tr("Open the comment field after drawing an arrow"),
+        &COMMENT_ICON,
+        on,
+    )
+    .on_press(|s: &mut Editor| {
+        s.close_format();
+        s.close_note(true);
+        s.send = None;
+        s.keys();
+        s.toggle_arrow_comment();
+    })
+}
+
+fn shape_fill_toggle(p: Paint, style: Style) -> El {
+    icon_toggle(
+        p,
+        FILL,
+        tr("Filled shape"),
+        tr("Fill shapes instead of outlines"),
+        preview::shape_icon(style.shape, true),
+        style.filled,
+    )
+    .on_press(|s: &mut Editor| {
+        s.close_format();
+        s.close_note(true);
+        s.send = None;
+        s.keys();
+        let style = s.active_style();
+        s.set_style(Style {
+            filled: !style.filled,
+            ..style
+        });
+    })
+}
+
+fn crop_reset(p: Paint, s: &Editor) -> El {
+    Button::new(tr("Reset"))
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .press_on_return(true)
+        .disabled(s.crop.is_none() || s.gesture.is_some())
+        .on_press(|s: &mut Editor| {
+            s.close_format();
+            s.close_note(true);
+            s.send = None;
+            s.keys();
+            s.reset_crop();
+        })
+        .build(p.k)
+        .h(ITEM_HEIGHT)
+        .key(CROP_RESET)
+}
+
+fn crop_done(p: Paint, s: &Editor) -> El {
+    Button::new(tr("Done"))
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .press_on_return(true)
+        .disabled(s.gesture.is_some())
+        .on_press(|s: &mut Editor| {
+            s.close_format();
+            s.close_note(true);
+            s.send = None;
+            s.keys();
+            s.apply_crop();
+        })
+        .build(p.k)
+        .h(ITEM_HEIGHT)
+        .key(CROP_DONE)
 }
 
 fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> El {
@@ -268,37 +413,44 @@ fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> E
 }
 
 pub(super) fn has_options(s: &Editor) -> bool {
-    !picker::controls(s.active_tool(), s.active_style()).is_empty()
+    crop_options(s) || !picker::controls(s.active_tool(), s.active_style()).is_empty()
 }
 
 /// Content only. The parent supplies the divider and clearance from the tools.
 pub(super) fn options_width(s: &Editor) -> f32 {
+    if crop_options(s) {
+        return crop_options_width();
+    }
     if !has_options(s) {
         return 0.0;
     }
+    let p = s.format.paint();
     let tool = s.active_tool();
     let style = s.active_style();
-    let width = trigger_extent(tool, style);
+    let width = trigger_extent(tool, style, p);
     let slider = picker::controls(tool, style)
         .iter()
-        .find(|p| p.has_slider(style));
+        .find(|picker| picker.has_slider(style));
     width
-        + slider.map_or(0.0, |p| {
-            GAP + slider::ideal_width(s.format.paint(), *p == Picker::Spotlight)
+        + slider.map_or(0.0, |picker| {
+            GAP + slider::ideal_width(p, *picker == Picker::Spotlight)
         })
 }
 
 pub(super) fn options(s: &Editor, l: &Layout) -> El {
     let p = s.format.paint();
     let [x, y, width, height] = l.options;
-    let tool = s.active_tool();
-    let style = s.active_style();
     let mut bar = row()
         .key("annotation-options")
         .absolute(x, y)
         .size(width, height)
         .center_y()
         .gap(GAP);
+    if crop_options(s) {
+        return bar.child(crop_reset(p, s)).child(crop_done(p, s));
+    }
+    let tool = s.active_tool();
+    let style = s.active_style();
     if tool == Tool::Highlight {
         bar = bar.child(highlighters(
             p,
@@ -307,7 +459,7 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
             swatch_width(width),
         ));
     }
-    for (picker, offset, w) in triggers(tool, style, width) {
+    for (picker, offset, w) in triggers(tool, style, width, p) {
         let title = picker.title();
         let label = picker.label(style);
         let open = s.format.open == Some(picker);
@@ -323,8 +475,11 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
             .expanded(open)
             .a11y_value(label.clone())
             .help(format!("{title}: {label}"))
-            .gap(4.0)
+            .gap(GAP)
             .fill(if open { p.selection() } else { p.k.c.layer_02 });
+        if picker.has_label() {
+            trigger = trigger.px(TRIGGER_PX);
+        }
         if picker != Picker::Font {
             trigger = trigger.child(
                 preview::sample(p, picker, style)
@@ -332,7 +487,7 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
                     .a11y_hidden(),
             );
         }
-        if !matches!(picker, Picker::Color | Picker::Opacity | Picker::Background) {
+        if picker.has_label() {
             trigger = trigger.child(
                 text(label)
                     .key(format!("{}-name", picker.key()))
@@ -347,7 +502,7 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
         bar = bar.child(
             trigger
                 .child(
-                    rune::icon(&CHEVRON_DOWN, 16.0)
+                    rune::icon(&CHEVRON_DOWN, CHEVRON)
                         .key(format!("{}-chevron", picker.key()))
                         .color(p.muted())
                         .a11y_hidden(),
@@ -363,6 +518,12 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
                 available,
             ));
         }
+    }
+    if tool == Tool::Box {
+        bar = bar.child(shape_fill_toggle(p, style));
+    }
+    if tool == Tool::Arrow {
+        bar = bar.child(arrow_comment_toggle(p, s.arrow_comment()));
     }
     bar
 }
@@ -405,17 +566,25 @@ fn custom_color(p: Paint, s: &Editor, inner: f32) -> El {
         )
 }
 
+fn row_height(picker: Picker, style: Style) -> f32 {
+    if picker == Picker::Font {
+        preview::font_row_height(style.size)
+    } else {
+        ITEM_HEIGHT
+    }
+}
+
 fn placement(
     screen: f32,
     panel_y: f32,
     y: f32,
     height: f32,
-    rows: usize,
+    content_h: f32,
     extra: f32,
 ) -> (f32, f32) {
     let below = screen - panel_y - y - height - extra - 16.0;
     let above = panel_y + y - extra - 16.0;
-    let desired = (rows as f32 * ITEM_HEIGHT).min(8.0 * ITEM_HEIGHT);
+    let desired = content_h.min(MAX_POPUP_H);
     if below < desired && above > below {
         let h = desired.min(above.max(ITEM_HEIGHT));
         (y - h - extra - 8.0, h)
@@ -425,12 +594,15 @@ fn placement(
 }
 
 pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
+    if crop_options(s) {
+        return None;
+    }
     let picker = s.format.open?;
     let p = s.format.paint();
     let style = s.active_style();
     let tool = s.active_tool();
     let [x, y, width, height] = l.options;
-    let (_, offset, _) = triggers(tool, style, width).find(|&(kind, _, _)| kind == picker)?;
+    let (_, offset, _) = triggers(tool, style, width, p).find(|&(kind, _, _)| kind == picker)?;
     if height <= 0.0 {
         return None;
     }
@@ -450,34 +622,50 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     } else {
         0.0
     };
-    let (top, h) = placement(s.screen[1], panel_y, y, height, items.len(), extra);
+    let total_h: f32 = items.iter().map(|&value| row_height(picker, value)).sum();
+    let [_, sh] = s.popup_bounds(l);
+    let (top, h) = placement(sh, panel_y, y, height, total_h, extra);
     let mut list = col()
         .key("annotation-choices")
         .size(inner, h)
         .role("radiogroup")
         .label(picker.title());
-    if h < items.len() as f32 * ITEM_HEIGHT {
+    if h < total_h {
         list = list.scroll(ScrollSpec::default());
     }
+    let label_font = if matches!(picker, Picker::Font | Picker::Width) {
+        p.tabular(p.meta())
+    } else {
+        p.meta()
+    };
     for (i, value) in items.into_iter().enumerate() {
         let active = value == style;
         let name = picker.label(value);
+        let row_h = row_height(picker, value);
+        let sample = if picker == Picker::Text {
+            row()
+                .size(preview::TEXT_TILE_BACKED_W, preview::TEXT_TILE_H)
+                .center()
+                .child(preview::sample(p, picker, value))
+        } else {
+            preview::sample(p, picker, value)
+        };
         let mut item = button(p, &item_key(i), &name)
             .role("radio")
             .checked(active)
-            .size(inner, ITEM_HEIGHT)
+            .size(inner, row_h)
             .justify_between()
-            .px(GAP)
+            .px(TRIGGER_PX)
             .child(
                 row()
                     .center_y()
                     .shrink()
                     .min_w(0.0)
                     .gap(GAP)
-                    .child(preview::sample(p, picker, value))
+                    .child(sample)
                     .child(
                         text(name)
-                            .font(p.meta())
+                            .font(label_font)
                             .color(p.text())
                             .shrink()
                             .min_w(0.0)
@@ -542,31 +730,78 @@ mod pointer_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::super::style::{TextStyle, WIDTHS};
+    use super::super::style::{FONT_SIZES, TextStyle, WIDTHS};
     use super::super::{SendList, Sessions};
     use super::*;
 
     #[test]
     fn ideal_width_includes_only_visible_controls_and_internal_gaps() {
         let mut s = Editor::still(super::super::tests::shot([64, 64], 1.0), [1024.0, 768.0]);
+        let p = s.format.paint();
+        let default = Style::default();
+        let text_default = Style::text();
+        let box_outlined = Picker::Shape.width(default, p)
+            + GAP
+            + Picker::Color.width(default, p)
+            + GAP
+            + Picker::Width.width(default, p)
+            + GAP
+            + ITEM_HEIGHT;
+        let pen = Picker::Color.width(default, p) + GAP + Picker::Width.width(default, p);
+        let text_standard = Picker::Color.width(text_default, p)
+            + GAP
+            + Picker::Font.width(text_default, p)
+            + GAP
+            + Picker::Text.width(text_default, p);
         for (tool, expected) in [
-            (Tool::Crop, 0.0),
+            (Tool::Crop, crop_options_width()),
             (Tool::Select, 0.0),
             (Tool::Highlight, 316.0),
-            (Tool::Redact, 132.0),
-            (Tool::Box, 280.0),
-            (Tool::Pen, 144.0),
-            (Tool::Text, 264.0),
+            (Tool::Redact, Picker::Mask.width(default, p)),
+            (Tool::Box, box_outlined),
+            (Tool::Pen, pen),
+            (Tool::Arrow, pen + GAP + ITEM_HEIGHT),
+            (Tool::Text, text_standard),
         ] {
             s.pick(tool);
             assert_eq!(options_width(&s), expected, "{tool:?}");
             assert_eq!(has_options(&s), expected > 0.0);
         }
-        s.set_style(Style {
+        let filled = Style {
+            filled: true,
+            ..default
+        };
+        s.pick(Tool::Box);
+        s.set_style(filled);
+        let box_filled = Picker::Shape.width(filled, p)
+            + GAP
+            + Picker::Color.width(filled, p)
+            + GAP
+            + ITEM_HEIGHT;
+        assert_eq!(options_width(&s), box_filled);
+        assert!(box_filled < box_outlined);
+
+        let pill = Style {
             text: TextStyle::Pill,
-            ..Style::text()
-        });
-        assert_eq!(options_width(&s), 320.0);
+            ..text_default
+        };
+        s.pick(Tool::Text);
+        s.set_style(pill);
+        assert_eq!(
+            options_width(&s),
+            Picker::Color.width(pill, p)
+                + GAP
+                + Picker::Font.width(pill, p)
+                + GAP
+                + Picker::Text.width(pill, p)
+                + GAP
+                + Picker::Background.width(pill, p)
+        );
+
+        s.v11_override = Some(false);
+        s.pick(Tool::Crop);
+        assert!(!has_options(&s));
+        assert_eq!(options_width(&s), 0.0);
     }
 
     #[test]
@@ -593,7 +828,14 @@ mod tests {
     #[test]
     fn palette_keeps_the_hex_field_visible_near_either_screen_edge() {
         for panel_y in [8.0, 600.0] {
-            let (top, h) = placement(768.0, panel_y, 60.0, 30.0, 10, CUSTOM_HEIGHT);
+            let (top, h) = placement(
+                768.0,
+                panel_y,
+                60.0,
+                30.0,
+                10.0 * ITEM_HEIGHT,
+                CUSTOM_HEIGHT,
+            );
             let bottom = top + h + CUSTOM_HEIGHT + 8.0;
             assert!(top + panel_y >= 8.0);
             assert!(bottom + panel_y <= 760.0);
@@ -603,19 +845,21 @@ mod tests {
 
     #[test]
     fn all_inline_choices_fit_narrow_panels() {
+        let p = Paint::new(false, 1.0);
         let label = Style {
             text: TextStyle::MonoLabel,
             ..Style::text()
         };
         for inner in [304.0, 344.0, 400.0, 447.0, 448.0, 544.0] {
             for tool in [
+                Tool::Arrow,
                 Tool::Box,
                 Tool::Highlight,
                 Tool::Text,
                 Tool::Spotlight,
                 Tool::Redact,
             ] {
-                for (_, x, w) in triggers(tool, label, inner) {
+                for (_, x, w) in triggers(tool, label, inner, p) {
                     let slider = if matches!(tool, Tool::Spotlight | Tool::Redact) {
                         GAP + 112.0
                     } else {
@@ -625,6 +869,17 @@ mod tests {
                 }
             }
         }
+        let default = Style::default();
+        let width_w = Picker::Width.width(default, p);
+        let arrow: Vec<_> = triggers(Tool::Arrow, default, 400.0, p).collect();
+        assert_eq!(
+            arrow,
+            [(Picker::Color, 0.0, 44.0), (Picker::Width, 48.0, width_w)]
+        );
+        assert_eq!(
+            trigger_extent(Tool::Arrow, default, p),
+            44.0 + GAP + width_w + GAP + ITEM_HEIGHT
+        );
     }
 
     #[test]
@@ -637,6 +892,33 @@ mod tests {
         assert_eq!(choices.len(), WIDTHS.len());
         for (choice, size) in choices.into_iter().zip(WIDTHS) {
             assert_eq!(choice, Style { size, ..style });
+        }
+    }
+
+    #[test]
+    fn font_size_picker_scales_preview_sizes_and_row_heights_monotonically() {
+        assert_eq!(FONT_SIZES.len(), 16);
+        for pair in FONT_SIZES.windows(2) {
+            let [smaller, larger] = [pair[0], pair[1]];
+            assert!(
+                preview::font_preview_size(smaller) < preview::font_preview_size(larger),
+                "{smaller} vs {larger}"
+            );
+            assert!(
+                preview::font_row_height(smaller) <= preview::font_row_height(larger),
+                "{smaller} vs {larger}"
+            );
+        }
+        assert!(preview::font_row_height(10) < preview::font_row_height(24));
+        assert!(preview::font_row_height(24) < preview::font_row_height(72));
+        assert!(preview::font_row_height(72) < preview::font_row_height(144));
+        for px in FONT_SIZES {
+            let preview_h = preview::font_row_height(px) - 4.0;
+            let line_h = preview::font_preview_size(px) * 1.25;
+            assert!(
+                preview_h >= line_h,
+                "{px}px preview height {preview_h} clips line height {line_h}"
+            );
         }
     }
 }

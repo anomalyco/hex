@@ -12,7 +12,8 @@ use rune::{Mods, Phase};
 
 use super::Editor;
 use super::image_layer::Snapshot;
-use super::marks::{self, Ink, Mark, Tool};
+use super::marks::{self, CropHandle, Ink, Mark, Rect, Tool};
+use super::stack::{self, Hit};
 
 /// How near a selected shape's corner, in points, a press grabs its handle.
 const HANDLE_REACH_PT: f32 = 10.0;
@@ -53,6 +54,16 @@ pub(crate) enum Gesture {
     },
     /// Dragging out a new crop rectangle.
     Crop { start: [f32; 2], pointer: [f32; 2] },
+    /// Dragging one of the v11 crop frame's eight handles or its interior.
+    CropFrame {
+        handle: CropHandle,
+        start: [f32; 2],
+        start_crop: Rect,
+        original: Option<Rect>,
+        before: Snapshot,
+        pointer: [f32; 2],
+        shift: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +120,35 @@ impl Editor {
         }
     }
 
+    /// The crop frame Crop shows and edits: the current crop, or the full
+    /// shot when nothing is cropped yet.
+    pub(super) fn effective_crop(&self) -> Rect {
+        if let Some(crop) = self.crop {
+            return crop;
+        }
+        match &self.shot {
+            Some(shot) => [0.0, 0.0, shot.size[0] as f32, shot.size[1] as f32],
+            None => [0.0; 4],
+        }
+    }
+
+    /// Applies the crop frame: leaves Crop for Select once no gesture is live.
+    pub(super) fn apply_crop(&mut self) {
+        if self.tool == Tool::Crop && self.gesture.is_none() {
+            self.pick(Tool::Select);
+        }
+    }
+
+    /// Resets the crop frame to the full shot as one undoable step, staying
+    /// in Crop.
+    pub(super) fn reset_crop(&mut self) {
+        if self.gesture.is_none() && self.crop.is_some() {
+            let before = self.snapshot();
+            self.crop = None;
+            self.push_undo(before);
+        }
+    }
+
     /// Updates the held modifiers while a gesture is active, recomputing a
     /// live shape or resize from its original geometry so stationary Shift
     /// presses and releases snap and unsnap in place.
@@ -117,7 +157,9 @@ impl Editor {
             return;
         };
         let changed = match &mut gesture {
-            Gesture::Draw { shift, .. } | Gesture::Resize { shift, .. } => {
+            Gesture::Draw { shift, .. }
+            | Gesture::Resize { shift, .. }
+            | Gesture::CropFrame { shift, .. } => {
                 let changed = *shift != mods.shift;
                 *shift = mods.shift;
                 changed
@@ -144,6 +186,9 @@ impl Editor {
                         ink.points = original;
                     }
                 }
+                Gesture::CropFrame { original, .. } => {
+                    self.crop = original;
+                }
                 Gesture::Crop { .. } | Gesture::Draw { .. } | Gesture::Pen => {}
             }
         }
@@ -160,6 +205,10 @@ impl Editor {
 
     fn pointer_down(&mut self, at: [f32; 2], scale: f32, v11: bool) {
         if self.gesture.is_some() {
+            return;
+        }
+        if v11 && self.tool == Tool::Crop {
+            self.crop_press(at, scale);
             return;
         }
         if v11 && let Some(handle) = self.resize_handle(at, scale) {
@@ -191,9 +240,6 @@ impl Editor {
                 self.start_text(at, None);
             }
             Tool::Crop => {
-                if v11 {
-                    self.select_mark(None);
-                }
                 self.cropping = Some((at, at));
                 self.gesture = Some(Gesture::Crop {
                     start: at,
@@ -230,6 +276,25 @@ impl Editor {
         }
     }
 
+    fn crop_press(&mut self, at: [f32; 2], scale: f32) {
+        self.select_click = None;
+        self.draft = None;
+        self.select_mark(None);
+        let frame = self.effective_crop();
+        let Some(handle) = marks::hit_crop_handle(frame, at, scale) else {
+            return;
+        };
+        self.gesture = Some(Gesture::CropFrame {
+            handle,
+            start: at,
+            start_crop: frame,
+            original: self.crop,
+            before: self.snapshot(),
+            pointer: at,
+            shift: false,
+        });
+    }
+
     fn pointer_move(&mut self, at: [f32; 2]) {
         let Some(mut gesture) = self.gesture.take() else {
             return;
@@ -238,7 +303,8 @@ impl Editor {
             Gesture::Draw { pointer, .. }
             | Gesture::Move { pointer, .. }
             | Gesture::Resize { pointer, .. }
-            | Gesture::Crop { pointer, .. } => *pointer = at,
+            | Gesture::Crop { pointer, .. }
+            | Gesture::CropFrame { pointer, .. } => *pointer = at,
             Gesture::Pen => {}
         }
         if !matches!(gesture, Gesture::Pen) {
@@ -268,6 +334,19 @@ impl Editor {
                 }
                 if v11 && next.is_some() {
                     self.pick(Tool::Select);
+                }
+            }
+            Gesture::CropFrame {
+                handle,
+                start,
+                start_crop,
+                before,
+                shift,
+                ..
+            } => {
+                self.sync_crop_frame(handle, start_crop, start, at, shift);
+                if self.crop != before.crop {
+                    self.push_undo(before);
                 }
             }
             Gesture::Pen => {
@@ -331,17 +410,20 @@ impl Editor {
             self.select_mark(None);
             return;
         }
-        if arrow {
+        if arrow && self.arrow_comment() {
             let index = self.marks.len() - 1;
             self.open_note(index);
         }
     }
 
     fn select_press(&mut self, at: [f32; 2], scale: f32) {
-        let Some(index) = self.hit_ink(at, scale) else {
-            self.select_click = None;
-            self.select_mark(None);
-            return;
+        let index = match stack::hit(self, at, scale) {
+            Some(Hit::Ink(index)) => index,
+            Some(Hit::Image { .. }) | None => {
+                self.select_click = None;
+                self.select_mark(None);
+                return;
+            }
         };
         if self
             .select_click
@@ -399,21 +481,6 @@ impl Editor {
             Some(SelectClick { time, at, index })
         };
         double
-    }
-
-    fn hit_ink(&self, at: [f32; 2], scale: f32) -> Option<usize> {
-        self.marks
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, mark)| match mark {
-                Mark::Ink(ink)
-                    if ink.tool != Tool::Select && ink.tool != Tool::Crop && ink.hit(at, scale) =>
-                {
-                    Some(i)
-                }
-                _ => None,
-            })
     }
 
     fn resize_handle(&self, at: [f32; 2], scale: f32) -> Option<ResizeHandle> {
@@ -487,7 +554,30 @@ impl Editor {
             Gesture::Crop { start, pointer } => {
                 self.cropping = Some((*start, *pointer));
             }
+            Gesture::CropFrame {
+                handle,
+                start,
+                start_crop,
+                pointer,
+                shift,
+                ..
+            } => self.sync_crop_frame(*handle, *start_crop, *start, *pointer, *shift),
         }
+    }
+
+    fn sync_crop_frame(
+        &mut self,
+        handle: CropHandle,
+        start_crop: Rect,
+        start: [f32; 2],
+        pointer: [f32; 2],
+        shift: bool,
+    ) {
+        let Some((size, scale)) = self.shot.as_ref().map(|shot| (shot.size, shot.scale)) else {
+            return;
+        };
+        let next = marks::adjust_crop(start_crop, handle, start, pointer, size, scale, shift);
+        self.crop = marks::normalize_crop(next, size);
     }
 
     fn sync_draw(&mut self, tool: Tool, start: [f32; 2], pointer: [f32; 2], shift: bool) {
@@ -655,8 +745,7 @@ mod tests {
             assert_eq!(mark.style, style);
             assert!(mark.points.len() >= 2);
             if tool == Tool::Arrow {
-                assert!(editor.note_open(), "arrow asks for a comment");
-                editor.close_note(false);
+                assert!(!editor.note_open(), "arrow comments are off by default");
             }
         }
     }
@@ -804,9 +893,53 @@ mod tests {
     }
 
     #[test]
+    fn arrow_comment_toggle_opens_only_when_enabled_and_double_click_still_opens() {
+        set_test_clock(Some(0.0));
+        let mut editor = editor();
+        assert!(!editor.arrow_comment(), "default off");
+        editor.pick(Tool::Arrow);
+        editor.draw(Phase::Down, [20.0, 30.0]);
+        editor.draw(Phase::Move, [160.0, 70.0]);
+        editor.draw(Phase::Up, [160.0, 70.0]);
+        assert_eq!(editor.marks.len(), 1);
+        assert!(
+            !editor.note_open(),
+            "drawing an arrow leaves the note closed by default"
+        );
+
+        editor.set_arrow_comment(true);
+        assert!(editor.arrow_comment());
+        editor.pick(Tool::Arrow);
+        editor.draw(Phase::Down, [20.0, 100.0]);
+        editor.draw(Phase::Move, [160.0, 140.0]);
+        editor.draw(Phase::Up, [160.0, 140.0]);
+        assert_eq!(editor.marks.len(), 2);
+        assert!(
+            editor.note_open(),
+            "the arrow comment toggle opens the comment field"
+        );
+        editor.close_note(false);
+
+        editor.set_arrow_comment(false);
+        editor.pick(Tool::Select);
+        editor.draw(Phase::Down, [90.0, 50.0]);
+        editor.draw(Phase::Up, [90.0, 50.0]);
+        assert!(!editor.note_open());
+        editor.draw(Phase::Down, [90.0, 50.0]);
+        editor.draw(Phase::Up, [90.0, 50.0]);
+        assert!(
+            editor.note_open(),
+            "double-click opens the arrow's note regardless of the toggle"
+        );
+        editor.close_note(false);
+        set_test_clock(None);
+    }
+
+    #[test]
     fn select_double_click_edits_text_and_arrows_by_time_and_point() {
         set_test_clock(Some(0.0));
         let mut editor = editor();
+        assert!(!editor.arrow_comment());
 
         let mut text = Ink::new(Tool::Text, [20.0, 30.0], Style::text());
         text.text = "Hi".into();
@@ -884,12 +1017,13 @@ mod tests {
     }
 
     #[test]
-    fn escape_cancels_a_crop_drag_and_crop_still_commits_and_clears() {
+    fn escape_cancels_a_crop_handle_drag_and_crop_commits_and_resets() {
         let mut editor = editor();
         editor.pick(Tool::Crop);
-        editor.draw(Phase::Down, [10.0, 10.0]);
-        editor.draw(Phase::Move, [100.0, 80.0]);
-        assert!(editor.cropping.is_some());
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        assert!(matches!(editor.gesture, Some(Gesture::CropFrame { .. })));
+        assert!(editor.cropping.is_none(), "v11 crop is a frame, not a box");
         assert!(on_key(
             &mut editor,
             &key(Key::Escape, Mods::NONE),
@@ -899,54 +1033,264 @@ mod tests {
         assert!(editor.cropping.is_none());
         assert!(editor.crop.is_none());
         assert!(editor.gesture.is_none());
+        assert_eq!(editor.tool, Tool::Crop, "Escape cancels the drag, not Crop");
 
-        editor.draw(Phase::Down, [20.0, 20.0]);
-        editor.draw(Phase::Move, [200.0, 160.0]);
-        editor.draw(Phase::Up, [200.0, 160.0]);
-        assert_eq!(editor.crop, Some([20.0, 20.0, 180.0, 140.0]));
-        assert_eq!(
-            editor.tool,
-            Tool::Select,
-            "a valid v11 crop applies and returns to Select"
-        );
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.tool, Tool::Crop, "releasing stays in Crop");
         assert!(editor.selected_index().is_none());
         assert!(editor.draft.is_none());
-        assert_eq!(editor.viewport(), [20.0, 20.0, 180.0, 140.0]);
-
-        editor.pick(Tool::Crop);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
-        editor.draw(Phase::Down, [60.0, 60.0]);
-        editor.draw(Phase::Up, [60.0, 60.0]);
-        assert_eq!(editor.crop, None, "a crop click clears the crop");
-        assert_eq!(editor.tool, Tool::Crop, "a reset click stays in Crop");
+
+        let history = editor.undo_stack.len();
+        editor.reset_crop();
+        assert_eq!(editor.crop, None);
+        assert_eq!(editor.tool, Tool::Crop, "a reset stays in Crop");
+        assert_eq!(editor.undo_stack.len(), history + 1);
+
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert_eq!(editor.tool, Tool::Select, "Enter applies the crop");
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
+        assert!(editor.selected_index().is_none());
+        assert!(editor.draft.is_none());
     }
 
     #[test]
-    fn v11_crop_applies_switches_to_select_and_reenters_full_shot() {
+    fn v11_crop_handles_edges_and_interior_stay_in_crop_and_clamp() {
+        let mut editor = editor();
+        editor.pick(Tool::Crop);
+        assert_eq!(editor.effective_crop(), [0.0, 0.0, 800.0, 600.0]);
+
+        // Drag the bottom-right corner in from the full-shot frame.
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.tool, Tool::Crop, "releasing stays in Crop");
+        assert!(editor.gesture.is_none());
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(editor.effective_crop(), [0.0, 0.0, 500.0, 380.0]);
+
+        // Edge handles resize one side.
+        editor.draw(Phase::Down, [500.0, 190.0]);
+        editor.draw(Phase::Move, [400.0, 190.0]);
+        editor.draw(Phase::Up, [400.0, 190.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 400.0, 380.0]));
+        editor.draw(Phase::Down, [200.0, 0.0]);
+        editor.draw(Phase::Move, [200.0, 80.0]);
+        editor.draw(Phase::Up, [200.0, 80.0]);
+        assert_eq!(editor.crop, Some([0.0, 80.0, 400.0, 300.0]));
+
+        // The interior pans the frame without resizing it.
+        editor.draw(Phase::Down, [200.0, 230.0]);
+        editor.draw(Phase::Move, [300.0, 280.0]);
+        editor.draw(Phase::Up, [300.0, 280.0]);
+        assert_eq!(editor.crop, Some([100.0, 130.0, 400.0, 300.0]));
+
+        // A press outside the frame is a safe no-op.
+        let history = editor.undo_stack.len();
+        editor.draw(Phase::Down, [20.0, 20.0]);
+        assert!(editor.gesture.is_none());
+        editor.draw(Phase::Move, [150.0, 150.0]);
+        editor.draw(Phase::Up, [150.0, 150.0]);
+        assert_eq!(editor.crop, Some([100.0, 130.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.undo_stack.len(), history);
+
+        // Edge handles clamp to the shot and to the minimum edge.
+        editor.draw(Phase::Down, [500.0, 280.0]);
+        editor.draw(Phase::Move, [1000.0, 280.0]);
+        editor.draw(Phase::Up, [1000.0, 280.0]);
+        assert_eq!(editor.crop, Some([100.0, 130.0, 700.0, 300.0]));
+        editor.undo();
+        assert_eq!(editor.crop, Some([100.0, 130.0, 400.0, 300.0]));
+        let min_edge = (marks::MIN_PT * 2.0).ceil();
+        editor.draw(Phase::Down, [500.0, 280.0]);
+        editor.draw(Phase::Move, [0.0, 280.0]);
+        editor.draw(Phase::Up, [0.0, 280.0]);
+        assert_eq!(editor.crop, Some([100.0, 130.0, min_edge, 300.0]));
+    }
+
+    #[test]
+    fn v11_crop_shift_locks_a_corner_to_the_starting_aspect_ratio() {
+        let mut editor = editor();
+        editor.crop = Some([100.0, 80.0, 400.0, 300.0]);
+        editor.pick(Tool::Crop);
+        editor.draw(Phase::Down, [500.0, 380.0]);
+        editor.update_modifiers(Mods::SHIFT);
+        editor.draw(Phase::Move, [300.0, 180.0]);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 200.0, 150.0]));
+        editor.update_modifiers(Mods::NONE);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 200.0, 100.0]));
+        editor.draw(Phase::Up, [300.0, 180.0]);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 200.0, 100.0]));
+
+        // A corner dragged back to the shot bounds clears the crop.
+        editor.crop = Some([0.0, 0.0, 400.0, 300.0]);
+        editor.draw(Phase::Down, [400.0, 300.0]);
+        editor.draw(Phase::Move, [800.0, 600.0]);
+        editor.draw(Phase::Up, [800.0, 600.0]);
+        assert_eq!(editor.crop, None, "a full-shot frame is no crop");
+    }
+
+    #[test]
+    fn apply_crop_and_reset_crop_helpers_guard_gestures_and_record_history() {
+        let mut editor = editor();
+        editor.commit_mark(arrow_mark());
+        editor.crop = Some([100.0, 80.0, 400.0, 300.0]);
+        editor.pick(Tool::Crop);
+        editor.select_mark(Some(0));
+
+        // Both helpers wait for an active frame drag.
+        editor.draw(Phase::Down, [100.0, 80.0]);
+        assert!(editor.gesture.is_some());
+        let history = editor.undo_stack.len();
+        editor.reset_crop();
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.undo_stack.len(), history);
+        editor.apply_crop();
+        assert_eq!(editor.tool, Tool::Crop);
+        editor.cancel_gesture();
+        assert!(editor.gesture.is_none());
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+
+        // reset_crop clears the frame as one undo step and stays in Crop.
+        let history = editor.undo_stack.len();
+        editor.reset_crop();
+        assert_eq!(editor.crop, None);
+        assert_eq!(editor.effective_crop(), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.undo_stack.len(), history + 1);
+        editor.undo();
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Crop);
+
+        // An uncropped shot records nothing.
+        editor.crop = None;
+        let history = editor.undo_stack.len();
+        editor.reset_crop();
+        assert_eq!(editor.undo_stack.len(), history);
+
+        // apply_crop returns to Select, clearing selection, and keeps the crop.
+        editor.crop = Some([100.0, 80.0, 400.0, 300.0]);
+        editor.pick(Tool::Crop);
+        editor.select_mark(Some(0));
+        editor.apply_crop();
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.selected_index(), None);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        editor.apply_crop();
+        assert_eq!(editor.tool, Tool::Select, "apply is a Select no-op");
+    }
+
+    #[test]
+    fn select_press_uses_stack_order_between_images_and_ink() {
+        let mut editor = editor();
+        let id = editor
+            .insert_decoded_image(
+                DecodedImage {
+                    width: 4,
+                    height: 4,
+                    rgba: vec![180; 4 * 4 * 4],
+                },
+                Some([120.0, 100.0]),
+            )
+            .unwrap();
+        let rect = editor.image_mark(id).unwrap().rect;
+        let center = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+        let mut over = Ink::new(
+            Tool::Box,
+            [center[0] - 20.0, center[1] - 20.0],
+            Style::default(),
+        );
+        over.points = vec![
+            [center[0] - 20.0, center[1] - 20.0],
+            [center[0] + 20.0, center[1] + 20.0],
+        ];
+        editor.commit_mark(Mark::Ink(over));
+        editor.pick(Tool::Select);
+        editor.select_mark(None);
+
+        editor.select_press(center, 2.0);
+        assert_eq!(
+            editor.selected_index(),
+            Some(1),
+            "ink above the image wins the press"
+        );
+        editor.cancel_gesture();
+
+        assert!(editor.bring_image_to_front(id));
+        let ink_index = editor
+            .marks
+            .iter()
+            .position(|mark| matches!(mark, Mark::Ink(_)))
+            .unwrap();
+        editor.select_mark(Some(ink_index));
+        editor.select_press(center, 2.0);
+        assert_eq!(
+            editor.selected_index(),
+            None,
+            "an image above ink clears ink selection"
+        );
+        assert!(editor.gesture.is_none());
+
+        editor.select_press([5.0, 5.0], 2.0);
+        assert_eq!(
+            editor.selected_index(),
+            None,
+            "empty space clears selection"
+        );
+        assert!(editor.gesture.is_none());
+    }
+
+    #[test]
+    fn v11_crop_applies_with_enter_and_reenters_full_shot() {
         let mut editor = editor();
 
         let arrow = arrow_mark();
         editor.commit_mark(arrow.clone());
         editor.pick(Tool::Crop);
         editor.select_mark(Some(0));
-        editor.draw(Phase::Down, [100.0, 80.0]);
+        assert_eq!(editor.effective_crop(), [0.0, 0.0, 800.0, 600.0]);
+        editor.draw(Phase::Down, [800.0, 600.0]);
         assert!(
             editor.selected_index().is_none(),
             "starting a crop clears a stale selection"
         );
-        assert!(editor.cropping.is_some());
+        assert!(matches!(editor.gesture, Some(Gesture::CropFrame { .. })));
         editor.draw(Phase::Move, [500.0, 380.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
         editor.draw(Phase::Up, [500.0, 380.0]);
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.tool, Tool::Crop, "releasing stays in Crop");
         assert_eq!(editor.selected_index(), None);
         assert_eq!(editor.marks, vec![arrow.clone()], "marks keep shot pixels");
-        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.selected_index(), None);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
         let layout = editor.layout();
 
         let ratio = layout.image[2] / layout.image[3];
         assert!(
-            (ratio - 400.0 / 300.0).abs() < 0.05,
+            (ratio - 500.0 / 380.0).abs() < 0.05,
             "layout fits the cropped viewport: {ratio}"
         );
 
@@ -954,30 +1298,39 @@ mod tests {
         assert_eq!(editor.crop, None);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         editor.redo();
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
 
         editor.pick(Tool::Crop);
         assert_eq!(editor.tool, Tool::Crop);
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.effective_crop(), [0.0, 0.0, 500.0, 380.0]);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         let history = editor.undo_stack.len();
-        editor.draw(Phase::Down, [100.0, 80.0]);
-        editor.draw(Phase::Move, [500.0, 380.0]);
-        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
         assert_eq!(editor.tool, Tool::Select, "even an unchanged crop applies");
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
         assert_eq!(editor.undo_stack.len(), history);
 
         editor.pick(Tool::Crop);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
-        editor.draw(Phase::Down, [200.0, 150.0]);
-        editor.draw(Phase::Move, [600.0, 450.0]);
-        editor.draw(Phase::Up, [600.0, 450.0]);
-        assert_eq!(editor.crop, Some([200.0, 150.0, 400.0, 300.0]));
+        editor.draw(Phase::Down, [0.0, 0.0]);
+        editor.draw(Phase::Move, [100.0, 80.0]);
+        editor.draw(Phase::Up, [100.0, 80.0]);
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Crop);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
         assert_eq!(editor.tool, Tool::Select);
-        assert_eq!(editor.viewport(), [200.0, 150.0, 400.0, 300.0]);
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
         assert_eq!(editor.marks, vec![arrow]);
     }
 
@@ -1034,6 +1387,7 @@ mod tests {
         assert_eq!(rt.state.layout().bar_h, super::super::TOOLS_H);
         rt.update(|s: &mut Editor, _| s.pick(Tool::Crop));
         rt.frame(0.0);
+        rt.settle_all();
         rt.frame(0.0);
         let target = shot_point(&rt, [100.0, 80.0]);
 
@@ -1043,14 +1397,28 @@ mod tests {
             close(target[0], presented[0]) && close(target[1], presented[1]),
             "same-row tool switch moved the shot: target {target:?} presented {presented:?}"
         );
-        let from = presented_point(&rt, [100.0, 80.0]);
+        let from = presented_point(&rt, [2.0, 2.0]);
+
+        let to = presented_point(&rt, [100.0, 80.0]);
+        drag(&mut rt, from, to);
+        let from = presented_point(&rt, [798.0, 598.0]);
 
         let to = presented_point(&rt, [500.0, 380.0]);
         drag(&mut rt, from, to);
-        let crop = rt.state.crop.expect("a real crop drag applies");
+        let crop = rt
+            .state
+            .crop
+            .expect("a real crop handle drag sets the frame");
         for (got, want) in crop.into_iter().zip([100.0, 80.0, 400.0, 300.0]) {
             assert!(close(got, want), "crop {crop:?}");
         }
+        assert_eq!(rt.state.tool, Tool::Crop, "releasing stays in Crop");
+        assert_eq!(rt.state.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        let enter = key(Key::Enter, Mods::NONE);
+        rt.update(|s: &mut Editor, tx| {
+            assert!(on_key(s, &enter, tx));
+        });
+        rt.frame(0.0);
         assert_eq!(rt.state.tool, Tool::Select);
         assert_eq!(rt.state.viewport(), crop);
 
@@ -1116,17 +1484,29 @@ mod tests {
     fn escape_cancels_crop_drag_without_losing_existing_crop() {
         let mut editor = editor();
         editor.pick(Tool::Crop);
-        editor.draw(Phase::Down, [100.0, 80.0]);
+        editor.draw(Phase::Down, [0.0, 0.0]);
+        editor.draw(Phase::Move, [100.0, 80.0]);
+        editor.draw(Phase::Up, [100.0, 80.0]);
+        editor.draw(Phase::Down, [800.0, 600.0]);
         editor.draw(Phase::Move, [500.0, 380.0]);
         editor.draw(Phase::Up, [500.0, 380.0]);
         let applied = Some([100.0, 80.0, 400.0, 300.0]);
         assert_eq!(editor.crop, applied);
+        assert_eq!(editor.tool, Tool::Crop);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert_eq!(editor.tool, Tool::Select);
         let history = editor.undo_stack.len();
 
         editor.pick(Tool::Crop);
-        editor.draw(Phase::Down, [200.0, 150.0]);
-        editor.draw(Phase::Move, [300.0, 250.0]);
-        assert!(editor.cropping.is_some());
+        // Interior pan; Escape restores the pre-drag crop and stays in Crop.
+        editor.draw(Phase::Down, [300.0, 230.0]);
+        editor.draw(Phase::Move, [350.0, 280.0]);
+        assert!(matches!(editor.gesture, Some(Gesture::CropFrame { .. })));
+        assert_eq!(editor.crop, Some([150.0, 130.0, 400.0, 300.0]));
         assert!(on_key(
             &mut editor,
             &key(Key::Escape, Mods::NONE),
@@ -1140,11 +1520,42 @@ mod tests {
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         assert_eq!(editor.undo_stack.len(), history);
 
-        editor.draw(Phase::Down, [200.0, 150.0]);
-        editor.draw(Phase::Move, [600.0, 450.0]);
-        editor.draw(Phase::Up, [600.0, 450.0]);
-        assert_eq!(editor.crop, Some([200.0, 150.0, 400.0, 300.0]));
+        // A real drag commits on release and stays in Crop until Enter.
+        editor.draw(Phase::Down, [300.0, 230.0]);
+        editor.draw(Phase::Move, [350.0, 280.0]);
+        editor.draw(Phase::Up, [350.0, 280.0]);
+        assert_eq!(editor.crop, Some([150.0, 130.0, 400.0, 300.0]));
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.undo_stack.len(), history + 1);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
         assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.viewport(), [150.0, 130.0, 400.0, 300.0]);
+    }
+
+    #[test]
+    fn escape_exits_crop_before_closing() {
+        let mut editor = editor();
+        editor.crop = Some([100.0, 80.0, 400.0, 300.0]);
+        editor.pick(Tool::Crop);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on);
+        assert_eq!(editor.tool, Tool::Select, "the first Escape exits Crop");
+        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(!editor.on, "the next Escape closes the editor");
     }
 
     #[test]

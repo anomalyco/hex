@@ -165,7 +165,12 @@ pub(in super::super) struct Proxy {
 }
 
 impl Proxy {
-    fn build(edit: Edit, movie: &Path, sound: bool) -> Result<(Arc<Self>, Clip)> {
+    fn build(
+        edit: Edit,
+        movie: &Path,
+        sound: bool,
+        cache: Option<&rune::ImageCache>,
+    ) -> Result<(Arc<Self>, Clip)> {
         let (scratch, output) = export::RemixScratch::new()?;
         let video = output.with_file_name("video.mp4");
         edit.bake(movie, &video)?;
@@ -187,7 +192,7 @@ impl Proxy {
         } else {
             video
         };
-        let decoded = clip::load_media(movie.clone(), Vec::new())?;
+        let decoded = clip::load_media_with_cache(movie.clone(), Vec::new(), cache)?;
         Ok((
             Arc::new(Self {
                 edit,
@@ -250,7 +255,7 @@ impl Editor {
         if r.picture_current(clip) || r.picture.running || r.picture.failed {
             return attached;
         }
-        let (Some(source), Some(overlay)) = (&clip.visual, self.overlay.clone()) else {
+        let (Some(source), Some(app)) = (&clip.visual, self.app.clone()) else {
             return attached;
         };
         let generation = self.generation;
@@ -259,14 +264,15 @@ impl Editor {
         let movie = clip.movie.clone();
         let guard = clip.guard.clone();
         let sound = clip.audio_tracks.is_some_and(|count| count > 0);
+        let cache = self.images.clone();
         r.picture.running = true;
         let spawned = std::thread::Builder::new()
             .name("hex-recording-picture".into())
             .spawn(move || {
                 let _guard = guard;
-                let result = Proxy::build(edit, &movie, sound);
-                let waker = Recording::frame_waker(&overlay);
-                overlay.update_if(move |s, tx| {
+                let result = Proxy::build(edit, &movie, sound, cache.as_deref());
+                let waker = Recording::frame_waker(&app);
+                app.update_if(move |s, tx| {
                     if !s.on || generation != s.generation {
                         return false;
                     }

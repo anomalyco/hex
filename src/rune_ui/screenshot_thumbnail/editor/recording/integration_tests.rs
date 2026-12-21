@@ -122,7 +122,7 @@ fn visibility_panel_edits_the_current_clip_and_survives_metadata_refresh() {
 }
 
 // Drive the controller with no player, helper, overlay, or file access.
-fn editor() -> Editor {
+fn editor_at(screen: [f32; 2]) -> Editor {
     let mut clip = Clip::new(
         "Example.mp4".into(),
         4500,
@@ -131,13 +131,17 @@ fn editor() -> Editor {
     );
     clip.pixels = [880, 460];
     let mut editor = Editor::default();
-    editor.load_clip(clip, [1200.0, 960.0]);
+    editor.load_clip(clip, screen);
     editor.start_recording_editor();
     editor
 }
 
-fn timeline_runtime() -> rune::Runtime<Editor> {
-    let editor = editor();
+fn editor() -> Editor {
+    editor_at([1200.0, 960.0])
+}
+
+fn timeline_runtime_with(screen: [f32; 2], insets: rune::ChromeInsets) -> rune::Runtime<Editor> {
+    let editor = editor_at(screen);
     let [w, h] = editor.screen;
     let mut rt = crate::rune_ui::offscreen::runtime(
         editor,
@@ -146,10 +150,15 @@ fn timeline_runtime() -> rune::Runtime<Editor> {
         rune::Env::new(true, 2.0),
         rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
     );
+    rt.set_chrome_insets(insets);
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
     rt
+}
+
+fn timeline_runtime() -> rune::Runtime<Editor> {
+    timeline_runtime_with([1200.0, 960.0], rune::ChromeInsets::default())
 }
 
 #[test]
@@ -159,6 +168,7 @@ fn rendered_repeat_matches_precision_toggles_and_allows_close() {
     let (precision, _) = rt.presented("recording-precision").unwrap();
     assert_eq!(repeat[1..], precision[1..], "same row and button size");
     assert!(repeat[0] + repeat[2] <= precision[0]);
+    assert!(rt.presented("recording-close").is_none());
 
     for expected in [true, false] {
         rt.click("recording-loop");
@@ -168,8 +178,54 @@ fn rendered_repeat_matches_precision_toggles_and_allows_close() {
         );
     }
     assert!(rt.state.on);
-    rt.click("recording-close");
+    assert!(press(&mut rt.state, Key::Escape));
     assert!(!rt.state.on);
+}
+
+#[test]
+fn header_clears_macos_traffic_lights_and_trailing_caption_insets() {
+    let mut mac = rune::ChromeInsets::default();
+    mac.leading = 78.0;
+    mac.height = 40.0;
+    for screen in [[1200.0, 960.0], [580.0, 720.0]] {
+        let rt = timeline_runtime_with(screen, mac);
+        assert!(rt.presented("recording-close").is_none());
+        assert!(rt.presented("recording-header-drag").is_some());
+        let [panel_x, _, panel_w, _] = rt.presented("recording-shell").unwrap().0;
+        let [name_x, name_y, name_w, name_h] = rt.presented("recording-name").unwrap().0;
+        let [layers_x, layers_y, layers_w, _] = rt.presented("recording-layers-button").unwrap().0;
+        assert!(
+            name_x >= panel_x + mac.leading + super::shell::CHROME_GAP - 0.5,
+            "filename overlaps macOS traffic lights at {screen:?}: name={name_x}, panel={panel_x}"
+        );
+        if screen[0] <= 580.0 {
+            assert!(
+                layers_y >= name_y + name_h,
+                "stacked row 2 must sit below row 1 at {screen:?}"
+            );
+            assert!(name_x + name_w <= panel_x + panel_w + 0.5);
+        } else {
+            assert!(
+                name_x + name_w <= layers_x + 0.5,
+                "filename overlaps header actions at {screen:?}"
+            );
+        }
+        assert!(layers_x + layers_w <= panel_x + panel_w + 0.5);
+    }
+
+    let mut win = rune::ChromeInsets::default();
+    win.trailing = 138.0;
+    win.height = 40.0;
+    let rt = timeline_runtime_with([1200.0, 960.0], win);
+    assert!(rt.presented("recording-close").is_none());
+    let [panel_x, _, panel_w, _] = rt.presented("recording-shell").unwrap().0;
+    let [name_x, _, name_w, _] = rt.presented("recording-name").unwrap().0;
+    let [layers_x, _, layers_w, _] = rt.presented("recording-layers-button").unwrap().0;
+    assert!(
+        layers_x + layers_w <= panel_x + panel_w - (win.trailing + super::shell::CHROME_GAP) + 0.5,
+        "header actions overlap trailing caption buttons"
+    );
+    assert!(name_x + name_w <= layers_x + 0.5);
 }
 
 #[test]

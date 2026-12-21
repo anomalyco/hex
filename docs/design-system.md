@@ -46,6 +46,16 @@ list is the one exception: its scroll bar rests in view when the list
 overflows, so its length reads while ⌥⇧V is held. Hex keeps its own information, sections, and
 copy; the look comes from the kit.
 
+The screenshot and recording editor
+([`rune_ui/screenshot_thumbnail/editor/`](../src/rune_ui/screenshot_thumbnail/editor.rs))
+runs as a native Rune `WindowSpec` window with `Titlebar` and `ChromeInsets`
+clearance: macOS traffic lights sit at the top-left (`insets.leading`), Windows
+and Linux keep OS-native or Rune-drawn trailing caption controls
+(`insets.trailing`), row 1 of the still topbar and recording header clears both
+edges by 8 pt and exposes a `.window_drag()` header band (wrapped row 2 sits
+below the traffic-light band), and neither toolbar draws a duplicate close
+button.
+
 The dictation HUD ([`rune_hud.rs`](../src/rune_hud.rs)) is outside the
 system: Dot scope is a shader (`rune_hud.wgsl`) drawn
 by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.

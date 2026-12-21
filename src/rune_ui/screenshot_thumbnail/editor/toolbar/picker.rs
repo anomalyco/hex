@@ -1,6 +1,8 @@
 use super::super::style::{FONT_SIZES, OPACITIES, PALETTE, Redaction, Shape, TextStyle, WIDTHS};
-use super::{Style, Tool, tr};
+use super::{CHEVRON, GAP, Paint, Style, TRIGGER_PX, Tool, preview, surface, tr};
 use crate::desktop::i18n::tr_fill;
+
+pub(super) const OPACITY_WIDTH: f32 = 52.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Picker {
@@ -20,6 +22,7 @@ pub(super) fn controls(tool: Tool, style: Style) -> &'static [Picker] {
     match tool {
         Tool::Select | Tool::Crop => &[],
         Tool::Pen | Tool::Line | Tool::Arrow => &[Color, Width],
+        Tool::Box if style.filled => &[Shape, Color],
         Tool::Box => &[Shape, Color, Width],
         Tool::Highlight => &[Opacity],
         Tool::Spotlight => &[Spotlight],
@@ -62,14 +65,26 @@ impl Picker {
         }
     }
 
-    pub(super) fn width(self) -> f32 {
+    pub(super) fn has_label(self) -> bool {
+        !matches!(self, Self::Color | Self::Opacity | Self::Background)
+    }
+
+    pub(super) fn width(self, style: Style, p: Paint) -> f32 {
         match self {
             Self::Color => 44.0,
-            Self::Width => 96.0,
-            Self::Opacity | Self::Background => 52.0,
-            Self::Font => 68.0,
-            Self::Text => 144.0,
-            Self::Shape | Self::Spotlight | Self::Mask => 132.0,
+            Self::Opacity | Self::Background => OPACITY_WIDTH,
+            _ => {
+                let preview = match self {
+                    Self::Font => 0.0,
+                    Self::Width => preview::WIDTH_SAMPLE_W,
+                    Self::Text => preview::text_tile_width(style),
+                    Self::Shape | Self::Spotlight | Self::Mask => 16.0,
+                    Self::Color | Self::Opacity | Self::Background => 0.0,
+                };
+                let gaps = if preview > 0.0 { 2.0 * GAP } else { GAP };
+                let text = surface::measure(&self.label(style), p.meta()).ceil();
+                2.0 * TRIGGER_PX + preview + gaps + text + CHEVRON
+            }
         }
     }
 
@@ -168,5 +183,42 @@ mod tests {
     fn custom_rgb_round_trips_through_the_field() {
         let color = [0, 12, 255];
         assert_eq!(super::super::parse_hex(&hex(color)), Some(color));
+    }
+
+    #[test]
+    fn filled_box_hides_stroke_width_while_outlined_box_shows_it() {
+        assert_eq!(
+            controls(Tool::Box, Style::default()),
+            &[Picker::Shape, Picker::Color, Picker::Width]
+        );
+        assert_eq!(
+            controls(
+                Tool::Box,
+                Style {
+                    filled: true,
+                    ..Style::default()
+                }
+            ),
+            &[Picker::Shape, Picker::Color]
+        );
+    }
+
+    #[test]
+    fn text_picker_width_hugs_its_active_label_without_excess_padding() {
+        let p = Paint::new(false, 1.0);
+        for text in TextStyle::ALL {
+            let style = Style {
+                text,
+                ..Style::text()
+            };
+            let measured = surface::measure(tr(text.name()), p.meta()).ceil();
+            let expected =
+                2.0 * TRIGGER_PX + preview::text_tile_width(style) + 2.0 * GAP + measured + CHEVRON;
+            assert_eq!(Picker::Text.width(style, p), expected, "{text:?}");
+            assert!(
+                expected < 144.0,
+                "{text:?} trigger width {expected} should hug tighter than 144"
+            );
+        }
     }
 }

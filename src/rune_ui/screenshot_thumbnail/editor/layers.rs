@@ -9,10 +9,11 @@ use rune::{El, Phase, PointerEvent, PopupItem, PopupMenu, Tx, el};
 use super::image_layer::read_macos_clipboard_image;
 use super::image_layer::{
     CASCADE_PT, Corner, DecodedImage, HANDLE_REACH_PT, IMAGE_EXTENSIONS, ImageDrag, ImageMark,
-    build_image_mark, decode_image_bytes, decode_image_file, hit_body, hit_corner, initial_rect,
+    build_image_mark_with_cache, decode_image_bytes, decode_image_file, hit_corner, initial_rect,
     is_image_path, move_rect, resize_rect, viewport_point,
 };
 use super::marks::{self, Mark, Rect, Tool};
+use super::stack::{self, Hit};
 use super::{Editor, Out};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::Paint;
@@ -48,29 +49,26 @@ impl Editor {
         })
     }
 
-    /// Topmost image layer containing `at` (in shot pixels).
-    pub(super) fn image_at(&self, at: [f32; 2]) -> Option<u64> {
-        self.marks.iter().rev().find_map(|m| match m {
-            Mark::Image(img) if hit_body(img.rect, at) => Some(img.id),
-            _ => None,
-        })
-    }
-
-    /// Topmost visible ink mark containing `at` (in shot pixels). Image layers
-    /// are drawn beneath ink, so Select consults this before an image body.
-    fn ink_at(&self, at: [f32; 2], scale: f32) -> Option<usize> {
-        self.marks
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, mark)| match mark {
-                Mark::Ink(ink)
-                    if ink.tool != Tool::Select && ink.tool != Tool::Crop && ink.hit(at, scale) =>
-                {
-                    Some(index)
-                }
-                _ => None,
-            })
+    /// Marks and image layers share unified creation-order stacking via `stack::hit`.
+    /// Selected ink resize handles remain UI chrome checked ahead of stack bodies.
+    fn hits_selected_ink_handle(&self, at: [f32; 2], scale: f32) -> bool {
+        if !self.v11() {
+            return false;
+        }
+        let Some(index) = self.selected_index() else {
+            return false;
+        };
+        let Some(Mark::Ink(ink)) = self.marks.get(index) else {
+            return false;
+        };
+        if !matches!(ink.tool, Tool::Box | Tool::Redact | Tool::Spotlight) {
+            return false;
+        }
+        let [left, top, right, bottom] = ink.bounds(scale);
+        let reach = marks::CROP_HANDLE_REACH_PT * scale;
+        [[left, top], [right, top], [right, bottom], [left, bottom]]
+            .into_iter()
+            .any(|[x, y]| (x - at[0]).hypot(y - at[1]) <= reach)
     }
 
     /// Abandon an image-layer move or resize without recording history,
@@ -140,7 +138,7 @@ impl Editor {
         );
         self.next_image_id += 1;
         let id = self.next_image_id;
-        let mark = build_image_mark(id, rect, decoded)?;
+        let mark = build_image_mark_with_cache(id, rect, decoded, self.image_cache())?;
         let before = self.snapshot();
         self.send = None;
         self.image_drag = None;
@@ -173,6 +171,22 @@ impl Editor {
         true
     }
 
+    fn start_image_move(&mut self, id: u64, at: [f32; 2]) {
+        let before = self.snapshot();
+        if let Some(index) = self.image_index(id) {
+            self.select_mark(Some(index));
+        }
+        self.bring_image_to_front(id);
+        if let Some(img) = self.image_mark(id) {
+            self.image_drag = Some(ImageDrag::Move {
+                id,
+                start_rect: img.rect,
+                start_at: at,
+                before,
+            });
+        }
+    }
+
     /// Handles pointer gestures on the canvas: image corner resize, image body
     /// move, click-to-select image, or the active drawing/selection/crop tool.
     /// `at` is in original shot pixels; `fit` is the visible viewport's points
@@ -200,20 +214,14 @@ impl Editor {
                 // the mark kind shown in contextual options.
                 let tool = self.tool;
 
-                // Crop owns the pointer: image handles and bodies never steal it.
+                // Crop owns the pointer: pass raw coordinates so the radial
+                // handle reach works outside the screenshot edges.
                 if self.v11() && tool == Tool::Crop {
-                    self.draw_tool(phase, clamped);
+                    self.draw_tool(phase, at);
                     return;
                 }
 
-                // In v11 Select, visible ink wins over an image body beneath
-                // it (selected or not); let the input gesture select/move it.
-                if self.v11() && tool == Tool::Select && self.ink_at(clamped, scale).is_some() {
-                    self.draw_tool(phase, clamped);
-                    return;
-                }
-
-                // A selected image's resize handles take priority over tools.
+                // Selected mark resize handles are UI chrome and win over layer bodies.
                 if let Some(selected) = self.selected_image_mark().cloned() {
                     let reach = HANDLE_REACH_PT / fit.max(0.01);
                     if let Some(corner) = hit_corner(selected.rect, at, reach) {
@@ -226,23 +234,15 @@ impl Editor {
                         return;
                     }
                 }
+                if self.hits_selected_ink_handle(clamped, scale) {
+                    self.draw_tool(phase, clamped);
+                    return;
+                }
 
-                let hit_image = self.image_at(clamped);
+                let top = stack::hit(self, clamped, scale);
                 if self.selected_image.is_some() {
-                    if let Some(hit_id) = hit_image {
-                        let before = self.snapshot();
-                        if let Some(index) = self.image_index(hit_id) {
-                            self.select_mark(Some(index));
-                        }
-                        self.bring_image_to_front(hit_id);
-                        if let Some(img) = self.image_mark(hit_id) {
-                            self.image_drag = Some(ImageDrag::Move {
-                                id: hit_id,
-                                start_rect: img.rect,
-                                start_at: at,
-                                before,
-                            });
-                        }
+                    if let Some(Hit::Image { id, .. }) = top {
+                        self.start_image_move(id, at);
                         return;
                     }
                     // With Select, the click belongs to mark selection/moving
@@ -257,29 +257,15 @@ impl Editor {
                     return;
                 }
 
-                if let Some(hit_id) = hit_image {
+                if let Some(Hit::Image { id, .. }) = top {
                     if tool == Tool::Select {
-                        // Select manipulates an unselected image immediately,
-                        // matching the selected-image path for other tools.
-                        let before = self.snapshot();
-                        if let Some(index) = self.image_index(hit_id) {
-                            self.select_mark(Some(index));
-                        }
-                        self.bring_image_to_front(hit_id);
-                        if let Some(img) = self.image_mark(hit_id) {
-                            self.image_drag = Some(ImageDrag::Move {
-                                id: hit_id,
-                                start_rect: img.rect,
-                                start_at: at,
-                                before,
-                            });
-                        }
+                        self.start_image_move(id, at);
                         return;
                     }
                     // Drawing over an image works; a click without drag picks
                     // the image on release instead of leaving stray ink.
                     if tool != Tool::Crop && tool != Tool::Text {
-                        self.pending_image_click = Some((hit_id, clamped));
+                        self.pending_image_click = Some((id, clamped));
                     }
                 }
                 self.draw_tool(phase, clamped);
@@ -396,13 +382,13 @@ impl Editor {
         }
         #[cfg(target_os = "macos")]
         {
-            if let Some(overlay) = self.overlay.clone() {
+            if let Some(app) = self.app.clone() {
                 let generation = self.generation;
                 let spawned = std::thread::Builder::new()
                     .name("hex-editor-paste".into())
                     .spawn(move || {
                         let decoded = read_macos_clipboard_image();
-                        overlay.update(move |s, tx| {
+                        app.update(move |s, tx| {
                             if s.generation != generation || !s.on {
                                 return;
                             }
@@ -430,6 +416,30 @@ impl Editor {
         tx.animated();
     }
 
+    fn insert_decoded_batch(
+        &mut self,
+        decoded: Vec<anyhow::Result<DecodedImage>>,
+        drop_at: Option<[f32; 2]>,
+        scale: f32,
+        tx: &mut Tx,
+    ) {
+        let mut failed = false;
+        for (i, res) in decoded.into_iter().enumerate() {
+            let offset = drop_at.map(|[x, y]| {
+                let bump = i as f32 * CASCADE_PT * scale;
+                [x + bump, y + bump]
+            });
+            if let Err(error) = res.and_then(|img| self.insert_decoded_image(img, offset)) {
+                tracing::warn!(%error, "could not insert image layer");
+                failed = true;
+            }
+        }
+        if failed {
+            self.note(tr("Couldn't paste image").to_owned(), tx);
+        }
+        tx.animated();
+    }
+
     /// Loads dropped image files onto the canvas at `drop_at` (in shot pixels, or centered).
     pub(super) fn drop_image_files(
         &mut self,
@@ -449,54 +459,21 @@ impl Editor {
         if files.is_empty() {
             return;
         }
-        let Some(overlay) = self.overlay.clone() else {
-            // Headless / test mode: decode synchronously.
-            for (i, path) in files.iter().enumerate() {
-                let offset = drop_at.map(|[x, y]| {
-                    let bump = i as f32 * CASCADE_PT * self.scale();
-                    [x + bump, y + bump]
-                });
-                match decode_image_file(path).and_then(|img| self.insert_decoded_image(img, offset))
-                {
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(%error, path = %path.display(), "could not load dropped image");
-                        self.note(tr("Couldn't paste image").to_owned(), tx);
-                    }
-                }
-            }
-            tx.animated();
+        let scale = self.scale();
+        let Some(app) = self.app.clone() else {
+            let decoded = files.iter().map(|p| decode_image_file(p)).collect();
+            self.insert_decoded_batch(decoded, drop_at, scale, tx);
             return;
         };
         let generation = self.generation;
-        let scale = self.scale();
         let spawned = std::thread::Builder::new()
             .name("hex-editor-drop".into())
             .spawn(move || {
-                let decoded: Vec<anyhow::Result<DecodedImage>> =
-                    files.iter().map(|p| decode_image_file(p)).collect();
-                overlay.update(move |s, tx| {
-                    if s.generation != generation || !s.on {
-                        return;
+                let decoded = files.iter().map(|p| decode_image_file(p)).collect();
+                app.update(move |s, tx| {
+                    if s.generation == generation && s.on {
+                        s.insert_decoded_batch(decoded, drop_at, scale, tx);
                     }
-                    let mut failed = false;
-                    for (i, res) in decoded.into_iter().enumerate() {
-                        let offset = drop_at.map(|[x, y]| {
-                            let bump = i as f32 * CASCADE_PT * scale;
-                            [x + bump, y + bump]
-                        });
-                        match res.and_then(|img| s.insert_decoded_image(img, offset)) {
-                            Ok(_) => {}
-                            Err(error) => {
-                                tracing::warn!(%error, "could not insert dropped image");
-                                failed = true;
-                            }
-                        }
-                    }
-                    if failed {
-                        s.note(tr("Couldn't paste image").to_owned(), tx);
-                    }
-                    tx.animated();
                 });
             });
         if let Err(error) = spawned {
@@ -515,54 +492,21 @@ impl Editor {
         if !self.on || self.clip.is_some() || self.shot.is_none() || payloads.is_empty() {
             return;
         }
-        let Some(overlay) = self.overlay.clone() else {
-            for (i, bytes) in payloads.iter().enumerate() {
-                let offset = drop_at.map(|[x, y]| {
-                    let bump = i as f32 * CASCADE_PT * self.scale();
-                    [x + bump, y + bump]
-                });
-                match decode_image_bytes(bytes)
-                    .and_then(|img| self.insert_decoded_image(img, offset))
-                {
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(%error, "could not decode image bytes");
-                        self.note(tr("Couldn't paste image").to_owned(), tx);
-                    }
-                }
-            }
-            tx.animated();
+        let scale = self.scale();
+        let Some(app) = self.app.clone() else {
+            let decoded = payloads.iter().map(|b| decode_image_bytes(b)).collect();
+            self.insert_decoded_batch(decoded, drop_at, scale, tx);
             return;
         };
         let generation = self.generation;
-        let scale = self.scale();
         let spawned = std::thread::Builder::new()
             .name("hex-editor-image-decode".into())
             .spawn(move || {
-                let decoded: Vec<anyhow::Result<DecodedImage>> =
-                    payloads.iter().map(|b| decode_image_bytes(b)).collect();
-                overlay.update(move |s, tx| {
-                    if s.generation != generation || !s.on {
-                        return;
+                let decoded = payloads.iter().map(|b| decode_image_bytes(b)).collect();
+                app.update(move |s, tx| {
+                    if s.generation == generation && s.on {
+                        s.insert_decoded_batch(decoded, drop_at, scale, tx);
                     }
-                    let mut failed = false;
-                    for (i, res) in decoded.into_iter().enumerate() {
-                        let offset = drop_at.map(|[x, y]| {
-                            let bump = i as f32 * CASCADE_PT * scale;
-                            [x + bump, y + bump]
-                        });
-                        match res.and_then(|img| s.insert_decoded_image(img, offset)) {
-                            Ok(_) => {}
-                            Err(error) => {
-                                tracing::warn!(%error, "could not insert pasted image");
-                                failed = true;
-                            }
-                        }
-                    }
-                    if failed {
-                        s.note(tr("Couldn't paste image").to_owned(), tx);
-                    }
-                    tx.animated();
                 });
             });
         if let Err(error) = spawned {
@@ -675,6 +619,22 @@ pub(super) fn panel_drop_target(panel: El, is_shot: bool) -> El {
         })
 }
 
+fn dispatch_canvas_drag(s: &mut Editor, d: &mut rune::Drag, at: [f32; 2], fit: f32, tx: &mut Tx) {
+    if d.phase == Phase::Down {
+        s.send = None;
+        s.keys();
+    }
+    if d.phase == Phase::Up && d.cancelled() {
+        s.cancel_gesture();
+        s.cancel_image_drag();
+        tx.wake_after(std::time::Duration::ZERO);
+        return;
+    }
+    s.update_modifiers(tx.mods());
+    s.handle_canvas_drag(d.phase, at, fit);
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
 /// Attaches drag, right-click menu, and file-drop handlers onto the canvas element.
 pub(super) fn attach_canvas_input(image: El, is_shot: bool, cursor: rune::Cursor, fit: f32) -> El {
     if !is_shot {
@@ -688,20 +648,8 @@ pub(super) fn attach_canvas_input(image: El, is_shot: bool, cursor: rune::Cursor
         .hit()
         .cursor(cursor)
         .on_drag(move |s: &mut Editor, d: &mut rune::Drag, tx: &mut Tx| {
-            if d.phase == Phase::Down {
-                s.send = None;
-                s.keys();
-            }
-            if d.phase == Phase::Up && d.cancelled() {
-                s.cancel_gesture();
-                s.cancel_image_drag();
-                tx.wake_after(std::time::Duration::ZERO);
-                return;
-            }
-            s.update_modifiers(tx.mods());
             let at = viewport_point(s.viewport(), [d.x / fit, d.y / fit]);
-            s.handle_canvas_drag(d.phase, at, fit);
-            tx.wake_after(std::time::Duration::ZERO);
+            dispatch_canvas_drag(s, d, at, fit, tx);
         })
         .on_secondary_press_local(move |s: &mut Editor, press, tx| {
             canvas_menu(s, press, fit, tx);
@@ -721,6 +669,23 @@ pub(super) fn attach_canvas_input(image: El, is_shot: bool, cursor: rune::Cursor
         })
 }
 
+/// Attaches drag and right-click handlers onto the padded v11 Crop overlay,
+/// translating padded local points into raw shot pixels so edge handles work
+/// beyond the screenshot border.
+pub(super) fn attach_crop_input(overlay: El, fit: f32, pad: f32) -> El {
+    overlay
+        .hit()
+        .cursor(rune::Cursor::Default)
+        .on_drag(move |s: &mut Editor, d: &mut rune::Drag, tx: &mut Tx| {
+            dispatch_canvas_drag(s, d, [(d.x - pad) / fit, (d.y - pad) / fit], fit, tx);
+        })
+        .on_secondary_press_local(move |s: &mut Editor, mut press, tx| {
+            press.x -= pad;
+            press.y -= pad;
+            canvas_menu(s, press, fit, tx);
+        })
+}
+
 /// Right-click context menu for the screenshot editor canvas.
 pub(super) fn canvas_menu(s: &mut Editor, press: PointerEvent, fit: f32, tx: &mut Tx) {
     // Commit active text/comment/format UI before resolving the target, so a
@@ -728,21 +693,22 @@ pub(super) fn canvas_menu(s: &mut Editor, press: PointerEvent, fit: f32, tx: &mu
     s.finish_fields();
     let is_shot = s.clip.is_none();
     let mut target_image = None;
+    let mut hit_ink = false;
     if is_shot {
         let local = [press.x / fit.max(0.001), press.y / fit.max(0.001)];
         let at = viewport_point(s.viewport(), local);
-        if let Some(hit_id) = s.image_at(at)
-            && let Some(index) = s
-                .marks
-                .iter()
-                .position(|m| matches!(m, Mark::Image(img) if img.id == hit_id))
-        {
-            s.select_mark(Some(index));
-            target_image = Some(hit_id);
+        match stack::hit(s, at, s.scale()) {
+            Some(Hit::Image { index, id }) => {
+                s.select_mark(Some(index));
+                target_image = Some(id);
+            }
+            Some(Hit::Ink(_)) => hit_ink = true,
+            None => {}
         }
     }
     let has_source = s.source().is_some();
-    let has_selected_image = is_shot && s.selected_image_mark().is_some();
+    let has_selected_image =
+        is_shot && (target_image.is_some() || (!hit_ink && s.selected_image_mark().is_some()));
     let mut menu = PopupMenu::new();
     if is_shot {
         menu = menu.item(PopupItem::new(
@@ -799,10 +765,21 @@ pub(super) fn canvas_menu(s: &mut Editor, press: PointerEvent, fit: f32, tx: &mu
 
 #[cfg(test)]
 mod tests {
+    use super::super::image_layer::hit_body;
     use super::super::marks::Ink;
     use super::super::style::Style;
     use super::super::tests::shot;
     use super::*;
+
+    impl Editor {
+        /// Topmost image layer containing `at` (in shot pixels).
+        pub(in super::super) fn image_at(&self, at: [f32; 2]) -> Option<u64> {
+            self.marks.iter().rev().find_map(|m| match m {
+                Mark::Image(img) if hit_body(img.rect, at) => Some(img.id),
+                _ => None,
+            })
+        }
+    }
 
     fn decoded(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
         DecodedImage {
@@ -1014,9 +991,10 @@ mod tests {
     fn crop_drag_ignores_selected_handles_and_underlying_images() {
         let mut s = Editor::still(shot([200, 100], 1.0), [900.0, 600.0]);
         let id = s
-            .insert_decoded_image(decoded(80, 40, [20, 80, 200, 255]), Some([100.0, 50.0]))
+            .insert_decoded_image(decoded(80, 40, [20, 80, 200, 255]), Some([40.0, 20.0]))
             .unwrap();
         let rect = s.image_mark(id).unwrap().rect;
+        assert_eq!(rect, [0.0, 0.0, 80.0, 40.0]);
         s.pick(Tool::Crop);
         s.select_mark(Some(0));
         assert_eq!(
@@ -1025,27 +1003,72 @@ mod tests {
             "Crop shows the full shot"
         );
 
-        // Start beside the selected image's corner resize handle.
-        s.handle_canvas_drag(Phase::Down, [62.0, 32.0], 1.0);
+        // Start just outside the top-left screenshot corner, within both Crop's
+        // 10 pt radial reach and the selected image's corner handle at (0, 0).
+        s.handle_canvas_drag(Phase::Down, [-4.0, -4.0], 1.0);
         assert!(s.gesture.is_some());
         assert!(
             s.image_drag.is_none(),
             "crop was not stolen by image resize"
         );
-        s.handle_canvas_drag(Phase::Move, [150.0, 85.0], 1.0);
-        s.handle_canvas_drag(Phase::Up, [150.0, 85.0], 1.0);
-        assert_eq!(s.crop, Some([62.0, 32.0, 88.0, 53.0]));
+        s.handle_canvas_drag(Phase::Move, [40.0, 20.0], 1.0);
+        s.handle_canvas_drag(Phase::Up, [40.0, 20.0], 1.0);
+        assert_eq!(s.crop, Some([40.0, 20.0, 160.0, 80.0]));
         assert_eq!(s.image_mark(id).unwrap().rect, rect);
 
-        // Re-entering Crop shows the full shot and beats an underlying image body.
+        // Re-entering Crop shows the full shot and drags its handle over an image body.
         s.pick(Tool::Crop);
         assert_eq!(s.viewport(), [0.0, 0.0, 200.0, 100.0]);
-        s.handle_canvas_drag(Phase::Down, [80.0, 45.0], 1.0);
-        s.handle_canvas_drag(Phase::Move, [150.0, 90.0], 1.0);
-        s.handle_canvas_drag(Phase::Up, [150.0, 90.0], 1.0);
-        assert_eq!(s.crop, Some([80.0, 45.0, 70.0, 45.0]));
+        s.handle_canvas_drag(Phase::Down, [40.0, 20.0], 1.0);
+        s.handle_canvas_drag(Phase::Move, [60.0, 30.0], 1.0);
+        s.handle_canvas_drag(Phase::Up, [60.0, 30.0], 1.0);
+        assert_eq!(s.crop, Some([60.0, 30.0, 140.0, 70.0]));
         assert_eq!(s.image_mark(id).unwrap().rect, rect);
         assert!(s.image_drag.is_none());
+    }
+
+    #[test]
+    fn newer_image_over_arrow_wins_drag_and_context_menu_and_ink_blocks_buried_menu() {
+        let (mut s, image) = editor_with_arrow_over_image();
+        // Initially marks = [Image(0), Arrow(1)] overlapping at [80.0, 40.0].
+        // Right-clicking the arrow over the buried image must not target the image.
+        s.select_mark(None);
+        let mut press = PointerEvent::default();
+        press.x = 80.0;
+        press.y = 40.0;
+        let mut tx = Tx::default();
+        canvas_menu(&mut s, press, 1.0, &mut tx);
+        assert_eq!(
+            s.selected_image, None,
+            "ink covering an image prevents right-click from targeting the buried image"
+        );
+
+        // Bringing the image to the front places it above the arrow in stack order.
+        assert!(s.bring_image_to_front(image));
+        s.select_mark(None);
+        let start = s.image_mark(image).unwrap().rect;
+
+        // Right-clicking at the overlap now targets the image on top.
+        canvas_menu(&mut s, press, 1.0, &mut tx);
+        assert_eq!(s.selected_image, Some(image));
+        assert_eq!(s.selected_index(), Some(1));
+
+        // Select dragging at the overlap moves the top image, not the older arrow beneath it.
+        s.select_mark(None);
+        s.handle_canvas_drag(Phase::Down, [80.0, 40.0], 1.0);
+        assert!(s.image_drag.is_some(), "top image grabbed over older arrow");
+        assert_eq!(s.selected_image, Some(image));
+        assert!(s.gesture.is_none(), "arrow beneath image was not grabbed");
+        s.handle_canvas_drag(Phase::Move, [92.0, 46.0], 1.0);
+        s.handle_canvas_drag(Phase::Up, [92.0, 46.0], 1.0);
+        assert_eq!(
+            s.image_mark(image).unwrap().rect,
+            [start[0] + 12.0, start[1] + 6.0, start[2], start[3]]
+        );
+        let Mark::Ink(arrow) = &s.marks[0] else {
+            panic!("expected older arrow beneath the image");
+        };
+        assert_eq!(arrow.points, vec![[70.0, 40.0], [90.0, 40.0]]);
     }
 
     #[test]
