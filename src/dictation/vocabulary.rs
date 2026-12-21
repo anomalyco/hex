@@ -694,7 +694,7 @@ pub(crate) fn prompt_chars(architecture: &str) -> Option<usize> {
 /// prompt slot for Whisper and Qwen3-ASR.
 pub(crate) fn terms_read(entries: &[VocabularyEntry], architecture: &str) -> usize {
     match architecture {
-        "parakeet" => entries.len().min(MAX_BIASED_TERMS),
+        "parakeet" | "omni_ears_fast" => entries.len().min(MAX_BIASED_TERMS),
         _ => prompt_chars(architecture).map_or(0, |max_chars| prompt_terms(entries, max_chars)),
     }
 }
@@ -1427,6 +1427,7 @@ mod tests {
             assert_eq!(terms_read(list, "sense_voice"), 0);
         }
         assert_eq!(terms_read(&many, "parakeet"), MAX_BIASED_TERMS);
+        assert_eq!(terms_read(&many, "omni_ears_fast"), MAX_BIASED_TERMS);
         assert_eq!(terms_read(&many, "qwen3_asr"), terms_read(&many, "whisper"));
         assert!(terms_read(&many, "whisper") < many.len());
     }

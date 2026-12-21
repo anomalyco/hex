@@ -286,7 +286,7 @@ impl ModelDefinition {
         }
         match self.architecture() {
             Some("whisper" | "qwen3_asr" | "cohere_v2") => AutoLanguages::Pick,
-            Some("parakeet" | "granite_speech5_ctc") => AutoLanguages::Script,
+            Some("parakeet" | "granite_speech5_ctc" | "omni_ears_fast") => AutoLanguages::Script,
             _ => AutoLanguages::None,
         }
     }

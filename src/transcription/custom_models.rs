@@ -36,8 +36,9 @@ const DIGITS: usize = 16;
 const MAX_NAME_CHARS: usize = 64;
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 8] = [
+const ARCHITECTURES: [(&str, &str); 9] = [
     ("parakeet", "Parakeet"),
+    ("omni_ears_fast", "Hex ASR"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
     ("cohere_asr", "Cohere Transcribe"),
@@ -75,7 +76,11 @@ fn declares_language_prompt(architecture: &str, header: &GgufHeader) -> bool {
 /// file declares a language prompt ([`declares_language_prompt`]); the other
 /// families do.
 fn takes_language_hint(architecture: &str, language_prompt: bool) -> bool {
-    language_prompt || !matches!(architecture, "parakeet" | "gigaam" | "granite_speech5_ctc")
+    language_prompt
+        || !matches!(
+            architecture,
+            "parakeet" | "omni_ears_fast" | "gigaam" | "granite_speech5_ctc"
+        )
 }
 
 /// Whether an import offers Auto: the header's lang_detect decides, except
@@ -86,7 +91,7 @@ fn takes_language_hint(architecture: &str, language_prompt: bool) -> bool {
 /// ([`super::definitions::has_auto_slot`]).
 fn detects_language(architecture: &str, declared: bool, language_prompt: bool) -> bool {
     declared
-        || architecture == "granite_speech5_ctc"
+        || matches!(architecture, "granite_speech5_ctc" | "omni_ears_fast")
         || (language_prompt && super::definitions::has_auto_slot(architecture))
 }
 
