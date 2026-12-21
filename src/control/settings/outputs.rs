@@ -2,12 +2,14 @@
 //! settings and the window: a capture cannot have every output disabled.
 
 use super::{ControlError, invalid};
+use crate::app_settings::{
+    RECORD_CAMERA_FRAME_CHOICES, ScreenshotDestination, ScreenshotSettings, canonical_record_camera,
+};
 #[cfg(not(target_os = "macos"))]
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
-use crate::app_settings::{ScreenshotDestination, ScreenshotSettings};
 
 /// Rejects a screenshot or recording configuration with no usable output, a
-/// microphone choice the portable recorder cannot use, or turning Save off
+/// microphone or camera choice the recorder cannot use, or turning Save off
 /// where the portable recorder requires it.
 pub(super) fn check(name: &str, settings: &ScreenshotSettings) -> Result<(), ControlError> {
     #[cfg(not(target_os = "macos"))]
@@ -19,6 +21,20 @@ pub(super) fn check(name: &str, settings: &ScreenshotSettings) -> Result<(), Con
         ));
     }
     match name {
+        "screenshots.record_camera" => {
+            if canonical_record_camera(&settings.record_camera).is_none() {
+                return Err(invalid(
+                    name,
+                    "expected `default` or a camera's stable ID (at most 256 bytes, no \
+                     control characters); camera on/off is chosen per recording",
+                ));
+            }
+        }
+        "screenshots.record_camera_frame" => {
+            if !RECORD_CAMERA_FRAME_CHOICES.contains(&settings.record_camera_frame.as_str()) {
+                return Err(invalid(name, "expected circle, square, or portrait"));
+            }
+        }
         "screenshots.record_microphone" => {
             #[cfg(not(target_os = "macos"))]
             {

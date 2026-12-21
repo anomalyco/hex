@@ -10,10 +10,10 @@ use crate::app_settings::{
     AppSettings, AppearanceTheme, CALENDAR_LEAD_MINUTES, CapsLockLight, ChineseScript,
     DictationStyle, ExportSize, HotkeyKey, HotkeySlot, IndicatorPosition,
     KEEP_MICROPHONE_OPEN_SECONDS, MaxResolution, MeetingIndicatorCorner, MeetingPolicy,
-    MeetingRetention, MeetingSummaries, RecordingAudioBehavior, RecordingCodec, RecordingQuality,
-    SCREENSHOT_FRAME_RATES, SCREENSHOT_HISTORY_DAYS, SCREENSHOT_TIMER_SECONDS, ScreenshotCorner,
-    ScreenshotDestination, ScreenshotFormat, ScreenshotToolbar, TranscriptionDevice,
-    UNLOAD_IDLE_MINUTES, UpdateChannel,
+    MeetingRetention, MeetingSummaries, RECORD_CAMERA_FRAME_CHOICES, RecordingAudioBehavior,
+    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, SCREENSHOT_HISTORY_DAYS,
+    SCREENSHOT_TIMER_SECONDS, ScreenshotCorner, ScreenshotDestination, ScreenshotFormat,
+    ScreenshotToolbar, TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
 };
 
 fn test_rules() -> ShortcutRules {
@@ -116,6 +116,10 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "screenshots.format" => serde_names(&ScreenshotFormat::ALL),
             "screenshots.quality" => serde_names(&RecordingQuality::ALL),
             "screenshots.record_codec" => serde_names(&RecordingCodec::ALL),
+            "screenshots.record_camera_frame" => RECORD_CAMERA_FRAME_CHOICES
+                .iter()
+                .map(|choice| (*choice).to_owned())
+                .collect(),
             "screenshots.export_size" => serde_names(&ExportSize::ALL),
             "screenshots.record_kind" => serde_names(&crate::app_settings::RecordKind::ALL),
             "screenshots.toolbar_position" => serde_names(&ScreenshotToolbar::ALL),

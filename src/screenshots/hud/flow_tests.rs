@@ -6,7 +6,7 @@ use super::state::*;
 use super::support_tests::*;
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
+    CAMERA_DEFAULT, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
     HudCommandKind, HudDevice, HudDisplay, HudEffects, HudError, HudInputChannel, HudLevelFrame,
     HudMeterChannel, HudMeterLevel, HudOption, HudPhase, HudPreviewConfig, HudSelection, HudStatus,
     HudVisibility, HudWindow,
@@ -103,71 +103,79 @@ fn preview_config_change_bumps_generation_and_fences_old_ack_and_frames() {
 }
 
 #[test]
-fn camera_is_deferred_and_rejects_injected_actions_statuses_and_acks() {
-    let (mut controller, _) = setup(
-        HudSettings::default(),
-        availability(),
-        environment(),
-        RecordKind::Area,
-        area(),
-    );
-    let _ = start_recording(&mut controller, T0);
-    let epoch = controller.epoch().unwrap();
-    for action in [
-        HudAction::Tile(HudInputChannel::Camera),
-        HudAction::Device(HudDevice::Camera("USB Camera".into())),
-        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Portrait)),
-    ] {
-        let out = controller.handle_action(action, T0);
-        assert!(out.commands.is_empty());
-        assert!(
-            !out.effects
-                .iter()
-                .any(|effect| matches!(effect, HudEffect::Persist(_)))
-        );
-        let snapshot = controller.snapshot().unwrap();
-        assert_eq!(snapshot.status, Some(ERR_CAMERA_UNAVAILABLE));
-        assert_camera_disabled(snapshot);
-        assert_eq!(snapshot.phase, HudPhase::Recording);
-    }
-    let out = controller.handle_status(
-        HudStatus::Input {
-            session_id: epoch.session_id,
-            generation: epoch.generation,
-            channel: HudInputChannel::Camera,
-            on: true,
-            reason: Some(HudError::new(
-                "camera_disconnected",
-                "The camera disconnected",
-            )),
+fn camera_preview_failure_is_a_visible_fenced_notice() {
+    let mut controller = HudController::default();
+    let _ = controller.set_availability(availability(), T0);
+    let _ = controller.set_environment(environment());
+    let _ = controller.set_camera_catalog(
+        HudCameraCatalog {
+            cameras: vec!["cam-a".into()],
+            labels: vec!["Studio camera".into()],
+            available: true,
+            authorized: true,
         },
         T0,
     );
-    assert!(out.commands.is_empty());
-    let snapshot = controller.snapshot().unwrap();
-    assert_eq!(snapshot.status, Some(ERR_CAMERA_UNAVAILABLE));
-    assert_camera_disabled(snapshot);
-    assert_eq!(snapshot.phase, HudPhase::Recording);
-    assert_eq!(snapshot.timer_start_host_ns, Some(START_NS));
-
-    // A Start spec always carries camera disabled, none, Circle.
-    let (mut setup_controller, _) = setup(
-        HudSettings::default(),
-        availability(),
-        environment(),
-        RecordKind::Area,
-        area(),
+    let _ = controller.apply_settings(
+        HudSettings {
+            camera: "cam-a".into(),
+            ..HudSettings::default()
+        },
+        T0,
     );
-    let _ = setup_controller.handle_action(HudAction::Tile(HudInputChannel::Camera), T0);
-    let out = setup_controller.handle_action(HudAction::Start, T0);
-    let start = command(&out, HudCommandKind::Start);
-    let HudCommandBody::Start(spec) = &start.body else {
-        panic!("expected Start body");
-    };
-    assert!(!spec.camera_on);
-    assert_eq!(spec.camera, CAMERA_NONE);
-    assert_eq!(spec.camera_frame, HudCameraFrame::Circle);
-    assert_camera_disabled(setup_controller.snapshot().unwrap());
+    let _ = controller.open(request(RecordKind::Area, area()), T0);
+    let out = controller.handle_action(HudAction::Tile(HudInputChannel::Camera), T0);
+    let preview = command(&out, HudCommandKind::Preview).clone();
+    assert_eq!(
+        preview.body,
+        HudCommandBody::Preview(HudPreviewConfig {
+            microphone: RECORD_MICROPHONE_DEFAULT.into(),
+            system_audio: false,
+            camera: Some("cam-a".into()),
+        })
+    );
+    assert!(controller.snapshot().unwrap().devices.camera_on);
+    let out = controller.handle_status(
+        HudStatus::Input {
+            session_id: preview.session_id,
+            generation: preview.generation,
+            channel: HudInputChannel::Camera,
+            on: false,
+            reason: Some(ERR_CAMERA_ACCESS_DENIED),
+        },
+        T0 + 1,
+    );
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.devices.camera, "cam-a");
+    assert!(!snapshot.devices.camera_on);
+    assert!(!snapshot.devices.camera_available);
+    assert_eq!(snapshot.status, Some(ERR_CAMERA_ACCESS_DENIED));
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::InputFailed {
+            channel: HudInputChannel::Camera,
+            error,
+            ..
+        } if error == &ERR_CAMERA_ACCESS_DENIED
+    )));
+    let epoch = controller.epoch().unwrap();
+    assert!(
+        controller
+            .handle_status(
+                HudStatus::Input {
+                    session_id: epoch.session_id,
+                    generation: epoch.generation - 1,
+                    channel: HudInputChannel::Camera,
+                    on: true,
+                    reason: None,
+                },
+                T0 + 2,
+            )
+            .is_empty()
+    );
+    let snapshot = controller.snapshot().unwrap();
+    assert!(!snapshot.devices.camera_on);
+    assert!(!snapshot.devices.camera_available);
 }
 
 #[test]
@@ -191,6 +199,8 @@ fn settings_update_setup_but_never_mutate_an_active_recording() {
         },
         microphone: "Studio Display Microphone".into(),
         system_audio: true,
+        camera: CAMERA_DEFAULT.into(),
+        camera_frame: HudCameraFrame::Circle,
     };
     let out = controller.apply_settings(updated.clone(), T0);
     let snapshot = controller.snapshot().unwrap();
@@ -201,7 +211,7 @@ fn settings_update_setup_but_never_mutate_an_active_recording() {
     assert_eq!(snapshot.options.fps, 30);
     assert_eq!(snapshot.devices.microphone, "Studio Display Microphone");
     assert!(snapshot.devices.system_audio);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     assert!(
         out.commands
             .iter()
@@ -230,6 +240,8 @@ fn settings_update_setup_but_never_mutate_an_active_recording() {
         options: crate::rune_ui::capture_capsule::hud::contract::HudOptions::default(),
         microphone: "None".into(),
         system_audio: false,
+        camera: CAMERA_DEFAULT.into(),
+        camera_frame: HudCameraFrame::Circle,
     };
     let out = controller.apply_settings(during.clone(), T0);
     assert!(out.commands.is_empty());
@@ -244,7 +256,7 @@ fn settings_update_setup_but_never_mutate_an_active_recording() {
     assert!(!snapshot.visibility.show_clicks);
     assert_eq!(snapshot.pending_cmd, None);
     assert_eq!(start.session_id, snapshot.session_id);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     // Showing again never re-enables the session effect.
     let shown = HudSettings {
         show_clicks: true,
@@ -253,7 +265,7 @@ fn settings_update_setup_but_never_mutate_an_active_recording() {
     let _ = controller.apply_settings(shown, T0);
     assert!(!controller.snapshot().unwrap().effects.clicks);
     assert!(controller.snapshot().unwrap().visibility.show_clicks);
-    assert_camera_disabled(controller.snapshot().unwrap());
+    assert_camera_default_off(controller.snapshot().unwrap());
 }
 
 #[test]
@@ -316,7 +328,7 @@ fn discard_confirm_flow_returns_setup_with_same_valid_selection_devices_and_effe
             .all(|command| command.session_id == snapshot.session_id)
     );
     assert_eq!(snapshot.elapsed_seconds(T0 + 1_000), None);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Session-local recording control state. Rune time drives interactions;
 //! only the engine clock drives the displayed duration.
-use super::contract::{HudAction, HudDisplay, HudInputChannel, HudPhase, HudSnapshot};
+use super::contract::{
+    HudAction, HudCommandKind, HudDisplay, HudInputChannel, HudPhase, HudSnapshot,
+};
 use super::tooltip::Tooltip;
 use crate::desktop::i18n::tr;
 use rune::{Easing, Key, Tx};
@@ -54,6 +56,11 @@ impl Placement {
     }
 }
 
+pub(super) fn camera_pending(s: &HudSnapshot) -> bool {
+    s.pending_cmd
+        .is_some_and(|cmd| cmd.kind == HudCommandKind::SetInput(HudInputChannel::Camera))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Control {
     Finish,
@@ -89,6 +96,7 @@ impl Control {
         match self {
             Self::Mic => Some(s.devices.microphone_on),
             Self::Audio => Some(s.devices.system_audio),
+            Self::Camera if s.devices.camera_available => Some(s.devices.camera_on),
             Self::Draw => Some(s.effects.draw),
             _ => None,
         }
@@ -101,7 +109,9 @@ impl Control {
             Self::Mic => tr("Unmute microphone"),
             Self::Audio if s.devices.system_audio => tr("Mute system audio"),
             Self::Audio => tr("Unmute system audio"),
-            Self::Camera => tr("Camera unavailable"),
+            Self::Camera if !s.devices.camera_available => tr("Camera unavailable"),
+            Self::Camera if s.devices.camera_on => tr("Turn camera off"),
+            Self::Camera => tr("Turn camera on"),
             Self::Draw if s.effects.draw => tr("Stop drawing"),
             Self::Draw => tr("Draw"),
             Self::Ask => tr("Discard recording…"),
@@ -115,16 +125,21 @@ impl Control {
         if s.phase != HudPhase::Recording {
             return None;
         }
-        let ready = s.pending_cmd.is_none();
-        let tools = !s.confirming_discard && ready;
+        // Camera permission can outlast the take. Only recording decisions
+        // may interrupt it; a pending Finish or Discard still locks all actions.
+        let tools = !s.confirming_discard && s.pending_cmd.is_none();
+        let can_decide = s.pending_cmd.is_none() || camera_pending(s);
         Some(match self {
-            Self::Finish if ready => HudAction::Finish,
+            Self::Finish if can_decide => HudAction::Finish,
             Self::Mic if tools => HudAction::Tile(HudInputChannel::Microphone),
             Self::Audio if tools => HudAction::Tile(HudInputChannel::SystemAudio),
+            Self::Camera if tools && s.devices.camera_available => {
+                HudAction::Tile(HudInputChannel::Camera)
+            }
             Self::Draw if tools => HudAction::Draw(!s.effects.draw),
-            Self::Ask if tools => HudAction::AskDiscard,
-            Self::Discard if s.confirming_discard && ready => HudAction::ConfirmDiscard,
-            Self::Keep if s.confirming_discard && ready => HudAction::Keep,
+            Self::Ask if !s.confirming_discard && can_decide => HudAction::AskDiscard,
+            Self::Discard if s.confirming_discard && can_decide => HudAction::ConfirmDiscard,
+            Self::Keep if s.confirming_discard && can_decide => HudAction::Keep,
             _ => return None,
         })
     }
@@ -275,7 +290,7 @@ pub(crate) fn poll<H: LiveHost>(
     if let Some(due) = local.deadline.filter(|due| *due > now) {
         tx.wake_at(due);
     }
-    if s.pending_cmd.is_none() && local.expired(now) {
+    if Control::Keep.action(s).is_some() && local.expired(now) {
         host.send(HudAction::Keep, tx);
         return true;
     }

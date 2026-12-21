@@ -52,11 +52,18 @@ signature=$(codesign -d --verbose=4 "$bundle" 2>&1)
 printf '%s\n' "$signature" | grep -Fq 'Identifier=anomaly.hex' || fail "code signature has the wrong identifier"
 printf '%s\n' "$signature" | grep -Fq "TeamIdentifier=$team_id" || fail "code signature has the wrong team"
 printf '%s\n' "$signature" | grep -Fq 'Authority=Developer ID Application:' || fail "not signed for Developer ID distribution"
-entitlements=$(codesign -d --entitlements - "$bundle" 2>/dev/null)
+entitlements=$(codesign -d --entitlements - --xml "$bundle" 2>/dev/null)
 printf '%s\n' "$entitlements" | grep -Fq 'com.apple.security.device.audio-input' || fail "microphone entitlement is missing"
 printf '%s\n' "$entitlements" | grep -Fq 'com.apple.security.automation.apple-events' || fail "automation entitlement is missing"
 if printf '%s\n' "$entitlements" | grep -Fq 'com.apple.security.app-sandbox'; then
   fail "Rust application must not be sandboxed"
+fi
+if ! printf '%s' "$entitlements" | python3 -c '
+import plistlib, sys
+data = plistlib.loads(sys.stdin.buffer.read())
+sys.exit(0 if data.get("com.apple.security.device.camera") is True else 1)
+' 2>/dev/null; then
+  fail "camera entitlement is not enabled"
 fi
 
 echo "$bundle"

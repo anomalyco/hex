@@ -10,6 +10,10 @@ use super::{HudFailure, HudReply};
 
 pub(crate) struct HudFinish;
 
+impl HudFinish {
+    pub(crate) fn discard_camera(self) {}
+}
+
 pub(crate) struct HudPendingEnd;
 
 impl HudPendingEnd {

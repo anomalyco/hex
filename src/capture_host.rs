@@ -2796,6 +2796,9 @@ fn finish_captures(
                 }
             }
             Err(error) => {
+                if let Some(hud_finish) = hud_finish {
+                    hud_finish.discard_camera();
+                }
                 let error = format!("{error:#}");
                 tracing::error!(error, "capture failed");
                 lock(outcomes).settle(bundle, CaptureEnd::Failed(error));

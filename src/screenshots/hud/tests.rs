@@ -3,13 +3,14 @@
 use super::COMMAND_TIMEOUT_NS;
 use super::controller::HudController;
 use super::settings::{
-    HudSettings, STOP_DEBOUNCE_NS, normalize_microphone_setting, normalize_names,
+    HudSettings, STOP_DEBOUNCE_NS, normalize_camera_frame, normalize_camera_setting,
+    normalize_microphone_setting, normalize_names,
 };
 use super::state::*;
 use super::support_tests::*;
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
+    CAMERA_DEFAULT, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
     HudCommandKind, HudDevice, HudDisplay, HudEffects, HudError, HudInputChannel, HudLevelFrame,
     HudMeterChannel, HudMeterLevel, HudOption, HudOptions, HudPhase, HudPreviewConfig,
     HudSelection, HudStatus, HudVisibility, HudWindow,
@@ -23,7 +24,16 @@ fn settings_defaults_normalization_and_visibility_rules() {
     assert_eq!(defaults.target, RecordKind::Area);
     assert_eq!(defaults.microphone, RECORD_MICROPHONE_DEFAULT);
     assert!(!defaults.system_audio);
+    assert_eq!(defaults.camera, CAMERA_DEFAULT);
+    assert_eq!(defaults.camera_frame, HudCameraFrame::Circle);
     assert_eq!(defaults.options, HudOptions::default());
+    assert_eq!(normalize_camera_setting(""), CAMERA_DEFAULT);
+    assert_eq!(normalize_camera_setting("NONE"), CAMERA_DEFAULT);
+    assert_eq!(normalize_camera_setting(" Default "), CAMERA_DEFAULT);
+    assert_eq!(normalize_camera_setting("camera-id"), "camera-id");
+    assert_eq!(normalize_camera_frame("SQUARE"), HudCameraFrame::Square);
+    assert_eq!(normalize_camera_frame("portrait"), HudCameraFrame::Portrait);
+    assert_eq!(normalize_camera_frame("other"), HudCameraFrame::Circle);
 
     assert_eq!(normalize_microphone_setting(""), RECORD_MICROPHONE_NONE);
     assert_eq!(normalize_microphone_setting("NONE"), RECORD_MICROPHONE_NONE);
@@ -74,7 +84,7 @@ fn open_starts_with_visible_tiles_effects_off_and_audio_only_preview() {
     assert_eq!(snapshot.visibility.show_clicks, false);
     assert!(snapshot.visibility.show_shortcuts);
     assert_eq!(snapshot.effects, HudEffects::default());
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     assert_eq!(
         snapshot.devices.microphones,
         vec!["Studio Display Microphone"]
@@ -124,7 +134,7 @@ fn open_starts_with_visible_tiles_effects_off_and_audio_only_preview() {
 }
 
 #[test]
-fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_no_camera() {
+fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_camera_off() {
     let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
@@ -150,7 +160,7 @@ fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_no_camera()
     assert!(spec.microphone_on);
     assert!(!spec.system_audio_on);
     assert!(!spec.camera_on);
-    assert_eq!(spec.camera, CAMERA_NONE);
+    assert_eq!(spec.camera, CAMERA_DEFAULT);
     assert_eq!(spec.camera_frame, HudCameraFrame::Circle);
     assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Setup);
     assert_eq!(
@@ -187,7 +197,7 @@ fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_no_camera()
 }
 
 #[test]
-fn start_validates_selection_rejects_camera_injections_and_handles_failed_start() {
+fn start_validates_selection_rejects_unavailable_camera_and_handles_failed_start() {
     let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
@@ -202,8 +212,6 @@ fn start_validates_selection_rejects_camera_injections_and_handles_failed_start(
         Some(ERR_SELECTION_WINDOW)
     );
 
-    // Camera is deferred and disabled always: every injected attempt is
-    // rejected with a visible status, no command, no pref, no state change.
     let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
@@ -214,9 +222,7 @@ fn start_validates_selection_rejects_camera_injections_and_handles_failed_start(
     for action in [
         HudAction::Tile(HudInputChannel::Camera),
         HudAction::Device(HudDevice::Camera("FaceTime HD Camera".into())),
-        HudAction::Device(HudDevice::Camera("default".into())),
-        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Square)),
-        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Portrait)),
+        HudAction::Device(HudDevice::Camera(CAMERA_DEFAULT.into())),
     ] {
         let out = controller.handle_action(action, T0);
         assert!(out.commands.is_empty());
@@ -229,43 +235,39 @@ fn start_validates_selection_rejects_camera_injections_and_handles_failed_start(
             controller.snapshot().unwrap().status,
             Some(ERR_CAMERA_UNAVAILABLE)
         );
-        assert_camera_disabled(controller.snapshot().unwrap());
+        assert_camera_default_off(controller.snapshot().unwrap());
     }
-    // Restore defaults' Circle request is an inert no-op, not an error.
-    let _ = controller.handle_action(
-        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Circle)),
-        T0,
-    );
-    assert_camera_disabled(controller.snapshot().unwrap());
 
-    // Injecting a camera status cannot enable it; on=true is rejected.
-    let epoch = controller.epoch().unwrap();
-    let out = controller.handle_status(
-        HudStatus::Input {
-            session_id: epoch.session_id,
-            generation: epoch.generation,
-            channel: HudInputChannel::Camera,
-            on: true,
-            reason: None,
-        },
+    // Camera frame selection is a real persisted preference now.
+    let out = controller.handle_action(
+        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Square)),
         T0,
     );
-    assert!(out.commands.is_empty());
+    assert_eq!(
+        controller.snapshot().unwrap().camera_frame,
+        HudCameraFrame::Square
+    );
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Persist(HudPreference::Video(HudOption::CameraFrame(
+            HudCameraFrame::Square
+        )))
+    )));
     assert_eq!(
         controller.snapshot().unwrap().status,
-        Some(ERR_CAMERA_UNAVAILABLE)
+        None,
+        "a valid frame choice clears the previous camera unavailable notice"
     );
-    assert_camera_disabled(controller.snapshot().unwrap());
 
-    // Camera-disabled state does not block a valid Start; spec stays camera-free.
+    // Camera off still carries the remembered device and frame for live enable.
     let out = controller.handle_action(HudAction::Start, T0);
     let start = out.commands[1].clone();
     let HudCommandBody::Start(spec) = &start.body else {
         panic!("expected Start body");
     };
     assert!(!spec.camera_on);
-    assert_eq!(spec.camera, CAMERA_NONE);
-    assert_eq!(spec.camera_frame, HudCameraFrame::Circle);
+    assert_eq!(spec.camera, CAMERA_DEFAULT);
+    assert_eq!(spec.camera_frame, HudCameraFrame::Square);
     let failure = HudError::new("start_failed", "Could not start the recording");
     let out = controller.handle_ack(err(&start, failure.clone()), T0);
     let snapshot = controller.snapshot().unwrap();
@@ -274,7 +276,6 @@ fn start_validates_selection_rejects_camera_injections_and_handles_failed_start(
     assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Preview);
     let preview = command(&out, HudCommandKind::Preview);
     assert!(preview.generation > start.generation);
-    assert_camera_disabled(snapshot);
     let stale = controller.handle_ack(
         ok(
             &start,
@@ -328,7 +329,7 @@ fn start_and_preview_timeouts_report_visible_terminal_errors() {
 }
 
 #[test]
-fn live_audio_toggles_wait_for_ack_fail_without_flipping_and_reject_camera() {
+fn live_audio_toggles_wait_for_ack_fail_without_flipping_and_reject_unavailable_camera() {
     let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
@@ -486,8 +487,7 @@ fn live_audio_toggles_wait_for_ack_fail_without_flipping_and_reject_camera() {
         } if device == "USB Mic"
     )));
 
-    // Live camera toggle is rejected even injected: no SetInput, no status
-    // flip, no pref; camera remains disabled.
+    // An unavailable live camera toggle emits no SetInput and no preference.
     let out = controller.handle_action(HudAction::Tile(HudInputChannel::Camera), T0);
     assert!(out.commands.is_empty());
     assert!(
@@ -497,7 +497,7 @@ fn live_audio_toggles_wait_for_ack_fail_without_flipping_and_reject_camera() {
     );
     let snapshot = controller.snapshot().unwrap();
     assert_eq!(snapshot.status, Some(ERR_CAMERA_UNAVAILABLE));
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
 }
 
 #[test]

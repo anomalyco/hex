@@ -3,7 +3,9 @@
 
 use rune::{El, Key, ScrollSpec, Tx, col, el, icon, row, text};
 
-use super::contract::{HudAction, HudDevice, HudDevices, HudOption, HudPhase, HudSnapshot};
+use super::contract::{
+    CAMERA_DEFAULT, CAMERA_NONE, HudAction, HudDevice, HudDevices, HudOption, HudPhase, HudSnapshot,
+};
 use super::icons;
 use super::options::{self, Page};
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
@@ -37,6 +39,7 @@ const THUMB: f32 = 12.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Microphone,
+    Camera,
     Options,
 }
 
@@ -44,13 +47,14 @@ impl MenuKind {
     fn title(self) -> &'static str {
         match self {
             Self::Microphone => tr("Microphone"),
+            Self::Camera => tr("Camera"),
             Self::Options => tr("Recording options"),
         }
     }
 }
 
 /// The parent owns the snapshot and decides how to submit a batch. A single
-/// choice sends one action; Restore defaults sends all seven in one call.
+/// choice sends one action; Restore defaults sends one batch.
 pub(crate) trait MenuHost: 'static {
     fn hud_menu(&mut self) -> &mut Option<Menu>;
     fn hud_menu_actions(&mut self, actions: Vec<HudAction>, tx: &mut Tx);
@@ -96,8 +100,12 @@ impl Menu {
                 // Keep the root's placement while the shorter page hugs its content.
                 (body, OPTIONS_H, OPTIONS_RADIUS, OPTIONS_PAD)
             }
-            MenuKind::Microphone => {
-                let devices = microphone_choices(&s.devices);
+            MenuKind::Microphone | MenuKind::Camera => {
+                let devices = if self.kind == MenuKind::Camera {
+                    camera_choices(&s.devices)
+                } else {
+                    microphone_choices(&s.devices)
+                };
                 let height = 2.0 * DEVICE_PAD + HEADING_H + DEVICE_H * devices.len() as f32;
                 let mut list = col().w_full().role("radiogroup").label(title);
                 let count = devices.len();
@@ -187,6 +195,41 @@ struct DeviceChoice {
     label: String,
     value: HudDevice,
     checked: bool,
+}
+
+pub(super) fn cameras(d: &HudDevices) -> impl Iterator<Item = (&str, &str)> {
+    let mut seen = std::collections::HashSet::new();
+    d.cameras
+        .iter()
+        .zip(&d.camera_labels)
+        .filter_map(move |(id, label)| {
+            let id = id.as_str();
+            let label = label.trim();
+            (!id.trim().is_empty()
+                && !matches!(id, CAMERA_DEFAULT | CAMERA_NONE)
+                && !label.is_empty()
+                && seen.insert(id))
+            .then_some((id, label))
+        })
+}
+
+fn camera_choices(d: &HudDevices) -> Vec<DeviceChoice> {
+    let selected = if d.camera_available && d.camera_on {
+        d.camera.as_str()
+    } else {
+        CAMERA_NONE
+    };
+    let choice = |(id, label): (&str, &str)| DeviceChoice {
+        label: label.to_owned(),
+        value: HudDevice::Camera(id.into()),
+        checked: selected == id,
+    };
+    let mut rows = vec![choice((CAMERA_NONE, tr("Camera off")))];
+    if d.camera_available {
+        rows.push(choice((CAMERA_DEFAULT, tr("Default camera"))));
+        rows.extend(cameras(d).map(choice));
+    }
+    rows
 }
 
 fn microphone_choices(d: &HudDevices) -> Vec<DeviceChoice> {
@@ -389,7 +432,12 @@ fn options_view<S: MenuHost>(p: Paint, s: &HudSnapshot) -> El {
         ));
     for (i, page) in Page::ALL.into_iter().enumerate() {
         let title = page.title();
-        let value = options::label(page.current(s));
+        let current = page.current(s);
+        let value = options::label(current);
+        let mut summary = words(p, value).color(p.muted());
+        if let HudOption::CameraFrame(frame) = current {
+            summary = summary.key(frame.id());
+        }
         let name = format!("{title}: {value}");
         body = body.child(
             button(i + 1, &name, Command::Page(page))
@@ -400,7 +448,7 @@ fn options_view<S: MenuHost>(p: Paint, s: &HudSnapshot) -> El {
                         .gap(4.0)
                         .center_y()
                         .a11y_hidden()
-                        .child(words(p, value).color(p.muted()))
+                        .child(summary)
                         .child(
                             icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, METRICS.icon)
                                 .color(p.muted()),

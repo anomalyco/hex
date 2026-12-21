@@ -116,8 +116,8 @@ fn panel<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
     for (index, tile) in tiles.iter().enumerate() {
         let rect = tile_rect(index, tiles.len());
         grid = grid.child(tile.view(p, host, rect, reduced));
-        if tile.menu == Some(SetupMenu::Microphone) {
-            grid = grid.child(arrow(p, host, rect, tile.on));
+        if let Some(menu @ (SetupMenu::Microphone | SetupMenu::Camera)) = tile.menu {
+            grid = grid.child(arrow(p, host, rect, tile.on, menu));
         }
     }
     panel.child(content.child(grid).child(record(p, host, reduced)))
@@ -233,13 +233,36 @@ pub(super) fn tiles(hud: &HudSnapshot) -> Vec<Tile> {
             action: Some(HudAction::Tile(HudInputChannel::SystemAudio)),
             menu: None,
         },
-        Tile {
-            key: "hud-camera",
-            label: tr("Camera unavailable").to_owned(),
-            glyph: &icons::CAMERA_UNAVAILABLE,
-            on: false,
-            action: None,
-            menu: None,
+        if d.camera_available {
+            let label = if !d.camera_on {
+                tr("Camera off").to_owned()
+            } else if d.camera == super::contract::CAMERA_DEFAULT {
+                tr_fill("Camera: {}", tr("Default camera"))
+            } else {
+                super::menus::cameras(d)
+                    .find_map(|(id, label)| (id == d.camera).then_some(label))
+                    .map_or_else(
+                        || tr("Camera").to_owned(),
+                        |name| tr_fill("Camera: {}", name),
+                    )
+            };
+            Tile {
+                key: "hud-camera",
+                label,
+                glyph: &icons::CAMERA,
+                on: d.camera_on,
+                action: Some(HudAction::Tile(HudInputChannel::Camera)),
+                menu: Some(SetupMenu::Camera),
+            }
+        } else {
+            Tile {
+                key: "hud-camera",
+                label: tr("Camera unavailable").to_owned(),
+                glyph: &icons::CAMERA_UNAVAILABLE,
+                on: false,
+                action: None,
+                menu: None,
+            }
         },
     ];
     if hud.visibility.show_clicks {
@@ -361,11 +384,21 @@ fn menu_button<S: SetupHost>(button: El, host: &S, menu: SetupMenu, anchor: &Anc
         })
 }
 
-fn arrow<S: SetupHost>(p: Paint, host: &S, [x, y, w, _]: [f32; 4], on: bool) -> El {
-    let menu = SetupMenu::Microphone;
+fn arrow<S: SetupHost>(
+    p: Paint,
+    host: &S,
+    [x, y, w, _]: [f32; 4],
+    on: bool,
+    menu: SetupMenu,
+) -> El {
+    let (key, label) = match menu {
+        SetupMenu::Microphone => ("hud-choose-mic", tr("Choose microphone")),
+        SetupMenu::Camera => ("hud-choose-camera", tr("Choose camera")),
+        SetupMenu::Options => unreachable!("options has no device arrow"),
+    };
     let anchor = Anchor {
-        key: "hud-choose-mic",
-        label: tr("Choose microphone").to_owned(),
+        key,
+        label: label.to_owned(),
         rect: [x + w - ARROW - ARROW_INSET, y + ARROW_INSET, ARROW, ARROW],
     };
     let ink = if on { p.text() } else { p.muted() };

@@ -1,4 +1,4 @@
-use super::super::contract::{HudDisplay, HudOptions, HudSelection, HudVisibility};
+use super::super::contract::{HudCameraFrame, HudDisplay, HudOptions, HudSelection, HudVisibility};
 use super::*;
 use crate::app_settings::{MaxResolution, RecordKind, RecordingCodec, RecordingQuality};
 use rune::{Cx, Env, KeyEvent, Mods, Runtime};
@@ -193,12 +193,82 @@ fn device_choice_closes_and_live_never_mounts_the_menu() {
 }
 
 #[test]
+fn camera_choices_send_ids_and_never_display_missing_or_duplicate_ids() {
+    let mut rt = open(MenuKind::Camera, false);
+    rt.update(|s, _| {
+        let d = &mut s.snapshot.devices;
+        d.camera_available = true;
+        d.camera = "id-b".into();
+        d.cameras = [
+            "id-a",
+            "id-b",
+            "id-b",
+            CAMERA_DEFAULT,
+            CAMERA_NONE,
+            "blank",
+            "missing",
+        ]
+        .map(String::from)
+        .into();
+        d.camera_labels = ["Studio", "Studio", "Duplicate", "Default", "None", " "]
+            .map(String::from)
+            .into();
+    });
+    rt.frame(0.0);
+    let d = &rt.state.snapshot.devices;
+    let rows = camera_choices(d);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].value, HudDevice::Camera(CAMERA_NONE.into()));
+    assert_eq!(rows[1].value, HudDevice::Camera(CAMERA_DEFAULT.into()));
+    assert_eq!(rows[3].label, "Studio");
+    assert!(rows[0].checked && !rows[3].checked);
+    let mut enabled = d.clone();
+    enabled.camera_on = true;
+    let rows = camera_choices(&enabled);
+    assert!(!rows[0].checked && !rows[2].checked && rows[3].checked);
+    key(&mut rt, Key::End);
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.actions,
+        [HudAction::Device(HudDevice::Camera("id-b".into()))]
+    );
+    assert_eq!(focused(&rt), "trigger");
+    rt.update(|s, tx| {
+        s.snapshot.phase = HudPhase::Recording;
+        s.menu = Some(Menu::open(MenuKind::Camera, "trigger", tx));
+    });
+    rt.frame(0.0);
+    assert!(rt.find("hud-menu").is_none());
+}
+
+#[test]
+fn frame_page_changes_shape_and_returns_focus_without_turning_on_camera() {
+    let mut rt = open(MenuKind::Options, true);
+    for _ in 0..5 {
+        key(&mut rt, Key::Down);
+    }
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.menu.unwrap().page, Some(Page::CameraFrame));
+    key(&mut rt, Key::End);
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.actions,
+        [HudAction::Option(HudOption::CameraFrame(
+            HudCameraFrame::Portrait
+        ))]
+    );
+    assert_eq!(focused(&rt), item_key(5));
+    assert!(!rt.state.snapshot.devices.camera_on);
+}
+
+#[test]
 fn visibility_and_restore_never_enable_capture() {
     let mut rt = open(MenuKind::Options, true);
     rt.update(|s, _| {
         s.snapshot.set_clicks(true);
         s.snapshot.set_keystrokes(true);
         s.snapshot.options.fps = 30;
+        s.snapshot.camera_frame = HudCameraFrame::Square;
     });
     rt.frame(0.0);
     key(&mut rt, Key::End);
@@ -218,8 +288,10 @@ fn visibility_and_restore_never_enable_capture() {
     assert_eq!(s.visibility, HudVisibility::default());
     assert_eq!(s.options, HudOptions::default());
     assert!(!s.effects.keys && !s.effects.clicks);
-    assert_eq!(rt.state.actions.len(), 9);
-    assert_eq!(focused(&rt), item_key(7));
+    assert_eq!(s.camera_frame, HudCameraFrame::Circle);
+    assert!(!s.devices.camera_on);
+    assert_eq!(rt.state.actions.len(), 10);
+    assert_eq!(focused(&rt), item_key(8));
 }
 
 #[test]
@@ -255,7 +327,17 @@ fn pages_have_exact_choices_and_default_first() {
     );
     assert_eq!(
         Page::ALL,
-        [Page::Size, Page::Rate, Page::Codec, Page::Quality]
+        [
+            Page::Size,
+            Page::Rate,
+            Page::Codec,
+            Page::Quality,
+            Page::CameraFrame
+        ]
+    );
+    assert_eq!(
+        Page::CameraFrame.choices(),
+        HudCameraFrame::ALL.map(HudOption::CameraFrame)
     );
 }
 

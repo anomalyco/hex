@@ -1,6 +1,8 @@
 //! Recording options are snapshot values. Only page navigation lives in the view.
 
-use super::contract::{HudAction, HudOption, HudOptions, HudSnapshot, HudVisibility};
+use super::contract::{
+    HudAction, HudCameraFrame, HudOption, HudOptions, HudSnapshot, HudVisibility,
+};
 use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality};
 use crate::desktop::i18n::tr;
 
@@ -10,10 +12,17 @@ pub(super) enum Page {
     Rate,
     Codec,
     Quality,
+    CameraFrame,
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 4] = [Self::Size, Self::Rate, Self::Codec, Self::Quality];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Size,
+        Self::Rate,
+        Self::Codec,
+        Self::Quality,
+        Self::CameraFrame,
+    ];
 
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -21,6 +30,7 @@ impl Page {
             Self::Rate => tr("Frame rate"),
             Self::Codec => tr("Video codec"),
             Self::Quality => tr("Quality"),
+            Self::CameraFrame => tr("Camera frame"),
         }
     }
 
@@ -34,6 +44,9 @@ impl Page {
                 tr("H.264 works with more players. HEVC saves space and supports up to 5K.")
             }
             Self::Quality => tr("Higher quality keeps small text sharper and increases file size."),
+            Self::CameraFrame => {
+                tr("Applies to the camera overlay. Its size adapts to the selected area.")
+            }
         }
     }
 
@@ -43,6 +56,7 @@ impl Page {
             Self::Rate => [60, 30].map(HudOption::Fps).into(),
             Self::Codec => RecordingCodec::ALL.map(HudOption::Codec).into(),
             Self::Quality => RecordingQuality::ALL.map(HudOption::Quality).into(),
+            Self::CameraFrame => HudCameraFrame::ALL.map(HudOption::CameraFrame).into(),
         }
     }
 
@@ -52,6 +66,7 @@ impl Page {
             Self::Rate => HudOption::Fps(s.options.fps),
             Self::Codec => HudOption::Codec(s.options.codec),
             Self::Quality => HudOption::Quality(s.options.quality),
+            Self::CameraFrame => HudOption::CameraFrame(s.camera_frame),
         }
     }
 }
@@ -64,7 +79,8 @@ pub(super) fn label(option: HudOption) -> &'static str {
         HudOption::Fps(_) => tr("30 fps"),
         HudOption::Codec(codec) => codec.name(),
         HudOption::Quality(quality) => tr(quality.name()),
-        _ => unreachable!("only video subpage choices have labels"),
+        HudOption::CameraFrame(frame) => tr(frame.name()),
+        HudOption::OneX(_) => unreachable!("the resolution toggle has no subpage"),
     }
 }
 
@@ -79,6 +95,7 @@ pub(super) fn defaults() -> Vec<HudAction> {
         HudAction::Option(HudOption::Fps(video.fps)),
         HudAction::Option(HudOption::Codec(video.codec)),
         HudAction::Option(HudOption::Quality(video.quality)),
+        HudAction::Option(HudOption::CameraFrame(HudCameraFrame::default())),
         HudAction::ShowClicks(tiles.show_clicks),
         HudAction::ShowShortcuts(tiles.show_shortcuts),
     ]

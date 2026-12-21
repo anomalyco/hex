@@ -255,7 +255,7 @@ fn finish_without_a_manifest_fails_without_leaving_effects_json() {
 }
 
 #[test]
-fn hud_targets_map_selection_and_reject_camera_or_invalid_frames() {
+fn hud_targets_map_selection_and_reject_invalid_frames() {
     let spec = start_spec(HudOptions::default(), HudCameraFrame::Circle);
     assert!(matches!(
         hud_capture_target(&spec).unwrap(),
@@ -293,7 +293,7 @@ fn hud_targets_map_selection_and_reject_camera_or_invalid_frames() {
 }
 
 #[test]
-fn hud_command_starts_clean_video_and_rejects_camera_toggle() {
+fn hud_command_starts_clean_video_and_allows_live_camera_toggle() {
     let dir = temp_dir("hud-start");
     let audio = FakeTimeline::default();
     let engine = FakeEngine::new(Arc::new(FakeTranscriber));
@@ -384,7 +384,7 @@ const HUD_CAPTURE_MANIFEST: &str = r#"{
     "missing_permissions": []
 }"#;
 
-struct ManifestEngine;
+pub(super) struct ManifestEngine;
 
 struct ManifestRecording {
     dir: PathBuf,

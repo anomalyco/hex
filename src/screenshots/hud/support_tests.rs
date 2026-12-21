@@ -4,7 +4,7 @@ use super::controller::HudController;
 use super::state::{HudAvailability, HudEntry, HudEnvironment, HudOpenRequest, HudOutput};
 use crate::app_settings::RecordKind;
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAck, HudAckBody, HudCameraFrame, HudCommand, HudCommandKind, HudDisplay,
+    CAMERA_DEFAULT, HudAck, HudAckBody, HudCameraFrame, HudCommand, HudCommandKind, HudDisplay,
     HudError, HudSelection, HudSnapshot, HudWindow,
 };
 
@@ -116,11 +116,12 @@ pub(crate) fn start_recording(
     (command, out)
 }
 
-/// Every camera field stays disabled, deferred: no cameras, no selection, off,
-/// unavailable, and the default Circle frame.
-pub(crate) fn assert_camera_disabled(snapshot: &HudSnapshot) {
+/// Default catalog-less setup state: camera off, default device remembered,
+/// no listed devices, unavailable, and the default Circle frame.
+pub(crate) fn assert_camera_default_off(snapshot: &HudSnapshot) {
     assert!(snapshot.devices.cameras.is_empty());
-    assert_eq!(snapshot.devices.camera, CAMERA_NONE);
+    assert!(snapshot.devices.camera_labels.is_empty());
+    assert_eq!(snapshot.devices.camera, CAMERA_DEFAULT);
     assert!(!snapshot.devices.camera_on);
     assert!(!snapshot.devices.camera_available);
     assert_eq!(snapshot.camera_frame, HudCameraFrame::Circle);

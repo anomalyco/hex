@@ -17,6 +17,8 @@ pub(crate) type HudReply = crate::rune_ui::capture_capsule::hud::contract::HudAc
 pub(crate) type HudReply = ();
 
 #[cfg(all(target_os = "macos", hex_capture))]
+mod camera;
+#[cfg(all(target_os = "macos", hex_capture))]
 mod engine;
 #[cfg(all(target_os = "macos", hex_capture))]
 mod finish;
@@ -24,16 +26,21 @@ mod finish;
 mod stub;
 
 #[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use camera::{CameraCancel, CameraStop, HudCamera};
+#[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use engine::*;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use finish::{HudFinish, HudPendingEnd, finish_recording_effects, spawn_abandon};
 #[cfg(all(target_os = "macos", hex_capture, test))]
 pub(crate) use finish::{
-    clean_movie, hud_capture_target, hud_finish_from, resolved_theme, theme_for_dark, timeline_spec,
+    clean_movie, hud_capture_target, hud_finish_from, hud_finish_with_camera, resolved_theme,
+    theme_for_dark, timeline_spec,
 };
 #[cfg(not(all(target_os = "macos", hex_capture)))]
 pub(crate) use stub::*;
 
+#[cfg(all(test, all(target_os = "macos", hex_capture)))]
+mod camera_tests;
 #[cfg(all(test, all(target_os = "macos", hex_capture)))]
 mod tests;
 

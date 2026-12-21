@@ -2,15 +2,20 @@
 //! instant, pending acknowledgements, live-audio drain, and the validated
 //! `effects.json` write before delivery.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use scrawl_capture::capture::{MovieCodec, MovieQuality, MovieSize};
-use scrawl_capture::hud_fx::{CameraFrame, Codec, DEFAULT_CAMERA_TOP_PT, Rgb, Theme, TimelineSpec};
+use scrawl_capture::hud_fx::{
+    CameraFrame, Codec, DEFAULT_CAMERA_TOP_PT, Effects as HudFxEffects, Rgb, TIMELINE_VERSION,
+    Theme, Timeline, TimelineSpec,
+};
 
 use super::super::CaptureTarget;
-use super::HudFailure;
+use super::{CameraCancel, CameraStop, HudFailure};
 use crate::app_settings::{RecordKind, RecordingCodec};
 use crate::capture_host::staging::DeliveryLive;
 use crate::rune_ui::capture_capsule::hud::contract::{
@@ -71,9 +76,11 @@ pub(crate) struct HudFinishPending {
     effects_expected: bool,
     reply: Option<HudAck>,
     guard: Option<DeliveryLive>,
+    camera: Option<CameraStop>,
 }
 
 impl HudFinishPending {
+    #[expect(clippy::too_many_arguments, reason = "one HUD stop's whole context")]
     pub(crate) fn new(
         bundle: PathBuf,
         session_id: u64,
@@ -82,6 +89,7 @@ impl HudFinishPending {
         live_audio: Option<LiveAudioStop>,
         effects_expected: bool,
         reply: Option<HudAck>,
+        camera: CameraStop,
     ) -> Self {
         Self {
             session_id,
@@ -91,13 +99,14 @@ impl HudFinishPending {
             effects_expected,
             reply,
             guard: Some(DeliveryLive::protect(bundle)),
+            camera: Some(camera),
         }
     }
 
     /// Runs on the collector after the screen stops: finalizes effects at the
     /// exact stop instant and only then sends the terminal Finished ack, so
     /// the controller cannot auto-finish effects at a later time. The audio
-    /// worker is drained later by the finisher.
+    /// and camera workers are drained later by the finisher.
     pub(crate) fn finalize(self) -> HudFinish {
         let effects = finalize_effects(self.session_id, self.stop_ns, self.effects_expected);
         if let Some(ack) = self.reply {
@@ -108,13 +117,17 @@ impl HudFinishPending {
                 effects,
                 spec: self.spec,
                 audio: self.live_audio,
+                camera: self.camera,
                 _guard: self.guard,
             }),
         }
     }
 
-    fn abandon(self, failure: HudError) {
+    fn abandon(mut self, failure: HudError) {
         let _ = finalize_effects(self.session_id, self.stop_ns, self.effects_expected);
+        if let Some(camera) = self.camera.take() {
+            camera.discard();
+        }
         if let Some(mut ack) = self.reply {
             ack.result = Err(failure);
             crate::screenshots::hud::ack(ack);
@@ -135,10 +148,12 @@ pub(crate) struct HudCancelPending {
     effects_stop: bool,
     reply: Option<HudAck>,
     remove_bundle: bool,
+    camera: Option<CameraCancel>,
     _guard: DeliveryLive,
 }
 
 impl HudCancelPending {
+    #[expect(clippy::too_many_arguments, reason = "one HUD stop's whole context")]
     pub(crate) fn new(
         bundle: PathBuf,
         session_id: u64,
@@ -147,6 +162,7 @@ impl HudCancelPending {
         effects_stop: bool,
         reply: Option<HudAck>,
         remove_bundle: bool,
+        camera: Option<CameraCancel>,
     ) -> Self {
         Self {
             bundle: bundle.clone(),
@@ -156,13 +172,17 @@ impl HudCancelPending {
             effects_stop,
             reply,
             remove_bundle,
+            camera,
             _guard: DeliveryLive::protect(bundle),
         }
     }
 
-    pub(crate) fn finalize(self) {
+    pub(crate) fn finalize(mut self) {
         if self.effects_stop {
             let _ = finalize_effects(self.session_id, self.stop_ns, true);
+        }
+        if let Some(camera) = self.camera.take() {
+            camera.wait();
         }
         if let Some(ack) = self.reply {
             crate::screenshots::hud::ack(ack);
@@ -175,9 +195,12 @@ impl HudCancelPending {
         }
     }
 
-    fn abandon(self, failure: HudError) {
+    fn abandon(mut self, failure: HudError) {
         if self.effects_stop {
             let _ = finalize_effects(self.session_id, self.stop_ns, true);
+        }
+        if let Some(camera) = self.camera.take() {
+            camera.wait();
         }
         if let Some(mut ack) = self.reply {
             ack.result = Err(failure);
@@ -261,6 +284,7 @@ struct HudFinishData {
     effects: HudEffects,
     spec: HudStartSpec,
     audio: Option<LiveAudioStop>,
+    camera: Option<CameraStop>,
     _guard: Option<DeliveryLive>,
 }
 
@@ -288,6 +312,14 @@ impl HudFinish {
                 message: "could not finish recording audio",
             }
         })
+    }
+
+    /// Releases the camera helper/source when the capture itself failed and
+    /// the take will not reach effects finalization.
+    pub(crate) fn discard_camera(mut self) {
+        if let Some(camera) = self.inner.camera.take() {
+            camera.discard();
+        }
     }
 }
 
@@ -372,15 +404,28 @@ fn has_visual_events(data: &EffectsData) -> bool {
 
 #[cfg(test)]
 pub(crate) fn hud_finish_from(data: Option<EffectsData>, spec: HudStartSpec) -> Option<HudFinish> {
-    let data = data?;
-    if !has_visual_events(&data) {
+    hud_finish_with_camera(data, spec, None)
+}
+
+#[cfg(test)]
+pub(crate) fn hud_finish_with_camera(
+    data: Option<EffectsData>,
+    spec: HudStartSpec,
+    camera: Option<CameraStop>,
+) -> Option<HudFinish> {
+    let effects = match data {
+        Some(data) if has_visual_events(&data) => HudEffects::Data(data),
+        _ => HudEffects::None,
+    };
+    if matches!(effects, HudEffects::None) && camera.is_none() {
         return None;
     }
     Some(HudFinish {
         inner: Box::new(HudFinishData {
-            effects: HudEffects::Data(data),
+            effects,
             spec,
             audio: None,
+            camera,
             _guard: None,
         }),
     })
@@ -389,7 +434,9 @@ pub(crate) fn hud_finish_from(data: Option<EffectsData>, spec: HudStartSpec) -> 
 /// Writes the validated effects timeline as `effects.json` in the clean bundle.
 /// Called on the `capture-finish` thread after the movie is written and
 /// before delivery starts. Busy/lost effects fail visibly instead of
-/// delivering unbaked.
+/// delivering unbaked. Camera-only takes still write a valid timeline with
+/// their clipped camera metadata; no camera file exists when the camera was
+/// never enabled.
 pub(crate) fn finish_recording_effects(
     bundle: &Path,
     mut finish: HudFinish,
@@ -400,18 +447,26 @@ pub(crate) fn finish_recording_effects(
         effects,
         spec,
         audio: _,
+        camera,
         _guard,
     } = *inner;
+    let camera = match camera {
+        Some(camera) => camera.finish_track()?,
+        None => None,
+    };
     let data = match effects {
-        HudEffects::None => return Ok(()),
+        HudEffects::None => None,
         HudEffects::Unavailable => {
             return Err(HudFailure {
                 code: "hud_effects_unavailable",
                 message: "could not capture recording effects",
             });
         }
-        HudEffects::Data(data) => data,
+        HudEffects::Data(data) => Some(data),
     };
+    if data.is_none() && camera.is_none() {
+        return Ok(());
+    }
     let manifest = capture_core::Manifest::read(bundle).map_err(|_| HudFailure {
         code: "hud_effects_write_failed",
         message: "could not write recording effects",
@@ -426,15 +481,46 @@ pub(crate) fn finish_recording_effects(
     })?;
     let theme = resolved_theme();
     let path = bundle.join("effects.json");
-    data.write_hud_fx_timeline(&path, source.start_ns, spec, theme, None)
-        .map_err(|_| {
-            let _ = std::fs::remove_file(&path);
-            HudFailure {
-                code: "hud_effects_write_failed",
-                message: "could not write recording effects",
-            }
-        })?;
+    let written = match data {
+        Some(data) => data.write_hud_fx_timeline(&path, source.start_ns, spec, theme, camera),
+        None => {
+            let timeline = Timeline {
+                version: TIMELINE_VERSION,
+                clean_start_ns: source.start_ns,
+                spec,
+                theme,
+                camera,
+                effects: HudFxEffects::default(),
+            };
+            write_timeline_private(&path, &timeline)
+        }
+    };
+    written.map_err(|_| {
+        let _ = std::fs::remove_file(&path);
+        HudFailure {
+            code: "hud_effects_write_failed",
+            message: "could not write recording effects",
+        }
+    })?;
     Ok(())
+}
+
+fn write_timeline_private(path: &Path, timeline: &Timeline) -> std::io::Result<()> {
+    timeline
+        .validate()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    let bytes = serde_json::to_vec(timeline)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
 }
 
 pub(crate) fn hud_capture_target(

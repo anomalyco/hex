@@ -17,6 +17,8 @@ mod host;
 pub use candidates::CandidateBuffer;
 pub use host::{ChannelHost, Host, OwnWindows};
 #[cfg(target_os = "macos")]
+pub mod hud_camera;
+#[cfg(target_os = "macos")]
 #[path = "capture/macos_recording.rs"]
 mod macos_recording;
 #[cfg_attr(target_os = "macos", path = "capture/macos.rs")]

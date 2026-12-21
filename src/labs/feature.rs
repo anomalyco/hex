@@ -227,7 +227,9 @@ define_features! {
         "screenshots.confirm_delete",
         "screenshots.destination",
         "screenshots.show_clicks",
-        "screenshots.show_shortcuts"
+        "screenshots.show_shortcuts",
+        "screenshots.record_camera",
+        "screenshots.record_camera_frame"
     ];
     ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
         "screenshots.record_hotkey",

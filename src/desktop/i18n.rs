@@ -1195,12 +1195,42 @@ mod tests {
             "The display is not available to record",
             "The previous selection is no longer available",
             "The camera is not available",
+            "The camera disconnected",
+            "Camera access denied",
             "System audio is not available",
             "The recording did not respond",
             "Using another microphone",
             "Using another camera",
             "Using another audio source",
             "Could not update recording controls",
+        ] {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// The recording HUD's camera controls, frame names, and notices,
+    /// including names returned through `HudCameraFrame::name` and copy
+    /// constants rather than direct `tr` literals.
+    #[test]
+    fn every_camera_hud_string_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        for english in [
+            "Camera",
+            "Choose camera",
+            "Camera frame",
+            "Circle",
+            "Square",
+            "Portrait",
+            "Default camera",
+            "Turn camera on",
+            "Turn camera off",
+            "Camera unavailable",
+            "Camera off",
+            "Camera access denied",
+            "The camera disconnected",
+            "The camera is not available",
+            "Camera: {}",
+            "Applies to the camera overlay. Its size adapts to the selected area.",
         ] {
             assert_every_language(&table, english);
         }
