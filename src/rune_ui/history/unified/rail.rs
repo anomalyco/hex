@@ -3,7 +3,7 @@
 
 use rune::{Cursor, El, Orientation, Tx, col, el, row, text};
 
-use super::{Counts, Filter, Paint, Ui, filter, ld};
+use super::{Counts, Filter, Paint, Ui, active_filter, filter, kind_visible, ld};
 
 /// Underline filter rail metrics beneath Search (aligned to the 4 pt scale).
 const RAIL_H: f32 = ld::BAR_H;
@@ -16,9 +16,9 @@ const SCROLL_KEY: &str = "history-tabs-scroll";
 /// Scrolls horizontally with a hidden resting scrollbar and content-aware edge
 /// fade via `scroll_edge_fade`, returning `None` when no capture mode is on.
 pub(super) fn filter_rail(ui: &Ui, p: Paint, counts: Counts, list_label: &str) -> Option<El> {
-    let screenshots = ui.settings.labs.screenshots;
-    let recordings = screenshots || ui.settings.screen_recording_on();
-    let annotations = ui.settings.capture.enabled || screenshots;
+    let screenshots = kind_visible(ui, Filter::Screenshots);
+    let recordings = kind_visible(ui, Filter::Recordings);
+    let annotations = kind_visible(ui, Filter::Annotations);
     if !(annotations || recordings) {
         return None;
     }
@@ -32,7 +32,7 @@ pub(super) fn filter_rail(ui: &Ui, p: Paint, counts: Counts, list_label: &str) -
     .into_iter()
     .flatten()
     .collect();
-    let current = ui.history.unified.filter;
+    let current = active_filter(ui);
     let total = tabs.len();
     let strip = row()
         .key("history-tabs")

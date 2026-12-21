@@ -201,6 +201,7 @@ fn walkthrough(recover: bool) {
         roots: vec![root.clone()],
         days: Some(7),
         library: true,
+        recordings: false,
         annotate: true,
     };
     let (entries, receipts) = capture_rows_from(&sources, now, index.list("", now));
@@ -308,17 +309,22 @@ fn filter_rail_follows_enabled_capture_modes() {
     ui.pane = Destination::History;
     ui.history = HistoryPane::fixture();
     ui.history.unified.enabled = true;
-    ui.captures = captures::CapturesPane::fixture_empty();
+    ui.captures = captures::CapturesPane::fixture();
     let dictations = ui.history.entries.len();
     let mut rt = open_runtime(ui);
     assert!(rt.find("history-filter-rail").is_some());
-    assert_tab(&rt, "history-tab-all", "All", dictations);
+    assert_tab(&rt, "history-tab-all", "All", dictations + 1);
     assert_tab(&rt, "history-tab-dictations", "Dictations", dictations);
-    assert_tab(&rt, "history-tab-recordings", "Recordings", 0);
+    assert_tab(&rt, "history-tab-recordings", "Recordings", 1);
     assert!(rt.find("history-tab-screenshots").is_none());
     assert!(rt.find("history-tab-annotations").is_none());
 
+    // Turning off the active tab's mode falls back to All instead of stranding
+    // History on an empty hidden filter.
+    press(&mut rt, "history-tab-recordings");
+    assert_eq!(rows(&rt.state).len(), 1);
     crate::labs::Feature::ScreenRecording.set(&mut rt.state.settings, false);
     settle(&mut rt);
     assert!(rt.find("history-filter-rail").is_none());
+    assert_eq!(rows(&rt.state).len(), dictations);
 }

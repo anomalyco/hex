@@ -74,9 +74,29 @@ impl Counts {
 #[derive(Clone, PartialEq, Eq)]
 struct Sources {
     library: bool,
+    recordings: bool,
     annotate: bool,
     roots: Vec<PathBuf>,
     days: Option<u32>,
+}
+
+fn kind_visible(ui: &Ui, kind: Filter) -> bool {
+    let screenshots = ui.settings.labs.screenshots;
+    match kind {
+        Filter::All | Filter::Dictations => true,
+        Filter::Screenshots => screenshots,
+        Filter::Recordings => screenshots || ui.settings.screen_recording_on(),
+        Filter::Annotations => ui.settings.capture.enabled || screenshots,
+    }
+}
+
+fn active_filter(ui: &Ui) -> Filter {
+    let current = ui.history.unified.filter;
+    if kind_visible(ui, current) {
+        current
+    } else {
+        Filter::All
+    }
 }
 
 /// Merge on manifest identity without promoting an unmarked copy to a
@@ -94,7 +114,7 @@ type MarkedCache = HashMap<
 >;
 
 fn capture_rows(s: &Sources, now: u64, cache: &mut MarkedCache) -> FileRows {
-    let files = if s.library {
+    let files = if s.library || s.recordings {
         saved::list("")
     } else {
         Vec::new()
@@ -164,8 +184,11 @@ fn capture_rows_cached(
         cache.clear();
     }
     let mut files = BTreeMap::new();
-    if s.library {
+    if s.library || s.recordings {
         for e in indexed {
+            if !s.library && e.kind != saved::CaptureKind::Recording {
+                continue;
+            }
             files.entry(e.file.clone()).or_insert(e);
         }
     }
@@ -223,7 +246,8 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     }
     let settings = &ui.settings.capture;
     let sources = Sources {
-        library: ui.settings.labs.screenshots || ui.settings.screen_recording_on(),
+        library: ui.settings.labs.screenshots,
+        recordings: ui.settings.screen_recording_on(),
         annotate: settings.enabled,
         roots: settings.annotation_roots(),
         days: settings.bundle_days,
@@ -258,7 +282,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
         }
     }
     let revision = saved::revision();
-    if (sources.library || sources.annotate)
+    if (sources.library || sources.recordings || sources.annotate)
         && (state.revision != revision
             || state
                 .last_read
@@ -422,7 +446,7 @@ fn rows_with_counts<'a>(ui: &'a Ui) -> (Vec<Entry<'a>>, Counts) {
         dictations: ui.history.entries.len(),
         ..Default::default()
     };
-    let active = ui.history.unified.filter;
+    let active = active_filter(ui);
     let mut matched: Vec<_> = ui
         .history
         .entries
@@ -436,6 +460,9 @@ fn rows_with_counts<'a>(ui: &'a Ui) -> (Vec<Entry<'a>>, Counts) {
             continue;
         }
         let kind = row.kind();
+        if !kind_visible(ui, kind) {
+            continue;
+        }
         match kind {
             Filter::Screenshots => counts.screenshots += 1,
             Filter::Recordings => counts.recordings += 1,
@@ -689,7 +716,7 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     };
     // One empty state for a History with nothing at all; every other state
     // (including an empty filter tab) keeps the list column, rail, and card.
-    let body = if n == 0 && !searching && ui.history.unified.filter == Filter::All {
+    let body = if n == 0 && !searching && active_filter(ui) == Filter::All {
         empty(ui, p)
     } else {
         ld::body(p, "history-body", column, detail)
