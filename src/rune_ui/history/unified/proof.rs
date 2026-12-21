@@ -232,7 +232,7 @@ fn walkthrough(recover: bool) {
     let dictations = 11 + usize::from(recover);
     let total = dictations + 4;
     assert!(rt.find("nav-history").is_some());
-    assert!(rt.find("nav-captures").is_none());
+    assert!(rt.find("nav-capture").is_none());
     assert!(rt.find("history-type-trigger").is_none());
     assert!(rt.find("history-filter-rail").is_some());
     assert_eq!(

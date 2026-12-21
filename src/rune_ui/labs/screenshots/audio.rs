@@ -10,7 +10,7 @@ use crate::rune_ui::{platform::PlatformRequest, settings};
 const MIC: &str = "record-microphone-control";
 
 pub(super) fn refresh(ui: &mut Ui) {
-    if ui.labs_open
+    if (ui.labs_open || ui.pane == Pane::Capture)
         && ui.live()
         && ui.is_on_screen()
         && ui.settings.screen_recording_on()
@@ -156,7 +156,7 @@ mod tests {
     use crate::rune_ui::platform::PlatformHost;
 
     fn recording() -> rune::Runtime<Ui> {
-        let mut rt = screenshots_runtime();
+        let mut rt = screenshots_pane_runtime();
         rt.update(|ui, _| {
             ui.settings.capture.enabled = false;
             ui.settings.labs.screenshots = false;
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn recording_audio_works_with_the_toolbar_hidden() {
         let mut rt = recording();
-        assert!(rt.find("record-save-file").is_some());
+        assert!(rt.find("matrix-rec-save").is_some());
         assert!(rt.find("screenshot-corner").is_some());
         assert!(crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         assert!(
@@ -224,15 +224,15 @@ mod tests {
         rt.frame(0.0);
         for key in [
             "after-recording",
-            "record-save-file",
-            "record-copy-file",
-            "record-quick-access",
-            "record-open-editor",
+            "matrix-rec-save",
+            "matrix-rec-copy",
+            "matrix-rec-quick-access",
+            "matrix-rec-editor",
             "screenshot-corner",
         ] {
             assert!(rt.find(key).is_none(), "{key}");
         }
-        assert!(rt.find("choose-recording-folder").is_some());
+        assert!(rt.find("choose-screenshot-folder").is_some());
         assert!(!crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         pick(&mut rt, MIC, RECORD_MICROPHONE_NONE);
         tap(&mut rt, "record-system-audio");

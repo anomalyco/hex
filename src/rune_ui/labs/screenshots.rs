@@ -10,8 +10,8 @@ mod system;
 pub(in crate::rune_ui) use super::recording::apply_chosen_folder;
 use super::recording::{folder_controls, options};
 use crate::desktop::file_dialog::Pending;
-use actions::{Media, choice, corner, output_rows, picker_rows, shortcut};
-use history::history_rows;
+use actions::{Media, choice, corner, output_rows};
+use history::history_rows as inner_history_rows;
 
 use std::path::{Path, PathBuf};
 
@@ -54,17 +54,14 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     *ui = crate::rune_ui::mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
     ui.settings.labs.screenshots = true;
-    ui.pane = crate::rune_ui::Pane::Screenshots;
+    ui.pane = Pane::Capture;
+    ui.captures.view = crate::rune_ui::scrawl::View::Settings;
 }
 
 pub(in crate::rune_ui) fn annotate_scene(ui: &mut Ui) {
     scene(ui);
-    ui.pane = Pane::Annotate;
+    ui.pane = Pane::Capture;
     ui.captures.view = crate::rune_ui::scrawl::View::Settings;
-}
-
-pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint) -> El {
-    crate::rune_ui::settings_body(p, "screenshots-scroll", dev_page(ui, p))
 }
 
 pub(super) fn body(ui: &Ui, p: Paint) -> El {
@@ -76,101 +73,158 @@ pub(super) fn body(ui: &Ui, p: Paint) -> El {
             .child(small_button(
                 p,
                 "open-screenshots-settings",
-                tr("Open Screenshots settings"),
-                |ui: &mut Ui, tx: &mut rune::Tx| ui.select_pane(Pane::Screenshots, tx),
+                tr("Open Capture settings"),
+                |ui: &mut Ui, tx: &mut rune::Tx| ui.select_pane(Pane::Capture, tx),
             ));
     }
     stable_card(ui, p)
 }
 
-/// The grouped still controls are exclusive to dev builds.
-fn dev_page(ui: &Ui, p: Paint) -> El {
-    let mut shortcuts = vec![
+pub(in crate::rune_ui) fn shortcut_row(
+    ui: &Ui,
+    p: Paint,
+    key: &str,
+    title: &str,
+    target: ShortcutTarget,
+) -> El {
+    actions::shortcut(ui, p, key, title, target)
+}
+
+pub(in crate::rune_ui) fn system_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    system::rows(ui, p)
+}
+
+pub(in crate::rune_ui) fn format_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    stills::format_rows(ui, p)
+}
+
+pub(in crate::rune_ui) fn picker_window_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    let mut rows = stills::capture_rows(ui, p);
+    rows.extend(actions::picker_rows(ui, p));
+    rows.extend(stills::window_rows(ui, p));
+    rows
+}
+
+pub(in crate::rune_ui) fn audio_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    audio::rows(ui, p)
+}
+
+pub(in crate::rune_ui) fn encoding_rows_without_1x(ui: &Ui, p: Paint) -> Vec<El> {
+    use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality};
+    let s = &ui.settings.screenshots;
+    let max_resolution = choice(
+        p,
+        "max-resolution",
+        tr("Max resolution"),
+        s.max_resolution,
+        MaxResolution::ALL.map(|v| (v, v.id(), tr(v.name()))),
+        |ui, v| {
+            ui.update(|settings| settings.screenshots.max_resolution = v);
+        },
+    );
+    let rates = [tr("30 fps"), tr("60 fps")];
+    let rate = usize::from(s.fps() == 60);
+    let qualities: Vec<&str> = RecordingQuality::ALL
+        .iter()
+        .map(|quality| tr(quality.name()))
+        .collect();
+    let quality = RecordingQuality::ALL
+        .iter()
+        .position(|quality| *quality == s.quality)
+        .unwrap_or(0);
+    let codecs = RecordingCodec::ALL.map(RecordingCodec::name);
+    let codec = RecordingCodec::ALL
+        .iter()
+        .position(|codec| *codec == s.record_codec)
+        .unwrap_or(0);
+    vec![
+        max_resolution,
         setting_row(
             p,
-            "screenshot-shortcut",
-            tr("Open capture toolbar"),
+            "frame-rate",
+            tr("Frame rate"),
             None,
-            capture_control(ui, p),
+            segmented(p, "frame-rate", &rates, rate, |ui, index| {
+                ui.update(|settings| {
+                    settings.screenshots.frame_rate =
+                        crate::app_settings::SCREENSHOT_FRAME_RATES[index];
+                });
+            }),
         ),
-        shortcut(
-            ui,
+        setting_row(
             p,
-            "screenshot-area-shortcut",
-            tr("Capture area"),
-            ShortcutTarget::ScreenshotArea,
+            "codec",
+            tr("Codec"),
+            None,
+            segmented(p, "codec", &codecs, codec, |ui, index| {
+                let codec = RecordingCodec::ALL[index];
+                ui.update(|settings| settings.screenshots.record_codec = codec);
+            }),
         ),
-        shortcut(
-            ui,
+        setting_row(
             p,
-            "screenshot-window-shortcut",
-            tr("Capture window"),
-            ShortcutTarget::ScreenshotWindow,
+            "quality",
+            tr("Quality"),
+            None,
+            segmented(p, "quality", &qualities, quality, |ui, index| {
+                let quality = RecordingQuality::ALL[index];
+                ui.update(|settings| settings.screenshots.quality = quality);
+            }),
         ),
-        shortcut(
-            ui,
-            p,
-            "screenshot-screen-shortcut",
-            tr("Capture full screen"),
-            ShortcutTarget::ScreenshotScreen,
-        ),
-        shortcut(
-            ui,
-            p,
-            "screenshot-history-shortcut",
-            tr("Show screenshot history"),
-            ShortcutTarget::ScreenshotHistory,
-        ),
-        text_shortcut(ui, p),
-    ];
-    shortcuts.extend(system::rows(ui, p));
-    if crate::screenshots::system_takes_shortcut() {
-        shortcuts.push(system_shortcut_notice(p, true));
+    ]
+}
+
+pub(in crate::rune_ui) fn corner_row(ui: &Ui, p: Paint) -> El {
+    actions::corner(ui, p)
+}
+
+pub(in crate::rune_ui) fn auto_close_row(ui: &Ui, p: Paint) -> El {
+    auto_close(ui, p)
+}
+
+pub(in crate::rune_ui) fn confirm_delete_row(ui: &Ui, p: Paint) -> El {
+    confirm_delete(ui, p)
+}
+
+pub(in crate::rune_ui) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    inner_history_rows(ui, p)
+}
+
+pub(in crate::rune_ui) fn toggle_history(ui: &mut Ui) {
+    if matches!(ui.screenshot_folder.clear, history::Clear::Busy(_)) {
+        return;
     }
-    let mut capture = stills::capture_rows(ui, p);
-    capture.extend(picker_rows(ui, p));
-    let mut page = controls::page(p, "screenshots")
-        .child(controls::section(
-            p,
-            "shortcuts",
-            tr("Shortcuts"),
-            shortcuts,
-        ))
-        .child(controls::section(p, "capture", tr("Capture"), capture))
-        .child(controls::section(
-            p,
-            "after-capture",
-            tr("After capture"),
-            after_capture_rows(ui, p),
-        ));
-    if !ui.settings.screenshots.copy_only {
-        if ui.settings.screenshots.quick_access {
-            page = page.child(controls::section(
-                p,
-                "quick-access",
-                tr("Quick access"),
-                vec![corner(ui, p), auto_close(ui, p), confirm_delete(ui, p)],
-            ));
-        }
-        page = page.child(controls::section(
-            p,
-            "screenshot-history",
-            tr("Capture history"),
-            history_rows(ui, p),
-        ));
+    if ui.update(|settings| settings.screenshots.history_enabled ^= true) {
+        ui.screenshot_folder.shorter_history = None;
+        ui.screenshot_folder.clear = history::Clear::Idle;
     }
-    page.child(controls::section(
-        p,
-        "image",
-        tr("Image"),
-        stills::image_rows(ui, p),
-    ))
-    .child(controls::section(
-        p,
-        "window-screenshots",
-        tr("Window screenshots"),
-        stills::window_rows(ui, p),
-    ))
+}
+
+pub(in crate::rune_ui) fn folder_section_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    let folder = ui.settings.screenshots.folder();
+    let mut rows = vec![folder_row(p, &folder_label(&folder), folder)];
+    if let Some(error) = &ui.screenshot_folder.error {
+        rows.push(note("screenshot-folder-error", error, p.danger()));
+    } else if let Some((failed, error)) = crate::screenshots::save_error() {
+        rows.push(save_error_note(&failed, &error, p));
+    }
+    rows
+}
+
+pub(in crate::rune_ui) fn set_still_output_error(ui: &mut Ui, on: bool) {
+    actions::set_output_error(ui, Media::Still, on);
+}
+
+pub(in crate::rune_ui) fn output_error_still(ui: &Ui) -> bool {
+    actions::has_output_error(ui, Media::Still)
+}
+
+pub(in crate::rune_ui) fn set_movie_output_error(ui: &mut Ui, on: bool) {
+    actions::set_output_error(ui, Media::Movie, on);
+}
+
+pub(in crate::rune_ui) fn output_error_movie(ui: &Ui) -> bool {
+    actions::has_output_error(ui, Media::Movie)
 }
 
 /// Stable builds keep the existing inline options.
@@ -199,7 +253,7 @@ fn stable_card(ui: &Ui, p: Paint) -> El {
     body
 }
 
-fn capture_control(ui: &Ui, p: Paint) -> El {
+pub(in crate::rune_ui) fn capture_control(ui: &Ui, p: Paint) -> El {
     let shortcut = keys_button(ui, p, ShortcutTarget::Screenshot);
     // Another Hex action may have claimed the chord while the Lab was off.
     if ui.settings.labs.screenshots && ui.settings.active_screenshot_hotkey().is_none() {
@@ -219,39 +273,6 @@ fn capture_control(ui: &Ui, p: Paint) -> El {
     }
 }
 
-fn after_capture_rows(ui: &Ui, p: Paint) -> Vec<El> {
-    let copy_only = ui.settings.screenshots.copy_only;
-    let description = copy_only.then(|| tr("No file, History, or card"));
-    let mut rows = vec![toggle_row(
-        p,
-        "screenshot-copy-only",
-        tr("Copy only"),
-        description,
-        copy_only,
-        |ui| {
-            ui.update(|settings| {
-                settings.screenshots.copy_only = !settings.screenshots.copy_only;
-            });
-        },
-    )];
-    if copy_only {
-        return rows;
-    }
-    rows.extend(output_rows(ui, p, Media::Still));
-    if ui.settings.screenshots.save_file {
-        let folder = ui.settings.screenshots.folder();
-        rows.push(folder_row(p, &folder_label(&folder), folder));
-    }
-    if let Some(error) = &ui.screenshot_folder.error {
-        rows.push(note("screenshot-folder-error", error, p.danger()));
-    } else if let Some((failed, error)) = crate::screenshots::save_error() {
-        // The folder the save meant, which the setting may have left since.
-        rows.push(save_error_note(&failed, &error, p));
-    }
-
-    rows
-}
-
 fn save_error_note(failed: &Path, error: &str, p: Paint) -> El {
     let failed = folder_label(failed);
     note(
@@ -264,7 +285,7 @@ fn save_error_note(failed: &Path, error: &str, p: Paint) -> El {
     )
 }
 
-fn system_shortcut_notice(p: Paint, inset: bool) -> El {
+pub(in crate::rune_ui) fn system_shortcut_notice(p: Paint, inset: bool) -> El {
     let notice = col()
         .key("system-shortcut")
         .gap(8.0)
@@ -289,7 +310,7 @@ fn system_shortcut_notice(p: Paint, inset: bool) -> El {
     }
 }
 
-fn text_shortcut(ui: &Ui, p: Paint) -> El {
+pub(in crate::rune_ui) fn text_shortcut(ui: &Ui, p: Paint) -> El {
     let mut control = row().key("control").gap(4.0).center_y();
     if ui.settings.screenshots.text_hotkey.is_some() {
         control = control.child(clear_shortcut_button(
@@ -378,7 +399,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     audio::refresh(ui);
     let mut changed = ui.screenshot_folder.clear.poll();
     changed |= system::poll(ui);
-    if ui.pane != Pane::Screenshots || ui.labs_open || ui.settings.screenshots.copy_only {
+    if ui.pane != Pane::Capture || ui.labs_open || ui.settings.screenshots.copy_only {
         ui.screenshot_folder.shorter_history = None;
         if matches!(ui.screenshot_folder.clear, history::Clear::Confirm) {
             ui.screenshot_folder.clear = history::Clear::Idle;
@@ -453,77 +474,17 @@ pub(super) fn recording_card(ui: &Ui, p: Paint, mut rows: Vec<El>) -> El {
 /// frame rate, its codec, and its quality. Each applies from the next
 /// recording.
 fn recording_rows(ui: &Ui, p: Paint) -> Vec<El> {
-    use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality};
-    let s = &ui.settings.screenshots;
     let one_x = toggle_row(
         p,
         "scale-to-1x",
         tr("Scale Retina to 1x"),
         None,
-        s.scale_to_1x,
+        ui.settings.screenshots.scale_to_1x,
         toggle_scale_to_1x,
     );
-    let max_resolution = choice(
-        p,
-        "max-resolution",
-        tr("Max resolution"),
-        s.max_resolution,
-        MaxResolution::ALL.map(|v| (v, v.id(), tr(v.name()))),
-        |ui, v| {
-            ui.update(|settings| settings.screenshots.max_resolution = v);
-        },
-    );
-    let rates = [tr("30 fps"), tr("60 fps")];
-    let rate = usize::from(s.fps() == 60);
-    let qualities: Vec<&str> = RecordingQuality::ALL
-        .iter()
-        .map(|quality| tr(quality.name()))
-        .collect();
-    let quality = RecordingQuality::ALL
-        .iter()
-        .position(|quality| *quality == s.quality)
-        .unwrap_or(0);
-    let codecs = RecordingCodec::ALL.map(RecordingCodec::name);
-    let codec = RecordingCodec::ALL
-        .iter()
-        .position(|codec| *codec == s.record_codec)
-        .unwrap_or(0);
-    vec![
-        one_x,
-        max_resolution,
-        setting_row(
-            p,
-            "frame-rate",
-            tr("Frame rate"),
-            None,
-            segmented(p, "frame-rate", &rates, rate, |ui, index| {
-                ui.update(|settings| {
-                    settings.screenshots.frame_rate =
-                        crate::app_settings::SCREENSHOT_FRAME_RATES[index];
-                });
-            }),
-        ),
-        setting_row(
-            p,
-            "codec",
-            tr("Codec"),
-            None,
-            segmented(p, "codec", &codecs, codec, |ui, index| {
-                let codec = RecordingCodec::ALL[index];
-                ui.update(|settings| settings.screenshots.record_codec = codec);
-            }),
-        ),
-        setting_row(
-            p,
-            "quality",
-            tr("Quality"),
-            None,
-            segmented(p, "quality", &qualities, quality, |ui, index| {
-                let quality = RecordingQuality::ALL[index];
-                ui.update(|settings| settings.screenshots.quality = quality);
-            }),
-        ),
-    ]
+    let mut rows = vec![one_x];
+    rows.extend(encoding_rows_without_1x(ui, p));
+    rows
 }
 
 fn toggle_scale_to_1x(ui: &mut Ui) {
@@ -583,39 +544,29 @@ fn screenshot_sidebar_follows_the_lab_and_opens_its_settings() {
     assert!(rt.find("nav-screenshots").is_none());
     assert!(rt.find("nav-annotate").is_none());
     tap(&mut rt, "nav-capture");
-    assert_eq!(rt.state.pane, Pane::Annotate);
-    tap(&mut rt, "capture-view/segment1");
-    assert_eq!(rt.state.pane, Pane::Screenshots);
+    assert_eq!(rt.state.pane, Pane::Capture);
     assert!(!rt.state.labs_open);
     assert!(rt.find("choose-screenshot-folder").is_some());
     assert!(rt.find("screenshot-shortcut").is_some());
-    tap(&mut rt, "capture-view/segment2");
-    assert_eq!(
-        rt.state.captures.view,
-        crate::rune_ui::scrawl::View::Settings
-    );
-    assert!(rt.find("annotate-settings-scroll").is_some());
-    tap(&mut rt, "capture-view/segment0");
-    assert_eq!(
-        rt.state.captures.view,
-        crate::rune_ui::scrawl::View::Annotations
-    );
-    tap(&mut rt, "capture-view/segment1");
+    // macOS keeps the unified Capture settings on screen: no list/settings
+    // or History/Screenshots/Annotate tab header above them.
+    assert!(rt.find("capture-view").is_none());
+    assert!(rt.find("annotate-view").is_none());
     rt.update(|ui, _| {
         ui.settings.capture.enabled = false;
-        assert!(Pane::Screenshots.shown(ui));
         ui.settings.labs.screenshots = false;
+        ui.platform.scrawl = None;
         assert!(crate::rune_ui::leave_hidden_pane(ui));
     });
     rt.frame(0.0);
-    assert!(rt.find("nav-screenshots").is_none());
     assert!(rt.find("nav-capture").is_none());
-    assert!(rt.find("nav-annotate").is_some());
-    assert_eq!(rt.state.pane, Pane::Annotate);
+    assert!(rt.find("nav-annotate").is_none());
+    assert_ne!(rt.state.pane, Pane::Capture);
     let _stable = crate::dev_build::pretend_stable();
     let stable = screenshots_runtime();
-    assert!(stable.find("nav-annotate").is_some());
-    assert!(stable.find("nav-capture").is_none());
+    assert!(stable.find("nav-capture").is_some());
+    assert!(stable.find("nav-screenshots").is_none());
+    assert!(stable.find("nav-annotate").is_none());
 }
 
 /// The still-image options and grouped pane live in dev builds only: the
@@ -637,20 +588,23 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     let mut rt = screenshots_pane_runtime();
     for key in [
         "shortcuts",
-        "capture",
+        "screenshots",
         "after-capture",
-        "image",
-        "window-screenshots",
+        "annotate",
         "screenshot-shortcut",
         "screenshot-text-shortcut",
         "screenshot-format",
-        "screenshot-image-1x",
-        "screenshot-copy-only",
-        "screenshot-timer",
-        "screenshot-freeze-screen",
-        "screenshot-window-background",
-        "screenshot-window-padding",
-        "screenshot-window-shadow",
+        "capture-picker-window-fold",
+        "matrix-still-save",
+        "matrix-still-copy",
+        "matrix-still-quick-access",
+        "screenshot-history-enabled",
+        "matrix-still-1x",
+        "screenshot-folder",
+        "screenshot-corner",
+        "screenshot-auto-close",
+        "screenshot-confirm-delete",
+        "capture-enabled",
     ] {
         assert!(rt.find(key).is_some(), "{key} on the pane");
     }
@@ -666,8 +620,21 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     assert_eq!(rt.state.settings.screenshots.format, ScreenshotFormat::Png);
     assert!(rt.find("screenshot-jpeg-quality").is_none());
 
-    tap(&mut rt, "screenshot-image-1x");
+    tap(&mut rt, "matrix-still-1x");
     assert!(rt.state.settings.screenshots.image_1x);
+    tap(&mut rt, "capture-picker-window-fold");
+    for key in [
+        "screenshot-timer",
+        "screenshot-freeze-screen",
+        "screenshot-toolbar",
+        "screenshot-cursor-info",
+        "screenshot-hide-desktop-icons",
+        "screenshot-window-background",
+        "screenshot-window-padding",
+        "screenshot-window-shadow",
+    ] {
+        assert!(rt.find(key).is_some(), "{key} in the picker fold");
+    }
     tap(&mut rt, "screenshot-window-wallpaper");
     assert!(rt.state.settings.screenshots.window_wallpaper);
     tap(&mut rt, "screenshot-window-transparent");
@@ -680,35 +647,41 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
     assert!(rt.state.settings.screenshots.window_shadow);
 }
 
-/// Copy only puts a shot on the clipboard alone: the save folder and
-/// auto-close disappear, and the row says there is no file, History entry,
-/// or card; turning it off brings them back.
+/// The After capture matrix owns still delivery: turning off quick access
+/// hides the corner and auto-close rows, turning off save hides the folder,
+/// and removing the last usable action is refused until one is turned back on.
 #[test]
-fn screenshot_copy_only_hides_the_folder_and_auto_close() {
+fn screenshot_after_capture_matrix_hides_its_footer_rows_and_keeps_one_action() {
     let mut rt = screenshots_pane_runtime();
     assert!(rt.find("screenshot-folder").is_some());
     assert!(rt.find("screenshot-auto-close").is_some());
     assert!(rt.find("screenshot-confirm-delete").is_some());
-    assert!(!rt.state.settings.screenshots.copy_only);
 
-    tap(&mut rt, "screenshot-copy-only");
-    assert!(rt.state.settings.screenshots.copy_only);
-    assert!(rt.find("screenshot-folder").is_none());
-    assert!(rt.find("choose-screenshot-folder").is_none());
+    tap(&mut rt, "matrix-still-quick-access");
+    assert!(!rt.state.settings.screenshots.quick_access);
     assert!(rt.find("screenshot-auto-close").is_none());
     assert!(rt.find("screenshot-confirm-delete").is_none());
-    assert!(
-        rt.find("screenshot-copy-only/copy/description").is_some(),
-        "Copy only explains there is no file, History entry, or card"
-    );
-
-    tap(&mut rt, "screenshot-copy-only");
-    assert!(!rt.state.settings.screenshots.copy_only);
+    assert!(rt.find("screenshot-corner").is_none());
     assert!(rt.find("screenshot-folder").is_some());
-    assert!(rt.find("choose-screenshot-folder").is_some());
+
+    tap(&mut rt, "matrix-still-save");
+    assert!(!rt.state.settings.screenshots.save_file);
+    assert!(rt.find("screenshot-folder").is_none());
+    assert!(rt.find("choose-screenshot-folder").is_none());
+    assert!(rt.find("output-error").is_none());
+
+    tap(&mut rt, "matrix-still-copy");
+    assert!(rt.state.settings.screenshots.copy_file);
+    assert!(rt.find("output-error").is_some());
+
+    tap(&mut rt, "matrix-still-save");
+    assert!(rt.state.settings.screenshots.save_file);
+    assert!(rt.find("output-error").is_none());
+    assert!(rt.find("screenshot-folder").is_some());
+    tap(&mut rt, "matrix-still-quick-access");
+    assert!(rt.state.settings.screenshots.quick_access);
     assert!(rt.find("screenshot-auto-close").is_some());
     assert!(rt.find("screenshot-confirm-delete").is_some());
-    assert!(rt.find("screenshot-copy-only/copy/description").is_none());
 }
 
 #[test]
@@ -768,7 +741,7 @@ fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
     assert!(dev.find("open-screenshots-settings").is_some());
 
     tap(&mut dev, "open-screenshots-settings");
-    assert_eq!(dev.state.pane, Pane::Screenshots);
+    assert_eq!(dev.state.pane, Pane::Capture);
     assert!(!dev.state.labs_open);
     assert!(!dev.state.settings.labs.screenshot_auto_close);
     tap(&mut dev, "screenshot-auto-close/copy/label");
@@ -821,11 +794,12 @@ fn pick(rt: &mut rune::Runtime<Ui>, key: &str, id: &str) {
 
 #[test]
 fn fresh_capture_shortcuts_show_their_numbered_keycaps() {
-    let rt = screenshots_pane_runtime();
+    let mut rt = screenshots_pane_runtime();
+    assert_capture_keys(&rt, "screenshot-hotkey", "1");
+    assert_capture_keys(&rt, "screenshot-text-hotkey", "3");
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     for (key, digit) in [
-        ("screenshot-hotkey", "1"),
         ("screenshot-area-hotkey", "2"),
-        ("screenshot-text-hotkey", "3"),
         ("screenshot-window-hotkey", "4"),
         ("screenshot-screen-hotkey", "5"),
         ("screenshot-history-hotkey", "6"),
@@ -851,6 +825,7 @@ fn capture_area_is_optional_and_independent_of_the_toolbar() {
     use crate::rune_ui::{accessibility_tests::node, settings};
 
     let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     let toolbar = rt.state.settings.screenshots.hotkey.clone();
     let window = rt.state.settings.screenshots.window_hotkey.clone().unwrap();
     let target = ShortcutTarget::ScreenshotArea;
@@ -926,6 +901,7 @@ fn capture_area_is_optional_and_independent_of_the_toolbar() {
 fn screenshot_outputs_and_picker_preferences_are_independent() {
     use crate::app_settings::{ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar};
     let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     for key in [
         "screenshot-window-shortcut",
         "screenshot-screen-shortcut",
@@ -933,6 +909,7 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
     ] {
         assert!(rt.find(key).is_some(), "{key}");
     }
+    tap(&mut rt, "capture-picker-window-fold");
     tap(&mut rt, "screenshot-cursor-info");
     tap(&mut rt, "screenshot-hide-desktop-icons");
     assert!(!rt.state.settings.screenshots.confirm_delete);
@@ -952,33 +929,27 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
     assert!(s.cursor_info && s.hide_desktop_icons);
     assert_eq!(s.toolbar_position, ScreenshotToolbar::None);
     assert_eq!(s.stack_corner, ScreenshotCorner::TopRight);
-    tap(&mut rt, "screenshot-save-file");
+    tap(&mut rt, "matrix-still-save");
     assert!(rt.find("screenshot-folder").is_none());
-    tap(&mut rt, "screenshot-copy-file");
-    tap(&mut rt, "screenshot-quick-access");
+    tap(&mut rt, "matrix-still-copy");
+    tap(&mut rt, "matrix-still-quick-access");
     assert!(rt.state.settings.screenshots.quick_access);
     assert!(rt.find("output-error").is_some());
-    pick(
-        &mut rt,
-        "screenshot-destination-control",
-        ScreenshotDestination::Pin.id(),
-    );
-    tap(&mut rt, "screenshot-quick-access");
+    tap(&mut rt, "matrix-still-pin");
+    tap(&mut rt, "matrix-still-quick-access");
     assert!(rt.find("output-error").is_none());
     assert!(rt.find("screenshot-corner").is_none());
     assert_eq!(
         rt.state.settings.screenshots.destination,
         ScreenshotDestination::Pin
     );
-    pick(
-        &mut rt,
-        "screenshot-destination-control",
-        ScreenshotDestination::None.id(),
-    );
+    tap(&mut rt, "matrix-still-pin");
     assert_eq!(
         rt.state.settings.screenshots.destination,
         ScreenshotDestination::Pin
     );
+    assert!(rt.find("output-error").is_some());
+    assert!(!rt.state.settings.screenshots.save_file);
     assert!(rt.state.settings.screenshots.record_save_file);
 }
 
@@ -1021,6 +992,10 @@ fn recording_card_works_without_screenshots_or_annotate() {
     assert!(rt.find("screenshot-record-shortcut").is_none());
     tap(&mut rt, "lab-screen-recording");
     assert!(rt.state.settings.labs.screen_recording);
+    assert!(rt.find("open-recording-settings").is_some());
+    tap(&mut rt, "open-recording-settings");
+    assert_eq!(rt.state.pane, Pane::Capture);
+    assert!(!rt.state.labs_open);
     assert_capture_keys(&rt, "screenshot-record-hotkey", "7");
     for key in [
         "toggle-screen-recording",
@@ -1029,7 +1004,7 @@ fn recording_card_works_without_screenshots_or_annotate() {
         "frame-rate",
         "codec",
         "quality",
-        "choose-recording-folder",
+        "choose-screenshot-folder",
         "screenshot-corner",
     ] {
         assert!(rt.find(key).is_some(), "{key}");
@@ -1041,20 +1016,26 @@ fn recording_card_works_without_screenshots_or_annotate() {
     assert_eq!(rt.state.saved, saves + 1);
     assert!(rt.state.settings.screenshots.record_hotkey.is_none());
     assert!(rt.find("clear-screenshot-record-shortcut").is_none());
-    tap(&mut rt, "record-save-file");
-    tap(&mut rt, "record-quick-access");
+    tap(&mut rt, "matrix-rec-save");
+    tap(&mut rt, "matrix-rec-quick-access");
     assert!(rt.state.settings.screenshots.record_quick_access);
-    tap(&mut rt, "record-open-editor");
-    tap(&mut rt, "record-quick-access");
-    tap(&mut rt, "record-copy-file");
+    assert!(rt.find("output-error").is_some());
+    tap(&mut rt, "matrix-rec-editor");
+    tap(&mut rt, "matrix-rec-quick-access");
+    tap(&mut rt, "matrix-rec-copy");
     let s = &rt.state.settings.screenshots;
     assert!(!s.record_quick_access && !s.record_save_file);
     assert!(s.record_open_editor && s.record_copy_file);
     assert!(s.quick_access && s.save_file);
     assert!(!rt.state.settings.labs.screenshots && !rt.state.settings.capture.enabled);
-    assert!(!Pane::Screenshots.shown(&rt.state));
-    tap(&mut rt, "lab-screen-recording");
-    assert!(rt.find("record-open-editor").is_none());
+    rt.update(|ui, _| {
+        crate::labs::Feature::ScreenRecording.set(&mut ui.settings, false);
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!rt.state.settings.labs.screen_recording);
+    assert!(rt.find("toggle-screen-recording").is_none());
 }
 
 #[test]
@@ -1072,6 +1053,10 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.find("needs-annotate").is_none());
+    assert!(rt.find("open-recording-settings").is_some());
+    tap(&mut rt, "open-recording-settings");
+    assert_eq!(rt.state.pane, Pane::Capture);
+    assert!(!rt.state.labs_open);
     assert!(rt.find("screenshot-record-shortcut").is_some());
     assert!(rt.find("screenshot-shortcut").is_none());
     assert!(
@@ -1098,12 +1083,12 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
     let defaults = &rt.state.settings.screenshots;
     assert!(defaults.record_save_file && defaults.record_quick_access);
     assert!(!defaults.record_copy_file && !defaults.record_open_editor);
-    assert!(rt.find("choose-recording-folder").is_some());
-    tap(&mut rt, "record-copy-file");
-    tap(&mut rt, "record-save-file");
-    assert!(rt.find("choose-recording-folder").is_none());
-    tap(&mut rt, "record-open-editor");
-    tap(&mut rt, "record-quick-access");
+    assert!(rt.find("choose-screenshot-folder").is_some());
+    tap(&mut rt, "matrix-rec-copy");
+    tap(&mut rt, "matrix-rec-save");
+    assert!(rt.find("choose-screenshot-folder").is_none());
+    tap(&mut rt, "matrix-rec-editor");
+    tap(&mut rt, "matrix-rec-quick-access");
     assert!(rt.find("screenshot-corner").is_none());
     let settings = &rt.state.settings;
     let shots = &settings.screenshots;
@@ -1113,9 +1098,21 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
     assert!(settings.labs.screen_recording);
     assert!(!settings.labs.screenshots && !settings.capture.enabled);
 
-    tap(&mut rt, "lab-screen-recording");
+    rt.update(|ui, _| {
+        crate::labs::Feature::ScreenRecording.set(&mut ui.settings, false);
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!rt.state.settings.labs.screen_recording);
     assert!(rt.find("screenshot-record-shortcut").is_none());
-    tap(&mut rt, "lab-screen-recording");
+    rt.update(|ui, _| {
+        crate::labs::Feature::ScreenRecording.set(&mut ui.settings, true);
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.settings.labs.screen_recording);
     assert!(rt.find("screenshot-record-shortcut").is_some());
     assert!(rt.find("clear-screenshot-record-shortcut").is_none());
     assert!(rt.state.settings.screenshots.record_hotkey.is_none());
@@ -1124,6 +1121,7 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
 #[test]
 fn clear_shortcut_sits_left_of_keycaps_and_shows_on_row_hover() {
     let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     let clear_key = "clear-screenshot-area-shortcut";
     let clear = rt.presented(clear_key).unwrap().0;
     let area_keys = rt.presented("screenshot-area-hotkey").unwrap().0;
