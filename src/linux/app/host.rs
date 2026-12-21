@@ -43,6 +43,7 @@ pub(super) fn run_host(
     let mut tray_view = None;
     let mut tray_meetings = None;
     let mut tray_dictation_audio = None;
+    let mut tray_screen_recording = None;
     loop {
         let seen = host.refreshed();
         // Arm before taking the lock: a stop that waits on a busy host is
@@ -110,12 +111,19 @@ pub(super) fn run_host(
         } else {
             None
         };
+        let screen_recording = if tray.is_some() {
+            crate::linux::tray::screen_recording(&snapshot.settings)
+        } else {
+            None
+        };
         if shown.as_ref() != Some(&snapshot)
             || tray_meetings != meetings
             || tray_dictation_audio != dictation_audio
+            || tray_screen_recording != screen_recording
         {
             tray_meetings = meetings;
             tray_dictation_audio = dictation_audio;
+            tray_screen_recording = screen_recording;
             if let Some(tray) = tray {
                 let view = crate::linux::tray::view(&snapshot, dictation_audio);
                 if tray_view.as_ref() != Some(&view) {

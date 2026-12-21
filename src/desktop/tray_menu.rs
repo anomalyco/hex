@@ -69,6 +69,12 @@ mod tray {
         /// Stop & transcribe the recording meeting.
         StopMeeting,
         CopyLastMeeting,
+        /// Labs › Screen recording: start a standalone recording clip.
+        RecordScreen,
+        /// Labs › Screen recording: stop the recording clip.
+        StopScreenRecording,
+        /// Open the folder screenshots and screen recordings are saved to.
+        OpenRecordingsFolder,
     }
 
     impl TrayCommand {
@@ -84,6 +90,9 @@ mod tray {
                 "meeting-record" => Self::RecordMeeting,
                 "meeting-stop" => Self::StopMeeting,
                 "meeting-copy-last" => Self::CopyLastMeeting,
+                "screen-recording-record" => Self::RecordScreen,
+                "screen-recording-stop" => Self::StopScreenRecording,
+                "screen-recording-folder" => Self::OpenRecordingsFolder,
                 _ => Self::UseModel(id.strip_prefix("model:")?.parse().ok()?),
             })
         }
@@ -101,6 +110,13 @@ mod tray {
         Transcribing,
     }
 
+    /// The standalone screen recording, as the tray shows it.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum ScreenRecordingTray {
+        Idle,
+        Recording,
+    }
+
     /// Everything the tray shows.
     #[derive(Clone, Debug, Default, Eq, PartialEq)]
     pub(crate) struct TrayView {
@@ -113,6 +129,9 @@ mod tray {
         /// Labs › Copy dictation audio: `None` hides its item, `Some`
         /// lists it, enabled while a kept recording can be copied.
         pub(crate) dictation_audio: Option<bool>,
+        /// Labs › Screen recording: `None` while the Lab is off and no clip
+        /// is recording.
+        pub(crate) screen_recording: Option<ScreenRecordingTray>,
     }
 
     impl TrayView {
@@ -129,6 +148,7 @@ mod tray {
                 models,
                 meetings: None,
                 dictation_audio: None,
+                screen_recording: None,
             }
         }
 
@@ -203,6 +223,34 @@ mod tray {
                     tr("Copy last meeting transcript"),
                 ));
             }
+            if let Some(screen_rec) = self.screen_recording {
+                menu.push(TrayItem::Separator);
+                // The disabled recording row takes an id of its own so tray
+                // hosts like GNOME's AppIndicators don't keep it disabled
+                // when the same id comes back enabled (#1287).
+                match screen_rec {
+                    ScreenRecordingTray::Idle => {
+                        menu.push(TrayItem::action(
+                            "screen-recording-record",
+                            tr("Record screen"),
+                        ));
+                    }
+                    ScreenRecordingTray::Recording => {
+                        menu.push(
+                            TrayItem::action("screen-recording-active", tr("Recording screen…"))
+                                .enabled(false),
+                        );
+                        menu.push(TrayItem::action(
+                            "screen-recording-stop",
+                            tr("Stop screen recording"),
+                        ));
+                    }
+                }
+                menu.push(TrayItem::action(
+                    "screen-recording-folder",
+                    tr("Open recordings folder"),
+                ));
+            }
             if !self.models.is_empty() {
                 menu.push(TrayItem::Separator);
                 menu.push(TrayItem::submenu(
@@ -244,6 +292,16 @@ mod tray {
         status: &DesktopUpdateStatus,
     ) -> Option<crate::desktop::host::DesktopAction> {
         crate::updater::offer(status).map(|offer| offer.action)
+    }
+
+    /// Creates the configured recordings folder when missing, then opens it
+    /// in the OS file manager.
+    pub(crate) fn open_recordings_folder() {
+        let folder = crate::app_settings::screenshot_settings().folder();
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            tracing::warn!(%error, "could not create the recordings folder");
+        }
+        crate::meeting::open_folder(&folder);
     }
 }
 
@@ -468,5 +526,96 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(stopped.tooltip(), "Hex Dictation");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn tray_menu_lists_screen_recording_controls_only_when_enabled_or_recording() {
+        use crate::desktop::host::DesktopUpdateStatus;
+        let view = TrayView::new(true, None, &DesktopUpdateStatus::Current, Vec::new());
+        let action_ids = |view: &TrayView| -> Vec<String> {
+            view.menu()
+                .into_iter()
+                .filter_map(|item| match item {
+                    rune::TrayItem::Action { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Labs › Screen recording off and nothing recording hides its items.
+        assert!(
+            action_ids(&view)
+                .iter()
+                .all(|id| !id.starts_with("screen-recording-"))
+        );
+        let idle = TrayView {
+            screen_recording: Some(ScreenRecordingTray::Idle),
+            ..view.clone()
+        };
+        assert_eq!(
+            action_ids(&idle),
+            [
+                "show",
+                "paste-last",
+                "screen-recording-record",
+                "screen-recording-folder",
+                "toggle",
+                "quit",
+            ]
+        );
+        let recording = TrayView {
+            screen_recording: Some(ScreenRecordingTray::Recording),
+            ..view.clone()
+        };
+        assert_eq!(
+            action_ids(&recording),
+            [
+                "show",
+                "paste-last",
+                "screen-recording-active",
+                "screen-recording-stop",
+                "screen-recording-folder",
+                "toggle",
+                "quit",
+            ]
+        );
+        // The active recording status is disabled and never reuses an
+        // enabled action's id (#1287).
+        assert!(matches!(
+            recording.menu().into_iter().find(|item| matches!(
+                item,
+                rune::TrayItem::Action { id, .. } if id == "screen-recording-active"
+            )),
+            Some(rune::TrayItem::Action { enabled: false, .. })
+        ));
+        assert_eq!(
+            TrayCommand::from_id("screen-recording-record"),
+            Some(TrayCommand::RecordScreen)
+        );
+        assert_eq!(
+            TrayCommand::from_id("screen-recording-stop"),
+            Some(TrayCommand::StopScreenRecording)
+        );
+        assert_eq!(TrayCommand::from_id("screen-recording-active"), None);
+        assert_eq!(
+            TrayCommand::from_id("screen-recording-folder"),
+            Some(TrayCommand::OpenRecordingsFolder)
+        );
+        // Screen recording sits after Meetings and before the speech model.
+        let both = TrayView {
+            meetings: Some(MeetingTray::Idle),
+            screen_recording: Some(ScreenRecordingTray::Idle),
+            ..view
+        };
+        let ids = action_ids(&both);
+        let meeting = ids
+            .iter()
+            .position(|id| id == "meeting-copy-last")
+            .expect("meeting item");
+        let record = ids
+            .iter()
+            .position(|id| id == "screen-recording-record")
+            .expect("record screen item");
+        assert_eq!(record, meeting + 1);
     }
 }

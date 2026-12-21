@@ -208,6 +208,15 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("restart Hex to start recording", "redémarrez Hex pour commencer l’enregistrement"),
     ("Record an area, a window or an entire screen with optional audio", "Enregistrer une zone, une fenêtre ou tout l’écran, avec ou sans audio"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Si l’audio ne peut pas être ajouté à la vidéo, Hex l’enregistre dans un fichier WAV séparé"),
+    ("Take screenshot", "Prendre une capture d’écran"),
+    ("Copy text (OCR)", "Copier le texte (OCR)"),
+    ("Stop screen recording", "Arrêter l’enregistrement de l’écran"),
+    ("Recording screen · {}", "Enregistrement de l’écran · {}"),
+    ("Recording screen…", "Enregistrement de l’écran…"),
+    ("More capture", "Plus d’options de capture"),
+    ("Open screenshots folder", "Ouvrir le dossier des captures d’écran"),
+    ("Open recordings folder", "Ouvrir le dossier des enregistrements"),
+    ("View history", "Afficher l’historique"),
 ];
 
 /// Brazilian Portuguese, for the strings above.
@@ -312,6 +321,15 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("restart Hex to start recording", "reinicie o Hex para começar a gravar"),
     ("Record an area, a window or an entire screen with optional audio", "Gravar uma área, uma janela ou a tela inteira com áudio opcional"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Se não for possível adicionar o áudio ao vídeo, o Hex o salva em um arquivo WAV separado"),
+    ("Take screenshot", "Fazer captura de tela"),
+    ("Copy text (OCR)", "Copiar texto (OCR)"),
+    ("Stop screen recording", "Parar gravação de tela"),
+    ("Recording screen · {}", "Gravando tela · {}"),
+    ("Recording screen…", "Gravando tela…"),
+    ("More capture", "Mais opções de captura"),
+    ("Open screenshots folder", "Abrir a pasta de capturas de tela"),
+    ("Open recordings folder", "Abrir a pasta de gravações"),
+    ("View history", "Ver histórico"),
 ];
 
 /// Russian, for the strings above.
@@ -416,6 +434,15 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("restart Hex to start recording", "перезапустите Hex, чтобы начать запись"),
     ("Record an area, a window or an entire screen with optional audio", "Записывать область, окно или весь экран с необязательным звуком"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Если звук не удаётся добавить к видео, Hex сохраняет его в отдельном WAV-файле"),
+    ("Take screenshot", "Сделать снимок экрана"),
+    ("Copy text (OCR)", "Копировать текст (OCR)"),
+    ("Stop screen recording", "Остановить запись экрана"),
+    ("Recording screen · {}", "Запись экрана · {}"),
+    ("Recording screen…", "Запись экрана…"),
+    ("More capture", "Другие способы захвата"),
+    ("Open screenshots folder", "Открыть папку снимков экрана"),
+    ("Open recordings folder", "Открыть папку записей"),
+    ("View history", "Открыть историю"),
 ];
 
 /// Hungarian, for the strings above.
@@ -520,6 +547,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("restart Hex to start recording", "indítsa újra a Hexet a felvétel megkezdéséhez"),
     ("Record an area, a window or an entire screen with optional audio", "Terület, ablak vagy teljes képernyő rögzítése opcionális hanggal"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Ha a hang nem adható a videóhoz, a Hex külön WAV-fájlba menti"),
+    ("Take screenshot", "Képernyőkép készítése"),
+    ("Copy text (OCR)", "Szöveg másolása (OCR)"),
+    ("Stop screen recording", "Képernyőfelvétel leállítása"),
+    ("Recording screen · {}", "Képernyőfelvétel · {}"),
+    ("Recording screen…", "Képernyőfelvétel…"),
+    ("More capture", "További rögzítési lehetőségek"),
+    ("Open screenshots folder", "Képernyőkép-mappa megnyitása"),
+    ("Open recordings folder", "Felvételmappa megnyitása"),
+    ("View history", "Előzmények megtekintése"),
 ];
 
 /// Turkish, for the strings above.
@@ -624,4 +660,13 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("restart Hex to start recording", "kayda başlamak için Hex'i yeniden başlatın"),
     ("Record an area, a window or an entire screen with optional audio", "Bir alanı, bir pencereyi veya tüm ekranı isteğe bağlı sesle kaydet"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Ses videoya eklenemezse Hex sesi ayrı bir WAV dosyası olarak kaydeder"),
+    ("Take screenshot", "Ekran görüntüsü al"),
+    ("Copy text (OCR)", "Metni kopyala (OCR)"),
+    ("Stop screen recording", "Ekran kaydını durdur"),
+    ("Recording screen · {}", "Ekran kaydediliyor · {}"),
+    ("Recording screen…", "Ekran kaydediliyor…"),
+    ("More capture", "Diğer yakalama seçenekleri"),
+    ("Open screenshots folder", "Ekran görüntüsü klasörünü aç"),
+    ("Open recordings folder", "Kayıt klasörünü aç"),
+    ("View history", "Geçmişi görüntüle"),
 ];

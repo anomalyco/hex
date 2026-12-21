@@ -167,6 +167,10 @@ static UNLOAD_IDLE_MINUTES: AtomicU64 = AtomicU64::new(15);
 /// `Feature::KeepMicrophoneOpen` in [`BANK`]: 0 turns it off.
 static MICROPHONE_LINGER_SECONDS: AtomicU64 = AtomicU64::new(0);
 
+/// How many dictations keep their audio under Labs › Keep recordings,
+/// paired with `Feature::KeepRecordings` in [`BANK`]: 0 has no count limit.
+static DICTATION_AUDIO_MAX_COUNT: AtomicU64 = AtomicU64::new(0);
+
 /// Labs › HUD height's gap in points above the Dock, paired with
 /// `Feature::HudHeight` in [`BANK`].
 static HUD_BOTTOM_GAP: AtomicU64 = AtomicU64::new(HUD_BOTTOM_GAP_DEFAULT as u64);
@@ -351,6 +355,10 @@ fn store_all(settings: &LabsSettings) {
     UNLOAD_IDLE_MINUTES.store(unload_idle_minutes(settings), Ordering::Release);
     MICROPHONE_LINGER_SECONDS.store(linger_seconds(settings), Ordering::Release);
     HUD_BOTTOM_GAP.store(hud_gap_points(settings), Ordering::Release);
+    DICTATION_AUDIO_MAX_COUNT.store(
+        settings.dictation_audio_max_count.map_or(0, u64::from),
+        Ordering::Release,
+    );
     CAPS_LOCK_SLOW_BLINK.store(
         settings.caps_lock_light == CapsLockLight::SlowBlink && reaches(Feature::CapsLockDictation),
         Ordering::Release,
