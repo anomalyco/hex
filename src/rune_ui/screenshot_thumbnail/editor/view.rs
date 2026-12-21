@@ -85,7 +85,7 @@ impl Editor {
         };
         let (bar_left, bar_right) = topbar::bar_edges(insets);
         let chrome_extra = (bar_left + bar_right - 2.0 * PAD).max(0.0);
-        let room_w = (sw - 2.0 * (MARGIN + PAD) - 2.0 * crop_pad).max(1.0);
+        let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
         let min_panel = if markup {
             (sw - 2.0 * PAD)
                 .clamp(MIN_W + chrome_extra, MARKUP_W + chrome_extra)
@@ -101,7 +101,7 @@ impl Editor {
                 0.0
             }
         };
-        let room_h = sh - 2.0 * (MARGIN + PAD + GAP + crop_pad) - strip_h;
+        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - strip_h;
         // Only a narrow crop may grow to twice its native size.
         let native = 1.0 / scale.max(1.0);
         let cap = if w * native < MIN_W * 0.5 {
@@ -124,21 +124,32 @@ impl Editor {
         // the available width, so at most three row heights need measuring.
         let fit_at = |bar_h: f32| width_fit.min((room_h - bar_h - reserved).max(1.0) / h);
         let mut fit = fit_at(if markup { TOOLS_H } else { CHIP_H });
-        let (inner, rows) = loop {
-            let inner = (extent(w * fit) + 2.0 * crop_pad).max(min_inner);
+        let (base_inner, rows) = loop {
+            let inner = (extent(w * fit)).max(min_inner);
             let pw = inner + 2.0 * PAD;
             let rows = topbar::rows(self, pw, insets);
             fit = fit.min(fit_at(rows.height));
-            if (extent(w * fit) + 2.0 * crop_pad).max(min_inner) == inner {
+            if (extent(w * fit)).max(min_inner) == inner {
                 break (inner, rows);
             }
         };
-        let iw = extent(w * fit);
-        let ih = extent(h * fit);
-        let pw = inner + 2.0 * PAD;
-        let words_h = words_at(inner);
-        let iy = PAD + rows.height + GAP + crop_pad;
-        let sy = iy + ih + GAP + crop_pad;
+        let pw = base_inner + 2.0 * PAD;
+        let base_ih = extent(h * fit);
+        let canvas_top = PAD + rows.height + GAP;
+        // Crop absorbs its handle clearance inside the same panel box as the
+        // uncropped editor, so entering Crop never resizes the window.
+        let (fit, iw, ih, iy) = if crop_pad > 0.0 {
+            let inner_w = (pw - 2.0 * PAD - 2.0 * crop_pad).max(1.0);
+            let inner_h = (base_ih - 2.0 * crop_pad).max(1.0);
+            let crop_fit = fit.min((inner_w / w).min(inner_h / h));
+            let iw = extent(w * crop_fit);
+            let ih = extent(h * crop_fit);
+            (crop_fit, iw, ih, canvas_top + (base_ih - ih) * 0.5)
+        } else {
+            (fit, extent(w * fit), base_ih, canvas_top)
+        };
+        let words_h = words_at(base_inner);
+        let sy = canvas_top + base_ih + GAP;
         let ph = sy + strip_h + words_h + PAD;
         let [x, y] = if self.has_window() {
             [0.0, 0.0]
@@ -153,18 +164,19 @@ impl Editor {
             bar_right: rows.right,
             crop_pad,
             actions: rows.actions,
-            history_above: rows.history_above,
-            extras_above: rows.extras_above,
+            show_history: rows.show_history,
+            show_narrate: rows.show_narrate,
+            compact_copy: rows.compact_copy,
             options: rows.options,
             image: [((pw - iw) * 0.5).round(), iy, iw, ih],
             transport: [PAD, sy, clip::TRANSPORT_W, strip_h - GAP],
             strip: [
                 PAD + clip::TRANSPORT_W + GAP,
                 sy,
-                inner - clip::TRANSPORT_W - GAP,
+                base_inner - clip::TRANSPORT_W - GAP,
                 strip_h - GAP,
             ],
-            words: [PAD, sy + strip_h, inner, words_h],
+            words: [PAD, sy + strip_h, base_inner, words_h],
             fit,
         };
         self.idle_layout.set(markup.then_some(layout));
@@ -555,11 +567,8 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
     } else if !markup {
         bar = topbar::legacy(bar, p, s);
     }
-    bar = bar.child(topbar::status(p, s));
-    if markup && !layout.history_above {
-        bar = bar.child(topbar::history_group(p, s));
-    }
-    let extras = |mut bar: El| {
+    if !markup {
+        bar = bar.child(topbar::status(p, s));
         if s.failed.is_some() {
             bar = bar.child(action(
                 Button::new(tr("Retry"))
@@ -574,37 +583,28 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
                     .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx)),
             ));
         }
-        bar
-    };
-    if !layout.extras_above {
-        bar = extras(bar);
-    }
-    bar = bar.child(action(
-        Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
-            .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
-    ));
-    if s.clip.is_some() {
-        bar = bar.child(push(
-            k,
-            Button::new(pressed_label(s, Pressed::Save, tr("Export")))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
+        bar = bar.child(action(
+            Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
         ));
-    }
-    bar = bar.child(action(
-        Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
-            .variant(ButtonVariant::Ghost)
-            .expanded(s.send.is_some())
-            .on_press(|s: &mut Editor, tx: &mut Tx| {
-                tx.blur();
-                s.open_send();
-            }),
-    ));
-    if markup {
-        bar = bar.child(notes::more(p, s));
-    }
-    if !markup {
+        if s.clip.is_some() {
+            bar = bar.child(push(
+                k,
+                Button::new(pressed_label(s, Pressed::Save, tr("Export")))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor, tx: &mut Tx| s.choose_save(tx)),
+            ));
+        }
+        bar = bar.child(action(
+            Button::new(pressed_label(s, Pressed::Send, tr("Send to…")))
+                .variant(ButtonVariant::Ghost)
+                .expanded(s.send.is_some())
+                .on_press(|s: &mut Editor, tx: &mut Tx| {
+                    tx.blur();
+                    s.open_send();
+                }),
+        ));
         let bar = bar.absolute(x, y);
         return if w < MIN_W - 2.0 * PAD {
             bar.scroll_x()
@@ -612,31 +612,72 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
             bar
         };
     }
+    bar = bar.child(topbar::status(p, s));
+    if s.failed.is_some() {
+        bar = bar.child(action(
+            Button::new(tr("Retry"))
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.retry(tx)),
+        ));
+    }
+    if layout.show_history {
+        bar = bar
+            .child(topbar::history_group(p, s))
+            .child(topbar::divider(p));
+    }
+    if layout.show_narrate {
+        bar = bar.child(
+            IconButton::new(&crate::rune_ui::icons::MIC)
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .side(METRICS.row_h_compact)
+                .label(tr("Narrate"))
+                .help(tr("Narrate"))
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.annotate(tx))
+                .build(k)
+                .key("narrate"),
+        );
+    }
+    bar = bar.child(
+        IconButton::new(&topbar::SEND_ICON)
+            .variant(IconButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .side(METRICS.row_h_compact)
+            .label(tr("Send to…"))
+            .help(tr("Send to…"))
+            .expanded(s.send.is_some())
+            .on_press(|s: &mut Editor, tx: &mut Tx| {
+                tx.blur();
+                s.open_send();
+            })
+            .build(k)
+            .key("send-to"),
+    );
+    if layout.compact_copy {
+        bar = bar.child(
+            IconButton::new(&rune_theme_opencode::icons::OUTLINE_COPY)
+                .variant(IconButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .side(METRICS.row_h_compact)
+                .label(tr("Copy"))
+                .help(tr("Copy"))
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx))
+                .build(k)
+                .key("copy"),
+        );
+    } else {
+        bar = bar.child(action(
+            Button::new(pressed_label(s, Pressed::Copy, tr("Copy")))
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Copy, tx)),
+        ));
+    }
+    bar = bar.child(notes::more(p, s));
     let row1_w = (layout.panel[2] - layout.bar_left - layout.bar_right).max(1.0);
-    let inline = layout.options[3] > 0.0 && layout.options[0] > layout.bar_left;
-    let mut result = el()
+    let inline = toolbar::has_options(s) && layout.options[2] > 0.0;
+    let result = el()
         .size(layout.panel[2], PAD + layout.bar_h)
         .child(topbar::tools(p, s, row1_w, inline).absolute(layout.bar_left, PAD));
-    if layout.history_above {
-        let start = if inline {
-            layout.options[0] + layout.options[2]
-        } else {
-            layout.bar_left + topbar::TOOLS_W
-        };
-        let end = layout.panel[2] - layout.bar_right;
-        let history = row()
-            .absolute(start, PAD)
-            .size((end - start).max(0.0), TOOLS_H)
-            .center_y()
-            .justify_end()
-            .gap(topbar::ACTION_GAP)
-            .child(topbar::history_group(p, s));
-        result = result.child(if layout.extras_above {
-            extras(history)
-        } else {
-            history
-        });
-    }
     let bar = bar.key("markup-actions").absolute(x, y);
     result.child(if layout.panel[2] < MIN_W {
         bar.scroll_x()
@@ -1122,8 +1163,9 @@ mod tests {
         assert_eq!(l.bar_right, rows.right);
         assert_eq!(l.actions, rows.actions);
         assert_eq!(l.options, rows.options);
-        assert_eq!(l.history_above, rows.history_above);
-        assert_eq!(l.extras_above, rows.extras_above);
+        assert_eq!(l.show_history, rows.show_history);
+        assert_eq!(l.show_narrate, rows.show_narrate);
+        assert_eq!(l.compact_copy, rows.compact_copy);
     }
 
     #[test]
@@ -1135,10 +1177,8 @@ mod tests {
                 s.pos = Some(pos);
                 let layout = s.layout();
                 assert!(layout.panel[2] <= width);
-                assert_eq!(
-                    layout.options[2],
-                    toolbar::options_width(&s).min(layout.panel[2] - 2.0 * PAD)
-                );
+                assert!(layout.options[2] <= toolbar::options_width(&s));
+                assert!(layout.options[2] <= layout.actions[0] - layout.options[0] + 0.5);
                 assert_eq!(layout.actions[1] + layout.actions[3], PAD + layout.bar_h);
                 let [x, y, w, h] = send_rect(&layout, screen, LIST_ROWS);
                 assert!(x >= PAD && x + w <= width - PAD);

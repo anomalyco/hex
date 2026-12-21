@@ -249,12 +249,9 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
         last_tool[0] + last_tool[2] <= options[0] + 0.5,
         "wide styles fixture keeps options right of the last tool"
     );
-    let history = [rect("undo"), rect("redo"), rect("clear-marks")];
-    let actions = [
-        button(tr("Copy")),
-        button(tr("Send to…")),
-        rect("markup-more"),
-    ];
+    let history = [rect("undo"), rect("redo")];
+    let actions = [rect("send-to"), button(tr("Copy")), rect("markup-more")];
+    assert!(!has_key(&rt, "clear-marks"), "Clear lives in the More menu");
     for r in [last_tool, options]
         .into_iter()
         .chain(history)
@@ -509,15 +506,23 @@ fn narrow_fixture_fits_without_clipping_or_fixed_row_count() {
         "tool-R",
         "tool-T",
         "tool-C",
-        "undo",
-        "redo",
-        "clear-marks",
         "markup-more",
     ] {
         controls.push(element_rect(&rt, key).unwrap_or_else(|| panic!("missing {key}")));
     }
-    for label in [tr("Copy"), tr("Send to…")] {
-        controls.push(button_rect(&rt, label).unwrap_or_else(|| panic!("missing {label}")));
+    if layout.show_history {
+        for key in ["undo", "redo"] {
+            controls.push(element_rect(&rt, key).unwrap_or_else(|| panic!("missing {key}")));
+        }
+    } else {
+        assert!(element_rect(&rt, "undo").is_none());
+        assert!(element_rect(&rt, "redo").is_none());
+    }
+    controls.push(element_rect(&rt, "send-to").expect("missing Send to…"));
+    if layout.compact_copy {
+        controls.push(element_rect(&rt, "copy").expect("missing compact Copy"));
+    } else {
+        controls.push(button_rect(&rt, tr("Copy")).expect("missing Copy"));
     }
     for r in &controls {
         assert!(r[2] > 0.0 && r[3] > 0.0, "{r:?}");
@@ -588,4 +593,133 @@ fn editor_v11_goldens() {
         }
     }
     assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+#[test]
+fn switching_tools_keeps_single_row_and_same_right_side_at_every_width() {
+    for width in [MIN_W, 680.0, 820.0, 1120.0, 1440.0] {
+        let mut editor = Editor::still(shot([1200, 800], 2.0), [width, 900.0]);
+        let mut expected = None;
+        for tool in Tool::ALL {
+            editor.pick(tool);
+            let layout = editor.layout();
+            assert_eq!(layout.bar_h, TOOLS_H, "{width} {tool:?}");
+            let flags = (
+                layout.show_history,
+                layout.show_narrate,
+                layout.compact_copy,
+            );
+            assert_eq!(
+                *expected.get_or_insert(flags),
+                flags,
+                "{width} {tool:?} right-side visibility"
+            );
+            assert_eq!(layout.actions[1], PAD);
+            assert_eq!(layout.actions[3], TOOLS_H);
+            assert_eq!(layout.actions[0], layout.options[0] + layout.options[2]);
+        }
+    }
+}
+
+#[test]
+fn switching_to_crop_keeps_panel_size_and_all_handles_inside() {
+    let mut editor = Editor::still(shot([1200, 800], 2.0), FIXTURE_SCREEN);
+    editor.pick(Tool::Arrow);
+    let arrow = editor.layout();
+    editor.pick(Tool::Crop);
+    let crop = editor.layout();
+    assert_eq!(crop.panel[2], arrow.panel[2], "panel width stays put");
+    assert_eq!(crop.panel[3], arrow.panel[3], "panel height stays put");
+    assert_eq!(arrow.crop_pad, 0.0);
+    assert!(crop.crop_pad > 0.0, "crop retains handle clearance");
+
+    let mut rt = runtime(editor, FIXTURE_SCREEN);
+    rt.frame(0.0);
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let overlay = element_rect(&rt, "crop-overlay").expect("crop overlay");
+    assert!(
+        overlay[0] >= panel[0] - 0.5
+            && overlay[1] >= panel[1] - 0.5
+            && overlay[0] + overlay[2] <= panel[0] + panel[2] + 0.5
+            && overlay[1] + overlay[3] <= panel[1] + panel[3] + 0.5,
+        "overlay {overlay:?} stays in panel {panel:?}"
+    );
+    for handle in [
+        "crop-handle-nw",
+        "crop-handle-n",
+        "crop-handle-ne",
+        "crop-handle-e",
+        "crop-handle-se",
+        "crop-handle-s",
+        "crop-handle-sw",
+        "crop-handle-w",
+    ] {
+        let rect = element_rect(&rt, handle).unwrap_or_else(|| panic!("missing {handle}"));
+        let [x, y, w, h] = rect;
+        assert!(w > 0.0 && h > 0.0, "{handle}: {w}×{h}");
+        assert!(
+            x >= panel[0] - 0.5
+                && y >= panel[1] - 0.5
+                && x + w <= panel[0] + panel[2] + 0.5
+                && y + h <= panel[1] + panel[3] + 0.5,
+            "{handle} is clipped: {rect:?} in {panel:?}"
+        );
+    }
+}
+
+#[test]
+fn overflowed_history_and_clear_work_from_the_more_menu() {
+    let mut editor = Editor::still(shot([800, 600], 2.0), [MIN_W, 640.0]);
+    editor.pick(Tool::Highlight);
+    assert!(!editor.layout().show_history);
+    let mut rt = runtime(editor, [MIN_W, 640.0]);
+    rt.frame(0.0);
+    let mut ink = Ink::new(Tool::Highlight, [100.0, 100.0], Style::highlight());
+    ink.points = vec![[100.0, 100.0], [300.0, 140.0]];
+    rt.update(|s: &mut Editor, _| {
+        s.marks.push(Mark::Ink(ink));
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!has_key(&rt, "undo"), "history overflows at minimum width");
+    assert!(!has_key(&rt, "clear-marks"));
+
+    rt.click("markup-more");
+    rt.frame(0.0);
+    for key in [
+        "undo",
+        "redo",
+        "marks",
+        "delete-mark",
+        "clear-marks",
+        "shortcuts",
+    ] {
+        assert!(has_key(&rt, key), "More offers {key}");
+    }
+    let node = |rt: &rune::Runtime<Editor>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    assert!(node(&rt, "undo").disabled, "no history step yet");
+    assert!(!node(&rt, "clear-marks").disabled, "marks can be cleared");
+    rt.click("clear-marks");
+    rt.frame(0.0);
+    assert!(rt.state.marks.is_empty(), "Clear cleared marks");
+
+    rt.click("markup-more");
+    rt.frame(0.0);
+    assert!(!node(&rt, "undo").disabled, "Clear created an undo step");
+    rt.click("undo");
+    rt.frame(0.0);
+    assert_eq!(rt.state.marks.len(), 1, "Undo restored the mark");
+
+    rt.click("markup-more");
+    rt.frame(0.0);
+    assert!(!node(&rt, "redo").disabled, "Undo created a redo step");
+    rt.click("redo");
+    rt.frame(0.0);
+    assert!(rt.state.marks.is_empty(), "Redo cleared it again");
 }
