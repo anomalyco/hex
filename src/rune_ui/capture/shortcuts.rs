@@ -1,21 +1,22 @@
 //! The Shortcuts section of the unified Capture settings pane.
 
-use rune::{El, row};
-
-use super::super::controls::{
-    self, CardRow, Paint, icon_button, icon_described_row, icon_row, note,
-};
+use rune::El;
 #[cfg(all(target_os = "macos", hex_capture))]
-use super::super::controls::{folding, icon_row_tagged};
+use rune::row;
+
+use super::super::controls::{self, CardRow, Paint, icon_row, note};
+#[cfg(all(target_os = "macos", hex_capture))]
+use super::super::controls::{folding, icon_button, icon_row_tagged};
 use super::super::general::keys_button;
 use super::super::icons::{CALL, PEN};
 #[cfg(all(target_os = "macos", hex_capture))]
 use super::super::icons::{CAMERA, REFRESH, SCAN_TEXT};
+use super::super::labs::recording;
 #[cfg(all(target_os = "macos", hex_capture))]
 use super::super::labs::screenshots;
 #[cfg(all(target_os = "macos", hex_capture))]
 use super::super::lists::lab_tag;
-use super::super::settings::{command_row, granted};
+use super::super::settings::command_row;
 use super::super::{ShortcutTarget, Ui};
 #[cfg(all(target_os = "macos", hex_capture))]
 use super::{fold_row, with_icon};
@@ -42,7 +43,8 @@ pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
         );
     }
     if ui.settings.screen_recording_on()
-        && let Some(shortcut) = record_shortcut_row(ui, p)
+        && let Some(shortcut) =
+            recording::record_shortcut_row(ui, p, tr("Record screen"), Some(&CALL))
     {
         rows.push(shortcut.into());
     }
@@ -95,48 +97,6 @@ fn push_annotate_rows(ui: &Ui, p: Paint, rows: &mut Vec<CardRow>) {
         )
         .into(),
     );
-}
-
-fn record_shortcut_row(ui: &Ui, p: Paint) -> Option<El> {
-    if !ui.records_shortcuts() {
-        return None;
-    }
-    let s = &ui.settings.screenshots;
-    let needs_save = !ui.platform.caps.recording_options && !s.record_save_file;
-    let conflict = !needs_save
-        && s.record_hotkey.is_some()
-        && ui.settings.active_screenshot_record_hotkey().is_none();
-    let description = if conflict {
-        Some((tr("Already in use").to_owned(), p.danger()))
-    } else if s.record_hotkey.is_some() {
-        granted(ui, p, ShortcutTarget::ScreenshotRecord)
-    } else {
-        None
-    };
-    let mut control = row().key("control").gap(4.0).center_y().child(keys_button(
-        ui,
-        p,
-        ShortcutTarget::ScreenshotRecord,
-    ));
-    if s.record_hotkey.is_some() {
-        control = control.child(icon_button(
-            p,
-            "clear-screenshot-record-shortcut",
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
-            |ui: &mut Ui| {
-                ui.update(|settings| settings.screenshots.record_hotkey = None);
-            },
-        ));
-    }
-    Some(icon_described_row(
-        p,
-        "screenshot-record-shortcut",
-        &CALL,
-        tr("Record screen"),
-        description,
-        control,
-    ))
 }
 
 #[cfg(all(target_os = "macos", hex_capture))]

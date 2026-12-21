@@ -6,11 +6,11 @@ use crate::desktop::file_dialog::{Choice, Dialog, Target};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{
     ButtonKind, METRICS, Paint, PushSize, button_enabled, described_row, folder_label, icon_button,
-    note, segmented, setting_row, stack, toggle_row,
+    icon_described_row, note, segmented, setting_row, stack, toggle_row,
 };
 use crate::rune_ui::lists::small_button;
 use crate::rune_ui::{Pane, ShortcutTarget, Ui, general::keys_button, settings};
-use rune::{El, col, row, text};
+use rune::{El, Icon, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 use std::path::{Path, PathBuf};
 
@@ -129,7 +129,7 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
             },
         ));
     }
-    if let Some(row) = record_shortcut_row(ui, p) {
+    if let Some(row) = record_shortcut_row(ui, p, tr("Shortcut"), None) {
         rows.push(row);
     }
     if state.failed {
@@ -194,7 +194,12 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
     options(p, rows).key("recording")
 }
 
-pub(in crate::rune_ui) fn record_shortcut_row(ui: &Ui, p: Paint) -> Option<El> {
+pub(in crate::rune_ui) fn record_shortcut_row(
+    ui: &Ui,
+    p: Paint,
+    title: &str,
+    icon: Option<&'static Icon>,
+) -> Option<El> {
     if !ui.records_shortcuts() {
         return None;
     }
@@ -210,13 +215,18 @@ pub(in crate::rune_ui) fn record_shortcut_row(ui: &Ui, p: Paint) -> Option<El> {
     } else {
         None
     };
-    Some(described_row(
-        p,
-        "screenshot-record-shortcut",
-        tr("Shortcut"),
-        description,
-        record_control(ui, p),
-    ))
+    let control = record_control(ui, p);
+    Some(match icon {
+        Some(glyph) => icon_described_row(
+            p,
+            "screenshot-record-shortcut",
+            glyph,
+            title,
+            description,
+            control,
+        ),
+        None => described_row(p, "screenshot-record-shortcut", title, description, control),
+    })
 }
 
 /// Both the sidebar and Labs search lead to the independent recording card.

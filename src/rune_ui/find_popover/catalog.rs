@@ -935,10 +935,6 @@ fn capture(ui: &Ui, c: &mut Catalog) {
             c.add(a, "matrix-save", section, tr_both("Save file"))
                 .keywords("screenshot recording export folder");
             if cols_still || mac_rec {
-                c.add(a, "matrix-history", section, tr_both("Add to History"))
-                    .keywords(
-                        "keep capture history keep screenshot history recordings local private archive",
-                    );
                 c.add(a, "matrix-1x", section, tr_both("Scale Retina to 1x"))
                     .about(tr("Quarter the pixels on Retina displays"))
                     .keywords("retina resolution pixels scale quarter");
@@ -980,11 +976,21 @@ fn capture(ui: &Ui, c: &mut Catalog) {
             )
             .keywords("trash delete confirmation quick access");
         }
-        if dev && ui.settings.labs.screenshots && s.history_enabled {
-            c.add(a, "screenshot-history-days", section, tr_both("Keep for"))
-                .keywords(
-                    "keep capture history keep screenshot history recordings local private archive retention expiry days",
-                );
+        if dev && ui.settings.labs.screenshots {
+            c.add(
+                a,
+                "screenshot-history-enabled",
+                section,
+                tr_both("Keep capture history"),
+            )
+            .about(tr("Keep screenshot history"))
+            .keywords(
+                "keep capture history keep screenshot history recordings local private archive retention days clear delete remove",
+            );
+            if s.history_enabled {
+                c.add(a, "screenshot-history-days", section, tr_both("Keep for"))
+                    .keywords("screenshot retention expiry days");
+            }
         }
         if ui.settings.capture.enabled || ui.settings.labs.screenshots || rec_on {
             c.add(
@@ -1069,7 +1075,7 @@ fn capture_search_tracks_visible_controls_and_independent_recording() {
     for query in ["keep capture history", "keep screenshot history"] {
         assert!(
             entries(&ui).iter().any(|entry| entry.link
-                == Link::Setting(Pane::Capture, "screenshot-history-days")
+                == Link::Setting(Pane::Capture, "screenshot-history-enabled")
                 && rank::hit(entry, query).is_some()),
             "{query}"
         );

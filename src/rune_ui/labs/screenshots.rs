@@ -11,7 +11,7 @@ pub(in crate::rune_ui) use super::recording::apply_chosen_folder;
 use super::recording::{folder_controls, options};
 use crate::desktop::file_dialog::Pending;
 use actions::{Media, choice, corner, output_rows};
-use history::retention_rows;
+use history::history_rows as inner_history_rows;
 
 use std::path::{Path, PathBuf};
 
@@ -187,8 +187,8 @@ pub(in crate::rune_ui) fn confirm_delete_row(ui: &Ui, p: Paint) -> El {
     confirm_delete(ui, p)
 }
 
-pub(in crate::rune_ui) fn history_retention_rows(ui: &Ui, p: Paint) -> Vec<El> {
-    retention_rows(ui, p)
+pub(in crate::rune_ui) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    inner_history_rows(ui, p)
 }
 
 pub(in crate::rune_ui) fn toggle_history(ui: &mut Ui) {
@@ -617,7 +617,7 @@ fn still_settings_are_on_the_dev_pane_only_and_write_their_choices() {
         "matrix-still-save",
         "matrix-still-copy",
         "matrix-still-quick-access",
-        "matrix-still-history",
+        "screenshot-history-enabled",
         "matrix-still-1x",
         "screenshot-folder",
         "screenshot-corner",
@@ -983,7 +983,7 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
 fn history_is_opt_in_and_shorter_retention_requires_confirmation() {
     let mut rt = screenshots_pane_runtime();
     assert!(rt.find("screenshot-history-days").is_none());
-    tap(&mut rt, "matrix-still-history");
+    tap(&mut rt, "screenshot-history-enabled");
     assert!(rt.state.settings.screenshots.history_enabled);
     assert_eq!(rt.state.settings.screenshots.history_days, 7);
     pick(&mut rt, "screenshot-history-days-control", "1");
@@ -995,7 +995,7 @@ fn history_is_opt_in_and_shorter_retention_requires_confirmation() {
     assert_eq!(rt.state.settings.screenshots.history_days, 3);
     pick(&mut rt, "screenshot-history-days-control", "30");
     assert_eq!(rt.state.settings.screenshots.history_days, 30);
-    tap(&mut rt, "matrix-still-history");
+    tap(&mut rt, "screenshot-history-enabled");
     assert!(!rt.state.settings.screenshots.history_enabled);
     tap(&mut rt, "clear-screenshot-history");
     tap(&mut rt, "cancel-clear-history");

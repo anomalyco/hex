@@ -70,13 +70,11 @@ enum Action {
     StillCopy,
     StillSave,
     Still1x,
-    StillHistory,
     RecQuick,
     RecEditor,
     Rec1x,
     RecCopy,
     RecSave,
-    RecHistory,
 }
 
 pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
@@ -213,8 +211,7 @@ fn deliver_rows(ui: &Ui, p: Paint, c: Columns) -> Vec<El> {
         lock,
         A::RecSave,
     ));
-    #[cfg_attr(not(all(target_os = "macos", hex_capture)), allow(unused_mut))]
-    let mut items = vec![
+    vec![
         m(
             "matrix-copy",
             tr("Copy file"),
@@ -227,15 +224,7 @@ fn deliver_rows(ui: &Ui, p: Paint, c: Columns) -> Vec<El> {
             c.still("matrix-still-save", save_on, A::StillSave),
             r_save,
         ),
-    ];
-    #[cfg(all(target_os = "macos", hex_capture))]
-    if c.still || c.mac_rec {
-        let still_on = !s.copy_only && s.history_enabled;
-        let a = c.still("matrix-still-history", still_on, A::StillHistory);
-        let b = c.mac_rec("matrix-rec-history", s.history_enabled, A::RecHistory);
-        items.push(m("matrix-history", tr("Add to History"), a, b));
-    }
-    items
+    ]
 }
 
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -412,8 +401,14 @@ fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
             footer.push(indent_if_icons(p, screenshots::confirm_delete_row(ui, p)));
         }
         if dev && ui.settings.labs.screenshots {
-            let items = screenshots::history_retention_rows(ui, p);
-            push_iconed(&mut footer, p, items, &CLOCK, &["screenshot-history-days"]);
+            let items = screenshots::history_rows(ui, p);
+            push_iconed(
+                &mut footer,
+                p,
+                items,
+                &CLOCK,
+                &["screenshot-history-enabled"],
+            );
         }
         if ui.settings.capture.enabled || ui.settings.labs.screenshots || rec_on {
             footer.push(scrawl::recordings_row(ui, p));
@@ -516,16 +511,6 @@ fn apply(ui: &mut Ui, action: Action) {
         A::StillCopy => mutate_still(ui, |s| s.copy_file ^= true),
         A::StillSave => mutate_still(ui, |s| s.save_file ^= true),
         A::Still1x => update_shots(ui, |s| s.image_1x ^= true),
-        A::StillHistory => {
-            let was_copy_only = ui.settings.screenshots.copy_only;
-            if was_copy_only {
-                update_shots(ui, expand_copy_only);
-                if ui.settings.screenshots.history_enabled {
-                    return;
-                }
-            }
-            screenshots::toggle_history(ui);
-        }
         A::RecQuick => mutate_movie(ui, |s| s.record_quick_access ^= true),
         A::RecEditor => mutate_movie(ui, |s| s.record_open_editor ^= true),
         A::Rec1x => update_shots(ui, |s| s.scale_to_1x ^= true),
@@ -533,7 +518,6 @@ fn apply(ui: &mut Ui, action: Action) {
         A::RecCopy => update_shots(ui, |s| s.record_copy_file ^= true),
         A::RecSave if rec_opts => mutate_movie(ui, |s| s.record_save_file ^= true),
         A::RecSave => update_shots(ui, |s| s.record_save_file = true),
-        A::RecHistory => screenshots::toggle_history(ui),
     }
 }
 

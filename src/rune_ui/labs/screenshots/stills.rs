@@ -78,27 +78,6 @@ pub(super) fn format_rows(ui: &Ui, p: Paint) -> Vec<El> {
     rows
 }
 
-/// A still's pixel scale, what it is saved as, and a JPEG's quality while
-/// JPEG is chosen.
-#[allow(dead_code)]
-pub(super) fn image_rows(ui: &Ui, p: Paint) -> Vec<El> {
-    let one_x = toggle_row(
-        p,
-        "screenshot-image-1x",
-        tr("Scale Retina to 1x"),
-        None,
-        ui.settings.screenshots.image_1x,
-        |ui| {
-            ui.update(|settings| {
-                settings.screenshots.image_1x = !settings.screenshots.image_1x;
-            });
-        },
-    );
-    let mut rows = vec![one_x];
-    rows.extend(format_rows(ui, p));
-    rows
-}
-
 /// How a window shot is framed: the wallpaper or a transparent cutout, the
 /// space kept around the window, and its shadow.
 pub(super) fn window_rows(ui: &Ui, p: Paint) -> Vec<El> {

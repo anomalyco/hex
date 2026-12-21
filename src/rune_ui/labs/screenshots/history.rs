@@ -196,7 +196,6 @@ pub(super) fn retention_rows(ui: &Ui, p: Paint) -> Vec<El> {
     rows
 }
 
-#[allow(dead_code)]
 pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let s = &ui.settings.screenshots;
     let mut rows = vec![toggle_row(

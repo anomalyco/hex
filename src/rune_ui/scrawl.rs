@@ -9,7 +9,7 @@ pub(in crate::rune_ui) mod routing_rules;
 pub(in crate::rune_ui) mod setup;
 
 use crate::rune_ui::lists::row_button;
-use rune::{El, Tx, row, text};
+use rune::{El, row, text};
 use scrawl_capture::retention::{Policy, Preset};
 
 use super::controls::{
@@ -708,28 +708,6 @@ pub(in crate::rune_ui) enum View {
     #[default]
     Annotations,
     Settings,
-}
-
-/// Whether the Annotations/Captures tab is reachable beside Settings.
-#[allow(dead_code)]
-pub(in crate::rune_ui) fn has_list(ui: &Ui) -> bool {
-    ui.settings.capture.enabled || ui.settings.labs.screenshots
-}
-
-/// Whether the pane shows its setup screen, which names itself: no pane
-/// header sits above it. A managed Annotate shows its locked row instead.
-#[allow(dead_code)]
-pub(in crate::rune_ui) fn setup_shown(ui: &Ui) -> bool {
-    !has_list(ui) && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate)
-}
-
-#[allow(dead_code)]
-pub(in crate::rune_ui) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
-    if ui.captures.view != view {
-        tx.settle();
-        ui.leave_pane();
-        ui.captures.view = view;
-    }
 }
 
 #[cfg(test)]
