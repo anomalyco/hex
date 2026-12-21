@@ -52,7 +52,8 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
         if (compact) keys.visibility = GONE
         menu = SpeechMenu(context, ime, strip::title, ::closeMenu).apply { visibility = GONE }
         addView(menu, LayoutParams(-1, keys.menuHeight))
-        status(SpeechPhase.Idle, context.getString(if (compact) R.string.keyboard_hint_hardware else R.string.keyboard_hint_hold))
+        status(SpeechPhase.Idle, if (compact) ime.feedback.hardwareShortcut.hint(context)
+            else context.getString(R.string.keyboard_hint_hold))
     }
 
     /** Whether these keys are still the size Settings asks for: a new height needs a new view. */

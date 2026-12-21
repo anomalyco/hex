@@ -3,7 +3,8 @@
     <string name="keyboard_hint_hold">Halte Hex zum Sprechen</string>
     <string name="keyboard_hint_password">In Passwortfeldern ist das Diktat aus</string>
     <string name="keyboard_hint_microphone">Erlaube Hex das Mikrofon</string>
-    <string name="keyboard_hint_hardware">Tippe auf Hex oder drück Strg+Leertaste zum Diktieren</string>
+    <string name="keyboard_hint_hardware">Tippe auf Hex oder drück %1$s zum Diktieren</string>
+    <string name="keyboard_hint_hardware_tap">Tippe auf Hex zum Diktieren</string>
     <string name="voice_only_hint">Sag, was du tippen möchtest</string>
     <string name="voice_only_listening">Hört zu…</string>
     <string name="voice_only_unavailable">Hier kann kein Diktat starten</string>
