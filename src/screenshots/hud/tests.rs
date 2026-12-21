@@ -134,6 +134,91 @@ fn open_starts_with_visible_tiles_effects_off_and_audio_only_preview() {
 }
 
 #[test]
+fn menu_effect_sync_shows_hidden_tiles_then_enables_only_the_current_take() {
+    let settings = HudSettings {
+        show_clicks: false,
+        show_shortcuts: false,
+        ..HudSettings::default()
+    };
+    let (mut controller, _) = setup(
+        settings,
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let initial = controller.snapshot().unwrap();
+    assert_eq!(
+        initial.visibility,
+        HudVisibility {
+            show_clicks: false,
+            show_shortcuts: false,
+        }
+    );
+    assert!(!initial.effects.clicks && !initial.effects.keys);
+
+    // A hidden effect cannot be enabled until the leading show action runs.
+    let hidden = controller.handle_action(HudAction::ClickHighlights(true), T0);
+    assert!(hidden.is_empty());
+    assert!(!controller.snapshot().unwrap().effects.clicks);
+
+    let show_clicks = controller.handle_action(HudAction::ShowClicks(true), T0);
+    assert!(show_clicks.commands.is_empty());
+    assert!(
+        show_clicks
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::Persist(HudPreference::ShowClicks(true))))
+    );
+    assert!(controller.snapshot().unwrap().visibility.show_clicks);
+    assert!(!controller.snapshot().unwrap().effects.clicks);
+
+    let enable_clicks = controller.handle_action(HudAction::ClickHighlights(true), T0);
+    assert!(enable_clicks.is_empty());
+    assert!(controller.snapshot().unwrap().effects.clicks);
+
+    let disable_clicks = controller.handle_action(HudAction::ClickHighlights(false), T0);
+    assert!(disable_clicks.is_empty());
+    assert!(!controller.snapshot().unwrap().effects.clicks);
+    assert!(controller.snapshot().unwrap().visibility.show_clicks);
+
+    let show_shortcuts = controller.handle_action(HudAction::ShowShortcuts(true), T0);
+    assert!(show_shortcuts.commands.is_empty());
+    assert!(show_shortcuts.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Persist(HudPreference::ShowShortcuts(true))
+    )));
+    assert!(controller.snapshot().unwrap().visibility.show_shortcuts);
+    assert!(!controller.snapshot().unwrap().effects.keys);
+
+    let enable_keys = controller.handle_action(HudAction::Keystrokes(true), T0);
+    assert!(enable_keys.is_empty());
+    assert!(controller.snapshot().unwrap().effects.keys);
+
+    let disable_keys = controller.handle_action(HudAction::Keystrokes(false), T0);
+    assert!(disable_keys.is_empty());
+    assert!(!controller.snapshot().unwrap().effects.keys);
+    assert!(controller.snapshot().unwrap().visibility.show_shortcuts);
+
+    // Restore defaults' effect-off actions never persist an effect preference.
+    let _ = controller.handle_action(HudAction::ClickHighlights(true), T0);
+    let restored = controller.handle_action(HudAction::ClickHighlights(false), T0);
+    assert!(restored.is_empty());
+    assert!(!controller.snapshot().unwrap().effects.clicks);
+    assert!(controller.snapshot().unwrap().visibility.show_clicks);
+
+    // Re-enabling the surviving shortcut effect reaches Start without persisting capture.
+    let enable_keys = controller.handle_action(HudAction::Keystrokes(true), T0);
+    assert!(enable_keys.is_empty());
+    let (start, _) = start_recording(&mut controller, T0);
+    let HudCommandBody::Start(spec) = &start.body else {
+        panic!("expected Start body");
+    };
+    assert!(!spec.clicks);
+    assert!(spec.keys);
+}
+
+#[test]
 fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_camera_off() {
     let (mut controller, _) = setup(
         HudSettings::default(),

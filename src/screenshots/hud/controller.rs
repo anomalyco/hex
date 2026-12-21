@@ -457,7 +457,7 @@ impl HudController {
                     self.close_setup_into(&session, &mut out);
                     return out;
                 }
-                if new.target != old.target {
+                if new.target != old.target && !session.snapshot.selection.is_empty_area() {
                     selection::apply_target(
                         &mut session.snapshot.selection,
                         &mut session.snapshot.target,
@@ -565,7 +565,9 @@ impl HudController {
             if selection::reconcile_selection(&mut next_selection, &mut target, &self.environment) {
                 session.snapshot.selection = next_selection;
                 session.snapshot.target = target;
-                session.snapshot.status = Some(ERR_SELECTION_FALLBACK);
+                if !session.snapshot.selection.is_empty_area() {
+                    session.snapshot.status = Some(ERR_SELECTION_FALLBACK);
+                }
             }
         }
         self.session = Some(session);

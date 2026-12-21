@@ -99,7 +99,7 @@ fn display_for_rect(
 }
 
 /// Initial setup selection on the pointer's display (or primary). Full screen
-/// selects the whole display; Area starts with a centered valid area; Window
+/// selects the whole display; Area waits for a drag; Window
 /// picks the window under the pointer when there is one, else opens with a
 /// valid area frame and Window target until the person picks a window.
 pub(super) fn initial_selection(
@@ -119,10 +119,7 @@ pub(super) fn initial_selection(
     let display = displays[index];
     match target {
         RecordKind::Screen => Some(HudSelection::full_display(display)),
-        RecordKind::Area => Some(HudSelection::area(
-            display,
-            selection::default_area(display),
-        )),
+        RecordKind::Area => Some(HudSelection::empty_area(display)),
         RecordKind::Window => {
             if let Some(point) = pointer {
                 let point = [point[0] as f32, point[1] as f32];

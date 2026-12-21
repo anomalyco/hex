@@ -837,8 +837,11 @@ pub(crate) fn layer(
     });
     Some(
         canvas(shape)
+            .key("hud-ink-layer")
             .absolute(origin[0], origin[1])
-            .size(hi[0] - lo[0] + 2.0 * reach, hi[1] - lo[1] + 2.0 * reach),
+            .size(hi[0] - lo[0] + 2.0 * reach, hi[1] - lo[1] + 2.0 * reach)
+            .instant_changes()
+            .instant_entrances(),
     )
 }
 

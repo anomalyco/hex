@@ -20,6 +20,7 @@ pub(crate) const RECORD_DOT: f32 = 10.0;
 pub(crate) const HANDLE: f32 = 22.0;
 pub(crate) const SQUARE: f32 = 6.0;
 pub(crate) const THRESHOLD: f32 = 3.0;
+pub(crate) const PROMPT_INSET: f32 = 16.0;
 pub(crate) const TAG_RADIUS: f32 = 7.0;
 pub(crate) const TAG_INSET: f32 = 10.0;
 pub(crate) const TAG_H: f32 = 28.0;

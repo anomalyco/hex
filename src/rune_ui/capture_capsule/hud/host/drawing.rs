@@ -22,6 +22,11 @@ pub(crate) struct Stroke {
 }
 
 impl Stroke {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.host_ns, self.ttl_ms.unwrap_or(0))
+    }
+
     fn deadline(&self) -> Option<u64> {
         Some(self.host_ns.saturating_add(self.ttl_ms? * 1_000_000))
     }
@@ -90,7 +95,9 @@ fn drag(host: &mut Host, d: &mut Drag, tx: &mut Tx) {
         }
         #[cfg(target_os = "macos")]
         if host.effects.available() {
-            host.emit(Body::Stroke(path));
+            if host.emit(Body::Stroke(path.clone())) {
+                host.effects.stage(path, now);
+            }
             return;
         }
         if host.emit(Body::Stroke(path.clone())) {
@@ -117,12 +124,10 @@ pub(super) fn view(p: Paint, host: &Host, scene: &Scene) -> El {
     }
     #[cfg(target_os = "macos")]
     if host.effects.available() {
-        // The worker owns committed ink. Keep only the in-progress local
-        // gesture until pointer-up so it follows the cursor between polls.
-        plane = host
+        // One canvas owns feed, pending handoff, and the in-progress gesture.
+        return host
             .effects
-            .view(p, plane, w, host.drawing.current.is_some());
-        return local_ink(p, plane, host.drawing.current.iter());
+            .view(p, plane, w, host.drawing.current.as_ref());
     }
     local_ink(
         p,

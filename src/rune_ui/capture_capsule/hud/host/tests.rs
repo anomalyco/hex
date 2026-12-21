@@ -127,6 +127,50 @@ fn live_feed_filters_stale_events_disabled_layers_and_invalid_chords() {
 }
 
 #[test]
+fn release_keeps_the_drawn_frame_until_the_controller_commits() {
+    let mut hud = snapshot();
+    hud.selection = HudSelection::empty_area(hud.selection.display);
+    let mut rt = Runtime::new(
+        Host::fixture(hud.clone(), 100),
+        view,
+        (960.0, 700.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert!(rt.find("hud-record").is_none());
+    let (x, y) = rt.find("hud-prompt").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(100.0, 80.0);
+    let outline = |rt: &Runtime<Host>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("hud-outline"))
+            .unwrap()
+            .rect
+    };
+    for step in 0..4 {
+        match step {
+            0 => {}
+            1 => rt.pointer_up(100.0, 80.0),
+            _ => {
+                if step == 3 {
+                    hud.selection.frame = [-860.0, 180.0, 380.0, 270.0];
+                }
+                // An unrelated publication can beat the action to the UI.
+                rt.update(|host, tx| {
+                    host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
+                });
+            }
+        }
+        rt.frame(0.0);
+        assert_eq!(outline(&rt), [100.0, 80.0, 380.0, 270.0]);
+        assert!(rt.find("hud-prompt").is_none());
+        assert_eq!(rt.find("hud-record").is_some(), step == 3);
+        assert_eq!(rt.find("hud-width").is_some(), step == 3);
+    }
+}
+
+#[test]
 fn native_regions_only_cover_live_bar_and_armed_selection() {
     for dark in [false, true] {
         let mut hud = snapshot();

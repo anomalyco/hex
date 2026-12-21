@@ -496,7 +496,7 @@ impl Runner {
         if !self.sync_gate(now) {
             return;
         }
-        let target = target.unwrap_or_else(|| screenshot_settings().record_kind);
+        let target = target.unwrap_or(RecordKind::Area);
         let Some(selection) = environment::initial_selection(
             &loaded.screens,
             &loaded.displays,

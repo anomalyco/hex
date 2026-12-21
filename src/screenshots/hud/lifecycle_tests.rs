@@ -172,6 +172,49 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
 }
 
 #[test]
+fn empty_area_survives_refresh_and_requires_a_valid_drag_before_start() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        HudSelection::empty_area(display()),
+    );
+    let mut env = environment();
+    env.displays[0].frame = [-800.0, 0.0, 800.0, 600.0];
+    let display = env.displays[0];
+    let _ = controller.set_environment(env);
+    let _ = controller.apply_settings(
+        HudSettings {
+            target: RecordKind::Screen,
+            ..HudSettings::default()
+        },
+        T0,
+    );
+    for action in [
+        HudAction::Area([-700.0, 30.0, 47.0, 180.0]),
+        HudAction::Dimension {
+            width: 100.0,
+            height: 120.0,
+        },
+        HudAction::Start,
+    ] {
+        let out = controller.handle_action(action, T0);
+        assert!(out.commands.is_empty());
+        let hud = controller.snapshot().unwrap();
+        assert_eq!(hud.target, RecordKind::Area);
+        assert_eq!(hud.selection, HudSelection::empty_area(display));
+    }
+    let frame = [-700.0, 30.0, 48.0, 180.0];
+    let _ = controller.handle_action(HudAction::Area(frame), T0);
+    let (command, _) = start_recording(&mut controller, T0);
+    let HudCommandBody::Start(spec) = command.body else {
+        unreachable!();
+    };
+    assert_eq!(spec.selection, HudSelection::area(display, frame));
+}
+
+#[test]
 fn selection_actions_validate_clamp_targets_and_persist_kind_and_camera_frame() {
     let (mut controller, _) = setup(
         HudSettings::default(),
