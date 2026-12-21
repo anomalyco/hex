@@ -6,7 +6,7 @@ use super::state::*;
 use super::support_tests::*;
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
+    CAMERA_DEFAULT, HudAck, HudAckBody, HudAction, HudCameraFrame, HudCommand, HudCommandBody,
     HudCommandKind, HudDevice, HudDisplay, HudEffects, HudError, HudInputChannel, HudLevelFrame,
     HudMeterChannel, HudMeterLevel, HudOption, HudPhase, HudPreviewConfig, HudSelection, HudStatus,
     HudVisibility, HudWindow,
@@ -66,7 +66,7 @@ fn permission_resume_uses_latest_request_and_denial_never_opens() {
         snapshot.devices.microphones,
         vec!["Studio Display Microphone".to_owned()]
     );
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Preview);
     assert!(out.effects.iter().any(|effect| matches!(
         effect,
@@ -92,7 +92,7 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
     let snapshot = controller.snapshot().unwrap();
     assert!(!snapshot.devices.system_audio);
     assert!(!snapshot.devices.system_audio_available);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     assert_eq!(
         command(&opened, HudCommandKind::Preview).body,
         HudCommandBody::Preview(HudPreviewConfig {
@@ -111,7 +111,7 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
     let out = controller.set_availability(availability(), T0);
     let snapshot = controller.snapshot().unwrap();
     assert!(snapshot.devices.system_audio);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
     let preview = command(&out, HudCommandKind::Preview);
     assert_eq!(
         preview.body,
@@ -135,7 +135,7 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
         controller.snapshot().unwrap().devices.microphones,
         vec!["USB Mic".to_owned()]
     );
-    assert_camera_disabled(controller.snapshot().unwrap());
+    assert_camera_default_off(controller.snapshot().unwrap());
 
     let mut resized = environment();
     resized.displays[0].frame = [0.0, 0.0, 400.0, 300.0];
@@ -168,11 +168,11 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
     assert_eq!(snapshot.selection, before.selection);
     assert_eq!(snapshot.devices, before.devices);
     assert_eq!(snapshot.timer_start_host_ns, before.timer_start_host_ns);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
 }
 
 #[test]
-fn selection_actions_validate_clamp_targets_persist_kind_and_reject_camera() {
+fn selection_actions_validate_clamp_targets_and_persist_kind_and_camera_frame() {
     let (mut controller, _) = setup(
         HudSettings::default(),
         availability(),
@@ -253,16 +253,18 @@ fn selection_actions_validate_clamp_targets_persist_kind_and_reject_camera() {
         HudAction::Option(HudOption::CameraFrame(HudCameraFrame::Square)),
         T0,
     );
-    assert!(
-        out.effects
-            .iter()
-            .all(|effect| !matches!(effect, HudEffect::Persist(_)))
-    );
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Persist(HudPreference::Video(HudOption::CameraFrame(
+            HudCameraFrame::Square
+        )))
+    )));
     let snapshot = controller.snapshot().unwrap();
     assert_eq!(snapshot.options.fps, 30);
-    assert_eq!(snapshot.camera_frame, HudCameraFrame::Circle);
-    assert_eq!(snapshot.status, Some(ERR_CAMERA_UNAVAILABLE));
-    assert_camera_disabled(snapshot);
+    assert_eq!(snapshot.camera_frame, HudCameraFrame::Square);
+    assert_eq!(snapshot.devices.camera, CAMERA_DEFAULT);
+    assert!(!snapshot.devices.camera_on);
+    assert!(!snapshot.devices.camera_available);
 }
 
 #[test]
@@ -412,7 +414,7 @@ fn pending_start_keeps_in_flight_state_stable_against_settings_and_permission() 
         HudCommandKind::Start
     );
     assert!(!controller.snapshot().unwrap().visibility.show_clicks);
-    assert_camera_disabled(controller.snapshot().unwrap());
+    assert_camera_default_off(controller.snapshot().unwrap());
     controller.await_permission(request(RecordKind::Area, area()));
     let permission = controller.permission_resolved(true, T0);
     assert!(permission.is_empty());
@@ -428,7 +430,7 @@ fn pending_start_keeps_in_flight_state_stable_against_settings_and_permission() 
     );
     assert!(out.commands.is_empty());
     assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Recording);
-    assert_camera_disabled(controller.snapshot().unwrap());
+    assert_camera_default_off(controller.snapshot().unwrap());
 }
 
 #[test]
@@ -466,7 +468,7 @@ fn discard_return_resets_effects_off_and_keeps_visibility_and_camera_off() {
     assert_eq!(snapshot.effects, HudEffects::default());
     assert!(!snapshot.effects.clicks);
     assert!(!snapshot.effects.keys);
-    assert_camera_disabled(snapshot);
+    assert_camera_default_off(snapshot);
 }
 
 #[test]

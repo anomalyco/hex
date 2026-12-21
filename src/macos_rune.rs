@@ -856,21 +856,6 @@ fn start_main_thread() {
     pump_now();
 }
 
-/// Rebuilds the keyboard layout snapshot after the selected input source
-/// changed, here on the main thread, so a later ⌘V posts the key that types
-/// V now (t1304). Shortcuts on letter keys follow it; the listener rebinds a
-/// shortcut only once its machine is idle, so a recording goes on.
-fn refresh_keyboard_layout(mtm: MainThreadMarker) {
-    match crate::keyboard::refresh_layout(mtm) {
-        Ok(true) => {
-            tracing::info!("keyboard layout changed");
-            crate::app_settings::refresh_layout_hotkeys();
-        }
-        Ok(false) => {}
-        Err(error) => tracing::warn!(%error, "could not read the new keyboard layout"),
-    }
-}
-
 /// Whether the window is on screen.
 fn window_visible() -> bool {
     WINDOW.get().is_some_and(rune::AppHandle::is_visible)
@@ -1429,11 +1414,19 @@ objc2::define_class!(
 
         #[unsafe(method(closeWindow:))]
         fn close_window(&self, _sender: Option<&AnyObject>) {
+            #[cfg(hex_capture)]
+            if crate::rune_ui::screenshot_history::close_if_key_window() {
+                return;
+            }
             with_window(|window| window.close());
         }
 
         #[unsafe(method(minimizeWindow:))]
         fn minimize_window(&self, _sender: Option<&AnyObject>) {
+            #[cfg(hex_capture)]
+            if crate::rune_ui::screenshot_history::minimize_if_key_window() {
+                return;
+            }
             with_window(|window| window.minimize());
         }
 
@@ -1460,9 +1453,14 @@ objc2::define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn application_did_become_active(&self, _notification: Option<&AnyObject>) {
             let app = NSApplication::sharedApplication(self.mtm());
+            #[cfg(hex_capture)]
+            let has_key =
+                app.keyWindow().is_some() || crate::rune_ui::screenshot_history::is_open();
+            #[cfg(not(hex_capture))]
+            let has_key = app.keyWindow().is_some();
             if !take_ignored_launch_activation() && reopen_on_activation(
                 app.activationPolicy() == NSApplicationActivationPolicy::Regular,
-                app.keyWindow().is_some(),
+                has_key,
                 window_visible(),
             ) {
                 with_window(bring_forward);

@@ -174,16 +174,24 @@ impl super::ScreenshotSettings {
         settings
     }
 
+    /// Normalize the camera selection and frame shape without touching any
+    /// per-take on/off state.
+    fn normalized_camera(mut self) -> Self {
+        self.record_camera = super::normalize_record_camera(&self.record_camera);
+        self.record_camera_frame = super::normalize_record_camera_frame(&self.record_camera_frame);
+        self
+    }
+
     /// Options only macOS's capture backend honors: encoding, system audio,
-    /// capture kind, quick-access cards, the video editor and the recording
-    /// HUD's tile visibility. Windows and Linux use their fixed backend output
-    /// and save directly to `folder`, so read these defaults at capture time
-    /// while keeping saved values on disk. The explicit save-file choice is
-    /// preserved: an imported Save off preference must never turn into a
-    /// silent save.
+    /// capture kind, quick-access cards, the video editor, the recording
+    /// HUD's tile visibility, and camera selection/frame. Windows and Linux
+    /// use their fixed backend output and save directly to `folder`, so read
+    /// these defaults at capture time while keeping saved values on disk. The
+    /// explicit save-file choice is preserved: an imported Save off
+    /// preference must never turn into a silent save.
     pub(super) fn restore_unsupported_recording_defaults(&self) -> Self {
         if cfg!(target_os = "macos") {
-            return self.clone();
+            return self.clone().normalized_camera();
         }
         let defaults = Self::default();
         let mut settings = self.clone();
@@ -209,13 +217,15 @@ impl super::ScreenshotSettings {
         } else {
             super::RECORD_MICROPHONE_DEFAULT.into()
         };
+        settings.record_camera = defaults.record_camera.clone();
+        settings.record_camera_frame = defaults.record_camera_frame.clone();
         settings
     }
 
     /// Apply dev-only choices at capture time without changing saved preferences.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn for_still(&self) -> Self {
-        if crate::dev_build::is_dev_build() {
+        let still = if crate::dev_build::is_dev_build() {
             let mut still = self.clone();
             still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
             still.timer_seconds = super::normalize_timer_seconds(still.timer_seconds);
@@ -235,7 +245,8 @@ impl super::ScreenshotSettings {
             still.copy_only = defaults.copy_only;
             still.image_1x = defaults.image_1x;
             still
-        }
+        };
+        still.normalized_camera()
     }
 }
 

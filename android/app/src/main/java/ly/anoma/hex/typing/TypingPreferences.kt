@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import ly.anoma.hex.keyboard.CustomHeight
+import ly.anoma.hex.keyboard.HardwareShortcut
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
@@ -326,6 +327,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var hardwareKeyboard: Boolean
         get() = prefs.getBoolean(HARDWARE_KEYBOARD, false)
         set(value) { prefs.edit().putBoolean(HARDWARE_KEYBOARD, value).apply() }
+    /** Labs › Keyboard › Hardware keyboard › Dictation shortcut (#4262): the physical keyboard's chord that starts and
+     * stops a dictation, Ctrl+Space until another is picked; kept while the lab is off. */
+    var hardwareShortcut: HardwareShortcut
+        get() = HardwareShortcut.of(prefs.getString(HARDWARE_SHORTCUT, null))
+        set(value) { prefs.edit().putString(HARDWARE_SHORTCUT, value.key).apply() }
+    /** Labs › Keyboard › Hardware keyboard › Hold the shortcut to talk (#4262): a dictation the shortcut started while
+     * held past the hold delay finishes when it is let go; a tap still leaves it hands-free. Off by default. */
+    var hardwareShortcutHold: Boolean
+        get() = prefs.getBoolean(HARDWARE_SHORTCUT_HOLD, false)
+        set(value) { prefs.edit().putBoolean(HARDWARE_SHORTCUT_HOLD, value).apply() }
     /** Labs › Keyboard › Test keyboard on Home: the practice field moves from Keyboard to Home (#2801). Off by default. */
     var testKeyboardOnHome: Boolean
         get() = prefs.getBoolean(TEST_KEYBOARD_ON_HOME, false)
@@ -404,6 +415,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val KEY_COLORS = "keyColors"
         const val KEY_COLOR = "keyColor"
         const val HARDWARE_KEYBOARD = "hardwareKeyboard"
+        const val HARDWARE_SHORTCUT = "hardwareShortcut"
+        const val HARDWARE_SHORTCUT_HOLD = "hardwareShortcutHold"
         const val TEST_KEYBOARD_ON_HOME = "testKeyboardOnHome"
     }
 }

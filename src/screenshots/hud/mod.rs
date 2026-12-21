@@ -23,6 +23,11 @@
 //!   without starting Preview; a Recording or sent pending Start is kept until
 //!   it finishes or resolves, and the closed setup releases its transport
 //!   session so a later open can present again.
+//! - Camera activation starts off every setup/direct session; the selected
+//!   stable device ID persists, setup preview runs without `begin`, and the
+//!   preview camera is released before recording starts. Camera permission
+//!   prompts and helper calls stay on the camera thread and never block the
+//!   controller, UI, audio preview, or engine commands.
 
 mod actions;
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -37,11 +42,13 @@ pub(crate) mod state;
 
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use bridge::{
-    ack, finish_effects, hud_input, install, is_open, is_recording, live_escape, notices, open,
-    record_hotkey, resume_after_permission, settings_changed, shutdown, start_direct, stop,
-    take_effects,
+    ack, camera_frame, finish_effects, hud_input, install, is_open, is_recording, live_escape,
+    notices, open, publish_camera_frame, record_hotkey, resume_after_permission, settings_changed,
+    shutdown, start_direct, stop, take_effects,
 };
 
+#[cfg(test)]
+mod camera_tests;
 #[cfg(test)]
 mod direct_tests;
 #[cfg(test)]

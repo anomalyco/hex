@@ -4,8 +4,8 @@
 
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAck, HudAckBody, HudCommandKind, HudError, HudInputChannel, HudMeterChannel,
-    HudMeterLevel, HudPhase, HudStatus,
+    HudAck, HudAckBody, HudCommandKind, HudError, HudInputChannel, HudMeterChannel, HudMeterLevel,
+    HudPhase, HudStatus,
 };
 
 use super::controller::HudController;
@@ -13,7 +13,7 @@ use super::selection;
 use super::session::{Epoch, Session};
 use super::settings::normalize_microphone_setting;
 use super::state::{
-    ERR_CAMERA_UNAVAILABLE, ERR_COMMAND_TIMEOUT, ERR_INVALID_RESPONSE, ERR_SELECTION_FALLBACK,
+    ERR_CAMERA_ACCESS_DENIED, ERR_COMMAND_TIMEOUT, ERR_INVALID_RESPONSE, ERR_SELECTION_FALLBACK,
     HudCloseReason, HudEffect, HudOutput, fallback_error,
 };
 
@@ -96,27 +96,19 @@ impl HudController {
                                     session.snapshot.devices.system_audio = on;
                                 }
                                 HudInputChannel::Camera => {
-                                    // Camera is deferred and disabled always;
-                                    // reject even an injected input ack.
-                                    session.snapshot.devices.cameras.clear();
-                                    session.snapshot.devices.camera = CAMERA_NONE.to_owned();
-                                    session.snapshot.devices.camera_on = false;
-                                    session.snapshot.devices.camera_available = false;
-                                    session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+                                    session.snapshot.devices.camera_on = on;
                                 }
                             }
-                            if channel != HudInputChannel::Camera {
-                                if let Some(device) = fallback {
-                                    session.snapshot.status = Some(fallback_error(channel));
-                                    out.effects.push(HudEffect::InputFallback {
-                                        session_id,
-                                        generation,
-                                        channel,
-                                        device,
-                                    });
-                                } else {
-                                    session.snapshot.status = None;
-                                }
+                            if let Some(device) = fallback {
+                                session.snapshot.status = Some(fallback_error(channel));
+                                out.effects.push(HudEffect::InputFallback {
+                                    session_id,
+                                    generation,
+                                    channel,
+                                    device,
+                                });
+                            } else {
+                                session.snapshot.status = None;
                             }
                         }
                     }
@@ -127,6 +119,11 @@ impl HudController {
                     }
                     Err(error) => {
                         if !pending.input_aborted_by_status || session.snapshot.status.is_none() {
+                            if error.code == ERR_CAMERA_ACCESS_DENIED.code
+                                && matches!(expected, Some((HudInputChannel::Camera, _)))
+                            {
+                                session.snapshot.devices.camera_available = false;
+                            }
                             session.snapshot.status = Some(error);
                         }
                     }
@@ -159,6 +156,7 @@ impl HudController {
                         let next_generation = self.allocate_generation();
                         session.snapshot.begin_new_session(next_session_id);
                         session.direct_ready = false;
+                        self.refresh_camera_for_setup(&mut session.snapshot.devices);
                         let mut next_selection = session.snapshot.selection.clone();
                         let mut target = session.snapshot.target;
                         if !selection::selection_is_valid(
@@ -271,27 +269,15 @@ impl HudController {
                             on && session.snapshot.devices.system_audio_available;
                     }
                     HudInputChannel::Camera => {
-                        // Camera is deferred and disabled always: never accept
-                        // an injected enable/failure and never switch devices.
-                        session.snapshot.devices.cameras.clear();
-                        session.snapshot.devices.camera = CAMERA_NONE.to_owned();
-                        session.snapshot.devices.camera_on = false;
-                        session.snapshot.devices.camera_available = false;
-                        if on || failed.is_some() {
-                            let error = ERR_CAMERA_UNAVAILABLE;
-                            session.snapshot.status = Some(error.clone());
-                            out.effects.push(HudEffect::InputFailed {
-                                session_id,
-                                generation,
-                                channel,
-                                error,
-                            });
+                        session.snapshot.devices.camera_on = on;
+                        if let Some(error) = failed.as_ref()
+                            && error.code == ERR_CAMERA_ACCESS_DENIED.code
+                        {
+                            session.snapshot.devices.camera_available = false;
                         }
                     }
                 }
-                if channel != HudInputChannel::Camera
-                    && let Some(error) = failed
-                {
+                if let Some(error) = failed {
                     session.snapshot.status = Some(error.clone());
                     out.effects.push(HudEffect::InputFailed {
                         session_id,
@@ -299,11 +285,10 @@ impl HudController {
                         channel,
                         error,
                     });
+                } else if channel == HudInputChannel::Camera && on {
+                    session.snapshot.status = None;
                 }
-                if channel != HudInputChannel::Camera
-                    && session.snapshot.phase == HudPhase::Setup
-                    && !session.blocking_pending()
-                {
+                if session.snapshot.phase == HudPhase::Setup && !session.blocking_pending() {
                     self.sync_preview(&mut session, now_ns, &mut out, false);
                 }
             }

@@ -165,12 +165,12 @@ pub(super) fn collect(
             }
         }
         Ok(Seal::Cancel { hud }) => {
-            // Close and remove the partial audio before the bundle is removed.
+            // Stop the HUD camera/effects/audio before the bundle is removed.
             timeline.discard();
-            capture.cancel();
             if let Some(hud) = hud {
                 hud.cancel();
             }
+            capture.cancel();
         }
         Err(_) => {
             // Close and remove the partial audio before the bundle is removed.

@@ -447,16 +447,18 @@ fn rows<'a>(ui: &'a Ui) -> Vec<Entry<'a>> {
 }
 /// A capture row's card: its kind, its picture, its words, and how it was
 /// made, with the actions its file has (Open in Editor, Copy, Show in
-/// Finder, Move to Trash behind a confirmation).
+/// Finder, Move to Trash — confirming when `confirm_delete` is on).
 fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
     use crate::rune_ui::list_detail as ld;
     let id = entry.id();
     let at = entry.at_ms();
-    let armed = ui
-        .captures
-        .confirm_trash
-        .as_ref()
-        .is_some_and(|(armed, _)| *armed == id);
+    let confirm_delete = captures::confirm_delete(ui);
+    let armed = confirm_delete
+        && ui
+            .captures
+            .confirm_trash
+            .as_ref()
+            .is_some_and(|(armed, _)| *armed == id);
     let mut actions = Vec::new();
     if !armed {
         if matches!(entry, Listed::Annotated(_)) {
@@ -480,7 +482,11 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
             p,
             "file-trash",
             ld::TRASH_ICON,
-            tr("Move to Trash…"),
+            if confirm_delete {
+                tr("Move to Trash…")
+            } else {
+                tr("Move to Trash")
+            },
             move |ui: &mut Ui, _| captures::trash(ui, id),
         ));
     }

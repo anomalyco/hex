@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::ControlError;
 use crate::app_settings::{
     AppSettings, HotkeyBinding, HotkeyKey, HotkeySlot, MAX_EXTRA_DICTATION_SHORTCUTS,
+    canonical_record_camera,
 };
 
 mod access;
@@ -673,6 +674,15 @@ fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, Contr
             }
             Ok(Value::String(trimmed.into()))
         }
+        Kind::Text if name == "screenshots.record_camera" => canonical_record_camera(raw)
+            .map(Value::String)
+            .ok_or_else(|| {
+                invalid(
+                    name,
+                    "expected `default` or a camera's stable ID (at most 256 bytes, no \
+                     control characters); camera on/off is chosen per recording",
+                )
+            }),
         Kind::Text => Ok(Value::String(raw.into())),
         Kind::Path => {
             let path = match trimmed.strip_prefix("~/") {

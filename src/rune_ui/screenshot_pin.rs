@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use block2::RcBlock;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
+use objc2_app_kit::{NSApplication, NSApplicationDidChangeScreenParametersNotification};
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use rune::{
     Anim, Cursor, Cx, Drag, El, Image, Key, KeyEvent, KeyPolicy, OverlayHandle, OverlayInput,
@@ -248,24 +249,105 @@ fn placement([x, y, w, h]: Rect) -> OverlayPlacement {
     }
 }
 
-fn build(image: Image, [w, h]: [u32; 2], history: Option<HistoryPin>) -> (OverlaySpec<Pin>, Pin) {
-    let displays = screens::current();
-    let pointer = screens::pointer().unwrap_or_default();
-    let screen = screens::index_at(&displays, pointer).map(|i| displays[i]);
-    let [x, y, width, height] = screen.map_or([0., 0., 640., 480.], |s| s.visible);
-    let scale = screen.map_or(1., |s| s.scale);
+/// Capture History's live outer frame in global top-left points. Called on
+/// the UI thread while building the overlay panel.
+fn history_frame(displays: &[Screen]) -> Option<Rect> {
+    let number = crate::capture_host::history_window()?;
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    let rect = app.windowWithWindowNumber(number as isize)?.frame();
+    Some(screens::flip(
+        [
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ],
+        displays.first()?.frame[3],
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Fresh,
+    History,
+}
+
+// History pins stay compact in the corner so the timeline remains readable.
+const HISTORY_FIT: f64 = 0.45;
+
+fn place(
+    visible: Rect,
+    source: Source,
+    anchor: Option<Rect>,
+    [w, h]: [u32; 2],
+    scale: f64,
+    open_pins: usize,
+) -> Rect {
+    let [x, y, width, height] = visible;
     let w = f64::from(w) / scale;
     let h = f64::from(h) / scale;
     let fit = (0.5 * width / w).min(0.5 * height / h).min(1.);
-    let stagger = (excluded_windows().len() % 6) as f64 * f64::from(METRICS.section_gap);
-    let frame = constrain(
-        [
-            x + (width - w * fit) / 2. + stagger,
-            y + (height - h * fit) / 2. + stagger,
-            w * fit,
-            h * fit,
-        ],
-        [x, y, width, height],
+    let stagger = (open_pins % 6) as f64 * f64::from(METRICS.section_gap);
+    match source {
+        Source::Fresh => constrain(
+            [
+                x + (width - w * fit) / 2. + stagger,
+                y + (height - h * fit) / 2. + stagger,
+                w * fit,
+                h * fit,
+            ],
+            visible,
+        ),
+        Source::History => {
+            let margin = f64::from(METRICS.row_px);
+            let (target, fit) = match anchor {
+                Some([ax, ay, aw, ah]) => (
+                    [ax, ay, aw],
+                    fit.min((HISTORY_FIT * aw / w).min(HISTORY_FIT * ah / h)),
+                ),
+                None => ([x, y, width], fit),
+            };
+            let [tx, ty, tw] = target;
+            constrain(
+                [
+                    tx + tw - w * fit - margin - stagger,
+                    ty + margin + stagger,
+                    w * fit,
+                    h * fit,
+                ],
+                visible,
+            )
+        }
+    }
+}
+
+fn build(image: Image, [w, h]: [u32; 2], history: Option<HistoryPin>) -> (OverlaySpec<Pin>, Pin) {
+    let displays = screens::current();
+    let pointer = screens::pointer().unwrap_or_default();
+    let from_history = history.is_some();
+    let anchor = if from_history {
+        history_frame(&displays)
+    } else {
+        None
+    };
+    let screen = anchor
+        .and_then(|anchor| screens::index_for_rect(&displays, anchor))
+        .or_else(|| screens::index_at(&displays, pointer))
+        .map(|i| displays[i]);
+    let visible = screen.map_or([0., 0., 640., 480.], |s| s.visible);
+    let scale = screen.map_or(1., |s| s.scale);
+    let source = if from_history {
+        Source::History
+    } else {
+        Source::Fresh
+    };
+    let frame = place(
+        visible,
+        source,
+        anchor,
+        [w, h],
+        scale,
+        excluded_windows().len(),
     );
     let mut window = WindowId::default();
     let spec = OverlaySpec::new(
@@ -517,6 +599,103 @@ mod snapshots;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    fn inside(frame: Rect, bounds: Rect) -> bool {
+        let [x, y, w, h] = frame;
+        let [left, top, width, height] = bounds;
+        x >= left - 1e-6
+            && y >= top - 1e-6
+            && x + w <= left + width + 1e-6
+            && y + h <= top + height + 1e-6
+    }
+
+    #[test]
+    fn fresh_capture_pins_stay_centered_with_a_down_right_stagger() {
+        let visible = [0., 38., 1440., 862.];
+        let first = place(visible, Source::Fresh, None, [800, 600], 2., 0);
+        assert!(close(first[0], (1440. - 400.) / 2.));
+        assert!(close(first[1], 38. + (862. - 300.) / 2.));
+        assert!(close(first[2], 400.));
+        assert!(close(first[3], 300.));
+        let second = place(visible, Source::Fresh, None, [800, 600], 2., 1);
+        assert!(close(second[0], first[0] + 24.));
+        assert!(close(second[1], first[1] + 24.));
+    }
+
+    #[test]
+    fn history_pins_sit_inside_the_top_right_of_the_history_window() {
+        let visible = [0., 38., 1440., 862.];
+        let history = [200., 100., 1000., 600.];
+        let pin = place(visible, Source::History, Some(history), [800, 600], 2., 0);
+        let margin = f64::from(METRICS.row_px);
+        assert!(close(pin[0] + pin[2], history[0] + history[2] - margin));
+        assert!(close(pin[1], history[1] + margin));
+        assert!(pin[2] <= HISTORY_FIT * history[2] + 1e-6);
+        assert!(pin[3] <= HISTORY_FIT * history[3] + 1e-6);
+        assert!(close(pin[2] / pin[3], 400. / 300.));
+        assert!(inside(pin, visible));
+    }
+
+    #[test]
+    fn history_pins_cascade_down_left_and_stay_clamped_to_the_display() {
+        let visible = [0., 0., 1440., 900.];
+        let history = [200., 100., 1000., 600.];
+        let pins: Vec<_> = (0..6)
+            .map(|open| {
+                place(
+                    visible,
+                    Source::History,
+                    Some(history),
+                    [400, 300],
+                    1.,
+                    open,
+                )
+            })
+            .collect();
+        for pair in pins.windows(2) {
+            assert!(close(pair[1][0] - pair[0][0], -24.));
+            assert!(close(pair[1][1] - pair[0][1], 24.));
+        }
+        let small_visible = [0., 0., 800., 400.];
+        let small_history = [400., 300., 400., 100.];
+        let edge = place(
+            small_visible,
+            Source::History,
+            Some(small_history),
+            [800, 600],
+            2.,
+            2,
+        );
+        assert!(inside(edge, small_visible));
+        assert!(close(
+            edge[1] + edge[3],
+            small_visible[1] + small_visible[3]
+        ));
+    }
+
+    #[test]
+    fn history_pins_clamp_inside_a_negative_origin_display() {
+        let visible = [-1920., -240., 1920., 1000.];
+        let history = [-300., -260., 400., 300.];
+        let pin = place(visible, Source::History, Some(history), [400, 300], 1., 0);
+        assert!(inside(pin, visible));
+        assert!(close(pin[1], visible[1]));
+        assert!(close(pin[0] + pin[2], visible[0] + visible[2]));
+    }
+
+    #[test]
+    fn history_pins_without_a_live_window_use_the_display_top_right() {
+        let visible = [0., 38., 1440., 862.];
+        let pin = place(visible, Source::History, None, [800, 600], 2., 0);
+        let margin = f64::from(METRICS.row_px);
+        assert!(close(pin[0] + pin[2], visible[0] + visible[2] - margin));
+        assert!(close(pin[1], visible[1] + margin));
+        assert!(inside(pin, visible));
+    }
 
     #[test]
     fn history_pins_survive_other_closes_and_late_teardown() {

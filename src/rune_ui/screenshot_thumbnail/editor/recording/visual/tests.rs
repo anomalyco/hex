@@ -69,6 +69,53 @@ fn visibility_uses_intersecting_events_and_no_camera_without_track() {
 }
 
 #[test]
+fn camera_only_spans_are_captured_and_empty_or_absent_camera_is_unavailable() {
+    let mut t = timeline();
+    let start = t.clean_start_ns;
+    t.camera = Some(hud_fx::CameraTrack {
+        start_ns: start - 50_000_000,
+        spans: vec![hud_fx::CameraSpan {
+            start_ns: start + 100_000_000,
+            end_ns: start + 400_000_000,
+        }],
+    });
+    t.validate().unwrap();
+    let camera_only = Visibility {
+        camera: true,
+        ..Visibility::default()
+    };
+    assert_eq!(captured(&t, 1000), camera_only);
+    let layers = Layers::new(Some(camera_only));
+    let camera = super::super::visibility::Layer::Camera;
+    assert!(layers.available(camera));
+    assert_eq!(layers.first_available(), Some(camera));
+    assert_eq!(layers.visible(), camera_only);
+    assert!(!layers.needs_clean_preview());
+
+    // Spans outside the movie do not expose the camera layer.
+    t.camera.as_mut().unwrap().spans = vec![hud_fx::CameraSpan {
+        start_ns: start + 1_000_000_000,
+        end_ns: start + 1_200_000_000,
+    }];
+    assert_eq!(captured(&t, 1000), Visibility::default());
+
+    t.camera.as_mut().unwrap().spans.clear();
+    assert_eq!(captured(&t, 1000), Visibility::default());
+    t.camera = None;
+    assert_eq!(captured(&t, 1000), Visibility::default());
+
+    let mut empty = timeline();
+    empty.camera = Some(hud_fx::CameraTrack {
+        start_ns: start,
+        spans: Vec::new(),
+    });
+    normalize_empty_camera(&mut empty);
+    assert_eq!(empty.camera, None);
+    assert_eq!(offset_ms_rounded(start - 500_000, start), -1);
+    assert_eq!(offset_ms_rounded(start + 500_000, start), 1);
+}
+
+#[test]
 fn visibility_proxy_rejects_stale_work_even_after_toggling_back() {
     let mut preview = Preview {
         running: true,

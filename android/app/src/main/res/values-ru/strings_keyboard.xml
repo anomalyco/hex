@@ -3,7 +3,8 @@
     <string name="keyboard_hint_hold">Удерживайте Hex, чтобы говорить</string>
     <string name="keyboard_hint_password">В полях пароля диктовка выключена</string>
     <string name="keyboard_hint_microphone">Разрешите Hex доступ к микрофону</string>
-    <string name="keyboard_hint_hardware">Нажмите Hex или Ctrl+Space, чтобы диктовать</string>
+    <string name="keyboard_hint_hardware">Нажмите Hex или %1$s, чтобы диктовать</string>
+    <string name="keyboard_hint_hardware_tap">Нажмите Hex, чтобы диктовать</string>
     <string name="voice_only_hint">Скажите то, что хотите напечатать</string>
     <string name="voice_only_listening">Слушаю…</string>
     <string name="voice_only_unavailable">Здесь нельзя начать диктовку</string>

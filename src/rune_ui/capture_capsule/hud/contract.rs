@@ -13,11 +13,10 @@ use crate::app_settings::{
 
 /// Smallest area side the setup HUD accepts, in points.
 pub(crate) const MIN_SELECTION_SIDE: f32 = 48.0;
-/// No camera: the saved/session value when the camera is off.
+/// Chooser action for turning the camera off without forgetting the device.
 pub(crate) const CAMERA_NONE: &str = "none";
 /// The default Mac camera: the saved value when any available camera may be
 /// used.
-#[allow(dead_code, reason = "reserved for the deferred camera follow-up")]
 pub(crate) const CAMERA_DEFAULT: &str = "default";
 
 // ─── Geometry ────────────────────────────────────────────────────────────────
@@ -161,10 +160,6 @@ impl HudOptions {
 }
 
 /// The camera overlay's frame shape.
-#[allow(
-    dead_code,
-    reason = "frozen camera frame contract; chooser deferred to follow-up"
-)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum HudCameraFrame {
     #[default]
@@ -173,7 +168,6 @@ pub(crate) enum HudCameraFrame {
     Portrait,
 }
 
-#[allow(dead_code, reason = "frozen camera frame contract; chooser deferred")]
 impl HudCameraFrame {
     pub(crate) const ALL: [Self; 3] = [Self::Circle, Self::Square, Self::Portrait];
 
@@ -202,7 +196,6 @@ pub(crate) enum HudOption {
     Fps(u32),
     Codec(RecordingCodec),
     Quality(RecordingQuality),
-    #[allow(dead_code, reason = "reserved for the deferred camera frame option")]
     CameraFrame(HudCameraFrame),
 }
 
@@ -271,8 +264,7 @@ impl From<HudMeterChannel> for HudInputChannel {
 // ─── Devices and meters ──────────────────────────────────────────────────────
 
 /// Real devices, their availability, and the live/setup input switches.
-/// Device ids keep the settings vocabulary (`none`, `default`, or a device
-/// name).
+/// Camera IDs are opaque. Only their corresponding labels belong in the UI.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HudDevices {
     pub(crate) microphones: Vec<String>,
@@ -281,8 +273,11 @@ pub(crate) struct HudDevices {
     pub(crate) system_audio: bool,
     pub(crate) system_audio_available: bool,
     pub(crate) cameras: Vec<String>,
+    pub(crate) camera_labels: Vec<String>,
+    /// Selected stable ID or CAMERA_DEFAULT, even when switched off.
     pub(crate) camera: String,
     pub(crate) camera_on: bool,
+    /// The user can request access or enable a camera.
     pub(crate) camera_available: bool,
 }
 
@@ -295,7 +290,8 @@ impl Default for HudDevices {
             system_audio: false,
             system_audio_available: true,
             cameras: Vec::new(),
-            camera: CAMERA_NONE.to_owned(),
+            camera_labels: Vec::new(),
+            camera: CAMERA_DEFAULT.to_owned(),
             camera_on: false,
             camera_available: false,
         }
@@ -383,12 +379,12 @@ impl HudSnapshot {
     }
 
     /// Starts a new HUD session while keeping the person's valid selection,
-    /// devices, options, visibility prefs, and camera frame. Per-take
-    /// effects, live draw, timer, pending command, notice, and discard
-    /// confirmation reset.
+    /// devices, options, visibility prefs, and camera frame. The camera starts
+    /// off. Effects, timer, pending command, notice and discard confirmation reset.
     pub(crate) fn begin_new_session(&mut self, session_id: u64) {
         self.session_id = session_id;
         self.phase = HudPhase::Setup;
+        self.devices.camera_on = false;
         self.effects = HudEffects::default();
         self.meters = HudMeters::default();
         self.timer_start_host_ns = None;
@@ -456,7 +452,9 @@ impl HudSnapshot {
                 && self.devices.microphone != RECORD_MICROPHONE_NONE,
             system_audio_on: self.devices.system_audio && self.devices.system_audio_available,
             camera: self.devices.camera.clone(),
-            camera_on: self.devices.camera_on && self.devices.camera != CAMERA_NONE,
+            camera_on: self.devices.camera_available
+                && self.devices.camera_on
+                && self.devices.camera != CAMERA_NONE,
             camera_frame: self.camera_frame,
         }
     }
@@ -510,7 +508,6 @@ pub(crate) enum HudAction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HudDevice {
     Microphone(String),
-    #[allow(dead_code, reason = "reserved for the deferred camera follow-up")]
     Camera(String),
 }
 
@@ -820,7 +817,7 @@ mod tests {
         assert_eq!(snapshot.devices.microphone, RECORD_MICROPHONE_DEFAULT);
         assert!(snapshot.devices.microphone_on);
         assert!(!snapshot.devices.system_audio);
-        assert_eq!(snapshot.devices.camera, CAMERA_NONE);
+        assert_eq!(snapshot.devices.camera, CAMERA_DEFAULT);
         assert!(!snapshot.devices.camera_on);
         assert_eq!(snapshot.timer_start_host_ns, None);
         assert_eq!(snapshot.pending_cmd, None);
@@ -872,8 +869,9 @@ mod tests {
         snapshot.devices.microphones = vec!["Studio Display Microphone".into()];
         snapshot.devices.microphone = "Studio Display Microphone".into();
         snapshot.devices.system_audio = true;
-        snapshot.devices.cameras = vec!["FaceTime HD Camera".into()];
-        snapshot.devices.camera = "FaceTime HD Camera".into();
+        snapshot.devices.cameras = vec!["camera-1".into()];
+        snapshot.devices.camera_labels = vec!["Studio camera".into()];
+        snapshot.devices.camera = "camera-1".into();
         snapshot.devices.camera_on = true;
         snapshot.devices.camera_available = true;
         snapshot.camera_frame = HudCameraFrame::Portrait;
@@ -907,8 +905,8 @@ mod tests {
         assert_eq!(snapshot.options.max_resolution, MaxResolution::P1080);
         assert_eq!(snapshot.devices.microphone, "Studio Display Microphone");
         assert!(snapshot.devices.system_audio);
-        assert_eq!(snapshot.devices.camera, "FaceTime HD Camera");
-        assert!(snapshot.devices.camera_on);
+        assert_eq!(snapshot.devices.camera, "camera-1");
+        assert!(!snapshot.devices.camera_on);
         assert_eq!(snapshot.camera_frame, HudCameraFrame::Portrait);
         assert!(!snapshot.visibility.show_clicks);
         assert!(snapshot.visibility.show_shortcuts);
@@ -957,8 +955,13 @@ mod tests {
         snapshot.devices.microphone_on = true;
         snapshot.devices.system_audio = true;
         snapshot.devices.system_audio_available = false;
-        snapshot.devices.camera = "FaceTime HD Camera".into();
+        snapshot.devices.camera = "camera-1".into();
         snapshot.devices.camera_on = true;
+        assert!(
+            !snapshot.start_spec().camera_on,
+            "unavailable camera is not started"
+        );
+        snapshot.devices.camera_available = true;
         snapshot.camera_frame = HudCameraFrame::Portrait;
 
         let spec = snapshot.start_spec();
@@ -972,6 +975,7 @@ mod tests {
             "unavailable system audio is not started"
         );
         assert!(spec.camera_on);
+        assert_eq!(spec.camera, "camera-1");
         assert_eq!(spec.camera_frame, HudCameraFrame::Portrait);
 
         snapshot.set_show_clicks(false);

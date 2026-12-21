@@ -1,4 +1,4 @@
-use super::super::contract::{HudCommandKind, HudError, HudPending, HudSelection};
+use super::super::contract::{HudError, HudPending, HudSelection};
 use super::super::live_view;
 use super::*;
 use crate::app_settings::RecordKind;
@@ -110,9 +110,11 @@ fn tooltip_delays_pointer_but_focus_replaces_it_immediately() {
 fn unacknowledged_commands_do_not_flip_switches_or_duplicate_commands() {
     let mut s = recording();
     s.devices.microphone_on = false;
+    s.devices.camera_available = true;
     for (control, channel) in [
         (Control::Mic, HudInputChannel::Microphone),
         (Control::Audio, HudInputChannel::SystemAudio),
+        (Control::Camera, HudInputChannel::Camera),
     ] {
         assert_eq!(control.active(&s), Some(false));
         assert_eq!(control.action(&s), Some(HudAction::Tile(channel)));
@@ -125,6 +127,7 @@ fn unacknowledged_commands_do_not_flip_switches_or_duplicate_commands() {
         s.pending_cmd = None;
     }
     assert_eq!(Control::Discard.action(&s), None);
+    s.devices.camera_available = false;
     assert_eq!(Control::Camera.action(&s), None);
     assert_eq!(Control::Camera.active(&s), None);
     s.confirming_discard = true;
@@ -146,6 +149,64 @@ impl LiveHost for Host {
     fn send(&mut self, action: HudAction, _: &mut Tx) {
         self.actions.push(action);
     }
+}
+
+#[test]
+fn only_camera_wait_allows_recording_decisions_and_never_a_second_finish() {
+    let mut s = recording();
+    s.devices.camera_available = true;
+    for kind in [
+        HudCommandKind::SetInput(HudInputChannel::Camera),
+        HudCommandKind::SetInput(HudInputChannel::Microphone),
+        HudCommandKind::SetInput(HudInputChannel::SystemAudio),
+        HudCommandKind::Finish,
+        HudCommandKind::Discard,
+    ] {
+        s.pending_cmd = Some(HudPending { cmd_id: 3, kind });
+        let camera = kind == HudCommandKind::SetInput(HudInputChannel::Camera);
+        for confirming in [false, true] {
+            s.confirming_discard = confirming;
+            assert_eq!(
+                Control::Finish.action(&s),
+                camera.then_some(HudAction::Finish)
+            );
+            assert_eq!(
+                Control::Ask.action(&s),
+                (camera && !confirming).then_some(HudAction::AskDiscard)
+            );
+            assert_eq!(
+                Control::Keep.action(&s),
+                (camera && confirming).then_some(HudAction::Keep)
+            );
+            assert_eq!(
+                Control::Discard.action(&s),
+                (camera && confirming).then_some(HudAction::ConfirmDiscard)
+            );
+            for tool in [Control::Mic, Control::Audio, Control::Camera, Control::Draw] {
+                assert_eq!(tool.action(&s), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn escape_and_idle_timeout_can_keep_a_take_during_camera_wait() {
+    let mut s = recording();
+    s.pending_cmd = Some(HudPending {
+        cmd_id: 3,
+        kind: HudCommandKind::SetInput(HudInputChannel::Camera),
+    });
+    let mut host = Host::default();
+    let mut tx = Tx::default();
+    assert!(escape(&mut host, &s, &mut tx));
+    s.confirming_discard = true;
+    assert!(escape(&mut host, &s, &mut tx));
+    assert_eq!(host.actions, [HudAction::AskDiscard, HudAction::Keep]);
+    host.actions.clear();
+    host.local.sync(&s, tx.clock() - CONFIRM_SECONDS, 0, true);
+    poll(&mut host, &s, 0, true, &mut tx);
+    poll(&mut host, &s, 0, true, &mut tx);
+    assert_eq!(host.actions, [HudAction::Keep]);
 }
 
 #[test]
@@ -235,6 +296,45 @@ fn keyboard_confirmation_focuses_keep_and_restores_discard() {
             .any(|el| el.focused && el.key.as_deref() == Some(Control::Draw.key()))
     );
     assert!(rt.state.host.actions.is_empty());
+    exercise_keyboard_confirmation(&mut rt);
+}
+
+#[test]
+fn camera_wait_keeps_keyboard_confirmation_and_finish_available() {
+    let mut snapshot = recording();
+    snapshot.devices.camera_available = true;
+    snapshot.pending_cmd = Some(HudPending {
+        cmd_id: 3,
+        kind: HudCommandKind::SetInput(HudInputChannel::Camera),
+    });
+    let mut fixture = Fixture {
+        host: Host::default(),
+        snapshot,
+    };
+    poll(
+        &mut fixture.host,
+        &fixture.snapshot,
+        3_000_000_000,
+        true,
+        &mut Tx::default(),
+    );
+    let mut rt = Runtime::new(fixture, view, (960.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    exercise_keyboard_confirmation(&mut rt);
+    click(&mut rt, Control::Finish);
+    assert_eq!(rt.state.host.actions.last(), Some(&HudAction::Finish));
+    rt.update(|s, _| {
+        s.snapshot.pending_cmd = Some(HudPending {
+            cmd_id: 4,
+            kind: HudCommandKind::Finish,
+        })
+    });
+    rt.frame(0.0);
+    click(&mut rt, Control::Finish);
+    assert_eq!(rt.state.host.actions.len(), 3);
+}
+
+fn exercise_keyboard_confirmation(rt: &mut Runtime<Fixture>) {
     rt.update(|_, tx| tx.focus(Control::Ask.key(), true));
     rt.frame(0.0);
     assert_eq!(
@@ -257,6 +357,87 @@ fn keyboard_confirmation_focuses_keep_and_restores_discard() {
         rt.state.host.actions,
         [HudAction::AskDiscard, HudAction::Keep]
     );
+}
+
+#[test]
+fn camera_keyboard_toggle_waits_for_ack_and_disconnect_is_announced() {
+    let mut snapshot = recording();
+    snapshot.devices.camera_available = true;
+    let fixture = Fixture {
+        host: Host::default(),
+        snapshot,
+    };
+    let mut rt = Runtime::new(fixture, view, (960.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus(Control::Camera.key(), true));
+    rt.frame(0.0);
+    assert_eq!(
+        Control::Camera.title(&rt.state.snapshot),
+        tr("Turn camera on")
+    );
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.host.actions,
+        [HudAction::Tile(HudInputChannel::Camera)]
+    );
+    rt.update(|s, _| {
+        s.snapshot.pending_cmd = Some(HudPending {
+            cmd_id: 7,
+            kind: HudCommandKind::SetInput(HudInputChannel::Camera),
+        })
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(Control::Camera.key()) && el.disabled && el.busy)
+    );
+    click(&mut rt, Control::Camera);
+    assert_eq!(rt.state.host.actions.len(), 1);
+    assert_eq!(Control::Camera.active(&rt.state.snapshot), Some(false));
+    rt.update(|s, _| {
+        s.snapshot.pending_cmd = None;
+        s.snapshot.status = Some(HudError::new(
+            "camera_failed",
+            "The camera is not available",
+        ));
+    });
+    rt.frame(0.0);
+    assert!(rt.find("hud-live-status").is_some());
+    assert_eq!(Control::Camera.active(&rt.state.snapshot), Some(false));
+    click(&mut rt, Control::Camera);
+    assert_eq!(rt.state.host.actions.len(), 2);
+    rt.update(|s, _| {
+        s.snapshot.status = None;
+        s.snapshot.devices.camera_on = true;
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        Control::Camera.title(&rt.state.snapshot),
+        tr("Turn camera off")
+    );
+    assert_eq!(Control::Camera.active(&rt.state.snapshot), Some(true));
+    click(&mut rt, Control::Camera);
+    assert_eq!(rt.state.host.actions.len(), 3);
+    rt.update(|s, _| {
+        s.snapshot.devices.camera_on = false;
+        s.snapshot.devices.camera_available = false;
+        s.snapshot.status = Some(HudError::new("camera_disconnected", "Camera unavailable"));
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("hud-live-status")
+                && e.role == "status"
+                && e.accessible_name.as_deref() == Some(tr("Camera unavailable")))
+    );
+    assert_eq!(Control::Camera.action(&rt.state.snapshot), None);
+    assert!(rt.find("hud-choose-camera").is_none());
 }
 
 #[test]

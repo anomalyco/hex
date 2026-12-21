@@ -3,7 +3,7 @@ use super::*;
 use crate::app_settings::RecordKind;
 use rune::{Env, Runtime};
 
-fn snapshot() -> HudSnapshot {
+pub(super) fn snapshot() -> HudSnapshot {
     let display = HudDisplay {
         id: 3,
         frame: [-960.0, 100.0, 960.0, 700.0],
@@ -37,6 +37,32 @@ fn private_registration_needs_ack_and_releases_once() {
     registration.release();
     drop(registration);
     assert_eq!(*calls.lock().unwrap(), [Some(7), None, Some(8), None]);
+}
+
+#[test]
+fn losing_camera_availability_closes_only_the_camera_chooser() {
+    use setup::SetupMenu;
+
+    for (kind, trigger) in [
+        (SetupMenu::Camera, "hud-choose-camera"),
+        (SetupMenu::Microphone, "hud-choose-mic"),
+        (SetupMenu::Options, "hud-options"),
+    ] {
+        let mut hud = snapshot();
+        hud.devices.camera_available = true;
+        let mut host = Host::fixture(hud.clone(), 100);
+        let mut tx = Tx::default();
+        host.menu = Some(Menu::open(kind, trigger, &mut tx));
+        host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), &mut tx);
+        assert_eq!(host.menu.map(|menu| menu.kind), Some(kind));
+
+        hud.devices.camera_available = false;
+        host.apply(Some(Scene::new(hud, 0, Arc::from([]))), &mut tx);
+        assert_eq!(
+            host.menu.map(|menu| menu.kind),
+            (kind != SetupMenu::Camera).then_some(kind)
+        );
+    }
 }
 
 #[test]

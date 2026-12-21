@@ -7,8 +7,8 @@ use crate::rune_ui::capture_capsule::hud::contract::{
 };
 
 use super::pending::PendingCommand;
-use super::settings::HudSettings;
-use super::state::HudAvailability;
+use super::settings::{HudSettings, resolve_camera_choice};
+use super::state::{HudAvailability, HudCameraCatalog};
 
 /// Session token plus worker generation. `session_id` identifies one HUD
 /// open / discard-return session; `generation` advances on every preview
@@ -79,7 +79,8 @@ impl Session {
 }
 
 /// The setup preview request for the snapshot's current input choices. Camera
-/// is deferred and always `None`.
+/// preview is `Some(selected)` only while the session has explicitly enabled
+/// it; camera activation itself is never restored from persisted settings.
 pub(crate) fn preview_config(snapshot: &HudSnapshot) -> HudPreviewConfig {
     let microphone = if snapshot.devices.microphone_on
         && snapshot.devices.microphone != RECORD_MICROPHONE_NONE
@@ -88,19 +89,25 @@ pub(crate) fn preview_config(snapshot: &HudSnapshot) -> HudPreviewConfig {
     } else {
         RECORD_MICROPHONE_NONE.to_owned()
     };
+    let camera = if snapshot.devices.camera_on && snapshot.devices.camera != CAMERA_NONE {
+        Some(snapshot.devices.camera.clone())
+    } else {
+        None
+    };
     HudPreviewConfig {
         microphone,
         system_audio: snapshot.devices.system_audio && snapshot.devices.system_audio_available,
-        camera: None,
+        camera,
     }
 }
 
-/// Build the HUD device state from persisted settings and real audio
-/// availability. Effects never enter this mapping, and camera is kept
-/// disabled always: no camera devices, no selected camera, no camera on.
+/// Build the HUD device state from persisted settings, real audio
+/// availability, and the authorized-only camera catalog. A new session always
+/// starts with camera activation off while remembering the selected device.
 pub(crate) fn devices_from_settings(
     settings: &HudSettings,
     availability: &HudAvailability,
+    camera_catalog: &HudCameraCatalog,
 ) -> HudDevices {
     let microphone = settings.microphone.clone();
     HudDevices {
@@ -109,9 +116,10 @@ pub(crate) fn devices_from_settings(
         microphone_on: microphone != RECORD_MICROPHONE_NONE,
         system_audio: settings.system_audio && availability.system_audio_available,
         system_audio_available: availability.system_audio_available,
-        cameras: Vec::new(),
-        camera: CAMERA_NONE.to_owned(),
+        cameras: camera_catalog.cameras.clone(),
+        camera_labels: camera_catalog.labels.clone(),
+        camera: resolve_camera_choice(&settings.camera, camera_catalog),
         camera_on: false,
-        camera_available: false,
+        camera_available: camera_catalog.available,
     }
 }

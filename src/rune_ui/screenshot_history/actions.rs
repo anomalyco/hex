@@ -164,31 +164,19 @@ impl Action {
 
 impl Panel {
     pub(super) fn dispatch(&mut self, action: Action) {
-        if self.busy || self.saving.is_some() || self.menu.is_some() {
+        if self.blocked() {
             return;
         }
         let Some(shot) = self.selected().cloned() else {
             return;
         };
         let target = shot.identity();
-        let remove = matches!(&action, Action::Remove);
-        if remove {
-            if self.confirm.as_ref() != Some(&target) {
-                return;
-            }
-        } else if self.confirm.is_some() {
-            return;
-        }
         let compatible = match &action {
             Action::Copy | Action::Remove => true,
             Action::Annotate | Action::Pin | Action::Save(_) => !shot.is_recording(),
             Action::EditRecording | Action::Reveal => shot.is_recording(),
         };
-        if !compatible {
-            return;
-        }
-        self.confirm = None;
-        if removal::hidden(&target) {
+        if !compatible || removal::hidden(&target) {
             return;
         }
         self.note = None;
@@ -202,12 +190,7 @@ impl Panel {
     }
 
     pub(super) fn save_as(&mut self) {
-        if !self.open
-            || self.busy
-            || self.confirm.is_some()
-            || self.saving.is_some()
-            || self.menu.is_some()
-        {
+        if self.blocked() {
             return;
         }
         let (Some(shot), Some(handle)) = (self.selected().cloned(), PANEL.get()) else {
@@ -245,7 +228,7 @@ impl Panel {
             target,
             file_dialog::open_over_overlays(dialog, move || {
                 let identity = identity.clone();
-                handle.update(move |s, _| {
+                handle.app.update(move |s, _| {
                     if s.epoch != epoch {
                         return;
                     }
@@ -257,7 +240,7 @@ impl Panel {
                     }
                     let Some(answer) = dialog.poll() else { return };
                     s.saving = None;
-                    handle.request_keys();
+                    handle.window.focus();
                     match answer {
                         Ok(Some(path))
                             if s.selected().is_some_and(|shot| shot.matches(&identity)) =>
@@ -276,7 +259,7 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rune_ui::screenshot_history::model::{CaptureKey, Listing};
+    use crate::rune_ui::screenshot_history::model::{CaptureKey, Command, Listing};
     use std::path::PathBuf;
     use std::sync::mpsc::sync_channel;
 
@@ -314,28 +297,20 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_remove_is_bound_to_the_exact_selected_identity() {
+    fn remove_dispatches_immediately_for_matching_identity_and_blocks_while_busy() {
         let mut s = panel(vec![still(2), still(1)]);
         let (send, receive) = sync_channel(2);
         s.actions = Some(send);
         let target = s.rows[0].identity();
-        let stale = s.rows[1].identity();
+        let missing = still(99).identity();
 
-        s.dispatch(Action::Remove);
+        s.command(&missing, Command::Remove, &mut rune::Tx::default());
         assert!(receive.try_recv().is_err());
-        assert!(s.confirm.is_none() && !s.busy);
-
-        s.confirm = Some(stale);
-        s.dispatch(Action::Remove);
-        assert!(receive.try_recv().is_err());
-        assert_eq!(s.confirm.as_ref(), Some(&s.rows[1].identity()));
         assert!(!s.busy);
 
-        s.confirm = Some(target.clone());
         let shot = s.rows[0].clone();
-        s.dispatch(Action::Remove);
+        s.command(&target, Command::Remove, &mut rune::Tx::default());
         assert_eq!(receive.try_recv().unwrap(), (shot, Action::Remove));
-        assert!(s.confirm.is_none());
         assert!(s.busy);
 
         s.dispatch(Action::Copy);
@@ -389,7 +364,7 @@ mod tests {
         stills.save_as();
         assert!(stills.saving.is_none());
         stills.busy = false;
-        stills.confirm = Some(stills.rows[0].identity());
+        stills.menu = Some(CaptureKey::Screenshot(1));
         stills.save_as();
         assert!(stills.saving.is_none());
     }

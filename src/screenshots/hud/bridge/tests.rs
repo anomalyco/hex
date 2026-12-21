@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
-use super::super::state::{HudAvailability, HudPreference};
+use super::super::state::{HudAvailability, HudCameraCatalog, HudPreference};
 use super::effects::{ShiftArm, ShiftState};
 use super::environment::{
     LoadedEnvironment, audio_availability, canonical_pointer_target, convert_windows,
     initial_selection, ready_selection, target_is_ready,
 };
-use super::runner::{DeferredStartState, deferred_start_state};
+use super::runner::{DeferredStartState, deferred_start_state, start_ready};
 use super::settings::{apply_preference, hud_settings_from_settings};
 use super::transport::{self, PendingRequest};
 use crate::app_settings::{
@@ -14,7 +14,8 @@ use crate::app_settings::{
 };
 use crate::capture_host::CaptureTarget;
 use crate::rune_ui::capture_capsule::hud::contract::{
-    HudCommand, HudCommandBody, HudDisplay, HudOption, HudPhase, HudSelection, HudSnapshot,
+    HudCameraFrame, HudCommand, HudCommandBody, HudDisplay, HudOption, HudPhase, HudSelection,
+    HudSnapshot,
 };
 use scrawl_capture::model::{CaptureMode, TargetFrame, TargetInfo};
 use scrawl_capture::screens::Screen;
@@ -48,7 +49,7 @@ fn target(id: u32, frame: [f64; 4], app: &str, title: &str) -> TargetInfo {
 }
 
 #[test]
-fn screenshot_settings_map_to_hud_settings_without_any_camera_preference() {
+fn screenshot_settings_map_to_hud_settings_including_camera_preferences() {
     let mut settings = ScreenshotSettings::default();
     settings.show_clicks = false;
     settings.show_shortcuts = true;
@@ -60,6 +61,8 @@ fn screenshot_settings_map_to_hud_settings_without_any_camera_preference() {
     settings.quality = RecordingQuality::Low;
     settings.record_microphone = "USB Mic".into();
     settings.record_system_audio = true;
+    settings.record_camera = "camera-id".into();
+    settings.record_camera_frame = "portrait".into();
 
     let hud = hud_settings_from_settings(&settings);
     assert!(!hud.show_clicks);
@@ -72,10 +75,12 @@ fn screenshot_settings_map_to_hud_settings_without_any_camera_preference() {
     assert_eq!(hud.options.quality, RecordingQuality::Low);
     assert_eq!(hud.microphone, "USB Mic");
     assert!(hud.system_audio);
+    assert_eq!(hud.camera, "camera-id");
+    assert_eq!(hud.camera_frame, HudCameraFrame::Portrait);
 }
 
 #[test]
-fn preferences_persist_visibility_and_existing_choices_but_ignore_camera_frame() {
+fn preferences_persist_visibility_choices_camera_device_and_frame() {
     let mut settings = ScreenshotSettings::default();
     for preference in [
         HudPreference::ShowClicks(false),
@@ -83,14 +88,13 @@ fn preferences_persist_visibility_and_existing_choices_but_ignore_camera_frame()
         HudPreference::RecordKind(RecordKind::Screen),
         HudPreference::Microphone("Studio Display Microphone".into()),
         HudPreference::SystemAudio(true),
+        HudPreference::Camera("camera-id".into()),
         HudPreference::Video(HudOption::OneX(true)),
         HudPreference::Video(HudOption::MaxResolution(MaxResolution::P720)),
         HudPreference::Video(HudOption::Fps(30)),
         HudPreference::Video(HudOption::Codec(RecordingCodec::Hevc)),
         HudPreference::Video(HudOption::Quality(RecordingQuality::Medium)),
-        HudPreference::Video(HudOption::CameraFrame(
-            crate::rune_ui::capture_capsule::hud::contract::HudCameraFrame::Portrait,
-        )),
+        HudPreference::Video(HudOption::CameraFrame(HudCameraFrame::Portrait)),
     ] {
         apply_preference(&mut settings, &preference);
     }
@@ -99,16 +103,50 @@ fn preferences_persist_visibility_and_existing_choices_but_ignore_camera_frame()
     assert_eq!(settings.record_kind, RecordKind::Screen);
     assert_eq!(settings.record_microphone, "Studio Display Microphone");
     assert!(settings.record_system_audio);
+    assert_eq!(settings.record_camera, "camera-id");
+    assert_eq!(settings.record_camera_frame, "portrait");
     assert!(settings.scale_to_1x);
     assert_eq!(settings.max_resolution, MaxResolution::P720);
     assert_eq!(settings.frame_rate, 30);
     assert_eq!(settings.record_codec, RecordingCodec::Hevc);
     assert_eq!(settings.quality, RecordingQuality::Medium);
-    // Camera frame preference is never persisted (and the field does not
-    // exist in deferred-camera settings).
-    let json = serde_json::to_value(&settings).unwrap();
-    assert!(json.get("record_camera").is_none());
-    assert!(json.get("record_camera_frame").is_none());
+
+    apply_preference(&mut settings, &HudPreference::Camera("none".into()));
+    assert_eq!(settings.record_camera, "default");
+    apply_preference(
+        &mut settings,
+        &HudPreference::Video(HudOption::CameraFrame(HudCameraFrame::Square)),
+    );
+    assert_eq!(settings.record_camera_frame, "square");
+}
+
+#[test]
+fn camera_catalog_normalizes_ids_labels_and_authorized_availability() {
+    let catalog = HudCameraCatalog {
+        cameras: vec![
+            " id-a ".into(),
+            "id-b".into(),
+            "id-a".into(),
+            "default".into(),
+            " ".into(),
+        ],
+        labels: vec![
+            "Built-in".into(),
+            "Studio".into(),
+            "Duplicate".into(),
+            "Default".into(),
+            "Blank".into(),
+        ],
+        available: true,
+        authorized: true,
+    }
+    .normalized();
+    assert_eq!(catalog.cameras, vec!["id-a".to_owned(), "id-b".to_owned()]);
+    assert_eq!(
+        catalog.labels,
+        vec!["Built-in".to_owned(), "Studio".to_owned()]
+    );
+    assert!(catalog.available && catalog.authorized);
 }
 
 #[test]
@@ -175,7 +213,7 @@ fn initial_selection_targets_pointer_display_and_window_under_pointer() {
 }
 
 #[test]
-fn audio_availability_has_no_camera_field_and_normalizes_microphones() {
+fn audio_availability_normalizes_microphones_without_touching_camera_catalog() {
     let availability: HudAvailability =
         audio_availability(vec!["Mic A".into(), " ".into(), "Mic A".into()]);
     assert_eq!(availability.microphones, vec!["Mic A".to_owned()]);
@@ -306,6 +344,17 @@ fn newer_request_supersedes_pending_direct_target() {
 }
 
 #[test]
+fn start_requires_camera_stop_ack_and_overlay_exclusion() {
+    assert!(!start_ready(Some(5), 4, None, Some(42)));
+    assert!(!start_ready(Some(5), 5, None, None));
+    assert!(start_ready(Some(5), 5, None, Some(42)));
+    assert!(!start_ready(None, 0, None, None));
+    assert!(start_ready(None, 0, None, Some(42)));
+    assert!(!start_ready(None, 0, Some(7), Some(42)));
+    assert!(start_ready(None, 0, Some(42), Some(42)));
+}
+
+#[test]
 fn deferred_direct_start_waits_for_exclusion_and_drops_stale_command() {
     let deferred = HudCommand::new(7, 11, 13, HudCommandBody::Finish);
     assert_eq!(
@@ -375,6 +424,123 @@ fn live_escape_routes_only_active_hud_interaction_while_overlay_unfocused() {
     assert!(super::should_route_live_escape(true, false));
     assert!(!super::should_route_live_escape(true, true));
     assert!(!super::should_route_live_escape(false, false));
+}
+
+#[test]
+fn camera_catalog_maps_authorized_only_listing_states() {
+    use scrawl_capture::capture::hud_camera::{
+        CameraAuthorization, CameraDevice, CameraDevices, CameraError, CameraErrorCode,
+    };
+
+    let listing = CameraDevices {
+        authorization: CameraAuthorization::Authorized,
+        devices: vec![
+            CameraDevice {
+                id: "id-a".into(),
+                name: "Built-in".into(),
+                is_default: true,
+            },
+            CameraDevice {
+                id: "id-a".into(),
+                name: "Duplicate".into(),
+                is_default: false,
+            },
+            CameraDevice {
+                id: "id-b".into(),
+                name: "Studio".into(),
+                is_default: false,
+            },
+            CameraDevice {
+                id: " ".into(),
+                name: "Blank".into(),
+                is_default: false,
+            },
+            CameraDevice {
+                id: "id-c".into(),
+                name: " ".into(),
+                is_default: false,
+            },
+        ],
+        default_id: Some("id-a".into()),
+    };
+    let catalog = super::camera::catalog_from_devices(Ok(listing));
+    assert_eq!(catalog.cameras, vec!["id-a".to_owned(), "id-b".to_owned()]);
+    assert_eq!(
+        catalog.labels,
+        vec!["Built-in".to_owned(), "Studio".to_owned()]
+    );
+    assert!(catalog.available);
+    assert!(catalog.authorized);
+
+    let not_determined = super::camera::catalog_from_devices(Ok(CameraDevices {
+        authorization: CameraAuthorization::NotDetermined,
+        devices: Vec::new(),
+        default_id: None,
+    }));
+    assert!(not_determined.available);
+    assert!(!not_determined.authorized);
+    assert!(not_determined.cameras.is_empty());
+
+    let denied = super::camera::catalog_from_devices(Ok(CameraDevices {
+        authorization: CameraAuthorization::Denied,
+        devices: Vec::new(),
+        default_id: None,
+    }));
+    assert!(!denied.available);
+    assert!(!denied.authorized);
+
+    let failed = super::camera::catalog_from_devices(Err(CameraError::new(
+        CameraErrorCode::HelperUnavailable,
+    )));
+    assert!(!failed.available);
+    assert!(!failed.authorized);
+    assert!(failed.cameras.is_empty());
+}
+
+#[test]
+fn latest_camera_frame_is_fenced_by_epoch_and_host_time() {
+    use scrawl_capture::capture::hud_camera::CameraPreviewFrame;
+
+    let frame = |host_ns| CameraPreviewFrame::new(host_ns, 2, 2, vec![1, 2, 3]).unwrap();
+    super::frames::clear_all();
+    let _ = super::frames::take_changed();
+
+    super::frames::publish_camera_frame(10, 2, Some(frame(100)));
+    assert_eq!(super::frames::camera_frame(10, 2).unwrap().host_ns, 100);
+    assert!(super::frames::take_changed());
+    assert!(!super::frames::take_changed());
+
+    super::frames::publish_camera_frame(10, 2, Some(frame(90)));
+    assert_eq!(
+        super::frames::camera_frame(10, 2).unwrap().host_ns,
+        100,
+        "older same-epoch frame is ignored"
+    );
+    super::frames::publish_camera_frame(10, 2, Some(frame(110)));
+    assert_eq!(super::frames::camera_frame(10, 2).unwrap().host_ns, 110);
+
+    super::frames::publish_camera_frame(10, 1, Some(frame(200)));
+    assert!(
+        super::frames::camera_frame(10, 1).is_none(),
+        "stale older generation cannot replace a newer epoch"
+    );
+    assert_eq!(super::frames::camera_frame(10, 2).unwrap().host_ns, 110);
+    super::frames::publish_camera_frame(10, 1, None);
+    assert_eq!(
+        super::frames::camera_frame(10, 2).unwrap().host_ns,
+        110,
+        "stale stop callback cannot clear a newer epoch"
+    );
+
+    super::frames::publish_camera_frame(11, 3, Some(frame(50)));
+    assert!(super::frames::camera_frame(10, 2).is_none());
+    assert_eq!(super::frames::camera_frame(11, 3).unwrap().host_ns, 50);
+    super::frames::publish_camera_frame(10, 2, None);
+    assert!(super::frames::camera_frame(11, 3).is_some());
+    super::frames::publish_camera_frame(11, 3, None);
+    assert!(super::frames::camera_frame(11, 3).is_none());
+    assert!(super::frames::take_changed());
+    super::frames::clear_all();
 }
 
 #[test]

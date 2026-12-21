@@ -126,7 +126,10 @@ fn button<H: LiveHost>(p: Paint, s: &HudSnapshot, control: Control, width: f32) 
         );
     }
     if control == Control::Camera {
-        return target.disabled(true).focusable(false);
+        if !s.devices.camera_available {
+            return target.disabled(true).focusable(false);
+        }
+        target = target.busy(live::camera_pending(s));
     }
     target = target
         .focusable(true)
@@ -185,7 +188,11 @@ fn tools<H: LiveHost>(p: Paint, s: &HudSnapshot) -> El {
     let glyphs = [
         &icons::MIC,
         &icons::SYSTEM_AUDIO,
-        &icons::CAMERA_UNAVAILABLE,
+        if s.devices.camera_available {
+            &icons::CAMERA
+        } else {
+            &icons::CAMERA_UNAVAILABLE
+        },
         &icons::DRAW,
         &icons::DISCARD,
     ];
@@ -197,7 +204,7 @@ fn tools<H: LiveHost>(p: Paint, s: &HudSnapshot) -> El {
         } else {
             p.k.c.icon_muted
         };
-        let opacity = if control == Control::Camera {
+        let opacity = if control == Control::Camera && !s.devices.camera_available {
             0.68
         } else if active == Some(false) && control != Control::Draw {
             0.78

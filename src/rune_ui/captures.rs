@@ -517,8 +517,22 @@ pub(super) fn reveal(ui: &mut Ui, id: u64) {
     }
 }
 
-/// Arms two-step delete confirmation on the first click, and moves entry
-/// `id`'s file or annotation bundle to the Trash on the confirming click.
+/// Whether moving a capture to the Trash asks for a second confirming click.
+/// `screenshots.confirm_delete` only exists in the macOS dev-build Screenshots
+/// lab; stable builds, non-macOS builds, and Annotate-only users cannot reach
+/// that toggle and always require two-step confirmation.
+pub(super) fn confirm_delete(ui: &Ui) -> bool {
+    if crate::dev_build::is_dev_build() && crate::labs::Feature::Screenshots.saved_on(&ui.settings)
+    {
+        ui.settings.screenshots.confirm_delete
+    } else {
+        true
+    }
+}
+
+/// With delete confirmation enabled, arms two-step confirmation on the first
+/// click and moves entry `id`'s file or annotation bundle to the Trash on the
+/// confirming click. Otherwise moves it to the Trash immediately.
 pub(super) fn trash(ui: &mut Ui, id: u64) {
     let Some(at) = ui
         .captures
@@ -536,9 +550,13 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
             Listed::Saved(e) => e.file.clone(),
         },
     );
-    if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
-        ui.captures.confirm_trash = Some(target);
-        return;
+    if confirm_delete(ui) {
+        if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
+            ui.captures.confirm_trash = Some(target);
+            return;
+        }
+    } else {
+        ui.captures.confirm_trash = None;
     }
     let path = match ui.captures.entries.remove(at) {
         Listed::Saved(entry) => entry.file,
@@ -695,6 +713,7 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
             .border(p.hair, c.border_weak),
     );
     let copied = ui.captures.copied == Some(id);
+    let confirm = confirm_delete(ui);
     let actions = vec![
         ld::row_action(
             p,
@@ -718,15 +737,20 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
             p,
             "row-trash",
             ld::TRASH_ICON,
-            tr("Move to Trash"),
+            if confirm {
+                tr("Move to Trash…")
+            } else {
+                tr("Move to Trash")
+            },
             move |ui: &mut Ui, _| trash(ui, id),
         ),
     ];
-    let confirming = ui
-        .captures
-        .confirm_trash
-        .as_ref()
-        .is_some_and(|(armed, _)| *armed == id);
+    let confirming = confirm
+        && ui
+            .captures
+            .confirm_trash
+            .as_ref()
+            .is_some_and(|(armed, _)| *armed == id);
     // The actions keep their room whether or not they show, so a long title
     // trims before them rather than running under them; a confirmation's two
     // actions keep the three's room, so the title holds still.
@@ -858,21 +882,70 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_capture_always_requires_confirmation() {
+    fn deleting_a_capture_only_requires_confirmation_when_enabled() {
         let mut ui = super::super::scenes::portal_fixture();
         ui.captures = CapturesPane::fixture();
+        assert!(!ui.settings.labs.screenshots, "lab off by default");
+        assert!(!ui.settings.screenshots.confirm_delete, "off by default");
+
+        // 1. Screenshots lab off: always requires two-step confirmation even
+        // when `confirm_delete` is false.
+        assert!(confirm_delete(&ui));
         let before = ui.captures.entries.len();
         let id = ui.captures.entries[0].id();
-
-        // First click arms confirmation and keeps the row.
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before);
         assert_eq!(
             ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
             Some(id)
         );
+        trash(&mut ui, id);
+        assert_eq!(ui.captures.entries.len(), before - 1);
+        assert!(ui.captures.confirm_trash.is_none());
 
-        // Second click on the same row removes it and disarms.
+        // Stable builds cannot reach the dev-only toggle, so they always
+        // require confirmation even when `labs.screenshots` is set.
+        ui.settings.labs.screenshots = true;
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert!(confirm_delete(&ui));
+        }
+
+        // 2. Screenshots lab on + `confirm_delete` off: deletes immediately on
+        // first click on macOS dev builds where the lab is active; non-macOS
+        // builds keep confirmation because the lab does not ship there.
+        let before = ui.captures.entries.len();
+        let id = ui.captures.entries[0].id();
+        if cfg!(target_os = "macos") {
+            assert!(!confirm_delete(&ui));
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before - 1);
+            assert!(ui.captures.confirm_trash.is_none());
+        } else {
+            assert!(confirm_delete(&ui));
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before);
+            assert_eq!(
+                ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
+                Some(id)
+            );
+            trash(&mut ui, id);
+            assert_eq!(ui.captures.entries.len(), before - 1);
+            assert!(ui.captures.confirm_trash.is_none());
+        }
+
+        // 3. Screenshots lab on + `confirm_delete` on: first click arms and
+        // keeps the row; second click removes it and disarms.
+        ui.settings.screenshots.confirm_delete = true;
+        assert!(confirm_delete(&ui));
+        let before = ui.captures.entries.len();
+        let id = ui.captures.entries[0].id();
+        trash(&mut ui, id);
+        assert_eq!(ui.captures.entries.len(), before);
+        assert_eq!(
+            ui.captures.confirm_trash.as_ref().map(|(a, _)| *a),
+            Some(id)
+        );
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before - 1);
         assert!(ui.captures.confirm_trash.is_none());

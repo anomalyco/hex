@@ -1,11 +1,11 @@
-//! Settings mapping for the production HUD bridge. Camera preferences and
-//! camera-frame choices are deferred and deliberately absent: the bridge
-//! never reads or writes them.
+//! Settings mapping for the production HUD bridge. Camera selection and frame
+//! preferences persist through Screenshots' `record_camera` and
+//! `record_camera_frame` keys; camera activation never persists.
 
 use crate::app_settings::ScreenshotSettings;
 use crate::rune_ui::capture_capsule::hud::contract::HudOption;
 
-use super::super::settings::HudSettings;
+use super::super::settings::{HudSettings, normalize_camera_frame, normalize_camera_setting};
 use super::super::state::HudPreference;
 
 pub(super) fn hud_settings_from_settings(settings: &ScreenshotSettings) -> HudSettings {
@@ -18,6 +18,8 @@ pub(super) fn hud_settings_from_settings(settings: &ScreenshotSettings) -> HudSe
         ),
         microphone: settings.record_microphone.clone(),
         system_audio: settings.record_system_audio,
+        camera: normalize_camera_setting(&settings.record_camera),
+        camera_frame: normalize_camera_frame(&settings.record_camera_frame),
     }
 }
 
@@ -28,14 +30,19 @@ pub(super) fn apply_preference(settings: &mut ScreenshotSettings, preference: &H
         HudPreference::ShowShortcuts(on) => settings.show_shortcuts = *on,
         HudPreference::Microphone(id) => settings.record_microphone = id.clone(),
         HudPreference::SystemAudio(on) => settings.record_system_audio = *on,
+        HudPreference::Camera(id) => {
+            settings.record_camera = normalize_camera_setting(id);
+        }
         HudPreference::Video(option) => match option {
             HudOption::OneX(on) => settings.scale_to_1x = *on,
             HudOption::MaxResolution(size) => settings.max_resolution = *size,
             HudOption::Fps(fps) => settings.frame_rate = *fps,
             HudOption::Codec(codec) => settings.record_codec = *codec,
             HudOption::Quality(quality) => settings.quality = *quality,
-            // Camera is deferred: never persist a camera frame preference.
-            HudOption::CameraFrame(_) => {}
+            HudOption::CameraFrame(frame) => {
+                settings.record_camera_frame =
+                    crate::app_settings::normalize_record_camera_frame(frame.id());
+            }
         },
     }
 }
@@ -44,9 +51,6 @@ pub(super) fn apply_preference(settings: &mut ScreenshotSettings, preference: &H
 /// screenshot-choice saver (queue choice for `screenshot_settings`, then save
 /// in order on its single worker).
 pub(super) fn persist(preference: HudPreference) {
-    if matches!(&preference, HudPreference::Video(HudOption::CameraFrame(_))) {
-        return;
-    }
     crate::rune_ui::capture_capsule::toolbar::remember("recording HUD", move |settings| {
         apply_preference(settings, &preference);
     });
