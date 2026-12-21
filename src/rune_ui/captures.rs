@@ -12,18 +12,24 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rune::{Align, Cursor, El, Icon, TextEdit, col, el, row, text};
+#[cfg(not(target_os = "macos"))]
+use rune::{Align, Cursor, col, el, row, text};
+use rune::{El, Icon, TextEdit};
+#[cfg(not(target_os = "macos"))]
 use rune_kit::TextInput;
 
 use super::Ui;
 use super::controls::Paint;
 use super::list_detail as ld;
-use crate::desktop::i18n::{event_age, tr};
+#[cfg(not(target_os = "macos"))]
+use crate::desktop::i18n::event_age;
+use crate::desktop::i18n::tr;
 use crate::history::annotations::{self, Annotation};
 #[cfg(any(target_os = "macos", test))]
 use crate::history::captures::CaptureWord;
 use crate::history::captures::{self, CaptureEntry, CaptureKind};
 
+#[cfg(not(target_os = "macos"))]
 pub(super) static CAPTURES_ICON: Icon = Icon {
     name: "hex-captures",
     view: 24.0,
@@ -32,8 +38,10 @@ pub(super) static CAPTURES_ICON: Icon = Icon {
 pub(super) static FINDER_ICON: &Icon = &rune_theme_opencode::icons::FOLDER;
 
 /// A row's thumbnail, the shape of a display.
+#[cfg(not(target_os = "macos"))]
 const THUMB: (f32, f32) = (72.0, 45.0);
 /// How far the list fades as rows slide under the pane header.
+#[cfg(not(target_os = "macos"))]
 const FADE: (f32, f32) = (18.0, 28.0);
 /// The most thumbnails kept decoded.
 const MAX_THUMBS: usize = 240;
@@ -48,6 +56,7 @@ struct ThumbCache {
 }
 
 impl ThumbCache {
+    #[cfg(not(target_os = "macos"))]
     fn get(&mut self, id: u64) -> Option<&rune::Image> {
         let slot = self.entries.get_mut(&id)?;
         self.clock = self.clock.wrapping_add(1);
@@ -212,6 +221,7 @@ impl CapturesPane {
 
     /// Entry `id`'s thumbnail, asked for the first time it shows; none
     /// while it decodes or when it has none.
+    #[cfg(not(target_os = "macos"))]
     fn thumbnail(&self, entry: &Listed) -> Option<rune::Pixels> {
         let id = entry.id();
         let mut thumbs = self.thumbs.borrow_mut();
@@ -571,6 +581,7 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
 /// The list's search, at the pane header's end as Labs' is: a pane that is
 /// one full-width list searches from its header. None while there is
 /// nothing to search.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
     let pane = &ui.captures;
     if pane.entries.is_empty() && pane.searched.trim().is_empty() {
@@ -578,11 +589,13 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
     }
     Some(
         TextInput::new(&pane.search)
-            .placeholder(if ui.settings.labs.screenshots {
-                tr("Search captures")
-            } else {
-                tr("Search annotations")
-            })
+            .placeholder(
+                if ui.settings.labs.screenshots || ui.settings.screen_recording_on() {
+                    tr("Search captures")
+                } else {
+                    tr("Search annotations")
+                },
+            )
             .width(Some(SEARCH_WIDTH))
             .leading_icon(p.k.glyph.search)
             .on_edit(|ui: &mut Ui| &mut ui.captures.search)
@@ -594,12 +607,14 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
 }
 
 /// As wide as Labs' search.
+#[cfg(not(target_os = "macos"))]
 const SEARCH_WIDTH: f32 = 220.0;
 
 /// The list, or the empty state.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
     let pane = &ui.captures;
-    let screenshots = ui.settings.labs.screenshots;
+    let screenshots = ui.settings.labs.screenshots || ui.settings.screen_recording_on();
     let searching = !pane.searched.trim().is_empty();
     if pane.entries.is_empty() && !searching {
         let (icon, title, detail) = if screenshots {
@@ -690,6 +705,7 @@ pub(super) fn copy_action(ui: &Ui, p: Paint, id: u64, in_row: bool) -> El {
 /// One capture: its thumbnail, its words (or file name) over its kind and
 /// length, and its time, which Copy, Show in Finder, and Move to Trash take
 /// the place of on hover.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
     let c = &p.k.c;
     let id = entry.id();
@@ -951,6 +967,7 @@ mod tests {
         assert!(ui.captures.confirm_trash.is_none());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn thumb_cache_evicts_least_recently_used_without_clearing_map() {
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
@@ -967,7 +984,7 @@ mod tests {
         assert!(thumbs.get(MAX_THUMBS as u64).is_some());
     }
 
-    #[cfg(hex_capture)]
+    #[cfg(all(hex_capture, not(target_os = "macos")))]
     #[test]
     fn large_captures_list_virtualizes_rows_outside_viewport() {
         use crate::rune_ui::{Pane, offscreen, scenes::portal_fixture, view};
@@ -995,7 +1012,7 @@ mod tests {
             })
             .collect();
         ui.captures = pane;
-        ui.pane = Pane::Annotate;
+        ui.pane = Pane::Capture;
 
         let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
         let mut rt = offscreen::runtime(ui, view, (980.0, 760.0), Env::new(true, 2.0), text);

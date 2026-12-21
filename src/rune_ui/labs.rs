@@ -45,7 +45,7 @@ pub(super) static LABS_ICON: Icon = Icon {
     body: r#"<path d="M6.25 2.5h3.5M6.75 2.5v4L3.2 12.3a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9.25 6.5v-4M4.8 10h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// Screenshots shares Annotate's slot in the combined Capture pane.
+/// Capture holds screenshots, recording, and Annotate in one pane.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let mut panes = vec![Pane::General];
     if super::shortcuts::available(ui) {
@@ -59,7 +59,7 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let optional = [
         Pane::Meetings,
         #[cfg(hex_capture)]
-        Pane::Annotate,
+        Pane::Capture,
         Pane::VoiceFilter,
     ];
     panes.extend(optional.into_iter().filter(|pane| pane.shown(ui)));
@@ -879,7 +879,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {
-                rows.push(row(Feature::AnnotateReplay, Some(Pane::Annotate.icon())));
+                rows.push(row(
+                    Feature::AnnotateReplay,
+                    Some(&super::sidebar::SCRAWL_ICON),
+                ));
             }
             // Hex's session tap hands a finished capsule the capture shortcut.
             #[cfg(hex_capture)]
@@ -1090,16 +1093,16 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
         rows.push(row(
             Feature::AnnotateLastSession,
-            Some(Pane::Annotate.icon()),
+            Some(&super::sidebar::SCRAWL_ICON),
         ));
         rows.push(row(
             Feature::AnnotateRepeatSend,
-            Some(Pane::Annotate.icon()),
+            Some(&super::sidebar::SCRAWL_ICON),
         ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
-            icon: Pane::Annotate.icon(),
+            icon: &super::sidebar::SCRAWL_ICON,
             title: tr("Annotate"),
             about: if locked {
                 super::managed_note().into()

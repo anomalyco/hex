@@ -426,6 +426,8 @@ fn deliver_with_mux(
         }
         return report;
     };
+    #[cfg(not(target_os = "macos"))]
+    remember_recording(&movie_final, &manifest);
     report.movie = Some(movie_final);
     report.audio = audio_final;
     report.saved = true;
@@ -464,6 +466,60 @@ fn deliver_with_mux(
         }
     }
     report
+}
+
+/// Remembers an exported portable recording in the shared capture history so
+/// Capture › Captures lists it. Never fails the export: history writes log
+/// their own failures, and tests stay out of the real user data folder.
+#[cfg(not(target_os = "macos"))]
+fn remember_recording(movie: &Path, manifest: &scrawl_capture::model::ScrawlBundle) {
+    if cfg!(test) {
+        return;
+    }
+    let frame = manifest.target.frame;
+    let scale = frame.scale.max(0.0);
+    let width = (frame.width.max(0.0) * scale).round();
+    let height = (frame.height.max(0.0) * scale).round();
+    let size = if width > 0.0
+        && height > 0.0
+        && width <= f64::from(u32::MAX)
+        && height <= f64::from(u32::MAX)
+    {
+        [width as u32, height as u32]
+    } else {
+        [0, 0]
+    };
+    crate::history::captures::record(crate::history::captures::CaptureDraft {
+        kind: crate::history::captures::CaptureKind::Recording,
+        file: movie.to_path_buf(),
+        size,
+        duration_ms: manifest.duration_ms,
+        words: String::new(),
+        timed: Vec::new(),
+        thumbnail_png: placeholder_thumbnail_png(),
+    });
+}
+
+/// A valid transparent 1 px PNG so the shared capture thumbnail decoder
+/// accepts the history entry and falls back to its empty thumbnail tile.
+#[cfg(not(target_os = "macos"))]
+fn placeholder_thumbnail_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if encode_placeholder_png(&mut bytes).is_err() {
+        bytes.clear();
+    }
+    bytes
+}
+
+#[cfg(not(target_os = "macos"))]
+fn encode_placeholder_png(bytes: &mut Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut encoder = png::Encoder::new(bytes, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[0, 0, 0, 0])?;
+    writer.finish()?;
+    Ok(())
 }
 
 /// Resolves a bundle-relative asset without following symlinks or escaping

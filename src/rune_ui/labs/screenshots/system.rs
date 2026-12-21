@@ -21,7 +21,7 @@ pub(super) struct State {
 fn available(ui: &Ui) -> bool {
     crate::dev_build::is_dev_build()
         && ui.settings.labs.screenshots
-        && ui.pane == Pane::Screenshots
+        && ui.pane == Pane::Capture
         && !ui.labs_open
 }
 
@@ -197,6 +197,7 @@ mod tests {
     #[test]
     fn review_and_confirm_are_inert_in_fixtures() {
         let mut rt = screenshots_pane_runtime();
+        tap(&mut rt, "capture-direct-shortcuts-fold");
         let before = rt.state.settings.clone();
         let saved = rt.state.saved;
         assert_eq!(
@@ -225,6 +226,7 @@ mod tests {
     #[test]
     fn backup_survives_reopening_the_lab_and_a_failed_restore() {
         let mut rt = screenshots_pane_runtime();
+        tap(&mut rt, "capture-direct-shortcuts-fold");
         let before = rt.state.settings.clone();
         rt.update(|ui, _| {
             ui.settings.labs.screenshots = false;

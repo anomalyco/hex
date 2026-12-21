@@ -229,7 +229,7 @@ fn walkthrough(recover: bool) {
     );
     settle(&mut rt);
     assert!(rt.find("nav-history").is_some());
-    assert!(rt.find("nav-captures").is_none());
+    assert!(rt.find("nav-capture").is_none());
     assert_eq!(
         rows(&rt.state)[usize::from(recover)].kind(),
         Filter::Annotations

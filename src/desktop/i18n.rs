@@ -18,6 +18,7 @@ mod airpods_stereo;
 mod backup_microphone;
 mod bluetooth_warm;
 mod calls;
+mod capture_unification;
 mod chinese_output;
 mod classic_indicator;
 mod cleanup;
@@ -384,6 +385,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         recording_editor::TRANSLATIONS,
         screenshots::TRANSLATIONS,
         stills::TRANSLATIONS,
+        capture_unification::TRANSLATIONS,
         unified_capture::TRANSLATIONS,
         routing::TRANSLATIONS,
         chinese_output::TRANSLATIONS,
@@ -839,6 +841,18 @@ mod tests {
         include_str!("../rune_ui/platform_settings.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/scrawl.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/mod.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/shortcuts.rs"),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        include_str!("../rune_ui/capture/screenshots.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/recording.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/after_capture.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/annotate.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/mod.rs"),
         #[cfg(hex_capture)]

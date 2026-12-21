@@ -2993,7 +2993,7 @@ fn labs_lists_every_toggle_off_by_default() {
         "Meetings left the sidebar"
     );
     for hidden in [
-        "nav-annotate",
+        "nav-capture",
         "nav-voice-filter",
         "nav-hud-lab",
         "nav-activity",
