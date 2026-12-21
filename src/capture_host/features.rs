@@ -55,9 +55,10 @@ impl CaptureHost {
             return;
         }
         self.features = features;
+        let hud_active = self.hud_recording_active();
         let authorized = self.active.as_ref().is_some_and(|active| {
             if active.clip {
-                features.recording
+                features.recording || hud_active
             } else {
                 features.annotate
             }

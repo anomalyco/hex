@@ -10,14 +10,20 @@
 //! and live or finishing bundles are protected from it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) mod sources;
-pub(crate) use sources::{SourceKind, Sources, lookup};
+pub(crate) use sources::{
+    MovieSources, SourceKind, Sources, ValidatedEffects, ValidatedVisuals, VisualKind,
+    VisualSourceFile, VisualSources, lookup,
+};
 
 use super::after_capture::{self, MoviePlan, MoviePoster, MovieWrite};
+use super::save;
 use crate::capture_host::staging;
 use crate::rune_ui::screenshot_thumbnail::Taken;
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
+use scrawl_capture::hud_fx::{Timeline, Visibility};
 
 /// Startup cleanup hook for `screenshots.rs` (next to
 /// `artifact::reconcile_startup()`): bounds abandoned failed recording
@@ -61,6 +67,125 @@ fn final_file_bytes(path: &Path) -> Option<u64> {
     metadata.is_file().then_some(metadata.len())
 }
 
+/// The clean staging bundle keeps the clean movie, an optional separate camera
+/// track, and sanitized effects on the host clock. Its timeline stays in
+/// `effects.json`; Clean and Effects sit at zero on the clean-movie clock.
+///
+/// Legacy bundles without `effects.json`, and valid timelines with no visual
+/// events, return no visual sources and no bake plan: no clean copies are
+/// retained for them. A present but invalid timeline is an error, never a
+/// silent fallback.
+fn visuals_from_bundle(
+    bundle: &Path,
+) -> anyhow::Result<(VisualSources, Option<ValidatedVisuals>, Option<u64>)> {
+    let effects = bundle.join("effects.json");
+    match std::fs::symlink_metadata(&effects) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(anyhow::anyhow!("recording effects timeline is invalid"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((VisualSources::default(), None, None));
+        }
+        Err(_) => {
+            return Err(anyhow::anyhow!("recording effects timeline is unavailable"));
+        }
+    }
+    let mut files = Vec::new();
+    let clean = bundle.join("recording.mp4");
+    if is_regular_file(&clean) {
+        files.push(VisualSourceFile {
+            file: clean,
+            kind: VisualKind::Clean,
+            offset_ms: 0,
+        });
+    }
+    let camera = bundle.join("camera.mov");
+    if is_regular_file(&camera) {
+        files.push(VisualSourceFile {
+            file: camera,
+            kind: VisualKind::Camera,
+            offset_ms: 0,
+        });
+    }
+    files.push(VisualSourceFile {
+        file: effects,
+        kind: VisualKind::Effects,
+        offset_ms: 0,
+    });
+    let candidates = VisualSources::from_files(files);
+    let validated: Option<ValidatedEffects> = candidates.validated()?;
+    let Some(validated) = validated else {
+        return Ok((VisualSources::default(), None, None));
+    };
+    let clean_start_ns = Some(validated.clean_start_ns);
+    let Some(validated) = validated.visuals else {
+        return Ok((VisualSources::default(), None, clean_start_ns));
+    };
+    let mut kept = vec![VisualSourceFile {
+        file: validated.clean.clone(),
+        kind: VisualKind::Clean,
+        offset_ms: 0,
+    }];
+    if validated.camera.is_some() {
+        let camera = validated
+            .camera
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("recording camera source is unavailable"))?;
+        let offset_ms = validated
+            .camera_offset_ms()
+            .ok_or_else(|| anyhow::anyhow!("recording camera source is unavailable"))?;
+        kept.push(VisualSourceFile {
+            file: camera.clone(),
+            kind: VisualKind::Camera,
+            offset_ms,
+        });
+    }
+    kept.push(VisualSourceFile {
+        file: validated.effects.clone(),
+        kind: VisualKind::Effects,
+        offset_ms: 0,
+    });
+    Ok((
+        VisualSources::from_files(kept),
+        Some(validated),
+        clean_start_ns,
+    ))
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn is_hud_bundle(bundle: &Path) -> bool {
+    std::fs::symlink_metadata(bundle.join("effects.json")).is_ok()
+        || std::fs::symlink_metadata(bundle.join("hud_audio.json")).is_ok()
+}
+
+fn prepare_visuals(
+    bundle: &Path,
+    on_error: impl FnOnce(),
+) -> anyhow::Result<(VisualSources, Option<ValidatedVisuals>, Option<u64>)> {
+    match visuals_from_bundle(bundle) {
+        Ok(prepared) => Ok(prepared),
+        Err(error) => {
+            tracing::warn!(
+                code = "recording_visual_sources_invalid",
+                "could not validate recording visual sources"
+            );
+            on_error();
+            Err(error)
+        }
+    }
+}
+
+fn show_finish_failure_notice() {
+    crate::rune_ui::live_text::show_notice(
+        crate::desktop::i18n::tr("Could not finish the recording").to_owned(),
+        std::time::Duration::from_millis(950),
+    );
+}
+
 fn show(bundle: &Path) -> anyhow::Result<()> {
     use scrawl_capture::helper::{self, FrameTimes};
     let (recorded, words) = clip::recorded(bundle)?;
@@ -70,18 +195,38 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(plan.any_action(), "no recording output is enabled");
     let save_requested = plan.save;
     let in_staging = staging::is_clip_staging(bundle);
-    let sound = sources::from_bundle(bundle);
-    let source_inputs = sources::enabled().then(|| sound.clone());
+    let hud_recording = is_hud_bundle(bundle);
+    let (visuals, bake, clean_start_ns) = prepare_visuals(bundle, || {
+        if hud_recording {
+            show_finish_failure_notice();
+        }
+    })?;
+    let sound = sources::from_bundle(bundle, clean_start_ns);
+    let source_inputs = if sources::enabled() {
+        MovieSources {
+            audio: sound.clone(),
+            visuals,
+            notify_failure: hud_recording,
+        }
+    } else {
+        MovieSources {
+            notify_failure: hud_recording,
+            ..MovieSources::default()
+        }
+    };
     // Read the recorded area before possibly cleaning up the staging bundle.
     let (display_id, screen, capture) = recorded_area(bundle);
     let runtime = after_capture::system_runtime()?;
+    // Bake captured visual effects from the clean staging movie before the
+    // single audio mux. A bake or validation failure returns an error so the
+    // delivery hook reports it and staging stays recoverable.
     let report = after_capture::deliver_movie(
         &runtime,
         plan,
         &folder,
         words.clone(),
         source_inputs,
-        |path| write_movie(&recorded, &sound, path),
+        |path| write_movie(&recorded, &sound, bake.as_ref(), path),
         |path| {
             let probe = helper::probe(path)?;
             let duration_ms = probe.duration_ms;
@@ -218,25 +363,78 @@ fn recorded_area(bundle: &Path) -> (Option<u32>, (f32, f32), Option<[f32; 4]>) {
     }
 }
 
-/// Writes the movie into a reserved private path, mixing `sound` when it
-/// has audio. A mix that fails falls back to the silent copy and reports
-/// `mux_failed` so the delivery runner can sound the error tone while still
-/// delivering the silent movie.
+/// Writes the movie into a reserved private path, baking validated visual
+/// layers first when present, then mixing `sound` once. A mix failure falls
+/// back to the baked silent movie and reports `mux_failed` so the delivery
+/// runner can sound the error tone while still delivering the silent movie.
+/// A bake failure is never replaced by an unbaked copy.
 fn write_movie(
     movie: &Path,
     sound: &[sources::SourceFile],
+    bake: Option<&ValidatedVisuals>,
     path: &Path,
 ) -> anyhow::Result<MovieWrite> {
+    write_movie_with(
+        movie,
+        sound,
+        bake,
+        path,
+        |clean, camera, timeline, visibility, output| {
+            scrawl_capture::hud_fx::bake(clean, camera, timeline, visibility, output)
+        },
+        |source, audio, output| {
+            let audio: Vec<_> = audio
+                .iter()
+                .map(|audio| scrawl_capture::helper::MuxAudio {
+                    file: &audio.file,
+                    offset_ms: audio.offset_ms,
+                })
+                .collect();
+            scrawl_capture::helper::mux(source, &audio, output)
+        },
+    )
+}
+
+fn write_movie_with(
+    movie: &Path,
+    sound: &[sources::SourceFile],
+    bake: Option<&ValidatedVisuals>,
+    path: &Path,
+    bake_video: impl FnOnce(&Path, Option<&Path>, &Timeline, Visibility, &Path) -> anyhow::Result<()>,
+    mux_audio: impl FnOnce(&Path, &[sources::SourceFile], &Path) -> anyhow::Result<()>,
+) -> anyhow::Result<MovieWrite> {
+    let (scratch, baked) = match bake {
+        Some(validated) => {
+            let (scratch, baked) = new_bake_scratch(path)?;
+            if let Err(error) = bake_video(
+                &validated.clean,
+                validated.camera.as_deref(),
+                &validated.timeline,
+                validated.visibility,
+                &baked,
+            ) {
+                tracing::warn!(
+                    code = "recording_bake_failed",
+                    "could not bake recording effects"
+                );
+                return Err(error);
+            }
+            if !is_regular_file(&baked) {
+                tracing::warn!(
+                    code = "recording_bake_failed",
+                    "could not bake recording effects"
+                );
+                anyhow::bail!("recording compositor output is missing");
+            }
+            save::restrict_to_owner(&baked)?;
+            (Some(scratch), Some(baked))
+        }
+        None => (None, None),
+    };
+    let source = baked.as_deref().unwrap_or(movie);
     let mut mux_failed = false;
     if !sound.is_empty() {
-        let audio: Vec<_> = sound
-            .iter()
-            .map(|sound| scrawl_capture::helper::MuxAudio {
-                file: &sound.file,
-                offset_ms: sound.offset_ms,
-            })
-            .collect();
-        match scrawl_capture::helper::mux(movie, &audio, path) {
+        match mux_audio(source, sound, path) {
             Ok(()) => return Ok(MovieWrite { mux_failed: false }),
             Err(_) => {
                 tracing::warn!(
@@ -248,8 +446,61 @@ fn write_movie(
             }
         }
     }
-    std::fs::copy(movie, path)?;
+    std::fs::copy(source, path)?;
+    drop(scratch);
     Ok(MovieWrite { mux_failed })
+}
+
+struct BakeScratch(PathBuf);
+
+impl Drop for BakeScratch {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                code = "recording_bake_scratch_cleanup_failed",
+                "could not remove recording compositor scratch"
+            );
+        }
+    }
+}
+
+fn new_bake_scratch(next_to: &Path) -> anyhow::Result<(BakeScratch, PathBuf)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = next_to
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("recording backing has no folder"))?;
+    for _ in 0..64 {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = parent.join(format!(".hud-fx-bake-{}-{serial}", std::process::id()));
+        match create_private_bake_dir(&dir) {
+            Ok(()) => return Ok((BakeScratch(dir.clone()), dir.join("baked.mp4"))),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("could not create recording compositor scratch")
+}
+
+fn create_private_bake_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)?;
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)) {
+            let _ = std::fs::remove_dir(path);
+            return Err(error);
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
 }
 
 #[cfg(test)]
@@ -275,7 +526,7 @@ mod tests {
         let source = root.join("recorded.mp4");
         std::fs::write(&source, b"movie").unwrap();
         let private = root.join("private.mp4");
-        let write = write_movie(&source, &[], &private).unwrap();
+        let write = write_movie(&source, &[], None, &private).unwrap();
         assert!(!write.mux_failed);
         assert_eq!(std::fs::read(&private).unwrap(), b"movie");
         let first = crate::screenshots::save::copy_recording(&folder, &private).unwrap();
@@ -302,6 +553,105 @@ mod tests {
             writer.write_sample(*sample).unwrap();
         }
         writer.finalize().unwrap();
+    }
+
+    fn stereo_wav(path: &Path, samples: &[i16]) {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for sample in samples {
+            writer.write_sample(*sample).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn fx_timeline(
+        clean_start_ns: u64,
+        clicks: bool,
+        keys: bool,
+        strokes: bool,
+        camera: Option<scrawl_capture::hud_fx::CameraTrack>,
+    ) -> Timeline {
+        use scrawl_capture::hud_fx::{
+            CameraFrame, ClickEvent, Codec, Effects, KeyEvent, Rgb, Shortcut, ShortcutKey,
+            StrokeEvent, TIMELINE_VERSION, Theme, TimelineSpec,
+        };
+        Timeline {
+            version: TIMELINE_VERSION,
+            clean_start_ns,
+            spec: TimelineSpec {
+                width: 320,
+                height: 200,
+                scale: 1.0,
+                fps: 30,
+                codec: Codec::H264,
+                quality: 0.7,
+                camera_frame: CameraFrame::Circle,
+                camera_top_pt: 48.0,
+            },
+            theme: Theme {
+                base: Rgb::new(255, 255, 255),
+                ink: Rgb::new(22, 22, 22),
+                danger: Rgb::new(184, 45, 53),
+                layer: Rgb::new(242, 242, 242),
+            },
+            camera,
+            effects: Effects {
+                clicks: if clicks {
+                    vec![ClickEvent {
+                        x: 80.0,
+                        y: 60.0,
+                        host_ns: clean_start_ns + 10_000,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                keys: if keys {
+                    vec![KeyEvent {
+                        shortcut: Shortcut::special(ShortcutKey::Escape),
+                        host_ns: clean_start_ns + 20_000,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                strokes: if strokes {
+                    vec![StrokeEvent {
+                        points: vec![[20.0, 20.0], [40.0, 40.0]],
+                        host_ns: clean_start_ns + 30_000,
+                        ttl_ms: 0,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            },
+        }
+    }
+
+    fn fx_camera(start_ns: u64) -> scrawl_capture::hud_fx::CameraTrack {
+        use scrawl_capture::hud_fx::{CameraSpan, CameraTrack};
+        CameraTrack {
+            start_ns,
+            spans: vec![CameraSpan {
+                start_ns,
+                end_ns: start_ns + 1_000_000_000,
+            }],
+        }
+    }
+
+    fn visual_bundle_fixture(root: &Path) -> (PathBuf, ValidatedVisuals) {
+        let bundle = root.join("bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let clean = bundle.join("recording.mp4");
+        std::fs::write(&clean, b"clean-video").unwrap();
+        let effects = bundle.join("effects.json");
+        let timeline = fx_timeline(5_000_000_000, true, false, false, None);
+        std::fs::write(&effects, serde_json::to_vec(&timeline).unwrap()).unwrap();
+        let (_, validated, _) = visuals_from_bundle(&bundle).unwrap();
+        (clean, validated.expect("validated visual bundle"))
     }
 
     #[test]
@@ -457,5 +807,563 @@ mod tests {
         );
         std::fs::remove_dir_all(&hex_bundle).unwrap();
         std::fs::remove_dir_all(&bundle).unwrap();
+    }
+
+    #[test]
+    fn hud_audio_sidecar_discovers_mic_and_system_without_duplicates() {
+        use super::sources::{SourceFile, from_bundle_with};
+        let bundle =
+            std::env::temp_dir().join(format!("hex-recording-hud-audio-{}", std::process::id()));
+        let hex_bundle = bundle.with_extension("hexannotation");
+        let _ = std::fs::remove_dir_all(&hex_bundle);
+        std::fs::create_dir_all(&hex_bundle).unwrap();
+        let mut fixture: scrawl_capture::model::ScrawlBundle = serde_json::from_slice(
+            include_bytes!("../../tests/fixtures/annotations/marked-v1.json"),
+        )
+        .unwrap();
+        fixture.audio = None;
+        fixture.video_offset_ms = 142;
+        scrawl_capture::bundle::publish(&hex_bundle, &fixture).unwrap();
+        wav(&hex_bundle.join("mic.wav"), &[0, 40, -40, 0]);
+        stereo_wav(&hex_bundle.join("system.wav"), &[0, 0, 120, -120, 0, 0]);
+        std::fs::write(
+            hex_bundle.join("hud_audio.json"),
+            r#"{"version":1,"anchor_ns":5000000000,"files":[
+                {"name":"mic.wav","kind":"mic","sample_rate":16000,"channels":1,"anchor_ns":5000000000,"frames":4,"duration_ms":0,"gaps_ms":[]},
+                {"name":"system.wav","kind":"system","sample_rate":48000,"channels":2,"anchor_ns":5000000000,"frames":3,"duration_ms":0,"gaps_ms":[]}]}"#,
+        )
+        .unwrap();
+        let expected = vec![
+            SourceFile {
+                file: hex_bundle.join("mic.wav"),
+                kind: SourceKind::Mic,
+                offset_ms: -142,
+            },
+            SourceFile {
+                file: hex_bundle.join("system.wav"),
+                kind: SourceKind::System,
+                offset_ms: -142,
+            },
+        ];
+        assert_eq!(from_bundle_with(&hex_bundle, |_| true), expected);
+        // A manifest audio field plus the sidecar still yields one mic track.
+        fixture.audio = Some("audio.wav".into());
+        scrawl_capture::bundle::publish(&hex_bundle, &fixture).unwrap();
+        wav(&hex_bundle.join("audio.wav"), &[0, 40, -40, 0]);
+        assert_eq!(from_bundle_with(&hex_bundle, |_| true), expected);
+        // Legacy system audio wins over the sidecar/system.wav; the HUD mic
+        // now takes the signed sidecar anchor against capture's video start (0 ms).
+        std::fs::write(
+            hex_bundle.join("capture.json"),
+            r#"{"sources":[{"start_ns":5000000000}],"files":[
+                {"name":"recording.mp4","kind":{"type":"video","source":0},"start_ns":5000000000},
+                {"name":"system.m4a","kind":{"type":"system_audio"},"start_ns":4980000000}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            from_bundle_with(&hex_bundle, |_| true),
+            vec![
+                SourceFile {
+                    file: hex_bundle.join("mic.wav"),
+                    kind: SourceKind::Mic,
+                    offset_ms: 0,
+                },
+                SourceFile {
+                    file: hex_bundle.join("system.m4a"),
+                    kind: SourceKind::System,
+                    offset_ms: -20,
+                },
+            ]
+        );
+        std::fs::remove_dir_all(&hex_bundle).unwrap();
+    }
+
+    #[test]
+    fn hud_audio_tracks_use_signed_host_clock_offsets() {
+        use super::sources::{SourceFile, from_bundle_with, from_bundle_with_clean_start};
+
+        let root =
+            std::env::temp_dir().join(format!("hex-recording-signed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let make_bundle = |name: &str| {
+            let bundle = root.join(format!("{name}.{}", scrawl_capture::bundle::EXTENSION));
+            std::fs::create_dir_all(&bundle).unwrap();
+            wav(&bundle.join("mic.wav"), &[0, 40, -40, 0]);
+            stereo_wav(&bundle.join("system.wav"), &[0, 0, 120, -120, 0, 0]);
+            bundle
+        };
+        let write_sidecar = |bundle: &Path, anchor_ns: u64| {
+            std::fs::write(
+                bundle.join("hud_audio.json"),
+                format!(
+                    r#"{{"version":1,"anchor_ns":{anchor_ns},"files":[
+                    {{"name":"mic.wav","kind":"mic","sample_rate":16000,"channels":1,"anchor_ns":{anchor_ns},"frames":4,"duration_ms":0,"gaps_ms":[]}},
+                    {{"name":"system.wav","kind":"system","sample_rate":48000,"channels":2,"anchor_ns":{anchor_ns},"frames":3,"duration_ms":0,"gaps_ms":[]}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+        let write_annotation = |bundle: &Path, video_offset_ms: u64, audio: Option<&str>| {
+            let mut fixture: scrawl_capture::model::ScrawlBundle = serde_json::from_slice(
+                include_bytes!("../../tests/fixtures/annotations/marked-v1.json"),
+            )
+            .unwrap();
+            fixture.audio = audio.map(str::to_owned);
+            fixture.video_offset_ms = video_offset_ms;
+            scrawl_capture::bundle::publish(bundle, &fixture).unwrap();
+        };
+        let write_timeline = |bundle: &Path, clean_start_ns: u64, events: bool| {
+            let timeline = fx_timeline(clean_start_ns, events, false, false, None);
+            std::fs::write(
+                bundle.join("effects.json"),
+                serde_json::to_vec(&timeline).unwrap(),
+            )
+            .unwrap();
+        };
+        let audio_offsets = |bundle: &Path, offsets: [i64; 2]| {
+            vec![
+                SourceFile {
+                    file: bundle.join("mic.wav"),
+                    kind: SourceKind::Mic,
+                    offset_ms: offsets[0],
+                },
+                SourceFile {
+                    file: bundle.join("system.wav"),
+                    kind: SourceKind::System,
+                    offset_ms: offsets[1],
+                },
+            ]
+        };
+
+        let anchor_ns = 5_000_000_000_u64;
+
+        // Validated timeline clean start beats the unsigned annotation offset
+        // for both negative and positive signed offsets.
+        let timeline_bundle = make_bundle("timeline");
+        std::fs::write(timeline_bundle.join("recording.mp4"), b"clean").unwrap();
+        write_annotation(&timeline_bundle, 142, None);
+        write_sidecar(&timeline_bundle, anchor_ns);
+        write_timeline(&timeline_bundle, anchor_ns + 60_000_000, true);
+        let (_, _, clean_start_ns) = visuals_from_bundle(&timeline_bundle).unwrap();
+        assert_eq!(clean_start_ns, Some(anchor_ns + 60_000_000));
+        assert_eq!(
+            from_bundle_with_clean_start(&timeline_bundle, clean_start_ns, |_| true),
+            audio_offsets(&timeline_bundle, [-60, -60])
+        );
+        write_timeline(&timeline_bundle, anchor_ns - 50_000_000, true);
+        let (_, _, clean_start_ns) = visuals_from_bundle(&timeline_bundle).unwrap();
+        assert_eq!(clean_start_ns, Some(anchor_ns - 50_000_000));
+        assert_eq!(
+            from_bundle_with_clean_start(&timeline_bundle, clean_start_ns, |_| true),
+            audio_offsets(&timeline_bundle, [50, 50])
+        );
+
+        // Missing annotation falls back to capture.json's video start for both signs.
+        let capture_bundle = make_bundle("capture");
+        write_sidecar(&capture_bundle, anchor_ns);
+        for (video_start, offset) in [
+            (anchor_ns + 60_000_000, -60_i64),
+            (anchor_ns - 50_000_000, 50_i64),
+        ] {
+            std::fs::write(
+                capture_bundle.join("capture.json"),
+                format!(
+                    r#"{{"sources":[{{"start_ns":{video_start}}}],"files":[
+                    {{"name":"recording.mp4","kind":{{"type":"video","source":0}},"start_ns":{video_start}}}]}}"#
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                from_bundle_with_clean_start(&capture_bundle, None, |_| true),
+                audio_offsets(&capture_bundle, [offset, offset])
+            );
+        }
+
+        // A zero signed offset stays zero instead of falling back to annotation.
+        let zero_bundle = make_bundle("zero");
+        write_annotation(&zero_bundle, 142, None);
+        write_sidecar(&zero_bundle, anchor_ns);
+        write_timeline(&zero_bundle, anchor_ns, false);
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&zero_bundle).unwrap();
+        assert!(visuals.files().is_empty());
+        assert!(validated.is_none());
+        assert_eq!(clean_start_ns, Some(anchor_ns));
+        assert_eq!(
+            from_bundle_with_clean_start(&zero_bundle, clean_start_ns, |_| true),
+            audio_offsets(&zero_bundle, [0, 0])
+        );
+
+        // Legacy bundles keep the existing unsigned annotation offset.
+        let legacy_bundle = root.join(format!("legacy.{}", scrawl_capture::bundle::EXTENSION));
+        std::fs::create_dir_all(&legacy_bundle).unwrap();
+        write_annotation(&legacy_bundle, 142, Some("audio.wav"));
+        wav(&legacy_bundle.join("audio.wav"), &[0, 40, -40, 0]);
+        assert_eq!(
+            from_bundle_with(&legacy_bundle, |_| true),
+            vec![SourceFile {
+                file: legacy_bundle.join("audio.wav"),
+                kind: SourceKind::Mic,
+                offset_ms: -142,
+            }]
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hud_audio_discovery_rejects_wrong_channels_names_and_legacy_bundles() {
+        use super::sources::{SourceFile, from_bundle_with};
+        let root =
+            std::env::temp_dir().join(format!("hex-recording-audio-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = root.join("legacy");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("scrawl.json"),
+            r#"{"video":"recording.mp4","videoOffsetMs":142}"#,
+        )
+        .unwrap();
+        wav(&legacy.join("mic.wav"), &[0, 40, -40, 0]);
+        stereo_wav(&legacy.join("system.wav"), &[0, 0, 120, -120, 0, 0]);
+        assert!(from_bundle_with(&legacy, |_| true).is_empty());
+
+        let hud = root.join("hud");
+        std::fs::create_dir_all(&hud).unwrap();
+        wav(&hud.join("mic.wav"), &[0, 40, -40, 0]);
+        stereo_wav(&hud.join("system.wav"), &[0, 0, 120, -120, 0, 0]);
+        wav(&hud.join("other.wav"), &[0, 40, -40, 0]);
+        std::fs::write(
+            hud.join("hud_audio.json"),
+            r#"{"version":1,"anchor_ns":5000000000,"files":[
+                {"name":"mic.wav","kind":"system"},
+                {"name":"system.wav","kind":"mic"},
+                {"name":"other.wav","kind":"mic"}]}"#,
+        )
+        .unwrap();
+        assert!(from_bundle_with(&hud, |_| true).is_empty());
+        // A malformed sidecar is not trusted either.
+        std::fs::write(hud.join("hud_audio.json"), b"{not json").unwrap();
+        assert!(from_bundle_with(&hud, |_| true).is_empty());
+        // A HUD bundle without a sidecar may still use its exact WAV names.
+        std::fs::remove_file(hud.join("hud_audio.json")).unwrap();
+        std::fs::write(hud.join("effects.json"), b"{}").unwrap();
+        assert_eq!(
+            from_bundle_with(&hud, |_| true),
+            vec![
+                SourceFile {
+                    file: hud.join("mic.wav"),
+                    kind: SourceKind::Mic,
+                    offset_ms: 0,
+                },
+                SourceFile {
+                    file: hud.join("system.wav"),
+                    kind: SourceKind::System,
+                    offset_ms: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            from_bundle_with(&hud, |_| false),
+            vec![SourceFile {
+                file: hud.join("mic.wav"),
+                kind: SourceKind::Mic,
+                offset_ms: 0,
+            }]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn visual_sources_require_validated_events_and_no_clean_copy_otherwise() {
+        let bundle =
+            std::env::temp_dir().join(format!("hex-recording-visuals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let clean = bundle.join("recording.mp4");
+        let camera = bundle.join("camera.mov");
+        let effects = bundle.join("effects.json");
+        std::fs::write(&clean, b"clean").unwrap();
+        std::fs::write(&camera, b"camera").unwrap();
+        let timeline = fx_timeline(
+            5_000_000_000,
+            true,
+            false,
+            true,
+            Some(fx_camera(4_940_000_000)),
+        );
+        std::fs::write(&effects, serde_json::to_vec(&timeline).unwrap()).unwrap();
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert_eq!(clean_start_ns, Some(5_000_000_000));
+        assert_eq!(
+            visuals.files().to_vec(),
+            vec![
+                VisualSourceFile {
+                    file: clean.clone(),
+                    kind: VisualKind::Clean,
+                    offset_ms: 0,
+                },
+                VisualSourceFile {
+                    file: camera.clone(),
+                    kind: VisualKind::Camera,
+                    offset_ms: -60,
+                },
+                VisualSourceFile {
+                    file: effects.clone(),
+                    kind: VisualKind::Effects,
+                    offset_ms: 0,
+                },
+            ]
+        );
+        let validated = validated.expect("validated visuals");
+        assert_eq!(validated.clean, clean);
+        assert_eq!(validated.camera.as_deref(), Some(camera.as_path()));
+        assert_eq!(validated.effects, effects);
+        assert_eq!(validated.timeline, timeline);
+        assert_eq!(
+            validated.visibility,
+            Visibility::new(true, true, true, false)
+        );
+
+        // A valid timeline with no visual events keeps no clean copy and no bake plan,
+        // but still carries its clean start from the single validation.
+        let empty = fx_timeline(5_000_000_000, false, false, false, None);
+        std::fs::write(&effects, serde_json::to_vec(&empty).unwrap()).unwrap();
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert!(visuals.files().is_empty());
+        assert!(validated.is_none());
+        assert_eq!(clean_start_ns, Some(5_000_000_000));
+
+        // A legacy bundle without effects.json keeps no clean copy and no bake plan.
+        std::fs::remove_file(&effects).unwrap();
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert!(visuals.files().is_empty());
+        assert!(validated.is_none());
+        assert_eq!(clean_start_ns, None);
+
+        // Unknown fields and malformed JSON fail strictly.
+        let mut bad =
+            serde_json::to_value(fx_timeline(5_000_000_000, true, false, false, None)).unwrap();
+        bad.as_object_mut()
+            .unwrap()
+            .insert("path".into(), serde_json::json!("clean.mp4"));
+        std::fs::write(&effects, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(visuals_from_bundle(&bundle).is_err());
+        std::fs::write(&effects, b"{not json").unwrap();
+        assert!(visuals_from_bundle(&bundle).is_err());
+
+        // Visual events without the clean movie are an error, not a copy fallback.
+        std::fs::write(
+            &effects,
+            serde_json::to_vec(&fx_timeline(5_000_000_000, true, false, false, None)).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(&clean).unwrap();
+        assert!(visuals_from_bundle(&bundle).is_err());
+        std::fs::remove_dir_all(&bundle).unwrap();
+    }
+
+    #[test]
+    fn visual_validation_failure_invokes_hud_failure_notice() {
+        use std::cell::Cell;
+
+        let bundle =
+            std::env::temp_dir().join(format!("hex-recording-notify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let clean = bundle.join("recording.mp4");
+        std::fs::write(&clean, b"clean").unwrap();
+        std::fs::write(bundle.join("effects.json"), b"{not json").unwrap();
+        let notified = Cell::new(0);
+        assert_eq!(
+            sources::FINISH_FAILURE_NOTICE,
+            "Could not finish the recording"
+        );
+        assert!(
+            prepare_visuals(&bundle, || notified.set(notified.get() + 1)).is_err(),
+            "invalid effects timeline must fail"
+        );
+        assert_eq!(notified.get(), 1);
+        assert!(is_hud_bundle(&bundle));
+
+        std::fs::remove_file(bundle.join("effects.json")).unwrap();
+        let (visuals, validated, clean_start_ns) =
+            prepare_visuals(&bundle, || notified.set(notified.get() + 1)).unwrap();
+        assert!(visuals.files().is_empty());
+        assert!(validated.is_none());
+        assert_eq!(clean_start_ns, None);
+        assert_eq!(notified.get(), 1, "legacy bundles keep legacy behavior");
+        assert!(!is_hud_bundle(&bundle));
+        std::fs::remove_dir_all(&bundle).unwrap();
+    }
+
+    #[test]
+    fn write_movie_bakes_before_one_audio_mux_and_cleans_scratch() {
+        use super::sources::{SourceFile, SourceKind};
+        use std::cell::{Cell, RefCell};
+
+        let root = std::env::temp_dir().join(format!("hex-recording-bake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (clean, validated) = visual_bundle_fixture(&root);
+        let final_path = root.join("final.mp4");
+        let mic = root.join("mic.wav");
+        std::fs::write(&mic, b"mic").unwrap();
+        let sound = [SourceFile {
+            file: mic,
+            kind: SourceKind::Mic,
+            offset_ms: -140,
+        }];
+        let bake_calls = Cell::new(0);
+        let mux_calls = Cell::new(0);
+        let scratch = RefCell::new(None);
+        let written = write_movie_with(
+            &clean,
+            &sound,
+            Some(&validated),
+            &final_path,
+            |clean, camera, timeline, visibility, output| {
+                bake_calls.set(bake_calls.get() + 1);
+                assert_eq!(clean, validated.clean.as_path());
+                assert!(camera.is_none());
+                assert_eq!(timeline, &validated.timeline);
+                assert_eq!(visibility, validated.visibility);
+                assert!(!output.exists());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::metadata(output.parent().unwrap())
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777;
+                    assert_eq!(mode, 0o700);
+                }
+                *scratch.borrow_mut() = output.parent().map(|path| path.to_path_buf());
+                std::fs::write(output, b"baked-video")?;
+                Ok(())
+            },
+            |source, audio, output| {
+                mux_calls.set(mux_calls.get() + 1);
+                assert_eq!(audio.len(), 1);
+                let bytes = std::fs::read(source).unwrap();
+                assert_eq!(bytes, b"baked-video");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::metadata(source).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(mode, 0o600);
+                }
+                let mut mixed = b"muxed:".to_vec();
+                mixed.extend_from_slice(&bytes);
+                std::fs::write(output, mixed)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!written.mux_failed);
+        assert_eq!(bake_calls.get(), 1);
+        assert_eq!(mux_calls.get(), 1);
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"muxed:baked-video");
+        let scratch = scratch.borrow().clone().expect("scratch path");
+        assert!(!scratch.exists());
+        assert!(!root.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hud-fx-bake-")
+        }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_movie_bake_failure_never_falls_back_to_unbaked_movie() {
+        use super::sources::{SourceFile, SourceKind};
+        use std::cell::Cell;
+
+        let root =
+            std::env::temp_dir().join(format!("hex-recording-bake-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (clean, validated) = visual_bundle_fixture(&root);
+        let final_path = root.join("final.mp4");
+        let mic = root.join("mic.wav");
+        std::fs::write(&mic, b"mic").unwrap();
+        let sound = [SourceFile {
+            file: mic,
+            kind: SourceKind::Mic,
+            offset_ms: -140,
+        }];
+        let muxed = Cell::new(false);
+        let error = write_movie_with(
+            &clean,
+            &sound,
+            Some(&validated),
+            &final_path,
+            |_, _, _, _, _| anyhow::bail!("synthetic bake failure"),
+            |_, _, _| {
+                muxed.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("synthetic bake failure"));
+        assert!(!muxed.get(), "a failed bake never reaches the audio mux");
+        assert!(!final_path.exists(), "no unbaked fallback movie is written");
+        assert!(clean.is_file());
+        assert!(!root.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hud-fx-bake-")
+        }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_movie_mux_failure_keeps_baked_movie_without_a_second_mux() {
+        use super::sources::{SourceFile, SourceKind};
+        use std::cell::Cell;
+
+        let root =
+            std::env::temp_dir().join(format!("hex-recording-mux-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (clean, validated) = visual_bundle_fixture(&root);
+        let final_path = root.join("final.mp4");
+        let mic = root.join("mic.wav");
+        std::fs::write(&mic, b"mic").unwrap();
+        let sound = [SourceFile {
+            file: mic,
+            kind: SourceKind::Mic,
+            offset_ms: -140,
+        }];
+        let mux_calls = Cell::new(0);
+        let written = write_movie_with(
+            &clean,
+            &sound,
+            Some(&validated),
+            &final_path,
+            |_, _, _, _, output| {
+                std::fs::write(output, b"baked-video")?;
+                Ok(())
+            },
+            |_, _, _| {
+                mux_calls.set(mux_calls.get() + 1);
+                anyhow::bail!("synthetic mux failure")
+            },
+        )
+        .unwrap();
+        assert!(written.mux_failed);
+        assert_eq!(mux_calls.get(), 1);
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"baked-video");
+        assert!(!root.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hud-fx-bake-")
+        }));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

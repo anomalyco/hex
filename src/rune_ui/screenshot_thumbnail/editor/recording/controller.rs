@@ -50,6 +50,9 @@ impl Editor {
                 tx.wake_after(Duration::ZERO);
             }
             Action::Reset => {
+                if r.edit.layers.changed() {
+                    r.invalidate_picture(tx);
+                }
                 r.edit.reset();
                 r.pan_us = 0;
                 r.hover = None;
@@ -70,12 +73,18 @@ impl Editor {
         if !self.on {
             return false;
         }
+        #[cfg(target_os = "macos")]
+        let picture_changed = self.poll_picture();
         let overlay = self.overlay.clone();
         let width = self.layout().strip[2];
         let (Some(r), Some(clip)) = (&mut self.recording, &mut self.clip) else {
             return false;
         };
         let mut moved = r.refresh_media(clip, tx);
+        #[cfg(target_os = "macos")]
+        {
+            moved |= picture_changed;
+        }
         moved |= r.poll_frames(clip, width, overlay.as_ref());
         if !clip.playing {
             return moved;
@@ -253,9 +262,19 @@ impl Editor {
 }
 
 impl Recording {
+    pub(super) fn invalidate_picture(&mut self, tx: &mut Tx) {
+        // Dropping Frames cancels outstanding strip, hover and precision batches.
+        self.frames = None;
+        self.hover = None;
+        #[cfg(target_os = "macos")]
+        self.picture.invalidate();
+        tx.instant();
+        tx.request_poll();
+    }
+
     /// Input can arrive between polls. An outstanding seek already has a
     /// newer target in EditState than the frame the player is displaying.
-    fn sync_playhead(&mut self, clip: &Clip) {
+    pub(super) fn sync_playhead(&mut self, clip: &Clip) {
         if clip.playing
             && let Some(player) = &clip.player
             && !player.is_seeking()
@@ -308,7 +327,7 @@ impl Recording {
         clip.shown = clip.frame_at(clip.at_ms);
     }
 
-    fn seek(&self, clip: &mut Clip) {
+    pub(super) fn seek(&self, clip: &mut Clip) {
         if clip.playing {
             clip.pause();
         }
@@ -321,7 +340,7 @@ impl Recording {
         }
     }
 
-    fn play(&self, clip: &mut Clip) {
+    pub(super) fn play(&self, clip: &mut Clip) {
         self.mirror(clip);
         if let Some(player) = &clip.player {
             #[cfg(target_os = "macos")]

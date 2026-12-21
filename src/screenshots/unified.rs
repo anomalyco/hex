@@ -44,11 +44,21 @@ pub(super) fn annotate_ready() -> bool {
 
 /// Opens the unified picker for recording, starting on the saved `record_kind`.
 pub(super) fn open_record() -> bool {
+    if crate::rune_ui::capture_capsule::hud::enabled() {
+        return crate::screenshots::hud::open(crate::screenshots::hud::HudEntry::Unified, None);
+    }
     if !recording_available() {
         return false;
     }
     let mode = crate::app_settings::screenshot_settings().record_kind;
     super::open_mode(true, mode, false)
+}
+
+/// Closes the open unified picker and opens the recording HUD with its current
+/// mode when the product gate selects v15.
+fn open_hud(mode: Option<RecordKind>) -> bool {
+    super::cancel();
+    crate::screenshots::hud::open(crate::screenshots::hud::HudEntry::Unified, mode)
 }
 
 /// Stages picker session `id` on the main thread, transitioning `FRONT` from
@@ -280,6 +290,11 @@ pub(crate) fn act(action: BarAction) {
             if purpose == Purpose::Shot && !crate::labs::screenshots() {
                 return;
             }
+            if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
+                let mode = super::front().picker_mode();
+                let _ = open_hud(mode);
+                return;
+            }
             let mut state = super::front();
             if let Some(id) = state.picker_set_purpose(purpose) {
                 show_purpose(id, purpose);
@@ -381,6 +396,11 @@ pub(super) fn chord(purpose: Purpose) {
     if purpose == Purpose::Shot && !crate::labs::screenshots() {
         return;
     }
+    if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
+        let mode = super::front().picker_mode();
+        let _ = open_hud(mode);
+        return;
+    }
     let mut state = super::front();
     let Some((id, scope)) =
         chord_step(&mut state, purpose, can_record, remember_record_kind).map(|step| match step {
@@ -420,6 +440,12 @@ pub(super) fn flip() {
             if let Some(Chord::Purpose(id)) = state.picker_chord(Purpose::Shot, true) {
                 show_purpose(id, Purpose::Shot);
             }
+            return;
+        }
+        if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
+            let mode = state.picker_mode();
+            drop(state);
+            let _ = open_hud(mode);
             return;
         }
         show_purpose(id, purpose);

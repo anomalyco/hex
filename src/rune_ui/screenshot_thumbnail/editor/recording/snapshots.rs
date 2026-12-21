@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::Env;
 
 use super::super::recording::shell::Action;
-use super::super::recording::state::{AudioSource, EditState};
+use super::super::recording::state::{AudioSource, EditState, Layers, Visibility};
 use super::super::{Clip, Dest, Editor, SendList, Sessions, Shot, view};
 use crate::rune_ui::offscreen;
 
@@ -129,6 +129,14 @@ fn destinations() -> SendList {
 
 fn fixture(scene: &str, frames: &[(u64, Shot)]) -> Editor {
     let mut edit = EditState::new(STEM, DURATION, vec![], FPS, Some(AudioSource::Mixed));
+    if scene == "layers" {
+        edit.layers = Layers::new(Some(Visibility {
+            camera: false,
+            drawing: true,
+            clicks: true,
+            shortcuts: true,
+        }));
+    }
     if matches!(scene, "audio" | "export") {
         edit.set_audio_gain(AudioSource::Mic, 85);
         edit.set_audio_gain(AudioSource::System, 45);
@@ -162,6 +170,7 @@ fn fixture(scene: &str, frames: &[(u64, Shot)]) -> Editor {
     clip.bytes = 1_230_000;
     let open = match scene {
         "audio" => Some(Action::Audio),
+        "layers" | "baked-only" => Some(Action::Layers),
         "shortcuts" => Some(Action::Shortcuts),
         "send-to" => Some(Action::Send),
         "export" => Some(Action::Export),
@@ -216,6 +225,7 @@ fn verify(rt: &rune::Runtime<Editor>, scene: &str) {
     assert!((w - (width - 12.0)).abs() < 1.0 && (h - 164.0).abs() < 1.0);
     let key = match scene {
         "audio" => "recording-audio",
+        "layers" | "baked-only" => "recording-layers",
         "shortcuts" => "recording-shortcuts",
         "export" => "recording-export",
         "send-to" => "recording-send",
@@ -262,6 +272,8 @@ fn recording_v15_goldens() {
         "trimmed-hover",
         "precision",
         "audio",
+        "layers",
+        "baked-only",
         "shortcuts",
         "export",
         "send-to",

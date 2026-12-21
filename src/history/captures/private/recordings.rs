@@ -1,10 +1,11 @@
 //! Owner-only private recording-source copies tied to the opt-in capture
 //! history policy. The still-image archive index and UI stay untouched.
 //!
-//! Holds raw microphone/system source files and their signed movie-relative
-//! offsets while history retains them. Removal, expiry, clearing, and turning
-//! history off delete only these private copies; user exports are untouched.
-//! An open reader lease defers deletion until the editor/export releases it.
+//! Holds raw audio (microphone/system) and visual (clean video, camera,
+//! sanitized effects) source files with their signed movie-relative offsets
+//! while history retains them. Removal, expiry, clearing, and turning history
+//! off delete only these private copies; user exports are untouched. An open
+//! reader lease defers deletion until the editor/export releases it.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -113,19 +114,27 @@ impl RecordingIdentity {
     }
 }
 
-/// Which raw audio source a stored file holds.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Which raw audio or visual source a stored file holds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RecordingSourceKind {
     Mic,
     System,
+    Clean,
+    Camera,
+    Effects,
 }
 
 impl RecordingSourceKind {
+    pub(crate) const MAX_FILES_PER_ENTRY: usize = MAX_FILES;
+
     fn stem(self) -> &'static str {
         match self {
             Self::Mic => "mic",
             Self::System => "system",
+            Self::Clean => "clean",
+            Self::Camera => "camera",
+            Self::Effects => "effects",
         }
     }
 
@@ -133,6 +142,20 @@ impl RecordingSourceKind {
         match self {
             Self::Mic => "wav",
             Self::System => "m4a",
+            Self::Clean => "mp4",
+            Self::Camera => "mov",
+            Self::Effects => "json",
+        }
+    }
+
+    fn is_singleton(self) -> bool {
+        matches!(self, Self::Clean | Self::Camera | Self::Effects)
+    }
+
+    fn valid_offset(self, offset_ms: i64) -> bool {
+        match self {
+            Self::Clean | Self::Effects => offset_ms == 0,
+            Self::Mic | Self::System | Self::Camera => true,
         }
     }
 }
@@ -1259,6 +1282,250 @@ mod tests {
         assert!(second_files.iter().all(|file| file.is_file()));
         assert!(root.join("rec-prune-first.mp4").is_file());
         assert!(root.join("rec-prune-second.mp4").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn visual_draft(root: &Path, id: &str, at_ms: u64) -> RecordingSourceDraft {
+        let movie = root.join(format!("{id}.mp4"));
+        fs::write(&movie, b"movie").unwrap();
+        let mut files = Vec::new();
+        for (suffix, kind, bytes, offset_ms) in [
+            (
+                "-mic.wav",
+                RecordingSourceKind::Mic,
+                b"mic-bytes".as_slice(),
+                -120,
+            ),
+            (
+                "-system.m4a",
+                RecordingSourceKind::System,
+                b"system-bytes".as_slice(),
+                35,
+            ),
+            (
+                "-clean.mp4",
+                RecordingSourceKind::Clean,
+                b"clean-bytes".as_slice(),
+                0,
+            ),
+            (
+                "-camera.mov",
+                RecordingSourceKind::Camera,
+                b"camera-bytes".as_slice(),
+                -45,
+            ),
+            (
+                "-effects.json",
+                RecordingSourceKind::Effects,
+                b"effects-bytes".as_slice(),
+                0,
+            ),
+        ] {
+            let path = root.join(format!("{id}{suffix}"));
+            fs::write(&path, bytes).unwrap();
+            files.push(RecordingSourceInput {
+                path,
+                kind,
+                offset_ms,
+            });
+        }
+        RecordingSourceDraft {
+            capture_id: id.into(),
+            history_key: format!("legacy-{id}"),
+            at_ms,
+            movie: RecordingIdentity::read(&movie).unwrap(),
+            files,
+        }
+    }
+
+    #[test]
+    fn visual_sources_roundtrip_reopen_and_keep_audio_files() {
+        let root = folder("visual-roundtrip");
+        let private = root.join("private");
+        let mut store = RecordingSourceStore::open(private.clone());
+        let draft = visual_draft(&root, "rec-visual", DAY);
+        let movie = draft.movie;
+        let access = store.put(draft, DAY, ArchiveRetention::Week).unwrap();
+        let kinds: Vec<_> = access.files.iter().map(|file| file.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                RecordingSourceKind::Mic,
+                RecordingSourceKind::System,
+                RecordingSourceKind::Clean,
+                RecordingSourceKind::Camera,
+                RecordingSourceKind::Effects,
+            ]
+        );
+        let offsets: Vec<_> = access.files.iter().map(|file| file.offset_ms).collect();
+        assert_eq!(offsets, [-120, 35, 0, -45, 0]);
+        let visual_names: Vec<_> = access
+            .files
+            .iter()
+            .skip(2)
+            .map(|file| file.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            visual_names,
+            ["clean-2.mp4", "camera-3.mov", "effects-4.json"]
+        );
+        assert_eq!(fs::read(&access.files[2].path).unwrap(), b"clean-bytes");
+        assert_eq!(fs::read(&access.files[3].path).unwrap(), b"camera-bytes");
+        assert_eq!(fs::read(&access.files[4].path).unwrap(), b"effects-bytes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in &access.files[2..] {
+                let mode = fs::metadata(&file.path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        drop(access);
+        drop(store);
+
+        let store = RecordingSourceStore::open(private);
+        let reopened = store.open_by_identity(movie).unwrap().unwrap();
+        assert_eq!(reopened.files.len(), 5);
+        assert_eq!(reopened.files[3].kind, RecordingSourceKind::Camera);
+        assert!(reopened.files.iter().all(|file| file.path.is_file()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn visual_sources_expire_clear_and_defer_deletion_under_lease() {
+        let root = folder("visual-lifecycle");
+        let private = root.join("private");
+        let mut store = RecordingSourceStore::open(private);
+        let first = visual_draft(&root, "rec-visual-old", DAY);
+        let first_movie = root.join("rec-visual-old.mp4");
+        let first_access = store.put(first, DAY, ArchiveRetention::Week).unwrap();
+        let first_files: Vec<_> = first_access
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        drop(first_access);
+
+        let second = visual_draft(&root, "rec-visual-held", 2 * DAY);
+        let second_movie = second.movie;
+        let second_access = store.put(second, 2 * DAY, ArchiveRetention::Week).unwrap();
+        let second_files: Vec<_> = second_access
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        assert_eq!(store.prune(8 * DAY, ArchiveRetention::Week).unwrap(), 1);
+        assert!(first_files.iter().all(|file| !file.exists()));
+        assert!(second_files.iter().all(|file| file.is_file()));
+        assert!(first_movie.is_file());
+        assert_eq!(store.clear_all().unwrap(), 1);
+        assert!(second_files.iter().all(|file| file.is_file()));
+        assert!(store.open_by_identity(second_movie).unwrap().is_none());
+        drop(second_access);
+        assert!(second_files.iter().all(|file| !file.exists()));
+        assert!(root.join("rec-visual-held.mp4").is_file());
+        assert!(root.join("rec-visual-held-clean.mp4").is_file());
+        assert!(root.join("rec-visual-held-camera.mov").is_file());
+        assert!(root.join("rec-visual-held-effects.json").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn duplicate_visual_kinds_and_bad_visual_offsets_are_rejected() {
+        let root = folder("visual-validation");
+        let private = root.join("private");
+        let mut store = RecordingSourceStore::open(private.clone());
+        store.ensure_layout().unwrap();
+        let entries_dir = private.join(FOLDER).join(ENTRIES);
+        let staging_dir = private.join(FOLDER).join(STAGING);
+
+        let mut duplicate = visual_draft(&root, "rec-visual-duplicate", DAY);
+        let movie = duplicate.movie;
+        let extra_clean = root.join("rec-visual-duplicate-clean-2.mp4");
+        fs::write(&extra_clean, b"clean-again").unwrap();
+        duplicate.files.push(RecordingSourceInput {
+            path: extra_clean,
+            kind: RecordingSourceKind::Clean,
+            offset_ms: 0,
+        });
+        let error = store
+            .put(duplicate, DAY, ArchiveRetention::Week)
+            .err()
+            .expect("duplicate visual kind must be rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("one clean, camera, and effects"));
+        assert!(store.open_by_identity(movie).unwrap().is_none());
+
+        let mut bad_offset = visual_draft(&root, "rec-visual-offset", DAY);
+        let movie = bad_offset.movie;
+        bad_offset.files[2].offset_ms = 1;
+        let error = store
+            .put(bad_offset, DAY, ArchiveRetention::Week)
+            .err()
+            .expect("clean video offset must be zero");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("invalid visual offset"));
+        assert!(store.open_by_identity(movie).unwrap().is_none());
+
+        let mut bad_effects = visual_draft(&root, "rec-visual-effects-offset", DAY);
+        let movie = bad_effects.movie;
+        bad_effects.files[4].offset_ms = -1;
+        let error = store
+            .put(bad_effects, DAY, ArchiveRetention::Week)
+            .err()
+            .expect("effects manifest offset must be zero");
+        assert!(error.to_string().contains("invalid visual offset"));
+        assert!(store.open_by_identity(movie).unwrap().is_none());
+        assert_eq!(fs::read_dir(&entries_dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&staging_dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn source_file_cap_includes_visual_kinds() {
+        let root = folder("visual-file-cap");
+        let private = root.join("private");
+        let mut store = RecordingSourceStore::open(private.clone());
+        store.ensure_layout().unwrap();
+        let mut draft = visual_draft(&root, "rec-visual-cap", DAY);
+        let movie = draft.movie;
+        draft.files.retain(|file| {
+            !matches!(
+                file.kind,
+                RecordingSourceKind::System
+                    | RecordingSourceKind::Camera
+                    | RecordingSourceKind::Effects
+            )
+        });
+        let mic = draft.files[0].path.clone();
+        for index in 1..MAX_FILES - 1 {
+            let path = root.join(format!("rec-visual-cap-mic-{index}.wav"));
+            fs::write(&path, b"mic").unwrap();
+            draft.files.push(RecordingSourceInput {
+                path,
+                kind: RecordingSourceKind::Mic,
+                offset_ms: 0,
+            });
+        }
+        assert_eq!(draft.files.len(), MAX_FILES);
+        draft.files.push(RecordingSourceInput {
+            path: mic,
+            kind: RecordingSourceKind::Mic,
+            offset_ms: 0,
+        });
+        let error = store
+            .put(draft, DAY, ArchiveRetention::Week)
+            .err()
+            .expect("more than sixteen files must be rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("invalid file count"));
+        assert!(store.open_by_identity(movie).unwrap().is_none());
+        assert_eq!(
+            fs::read_dir(private.join(FOLDER).join(STAGING))
+                .unwrap()
+                .count(),
+            0
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

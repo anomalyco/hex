@@ -16,6 +16,7 @@ use scrawl_capture::helper::{self, MixInput};
 #[cfg(target_os = "macos")]
 use super::super::clip;
 use super::super::clip::Shrink;
+use super::super::recording::visual;
 use super::ClipExport;
 #[cfg(target_os = "macos")]
 use super::Written;
@@ -90,6 +91,7 @@ impl TrackEdit {
 /// muted ones, are supplied so headroom matches preview.
 pub(crate) struct MovieEdit {
     stem: String,
+    visual: Option<visual::Edit>,
     /// `None` leaves the movie's own soundtrack untouched; `Some([])` is
     /// explicit silence and `Some(tracks)` rebuilds audio from those tracks.
     tracks: Option<Vec<TrackEdit>>,
@@ -103,6 +105,7 @@ impl MovieEdit {
     pub(crate) fn with_stem(stem: impl Into<String>) -> Self {
         Self {
             stem: stem.into(),
+            visual: None,
             tracks: None,
             backing_audio: false,
             _guard: None,
@@ -111,6 +114,11 @@ impl MovieEdit {
 
     pub(crate) fn tracks(mut self, tracks: Vec<TrackEdit>) -> Self {
         self.tracks = Some(tracks);
+        self
+    }
+
+    pub(in super::super) fn visual(mut self, visual: visual::Edit) -> Self {
+        self.visual = Some(visual);
         self
     }
 
@@ -125,7 +133,18 @@ impl MovieEdit {
     }
 
     fn audio_plan(&self) -> anyhow::Result<Option<Vec<PlannedInput>>> {
+        self.plan_for_video(self.visual.is_some())
+    }
+
+    fn plan_for_video(&self, video_only: bool) -> anyhow::Result<Option<Vec<PlannedInput>>> {
         let Some(tracks) = &self.tracks else {
+            if video_only && self.backing_audio {
+                return Ok(Some(vec![PlannedInput {
+                    file: None,
+                    offset_ms: 0,
+                    gain: 1.0,
+                }]));
+            }
             return Ok(None);
         };
         let separate = tracks
@@ -158,8 +177,8 @@ impl MovieEdit {
         // or the original 0.72 headroom for several source tracks. Separate
         // sources may only bypass when the backing movie actually has audio; a
         // silent mux-failure backing must be rebuilt from the source files.
-        // Mixed-only tracks keep the legacy bypass regardless.
-        if original && (separate == 0 || self.backing_audio) {
+        // A visual bake always needs its audio restored, even at unity.
+        if !video_only && original && (separate == 0 || self.backing_audio) {
             return Ok(None);
         }
         if active.is_empty() {
@@ -206,7 +225,7 @@ impl ClipExport {
         shrink: Option<Shrink>,
         edit: MovieEdit,
     ) -> Self {
-        let mut export = Self::new(clip, shrink);
+        let mut export = Self::capture(clip, shrink, edit.visual.is_none());
         export.edits = Some(edit);
         export
     }
@@ -215,11 +234,15 @@ impl ClipExport {
         self.edits.as_ref().map(|edit| edit.stem.as_str())
     }
 
-    fn edited_needs_file(&self) -> anyhow::Result<bool> {
+    pub(in super::super) fn edited_needs_file(&self) -> anyhow::Result<bool> {
         let Some(edit) = &self.edits else {
             return Ok(false);
         };
-        if edit.audio_plan()?.is_some() || self.trim.is_some() || self.shrink.is_some() {
+        if edit.visual.is_some()
+            || edit.audio_plan()?.is_some()
+            || self.trim.is_some()
+            || self.shrink.is_some()
+        {
             return Ok(true);
         }
         let source = self.movie.file_stem().map(|stem| stem.to_string_lossy());
@@ -234,13 +257,13 @@ struct PreparedSource {
 }
 
 #[cfg(target_os = "macos")]
-struct RemixScratch {
+pub(in super::super) struct RemixScratch {
     dir: PathBuf,
 }
 
 #[cfg(target_os = "macos")]
 impl RemixScratch {
-    fn new() -> anyhow::Result<(Self, PathBuf)> {
+    pub(in super::super) fn new() -> anyhow::Result<(Self, PathBuf)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = super::scratch();
         std::fs::create_dir_all(&base)?;
@@ -280,13 +303,30 @@ impl ClipExport {
             .edits
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("the recording export has no edit state"))?;
-        let Some(plan) = edit.audio_plan()? else {
+        let plan = edit.audio_plan()?;
+        if edit.visual.is_none() && plan.is_none() {
             return Ok(PreparedSource {
                 path: self.movie.clone(),
                 _scratch: None,
             });
-        };
+        }
         let (scratch, out) = RemixScratch::new()?;
+        // Bake on the untrimmed clean clock. The existing span writer applies
+        // trim, size and quality only after the audio is back on that clock.
+        let video = if let Some(visual) = &edit.visual {
+            let video = scratch.dir.join("video.mp4");
+            visual.bake(&self.movie, &video)?;
+            if plan.as_ref().is_none_or(Vec::is_empty) {
+                return Ok(PreparedSource {
+                    path: video,
+                    _scratch: Some(scratch),
+                });
+            }
+            video
+        } else {
+            self.movie.clone()
+        };
+        let plan = plan.unwrap_or_default();
         let inputs: Vec<MixInput<'_>> = plan
             .iter()
             .map(|input| MixInput {
@@ -295,13 +335,30 @@ impl ClipExport {
                 gain: input.gain,
             })
             .collect();
-        helper::remix(&self.movie, &inputs, &out)?;
+        helper::remix(&video, &inputs, &out)?;
         anyhow::ensure!(out.is_file(), "the remixed movie was not written");
         crate::screenshots::save::restrict_to_owner(&out)?;
         Ok(PreparedSource {
             path: out,
             _scratch: Some(scratch),
         })
+    }
+
+    pub(super) fn rendered_sheet(&self, movie: &Path) -> anyhow::Result<Option<ContactSheet>> {
+        if self.edits.as_ref().is_none_or(|edit| edit.visual.is_none()) {
+            return Ok(None);
+        }
+        // The editor can still be displaying a different proxy when Send
+        // starts. Sample only the completed, trimmed export for its sheet.
+        let times = std::array::from_fn::<_, 4, _>(|i| self.length_ms * i as u64 / 4);
+        let frames = helper::frames(movie, helper::FrameTimes::At(&times), clip::FRAME_PX)?;
+        let frames: Vec<_> = frames
+            .iter()
+            .map(|frame| ([frame.width, frame.height], frame.rgba.as_slice()))
+            .collect();
+        clip::sheet_pixels(&frames)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("the export has no frames"))
     }
 
     fn write_prepared_to_new(
@@ -388,6 +445,8 @@ impl ClipExport {
     }
 }
 
+type ContactSheet = (u32, u32, Vec<u8>);
+
 #[cfg(target_os = "macos")]
 fn staging_path(folder: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -438,6 +497,34 @@ fn publish_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::super::super::{Clip, Out};
     use super::*;
+
+    #[test]
+    fn visibility_video_only_bake_restores_unity_audio_and_respects_mute() {
+        let separate = MovieEdit::with_stem("Clip")
+            .backing_audio(true)
+            .tracks(vec![
+                TrackEdit::microphone("mic.wav".into(), -50, 1.0, true),
+                TrackEdit::system("system.m4a".into(), 125, 1.0, true),
+            ]);
+        assert!(separate.audio_plan().unwrap().is_none());
+        let inputs = separate.plan_for_video(true).unwrap().unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!([inputs[0].offset_ms, inputs[1].offset_ms], [-50, 125]);
+        assert!(
+            inputs
+                .iter()
+                .all(|input| input.gain == MULTI_TRACK_HEADROOM)
+        );
+
+        let mixed = MovieEdit::with_stem("Clip").tracks(vec![TrackEdit::mixed(1.0, true)]);
+        let inputs = mixed.plan_for_video(true).unwrap().unwrap();
+        assert_eq!(
+            inputs[0].resolved_file(Path::new("movie.mp4")),
+            Path::new("movie.mp4")
+        );
+        let muted = MovieEdit::with_stem("Clip").tracks(vec![TrackEdit::mixed(1.0, false)]);
+        assert!(muted.plan_for_video(true).unwrap().unwrap().is_empty());
+    }
 
     #[test]
     fn original_audio_bypasses_remix_for_unity_and_multi_track() {
@@ -634,6 +721,7 @@ mod tests {
         }
         let missing = MovieEdit {
             stem: "Name".into(),
+            visual: None,
             tracks: Some(vec![TrackEdit {
                 source: TrackSource::Microphone,
                 file: None,

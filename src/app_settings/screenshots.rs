@@ -6,6 +6,8 @@ use super::*;
 
 #[cfg(test)]
 mod default_tests;
+#[cfg(test)]
+mod recording_hud_tests;
 mod workflow;
 
 /// Recording became its own Lab; legacy settings inherit it only when it was
@@ -172,6 +174,14 @@ pub struct ScreenshotSettings {
     pub record_copy_file: bool,
     /// Opens a finished recording in the video editor (off by default).
     pub record_open_editor: bool,
+    /// Shows the Click highlights tile on the recording HUD. It only shows or
+    /// hides the tile; clicks start off every take and are never turned on by
+    /// this preference. On by default.
+    pub show_clicks: bool,
+    /// Shows the Keyboard shortcuts tile on the recording HUD. It only shows
+    /// or hides the tile; keystrokes start off every take and are never turned
+    /// on by this preference. On by default.
+    pub show_shortcuts: bool,
 }
 
 /// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
@@ -244,6 +254,8 @@ impl ScreenshotSettings {
             record_quick_access: true,
             record_copy_file: false,
             record_open_editor: false,
+            show_clicks: true,
+            show_shortcuts: true,
         }
     }
 }
@@ -781,12 +793,64 @@ pub fn screenshot_annotate_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// The record shortcut the session tap takes, while it takes effect.
+/// The runtime record shortcut: the ordinary active binding, and the saved
+/// binding kept for stopping a HUD recording after the Labs turn off.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct RecordHotkey {
+    active: Option<RuntimeHotkey>,
+    stop_only: Option<RuntimeHotkey>,
+}
+
+impl RecordHotkey {
+    fn for_settings(settings: &AppSettings) -> Self {
+        let active = settings
+            .active_screenshot_record_hotkey()
+            .map(HotkeyBinding::runtime);
+        let stop_only = if settings.screenshot_recording_available() {
+            None
+        } else {
+            settings
+                .screenshots
+                .record_hotkey
+                .as_ref()
+                .filter(|binding| !settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
+                .map(HotkeyBinding::runtime)
+        };
+        Self { active, stop_only }
+    }
+
+    /// The ordinary active shortcut wins; the stop-only fallback exists only
+    /// while a HUD recording is still running.
+    fn selected(self, hud_recording: bool) -> Option<RuntimeHotkey> {
+        self.active
+            .or(if hud_recording { self.stop_only } else { None })
+    }
+}
+
+fn recording_hud_recording_active() -> bool {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    {
+        crate::screenshots::hud::is_recording()
+    }
+    #[cfg(not(all(target_os = "macos", hex_capture)))]
+    {
+        false
+    }
+}
+
+/// The record shortcut the session tap takes, while it takes effect. When
+/// Labs turn off during an active HUD recording, the saved binding stays
+/// available for stopping only; it is not returned once no HUD recording runs.
 pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
-    *SCREENSHOT_RECORD_HOTKEY
+    let runtime = *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .read()
-        .unwrap_or_else(|error| error.into_inner())
+        .unwrap_or_else(|error| error.into_inner());
+    if runtime.active.is_some() {
+        return runtime.active;
+    }
+    runtime.stop_only?;
+    runtime.selected(recording_hud_recording_active())
 }
 
 /// The text (OCR) shortcut the session tap takes, while it takes effect;
@@ -800,6 +864,7 @@ pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
 }
 
 pub(super) fn apply_screenshots(settings: &AppSettings) {
+    let record_hotkey = RecordHotkey::for_settings(settings);
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -810,9 +875,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
     *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = settings
-        .active_screenshot_record_hotkey()
-        .map(HotkeyBinding::runtime);
+        .unwrap_or_else(|error| error.into_inner()) = record_hotkey;
     *SCREENSHOT_TEXT_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -845,7 +908,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
-static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<RecordHotkey>> = OnceLock::new();
 static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
@@ -1607,6 +1670,74 @@ mod tests {
         settings.capture.enabled = true;
         assert!(!settings.screen_recording_on());
         assert!(settings.active_screenshot_record_hotkey().is_none());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn record_hotkey_runtime_keeps_a_stop_only_binding_when_labs_turn_off() {
+        let record = HotkeyBinding::screenshot_record_default();
+        let mut on = AppSettings::default();
+        on.labs.screenshots = true;
+        on.labs.screen_recording = true;
+        let active = RecordHotkey::for_settings(&on);
+        assert_eq!(active.active, Some(record.runtime()));
+        assert_eq!(active.stop_only, None);
+        assert_eq!(active.selected(false), Some(record.runtime()));
+
+        apply_screenshots(&on);
+        assert_eq!(screenshot_record_hotkey(), Some(record.runtime()));
+
+        let mut off = on.clone();
+        off.labs.screenshots = false;
+        off.labs.screen_recording = false;
+        assert!(off.active_screenshot_record_hotkey().is_none());
+        let runtime = RecordHotkey::for_settings(&off);
+        assert_eq!(runtime.active, None);
+        assert_eq!(runtime.stop_only, Some(record.runtime()));
+        assert_eq!(
+            runtime.selected(false),
+            None,
+            "off with no HUD recording must not start or swallow the record chord"
+        );
+        assert_eq!(
+            runtime.selected(true),
+            Some(record.runtime()),
+            "an active HUD take keeps its stop-only chord"
+        );
+
+        // Turning Labs off must keep the fallback in the runtime state instead
+        // of overwriting it with None; the getter still returns None here
+        // because no HUD recording runs in this test process.
+        apply_screenshots(&off);
+        let stored = *SCREENSHOT_RECORD_HOTKEY
+            .get_or_init(Default::default)
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        assert_eq!(stored, runtime);
+        assert_eq!(screenshot_record_hotkey(), None);
+
+        // Turning only Screen recording off drops the ordinary shortcut and
+        // keeps the stop-only fallback; turning only Screenshots off leaves
+        // the independent Screen recording shortcut active.
+        let mut no_recording = on.clone();
+        no_recording.labs.screen_recording = false;
+        let runtime = RecordHotkey::for_settings(&no_recording);
+        assert_eq!(runtime.active, None);
+        assert_eq!(runtime.stop_only, Some(record.runtime()));
+        let mut no_screenshots = on.clone();
+        no_screenshots.labs.screenshots = false;
+        let runtime = RecordHotkey::for_settings(&no_screenshots);
+        assert_eq!(runtime.active, Some(record.runtime()));
+        assert_eq!(runtime.stop_only, None);
+
+        // A saved binding that conflicts with another shortcut is not revived
+        // as stop-only either.
+        let mut conflicted = off.clone();
+        conflicted.dictation_hotkey = record.clone();
+        conflicted.screenshots.record_hotkey = Some(record.clone());
+        assert_eq!(RecordHotkey::for_settings(&conflicted).stop_only, None);
+
+        apply_screenshots(&AppSettings::default());
     }
 
     #[test]

@@ -811,6 +811,8 @@ mod source_lease_tests {
                 scale: 1.0,
                 recording: Some(Recording {
                     duration_ms: 100,
+                    bytes: None,
+                    has_audio: false,
                     words: Vec::new(),
                 }),
             },

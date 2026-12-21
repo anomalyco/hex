@@ -448,6 +448,16 @@ impl Front {
         matches!(self.state, State::PickerReady { id: current, .. } if current == id)
     }
 
+    /// The mode of the open picker session, if any.
+    pub(super) fn picker_mode(&self) -> Option<RecordKind> {
+        match self.state {
+            State::PickerAsking { intent, .. } | State::PickerReady { intent, .. } => {
+                Some(intent.mode)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn picker_toggle(&mut self) -> Option<(u64, RecordKind)> {
         let State::PickerReady { id, intent, .. } = &mut self.state else {
             return None;

@@ -20,6 +20,9 @@ mod dim;
 mod direct;
 mod freeze;
 mod history;
+pub(crate) mod hud;
+pub(crate) mod hud_audio;
+pub(crate) mod hud_effects;
 pub(crate) mod narration;
 mod ocr;
 mod permission;
@@ -129,6 +132,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     crate::rune_ui::screenshot_history::install(app);
     dim::install(app);
     timer::install(app);
+    crate::screenshots::hud::install(app);
     let _ = OVERLAYS.set(Overlays { picker, thumbnail });
     warm_text();
     crate::capture_host::on_clip_written(recording::written);
@@ -161,9 +165,12 @@ const STOP_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(450)
 
 /// The record shortcut: stops an active Screenshots recording, or opens the
 /// recording toolbar. Stopping stays available even when recording was just
-/// turned off. Nothing while an Annotate capture records. Safe from any
-/// thread.
+/// turned off, and for an active HUD recording after its Labs turn off.
+/// Nothing while an Annotate capture records. Safe from any thread.
 pub(crate) fn record() -> bool {
+    if hud::record_hotkey() {
+        return true;
+    }
     match crate::capture_host::snapshot().recording {
         Some(recording) if recording.clip => {
             if crate::audio::CaptureInstant::now().duration_since(recording.since) < STOP_DEBOUNCE {
@@ -191,6 +198,13 @@ pub(crate) fn open(record: bool) -> bool {
         timer::cancel();
     }
     if record {
+        if let Some(opened) = hud::resume_after_permission() {
+            return opened;
+        }
+        if crate::rune_ui::capture_capsule::hud::enabled() {
+            direct::invalidate();
+            return hud::open(hud::HudEntry::PermissionResume, None);
+        }
         if let Some(opened) = direct::resume_after_permission(direct::Resume::Recording) {
             return opened;
         }
@@ -355,6 +369,9 @@ pub(crate) fn can_restore() -> bool {
 /// invalidates OCR recovery and any active text request.
 pub(crate) fn shutdown() {
     ocr::cancel_pending();
+    if crate::desktop::process_exit::quitting() {
+        let _ = crate::screenshots::hud::shutdown();
+    }
 }
 
 /// Closes the picker without a shot.
@@ -384,6 +401,9 @@ pub(super) fn cancel_active() -> bool {
 /// settings, or active recording state change at runtime.
 pub(crate) fn reconcile_settings() {
     crate::rune_ui::screenshot_thumbnail::reconcile_stack();
+    if crate::screenshots::hud::is_open() && !crate::desktop::process_exit::quitting() {
+        let _ = crate::screenshots::hud::settings_changed();
+    }
     let screenshots = crate::labs::screenshots();
     if !screenshots || crate::desktop::process_exit::quitting() {
         shutdown();
@@ -529,6 +549,12 @@ fn finish_pick(
         return;
     }
     if purpose == picker::Purpose::Record {
+        if crate::rune_ui::capture_capsule::hud::enabled() {
+            if !hud::start_direct(target) {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
+            return;
+        }
         if !crate::app_settings::screen_recording_on()
             || crate::capture_host::snapshot().recording.is_some()
         {
@@ -882,13 +908,38 @@ fn reset_tap_with(flags: u64) {
     shift::arm(flags);
 }
 
-/// The session tap's key, on its thread. Does nothing while the Lab is
-/// off and no key it took is still down.
+/// Whether the tap has nothing to consider: no held key, no picker or
+/// recording, both Labs off and no HUD recording left to stop.
+fn tap_inactive(
+    taken: bool,
+    open: Open,
+    screenshots: bool,
+    screen_recording: bool,
+    hud_recording: bool,
+) -> bool {
+    !taken && open == Open::Nothing && !screenshots && !screen_recording && !hud_recording
+}
+
+/// The session tap's key, on its thread. Does nothing while the Labs are
+/// off and no key it took is still down, except the stop-only record chord
+/// while a HUD recording is still running.
 pub(crate) fn key(key: Key) -> Take {
     if key.down {
         shift::note_key_down();
     }
+    let live_escape = key.code == ESCAPE
+        && key.down
+        && !key.repeat
+        && key.flags & MODIFIERS == 0
+        && !crate::app_settings::shortcuts_suspended()
+        && hud::live_escape();
     let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
+    if live_escape {
+        if let Some(bit) = 1u128.checked_shl(u32::from(key.code)) {
+            taken.0 |= bit;
+        }
+        return Take::Only;
+    }
     let lab = crate::labs::unified_capture();
     let (open, unified) = {
         let state = front();
@@ -897,11 +948,13 @@ pub(crate) fn key(key: Key) -> Take {
             state.takes_bar_keys(lab),
         )
     };
-    if taken.0 == 0
-        && open == Open::Nothing
-        && !crate::labs::screenshots()
-        && !crate::app_settings::screen_recording_on()
-        && crate::capture_host::snapshot().recording.is_none()
+    if tap_inactive(
+        taken.0 != 0,
+        open,
+        crate::labs::screenshots(),
+        crate::app_settings::screen_recording_on(),
+        hud::is_recording(),
+    ) && crate::capture_host::snapshot().recording.is_none()
     {
         return Take::No;
     }
@@ -1415,6 +1468,72 @@ mod tests {
             ),
             (Take::AfterListener, Effect::None)
         );
+    }
+
+    #[test]
+    fn stop_only_record_shortcut_masks_press_repeat_and_release_and_respects_suspension() {
+        let shortcuts = Shortcuts {
+            record: Some(HotkeyBinding::screenshot_record_stable_default().runtime()),
+            ..Shortcuts::default()
+        };
+        let mut taken = Taken::default();
+        assert_eq!(
+            taken.decide(
+                press(FIVE, COMMAND_SHIFT),
+                shortcuts,
+                Open::Nothing,
+                false,
+                false
+            ),
+            (Take::AfterListener, Effect::Record)
+        );
+        assert_ne!(taken.0, 0, "the stop press is masked while held");
+        let held = Key {
+            repeat: true,
+            ..press(FIVE, COMMAND_SHIFT)
+        };
+        assert_eq!(
+            taken.decide(held, shortcuts, Open::Nothing, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        // Even after labs turn off and the runtime shortcut disappears, the
+        // release of the swallowed press stays swallowed and clears the mask.
+        assert_eq!(
+            taken.decide(
+                release(FIVE),
+                Shortcuts::default(),
+                Open::Nothing,
+                false,
+                false
+            ),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(taken.0, 0, "the key mask clears on release");
+
+        // Suspended shortcuts pass through even when the stop-only chord is
+        // present, and no mask is set.
+        let mut taken = Taken::default();
+        assert_eq!(
+            taken.decide(
+                press(FIVE, COMMAND_SHIFT),
+                shortcuts,
+                Open::Nothing,
+                false,
+                true
+            ),
+            (Take::No, Effect::None)
+        );
+        assert_eq!(taken.0, 0, "a suspended press is not masked");
+    }
+
+    #[test]
+    fn hud_recording_keeps_the_tap_live_after_both_labs_turn_off() {
+        assert!(tap_inactive(false, Open::Nothing, false, false, false));
+        assert!(!tap_inactive(false, Open::Nothing, false, false, true));
+        assert!(!tap_inactive(false, Open::Nothing, true, false, false));
+        assert!(!tap_inactive(false, Open::Nothing, false, true, false));
+        assert!(!tap_inactive(true, Open::Nothing, false, false, false));
+        assert!(!tap_inactive(false, Open::Picker, false, false, false));
     }
 
     #[test]

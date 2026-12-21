@@ -1,0 +1,379 @@
+//! Resting HUD surfaces at 2×. Only the host and its inputs are fixtures.
+//! No capture session, device discovery, persisted preferences or wall clock.
+
+use rune::{Cx, El, ElementInfo, Env, Runtime, Tx, el, text::TextSystem};
+
+use super::contract::{
+    HudAction, HudDisplay, HudMeterLevel, HudPhase, HudSelection, HudSnapshot, HudWindow,
+};
+use super::live::{self, LiveHost, LiveState};
+use super::menus::{Menu, MenuHost, MenuKind};
+use super::setup::{SetupHost, SetupState, metrics};
+use super::{live_view, selection, setup_view};
+use crate::app_settings::RecordKind;
+use crate::desktop::i18n::tr;
+use crate::rune_ui::{controls::Paint, offscreen};
+
+const SCALE: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene {
+    Setup,
+    Options,
+    MicMenu,
+    Selection,
+    Live,
+    Discard,
+}
+
+impl Scene {
+    const ALL: [Self; 6] = [
+        Self::Setup,
+        Self::Options,
+        Self::MicMenu,
+        Self::Selection,
+        Self::Live,
+        Self::Discard,
+    ];
+
+    fn size(self) -> (f32, f32) {
+        match self {
+            Self::Setup => (308.0, 244.0),
+            Self::Options => (600.0, 480.0),
+            Self::MicMenu => (560.0, 244.0),
+            Self::Selection => (480.0, 360.0),
+            Self::Live | Self::Discard => (400.0, 124.0),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Options => "options",
+            Self::MicMenu => "mic-menu",
+            Self::Selection => "selection",
+            Self::Live => "live",
+            Self::Discard => "discard",
+        }
+    }
+}
+
+struct Fixture {
+    scene: Scene,
+    hud: HudSnapshot,
+    setup: SetupState,
+    menu: Option<Menu>,
+    live: LiveState,
+}
+
+impl MenuHost for Fixture {
+    fn hud_menu(&mut self) -> &mut Option<Menu> {
+        &mut self.menu
+    }
+
+    fn hud_menu_actions(&mut self, _: Vec<HudAction>, _: &mut Tx) {
+        panic!("opening a menu must not apply a choice");
+    }
+}
+
+impl SetupHost for Fixture {
+    fn snapshot(&self) -> &HudSnapshot {
+        &self.hud
+    }
+
+    fn setup(&self) -> &SetupState {
+        &self.setup
+    }
+
+    fn setup_mut(&mut self) -> &mut SetupState {
+        &mut self.setup
+    }
+
+    fn active_menu(&self) -> Option<&Menu> {
+        self.menu.as_ref()
+    }
+
+    fn windows(&self) -> &[HudWindow] {
+        &[]
+    }
+
+    fn dispatch(&mut self, _: HudAction, _: &mut Tx) {
+        panic!("unexpected setup command");
+    }
+}
+
+impl LiveHost for Fixture {
+    fn live_state(&mut self) -> &mut LiveState {
+        &mut self.live
+    }
+
+    fn send(&mut self, _: HudAction, _: &mut Tx) {
+        panic!("unexpected recording command");
+    }
+}
+
+fn fixture(scene: Scene) -> Fixture {
+    let (w, h) = scene.size();
+    let bounds = [0.0, 0.0, w, h];
+    let display = HudDisplay {
+        id: 1,
+        frame: bounds,
+        visible_frame: bounds,
+        scale: SCALE,
+        safe_top: 0.0,
+    };
+    let mut hud = HudSnapshot::new(1, RecordKind::Area, HudSelection::area(display, bounds));
+    match scene {
+        Scene::Setup => {}
+        Scene::MicMenu => {
+            hud.devices.microphone = "Studio microphone".into();
+            hud.devices.microphones = vec![hud.devices.microphone.clone()];
+        }
+        Scene::Options => hud.set_show_shortcuts(false),
+        Scene::Selection => {
+            hud.selection.frame = [40.0, 32.0, 400.0, 260.0];
+            hud.devices.system_audio = true;
+            hud.meters.microphone = Some(HudMeterLevel {
+                peaks: [0.4, 0.8, 0.84, 0.6, 0.3],
+                host_ns: 1_000_000_000,
+            });
+            hud.meters.system_audio = Some(HudMeterLevel {
+                peaks: [0.2, 0.3, 0.45, 0.2, 0.1],
+                host_ns: 1_000_000_000,
+            });
+        }
+        Scene::Live | Scene::Discard => {
+            hud.phase = HudPhase::Recording;
+            hud.timer_start_host_ns = Some(3_000_000_000);
+            hud.confirming_discard = scene == Scene::Discard;
+        }
+    }
+    let mut host = Fixture {
+        scene,
+        hud,
+        setup: SetupState::default(),
+        menu: None,
+        live: LiveState::default(),
+    };
+    host.setup.sync(&host.hud);
+    if host.hud.phase == HudPhase::Recording {
+        let snapshot = host.hud.clone();
+        live::poll(
+            &mut host,
+            &snapshot,
+            86_000_000_000,
+            true,
+            &mut Tx::default(),
+        );
+    }
+    host
+}
+
+fn view(host: &Fixture, cx: &mut Cx<Fixture>) -> El {
+    let p = Paint::new(cx.system_dark(), SCALE);
+    let (w, h) = host.scene.size();
+    let root = el().size(w, h).fill(p.k.c.layer_01);
+    match host.scene {
+        Scene::Selection => root.child(selection::view(p, host, true)),
+        Scene::Live | Scene::Discard => {
+            root.child(live_view::view::<Fixture>(p, &host.hud, &host.live))
+        }
+        Scene::Setup | Scene::Options | Scene::MicMenu => {
+            // Frame just the panel and its menu, leaving space for the shadow.
+            let y = if host.scene == Scene::Options {
+                80.0
+            } else {
+                24.0
+            };
+            let panel = [24.0, y, metrics::WIDTH, metrics::HEIGHT];
+            let root = root.child(setup_view::view(p, host, [panel[0], y], true));
+            match &host.menu {
+                Some(menu) => root.child(menu.view::<Fixture>(
+                    p,
+                    &host.hud,
+                    host.hud.selection.display.visible_frame,
+                    panel,
+                    y + host.setup.menu_anchor_y,
+                )),
+                None => root,
+            }
+        }
+    }
+}
+
+fn runtime(scene: Scene, dark: bool) -> Runtime<Fixture> {
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        fixture(scene),
+        view,
+        scene.size(),
+        Env::new(dark, SCALE),
+        text,
+    );
+    rt.frame(0.0);
+    let trigger = match scene {
+        Scene::Options => Some(("hud-options", MenuKind::Options)),
+        Scene::MicMenu => Some(("hud-choose-mic", MenuKind::Microphone)),
+        _ => None,
+    };
+    if let Some((key, kind)) = trigger {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.pointer_move(0.0, 0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.menu.map(|menu| menu.kind), Some(kind));
+    }
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+fn check_layout(scene: Scene, elements: &[ElementInfo]) {
+    let find = |key: &str| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    let get = |key: &str| find(key).unwrap_or_else(|| panic!("{scene:?}: missing {key}"));
+    let visible = |key: &str| find(key).is_some_and(|e| e.opacity > 0.0);
+    // The goldens cover the crossed-out glyph; Rune exposes the control's
+    // disabled state and accessible name independently of the icon artwork.
+    let unavailable = |key: &str| {
+        let camera = get(key);
+        assert!(visible(key) && camera.disabled, "{scene:?}: {key}");
+        assert_eq!(
+            camera.accessible_name.as_deref(),
+            Some(tr("Camera unavailable"))
+        );
+    };
+    assert!(find("hud-camera-preview").is_none());
+    assert!(find("hud-choose-camera").is_none());
+    match scene {
+        Scene::Setup | Scene::Options | Scene::MicMenu => {
+            let panel = get("hud-setup");
+            assert_eq!(&panel.rect[2..], &[260.0, 196.0]);
+            assert_eq!(panel.radius, 18.0);
+            assert_eq!(get("hud-area").rect[3], 36.0);
+            assert_eq!(get("hud-mic").rect[3], 48.0);
+            assert_eq!(&get("hud-record").rect[2..], &[260.0, 50.0]);
+            assert!(visible("hud-clicks"));
+            assert_eq!(visible("hud-keys"), scene != Scene::Options);
+            assert_eq!(visible("hud-menu"), scene != Scene::Setup);
+            match scene {
+                Scene::Setup => {
+                    unavailable("hud-camera");
+                    for key in ["hud-clicks", "hud-keys"] {
+                        let dot = elements
+                            .iter()
+                            .find(|e| e.path.contains(key) && e.key.as_deref() == Some("dot"))
+                            .unwrap();
+                        assert_eq!(dot.opacity, 0.0, "{key} starts off");
+                    }
+                }
+                Scene::Options => {
+                    // The menu body and the setup trigger both use "hud-options".
+                    let trigger = elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some("hud-options") && e.role == "button")
+                        .unwrap();
+                    assert_eq!(trigger.rect[2], 173.0);
+                    assert_eq!(&get("hud-menu").rect[..3], &[292.0, 34.0, 282.0]);
+                    assert!(elements.iter().any(|e| e.role == "button"
+                        && e.label.as_deref() == Some(tr("Done"))
+                        && e.opacity > 0.0));
+                }
+                Scene::MicMenu => {
+                    assert_eq!(&get("hud-menu").rect[..3], &[292.0, 69.0, 244.0]);
+                    assert!(visible("hud-devices") && visible("hud-menu-item-2"));
+                    assert_eq!(
+                        get("hud-menu-item-2").label.as_deref(),
+                        Some("Studio microphone")
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+        Scene::Selection => {
+            assert!(visible("hud-width") && visible("hud-height") && visible("hud-drag"));
+            assert_eq!(get("hud-readout").rect[3], 28.0);
+            assert_eq!(get("hud-levels").rect, [342.0, 42.0, 88.0, 26.0]);
+            for channel in ["mic", "audio"] {
+                let mut bars: Vec<_> = elements
+                    .iter()
+                    .filter(|e| {
+                        e.path.contains(channel)
+                            && e.key.as_deref().is_some_and(|k| k.starts_with("bar-"))
+                    })
+                    .map(|e| e.rect)
+                    .collect();
+                bars.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                assert_eq!(bars.len(), 5, "{channel}");
+                assert!(bars.iter().all(|r| r[2] == 1.0 && r[3] > 0.0));
+                assert!(bars.windows(2).all(|pair| pair[1][0] - pair[0][0] == 3.0));
+                assert!(bars[2][3] > bars[0][3]);
+            }
+        }
+        Scene::Live | Scene::Discard => {
+            assert_eq!(get("hud-live").rect, [27.0, 26.0, 346.0, 44.0]);
+            assert_eq!(get("hud-finish").rect, [27.0, 26.0, 100.0, 44.0]);
+            assert_eq!(get("hud-grip").rect, [347.0, 26.0, 26.0, 44.0]);
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some("1:23")));
+            let discard = scene == Scene::Discard;
+            if !discard {
+                unavailable("hud-live-camera");
+            }
+            for key in ["hud-discard", "hud-keep", "hud-live-decision"] {
+                assert_eq!(visible(key), discard, "{key}");
+            }
+            for control in live::Control::TOOLS {
+                assert_eq!(visible(control.key()), !discard, "{control:?}");
+                if !discard {
+                    assert_eq!(&get(control.key()).rect[2..], &[44.0, 44.0]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_layout_and_visibility() {
+    for scene in Scene::ALL {
+        for dark in [false, true] {
+            check_layout(scene, &runtime(scene, dark).elements());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hud_v15_goldens() {
+    use rune::render::Gpu;
+    let Ok(gpu) = Gpu::try_new(Gpu::instance(), None) else {
+        assert!(
+            std::env::var_os("HEX_REQUIRE_GPU").is_none(),
+            "HUD goldens require a GPU adapter"
+        );
+        eprintln!("skipping HUD goldens: no GPU adapter");
+        return;
+    };
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut misses = Vec::new();
+    for scene in Scene::ALL {
+        let (w, h) = scene.size();
+        let (w, h) = ((w * SCALE) as u32, (h * SCALE) as u32);
+        for dark in [false, true] {
+            let mut rt = runtime(scene, dark);
+            let pixels = offscreen::draw(&gpu, &mut rt, w, h);
+            let theme = if dark { "dark" } else { "light" };
+            let name = format!("hud-{}-{theme}", scene.name());
+            let path = folder.join(format!("{name}.png"));
+            if let Err(miss) = offscreen::compare_golden(&name, &path, w, h, &pixels) {
+                misses.push(miss);
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}

@@ -125,6 +125,18 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Labs: a screen recording also keeps what the computer plays, through the Screen \
          Recording grant it already has; off by default (macOS)",
     ),
+    key(
+        "screenshots.show_clicks",
+        Kind::Bool,
+        "Labs: show the Click highlights tile on the Screenshots recording HUD; on by \
+         default, and only shows or hides the tile, never turns clicks on (macOS)",
+    ),
+    key(
+        "screenshots.show_shortcuts",
+        Kind::Bool,
+        "Labs: show the Keyboard shortcuts tile on the Screenshots recording HUD; on by \
+         default, and only shows or hides the tile, never turns keystrokes on (macOS)",
+    ),
     dev(
         "screenshots.format",
         Kind::Choice(&[ScreenshotFormat::Png.id(), ScreenshotFormat::Jpeg.id()]),
@@ -248,3 +260,94 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Open a finished recording in the video editor; off by default (macOS, dev builds)",
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_settings::{AppSettings, HotkeyKey};
+    use crate::control::settings::{ShortcutRules, apply, get, unavailable};
+    use serde_json::Value;
+
+    const NEW_KEYS: [&str; 2] = ["screenshots.show_clicks", "screenshots.show_shortcuts"];
+
+    fn rules() -> ShortcutRules {
+        ShortcutRules {
+            key_named: |name| Ok(HotkeyKey::named(name)),
+            rule: |_, _| Ok(()),
+        }
+    }
+
+    fn registered(name: &str) -> &'static Key {
+        SCREENSHOT_KEYS
+            .iter()
+            .find(|key| key.key == name)
+            .unwrap_or_else(|| panic!("`{name}` is not registered"))
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_are_registered_with_expected_kinds_and_defaults() {
+        let clicks = registered("screenshots.show_clicks");
+        assert!(matches!(clicks.kind, Kind::Bool));
+        assert!(!clicks.optional && !clicks.dev_build);
+        assert!(clicks.about.contains("never turns clicks on"));
+        assert!(clicks.about.contains("macOS"));
+
+        let shortcuts = registered("screenshots.show_shortcuts");
+        assert!(matches!(shortcuts.kind, Kind::Bool));
+        assert!(!shortcuts.optional && !shortcuts.dev_build);
+        assert!(shortcuts.about.contains("never turns keystrokes on"));
+        assert!(shortcuts.about.contains("macOS"));
+
+        let defaults = AppSettings::default();
+        assert_eq!(
+            get(&defaults, "screenshots.show_clicks").unwrap()[0].value,
+            Value::Bool(true)
+        );
+        assert_eq!(
+            get(&defaults, "screenshots.show_shortcuts").unwrap()[0].value,
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_apply_round_trip() {
+        let settings = AppSettings::default();
+        let rules = rules();
+        for (name, raw, expected) in [
+            ("screenshots.show_clicks", "off", false),
+            ("screenshots.show_clicks", "on", true),
+            ("screenshots.show_shortcuts", "off", false),
+            ("screenshots.show_shortcuts", "on", true),
+        ] {
+            let change = apply(&settings, name, raw, &rules).unwrap();
+            assert_eq!(
+                get(&change.settings, name).unwrap()[0].value,
+                Value::Bool(expected),
+                "{name} {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn recording_hud_visibility_settings_belong_to_screenshots_and_are_macos_only() {
+        for name in NEW_KEYS {
+            assert_eq!(
+                crate::labs::Feature::for_settings_key(name),
+                Some(crate::labs::Feature::Screenshots),
+                "{name}"
+            );
+            assert!(
+                crate::labs::Feature::Screenshots
+                    .extra_settings_keys()
+                    .contains(&name),
+                "{name}"
+            );
+            if cfg!(target_os = "macos") {
+                assert!(unavailable(name).is_none(), "{name}");
+            } else {
+                let error = unavailable(name).expect(name);
+                assert_eq!(error.code, "unsupported", "{name}");
+            }
+        }
+    }
+}

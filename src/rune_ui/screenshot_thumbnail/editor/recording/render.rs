@@ -76,15 +76,28 @@ impl Recording {
         reduced: bool,
     ) -> El {
         let layout = self.slots(editor);
-        let mut preview = zoom::panel_shot(
-            editor,
-            el().key("shot")
-                .w_full()
-                .h_full()
-                .fill(p.k.c.black)
-                .pixels_fit(shot.image.pixels(), SurfaceFit::Fit),
-        );
-        if !editor.zooming()
+        let current = self.picture_current(clip);
+        let mut preview = el().key("shot").w_full().h_full().fill(p.k.c.black);
+        if current {
+            preview = preview.pixels_fit(shot.image.pixels(), SurfaceFit::Fit);
+        }
+        #[cfg(target_os = "macos")]
+        if !current {
+            let message = if self.picture.failed {
+                tr("Couldn't play recording")
+            } else {
+                tr("Updating preview…")
+            };
+            preview = preview.fill(p.k.c.bg_base).center().child(
+                rune::text(message)
+                    .role("status")
+                    .font(p.description())
+                    .color(p.muted()),
+            );
+        }
+        let mut preview = zoom::panel_shot(editor, preview);
+        if current
+            && !editor.zooming()
             && let Some(player) = clip.movie()
         {
             preview = preview.child(
@@ -124,6 +137,10 @@ impl Recording {
         let footer = layout.footer[1] - POPOVER_GAP;
         let dispatch = Editor::recording_panel;
         match &self.open {
+            Some(Action::Layers) => panel.child(
+                panels::layers(p, self.edit.layers, translate, dispatch)
+                    .absolute(left + width - panels::AUDIO_W, top + height + POPOVER_GAP),
+            ),
             Some(Action::Audio) => panel.child(
                 panels::audio(p, &self.tracks(), translate, dispatch)
                     .absolute(left + width - panels::AUDIO_W, top + height + POPOVER_GAP),
@@ -203,6 +220,9 @@ impl Recording {
         let frames = self
             .decoded_strip(clip, layout.timeline[2])
             .unwrap_or_else(|| {
+                if !self.picture_current(clip) {
+                    return Vec::new();
+                }
                 clip.frames
                     .iter()
                     .map(|(ms, shot)| timeline::Frame {

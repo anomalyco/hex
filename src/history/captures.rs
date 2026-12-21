@@ -40,9 +40,8 @@ pub use private::{
 };
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use private::{
-    RecordingIdentity, RecordingOpenedSource, RecordingSourceAccess, RecordingSourceDraft,
-    RecordingSourceInput, RecordingSourceKind, RecordingSourceLease, archive_open_recording,
-    archive_put_recording,
+    RecordingIdentity, RecordingSourceAccess, RecordingSourceDraft, RecordingSourceInput,
+    RecordingSourceKind, RecordingSourceLease, archive_open_recording, archive_put_recording,
 };
 
 const VERSION: u32 = 1;

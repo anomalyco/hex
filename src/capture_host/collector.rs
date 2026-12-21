@@ -42,11 +42,16 @@ pub(super) fn collect(
     clip: bool,
     shift_start: bool,
     words_cancel: transcribe_cpp::CancelToken,
+    hud_start: Option<SyncSender<bool>>,
 ) {
     let bundle = bundle.to_path_buf();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
-        let capture = engine.start(start)?;
+        let started = engine.start(start);
+        if let Some(probe) = &hud_start {
+            let _ = probe.try_send(started.is_ok());
+        }
+        let capture = started?;
         if !clip && let Some(sink) = capture.input() {
             let mods = scrawl_capture::capture::held_modifiers();
             let shift = drawing::await_shift_on_attach(mods, shift_start);
@@ -112,9 +117,14 @@ pub(super) fn collect(
     }
     input.detach(&bundle);
     match sealed.recv() {
-        Ok(Seal::Finish { through, closed }) => {
+        Ok(Seal::Finish {
+            through,
+            closed,
+            hud,
+        }) => {
             // The screen stops now, not when the finisher gets to it.
             let mut capture = capture.stop();
+            let hud_finish = hud.and_then(hud::HudPendingEnd::finish);
             // Stop-time context (current tab, terminal directory) is fresher, but only for
             // the app the capture began on: a popup that took the front and closed again
             // doesn't become the capture's app. See `stopped_context`.
@@ -139,6 +149,7 @@ pub(super) fn collect(
                 capture,
                 audio,
                 look,
+                hud_finish,
             };
             match jobs.try_send(job) {
                 Ok(()) => {
@@ -153,7 +164,15 @@ pub(super) fn collect(
                 }
             }
         }
-        Ok(Seal::Cancel) | Err(_) => {
+        Ok(Seal::Cancel { hud }) => {
+            // Close and remove the partial audio before the bundle is removed.
+            timeline.discard();
+            capture.cancel();
+            if let Some(hud) = hud {
+                hud.cancel();
+            }
+        }
+        Err(_) => {
             // Close and remove the partial audio before the bundle is removed.
             timeline.discard();
             capture.cancel();

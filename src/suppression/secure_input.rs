@@ -412,6 +412,20 @@ pub(crate) fn refresh() {
     }
 }
 
+/// Reconciles the Carbon registrations after the HUD recording state or its
+/// shortcut bindings change, from any thread. Does nothing before [`start`]
+/// installed the handler.
+pub(crate) fn reconcile_hotkeys() {
+    if !STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    if MainThreadMarker::new().is_some() {
+        poll();
+    } else {
+        crate::macos_rune::on_main_thread(refresh);
+    }
+}
+
 fn poll() {
     // SAFETY: a read-only HIToolbox query.
     let secure = enabled();
@@ -477,42 +491,33 @@ fn poll() {
 
 #[cfg(hex_capture)]
 fn screenshot_hotkeys() -> ScreenshotHotkeys {
-    let stills = crate::labs::screenshots();
-    if !stills && !crate::app_settings::screen_recording_on() {
-        return ScreenshotHotkeys::default();
-    }
+    screenshot_hotkeys_for(
+        crate::labs::screenshots(),
+        ScreenshotHotkeys {
+            shot: crate::app_settings::screenshot_hotkey(),
+            area: crate::app_settings::screenshot_area_hotkey(),
+            window: crate::app_settings::screenshot_window_hotkey(),
+            screen: crate::app_settings::screenshot_screen_hotkey(),
+            history: crate::app_settings::screenshot_history_hotkey(),
+            record: crate::app_settings::screenshot_record_hotkey(),
+            text: crate::app_settings::screenshot_text_hotkey(),
+        },
+    )
+}
+
+/// With Screenshots off, keep only the record fallback: while a HUD recording
+/// is active that is the stop-only chord; when idle it is `None`. No other
+/// screenshot shortcut is revived.
+#[cfg(hex_capture)]
+fn screenshot_hotkeys_for(stills: bool, hotkeys: ScreenshotHotkeys) -> ScreenshotHotkeys {
     ScreenshotHotkeys {
-        shot: if stills {
-            crate::app_settings::screenshot_hotkey()
-        } else {
-            None
-        },
-        area: if stills {
-            crate::app_settings::screenshot_area_hotkey()
-        } else {
-            None
-        },
-        window: if stills {
-            crate::app_settings::screenshot_window_hotkey()
-        } else {
-            None
-        },
-        screen: if stills {
-            crate::app_settings::screenshot_screen_hotkey()
-        } else {
-            None
-        },
-        history: if stills {
-            crate::app_settings::screenshot_history_hotkey()
-        } else {
-            None
-        },
-        record: crate::app_settings::screenshot_record_hotkey(),
-        text: if stills {
-            crate::app_settings::screenshot_text_hotkey()
-        } else {
-            None
-        },
+        shot: if stills { hotkeys.shot } else { None },
+        area: if stills { hotkeys.area } else { None },
+        window: if stills { hotkeys.window } else { None },
+        screen: if stills { hotkeys.screen } else { None },
+        history: if stills { hotkeys.history } else { None },
+        record: hotkeys.record,
+        text: if stills { hotkeys.text } else { None },
     }
 }
 
@@ -872,6 +877,59 @@ mod tests {
             "unrelated active commands keep their secure-input fallback"
         );
         assert_eq!(targets.len(), 8);
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn labs_off_keeps_only_a_stop_only_record_chord() {
+        let press = |code: u16| RuntimeHotkey {
+            key_code: Some(code),
+            ..option_shift_s()
+        };
+        let start = press(1);
+        let stop = press(5);
+        let all = ScreenshotHotkeys {
+            shot: Some(start),
+            area: Some(start),
+            window: Some(start),
+            screen: Some(start),
+            history: Some(start),
+            record: Some(stop),
+            text: Some(start),
+        };
+        let off = screenshot_hotkeys_for(false, all);
+        assert_eq!(off.record, Some(stop));
+        assert!(off.shot.is_none());
+        assert!(off.area.is_none());
+        assert!(off.window.is_none());
+        assert!(off.screen.is_none());
+        assert!(off.history.is_none());
+        assert!(off.text.is_none());
+        let no_start_shortcuts = RuntimeHotkeys {
+            paste_last: None,
+            ..RuntimeHotkeys::default()
+        };
+        let registered = chords(no_start_shortcuts, off);
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].target, Target::ScreenshotRecord);
+        assert_eq!(registered[0].binding, stop);
+
+        // Once the take ends there is no stop-only binding, so Labs off
+        // revives nothing at all.
+        let ended = screenshot_hotkeys_for(
+            false,
+            ScreenshotHotkeys {
+                record: None,
+                ..all
+            },
+        );
+        assert!(chords(no_start_shortcuts, ended).is_empty());
+
+        // Screenshots on keeps the ordinary screenshot shortcuts.
+        let on = screenshot_hotkeys_for(true, all);
+        assert_eq!(on.shot, Some(start));
+        assert_eq!(on.record, Some(stop));
+        assert_eq!(on.text, Some(start));
     }
 
     #[test]
