@@ -28,6 +28,7 @@ pub(crate) use frozen_tests::exercise_picker;
 #[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
 mod presentation;
+mod reticle;
 pub(crate) mod unified;
 mod unified_bar;
 #[cfg(target_os = "macos")]
@@ -432,6 +433,13 @@ impl Scene {
                 .map_or((Kind::None, empty), |rect| (Kind::Area, rect)),
             Mode::Screen | Mode::Iphone => screen(),
         };
+        // The Area reticle draws its own "OCR" tag for a text read, so the
+        // floating pill would double it while aiming; as soon as a drag starts
+        // the reticle fades and the pill takes over, as it stays for windows
+        // and screens.
+        let reticle_ocr =
+            aim.mode == Mode::Area && aim.drag.is_none() && cursor == Some(unified::Purpose::Text);
+        let cursor = if reticle_ocr { None } else { cursor };
         if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
             && (kind != Kind::Area || purpose == unified::Purpose::Text)
         {
@@ -597,6 +605,8 @@ pub(crate) struct PickerState {
     classic_purpose: unified::Purpose,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
+    /// Whether the Area reticle's bottom-right cue is flipped inward at edges.
+    pub(super) reticle_flip: [bool; 2],
     /// Where that bar rests on its display.
     pub(super) bar_place: bar_place::BarPlace,
 }
@@ -631,6 +641,7 @@ impl PickerState {
             // the capture picker, so keep the recording area minimum.
             classic_purpose: unified::Purpose::Record,
             unified: None,
+            reticle_flip: [false, false],
             bar_place: bar_place::BarPlace::default(),
         }
     }
@@ -769,7 +780,14 @@ impl PickerState {
                 self.badge_alpha.set(0.0);
             }
         }
-        if scene == self.scene {
+        let reticle_flip = if self.unified.is_some() && aim.mode == Mode::Area {
+            reticle::flip_for_edge(purpose, aim.pointer, aim.size())
+        } else {
+            [false, false]
+        };
+        let flip_changed = reticle_flip != self.reticle_flip;
+        self.reticle_flip = reticle_flip;
+        if scene == self.scene && !flip_changed {
             return false;
         }
         self.scene = scene;
