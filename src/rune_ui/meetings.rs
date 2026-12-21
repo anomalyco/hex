@@ -10,6 +10,8 @@
 //! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
 //! sends [`MeetingRequest`]s back. Scenes feed [`MeetingsPane::fixture`].
 
+use std::time::{Duration, Instant};
+
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Loader, Menu as KitMenu, MenuItem, Placement, TextInput,
@@ -303,8 +305,9 @@ pub(super) struct MeetingsPane {
     pub(super) again: Option<again::Pending>,
     /// The last transcript edit that failed.
     pub(super) edit_error: Option<String>,
-    /// What was last copied, for the button's "Copied".
-    copied: Option<(String, String)>,
+    /// What was last copied (meeting, what) and when, for the button's
+    /// "Copied" during [`COPIED_FEEDBACK`].
+    copied: Option<(String, String, Instant)>,
     pub(super) start_pending: bool,
     pub(super) stop_pending: bool,
     pub(in crate::rune_ui) radar_terms: radar_terms::RadarTermsDraft,
@@ -477,9 +480,55 @@ fn trash(ui: &mut Ui, id: String) {
     }
 }
 
+/// How long a copy button shows "Copied" before it reads Copy again, as
+/// the meeting capsule's do.
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1_500);
+
 fn copy(ui: &mut Ui, tx: &mut Tx, id: String, what: impl Into<String>, text: String) {
     tx.copy(text);
-    ui.meetings.copied = Some((id, what.into()));
+    ui.meetings.copied = Some((id, what.into(), Instant::now()));
+    tx.wake_after(COPIED_FEEDBACK);
+}
+
+impl MeetingsPane {
+    /// Whether `what` of meeting `id` was just copied.
+    fn copied(&self, id: &str, what: &str) -> bool {
+        self.copied
+            .as_ref()
+            .is_some_and(|(copied, copied_what, _)| copied == id && copied_what == what)
+    }
+
+    /// Ends "Copied" once it has shown for [`COPIED_FEEDBACK`]: true when it
+    /// ended, else how long until it does.
+    fn expire_copied(&mut self, now: Instant) -> Result<bool, Duration> {
+        let Some((_, _, at)) = self.copied else {
+            return Ok(false);
+        };
+        let due = at + COPIED_FEEDBACK;
+        if due <= now {
+            self.copied = None;
+            Ok(true)
+        } else {
+            Err(due - now)
+        }
+    }
+}
+
+/// The pane's frame work: the audio file dialog's answer and the end of a
+/// copy button's "Copied". True when either changed what the pane shows.
+pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
+    poll_import(ui) | poll_copied(ui, now, tx)
+}
+
+/// Ends a copy button's "Copied" on time; true when that changed what shows.
+fn poll_copied(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
+    match ui.meetings.expire_copied(now) {
+        Ok(changed) => changed,
+        Err(wait) => {
+            tx.wake_after(wait);
+            false
+        }
+    }
 }
 
 /// The detail's status as a soft pill, while it is one worth showing; a
@@ -715,7 +764,7 @@ fn choose_import(ui: &mut Ui) {
 
 /// The audio file dialog's answer: a chosen file is imported where meetings
 /// are carried out. True when the answer changed what the pane shows.
-pub(super) fn poll_import(ui: &mut Ui) -> bool {
+fn poll_import(ui: &mut Ui) -> bool {
     let Some(choice) = ui.meetings.import_chooser.as_ref().and_then(Pending::poll) else {
         return false;
     };
@@ -836,10 +885,7 @@ fn platform_icon(meeting: &Meeting) -> &'static rune::Icon {
 /// Copy transcript as an icon: a completed row's hover action, or the
 /// card's.
 fn copy_action(p: Paint, pane: &MeetingsPane, meeting: &Meeting, what: &'static str) -> El {
-    let copied = pane
-        .copied
-        .as_ref()
-        .is_some_and(|(id, copied)| id == &meeting.id && copied == what);
+    let copied = pane.copied(&meeting.id, what);
     let glyph = if copied {
         p.k.glyph.check_small
     } else {
@@ -1123,11 +1169,7 @@ fn copy_actions(
     meeting: &Meeting,
     labels: [Option<&'static str>; 2],
 ) -> [El; 2] {
-    let copied = |what: &str| {
-        pane.copied
-            .as_ref()
-            .is_some_and(|(id, copied)| id == &meeting.id && copied == what)
-    };
+    let copied = |what: &str| pane.copied(&meeting.id, what);
     let quiet =
         |key: &'static str, what: &'static str, glyph, label: Option<&'static str>, name| {
             let done = copied(what);
@@ -1195,6 +1237,31 @@ fn day_label(day: &str) -> &str {
         "Today" => tr("Today"),
         "Yesterday" => tr("Yesterday"),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod copied_tests {
+    use super::*;
+
+    /// "Copied" used to stay until another meeting was copied (#4272); it
+    /// now reads Copy again after the feedback, as the capsule's does.
+    #[test]
+    fn copied_ends_after_its_feedback() {
+        let mut pane = MeetingsPane::fixture();
+        let start = Instant::now();
+        pane.copied = Some(("a".into(), "all".into(), start));
+        assert!(pane.copied("a", "all"));
+        assert!(!pane.copied("a", "notes"));
+        assert!(!pane.copied("b", "all"));
+        assert_eq!(
+            pane.expire_copied(start + COPIED_FEEDBACK / 2),
+            Err(COPIED_FEEDBACK / 2)
+        );
+        assert!(pane.copied("a", "all"));
+        assert_eq!(pane.expire_copied(start + COPIED_FEEDBACK), Ok(true));
+        assert!(!pane.copied("a", "all"));
+        assert_eq!(pane.expire_copied(start + COPIED_FEEDBACK), Ok(false));
     }
 }
 
