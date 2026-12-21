@@ -677,6 +677,14 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: dictations saved to History keep their audio, so History can transcribe them again with another model; off stops saving, clearing History deletes it",
     ),
+    optional(
+        "labs.dictation_audio_max_count",
+        Kind::Integer {
+            min: 1,
+            max: 10_000,
+        },
+        "Labs: while keep recordings is on, only the newest this many dictations keep their audio; older ones keep their text, and entries without audio take no slot. none (the default) keeps audio up to the recordings' size cap",
+    ),
     key(
         "labs.copy_dictation_audio",
         Kind::Bool,
