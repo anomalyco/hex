@@ -95,11 +95,14 @@ fn pins_follow_the_tail_and_popups_stay_inside_narrow_panels() {
     );
     assert_eq!(tail, [l.image[0] + 20.0 * l.fit, l.image[1] + 30.0 * l.fit]);
     let [_, top, width, height] = l.panel;
-    for point in [[0.0, height], [width, l.image[1]], tail] {
-        let [x, y, w, h] = bubble_rect(&s, &l, point);
-        assert!(x >= 0.0 && x + w <= width);
-        assert!(top + y >= 0.0 && top + y + h <= s.screen[1]);
+    for expanded in [false, true] {
+        for point in [[0.0, height], [width, l.image[1]], tail] {
+            let [x, y, w, h] = bubble_rect(&s, &l, point, expanded);
+            assert!(x >= 0.0 && x + w <= width);
+            assert!(top + y >= 0.0 && top + y + h <= s.screen[1]);
+        }
     }
+    assert!(bubble_rect(&s, &l, tail, false)[3] < bubble_rect(&s, &l, tail, true)[3]);
     s.toggle_notes_panel(Popup::Marks);
     assert!(!s.note_open());
     assert_eq!(overlay(&s, &l).len(), 1);
@@ -190,19 +193,44 @@ fn runtime(s: Editor) -> rune::Runtime<Editor> {
 }
 
 #[test]
-fn comment_popup_places_save_below_input_without_delete_arrow() {
+fn comment_popup_inlines_save_when_empty_and_expands_below_when_non_empty() {
     let mut s = editor();
     s.screen = [720.0, 300.0];
     let mut rt = runtime(s);
     assert!(rt.find("delete-arrow").is_none());
     assert!(rt.find("delete-comment").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("save-comment") && item.disabled)
+    );
+    let ([_, _, _, compact_h], _) = rt.presented("comment-0").unwrap();
+    let ([ix, iy, iw, _], _) = rt.presented(FIELD).unwrap();
+    let ([sx, sy, sw, sh], _) = rt.presented("save-comment").unwrap();
+    assert!(sx >= ix + iw - 1.0);
+    assert!((sy - iy).abs() <= 4.0);
+    assert!((sw - sh).abs() <= 0.5);
+
+    rt.update(|s: &mut Editor, tx| {
+        key(s, Key::Text("Saved note".into()));
+        tx.animated();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("delete-arrow").is_none());
+    assert!(rt.find("delete-comment").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("save-comment") && !item.disabled)
+    );
+    let ([_, _, _, expanded_h], _) = rt.presented("comment-0").unwrap();
+    assert!(expanded_h > compact_h);
     let ([ix, iy, iw, ih], _) = rt.presented(FIELD).unwrap();
     let ([sx, sy, sw, _], _) = rt.presented("save-comment").unwrap();
     assert!(sy >= iy + ih);
     assert!((sx + sw - (ix + iw)).abs() <= 1.0);
 
-    key(&mut rt.state, Key::Text("Saved note".into()));
-    rt.frame(0.0);
     click(&mut rt, "save-comment");
     assert!(!rt.state.note_open());
     assert_eq!(comment(&rt.state), "Saved note");
@@ -211,7 +239,7 @@ fn comment_popup_places_save_below_input_without_delete_arrow() {
         s.open_note(0);
         tx.animated();
     });
-    rt.frame(0.0);
+    rt.settle_all();
     rt.frame(0.0);
     assert!(rt.find("delete-arrow").is_none());
     let ([ix, iy, iw, ih], _) = rt.presented(FIELD).unwrap();

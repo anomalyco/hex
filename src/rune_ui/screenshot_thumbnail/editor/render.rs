@@ -41,6 +41,7 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     match ink.tool {
         Tool::Text => super::text::label(ink, fit, scale),
+        Tool::Box if ink.style.filled => filled_shape_el(ink, fit, scale),
         Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box => {
             let segments = ink.segments(scale);
             if segments.is_empty() {
@@ -65,18 +66,37 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     }
 }
 
+fn filled_shape_el(ink: &Ink, fit: f32, scale: f32) -> El {
+    shape_canvas(ink, fit, scale).unwrap_or_else(el)
+}
+
 fn highlight_el(ink: &Ink, fit: f32, scale: f32) -> El {
-    let [left, top, right, bottom] = ink.bounds(scale);
-    let width = (right - left) * fit;
-    let height = (bottom - top) * fit;
-    if width <= 0.0 || height <= 0.0 {
-        return el();
-    }
-    let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     let opacity = f32::from(ink.style.opacity.min(100)) / 100.0;
     if opacity <= 0.0 {
         return el();
     }
+    let Some(mut element) = shape_canvas(ink, fit, scale) else {
+        return el();
+    };
+    if opacity < 1.0 {
+        element = element.opacity(opacity);
+    }
+    if !is_normal_highlight(ink.style.color) {
+        element = element.blend_mode(rune::BlendMode::Multiply);
+    }
+    element
+}
+
+/// A solid filled shape over `ink`'s bounds, shared by highlights and filled
+/// shape marks.
+fn shape_canvas(ink: &Ink, fit: f32, scale: f32) -> Option<El> {
+    let [left, top, right, bottom] = ink.bounds(scale);
+    let width = (right - left) * fit;
+    let height = (bottom - top) * fit;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     let shape = match ink.style.shape {
         Shape::Rectangle => RuneShape::new().rounded_rect([0.0, 0.0, width, height], 0.0, color),
         Shape::Rounded | Shape::Ellipse => {
@@ -87,17 +107,11 @@ fn highlight_el(ink: &Ink, fit: f32, scale: f32) -> El {
             RuneShape::new().fill(local, color)
         }
     };
-    let multiply = !is_normal_highlight(ink.style.color);
-    let mut element = canvas(shape)
-        .absolute(left * fit, top * fit)
-        .size(width, height);
-    if opacity < 1.0 {
-        element = element.opacity(opacity);
-    }
-    if multiply {
-        element = element.blend_mode(rune::BlendMode::Multiply);
-    }
-    element
+    Some(
+        canvas(shape)
+            .absolute(left * fit, top * fit)
+            .size(width, height),
+    )
 }
 
 fn is_normal_highlight(color: [u8; 3]) -> bool {

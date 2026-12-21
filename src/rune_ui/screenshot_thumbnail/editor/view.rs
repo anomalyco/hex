@@ -40,6 +40,10 @@ const REDUCED: Spring =
 const ENTER_SCALE: f32 = 0.96;
 /// Extra room around the shot in v11 Crop so edge handles sit unclipped.
 const CROP_PAD: f32 = space::S3;
+/// The highlighter marker the pointer becomes over the shot, its chisel tip
+/// (4, 20) pt from the top-left the hot spot.
+static HIGHLIGHT_CURSOR: rune::CursorImage =
+    rune::CursorImage::png(include_bytes!("view/highlight_cursor.png"), [4.0, 20.0]);
 
 impl Editor {
     pub(super) fn layout(&self) -> Layout {
@@ -321,6 +325,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout, gpu_live: bool) 
     let cursor = match (s.selected_image.is_some(), s.tool) {
         (true, _) | (_, Tool::Select) => Cursor::Default,
         (false, Tool::Text) => Cursor::Text,
+        (false, Tool::Highlight) => Cursor::Image(HIGHLIGHT_CURSOR),
         _ => Cursor::Crosshair,
     };
     let image = el()

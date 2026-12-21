@@ -186,8 +186,8 @@ impl Ink {
     }
 
     /// Whether `at` picks this mark: near a stroke, inside a block or
-    /// text, or inside a spotlight opening. `scale` is the shot's pixels
-    /// per point.
+    /// text, inside a filled shape, or inside a spotlight opening. `scale`
+    /// is the shot's pixels per point.
     pub(crate) fn hit(&self, at: [f32; 2], scale: f32) -> bool {
         if self.points.is_empty() {
             return false;
@@ -209,6 +209,12 @@ impl Ink {
                 .segments(scale)
                 .iter()
                 .any(|(a, b, _)| distance_to_segment(at, *a, *b) <= pad),
+            Tool::Box if self.style.filled => {
+                let Some((a, b)) = self.endpoints() else {
+                    return false;
+                };
+                shape_contains(self.style.shape, normalized_rect(a, b), at, scale)
+            }
             Tool::Box | Tool::Highlight | Tool::Redact | Tool::Text => true,
             Tool::Spotlight => {
                 let Some((a, b)) = self.endpoints() else {
@@ -985,6 +991,62 @@ mod tests {
         let reversed = ink(Tool::Box, &[[110.0, 80.0], [10.0, 20.0]], style);
         assert_eq!(reversed.bounds(1.0), [10.0, 20.0, 110.0, 80.0]);
         assert!(reversed.hit([60.0, 50.0], 1.0));
+    }
+
+    #[test]
+    fn filled_shapes_hit_inside_and_outlined_boxes_keep_block_hits() {
+        let rect = [[20.0, 20.0], [120.0, 80.0]];
+        let filled = Style {
+            filled: true,
+            ..Style::default()
+        };
+        for shape in Shape::ALL {
+            let mark = ink(Tool::Box, &rect, Style { shape, ..filled });
+            assert_eq!(mark.bounds(1.0), [20.0, 20.0, 120.0, 80.0], "{shape:?}");
+            assert!(mark.hit([70.0, 50.0], 1.0), "{shape:?} center");
+            assert!(
+                !mark.hit([15.0, 50.0], 1.0),
+                "{shape:?} pad outside the shape"
+            );
+            assert!(
+                !mark.hit([5.0, 50.0], 1.0),
+                "{shape:?} outside bounds and pad"
+            );
+        }
+        for shape in [Shape::Rounded, Shape::Ellipse] {
+            let mark = ink(Tool::Box, &rect, Style { shape, ..filled });
+            assert!(
+                !mark.hit([22.0, 22.0], 1.0),
+                "{shape:?} square corner stays outside the filled shape"
+            );
+        }
+        let rectangle = ink(
+            Tool::Box,
+            &rect,
+            Style {
+                shape: Shape::Rectangle,
+                ..filled
+            },
+        );
+        assert!(
+            rectangle.hit([22.0, 22.0], 1.0),
+            "rectangle fills its corner"
+        );
+
+        let outlined = ink(Tool::Box, &rect, Style::default());
+        assert!(!outlined.style.filled);
+        assert!(
+            outlined.hit([22.0, 22.0], 1.0),
+            "outlined corner stays clickable"
+        );
+        assert!(
+            outlined.hit([15.0, 50.0], 1.0),
+            "outlined pad stays clickable"
+        );
+        assert!(
+            !outlined.hit([5.0, 50.0], 1.0),
+            "outlined bounds and pad still apply"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::raster::{
 };
 use super::*;
 use crate::rune_ui::screenshot_thumbnail::editor::effects::Region;
+use crate::rune_ui::screenshot_thumbnail::editor::export::Export;
 use crate::rune_ui::screenshot_thumbnail::editor::image_layer::ImageMark;
 use crate::rune_ui::screenshot_thumbnail::editor::marks::{Ink, Mark, Tool};
 use crate::rune_ui::screenshot_thumbnail::editor::style::{Redaction, Shape, Style};
@@ -46,6 +47,34 @@ fn solid_shot(size: [u32; 2], scale: f32, color: [u8; 4]) -> Shot {
         size,
         scale,
     }
+}
+
+fn solid_export(size: [u32; 2], color: [u8; 4], marks: Vec<Mark>) -> Export {
+    let rgba = Arc::new(color.repeat((size[0] * size[1]) as usize));
+    let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+    image.wait().unwrap();
+    Export {
+        image,
+        rgba,
+        size,
+        scale: 1.0,
+        marks,
+        dim: 0,
+        crop: None,
+    }
+}
+
+fn gpu_available() -> bool {
+    if rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).is_err() {
+        eprintln!("skipping GPU filled-shape test: no GPU adapter");
+        return false;
+    }
+    true
+}
+
+fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * width + x) * 4) as usize;
+    rgba[at..at + 4].try_into().unwrap()
 }
 
 fn redact_style(redaction: Redaction) -> Style {
@@ -470,6 +499,101 @@ fn large_redaction_patch_is_fail_closed_while_uploading() {
     assert_eq!(editor.raster.patch_builds(), 3);
     let elements = canvas_marks(&editor, 1.0, true);
     assert!(keys(&elements).iter().any(|key| key == "mark-0"));
+}
+
+#[test]
+fn filled_boxes_render_as_vector_marks_at_their_bounds() {
+    for shape in Shape::ALL {
+        let mut editor = Editor::still(
+            solid_shot([80, 60], 1.0, [80, 90, 100, 255]),
+            [600.0, 500.0],
+        );
+        editor.marks = vec![ink(
+            Tool::Box,
+            [[10.0, 10.0], [50.0, 30.0]],
+            Style {
+                shape,
+                filled: true,
+                ..Style::default()
+            },
+        )];
+        let elements = canvas_marks(&editor, 1.0, false);
+        assert_eq!(keys(&elements), ["shot-base", "mark-0"], "{shape:?}");
+        assert_eq!(editor.raster.rebuilds(), 0, "{shape:?}");
+        let Mark::Ink(mark) = &editor.marks[0] else {
+            panic!("expected an ink mark");
+        };
+        assert_eq!(mark.bounds(1.0), [10.0, 10.0, 50.0, 30.0], "{shape:?}");
+    }
+}
+
+#[test]
+fn filled_shapes_export_solid_centers_with_full_opacity_and_normal_blend() {
+    if !gpu_available() {
+        return;
+    }
+    let size = [60, 40];
+    let base = [40, 120, 200, 255];
+    let bounds = [[10.0, 10.0], [50.0, 30.0]];
+    for shape in Shape::ALL {
+        let style = Style {
+            color: [255, 0, 0],
+            shape,
+            opacity: 40,
+            filled: true,
+            ..Style::default()
+        };
+        let mark = ink(Tool::Box, bounds, style);
+        let Mark::Ink(mark_ref) = &mark else {
+            unreachable!();
+        };
+        assert_eq!(mark_ref.bounds(1.0), [10.0, 10.0, 50.0, 30.0], "{shape:?}");
+        let rgba = solid_export(size, base, vec![mark])
+            .render([0, 0, 60, 40])
+            .unwrap();
+        let center = pixel_at(&rgba, 60, 30, 20);
+        assert!(
+            center[0] > 240 && center[1] < 20 && center[2] < 20,
+            "{shape:?} center is solid red at full opacity: {center:?}"
+        );
+        let corner = pixel_at(&rgba, 60, 10, 10);
+        if shape == Shape::Rectangle {
+            assert!(
+                corner[0] > 240 && corner[1] < 20 && corner[2] < 20,
+                "filled rectangle covers its corner: {corner:?}"
+            );
+        } else {
+            assert_eq!(corner, base, "{shape:?} leaves its square corner unfilled");
+        }
+        assert_eq!(
+            pixel_at(&rgba, 60, 5, 20),
+            base,
+            "{shape:?} outside stays the shot"
+        );
+    }
+
+    let outlined = ink(
+        Tool::Box,
+        bounds,
+        Style {
+            color: [255, 0, 0],
+            size: 4,
+            ..Style::default()
+        },
+    );
+    let rgba = solid_export(size, base, vec![outlined])
+        .render([0, 0, 60, 40])
+        .unwrap();
+    assert_eq!(
+        pixel_at(&rgba, 60, 30, 20),
+        base,
+        "outlined boxes stay hollow by default"
+    );
+    let edge = pixel_at(&rgba, 60, 10, 20);
+    assert!(
+        edge[0] > 180 && edge[1] < 90,
+        "outlined box still draws its outline: {edge:?}"
+    );
 }
 
 #[test]

@@ -443,6 +443,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Select", ["Zaznacz", "选择", "選択", "Auswählen", "Seleccionar", "Вибрати"]),
     ("Line", ["Linia", "直线", "直線", "Linie", "Línea", "Лінія"]),
     ("Shape", ["Kształt", "形状", "図形", "Form", "Forma", "Форма"]),
+    ("Filled shape", ["Wypełniony kształt", "填充形状", "塗りつぶし図形", "Gefüllte Form", "Forma rellena", "Заповнена фігура"]),
+    ("Fill shapes instead of outlines", ["Wypełniaj kształty zamiast samych konturów", "使用填充形状而非仅描边", "輪郭の代わりに図形を塗りつぶす", "Formen statt nur Umrisse füllen", "Rellenar formas en lugar de solo contornos", "Заповнювати фігури замість самих контурів"]),
     ("Highlight", ["Zakreśl", "高亮", "ハイライト", "Hervorheben", "Resaltar", "Виділити"]),
     ("Spotlight", ["Reflektor", "聚光灯", "スポットライト", "Spotlight", "Foco", "Прожектор"]),
     ("Select a mark", ["Zaznacz znacznik", "选择一个标记", "マークを選択", "Markierung auswählen", "Selecciona una marca", "Виберіть позначку"]),
