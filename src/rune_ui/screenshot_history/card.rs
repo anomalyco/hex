@@ -8,7 +8,6 @@ use super::{CaptureKey, Command, Panel, Shot, layout, view};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 use crate::rune_ui::icons::VOLUME;
-use crate::rune_ui::meetings::MORE_ICON;
 use crate::rune_ui::screenshot_pin::history_pinned;
 use crate::rune_ui::screenshot_thumbnail::editor::clip::duration_label;
 
@@ -16,8 +15,9 @@ const THUMB_LIMIT: usize = 64;
 const CAPTION_GAP: f32 = 7.;
 const CAPTION_H: f32 = 18.;
 const TARGET: f32 = METRICS.row_h;
-const CORNER: f32 = 2.;
-const COPY_W: f32 = 96.;
+const CORNER: f32 = CAPSULE.row_gap;
+const COPY_W: f32 = 4. * rune::tok::space::S6;
+const SCISSORS_SIZE: f32 = 18.;
 
 static PIN: Icon = Icon {
     name: "hex-pin",
@@ -218,15 +218,15 @@ fn actions(p: Paint, shot: &Shot, pinned: bool, w: f32, h: f32) -> El {
         )
     } else {
         (
-            (Command::Annotate, tr("Annotate"), &icons::EDIT),
-            (Command::More, tr("More"), &MORE_ICON),
+            (Command::Annotate, tr("Annotate"), &icons::PENCIL_LINE),
+            (Command::More, tr("More"), &icons::OUTLINE_DOTS),
         )
     };
-    // Keep both central targets inside the shortest row without overlap.
-    let copy_y = ((h - TARGET) * 0.5).min(bottom - TARGET - 4.);
+    let copy_y = ((h - 2. * TARGET) * 0.5).max(CORNER);
+    let edit_y = copy_y + TARGET;
     let copy = tr("Copy");
     let preferred = if copy.chars().count() > 7 {
-        120.
+        5. * rune::tok::space::S6
     } else {
         COPY_W
     };
@@ -239,10 +239,7 @@ fn actions(p: Paint, shot: &Shot, pinned: bool, w: f32, h: f32) -> El {
         control(p, shot, Command::Copy, copy, &icons::COPY, copy_w)
             .absolute((w - copy_w) * 0.5, copy_y),
     )
-    .child(
-        control(p, shot, edit.0, edit.1, edit.2, METRICS.nav_h)
-            .absolute(middle, copy_y + TARGET + 4.),
-    )
+    .child(control(p, shot, edit.0, edit.1, edit.2, CAPSULE.row_h).absolute(middle, edit_y))
     .child(
         control(
             p,
@@ -250,11 +247,21 @@ fn actions(p: Paint, shot: &Shot, pinned: bool, w: f32, h: f32) -> El {
             Command::Remove,
             tr("Remove from history"),
             &icons::TRASH,
-            METRICS.nav_h,
+            CAPSULE.row_h,
         )
         .absolute(CORNER, bottom),
     )
     .child(control(p, shot, last.0, last.1, last.2, CAPSULE.close).absolute(right, bottom))
+}
+
+// White controls share a quiet shadow regardless of the desktop appearance.
+fn soft_shadow(mut face: El) -> El {
+    let k = rune_theme_opencode::kit(false);
+    for mut shadow in k.shadow_layers(&k.elevation.raised) {
+        shadow.color = shadow.color.alpha(shadow.color.a * 0.5);
+        face = face.box_shadow(shadow);
+    }
+    face
 }
 
 fn control(
@@ -268,24 +275,35 @@ fn control(
     let copy = command == Command::Copy;
     let remove = command == Command::Remove;
     let c = p.k.c;
+    let light = rune_theme_opencode::kit(false);
     let (fill, hover, ink) = if remove {
         (p.k.alpha(c.black, 0.44), c.black, c.white)
     } else if copy {
-        (c.white, rune_theme_opencode::kit(false).c.layer_02, c.black)
+        (light.c.white, light.c.bg_base, light.c.text_base)
     } else {
         (p.k.alpha(c.white, 0.94), c.white, c.black)
     };
     let height = if copy { CAPSULE.header_h } else { width };
+    let icon_size = if command == Command::EditRecording {
+        SCISSORS_SIZE
+    } else {
+        CAPSULE.icon
+    };
     let mut face = row()
         .size(width, height)
         .radius(height * 0.5)
         .fill(fill)
         .group_fill(hover)
         .center()
-        .gap(8.)
-        .child(icon(glyph, METRICS.icon).color(ink));
-    if copy && width > TARGET {
-        face = face.child(text(label).font(p.strong()).color(ink).single_line());
+        .gap(CAPSULE.icon_gap)
+        .child(icon(glyph, icon_size).color(ink));
+    if remove {
+        face = face.border(p.hair, p.k.light(0.24));
+    } else {
+        if copy && width > TARGET {
+            face = face.child(text(label).font(p.strong()).color(ink).single_line());
+        }
+        face = soft_shadow(face);
     }
     let target = shot.identity();
     let secondary = target.clone();

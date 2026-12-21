@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ struct Handle {
 }
 
 static PANEL: OnceLock<Handle> = OnceLock::new();
+static OPEN: AtomicBool = AtomicBool::new(false);
 const RAIL: &str = "screenshot-history-list";
 const SIZE: (f32, f32) = (1140., 760.);
 const REFRESH: Duration = Duration::from_secs(1);
@@ -52,7 +54,6 @@ pub(super) const TRAFFIC_LIGHTS: (f32, f32) =
 struct Panel {
     epoch: u64,
     open: bool,
-    opening: bool,
     pending_close: u64,
     size: (f32, f32),
     listing: Listing,
@@ -86,18 +87,6 @@ fn poll(s: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     if !s.open {
         return false;
     }
-    if s.opening {
-        s.opening = false;
-        tx.wake_after(Duration::from_millis(100));
-    } else if let Some(panel) = PANEL.get()
-        && panel.window.window_number().is_none()
-        && let Some(reason) = panel.window.failure()
-    {
-        tracing::warn!("capture history window failed to open: {reason}");
-        s.reset_closed();
-        super::live_text::show_notice(tr("Couldn't open").to_owned(), Duration::from_secs(2));
-        return true;
-    }
     let redraw = s.inspecting && s.playback.poll(tx);
     if let Some(target) = &s.undo {
         if !removal::undoable(target) {
@@ -108,6 +97,14 @@ fn poll(s: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(100));
     }
     redraw
+}
+
+fn on_open_failed(s: &mut Panel, reason: &str, _: &mut Tx) {
+    tracing::warn!("capture history window failed to open: {reason}");
+    if s.open {
+        s.reset_closed();
+        super::live_text::show_notice(tr("Couldn't open").to_owned(), Duration::from_secs(2));
+    }
 }
 
 fn on_close(s: &mut Panel, _: &mut Tx) {
@@ -173,13 +170,24 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             ..Chrome::DEFAULT
         })
         .release_gpu_when_closed()
-        .on_window(|h| crate::capture_host::set_history_window(h.window_number()))
-        .on_window_released(|_| crate::capture_host::set_history_window(None));
+        .on_open_failed(on_open_failed)
+        .on_window(|h| {
+            OPEN.store(true, Ordering::Release);
+            crate::capture_host::set_history_window(h.window_number());
+        })
+        .on_window_released(|_| {
+            OPEN.store(false, Ordering::Release);
+            crate::capture_host::set_history_window(None);
+        });
     let (app_handle, window_handle) = app.window(window);
     let _ = PANEL.set(Handle {
         app: app_handle,
         window: window_handle,
     });
+}
+
+pub(crate) fn is_open() -> bool {
+    OPEN.load(Ordering::Acquire)
 }
 
 fn key_history_window() -> Option<(
@@ -194,6 +202,14 @@ fn key_history_window() -> Option<(
         .ok()
         .filter(|&n| n != 0)?;
     (key_number == number).then_some((panel, window))
+}
+
+fn is_front_key_window() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    objc2_app_kit::NSApplication::sharedApplication(mtm).isActive()
+        && key_history_window().is_some()
 }
 
 pub(crate) fn close_if_key_window() -> bool {
@@ -226,11 +242,11 @@ pub(crate) fn toggle() {
     let Some(handle) = PANEL.get() else { return };
     handle.app.update(move |s, tx| {
         if s.open {
-            if handle.window.is_minimized() == Some(true) {
+            if is_front_key_window() && handle.window.is_minimized() != Some(true) {
+                s.close();
+            } else {
                 handle.window.open();
-                return;
             }
-            s.close();
             return;
         }
         if !crate::labs::screenshots() {
@@ -243,7 +259,7 @@ pub(crate) fn toggle() {
         let (position, size) = frame(visible);
         s.size = size;
         s.open = true;
-        s.opening = true;
+        OPEN.store(true, Ordering::Release);
         s.actions = worker(handle, s.epoch);
         if s.actions.is_none() {
             s.listing = Listing::Failed;
@@ -332,6 +348,7 @@ impl Panel {
         if !self.open {
             return;
         }
+        OPEN.store(false, Ordering::Release);
         self.playback.stop();
         *self = Self {
             epoch: self.epoch.wrapping_add(1),

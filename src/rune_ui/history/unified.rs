@@ -452,7 +452,8 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
     use crate::rune_ui::list_detail as ld;
     let id = entry.id();
     let at = entry.at_ms();
-    let armed = ui.settings.screenshots.confirm_delete
+    let confirm_delete = captures::confirm_delete(ui);
+    let armed = confirm_delete
         && ui
             .captures
             .confirm_trash
@@ -481,7 +482,7 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
             p,
             "file-trash",
             ld::TRASH_ICON,
-            if ui.settings.screenshots.confirm_delete {
+            if confirm_delete {
                 tr("Move to Trash…")
             } else {
                 tr("Move to Trash")

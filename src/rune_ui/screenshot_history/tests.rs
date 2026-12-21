@@ -241,6 +241,20 @@ fn stale_on_close_never_resets_a_reopened_panel_while_unsolicited_close_does() {
 }
 
 #[test]
+fn open_failure_resets_panel_and_clears_open_flag() {
+    let mut s = panel(stills(&[3, 2, 1]));
+    OPEN.store(true, Ordering::Release);
+    assert!(is_open());
+    let epoch = s.epoch;
+
+    on_open_failed(&mut s, "synthetic failure", &mut Tx::default());
+    assert!(!s.open);
+    assert!(!is_open());
+    assert_eq!(s.epoch, epoch + 1);
+    assert!(s.rows.is_empty());
+}
+
+#[test]
 fn undo_refresh_restores_the_exact_capture_and_view_after_a_late_snapshot() {
     for inspect in [false, true] {
         let mut s = Sample::Everyday.panel();

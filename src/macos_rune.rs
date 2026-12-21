@@ -1453,9 +1453,14 @@ objc2::define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn application_did_become_active(&self, _notification: Option<&AnyObject>) {
             let app = NSApplication::sharedApplication(self.mtm());
+            #[cfg(hex_capture)]
+            let has_key =
+                app.keyWindow().is_some() || crate::rune_ui::screenshot_history::is_open();
+            #[cfg(not(hex_capture))]
+            let has_key = app.keyWindow().is_some();
             if !take_ignored_launch_activation() && reopen_on_activation(
                 app.activationPolicy() == NSApplicationActivationPolicy::Regular,
-                app.keyWindow().is_some(),
+                has_key,
                 window_visible(),
             ) {
                 with_window(bring_forward);
