@@ -294,6 +294,8 @@ impl CameraThread {
                     self.begun = begun;
                     match result {
                         Ok(()) => {
+                            self.writer_failed = false;
+                            self.writer_notice_sent = false;
                             self.on = true;
                             self.needs_preview_clear = true;
                             if let Some(reply) = reply {

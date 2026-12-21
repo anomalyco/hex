@@ -343,3 +343,110 @@ fn finish_abort_after_previous_spans_never_bakes_stale_track() {
     host.shutdown(&audio);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn writer_failure_retry_finish_preserves_new_valid_track() {
+    let setup = fake_setup();
+    let dir = temp_dir("hud-camera-writer-retry-track");
+    let audio = FakeTimeline::default();
+    let mut host = CaptureHost::with(Arc::new(ManifestEngine), Some(dir.clone())).unwrap();
+    let bundle = start_take(
+        &mut host,
+        &audio,
+        start_spec(CAMERA_DEFAULT, false, HudCameraFrame::Circle),
+        9,
+        4,
+    );
+    set_camera(&mut host, &audio, 2, 9, 4, true);
+    let ack = wait_ack(&setup.events, 2);
+    assert!(matches!(ack.result, Ok(HudAckBody::Input { on: true, .. })));
+    wait_until(|| bundle.join("camera.mov").exists());
+    setup.shared.simulate_writer_failure(6_000_000_000);
+    wait_preview(&setup.events, 9, 4, false);
+    let status = wait_notice(&setup.events, 9, 4, false, Some("camera_failed"));
+    assert!(matches!(
+        status,
+        HudStatus::Input {
+            reason: Some(_),
+            ..
+        }
+    ));
+    wait_until(|| !bundle.join("camera.mov").exists());
+
+    setup.shared.set_finish_outcome(None);
+    setup.shared.set_latest_frame(None);
+    set_camera(&mut host, &audio, 3, 9, 4, true);
+    let ack = wait_ack(&setup.events, 3);
+    assert!(matches!(ack.result, Ok(HudAckBody::Input { on: true, .. })));
+    wait_until(|| bundle.join("camera.mov").exists());
+    let stop_ns = 7_000_000_123;
+    finish_take(&mut host, &audio, &bundle, 4, 9, 4, stop_ns);
+    let timeline: Timeline =
+        serde_json::from_slice(&std::fs::read(bundle.join("effects.json")).unwrap()).unwrap();
+    timeline.validate().unwrap();
+    let camera = timeline.camera.expect("new retry track must be baked");
+    assert_eq!(
+        camera.spans,
+        vec![MetaSpan {
+            start_ns: 5_000_000_200,
+            end_ns: stop_ns,
+        }]
+    );
+    assert!(bundle.join("camera.mov").exists());
+    host.shutdown(&audio);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn writer_failure_after_retry_repeats_notice_and_drops_layer() {
+    let setup = fake_setup();
+    let dir = temp_dir("hud-camera-writer-repeat");
+    let audio = FakeTimeline::default();
+    let mut host = CaptureHost::with(Arc::new(ManifestEngine), Some(dir.clone())).unwrap();
+    let bundle = start_take(
+        &mut host,
+        &audio,
+        start_spec(CAMERA_DEFAULT, false, HudCameraFrame::Circle),
+        9,
+        4,
+    );
+    set_camera(&mut host, &audio, 2, 9, 4, true);
+    let ack = wait_ack(&setup.events, 2);
+    assert!(matches!(ack.result, Ok(HudAckBody::Input { on: true, .. })));
+    wait_until(|| bundle.join("camera.mov").exists());
+    setup.shared.simulate_writer_failure(6_000_000_000);
+    wait_preview(&setup.events, 9, 4, false);
+    let first = wait_notice(&setup.events, 9, 4, false, Some("camera_failed"));
+    assert!(matches!(
+        first,
+        HudStatus::Input {
+            reason: Some(_),
+            ..
+        }
+    ));
+    wait_until(|| !bundle.join("camera.mov").exists());
+
+    setup.shared.set_finish_outcome(None);
+    setup.shared.set_latest_frame(None);
+    set_camera(&mut host, &audio, 3, 9, 4, true);
+    let ack = wait_ack(&setup.events, 3);
+    assert!(matches!(ack.result, Ok(HudAckBody::Input { on: true, .. })));
+    wait_until(|| bundle.join("camera.mov").exists());
+    setup.shared.simulate_writer_failure(6_500_000_000);
+    wait_preview(&setup.events, 9, 4, false);
+    let second = wait_notice(&setup.events, 9, 4, false, Some("camera_failed"));
+    assert!(matches!(
+        second,
+        HudStatus::Input {
+            reason: Some(_),
+            ..
+        }
+    ));
+    wait_until(|| setup.shared.dropped_calls() >= 2);
+    wait_until(|| !bundle.join("camera.mov").exists());
+    finish_take(&mut host, &audio, &bundle, 4, 9, 4, 7_000_000_123);
+    assert!(!bundle.join("effects.json").exists());
+    assert!(!bundle.join("camera.mov").exists());
+    host.shutdown(&audio);
+    std::fs::remove_dir_all(&dir).ok();
+}
