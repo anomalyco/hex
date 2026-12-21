@@ -430,28 +430,29 @@ fn more_rows(ui: &Ui, p: Paint) -> Vec<El> {
         let mut control = row()
             .key("capture-replay-shortcut-control")
             .gap(4.0)
-            .center_y()
-            .child(keys_button(ui, p, ShortcutTarget::CaptureReplay));
+            .center_y();
         if ui.settings.capture.replay_hotkey.is_some() {
-            control = control.child(super::controls::icon_button(
+            control = control.child(super::controls::clear_shortcut_button(
                 p,
                 "clear-capture-replay-shortcut",
-                &rune_theme_opencode::icons::TRASH,
-                tr("Clear shortcut"),
                 |ui: &mut Ui| {
                     ui.update(|settings| settings.capture.replay_hotkey = None);
                 },
             ));
         }
-        rows.push(super::controls::icon_row_tagged(
-            p,
-            "capture-replay-shortcut",
-            &super::icons::REFRESH,
-            tr("Replay last 15 s"),
-            Some(super::lists::lab_tag(p)),
-            Some(tr("Press to save. Hold to narrate.")),
-            control,
-        ));
+        control = control.child(keys_button(ui, p, ShortcutTarget::CaptureReplay));
+        rows.push(
+            super::controls::icon_row_tagged(
+                p,
+                "capture-replay-shortcut",
+                &super::icons::REFRESH,
+                tr("Replay last 15 s"),
+                Some(super::lists::lab_tag(p)),
+                Some(tr("Press to save. Hold to narrate.")),
+                control,
+            )
+            .hover_group(),
+        );
     }
     rows
 }

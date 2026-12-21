@@ -455,7 +455,6 @@ mod tests {
     #[test]
     fn page_groups_follow_the_catalogue_order_without_unknown_tails() {
         let mut ui = mac();
-        ui.settings.labs.new_settings_window = true;
         ui.settings.labs.keyboard_shortcuts = true;
         let rows = super::super::entries(&ui);
         let mut groups: Vec<&str> = Vec::new();

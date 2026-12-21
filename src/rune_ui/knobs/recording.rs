@@ -103,19 +103,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recording_knobs_require_both_labs_in_each_layout() {
+    fn recording_knobs_require_both_labs() {
         let mut ui = Ui::fixture_base();
         for screenshots in [false, true] {
             for recording in [false, true] {
                 Feature::Screenshots.set_field(&mut ui.settings, screenshots);
                 Feature::ScreenRecording.set_field(&mut ui.settings, recording);
-                for v2 in [false, true] {
-                    let groups = super::super::groups(&ui, v2);
-                    assert_eq!(
-                        groups.iter().any(|g| g.name == GROUP.name),
-                        screenshots && recording
-                    );
-                }
+                let groups = super::super::groups(&ui);
+                assert_eq!(
+                    groups.iter().any(|g| g.name == GROUP.name),
+                    screenshots && recording
+                );
             }
         }
     }

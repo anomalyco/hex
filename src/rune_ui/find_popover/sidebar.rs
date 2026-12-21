@@ -1,9 +1,8 @@
-//! Labs › New settings window: the find field sits at the top of the
-//! sidebar, and its results take the navigation's place, grouped by sidebar
-//! item, until the field is cleared. A result opens its row and the results
-//! stay, so the next one is a click away. ⌘K (Ctrl+K) focuses the field.
+//! The find field at the top of the sidebar: its results take the
+//! navigation's place, grouped by sidebar item, until the field is cleared. A
+//! result opens its row and the results stay, so the next one is a click away.
+//! ⌘F (Ctrl+F) focuses the field.
 use super::*;
-use crate::labs::Feature;
 use crate::rune_ui::sidebar::SIDEBAR_PAD;
 use rune::{Key, LiveRegion};
 
@@ -21,13 +20,9 @@ const LAB_CAP: usize = 3;
 
 pub(super) const FIELD: &str = "sidebar-search";
 
-pub(in crate::rune_ui) fn on(ui: &Ui) -> bool {
-    Feature::NewSettingsWindow.on(&ui.settings)
-}
-
 /// Whether results show in place of the navigation.
 pub(in crate::rune_ui) fn active(ui: &Ui) -> bool {
-    on(ui) && !query(ui).is_empty()
+    !query(ui).is_empty()
 }
 
 fn query(ui: &Ui) -> &str {
@@ -62,7 +57,6 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui, name: &str) {
         }
         _ => "mic",
     };
-    ui.settings.labs.new_settings_window = true;
     ui.find.sidebar.field = TextEdit::new(typed.to_owned());
     if name == "picked" {
         let entry = entries(ui)

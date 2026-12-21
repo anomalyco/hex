@@ -1097,13 +1097,8 @@ pub(super) fn recorder_face(
     live: bool,
     erasable: Option<ShortcutTarget>,
 ) -> El {
-    // Labs › New settings window: keys in the other theme, as a saved
-    // shortcut's are.
-    let keys = if p.rows_v2 {
-        super::controls::key_paint(p)
-    } else {
-        p
-    };
+    // Keys in the other theme, as a saved shortcut's are.
+    let keys = super::controls::key_paint(p);
     let label_style = p.k.ty.ui_medium.lh(16.0);
     let label = |key: &str, copy: &str, color| text(copy).key(key).font(label_style).color(color);
     let face_row = |key: &str| row().key(key).h(RECORDER_HEIGHT).gap(8.0).center_y();

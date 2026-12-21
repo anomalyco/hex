@@ -403,10 +403,9 @@ fn reset_brings_back_paste_lasts_default() {
     rt.state.settings.paste_last_hotkey = None;
     rt.invalidate();
     settle(&mut rt);
-    let note = format!("Default shortcut: {}", default.keycaps().join("+"));
     assert!(
-        texts(&rt).contains(&note),
-        "the empty row names its default"
+        rt.find("restore-paste-last").is_some(),
+        "the empty row offers Reset"
     );
     tap(&mut rt, "restore-paste-last");
     assert_eq!(rt.state.settings.paste_last_hotkey, Some(default.clone()));
@@ -433,25 +432,20 @@ fn reset_brings_back_paste_lasts_default() {
     ));
 }
 
-/// The Paste last recorder says Backspace turns it off, and plain
-/// Backspace does; Dictation's recorder says nothing and keeps its binding.
+/// Plain Backspace in an optional recorder turns the shortcut off; Dictation's
+/// recorder keeps its binding.
 #[test]
 fn backspace_in_an_optional_recorder_turns_the_shortcut_off() {
-    let hint = "Press Backspace to turn it off";
     let mut rt = runtime("portal", true, TALL_SIZE);
     open_advanced(&mut rt, Pane::General);
     assert!(rt.state.settings.paste_last_hotkey.is_some());
-    assert!(!texts(&rt).iter().any(|text| text == hint));
     tap(&mut rt, "paste-last-hotkey");
-    assert!(texts(&rt).iter().any(|text| text == hint));
     key(&mut rt, Key::Backspace, Mods::default());
     assert_eq!(rt.state.settings.paste_last_hotkey, None);
     assert!(!matches!(rt.state.capture, Capture::Listening { .. }));
-    assert!(!texts(&rt).iter().any(|text| text == hint));
 
     let dictation = rt.state.settings.dictation_hotkey.clone();
     tap(&mut rt, "dictation-hotkey");
-    assert!(!texts(&rt).iter().any(|text| text == hint));
     key(&mut rt, Key::Backspace, Mods::default());
     assert_eq!(rt.state.settings.dictation_hotkey, dictation);
     assert!(matches!(
@@ -463,18 +457,14 @@ fn backspace_in_an_optional_recorder_turns_the_shortcut_off() {
     ));
 }
 
-/// Labs › New settings window: no hint under the title; an optional
-/// shortcut's recorder has a ⌫ key that turns it off, and the dictation
-/// shortcut's has none.
+/// An optional shortcut's recorder has a ⌫ key that turns it off, and the
+/// dictation shortcut's has none.
 #[test]
 fn the_new_layout_turns_a_shortcut_off_from_its_recorder_key() {
-    let hint = "Press Backspace to turn it off";
     let mut rt = runtime("portal", true, TALL_SIZE);
-    rt.state.settings.labs.new_settings_window = true;
     open_advanced(&mut rt, Pane::General);
     assert!(rt.state.settings.paste_last_hotkey.is_some());
     tap(&mut rt, "paste-last-hotkey");
-    assert!(!texts(&rt).iter().any(|text| text == hint));
     tap(&mut rt, "erase");
     assert_eq!(rt.state.settings.paste_last_hotkey, None);
     assert!(!matches!(rt.state.capture, Capture::Listening { .. }));
@@ -485,50 +475,26 @@ fn the_new_layout_turns_a_shortcut_off_from_its_recorder_key() {
 
 #[test]
 fn choosing_an_update_channel_saves_it_and_checks_now() {
+    use crate::app_settings::UpdateChannel;
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
     assert_eq!(rt.state.settings.updates.channel, None);
-    let (other, index) = other_update_channel();
-    scroll_into_view(&mut rt, "update-channel", "general-scroll");
-    pick(&mut rt, "update-channel", index);
+    let build = crate::updater::build_channel();
+    let other = if build == UpdateChannel::Dev {
+        UpdateChannel::Stable
+    } else {
+        UpdateChannel::Dev
+    };
+    scroll_into_view(&mut rt, "update-channel", "scroll");
+    tap(&mut rt, "update-channel");
     assert_eq!(rt.state.settings.updates.channel, Some(other));
     assert_eq!(saved(&rt), 1);
     assert!(matches!(
         sent(&rt),
         [Request::Desktop(DesktopAction::CheckForUpdates)]
     ));
-    pick(&mut rt, "update-channel", index);
-    assert_eq!(
-        saved(&rt),
-        1,
-        "choosing the same channel again saves nothing"
-    );
-}
-
-/// The channel this build does not follow, and its option's index: the
-/// build's own channel depends on its version (a local build follows dev).
-fn other_update_channel() -> (crate::app_settings::UpdateChannel, usize) {
-    let build = crate::updater::build_channel();
-    let index = crate::app_settings::UpdateChannel::ALL
-        .iter()
-        .position(|channel| *channel != build)
-        .unwrap();
-    (crate::app_settings::UpdateChannel::ALL[index], index)
-}
-
-#[test]
-fn choosing_the_channel_in_effect_keeps_following_the_build() {
-    let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    assert_eq!(rt.state.settings.updates.channel, None);
-    let build = crate::updater::build_channel();
-    let index = crate::app_settings::UpdateChannel::ALL
-        .iter()
-        .position(|channel| *channel == build)
-        .unwrap();
-    scroll_into_view(&mut rt, "update-channel", "general-scroll");
-    pick(&mut rt, "update-channel", index);
-    assert_eq!(rt.state.settings.updates.channel, None);
-    assert_eq!(saved(&rt), 0);
-    assert!(sent(&rt).is_empty());
+    tap(&mut rt, "update-channel");
+    assert_eq!(rt.state.settings.updates.channel, Some(build));
+    assert_eq!(saved(&rt), 2);
 }
 
 #[test]
@@ -595,14 +561,12 @@ fn enabling_sends_the_listener_action() {
 #[test]
 fn the_microphone_switch_sits_beside_the_picker_and_needs_no_confirmation() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    assert!(rt.find("audio/card/microphone").is_some());
-    assert!(rt.find("audio/card/microphone-mode").is_some());
-    let ready = "The mic stays ready so dictation starts instantly. Your system shows it in use.";
-    let released = "The mic opens only while you dictate. The first moment can be clipped.";
+    assert!(rt.find("microphone/card/microphone").is_some());
+    assert!(rt.find("microphone/card/microphone-mode").is_some());
+    let ready = "Dictation starts instantly. Your system shows the mic in use";
     assert!(texts(&rt).iter().any(|text| text == ready));
     tap(&mut rt, "microphone-mode");
     assert!(rt.state.settings.release_microphone_while_idle);
-    assert!(texts(&rt).iter().any(|text| text == released));
     tap(&mut rt, "microphone-mode");
     assert!(!rt.state.settings.release_microphone_while_idle);
 }
@@ -3604,7 +3568,7 @@ fn the_wheel_scrolls_a_long_term_list() {
     rt.state.vocabulary = super::vocabulary::VocabularyEditor::new(&rt.state.settings.vocabulary);
     rt.invalidate();
     settle(&mut rt);
-    scroll_into_view(&mut rt, "vocabulary-control", "general-scroll");
+    scroll_into_view(&mut rt, "vocabulary-control", "scroll");
     tap(&mut rt, "vocabulary-control");
     settle(&mut rt);
     let first = |rt: &Runtime<Ui>| element(rt, "term0").rect[1];
@@ -3814,20 +3778,29 @@ fn the_sidebar_moves_with_arrows_and_command_numbers() {
         command,
     );
     key(&mut rt, Key::Down, Mods::default());
-    assert!(rt.state.labs_open, "Down from the last pane opens Labs");
+    assert_eq!(
+        rt.state.pane,
+        Pane::WhatsNew,
+        "Down from the last pane opens What's new"
+    );
+    assert!(!rt.state.labs_open);
     assert!(
-        focused(&rt).ends_with("nav-labs"),
-        "focus follows to the Labs item: {}",
+        focused(&rt).ends_with("nav-whats-new"),
+        "focus follows to the What's new item: {}",
         focused(&rt)
     );
     key(&mut rt, Key::Down, Mods::default());
-    assert_eq!(rt.state.pane, Pane::WhatsNew);
-    assert!(!rt.state.labs_open);
-    assert!(focused(&rt).ends_with("nav-whats-new"));
+    assert!(rt.state.labs_open, "Down from What's new opens Labs");
+    assert!(focused(&rt).ends_with("nav-labs"));
     key(&mut rt, Key::Down, Mods::default());
-    assert_eq!(rt.state.pane, Pane::WhatsNew, "Down stops before Quit");
+    assert!(rt.state.labs_open, "Down stops before Quit");
     key(&mut rt, Key::Up, Mods::default());
-    assert!(rt.state.labs_open, "Up from What's new returns to Labs");
+    assert_eq!(
+        rt.state.pane,
+        Pane::WhatsNew,
+        "Up from Labs returns to What's new"
+    );
+    assert!(!rt.state.labs_open);
     key(&mut rt, Key::Up, Mods::default());
     assert_eq!(rt.state.pane, last, "Up returns to the last pane");
     assert!(!rt.state.labs_open);
