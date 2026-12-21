@@ -64,6 +64,7 @@ mod request;
 mod runtime;
 pub(crate) mod status_item;
 mod wake;
+mod window;
 
 use activation::{observe_activation, reopen_on_activation};
 use launch::{
@@ -73,9 +74,15 @@ use launch::{
 use main_menu::install_main_menu;
 use runtime::run_runtime;
 use wake::{PumpPace, pump_now, relay, start_pump_timer};
+use window::{
+    bring_forward, show, show_update_check, show_vocabulary, spawn_clipboard_copy, window_visible,
+};
 
 pub(crate) use request::{Request, ShortcutTarget};
 pub(crate) use wake::wake_pump;
+pub(crate) use window::bring_window_forward;
+#[cfg(hex_capture)]
+pub(crate) use window::{open_paste_history, open_routing_rules};
 
 #[cfg(test)]
 use wake::{pump_interval, pump_pace_interval};
@@ -606,8 +613,10 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         meeting_waiters: Vec::new(),
         meeting_state: MeetingMenuState::Idle,
         meeting_menu_at: Instant::now(),
+        capture_menu_at: Instant::now(),
         open_menu_at: Instant::now(),
         meeting_dirty: true,
+        last_clip_recording: false,
         last_hide_icon: crate::labs::hide_menu_bar_icon(),
         last_meetings_enabled: crate::app_settings::meetings_enabled(),
         last_published: None,
@@ -739,8 +748,10 @@ struct Pump {
     meeting_waiters: Vec<control::MeetingWaiter>,
     meeting_state: MeetingMenuState,
     meeting_menu_at: Instant,
+    capture_menu_at: Instant,
     open_menu_at: Instant,
     meeting_dirty: bool,
+    last_clip_recording: bool,
     last_hide_icon: bool,
     last_meetings_enabled: bool,
     last_published: Option<Arc<Published>>,
@@ -857,90 +868,6 @@ fn start_main_thread() {
 }
 
 /// Whether the window is on screen.
-fn window_visible() -> bool {
-    WINDOW.get().is_some_and(rune::AppHandle::is_visible)
-}
-
-/// Opens the window at `destination`, in front of the app that was active.
-fn show(window: &rune::AppHandle<Ui>, destination: Destination) {
-    window.update(move |ui, tx| crate::rune_ui::show(ui, destination, tx));
-    bring_forward(window);
-}
-
-/// Opens the window on General with the Vocabulary sheet, adding a focused
-/// term row when new_term says so (Labs › Vocabulary menu).
-fn show_vocabulary(window: &rune::AppHandle<Ui>, new_term: bool) {
-    window.update(move |ui, tx| {
-        crate::rune_ui::show(ui, Destination::Settings, tx);
-        if new_term {
-            crate::rune_ui::vocabulary::open_new_term(ui, tx);
-        } else {
-            crate::rune_ui::vocabulary::open(ui);
-        }
-    });
-    bring_forward(window);
-}
-
-/// Opens the window where its footer shows the update check's outcome.
-fn show_update_check(window: &rune::AppHandle<Ui>) {
-    window.update(|ui, _| crate::rune_ui::update_check_asked(ui));
-    show(window, Destination::Settings);
-}
-
-/// Opens the window in front, from the main thread.
-pub(crate) fn bring_window_forward() {
-    with_window(bring_forward);
-}
-
-#[cfg(hex_capture)]
-pub(crate) fn open_paste_history() {
-    with_window(|window| {
-        window.update(crate::rune_ui::show_all_history);
-        bring_forward(window);
-    });
-}
-
-#[cfg(hex_capture)]
-pub(crate) fn open_routing_rules() {
-    with_window(|window| show(window, Destination::RoutingRules));
-}
-
-fn spawn_clipboard_copy(
-    what: &'static str,
-    render: impl FnOnce() -> Result<String> + Send + 'static,
-) {
-    let spawned = thread::Builder::new()
-        .name("hex-meeting-copy".into())
-        .spawn(move || {
-            let copied = objc2::rc::autoreleasepool(|_| {
-                let markdown = render()?;
-                arboard::Clipboard::new()?.set_text(markdown)?;
-                Ok::<(), color_eyre::Report>(())
-            });
-            if let Err(error) = copied {
-                tracing::warn!(%error, "could not copy {what}");
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not spawn worker to copy {what}");
-    }
-}
-
-fn bring_forward(window: &rune::AppHandle<Ui>) {
-    // An open window always shows the Dock icon: hiding it
-    // would deactivate Hex and drop the window behind other apps.
-    set_dock_icon_visible(true);
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        app.activate();
-    }
-    window.open();
-    wake_pump();
-    if let Some(runtime) = runtime() {
-        let _ = runtime.send(Request::ReloadSettings);
-    }
-}
-
 impl Pump {
     fn pace(&self, indicator: &DictationIndicatorUi) -> PumpPace {
         if indicator.animating() {
@@ -950,6 +877,7 @@ impl Pump {
             || !self.meeting_waiters.is_empty()
             || RESTART_REQUESTED.load(Ordering::Acquire)
             || matches!(self.meeting_state, MeetingMenuState::Recording { .. })
+            || crate::macos_rune::status_item::clip_recording()
         {
             PumpPace::Active
         } else {
@@ -1034,6 +962,7 @@ impl Pump {
             crate::macos_rune::status_item::update_paste_last(&published.settings);
             crate::macos_rune::status_item::update_software(&published.update_status);
             crate::macos_rune::status_item::update_pause();
+            crate::macos_rune::status_item::update_capture_menu(&published.settings);
             if menu_open {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
             }
@@ -1055,12 +984,23 @@ impl Pump {
             self.meeting_dirty = false;
             self.meeting_menu_at = now + MEETING_MENU_REFRESH;
         }
+        let clip_recording = crate::macos_rune::status_item::clip_recording();
+        if clip_recording != self.last_clip_recording
+            || (clip_recording && now >= self.capture_menu_at)
+        {
+            if let Some(published) = &self.last_published {
+                crate::macos_rune::status_item::update_capture_menu(&published.settings);
+            }
+            self.last_clip_recording = clip_recording;
+            self.capture_menu_at = now + MEETING_MENU_REFRESH;
+        }
         if menu_open && now >= self.open_menu_at {
             crate::macos_rune::status_item::update_calendar_menu();
             crate::macos_rune::status_item::update_software(&update_status());
             crate::macos_rune::status_item::update_pause();
             if let Some(published) = &self.last_published {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
+                crate::macos_rune::status_item::update_capture_menu(&published.settings);
             }
             self.open_menu_at = now + MEETING_MENU_REFRESH;
         }
@@ -1228,6 +1168,20 @@ impl Pump {
                 });
             }
             StatusItemAction::OpenMeetings => show(&self.window, Destination::Meetings(None)),
+            StatusItemAction::ViewCaptureHistory => {
+                #[cfg(hex_capture)]
+                let open_overlay = crate::dev_build::is_dev_build()
+                    && crate::labs::screenshots()
+                    && crate::app_settings::screenshot_settings().history_enabled;
+                #[cfg(not(hex_capture))]
+                let open_overlay = false;
+                if open_overlay {
+                    #[cfg(hex_capture)]
+                    crate::screenshots::toggle_history();
+                } else {
+                    show(&self.window, Destination::History);
+                }
+            }
             // Labs › Pause from menu bar: only keyboard shortcuts stop; the
             // menu's own actions keep working. The row says Resume Hex while
             // a resume waits, and choosing it again leaves it waiting.

@@ -19,9 +19,10 @@ use tokio::runtime::Runtime;
 use tokio::time::error::Elapsed;
 use zbus::{Connection, MatchRule, MessageStream, OwnedVariant, Variant, message};
 
+use crate::app_settings::AppSettings;
 use crate::desktop::host::DesktopAction;
 use crate::desktop::tray_icon;
-use crate::desktop::tray_menu::{TrayCommand, TrayView};
+use crate::desktop::tray_menu::{ScreenRecordingTray, TrayCommand, TrayView};
 use crate::linux::app::{HostHandle, HostRequest, HostSnapshot};
 use crate::linux::input::ShortcutCommand;
 use crate::linux::service::{Activation, Control, Published};
@@ -359,6 +360,43 @@ fn perform(host: &HostHandle, published: &Published, command: TrayCommand) {
         }
         TrayCommand::CopyLastMeeting => crate::meeting::runtime::copy_last_transcript()
             .map_err(|error| color_eyre::eyre::eyre!(error)),
+        TrayCommand::RecordScreen => {
+            #[cfg(hex_capture)]
+            {
+                let already_recording = crate::capture_host::snapshot()
+                    .recording
+                    .is_some_and(|recording| recording.clip);
+                if !already_recording
+                    && snapshot.settings.screen_recording_on()
+                    && !crate::capture_host::toggle_screen_recording()
+                {
+                    Err(color_eyre::eyre::eyre!("screen recording could not start"))
+                } else {
+                    Ok(())
+                }
+            }
+            #[cfg(not(hex_capture))]
+            Ok(())
+        }
+        TrayCommand::StopScreenRecording => {
+            #[cfg(hex_capture)]
+            {
+                let recording = crate::capture_host::snapshot()
+                    .recording
+                    .is_some_and(|recording| recording.clip);
+                if recording && !crate::capture_host::toggle_screen_recording() {
+                    Err(color_eyre::eyre::eyre!("screen recording could not stop"))
+                } else {
+                    Ok(())
+                }
+            }
+            #[cfg(not(hex_capture))]
+            Ok(())
+        }
+        TrayCommand::OpenRecordingsFolder => {
+            crate::desktop::tray_menu::open_recordings_folder();
+            Ok(())
+        }
         TrayCommand::Show | TrayCommand::Quit => Ok(()),
     };
     if let Err(error) = result {
@@ -370,12 +408,36 @@ fn perform(host: &HostHandle, published: &Published, command: TrayCommand) {
     }
 }
 
+/// The screen recording state the tray shows for `settings`: Recording while
+/// a standalone clip records, Idle while the Lab is on, and `None` otherwise.
+pub(crate) fn screen_recording(settings: &AppSettings) -> Option<ScreenRecordingTray> {
+    #[cfg(hex_capture)]
+    {
+        if crate::capture_host::snapshot()
+            .recording
+            .is_some_and(|recording| recording.clip)
+        {
+            Some(ScreenRecordingTray::Recording)
+        } else if settings.screen_recording_on() {
+            Some(ScreenRecordingTray::Idle)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(hex_capture))]
+    {
+        let _ = settings;
+        None
+    }
+}
+
 /// What the tray shows for `snapshot`.
 pub(crate) fn view(snapshot: &HostSnapshot, dictation_audio: Option<bool>) -> TrayView {
     let desktop = &snapshot.desktop;
     TrayView {
         meetings: crate::meeting::runtime::tray_state(),
         dictation_audio,
+        screen_recording: screen_recording(&snapshot.settings),
         ..TrayView::new(
             desktop.listener.running,
             desktop.activity.state,
