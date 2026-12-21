@@ -1,5 +1,5 @@
-//! macOS capture history. The nonactivating panel borrows the keyboard
-//! only while visible; hiding it releases both focus and decoded pictures.
+//! macOS capture history. The secondary window starts windowless and
+//! releases its GPU and decoded pictures whenever it closes.
 
 mod actions;
 mod archive;
@@ -23,30 +23,39 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::{
-    Image, ImageCache, Key, KeyEvent, KeyPolicy, Mods, OverlayHandle, OverlayInput, OverlayLevel,
-    OverlayOptions, OverlayPlacement, OverlaySpec, Tx,
+    App, AppHandle, AppSpec, Chrome, Image, ImageCache, Key, KeyEvent, MacWindowOptions, Mods, Tx,
+    WindowGeometry, WindowHandle, WindowOptions, WindowSpec,
 };
 use scrawl_capture::screens;
 
 use self::model::{Action, CaptureKey, Command, FileStamp, Filter, Identity, Listing, Shot};
-use super::controls::{CAPSULE, METRICS};
+use super::controls::METRICS;
 use crate::desktop::{file_dialog, i18n::tr};
 
-static PANEL: OnceLock<OverlayHandle<Panel>> = OnceLock::new();
+struct Handle {
+    app: AppHandle<Panel>,
+    window: WindowHandle,
+}
+
+static PANEL: OnceLock<Handle> = OnceLock::new();
+static OPEN: AtomicBool = AtomicBool::new(false);
 const RAIL: &str = "screenshot-history-list";
 const SIZE: (f32, f32) = (1140., 760.);
 const REFRESH: Duration = Duration::from_secs(1);
+pub(super) const TRAFFIC_LIGHTS: (f32, f32) =
+    (METRICS.row_px, (METRICS.row_h - Chrome::TRAFFIC_LIGHT) / 2.);
 
 #[derive(Default)]
 struct Panel {
     epoch: u64,
     open: bool,
+    pending_close: u64,
     size: (f32, f32),
-    resize: Option<window::Resize>,
     listing: Listing,
     filter: Filter,
     rows: Arc<[Shot]>,
@@ -63,78 +72,181 @@ struct Panel {
     images: Option<ImageCache>,
     thumbs: RefCell<VecDeque<(CaptureKey, Image)>>,
     preview: Option<Image>,
-    confirm: Option<Identity>,
     saving: Option<(Identity, file_dialog::Pending)>,
     actions: Option<SyncSender<(Shot, Action)>>,
     busy: bool,
     note: Option<&'static str>,
 }
 
-pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
-    let spec = OverlaySpec::new("Hex screenshot history", SIZE, view::panel)
-        .options(OverlayOptions {
-            keys: KeyPolicy::OnDemand,
-            input: OverlayInput::All,
-            level: OverlayLevel::AboveOverlays,
-            exclude_from_capture: false,
-            ..Default::default()
-        })
-        .release_gpu_when_hidden()
-        .on_created(|created| crate::capture_host::set_history_window(created.window_number))
-        .setup(|s: &mut Panel, wake| {
-            s.image_wake = Some(wake.clone());
-            s.images = Some(ImageCache::new(wake));
-        })
-        .poll(|s, _, tx| {
-            if !s.open {
-                return false;
-            }
-            let redraw = s.inspecting && s.playback.poll(tx);
-            if let Some(target) = &s.undo {
-                if !removal::undoable(target) {
-                    s.undo = None;
-                    return true;
-                }
-                // The archive refresh can lag the in-memory deadline by a second.
-                tx.wake_after(Duration::from_millis(100));
-            }
-            redraw
-        })
-        .on_availability(|s, status, _| {
-            if status == rune::Availability::Unavailable && s.open {
-                s.close();
-                super::live_text::show_notice(
-                    tr("Couldn't open").to_owned(),
-                    Duration::from_secs(2),
-                );
-            }
-        })
-        .on_key(on_key);
-    let _ = PANEL.set(app.overlay(spec, Panel::default()));
+fn setup(s: &mut Panel, wake: rune::Waker) {
+    s.image_wake = Some(wake.clone());
+    s.images = Some(ImageCache::new(wake));
 }
 
-fn frame([left, top, width, height]: screens::Rect) -> (f32, f32, OverlayPlacement) {
+fn poll(s: &mut Panel, _: f64, tx: &mut Tx) -> bool {
+    if !s.open {
+        return false;
+    }
+    let redraw = s.inspecting && s.playback.poll(tx);
+    if let Some(target) = &s.undo {
+        if !removal::undoable(target) {
+            s.undo = None;
+            return true;
+        }
+        // The archive refresh can lag the in-memory deadline by a second.
+        tx.wake_after(Duration::from_millis(100));
+    }
+    redraw
+}
+
+fn on_open_failed(s: &mut Panel, reason: &str, _: &mut Tx) {
+    tracing::warn!("capture history window failed to open: {reason}");
+    if s.open {
+        s.reset_closed();
+        super::live_text::show_notice(tr("Couldn't open").to_owned(), Duration::from_secs(2));
+    }
+}
+
+fn on_close(s: &mut Panel, _: &mut Tx) {
+    if s.pending_close > 0 {
+        s.pending_close -= 1;
+        return;
+    }
+    s.reset_closed();
+}
+
+fn on_window_geometry(s: &mut Panel, geometry: WindowGeometry, _: &mut Tx) -> bool {
+    if !s.open
+        || geometry.scale_factor <= 0.
+        || geometry.physical_size.0 == 0
+        || geometry.physical_size.1 == 0
+    {
+        return false;
+    }
+    let size = (
+        (geometry.physical_size.0 as f64 / geometry.scale_factor) as f32,
+        (geometry.physical_size.1 as f64 / geometry.scale_factor) as f32,
+    );
+    if s.size == size {
+        return false;
+    }
+    s.size = size;
+    true
+}
+
+pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
+    let spec = AppSpec {
+        title: tr("Capture history"),
+        size: SIZE,
+        min_size: Some(window::MIN_SIZE),
+        init: Panel::default,
+        view: view::panel,
+        scenes: &[],
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+    };
+    let secondary = App::new(spec)
+        .windowless()
+        .on_close(on_close)
+        .on_window_geometry(on_window_geometry);
+    let window = WindowSpec::from_app("capture-history", secondary)
+        // `options` resets `MacWindowOptions`, so apply it before `macos_window`.
+        .options(
+            WindowOptions::default()
+                .visible(false)
+                .min_size(window::MIN_SIZE)
+                .resizable(true),
+        )
+        .macos_window(
+            MacWindowOptions::default()
+                .collection_behavior(objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace.0)
+                .exclude_from_capture(false),
+        )
+        .chrome(Chrome {
+            traffic_lights: Some(TRAFFIC_LIGHTS),
+            ..Chrome::DEFAULT
+        })
+        .release_gpu_when_closed()
+        .on_open_failed(on_open_failed)
+        .on_window(|h| {
+            OPEN.store(true, Ordering::Release);
+            crate::capture_host::set_history_window(h.window_number());
+        })
+        .on_window_released(|_| {
+            OPEN.store(false, Ordering::Release);
+            crate::capture_host::set_history_window(None);
+        });
+    let (app_handle, window_handle) = app.window(window);
+    let _ = PANEL.set(Handle {
+        app: app_handle,
+        window: window_handle,
+    });
+}
+
+pub(crate) fn is_open() -> bool {
+    OPEN.load(Ordering::Acquire)
+}
+
+fn key_history_window() -> Option<(
+    &'static Handle,
+    objc2::rc::Retained<objc2_app_kit::NSWindow>,
+)> {
+    let panel = PANEL.get()?;
+    let number = panel.window.window_number()?;
+    let mtm = objc2::MainThreadMarker::new()?;
+    let window = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow()?;
+    let key_number = u32::try_from(window.windowNumber())
+        .ok()
+        .filter(|&n| n != 0)?;
+    (key_number == number).then_some((panel, window))
+}
+
+fn is_front_key_window() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    objc2_app_kit::NSApplication::sharedApplication(mtm).isActive()
+        && key_history_window().is_some()
+}
+
+pub(crate) fn close_if_key_window() -> bool {
+    let Some((panel, _)) = key_history_window() else {
+        return false;
+    };
+    panel.window.close();
+    true
+}
+
+pub(crate) fn minimize_if_key_window() -> bool {
+    let Some((_, window)) = key_history_window() else {
+        return false;
+    };
+    window.miniaturize(None);
+    true
+}
+
+fn frame([left, top, width, height]: screens::Rect) -> ((f64, f64), (f32, f32)) {
     let margin = 2. * METRICS.row_px;
     let w = SIZE.0.min((width as f32 - margin).max(1.));
     let h = SIZE.1.min((height as f32 - margin).max(1.));
-    (
-        w,
-        h,
-        OverlayPlacement::Rect {
-            x: left as f32 + (width as f32 - w) / 2.,
-            y: top as f32 + (height as f32 - h) / 2.,
-            width: w,
-            height: h,
-        },
-    )
+    let x = left + (width - f64::from(w)) / 2.;
+    let y = top + (height - f64::from(h)) / 2.;
+    ((x, y), (w, h))
 }
 
 /// Safe to call from the global shortcut handler. Serialize toggles on Rune.
 pub(crate) fn toggle() {
     let Some(handle) = PANEL.get() else { return };
-    handle.update(move |s, tx| {
+    handle.app.update(move |s, tx| {
         if s.open {
-            s.close();
+            if is_front_key_window() && handle.window.is_minimized() != Some(true) {
+                s.close();
+            } else {
+                handle.window.open();
+            }
             return;
         }
         if !crate::labs::screenshots() {
@@ -144,24 +256,25 @@ pub(crate) fn toggle() {
         let pointer = screens::pointer().unwrap_or_default();
         let visible = screens::index_at(&displays, pointer)
             .map_or([0., 0., 800., 600.], |i| displays[i].visible);
-        let (w, h, placement) = frame(visible);
-        s.size = (w, h);
+        let (position, size) = frame(visible);
+        s.size = size;
         s.open = true;
+        OPEN.store(true, Ordering::Release);
         s.actions = worker(handle, s.epoch);
         if s.actions.is_none() {
             s.listing = Listing::Failed;
         }
+        tx.set_title(tr("Capture history"));
         tx.instant();
         tx.scroll_to_y(RAIL, 0.);
-        handle.set_placement(Some(placement));
-        handle.show();
-        handle.request_keys();
+        handle.window.set_outer_frame(position, size);
+        handle.window.open();
     });
 }
 
 // One worker per open panel. Closing drops the sender, interrupting the
 // timeout. No storage, clipboard, or original file reads on the UI thread.
-fn worker(handle: &'static OverlayHandle<Panel>, epoch: u64) -> Option<SyncSender<(Shot, Action)>> {
+fn worker(handle: &'static Handle, epoch: u64) -> Option<SyncSender<(Shot, Action)>> {
     let (send, receive) = sync_channel::<(Shot, Action)>(1);
     std::thread::Builder::new()
         .name("hex-screenshot-history".into())
@@ -169,7 +282,7 @@ fn worker(handle: &'static OverlayHandle<Panel>, epoch: u64) -> Option<SyncSende
             let mut previous = None;
             loop {
                 if !crate::labs::screenshots() {
-                    handle.update(move |s, _| {
+                    handle.app.update(move |s, _| {
                         if s.epoch == epoch {
                             s.close();
                         }
@@ -189,7 +302,7 @@ fn worker(handle: &'static OverlayHandle<Panel>, epoch: u64) -> Option<SyncSende
                 if generation == removal::generation() && previous.as_ref() != Some(&snapshot) {
                     previous = Some(snapshot.clone());
                     let (_, listing, undo) = snapshot;
-                    handle.update(move |s, tx| {
+                    handle.app.update(move |s, tx| {
                         if generation == removal::generation() {
                             s.refresh(epoch, listing, undo, tx);
                         }
@@ -199,7 +312,7 @@ fn worker(handle: &'static OverlayHandle<Panel>, epoch: u64) -> Option<SyncSende
                     Ok((shot, action)) => {
                         let target = shot.identity();
                         let outcome = objc2::rc::autoreleasepool(|_| action.run(shot));
-                        handle.update(move |s, _| {
+                        handle.app.update(move |s, _| {
                             if !s.open || s.epoch != epoch {
                                 return;
                             }
@@ -226,22 +339,34 @@ fn worker(handle: &'static OverlayHandle<Panel>, epoch: u64) -> Option<SyncSende
 // A pin can be closed independently while the panel is showing other cards.
 fn refresh_pins() {
     if let Some(handle) = PANEL.get() {
-        handle.update(|_, _| {});
+        handle.app.update(|_, _| {});
     }
 }
 
 impl Panel {
-    fn close(&mut self) {
+    fn reset_closed(&mut self) {
+        if !self.open {
+            return;
+        }
+        OPEN.store(false, Ordering::Release);
         self.playback.stop();
         *self = Self {
             epoch: self.epoch.wrapping_add(1),
+            pending_close: self.pending_close,
             images: self.image_wake.clone().map(ImageCache::new),
             image_wake: self.image_wake.take(),
             ..Self::default()
         };
-        crate::capture_host::set_history_window(None);
-        if let Some(handle) = PANEL.get() {
-            handle.hide();
+    }
+
+    fn close(&mut self) {
+        if !self.open {
+            return;
+        }
+        self.reset_closed();
+        if let Some(panel) = PANEL.get() {
+            self.pending_close += 1;
+            panel.window.close();
         }
     }
 
@@ -250,11 +375,7 @@ impl Panel {
     }
 
     fn blocked(&self) -> bool {
-        !self.open
-            || self.busy
-            || self.saving.is_some()
-            || self.confirm.is_some()
-            || self.menu.is_some()
+        !self.open || self.busy || self.saving.is_some() || self.menu.is_some()
     }
 
     fn filtered(&self) -> Arc<[Shot]> {
@@ -270,7 +391,7 @@ impl Panel {
         if self.epoch != epoch || !self.open {
             return;
         }
-        let follow = self.inspecting || self.confirm.is_some() || self.focused.is_some();
+        let follow = self.inspecting || self.focused.is_some();
         let revision = self.revision;
         let was_inspecting = self.inspecting;
         let removed = self
@@ -287,7 +408,7 @@ impl Panel {
                 self.reveal(tx);
             }
         } else if removed && was_inspecting && self.selected().is_some() {
-            // Keep inspecting the nearest remaining capture after a confirmed removal.
+            // Keep inspecting the nearest remaining capture after a removal.
             self.inspecting = true;
             self.select(self.cursor);
             tx.focus("history-back", true);
@@ -397,7 +518,6 @@ impl Panel {
     fn select(&mut self, at: usize) {
         self.cursor = at;
         self.note = None;
-        self.confirm = None;
         self.menu = None;
         self.saving = None;
         self.playback.stop();
@@ -448,7 +568,7 @@ impl Panel {
     }
 
     fn plan(&self) -> layout::Plan {
-        layout::plan(&self.rows, self.size.0 - 2. * CAPSULE.window_inset)
+        layout::plan(&self.rows, self.size.0)
     }
 
     // The virtual list mounts overscan rows, so the first mounted card can
@@ -567,19 +687,9 @@ impl Panel {
                 if self.playback.playing {
                     self.playback.toggle_play(tx);
                 }
-                self.confirm = Some(target.clone());
-                tx.focus("history-cancel", true);
+                self.dispatch(Action::Remove);
             }
             _ => {}
-        }
-    }
-
-    fn cancel(&mut self, tx: &mut Tx) {
-        self.confirm = None;
-        if self.inspecting {
-            tx.focus("history-delete", true);
-        } else {
-            self.reveal(tx);
         }
     }
 
@@ -610,9 +720,7 @@ fn on_key(s: &mut Panel, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.key == Key::Escape {
         if !tx.key_repeat() {
-            if s.confirm.is_some() {
-                s.cancel(tx);
-            } else if s.inspecting {
+            if s.inspecting {
                 s.back(tx);
             } else {
                 s.close();

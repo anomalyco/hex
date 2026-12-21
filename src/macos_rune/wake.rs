@@ -11,7 +11,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_foundation::{MainThreadMarker, NSTimer};
 
-use super::{PUMP, Request, WINDOW, refresh_keyboard_layout};
+use super::{PUMP, Request, WINDOW};
 
 /// The main-loop timer while the HUD animates: it follows the pointer and
 /// channels drain every frame.
@@ -94,6 +94,21 @@ pub(crate) fn wake_pump() {
         pump_now();
         false
     });
+}
+
+/// Rebuilds the keyboard layout snapshot after the selected input source
+/// changed, here on the main thread, so a later ⌘V posts the key that types
+/// V now (t1304). Shortcuts on letter keys follow it; the listener rebinds a
+/// shortcut only once its machine is idle, so a recording goes on.
+fn refresh_keyboard_layout(mtm: MainThreadMarker) {
+    match crate::keyboard::refresh_layout(mtm) {
+        Ok(true) => {
+            tracing::info!("keyboard layout changed");
+            crate::app_settings::refresh_layout_hotkeys();
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%error, "could not read the new keyboard layout"),
+    }
 }
 
 /// One pump turn on the main thread, then the timer follows activity:

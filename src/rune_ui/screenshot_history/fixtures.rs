@@ -160,7 +160,6 @@ pub(super) enum State {
     Browse(Filter),
     Hover,
     Context,
-    Confirm,
     Inspect(usize),
 }
 
@@ -172,7 +171,6 @@ pub(super) fn render(sample: Sample, state: State, size: (f32, f32)) -> Panel {
         State::Browse(filter) => s.set_filter(filter, tx),
         // Drive these with Rune input once the cards have been laid out.
         State::Hover | State::Context => {}
-        State::Confirm => s.command(&s.rows[0].identity(), Command::Remove, tx),
         State::Inspect(at) => s.command(&s.rows[at].identity(), Command::Inspect, tx),
     }
     // Install only after selection and filtering, so no file decode is requested.

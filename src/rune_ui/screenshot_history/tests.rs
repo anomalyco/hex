@@ -1,11 +1,10 @@
 use super::fixtures::{Sample, State, panel, render, stills};
 use super::*;
-use crate::rune_ui::controls::CAPSULE;
 use crate::rune_ui::offscreen;
 use std::path::PathBuf;
 use std::sync::mpsc::sync_channel;
 
-const NARROW: (f32, f32) = (608., 424.);
+const NARROW: (f32, f32) = window::MIN_SIZE;
 
 fn plain(key: Key) -> KeyEvent {
     KeyEvent {
@@ -67,26 +66,23 @@ fn explicit_annotate_dispatches_the_target_once_while_busy() {
 }
 
 #[test]
-fn expiry_never_transfers_confirmation_to_another_shot() {
+fn expiry_never_transfers_remove_to_another_shot() {
     let mut s = panel(stills(&[3, 2, 1]));
+    let (send, receive) = sync_channel(2);
+    s.actions = Some(send);
     let target = s.rows[1].identity();
-    s.command(&target, Command::Remove, &mut Tx::default());
-    assert_eq!(s.confirm.as_ref(), Some(&target));
+    s.select(1);
     s.replace(0, Listing::Ready(stills(&[4, 3, 2, 1])));
     assert_eq!(s.cursor, 2);
-    assert_eq!(s.confirm.as_ref(), Some(&target));
     s.replace(0, Listing::Ready(stills(&[4, 3])));
     let next = s.selected().unwrap().clone();
     assert_eq!(next.key, CaptureKey::Screenshot(3));
-    assert!(s.confirm.is_none());
-    let (send, receive) = sync_channel(1);
-    s.actions = Some(send);
-    s.dispatch(Action::Remove);
+    s.command(&target, Command::Remove, &mut Tx::default());
     assert!(receive.try_recv().is_err());
+    assert!(!s.busy);
     s.command(&next.identity(), Command::Remove, &mut Tx::default());
-    s.dispatch(Action::Remove);
     assert_eq!(receive.try_recv().unwrap(), (next, Action::Remove));
-    assert!(s.confirm.is_none());
+    assert!(s.busy);
 }
 
 #[test]
@@ -109,7 +105,7 @@ fn reused_key_rejects_stale_commands_and_discards_cached_pixels() {
     for command in [Command::Inspect, Command::Copy, Command::Remove] {
         s.command(&target, command, tx);
     }
-    assert!(!s.inspecting && s.confirm.is_none());
+    assert!(!s.inspecting && !s.busy);
     assert!(receive.try_recv().is_err());
 }
 
@@ -126,6 +122,8 @@ fn same_path_replacement_rotates_the_decoder_and_invalidates_old_selection() {
             modified: std::time::SystemTime::UNIX_EPOCH,
         });
         let mut s = panel(rows.clone());
+        let (send, receive) = sync_channel(1);
+        s.actions = Some(send);
         let old = rows[0].identity();
         let tx = &mut Tx::default();
         s.command(&old, Command::Inspect, tx);
@@ -155,7 +153,8 @@ fn same_path_replacement_rotates_the_decoder_and_invalidates_old_selection() {
         assert!(s.thumbs.get_mut().is_empty());
         assert!(s.preview.is_none() && !s.inspecting);
         s.command(&old, Command::Remove, tx);
-        assert!(s.confirm.is_none());
+        assert!(!s.busy);
+        assert!(receive.try_recv().is_err());
     }
 }
 
@@ -169,16 +168,19 @@ fn context(rt: &mut rune::Runtime<Panel>) {
 }
 
 #[test]
-fn recording_context_remove_requires_confirmation_and_rejects_late_replies() {
-    let mut rt = runtime(Sample::Everyday.panel(), false, 1.);
+fn recording_context_remove_dispatches_immediately_and_rejects_late_replies() {
+    let mut s = Sample::Everyday.panel();
+    let (send, receive) = sync_channel(2);
+    s.actions = Some(send);
+    let mut rt = runtime(s, false, 1.);
     context(&mut rt);
-    let target = rt.state.rows[1].identity();
+    let recording = rt.state.rows[1].clone();
     rt.resolve_popup(Some("remove")).unwrap();
     rt.frame(1. / 60.);
-    assert_eq!(rt.state.confirm.as_ref(), Some(&target));
-    assert!(rt.find("history-cancel").is_some());
-    assert!(rt.find("history-remove").is_some());
-    rt.update(|s, tx| s.cancel(tx));
+    assert_eq!(receive.try_recv().unwrap(), (recording, Action::Remove));
+    assert!(rt.state.busy);
+    assert!(rt.find("history-confirm").is_none());
+    rt.update(|s, _| s.busy = false);
     rt.settle_all();
     rt.frame(1. / 60.);
     context(&mut rt);
@@ -186,7 +188,8 @@ fn recording_context_remove_requires_confirmation_and_rejects_late_replies() {
         s.replace(0, Listing::Ready(stills(&[2, 1])));
     });
     rt.resolve_popup(Some("remove")).unwrap();
-    assert!(rt.state.confirm.is_none());
+    assert!(receive.try_recv().is_err());
+    assert!(!rt.state.busy);
     assert!(rt.state.menu.is_none());
 }
 
@@ -203,6 +206,52 @@ fn escape_invalidates_late_snapshots_and_reopen_starts_at_the_top() {
     assert!(s.replace(1, Listing::Ready(stills(&[5, 4, 3]))));
     assert!(!s.replace(0, Listing::Disabled));
     assert_eq!(s.selected().unwrap().key, CaptureKey::Screenshot(5));
+}
+
+#[test]
+fn stale_on_close_never_resets_a_reopened_panel_while_unsolicited_close_does() {
+    let mut s = panel(stills(&[3, 2, 1]));
+    let tx = &mut Tx::default();
+    let epoch = s.epoch;
+
+    // Simulate a programmatic close whose async `on_close` hasn't arrived yet,
+    // followed immediately by a reopen.
+    s.reset_closed();
+    s.pending_close += 1;
+    assert!(!s.open);
+    assert_eq!(s.epoch, epoch + 1);
+
+    s.open = true;
+    s.size = SIZE;
+    assert!(s.replace(s.epoch, Listing::Ready(stills(&[5, 4]))));
+    let reopened_epoch = s.epoch;
+
+    // The stale `on_close` consumes `pending_close` without wiping the reopen.
+    on_close(&mut s, tx);
+    assert_eq!(s.pending_close, 0);
+    assert!(s.open);
+    assert_eq!(s.epoch, reopened_epoch);
+    assert_eq!(s.rows.len(), 2);
+
+    // An unsolicited `on_close` (e.g. clicking the red traffic light) resets it.
+    on_close(&mut s, tx);
+    assert!(!s.open);
+    assert_eq!(s.epoch, reopened_epoch + 1);
+    assert!(s.rows.is_empty());
+}
+
+#[test]
+fn open_failure_resets_panel_and_clears_open_flag() {
+    let mut s = panel(stills(&[3, 2, 1]));
+    OPEN.store(true, Ordering::Release);
+    assert!(is_open());
+    let epoch = s.epoch;
+
+    on_open_failed(&mut s, "synthetic failure", &mut Tx::default());
+    assert!(!s.open);
+    assert!(!is_open());
+    assert_eq!(s.epoch, epoch + 1);
+    assert!(s.rows.is_empty());
 }
 
 #[test]
@@ -367,26 +416,33 @@ fn filters_and_inspector_navigation_keep_equal_numeric_ids_distinct() {
 }
 
 #[test]
-fn inspect_navigation_invalidates_old_toolbar_actions_and_escape_cancels_first() {
+fn inspect_navigation_invalidates_old_toolbar_actions_and_remove_dispatches() {
     let mut s = Sample::Everyday.panel();
     let (send, receive) = sync_channel(1);
     s.actions = Some(send);
     let still = s.rows[0].identity();
     assert!(press(&mut s, Key::Enter));
     assert!(press(&mut s, Key::Right));
-    let recording = s.rows[1].identity();
+    let recording_shot = s.rows[1].clone();
+    let recording = recording_shot.identity();
     assert_eq!(s.selected().unwrap().identity(), recording);
     assert_eq!(s.playback.duration_ms, 8000);
     assert!(!s.playback.playing);
     s.command(&still, Command::Annotate, &mut Tx::default());
     assert!(receive.try_recv().is_err());
-    s.command(&recording, Command::Remove, &mut Tx::default());
-    assert!(s.confirm.is_some());
-    assert!(press(&mut s, Key::Escape));
-    assert!(s.confirm.is_none() && s.inspecting && s.open);
-    assert_eq!(s.selected().unwrap().identity(), recording);
     assert!(press(&mut s, Key::Left));
     assert_eq!(s.selected().unwrap().identity(), still);
+    assert!(press(&mut s, Key::Right));
+    assert_eq!(s.selected().unwrap().identity(), recording);
+    s.command(&recording, Command::Remove, &mut Tx::default());
+    assert_eq!(
+        receive.try_recv().unwrap(),
+        (recording_shot, Action::Remove)
+    );
+    assert!(s.busy);
+    s.busy = false;
+    assert!(press(&mut s, Key::Escape));
+    assert!(!s.inspecting && s.open);
 }
 
 #[test]
@@ -436,7 +492,7 @@ fn time_rail_groups_are_independent_of_viewport_width() {
         assert_eq!(s.rows.len(), count);
         assert!(s.rows.windows(2).all(|pair| pair[0].at_ms > pair[1].at_ms));
         for (width, columns) in [(SIZE.0, 4), (NARROW.0, 2)] {
-            let plan = layout::plan(&s.rows, width - 2. * CAPSULE.window_inset);
+            let plan = layout::plan(&s.rows, width);
             assert_eq!(plan.columns, columns);
             let mut headings = 0;
             let mut groups = Vec::new();
@@ -574,19 +630,17 @@ fn first_arrow_enters_the_visible_rail_below_the_sticky_day() {
 
 #[test]
 fn centered_on_negative_origin_and_within_a_small_visible_frame() {
-    let (w, h, placement) = frame([-1280., -100., 1280., 800.]);
-    assert_eq!((w, h), SIZE);
+    let (position, size) = frame([-1280., -100., 1280., 800.]);
+    assert_eq!(size, SIZE);
     assert_eq!(
-        placement,
-        OverlayPlacement::Rect {
-            x: -1280. + (1280. - w) / 2.,
-            y: -100. + (800. - h) / 2.,
-            width: w,
-            height: h
-        }
+        position,
+        (
+            -1280. + (1280. - f64::from(size.0)) / 2.,
+            -100. + (800. - f64::from(size.1)) / 2.,
+        )
     );
-    let (w, h, _) = frame([0., 24., 640., 456.]);
-    assert_eq!((w, h), NARROW);
+    let (_, size) = frame([0., 24., 640., 456.]);
+    assert_eq!(size, NARROW);
 }
 
 fn runtime(s: Panel, system_dark: bool, scale: f32) -> rune::Runtime<Panel> {
@@ -618,10 +672,11 @@ fn both_themes_build_a_virtual_rail_and_named_inspector_actions() {
                 RAIL,
                 "history-shot-1",
                 "history-recording-2",
-                "history-close",
+                "history-filters",
             ] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
+            assert!(rt.find("history-close").is_none());
             assert!(rt.find(&last).is_none());
         }
         let mut s = Sample::Everyday.panel();
@@ -676,7 +731,6 @@ fn screenshot_history_snapshots() {
             ("filtered-empty", One, Browse(Filter::Recordings), SIZE),
             ("hover", Today, Hover, SIZE),
             ("context", Everyday, Context, SIZE),
-            ("confirm", Today, Confirm, SIZE),
             ("inspect", Everyday, Inspect(0), SIZE),
             ("portrait", Everyday, Inspect(16), SIZE),
             ("poster", Everyday, Inspect(1), SIZE),
@@ -689,7 +743,6 @@ fn screenshot_history_snapshots() {
                 // The native popup belongs to the host. The offscreen frame
                 // shows its active card; verify the popup request separately.
                 Context => context(&mut rt),
-                Confirm => assert!(rt.find("history-confirm").is_some()),
                 Hover => {
                     let (x, y) = rt.find("history-shot-1").unwrap();
                     rt.pointer_move(x, y);

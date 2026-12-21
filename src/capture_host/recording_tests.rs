@@ -67,6 +67,11 @@ fn capture_history_refreshes_active_recordings_and_replay() {
         set_history_window(id);
         let expected = id.filter(|&n| n != 0);
         assert_eq!(history_window(), expected);
+        assert_eq!(
+            scrawl_capture::capture::history_excluded_window(),
+            expected,
+            "capture window selection follows Capture History"
+        );
         let replay = snapshot().excluded();
         let recording = active.always_excluded.lock().unwrap();
         for n in [42, 43] {
