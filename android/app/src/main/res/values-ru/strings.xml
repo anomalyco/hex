@@ -274,6 +274,8 @@
     <string name="hungarian_qwerty_detail">Венгерский на QWERTY вместо QWERTZ, с той же диакритикой при удержании</string>
     <string name="arabic_layout">Арабская раскладка</string>
     <string name="arabic_layout_detail">Добавляет العربية в Клавиатура › Раскладка клавиатуры, с арабскими клавишами Apple; буквы вводятся как нажаты (модели ввода пока нет)</string>
+    <string name="korean_layout">Корейская раскладка</string>
+    <string name="korean_layout_detail">Добавляет 한국어 в Клавиатура › Раскладка клавиатуры, с клавишами 두벌식; чамо собираются в слоги при вводе (модели ввода пока нет)</string>
     <string name="learn_words">Запоминать новые слова</string>
     <string name="learn_words_detail">Слово, которое вы оставляете как напечатали и которого нет ни в одном словаре, попадает в ваш пользовательский словарь</string>
     <string name="fast_taps">Свободнее читать быстрые нажатия</string>

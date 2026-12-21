@@ -262,6 +262,8 @@
     <string name="hungarian_qwerty_detail">Macarca için QWERTZ yerine QWERTY; basılı tutulan aksanlı harfler aynı</string>
     <string name="arabic_layout">Arapça düzen</string>
     <string name="arabic_layout_detail">Klavye › Klavye düzeni\'ne Apple\'ın Arapça tuşlarıyla العربية ekler; harfler basıldığı gibi yazılır (henüz dil modeli yok)</string>
+    <string name="korean_layout">Korece düzen</string>
+    <string name="korean_layout_detail">Klavye › Klavye düzeni\'ne 두벌식 tuşlarıyla 한국어 ekler; jamo\'lar yazarken hecelere birleşir (henüz dil modeli yok)</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
