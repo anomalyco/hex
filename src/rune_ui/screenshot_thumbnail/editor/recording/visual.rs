@@ -10,6 +10,7 @@ use super::super::{Clip, Editor, clip, export};
 use super::Recording;
 use super::state::{Layers, Visibility};
 use crate::history::captures::RecordingIdentity;
+use crate::screenshots::recording::sources::{normalize_empty_camera, offset_ms_rounded};
 use crate::screenshots::recording::{Sources, VisualKind};
 
 pub(in super::super) struct Source {
@@ -39,11 +40,12 @@ impl Source {
         if identity == movie || RecordingIdentity::read(&effects.file).is_none() {
             return None;
         }
-        let timeline: hud_fx::Timeline = serde_json::from_reader(std::io::BufReader::new(
+        let mut timeline: hud_fx::Timeline = serde_json::from_reader(std::io::BufReader::new(
             std::fs::File::open(&effects.file).ok()?,
         ))
         .ok()?;
         timeline.validate().ok()?;
+        normalize_empty_camera(&mut timeline);
         let probe = helper::probe(&clean.file).ok()?;
         if [probe.width, probe.height] != [timeline.spec.width, timeline.spec.height]
             || clip.pixels != [probe.width, probe.height]
@@ -51,17 +53,20 @@ impl Source {
         {
             return None;
         }
+        // Empty camera tracks and orphan camera files are no camera layer;
+        // a nonempty track needs its regular source at the rounded worker
+        // offset. Baking always starts from the clean source, never a baked
+        // movie, so preview and export cannot composite the camera twice.
         let camera = match (&timeline.camera, files.file(VisualKind::Camera)) {
-            (None, None) => None,
+            (None, _) => None,
             (Some(track), Some(file)) => {
-                let offset =
-                    (i128::from(track.start_ns) - i128::from(timeline.clean_start_ns)) / 1_000_000;
-                if offset != i128::from(file.offset_ms) || !file.file.is_file() {
+                let offset = offset_ms_rounded(track.start_ns, timeline.clean_start_ns);
+                if offset != file.offset_ms || RecordingIdentity::read(&file.file).is_none() {
                     return None;
                 }
                 Some(file.file.clone())
             }
-            _ => return None,
+            (Some(_), None) => return None,
         };
         let captured = captured(
             &timeline,

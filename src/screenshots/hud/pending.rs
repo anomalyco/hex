@@ -9,6 +9,9 @@ use crate::rune_ui::capture_capsule::hud::contract::{
 /// Every accepted command has this long to receive its terminal ack before
 /// the controller turns the silence into a visible error ack.
 pub(crate) const COMMAND_TIMEOUT_NS: u64 = 8_000_000_000;
+/// Explicit camera enable can wait on the macOS camera permission prompt. The
+/// controller stays non-blocking while this longer deadline covers that wait.
+const CAMERA_ENABLE_TIMEOUT_NS: u64 = 125_000_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingCommand {
@@ -22,9 +25,16 @@ pub(crate) struct PendingCommand {
 
 impl PendingCommand {
     pub(crate) fn new(command: HudCommand, now_ns: u64) -> Self {
+        let timeout = match &command.body {
+            HudCommandBody::SetInput {
+                channel: HudInputChannel::Camera,
+                on: true,
+            } => CAMERA_ENABLE_TIMEOUT_NS,
+            _ => COMMAND_TIMEOUT_NS,
+        };
         Self {
             command,
-            deadline_ns: now_ns.saturating_add(COMMAND_TIMEOUT_NS),
+            deadline_ns: now_ns.saturating_add(timeout),
             input_aborted_by_status: false,
         }
     }

@@ -3,14 +3,14 @@
 
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudAction, HudCameraFrame, HudCommandBody, HudDevice, HudError, HudInputChannel,
-    HudOption, HudPhase, HudStartSpec,
+    CAMERA_DEFAULT, CAMERA_NONE, HudAction, HudCommandBody, HudCommandKind, HudDevice, HudError,
+    HudInputChannel, HudPhase, HudStartSpec,
 };
 
 use super::controller::HudController;
 use super::selection;
 use super::session::Session;
-use super::settings::normalize_microphone_setting;
+use super::settings::{normalize_camera_setting, normalize_microphone_setting};
 use super::state::{
     ERR_CAMERA_UNAVAILABLE, ERR_SYSTEM_AUDIO_UNAVAILABLE, HudEffect, HudOutput, HudPreference,
     selection_error,
@@ -44,13 +44,12 @@ impl HudController {
             HudPreference::ShowShortcuts(on) => self.settings.show_shortcuts = *on,
             HudPreference::Microphone(id) => self.settings.microphone = id.clone(),
             HudPreference::SystemAudio(on) => self.settings.system_audio = *on,
-            HudPreference::Video(option) => match option {
-                HudOption::CameraFrame(_) => {}
-                other => {
-                    let mut ignored_frame = HudCameraFrame::Circle;
-                    (*other).apply(&mut self.settings.options, &mut ignored_frame);
-                }
-            },
+            HudPreference::Camera(id) => {
+                self.settings.camera = normalize_camera_setting(id);
+            }
+            HudPreference::Video(option) => {
+                option.apply(&mut self.settings.options, &mut self.settings.camera_frame);
+            }
         }
         out.effects.push(HudEffect::Persist(preference));
     }
@@ -122,18 +121,12 @@ impl HudController {
             HudAction::Tile(channel) => self.setup_tile(session, channel, now_ns, out),
             HudAction::Device(device) => self.setup_device(session, device, now_ns, out),
             HudAction::Option(option) => {
-                if let HudOption::CameraFrame(frame) = option {
-                    // Camera is deferred: reject any frame change attempt, keep
-                    // the default Circle frame, and persist no camera pref.
-                    // Restore defaults' Circle request is an already-current no-op.
-                    if frame != HudCameraFrame::Circle {
-                        session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
-                    }
-                    return;
-                }
                 let old_options = session.snapshot.options;
+                let old_frame = session.snapshot.camera_frame;
                 session.snapshot.apply_option(option);
-                if session.snapshot.options != old_options {
+                if session.snapshot.options != old_options
+                    || session.snapshot.camera_frame != old_frame
+                {
                     self.persist(HudPreference::Video(option), out);
                     session.snapshot.status = None;
                 }
@@ -229,9 +222,13 @@ impl HudController {
                 self.sync_preview(session, now_ns, out, false);
             }
             HudInputChannel::Camera => {
-                // Camera is deferred and disabled always; reject even an
-                // injected tile action without changing state or persisting.
-                session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+                if !session.snapshot.devices.camera_available {
+                    session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+                    return;
+                }
+                session.snapshot.devices.camera_on = !session.snapshot.devices.camera_on;
+                session.snapshot.status = None;
+                self.sync_preview(session, now_ns, out, false);
             }
         }
     }
@@ -260,10 +257,41 @@ impl HudController {
                 session.snapshot.status = None;
                 self.sync_preview(session, now_ns, out, false);
             }
-            HudDevice::Camera(_) => {
-                // Camera is deferred and disabled always; reject any device
-                // choice even when injected, without changing state or prefs.
-                session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+            HudDevice::Camera(id) => {
+                let id = id.trim();
+                if id.eq_ignore_ascii_case(CAMERA_NONE) {
+                    if session.snapshot.devices.camera_on {
+                        session.snapshot.devices.camera_on = false;
+                        session.snapshot.status = None;
+                        self.sync_preview(session, now_ns, out, false);
+                    }
+                    return;
+                }
+                if !session.snapshot.devices.camera_available {
+                    session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+                    return;
+                }
+                let choice = if id.eq_ignore_ascii_case(CAMERA_DEFAULT) {
+                    CAMERA_DEFAULT.to_owned()
+                } else if session
+                    .snapshot
+                    .devices
+                    .cameras
+                    .iter()
+                    .any(|known| known == id)
+                {
+                    id.to_owned()
+                } else {
+                    session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
+                    return;
+                };
+                session.snapshot.devices.camera = choice.clone();
+                session.snapshot.devices.camera_on = true;
+                if self.settings.camera != choice {
+                    self.persist(HudPreference::Camera(choice), out);
+                }
+                session.snapshot.status = None;
+                self.sync_preview(session, now_ns, out, false);
             }
         }
     }
@@ -282,14 +310,6 @@ impl HudController {
         if !valid {
             return Err(selection_error(snapshot.target));
         }
-        if snapshot.devices.camera_on
-            || snapshot.devices.camera_available
-            || snapshot.devices.camera != CAMERA_NONE
-            || !snapshot.devices.cameras.is_empty()
-        {
-            // Camera is deferred: reject a poisoned/injected camera state.
-            return Err(ERR_CAMERA_UNAVAILABLE);
-        }
         if snapshot.devices.system_audio && !snapshot.devices.system_audio_available {
             return Err(ERR_SYSTEM_AUDIO_UNAVAILABLE);
         }
@@ -299,10 +319,15 @@ impl HudController {
         if !spec.microphone_on && spec.microphone == RECORD_MICROPHONE_NONE {
             spec.microphone = RECORD_MICROPHONE_DEFAULT.to_owned();
         }
-        // Camera stays disabled always: no camera device, frame, or overlay.
-        spec.camera = CAMERA_NONE.to_owned();
-        spec.camera_on = false;
-        spec.camera_frame = HudCameraFrame::Circle;
+        if spec.camera.trim().is_empty() || spec.camera == CAMERA_NONE {
+            spec.camera = CAMERA_DEFAULT.to_owned();
+        }
+        if snapshot.devices.camera_on
+            && !snapshot.devices.camera_available
+            && snapshot.phase == HudPhase::Setup
+        {
+            return Err(ERR_CAMERA_UNAVAILABLE);
+        }
         Ok(spec)
     }
 
@@ -352,39 +377,29 @@ impl HudController {
                 }
             }
             HudAction::AskDiscard => {
-                if !session.blocking_pending() {
+                if stop_actions_allowed(session) {
                     session.snapshot.confirming_discard = true;
                 }
             }
             HudAction::Keep => {
-                if !session.blocking_pending() {
+                if stop_actions_allowed(session) {
                     session.snapshot.confirming_discard = false;
                 }
             }
             HudAction::ConfirmDiscard => {
-                if session.blocking_pending() || !session.snapshot.confirming_discard {
+                if !stop_actions_allowed(session) || !session.snapshot.confirming_discard {
                     return;
                 }
                 session.snapshot.status = None;
                 self.send_pending(session, HudCommandBody::Discard, now_ns, out);
             }
             HudAction::Finish => {
-                if session.blocking_pending() {
+                if !stop_actions_allowed(session) {
                     return;
                 }
                 session.snapshot.confirming_discard = false;
                 session.snapshot.status = None;
                 self.send_pending(session, HudCommandBody::Finish, now_ns, out);
-            }
-            HudAction::Device(HudDevice::Camera(_)) => {
-                // Camera is deferred and disabled always; reject injected
-                // camera device attempts even during a take.
-                session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
-            }
-            HudAction::Option(HudOption::CameraFrame(frame)) => {
-                if frame != HudCameraFrame::Circle {
-                    session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
-                }
             }
             HudAction::OpenSettings
             | HudAction::MoveBar { .. }
@@ -412,16 +427,14 @@ impl HudController {
         if session.blocking_pending() || session.snapshot.confirming_discard {
             return;
         }
-        if channel == HudInputChannel::Camera {
-            // Camera is deferred and disabled always; reject even injected
-            // live toggles: no SetInput command, no state or pref change.
+        if channel == HudInputChannel::Camera && !session.snapshot.devices.camera_available {
             session.snapshot.status = Some(ERR_CAMERA_UNAVAILABLE);
             return;
         }
         let desired = match channel {
             HudInputChannel::Microphone => !session.snapshot.devices.microphone_on,
             HudInputChannel::SystemAudio => !session.snapshot.devices.system_audio,
-            HudInputChannel::Camera => unreachable!(),
+            HudInputChannel::Camera => !session.snapshot.devices.camera_on,
         };
         if desired
             && channel == HudInputChannel::SystemAudio
@@ -440,4 +453,18 @@ impl HudController {
             out,
         );
     }
+}
+
+/// A pending live camera toggle can wait on the macOS permission prompt.
+/// Finish/Discard and the discard-confirmation actions still supersede it:
+/// stop commands replace the pending command like the record hotkey, which
+/// fences the late camera ack by command id.
+fn stop_actions_allowed(session: &Session) -> bool {
+    !session.blocking_pending()
+        || session.pending.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.kind(),
+                HudCommandKind::SetInput(HudInputChannel::Camera)
+            )
+        })
 }

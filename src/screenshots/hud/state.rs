@@ -19,8 +19,7 @@ pub(crate) struct HudEnvironment {
 }
 
 /// Real audio device availability for setup previews and live toggle
-/// validation. Camera is deferred: there is no camera availability and camera
-/// stays disabled always.
+/// validation. Camera devices/authorization live in [`HudCameraCatalog`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HudAvailability {
     pub(crate) microphones: Vec<String>,
@@ -41,6 +40,44 @@ impl HudAvailability {
         Self {
             microphones: normalize_names(self.microphones),
             system_audio_available: self.system_audio_available,
+        }
+    }
+}
+
+/// Authorized-only camera listing plus whether the user can request access or
+/// enable a camera. `authorized` means the device list is an authoritative
+/// AVFoundation listing; empty authorized listings mean no camera exists.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct HudCameraCatalog {
+    pub(crate) cameras: Vec<String>,
+    pub(crate) labels: Vec<String>,
+    pub(crate) available: bool,
+    pub(crate) authorized: bool,
+}
+
+impl HudCameraCatalog {
+    pub(crate) fn normalized(self) -> Self {
+        let mut cameras = Vec::new();
+        let mut labels = Vec::new();
+        for (id, label) in self.cameras.into_iter().zip(self.labels) {
+            let id = id.trim();
+            let label = label.trim();
+            if id.is_empty()
+                || label.is_empty()
+                || id.eq_ignore_ascii_case("default")
+                || id.eq_ignore_ascii_case("none")
+                || cameras.iter().any(|known| known == id)
+            {
+                continue;
+            }
+            cameras.push(id.to_owned());
+            labels.push(label.to_owned());
+        }
+        Self {
+            cameras,
+            labels,
+            available: self.available,
+            authorized: self.authorized,
         }
     }
 }
@@ -67,10 +104,10 @@ pub(crate) struct HudOpenRequest {
     pub(crate) selection: HudSelection,
 }
 
-/// A user choice the host persists through the existing Screenshots settings
-/// keys and the additive `show_clicks`/`show_shortcuts` visibility prefs.
-/// Live mid-take toggles are session-only and never emit one of these. Camera
-/// is deferred, so no camera preference or frame is ever persisted.
+/// A user choice the host persists through the Screenshots settings keys and
+/// visibility prefs. Live mid-take toggles are session-only and never emit
+/// one of these. Camera selection remembers a stable device ID (or `default`);
+/// camera activation itself starts off every session and is never persisted.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HudPreference {
     RecordKind(RecordKind),
@@ -78,6 +115,7 @@ pub(crate) enum HudPreference {
     ShowShortcuts(bool),
     Microphone(String),
     SystemAudio(bool),
+    Camera(String),
     Video(HudOption),
 }
 
@@ -205,6 +243,13 @@ pub(crate) const ERR_SELECTION_FALLBACK: HudError = HudError::new(
 );
 pub(crate) const ERR_CAMERA_UNAVAILABLE: HudError =
     HudError::new("camera_unavailable", "The camera is not available");
+pub(crate) const ERR_CAMERA_ACCESS_DENIED: HudError =
+    HudError::new("camera_access_denied", "Camera access denied");
+pub(crate) const ERR_CAMERA_DISCONNECTED: HudError =
+    HudError::new("camera_disconnected", "The camera disconnected");
+pub(crate) const ERR_CAMERA_FAILED: HudError = HudError::new("camera_failed", "Camera unavailable");
+pub(crate) const ERR_CAMERA_TIMEOUT: HudError =
+    HudError::new("camera_timeout", "Camera unavailable");
 pub(crate) const ERR_SYSTEM_AUDIO_UNAVAILABLE: HudError =
     HudError::new("system_audio_unavailable", "System audio is not available");
 pub(crate) const ERR_COMMAND_TIMEOUT: HudError =

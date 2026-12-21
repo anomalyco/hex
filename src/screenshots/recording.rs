@@ -1165,6 +1165,186 @@ mod tests {
     }
 
     #[test]
+    fn camera_only_spans_validate_bake_once_and_round_worker_offset() {
+        use super::sources::SourceFile;
+        use std::cell::Cell;
+
+        let root =
+            std::env::temp_dir().join(format!("hex-recording-camera-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let bundle = root.join("bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let clean = bundle.join("recording.mp4");
+        let camera = bundle.join("camera.mov");
+        let effects = bundle.join("effects.json");
+        std::fs::write(&clean, b"clean").unwrap();
+        std::fs::write(&camera, b"camera").unwrap();
+        let timeline = fx_timeline(
+            5_000_000_000,
+            false,
+            false,
+            false,
+            Some(fx_camera(4_999_500_000)),
+        );
+        std::fs::write(&effects, serde_json::to_vec(&timeline).unwrap()).unwrap();
+
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert_eq!(clean_start_ns, Some(5_000_000_000));
+        assert_eq!(
+            visuals.files().to_vec(),
+            vec![
+                VisualSourceFile {
+                    file: clean.clone(),
+                    kind: VisualKind::Clean,
+                    offset_ms: 0,
+                },
+                VisualSourceFile {
+                    file: camera.clone(),
+                    kind: VisualKind::Camera,
+                    offset_ms: -1,
+                },
+                VisualSourceFile {
+                    file: effects.clone(),
+                    kind: VisualKind::Effects,
+                    offset_ms: 0,
+                },
+            ]
+        );
+        let validated = validated.expect("camera-only visuals");
+        assert_eq!(validated.camera.as_deref(), Some(camera.as_path()));
+        assert_eq!(
+            validated.visibility,
+            Visibility::new(true, false, false, false)
+        );
+        assert_eq!(validated.timeline, timeline);
+        assert_eq!(sources::offset_ms_rounded(5_000_500_000, 5_000_000_000), 1);
+        assert_eq!(sources::offset_ms_rounded(4_999_500_000, 5_000_000_000), -1);
+        assert_eq!(sources::offset_ms_rounded(5_000_499_999, 5_000_000_000), 0);
+
+        let final_path = root.join("final.mp4");
+        let bake_calls = Cell::new(0);
+        let sound: [SourceFile; 0] = [];
+        let written = write_movie_with(
+            &clean,
+            &sound,
+            Some(&validated),
+            &final_path,
+            |clean_path, camera_path, baked_timeline, visibility, output| {
+                bake_calls.set(bake_calls.get() + 1);
+                assert_eq!(clean_path, clean.as_path());
+                assert_eq!(camera_path, Some(camera.as_path()));
+                assert_eq!(baked_timeline, &timeline);
+                assert_eq!(visibility, Visibility::new(true, false, false, false));
+                assert!(!output.exists());
+                std::fs::write(output, b"baked-camera")?;
+                Ok(())
+            },
+            |_, _, _| -> anyhow::Result<()> {
+                panic!("camera-only delivery must not run an audio mux")
+            },
+        )
+        .unwrap();
+        assert!(!written.mux_failed);
+        assert_eq!(bake_calls.get(), 1);
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"baked-camera");
+        assert!(!root.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hud-fx-bake-")
+        }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn empty_or_absent_camera_is_not_required_retained_or_composited() {
+        let root = std::env::temp_dir().join(format!(
+            "hex-recording-camera-absent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let bundle = root.join("bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let clean = bundle.join("recording.mp4");
+        let camera = bundle.join("camera.mov");
+        let effects = bundle.join("effects.json");
+        std::fs::write(&clean, b"clean").unwrap();
+        std::fs::write(&camera, b"camera").unwrap();
+        let write_timeline = |timeline: &Timeline| {
+            std::fs::write(&effects, serde_json::to_vec(timeline).unwrap()).unwrap();
+        };
+
+        // A stray camera file with no timeline camera is not retained or baked.
+        let clicks = fx_timeline(5_000_000_000, true, false, false, None);
+        write_timeline(&clicks);
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert_eq!(clean_start_ns, Some(5_000_000_000));
+        assert_eq!(
+            visuals
+                .files()
+                .iter()
+                .map(|file| file.kind)
+                .collect::<Vec<_>>(),
+            vec![VisualKind::Clean, VisualKind::Effects]
+        );
+        let validated = validated.expect("click visuals");
+        assert_eq!(validated.camera, None);
+        assert_eq!(
+            validated.visibility,
+            Visibility::new(false, false, true, false)
+        );
+
+        // An empty camera track is normalized to no camera layer even when a
+        // camera file is present, and does not require one when absent.
+        let empty_camera = || scrawl_capture::hud_fx::CameraTrack {
+            start_ns: 4_950_000_000,
+            spans: Vec::new(),
+        };
+        let empty_only = fx_timeline(5_000_000_000, false, false, false, Some(empty_camera()));
+        write_timeline(&empty_only);
+        let (visuals, validated, clean_start_ns) = visuals_from_bundle(&bundle).unwrap();
+        assert!(visuals.files().is_empty());
+        assert!(validated.is_none());
+        assert_eq!(clean_start_ns, Some(5_000_000_000));
+
+        std::fs::remove_file(&camera).unwrap();
+        let clicks_with_empty_camera =
+            fx_timeline(5_000_000_000, true, false, false, Some(empty_camera()));
+        write_timeline(&clicks_with_empty_camera);
+        let (visuals, validated, _) = visuals_from_bundle(&bundle).unwrap();
+        assert_eq!(
+            visuals
+                .files()
+                .iter()
+                .map(|file| file.kind)
+                .collect::<Vec<_>>(),
+            vec![VisualKind::Clean, VisualKind::Effects]
+        );
+        let validated = validated.expect("click visuals");
+        assert_eq!(validated.camera, None);
+        assert_eq!(validated.timeline.camera, None);
+        assert_eq!(
+            validated.visibility,
+            Visibility::new(false, false, true, false)
+        );
+
+        // A nonempty camera track without its source fails, never silently
+        // falling back to an uncomposited camera image.
+        let camera_only = fx_timeline(
+            5_000_000_000,
+            false,
+            false,
+            false,
+            Some(fx_camera(5_000_000_000)),
+        );
+        write_timeline(&camera_only);
+        assert!(visuals_from_bundle(&bundle).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn visual_validation_failure_invokes_hud_failure_notice() {
         use std::cell::Cell;
 

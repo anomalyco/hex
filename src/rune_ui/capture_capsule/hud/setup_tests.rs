@@ -338,7 +338,7 @@ fn click(rt: &mut Runtime<Host>, key: &str) {
 }
 
 #[test]
-fn setup_camera_is_inert_and_microphone_menu_still_opens_in_both_themes() {
+fn unavailable_camera_is_inert_and_microphone_menu_still_opens_in_both_themes() {
     for dark in [false, true] {
         let mut rt = runtime(dark);
         assert!(rt.find("hud-levels").is_some());
@@ -372,6 +372,37 @@ fn setup_camera_is_inert_and_microphone_menu_still_opens_in_both_themes() {
                 HudAction::Start
             ]
         );
+    }
+}
+
+#[test]
+fn camera_toggle_and_chooser_are_independent_in_both_themes() {
+    for dark in [false, true] {
+        let mut rt = runtime(dark);
+        rt.update(|host, _| host.hud.devices.camera_available = true);
+        rt.frame(0.0);
+        click(&mut rt, "hud-camera");
+        assert_eq!(rt.state.actions, [HudAction::Tile(HudInputChannel::Camera)]);
+        assert!(rt.state.menu.is_none());
+        rt.update(|host, _| {
+            let d = &mut host.hud.devices;
+            d.camera_on = true;
+            d.camera = "id-a".into();
+            d.cameras = vec![d.camera.clone()];
+            d.camera_labels = vec!["Studio camera".into()];
+        });
+        rt.frame(0.0);
+        assert!(setup_view::tiles(&rt.state.hud)[2].on);
+        assert!(rt.elements().iter().any(|node| {
+            node.key.as_deref() == Some("hud-camera")
+                && node
+                    .accessible_name
+                    .as_deref()
+                    .is_some_and(|name| name.contains("Studio camera") && !name.contains("id-a"))
+        }));
+        click(&mut rt, "hud-choose-camera");
+        assert_eq!(rt.state.menu.unwrap().kind, SetupMenu::Camera);
+        assert_eq!(rt.state.actions.len(), 1);
     }
 }
 

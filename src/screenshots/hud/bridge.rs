@@ -7,14 +7,18 @@
 //! persistence, and overlay publication. `start_direct` starts a ready
 //! picker-selected area, window, or display without a second click.
 
+mod camera;
 mod effects;
 mod environment;
+mod frames;
 mod runner;
 mod settings;
 mod transport;
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use frames::{camera_frame, publish_camera_frame};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};

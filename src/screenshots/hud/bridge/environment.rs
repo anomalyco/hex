@@ -1,6 +1,7 @@
 //! Host environment snapshot for the HUD controller: current displays and
 //! pointer, selectable capture windows, and real audio input availability.
-//! Camera is deferred: no camera discovery is ever performed.
+//! Camera discovery is an explicit off-thread authorized-only listing owned by
+//! the bridge, never part of this synchronous environment load.
 
 use crate::app_settings::RecordKind;
 use crate::capture_host::CaptureTarget;
@@ -22,7 +23,7 @@ pub(super) struct LoadedEnvironment {
 
 /// Read displays, pointer, selectable windows, and real microphone names.
 /// Called only after Screen Recording permission is usable; never queries
-/// cameras or other deferred devices.
+/// cameras synchronously.
 pub(super) fn load() -> LoadedEnvironment {
     let screens = scrawl_capture::screens::current();
     let displays = screens.iter().map(HudDisplay::from).collect();
@@ -40,7 +41,7 @@ pub(super) fn load() -> LoadedEnvironment {
 }
 
 /// Convert real microphone names into controller availability. System audio
-/// is offered on macOS; camera availability does not exist (deferred).
+/// is offered on macOS; camera devices are supplied by [`super::camera`].
 pub(super) fn audio_availability(microphones: Vec<String>) -> HudAvailability {
     HudAvailability {
         microphones: normalize_names(microphones),

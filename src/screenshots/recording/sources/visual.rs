@@ -80,6 +80,29 @@ pub(crate) struct VisualSources {
     files: Vec<VisualSourceFile>,
 }
 
+/// Clears an empty camera track so a take without active camera spans behaves
+/// like a recording without a camera layer: it never requires, retains, or
+/// composites a camera source.
+pub(crate) fn normalize_empty_camera(timeline: &mut Timeline) {
+    if timeline
+        .camera
+        .as_ref()
+        .is_some_and(|track| track.spans.is_empty())
+    {
+        timeline.camera = None;
+    }
+}
+
+/// Rounds a signed host-clock difference to milliseconds, half away from zero,
+/// matching the camera worker's offset contract.
+pub(crate) fn offset_ms_rounded(start_ns: u64, origin_ns: u64) -> i64 {
+    let delta = i128::from(start_ns) - i128::from(origin_ns);
+    let magnitude = delta.unsigned_abs();
+    let rounded = i128::try_from((magnitude + 500_000) / 1_000_000).unwrap_or(i128::MAX);
+    let signed = if delta < 0 { -rounded } else { rounded };
+    i64::try_from(signed).unwrap_or(if signed < 0 { i64::MIN } else { i64::MAX })
+}
+
 /// Strictly validated visual layers for an initial bake or an editor re-bake.
 #[derive(Clone, Debug)]
 pub(crate) struct ValidatedVisuals {
@@ -95,9 +118,10 @@ impl ValidatedVisuals {
     /// once from the already-validated timeline metadata.
     pub(crate) fn camera_offset_ms(&self) -> Option<i64> {
         let camera = self.timeline.camera.as_ref()?;
-        let millis =
-            (i128::from(camera.start_ns) - i128::from(self.timeline.clean_start_ns)) / 1_000_000;
-        Some(i64::try_from(millis).unwrap_or(if millis < 0 { i64::MIN } else { i64::MAX }))
+        Some(offset_ms_rounded(
+            camera.start_ns,
+            self.timeline.clean_start_ns,
+        ))
     }
 }
 
@@ -127,7 +151,8 @@ impl VisualSources {
         if effects.offset_ms != 0 {
             return Err(anyhow::anyhow!("recording effects timeline is invalid"));
         }
-        let timeline = validate_effects_timeline(&effects.file)?;
+        let mut timeline = validate_effects_timeline(&effects.file)?;
+        normalize_empty_camera(&mut timeline);
         let clean_start_ns = timeline.clean_start_ns;
         let visibility = initial_visibility(&timeline);
         if visibility.is_clean() {
@@ -182,8 +207,8 @@ fn validate_effects_timeline(path: &Path) -> anyhow::Result<Timeline> {
 }
 
 /// The initial delivery bakes every captured visual layer; empty layers do
-/// not need to be baked. Camera capture is optional here (deferred by the
-/// user), but a timeline camera track still requires its separate source.
+/// not need to be baked. A nonempty timeline camera track requires its
+/// separate source; an empty camera track is normalized away beforehand.
 fn initial_visibility(timeline: &Timeline) -> Visibility {
     Visibility::new(
         timeline.camera.is_some(),

@@ -31,7 +31,10 @@ use super::super::artifact::{ArtifactId, ArtifactKind, FileLease, TempStore};
 use super::super::save;
 
 mod visual;
-pub(crate) use visual::{ValidatedVisuals, VisualKind, VisualSourceFile, VisualSources};
+pub(crate) use visual::{
+    ValidatedVisuals, VisualKind, VisualSourceFile, VisualSources, normalize_empty_camera,
+    offset_ms_rounded,
+};
 
 /// Result of validating `effects.json` once: the clean movie's host clock
 /// origin is kept even when the timeline has no visual events to bake, so
@@ -879,6 +882,19 @@ mod tests {
         assert_eq!(fs::read(&stored[1].file).unwrap(), b"camera-data");
         assert_eq!(fs::read(&stored[2].file).unwrap(), b"effects-data");
         assert!(stored.iter().all(|file| file.file.is_file()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in sources
+                .files
+                .iter()
+                .map(|file| file.file.as_path())
+                .chain(stored.iter().map(|file| file.file.as_path()))
+            {
+                let mode = fs::metadata(file).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
         let directory = stored[0].file.parent().unwrap().to_path_buf();
         assert!(
             sources

@@ -21,16 +21,20 @@ enum Scene {
     Setup,
     Options,
     MicMenu,
+    CameraMenu,
+    CameraFrame,
     Selection,
     Live,
     Discard,
 }
 
 impl Scene {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Setup,
         Self::Options,
         Self::MicMenu,
+        Self::CameraMenu,
+        Self::CameraFrame,
         Self::Selection,
         Self::Live,
         Self::Discard,
@@ -39,8 +43,8 @@ impl Scene {
     fn size(self) -> (f32, f32) {
         match self {
             Self::Setup => (308.0, 244.0),
-            Self::Options => (600.0, 480.0),
-            Self::MicMenu => (560.0, 244.0),
+            Self::Options | Self::CameraFrame => (600.0, 480.0),
+            Self::MicMenu | Self::CameraMenu => (560.0, 244.0),
             Self::Selection => (480.0, 360.0),
             Self::Live | Self::Discard => (400.0, 124.0),
         }
@@ -52,6 +56,8 @@ impl Scene {
             Self::Setup => "setup",
             Self::Options => "options",
             Self::MicMenu => "mic-menu",
+            Self::CameraMenu => "camera-menu",
+            Self::CameraFrame => "camera-frame",
             Self::Selection => "selection",
             Self::Live => "live",
             Self::Discard => "discard",
@@ -124,13 +130,20 @@ fn fixture(scene: Scene) -> Fixture {
         safe_top: 0.0,
     };
     let mut hud = HudSnapshot::new(1, RecordKind::Area, HudSelection::area(display, bounds));
+    hud.devices.camera_available = true;
+    hud.devices.cameras = vec!["camera-1".into(), "camera-2".into()];
+    hud.devices.camera_labels = vec!["Built-in camera".into(), "Studio camera".into()];
     match scene {
         Scene::Setup => {}
         Scene::MicMenu => {
             hud.devices.microphone = "Studio microphone".into();
             hud.devices.microphones = vec![hud.devices.microphone.clone()];
         }
-        Scene::Options => hud.set_show_shortcuts(false),
+        Scene::CameraMenu => {
+            hud.devices.camera = "camera-2".into();
+            hud.devices.camera_on = true;
+        }
+        Scene::Options | Scene::CameraFrame => hud.set_show_shortcuts(false),
         Scene::Selection => {
             hud.selection.frame = [40.0, 32.0, 400.0, 260.0];
             hud.devices.system_audio = true;
@@ -145,6 +158,7 @@ fn fixture(scene: Scene) -> Fixture {
         }
         Scene::Live | Scene::Discard => {
             hud.phase = HudPhase::Recording;
+            hud.devices.camera_on = true;
             hud.timer_start_host_ns = Some(3_000_000_000);
             hud.confirming_discard = scene == Scene::Discard;
         }
@@ -179,9 +193,9 @@ fn view(host: &Fixture, cx: &mut Cx<Fixture>) -> El {
         Scene::Live | Scene::Discard => {
             root.child(live_view::view::<Fixture>(p, &host.hud, &host.live))
         }
-        Scene::Setup | Scene::Options | Scene::MicMenu => {
+        Scene::Setup | Scene::Options | Scene::MicMenu | Scene::CameraMenu | Scene::CameraFrame => {
             // Frame just the panel and its menu, leaving space for the shadow.
-            let y = if host.scene == Scene::Options {
+            let y = if matches!(host.scene, Scene::Options | Scene::CameraFrame) {
                 80.0
             } else {
                 24.0
@@ -213,8 +227,9 @@ fn runtime(scene: Scene, dark: bool) -> Runtime<Fixture> {
     );
     rt.frame(0.0);
     let trigger = match scene {
-        Scene::Options => Some(("hud-options", MenuKind::Options)),
+        Scene::Options | Scene::CameraFrame => Some(("hud-options", MenuKind::Options)),
         Scene::MicMenu => Some(("hud-choose-mic", MenuKind::Microphone)),
+        Scene::CameraMenu => Some(("hud-choose-camera", MenuKind::Camera)),
         _ => None,
     };
     if let Some((key, kind)) = trigger {
@@ -225,6 +240,16 @@ fn runtime(scene: Scene, dark: bool) -> Runtime<Fixture> {
         rt.pointer_move(0.0, 0.0);
         rt.frame(0.0);
         assert_eq!(rt.state.menu.map(|menu| menu.kind), Some(kind));
+        if scene == Scene::CameraFrame {
+            rt.settle_all();
+            rt.frame(0.0);
+            let (x, y) = rt.find("hud-menu-item-5").unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.pointer_move(0.0, 0.0);
+            rt.frame(0.0);
+        }
     }
     rt.settle_all();
     rt.frame(0.0);
@@ -239,20 +264,8 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
     };
     let get = |key: &str| find(key).unwrap_or_else(|| panic!("{scene:?}: missing {key}"));
     let visible = |key: &str| find(key).is_some_and(|e| e.opacity > 0.0);
-    // The goldens cover the crossed-out glyph; Rune exposes the control's
-    // disabled state and accessible name independently of the icon artwork.
-    let unavailable = |key: &str| {
-        let camera = get(key);
-        assert!(visible(key) && camera.disabled, "{scene:?}: {key}");
-        assert_eq!(
-            camera.accessible_name.as_deref(),
-            Some(tr("Camera unavailable"))
-        );
-    };
-    assert!(find("hud-camera-preview").is_none());
-    assert!(find("hud-choose-camera").is_none());
     match scene {
-        Scene::Setup | Scene::Options | Scene::MicMenu => {
+        Scene::Setup | Scene::Options | Scene::MicMenu | Scene::CameraMenu | Scene::CameraFrame => {
             let panel = get("hud-setup");
             assert_eq!(&panel.rect[2..], &[260.0, 196.0]);
             assert_eq!(panel.radius, 18.0);
@@ -260,12 +273,20 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
             assert_eq!(get("hud-mic").rect[3], 48.0);
             assert_eq!(&get("hud-record").rect[2..], &[260.0, 50.0]);
             assert!(visible("hud-clicks"));
-            assert_eq!(visible("hud-keys"), scene != Scene::Options);
+            assert_eq!(
+                visible("hud-keys"),
+                !matches!(scene, Scene::Options | Scene::CameraFrame)
+            );
+            assert!(visible("hud-choose-camera"));
             assert_eq!(visible("hud-menu"), scene != Scene::Setup);
             match scene {
                 Scene::Setup => {
-                    unavailable("hud-camera");
-                    for key in ["hud-clicks", "hud-keys"] {
+                    assert!(!get("hud-camera").disabled);
+                    assert_eq!(
+                        get("hud-choose-camera").accessible_name.as_deref(),
+                        Some(tr("Choose camera"))
+                    );
+                    for key in ["hud-camera", "hud-clicks", "hud-keys"] {
                         let dot = elements
                             .iter()
                             .find(|e| e.path.contains(key) && e.key.as_deref() == Some("dot"))
@@ -292,6 +313,23 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
                         get("hud-menu-item-2").label.as_deref(),
                         Some("Studio microphone")
                     );
+                }
+                Scene::CameraMenu => {
+                    assert_eq!(get("hud-menu").rect, [292.0, 68.0, 244.0, 168.0]);
+                    assert_eq!(
+                        get("hud-menu-item-3").label.as_deref(),
+                        Some("Studio camera")
+                    );
+                }
+                Scene::CameraFrame => {
+                    assert!(visible("hud-option-page"));
+                    for (key, name) in [
+                        ("hud-menu-item-1", "Circle"),
+                        ("hud-menu-item-2", "Square"),
+                        ("hud-menu-item-3", "Portrait"),
+                    ] {
+                        assert_eq!(get(key).label.as_deref(), Some(tr(name)));
+                    }
                 }
                 _ => unreachable!(),
             }
@@ -323,7 +361,11 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
             assert!(elements.iter().any(|e| e.text.as_deref() == Some("1:23")));
             let discard = scene == Scene::Discard;
             if !discard {
-                unavailable("hud-live-camera");
+                assert!(find("hud-choose-camera").is_none());
+                assert_eq!(
+                    get("hud-live-camera").accessible_name.as_deref(),
+                    Some(tr("Turn camera off"))
+                );
             }
             for key in ["hud-discard", "hud-keep", "hud-live-decision"] {
                 assert_eq!(visible(key), discard, "{key}");

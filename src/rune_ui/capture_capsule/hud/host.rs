@@ -3,6 +3,7 @@
 //! Losing or hiding this window never issues a recording command.
 
 mod bridge;
+mod camera;
 mod drawing;
 #[cfg(target_os = "macos")]
 mod effects;
@@ -57,6 +58,7 @@ pub(crate) struct Host {
     live: LiveState,
     menu: Option<Menu>,
     drawing: drawing::Drawing,
+    camera: camera::Preview,
     #[cfg(target_os = "macos")]
     effects: effects::Preview,
     #[cfg(target_os = "macos")]
@@ -172,6 +174,15 @@ impl Host {
                 prev.hud.confirming_discard != hud.confirming_discard
                     || prev.hud.effects.draw != hud.effects.draw
             });
+        if phase
+            || moved
+            || !hud.devices.camera_on
+            || prior.is_some_and(|prev| {
+                prev.generation != scene.generation || prev.hud.devices.camera != hud.devices.camera
+            })
+        {
+            self.camera.clear();
+        }
         if phase || moved {
             #[cfg(target_os = "macos")]
             self.effects.clear();
@@ -182,6 +193,15 @@ impl Host {
             self.busy = None;
             tx.blur();
             tx.instant();
+        } else if !hud.devices.camera_available
+            && self
+                .menu
+                .is_some_and(|menu| menu.kind == setup::SetupMenu::Camera)
+        {
+            self.menu = None;
+            // The chooser's trigger disappears with it. Keep keyboard focus
+            // on a setup control that survives the device change.
+            tx.return_focus("hud-options", tx.focus_visible());
         }
         if !hud.effects.draw && !scene.shift || hud.confirming_discard {
             self.drawing.cancel();
@@ -231,6 +251,10 @@ impl Host {
                     }
                     if outcome.is_presented() && host.window().is_some() {
                         host.presented = true;
+                        #[cfg(all(target_os = "macos", hex_capture))]
+                        if host.snapshot().devices.camera_on {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
                         #[cfg(target_os = "macos")]
                         host.publish_input();
                         host.input();
@@ -277,6 +301,7 @@ impl Host {
     }
 
     fn hide(&mut self, tx: &mut Tx) {
+        self.camera.clear();
         #[cfg(target_os = "macos")]
         self.clear_input();
         #[cfg(target_os = "macos")]
@@ -324,6 +349,7 @@ impl Host {
             return;
         }
         self.failed = true;
+        self.camera.clear();
         #[cfg(target_os = "macos")]
         self.clear_input();
         #[cfg(target_os = "macos")]
@@ -395,6 +421,11 @@ impl Host {
         let mut dirty = self.setup.tooltip.poll(tx.clock());
         dirty |= live::poll(self, &hud, host_ns, reduced, tx);
         dirty |= self.drawing.expire(host_ns, tx);
+        #[cfg(all(target_os = "macos", hex_capture))]
+        if self.desktop.is_some() && self.presented {
+            let scene = self.scene.as_ref().expect("shown HUD");
+            dirty |= self.camera.poll(scene, host_ns, tx);
+        }
         #[cfg(target_os = "macos")]
         if self.desktop.is_some() && hud.phase == HudPhase::Recording {
             dirty |= self.effects.poll(&hud, host_ns, reduced, tx);
@@ -511,6 +542,11 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
         .child(selection::view(p, host, reduced));
     match hud.phase {
         HudPhase::Setup => {
+            let root = if host.setup.crop || host.setup.dragging() {
+                root
+            } else {
+                host.camera.view(root, p, hud)
+            };
             let [vx, vy, vw, vh] = display.visible_frame;
             let bounds = [vx - x, vy - y, vw, vh];
             let panel = setup_view::placement(bounds);
@@ -526,8 +562,9 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
             }
             root
         }
-        HudPhase::Recording => root
-            .child(drawing::view(p, host, scene))
+        HudPhase::Recording => host
+            .camera
+            .view(root.child(drawing::view(p, host, scene)), p, hud)
             .child(live_view::view::<Host>(p, hud, &host.live)),
     }
 }
