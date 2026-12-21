@@ -448,6 +448,19 @@ pub fn keep_recordings() -> bool {
     feature_on(Feature::KeepRecordings)
 }
 
+/// How many dictations keep their audio while Labs › Keep recordings is on
+/// (`labs.dictation_audio_max_count`; read at each History prune). `None`
+/// leaves only the recordings' byte cap.
+pub fn dictation_audio_max_count() -> Option<usize> {
+    if !keep_recordings() {
+        return None;
+    }
+    match DICTATION_AUDIO_MAX_COUNT.load(Ordering::Acquire) {
+        0 => None,
+        count => usize::try_from(count).ok(),
+    }
+}
+
 /// The menu-bar icon is hidden while nothing records (macOS; read each
 /// time the status item refreshes, about twice a second).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

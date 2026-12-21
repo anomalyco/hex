@@ -311,6 +311,9 @@ pub struct HistoryStore {
     /// Labs › Dictation stats' daily rollup, beside the store.
     usage: PathBuf,
     recording_cap: u64,
+    /// How many entries may keep their recording (Labs › Keep recordings'
+    /// `labs.dictation_audio_max_count`), read at each prune.
+    recording_count_cap: fn() -> Option<usize>,
     /// Copy-on-write with `disk_entries` and in-flight save snapshots so loading
     /// and snapshotting do not duplicate up to 16 MiB of retained history.
     entries: std::sync::Arc<Vec<HistoryEntry>>,
@@ -351,6 +354,7 @@ impl HistoryStore {
             recordings: recordings::directory(&path),
             usage: usage::path(&path),
             recording_cap: recordings::MAX_RECORDING_BYTES,
+            recording_count_cap: crate::labs::dictation_audio_max_count,
             path,
             entries: Default::default(),
             next_id: 1,
@@ -939,6 +943,27 @@ impl HistoryStore {
                 }
             }
         }
+        // Past the count limit too; entries without audio take no slot.
+        if let Some(cap) = (self.recording_count_cap)() {
+            let kept = self
+                .entries
+                .iter()
+                .filter(|entry| entry.has_recording())
+                .count();
+            if kept > cap {
+                let mut excess = kept - cap;
+                for entry in self.entries_mut() {
+                    if excess == 0 {
+                        break;
+                    }
+                    if entry.has_recording() {
+                        entry.recording_bytes = 0;
+                        excess -= 1;
+                    }
+                }
+                changed = true;
+            }
+        }
         self.prune_pending |= changed;
         if self.defer_saves && changed {
             self.unsaved = true;
@@ -1219,6 +1244,28 @@ mod tests {
         assert!(!store.entry(first).unwrap().has_recording());
         assert!(store.entry(second).unwrap().has_recording());
         assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+    }
+
+    #[test]
+    fn the_recordings_count_limit_drops_the_oldest_audio_but_keeps_the_text() {
+        let path = temp_path("recording-count");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Forever, 0);
+        store.recording_count_cap = || Some(2);
+        let first = store.record(recorded("first"), 1_000).unwrap().unwrap();
+        let second = store.record(recorded("second"), 2_000).unwrap().unwrap();
+        let text_only = store.record(draft("typed"), 2_500).unwrap().unwrap();
+        let third = store.record(recorded("third"), 3_000).unwrap().unwrap();
+
+        assert_eq!(store.len(), 4, "every entry keeps its text");
+        assert!(!store.entry(first).unwrap().has_recording());
+        assert!(store.entry(second).unwrap().has_recording());
+        assert!(!store.entry(text_only).unwrap().has_recording());
+        assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+        drop(store);
+        let reopened = HistoryStore::open(path.clone(), HistoryRetention::Forever, 4_000);
+        assert_eq!(reopened.len(), 4, "the text survives reopening");
         assert_eq!(recording_ids(&path), [second, third]);
     }
 

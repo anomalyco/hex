@@ -292,6 +292,10 @@ pub struct LabsSettings {
     pub microphone_key: bool,
     /// Dictations saved to History keep their audio, for Transcribe again (issue 1032).
     pub keep_recordings: bool,
+    /// While Keep recordings is on, only the newest this many dictations
+    /// keep their audio; older ones keep their text. `None` (the default)
+    /// leaves only the recordings' byte cap (issue 4271).
+    pub dictation_audio_max_count: Option<u32>,
     /// A kept recording may be copied from History and the menu bar or tray
     /// as a file on the clipboard; it stores no audio itself.
     pub copy_dictation_audio: bool,
@@ -805,6 +809,7 @@ impl Default for LabsSettings {
             section_key_alone: false,
             microphone_key: false,
             keep_recordings: false,
+            dictation_audio_max_count: None,
             copy_dictation_audio: false,
             hide_menu_bar_icon: false,
             start_in_menu_bar: false,
