@@ -23,23 +23,21 @@ fn the_sidebar_and_number_keys_put_shortcuts_between_general_and_output() {
 }
 
 #[test]
-fn turning_off_either_lab_returns_to_general_and_removes_the_reference() {
-    for gate in [Feature::KeyboardShortcuts, Feature::NewSettingsWindow] {
-        let mut rt = runtime("mac-shortcuts", PANE);
-        assert_eq!(rt.state.pane, Pane::Shortcuts);
-        rt.update(move |ui, _| {
-            let mut settings = ui.settings.clone();
-            gate.set(&mut settings, false);
-            assert!(ui.adopt(settings));
-        });
-        settle(&mut rt);
-        assert_eq!(rt.state.pane, Pane::General);
-        assert!(rt.find("nav-shortcuts").is_none());
-        assert!(rt.find("shortcuts-search").is_none());
-        assert!(shortcuts::entries(&rt.state).is_empty());
-        press(&mut rt, Key::Command('2'));
-        assert_eq!(rt.state.pane, Pane::Output);
-    }
+fn turning_off_the_lab_returns_to_general_and_removes_the_reference() {
+    let mut rt = runtime("mac-shortcuts", PANE);
+    assert_eq!(rt.state.pane, Pane::Shortcuts);
+    rt.update(|ui, _| {
+        let mut settings = ui.settings.clone();
+        Feature::KeyboardShortcuts.set(&mut settings, false);
+        assert!(ui.adopt(settings));
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.pane, Pane::General);
+    assert!(rt.find("nav-shortcuts").is_none());
+    assert!(rt.find("shortcuts-search").is_none());
+    assert!(shortcuts::entries(&rt.state).is_empty());
+    press(&mut rt, Key::Command('2'));
+    assert_eq!(rt.state.pane, Pane::Output);
 }
 
 #[test]

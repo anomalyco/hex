@@ -1,5 +1,4 @@
-//! Labs › New settings window: the Figma rows-v2 spacing, groups and
-//! window panel, which `Paint::rows_v2` turns on for every settings view.
+//! Settings layout spacing, group surfaces, and window panel tokens.
 use rune::{El, TextStyle, col, row, text};
 
 use super::{METRICS, Paint};
@@ -25,14 +24,9 @@ pub(super) fn described_copy(p: Paint, copy: impl Into<String>, color: rune::Col
 /// 15 pt style.
 pub(in crate::rune_ui) const VIEW_TITLE: TextStyle = TextStyle::new(15.0, 610.0).lh(20.0);
 
-/// A section heading's type: the Figma `SectionHeader`, 13 pt at 530, under
-/// the lab; the theme's section title otherwise.
+/// A section heading's type: 13 pt at 530.
 pub(super) fn heading_font(p: Paint) -> TextStyle {
-    if p.rows_v2 {
-        p.k.ty.ui_medium.lh(16.0)
-    } else {
-        p.title().lh(p.row_title().line_px())
-    }
+    p.k.ty.ui_medium.lh(16.0)
 }
 
 impl Paint {
@@ -42,11 +36,7 @@ impl Paint {
     }
 
     pub(super) fn heading_inset(self) -> f32 {
-        tune!(
-            self,
-            heading_pad,
-            if self.rows_v2 { 0.0 } else { METRICS.row_px }
-        )
+        tune!(self, heading_pad, 0.0)
     }
 
     /// A section label: above its card, on the page's text edge. Screen
@@ -65,7 +55,6 @@ impl Paint {
     /// Let the taller of the label and its actions set the height. The gap to the
     /// card belongs below both, including when a translated title wraps.
     pub(in crate::rune_ui) fn section_header(self, title: &str, accessory: El) -> El {
-        // Labs › New settings window: the heading starts on its group's edge.
         row()
             .key("header-row")
             .mx(self.heading_inset())
@@ -82,28 +71,9 @@ impl Paint {
 /// tall as one with text.
 pub(super) const ROW_SPACING: (f32, f32, f32, f32) = (10.0, 4.0, 4.0, 0.0);
 
-/// The window's paint, with the lab's layout and icon choice when it's on.
-pub(in crate::rune_ui) fn settings_paint(mut p: Paint, ui: &crate::rune_ui::Ui) -> Paint {
-    if crate::labs::Feature::NewSettingsWindow.on(&ui.settings) {
-        p.rows_v2 = true;
-        // Limited is General's choice; it narrows the icons in
-        // `general::page_v2`, and every other view keeps them.
-        p.icons = ui.settings.labs.new_settings_window_icons
-            != crate::app_settings::SettingsRowsIcons::None;
-    }
-    p
-}
-
 /// The content panel: the raised elevation's hairline ring and soft drop on
-/// the theme's larger corner under the lab, else a bordered panel.
+/// the theme's larger corner.
 pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
-    if !p.rows_v2 {
-        return panel
-            .radius(tune!(p, panel_radius, corner, p.k.radius.lg))
-            .border(p.hair, p.k.c.border_weak)
-            // Children sit inside the border, so their fills never paint over it.
-            .padding(p.hair + tune!(p, panel_inset, 0.0));
-    }
     #[cfg(hex_live_knobs)]
     let panel = panel.padding(tune!(p, panel_inset, 0.0));
     let mut panel = panel.radius(tune!(p, panel_radius, corner, p.k.radius.xl));
@@ -113,9 +83,8 @@ pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
     panel
 }
 
-/// Shortcut keys under the lab: the other theme's keys, so they stand out
-/// from the group as contrast keys do in Figma (dark on light, light on
-/// dark).
+/// Contrast shortcut keys: the other theme's keys, so they stand out
+/// from the group (dark on light, light on dark).
 pub(in crate::rune_ui) fn key_paint(p: Paint) -> Paint {
     Paint {
         k: rune_theme_opencode::kit(!p.k.dark),
@@ -134,28 +103,17 @@ pub(in crate::rune_ui) fn page(p: Paint, key: &str) -> El {
     page
 }
 
-/// The space between a page's sections: 28 pt under the lab, whose groups
-/// sit further apart.
-fn section_gap(p: Paint) -> f32 {
-    tune!(
-        p,
-        section_gap,
-        if p.rows_v2 {
-            METRICS.section_gap + 4.0
-        } else {
-            METRICS.section_gap
-        }
-    )
+/// The space between a page's sections: 28 pt.
+fn section_gap(_p: Paint) -> f32 {
+    tune!(_p, section_gap, METRICS.section_gap + 4.0)
 }
 
-/// Where a pane's title and its groups start: 20 pt in under the lab, as the
-/// Figma view header and groups sit.
-pub(in crate::rune_ui) fn page_edge(p: Paint) -> f32 {
-    tune!(p, edge, if p.rows_v2 { 20.0 } else { METRICS.edge() })
+/// Where a pane's title and its groups start: 20 pt in.
+pub(in crate::rune_ui) fn page_edge(_p: Paint) -> f32 {
+    tune!(_p, edge, 20.0)
 }
 
-/// A section header and its card, including the original agent card which
-/// keeps its own gap even when painted with the new theme.
+/// A section header and its card.
 pub(in crate::rune_ui) fn section_stack(key: &str, gap: f32) -> El {
     let section = col().key(key).gap(gap);
     #[cfg(hex_live_knobs)]
@@ -163,16 +121,12 @@ pub(in crate::rune_ui) fn section_stack(key: &str, gap: f32) -> El {
     section
 }
 
-/// Between a section's heading and its card: 12 pt under the lab.
-pub(super) fn label_gap(p: Paint) -> f32 {
-    tune!(
-        p,
-        label_gap,
-        if p.rows_v2 { 12.0 } else { METRICS.label_gap }
-    )
+/// Between a section's heading and its card: 12 pt.
+pub(super) fn label_gap(_p: Paint) -> f32 {
+    tune!(_p, label_gap, 12.0)
 }
 
-/// The Figma group: a pale fill on the larger corner with a half-point ring.
+/// The group surface: a pale fill on the larger corner with a half-point ring.
 pub(super) fn group_surface(p: Paint, key: &str) -> El {
     col()
         .key(key)

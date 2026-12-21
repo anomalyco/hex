@@ -5,8 +5,8 @@
 use rune::{El, Tx, col, el, row, text};
 
 use super::*;
-use crate::rune_ui::controls::{CardRow, section};
-use crate::rune_ui::lists::{STEP_BADGE, lead_mark, step_badge};
+use crate::rune_ui::controls::{ButtonKind, CardRow, METRICS, icon_row, note, section};
+use crate::rune_ui::lists::{STEP_BADGE, lead_mark, row_button, step_badge};
 
 /// Whether the setup is finished: everything installed and a prompt copied.
 pub(in crate::rune_ui) fn tutorial_done(ui: &Ui) -> bool {
@@ -171,15 +171,8 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
     } else {
         tr_fill("Ready in {}", &ready.join(", "))
     };
-    // The check is a status, not a row icon: it shows whichever icons the
-    // lab draws.
-    let status = Paint {
-        icons: true,
-        icon_rows: None,
-        ..p
-    };
     let ready_row = icon_row(
-        status,
+        p,
         "agent-ready",
         &rune_theme_opencode::icons::CHECK,
         &title,
@@ -263,7 +256,7 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
         .key("agent-prompts")
         .px(METRICS.row_px)
         .pt(12.0)
-        .pb(14.0)
+        .pb(12.0)
         .gap(10.0)
         .child(bubble)
         .child(runs)
@@ -323,7 +316,7 @@ fn step(
     row()
         .key(key)
         .px(METRICS.row_px)
-        .py(14.0)
+        .py(12.0)
         .gap(12.0)
         .center_y()
         .label(title)
