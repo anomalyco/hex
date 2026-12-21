@@ -153,6 +153,7 @@ fn sync_private_windows(history: Option<u32>) {
     let hud = hud_window_ids();
 
     scrawl_capture::capture::set_private_excluded_windows(hud.clone());
+    scrawl_capture::capture::set_history_excluded_window(history);
     let pins = crate::rune_ui::screenshot_pin::excluded_windows();
 
     let ids = private_window_ids(pins, history, hud);

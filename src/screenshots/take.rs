@@ -458,8 +458,9 @@ fn source_on(
 }
 
 /// Hex's own overlays (every window of Hex's above the normal layer) and
-/// the picker, left out of the shot. Visible Capture History is exempt by its
-/// exact panel window ID. Hex's settings window stays in. Silent dictation
+/// the picker, left out of the shot. Visible Capture History is a normal layer-0
+/// window, so it stays in; its exact window ID is also exempt in case it uses an
+/// auxiliary panel layer. Hex's settings window stays in. Silent dictation
 /// context ([`super::quiet`]) leaves them out too.
 pub(super) fn exclusions() -> capture_core::Exclusions {
     still_exclusions_for(
@@ -510,6 +511,7 @@ fn visible_capture_history_is_not_excluded_but_other_overlays_stay_out() {
         raw(12, 7, 0),
         raw(13, 7, 27),
         raw(14, 9, 27),
+        raw(15, 7, 0),
     ];
     assert_eq!(
         still_exclusions_for(&windows, 7, 20, Some(10)).windows,
@@ -530,5 +532,15 @@ fn visible_capture_history_is_not_excluded_but_other_overlays_stay_out() {
     assert_eq!(
         still_exclusions_for(&windows, 7, 10, Some(10)).windows,
         vec![10, 11, 13]
+    );
+    let layer_zero_history = still_exclusions_for(&windows, 7, 20, Some(15)).windows;
+    assert!(
+        !layer_zero_history.contains(&15),
+        "a visible layer-0 Capture History window stays in still screenshots"
+    );
+    assert_eq!(
+        layer_zero_history,
+        vec![10, 11, 13, 20],
+        "other Hex overlays and the picker stay excluded"
     );
 }

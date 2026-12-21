@@ -32,7 +32,8 @@ mod private_windows;
 
 use private_windows::{WindowExclusion, private_target_error};
 pub use private_windows::{
-    is_private_excluded, private_excluded_windows, set_private_excluded_windows,
+    history_excluded_window, is_private_excluded, private_excluded_windows,
+    set_history_excluded_window, set_private_excluded_windows,
 };
 
 pub fn main_display_id() -> u32 {
@@ -364,11 +365,13 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
         let screens = crate::screens::displays();
 
         let private_excluded = private_excluded_windows();
+        let history_excluded = history_excluded_window();
         if let Ok(content) = SCShareableContent::get() {
             if let Some(query) = window_query {
                 let q = query.to_lowercase();
                 if let Some(win) = content.windows().into_iter().find(|w| {
                     !private_excluded.contains(&w.window_id())
+                        && history_excluded != Some(w.window_id())
                         && w.is_on_screen()
                         && w.window_layer() == 0
                         && (w
@@ -402,6 +405,7 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
                     .into_iter()
                     .filter(|w| {
                         !private_excluded.contains(&w.window_id())
+                            && history_excluded != Some(w.window_id())
                             && w.is_on_screen()
                             && (0..=101).contains(&w.window_layer())
                             && w.owning_application()
@@ -555,8 +559,10 @@ fn selectable_window_excluding(
     our_pid: i32,
     allowed_own_window: Option<u32>,
     private_excluded: &[u32],
+    history_excluded: Option<u32>,
 ) -> bool {
     !private_excluded.contains(&id)
+        && (history_excluded != Some(id) || allowed_own_window == Some(id))
         && selectable_window(
             id,
             layer,
@@ -575,8 +581,9 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
 }
 
 /// [`list_selectable_windows`], also admitting the exact own-process window
-/// `allowed_own_window` when it meets the same panel layer, bounds and owner rules. Every
-/// other own-process floating panel stays unavailable.
+/// `allowed_own_window` when it meets the same layer, bounds and owner rules. Capture History
+/// stays out unless it is that exact allowance; every other own-process floating panel stays
+/// unavailable.
 pub fn list_selectable_windows_with_allowed_own(
     allowed_own_window: Option<u32>,
 ) -> Vec<TargetInfo> {
@@ -588,6 +595,7 @@ pub fn list_selectable_windows_with_allowed_own(
         let our_pid = std::process::id() as i32;
 
         let private_excluded = private_excluded_windows();
+        let history_excluded = history_excluded_window();
 
         crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| w.window_id())
             .into_iter()
@@ -608,6 +616,7 @@ pub fn list_selectable_windows_with_allowed_own(
                     our_pid,
                     allowed_own_window,
                     &private_excluded,
+                    history_excluded,
                 )
             })
             .map(|w| {
@@ -1554,7 +1563,8 @@ mod tests {
             own,
             hex,
             Some(hud),
-            &[hud]
+            &[hud],
+            None
         ));
         assert!(!selectable_window_excluding(
             hud,
@@ -1564,8 +1574,23 @@ mod tests {
             own,
             hex,
             None,
-            &[hud]
+            &[hud],
+            Some(history)
         ));
+        assert!(
+            !selectable_window_excluding(
+                hud,
+                0,
+                (800.0, 600.0),
+                true,
+                own,
+                hex,
+                Some(hud),
+                &[hud],
+                Some(hud)
+            ),
+            "the HUD stays out even as an allowed own window and history candidate"
+        );
         assert!(selectable_window_excluding(
             history,
             27,
@@ -1574,7 +1599,8 @@ mod tests {
             own,
             hex,
             Some(history),
-            &[hud]
+            &[hud],
+            Some(history)
         ));
         assert!(selectable_window_excluding(
             42,
@@ -1584,7 +1610,89 @@ mod tests {
             Some((42, "Notes")),
             hex,
             None,
-            &[hud]
+            &[hud],
+            Some(history)
+        ));
+    }
+
+    #[test]
+    fn layer_zero_capture_history_is_selectable_only_for_still_window_picks() {
+        let hex = 9;
+        let own = Some((hex, "Hex"));
+        let (history, settings) = (41, 1);
+
+        // Recording and Annotate pickers pass no own-window allowance: a
+        // layer-0 Capture History window stays out, while Hex's normal
+        // layer-0 Settings window remains selectable.
+        assert!(!selectable_window_excluding(
+            history,
+            0,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            None,
+            &[],
+            Some(history)
+        ));
+        assert!(selectable_window_excluding(
+            settings,
+            0,
+            (800.0, 600.0),
+            true,
+            own,
+            hex,
+            None,
+            &[],
+            Some(history)
+        ));
+        // A still-screenshot picker names Capture History's exact ID.
+        assert!(selectable_window_excluding(
+            history,
+            0,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(history),
+            &[],
+            Some(history)
+        ));
+        // An allowance for a different own window does not admit History.
+        assert!(!selectable_window_excluding(
+            history,
+            0,
+            (1140.0, 760.0),
+            true,
+            own,
+            hex,
+            Some(settings),
+            &[],
+            Some(history)
+        ));
+        // Without a Capture History registration, another Hex layer-0 window
+        // is unchanged, as is a foreign app's normal window.
+        assert!(selectable_window_excluding(
+            settings,
+            0,
+            (800.0, 600.0),
+            true,
+            own,
+            hex,
+            None,
+            &[],
+            None
+        ));
+        assert!(selectable_window_excluding(
+            42,
+            0,
+            (800.0, 600.0),
+            true,
+            Some((42, "Notes")),
+            hex,
+            None,
+            &[],
+            Some(history)
         ));
     }
 

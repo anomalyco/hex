@@ -7,7 +7,7 @@ use rune_theme_opencode::icons;
 
 use super::{CaptureKey, Command, Identity, Panel, Shot, layout};
 use crate::desktop::{events, i18n::tr};
-use crate::rune_ui::controls::{CAPSULE, METRICS, PAUSE, PLAY, Paint};
+use crate::rune_ui::controls::{METRICS, PAUSE, PLAY, Paint};
 use crate::rune_ui::icons::{MUTE, VOLUME};
 use crate::rune_ui::screenshot_pin::history_pinned;
 use crate::rune_ui::screenshot_thumbnail::editor::clip::{duration_label, position_label};
@@ -21,11 +21,11 @@ static PIN: Icon = Icon {
     body: r#"<path d="M9 1.5 14.5 7M10 2.5 6 6.5 3.5 6 2 7.5 8.5 14 10 12.5 9.5 10 13.5 6M5.25 10.75 1.5 14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub(super) fn body(s: &Panel, p: Paint) -> El {
+pub(super) fn body(s: &Panel, p: Paint, size: (f32, f32)) -> El {
     let Some(shot) = s.selected() else {
         return el();
     };
-    let compact = s.size.0 - 2. * CAPSULE.window_inset <= COMPACT_WIDTH;
+    let compact = size.0 <= COMPACT_WIDTH;
     let mut pane = col()
         .key("history-inspector")
         .w_full()
@@ -39,7 +39,7 @@ pub(super) fn body(s: &Panel, p: Paint) -> El {
         .child(toolbar(s, p, shot, compact))
         .child(preview(s, p, shot));
     if shot.is_recording() {
-        pane = pane.child(transport(s, p, shot, compact));
+        pane = pane.child(transport(s, p, shot, compact, size.0));
     }
     pane.child(footer(s, p, shot, compact))
 }
@@ -177,7 +177,7 @@ fn preview(s: &Panel, p: Paint, shot: &Shot) -> El {
     s.playback.frame(stage)
 }
 
-fn transport(s: &Panel, p: Paint, shot: &Shot, compact: bool) -> El {
+fn transport(s: &Panel, p: Paint, shot: &Shot, compact: bool, width: f32) -> El {
     let playback = &s.playback;
     let target = shot.identity();
     let (glyph, label) = if playback.playing {
@@ -197,8 +197,7 @@ fn transport(s: &Panel, p: Paint, shot: &Shot, compact: bool) -> El {
     let position = position_label(playback.at_ms);
     let clock = format!("{position} / {}", duration_label(duration));
     // Keep room for scrubbing on the smallest panels, even with audio controls.
-    let elapsed_only =
-        compact && s.size.0 - 2. * (CAPSULE.window_inset + METRICS.label_gap) < METRICS.reading_w;
+    let elapsed_only = compact && width - 2. * METRICS.label_gap < METRICS.reading_w;
     let seek = Slider::new("history-seek", playback.at_ms as f32)
         .range(0.0..=duration.max(1) as f32)
         .keyboard_step(1000.)

@@ -22,12 +22,12 @@ const AXIS_W: f32 = 1.;
 const AXIS_GAP: f32 = 20.;
 const COMPACT_GAP: f32 = 12.;
 
-pub(super) fn body(s: &Panel, p: Paint) -> El {
-    let width = s.size.0 - 2. * CAPSULE.window_inset;
+pub(super) fn body(s: &Panel, p: Paint, size: (f32, f32)) -> El {
+    let width = size.0;
     let plan = Rc::new(layout::plan(&s.rows, width));
     let keys = plan.clone();
     let heights = plan.clone();
-    let version = (s.revision, width.to_bits(), s.size.1.to_bits());
+    let version = (s.revision, width.to_bits(), size.1.to_bits());
     let now = crate::history::now_ms();
     let list = col()
         .key("history-lines")

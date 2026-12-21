@@ -517,8 +517,9 @@ pub(super) fn reveal(ui: &mut Ui, id: u64) {
     }
 }
 
-/// Arms two-step delete confirmation on the first click, and moves entry
-/// `id`'s file or annotation bundle to the Trash on the confirming click.
+/// With delete confirmation enabled, arms two-step confirmation on the first
+/// click and moves entry `id`'s file or annotation bundle to the Trash on the
+/// confirming click. Otherwise moves it to the Trash immediately.
 pub(super) fn trash(ui: &mut Ui, id: u64) {
     let Some(at) = ui
         .captures
@@ -536,9 +537,13 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
             Listed::Saved(e) => e.file.clone(),
         },
     );
-    if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
-        ui.captures.confirm_trash = Some(target);
-        return;
+    if ui.settings.screenshots.confirm_delete {
+        if ui.captures.confirm_trash.take().as_ref() != Some(&target) {
+            ui.captures.confirm_trash = Some(target);
+            return;
+        }
+    } else {
+        ui.captures.confirm_trash = None;
     }
     let path = match ui.captures.entries.remove(at) {
         Listed::Saved(entry) => entry.file,
@@ -718,15 +723,20 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
             p,
             "row-trash",
             ld::TRASH_ICON,
-            tr("Move to Trash"),
+            if ui.settings.screenshots.confirm_delete {
+                tr("Move to Trash…")
+            } else {
+                tr("Move to Trash")
+            },
             move |ui: &mut Ui, _| trash(ui, id),
         ),
     ];
-    let confirming = ui
-        .captures
-        .confirm_trash
-        .as_ref()
-        .is_some_and(|(armed, _)| *armed == id);
+    let confirming = ui.settings.screenshots.confirm_delete
+        && ui
+            .captures
+            .confirm_trash
+            .as_ref()
+            .is_some_and(|(armed, _)| *armed == id);
     // The actions keep their room whether or not they show, so a long title
     // trims before them rather than running under them; a confirmation's two
     // actions keep the three's room, so the title holds still.
@@ -858,13 +868,22 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_capture_always_requires_confirmation() {
+    fn deleting_a_capture_only_requires_confirmation_when_enabled() {
         let mut ui = super::super::scenes::portal_fixture();
         ui.captures = CapturesPane::fixture();
+        assert!(!ui.settings.screenshots.confirm_delete, "off by default");
+
+        // Confirmation off: one click removes the row without arming.
         let before = ui.captures.entries.len();
         let id = ui.captures.entries[0].id();
+        trash(&mut ui, id);
+        assert_eq!(ui.captures.entries.len(), before - 1);
+        assert!(ui.captures.confirm_trash.is_none());
 
-        // First click arms confirmation and keeps the row.
+        // Confirmation on: first click arms and keeps the row.
+        ui.settings.screenshots.confirm_delete = true;
+        let before = ui.captures.entries.len();
+        let id = ui.captures.entries[0].id();
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before);
         assert_eq!(

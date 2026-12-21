@@ -5,10 +5,16 @@
 //! stay excluded even while overlays are recorded or when
 //! `ALLOWED_OWN_WINDOW` names one.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 static PRIVATE_EXCLUDED_WINDOWS: LazyLock<Mutex<Vec<u32>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// The Capture History window. It is not a private HUD window: it stays out
+/// of window pickers and target discovery unless a still-screenshot picker
+/// names its exact ID.
+static HISTORY_EXCLUDED_WINDOW: AtomicU32 = AtomicU32::new(0);
 
 /// Replaces the private-excluded window IDs (zero ignored and deduplicated).
 pub fn set_private_excluded_windows(ids: Vec<u32>) {
@@ -32,6 +38,18 @@ pub fn private_excluded_windows() -> Vec<u32> {
 /// Whether `window` is a private-excluded window.
 pub fn is_private_excluded(window: u32) -> bool {
     private_excluded_windows().contains(&window)
+}
+
+/// Replaces the Capture History window ID (zero or `None` clears it).
+pub fn set_history_excluded_window(window: Option<u32>) {
+    let window = window.filter(|&id| id != 0).unwrap_or(0);
+    HISTORY_EXCLUDED_WINDOW.store(window, Ordering::Release);
+}
+
+/// The Capture History window ID, when one is registered.
+pub fn history_excluded_window() -> Option<u32> {
+    let window = HISTORY_EXCLUDED_WINDOW.load(Ordering::Acquire);
+    (window != 0).then_some(window)
 }
 
 /// How a capture filter treats one shareable window.
@@ -97,6 +115,21 @@ mod tests {
         set_private_excluded_windows(Vec::new());
         assert!(private_excluded_windows().is_empty());
         set_private_excluded_windows(previous);
+    }
+
+    #[test]
+    fn history_excluded_window_round_trips_and_ignores_zero() {
+        let previous = history_excluded_window();
+
+        set_history_excluded_window(Some(0));
+        assert_eq!(history_excluded_window(), None);
+        set_history_excluded_window(Some(41));
+        assert_eq!(history_excluded_window(), Some(41));
+        set_history_excluded_window(Some(42));
+        assert_eq!(history_excluded_window(), Some(42));
+        set_history_excluded_window(None);
+        assert_eq!(history_excluded_window(), None);
+        set_history_excluded_window(previous);
     }
 
     #[test]
