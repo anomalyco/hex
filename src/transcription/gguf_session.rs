@@ -14,6 +14,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use crate::transcription::models::{
     AUTO_LANGUAGE, ModelDefinition, ModelRuntime, TranscriptionSelection,
 };
+use crate::transcription::noisy_speech::Hearing;
 use crate::transcription::stream_tuning::{StreamCache, StreamMenus, StreamTuning};
 use crate::transcription::transcript::{Heard, TimestampLevel};
 
@@ -714,7 +715,8 @@ impl OfflineGgufSession {
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
                 return Err(eyre!("transcription was cancelled"));
             }
-            if !chunk_may_hold_speech(samples) {
+            let hearing = chunk_hearing(samples);
+            if hearing == Hearing::Silence {
                 tracing::info!(
                     chunk_ms = samples.len() / 16,
                     "skipped a chunk of a long clip with no speech"
@@ -725,7 +727,7 @@ impl OfflineGgufSession {
             crate::dictation::pad_for_parakeet(&mut chunk);
             let transcript = self.run(&chunk, options).wrap_err("transcription failed")?;
             let text = transcript.text.trim();
-            if !text.is_empty() {
+            if !text.is_empty() && hearing.keeps(text) {
                 output.push(text.to_string());
                 languages.push(transcript.language);
             }
@@ -768,7 +770,8 @@ impl OfflineGgufSession {
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
                 return Err(eyre!("transcription was cancelled"));
             }
-            if !chunk_may_hold_speech(samples) {
+            let hearing = chunk_hearing(samples);
+            if hearing == Hearing::Silence {
                 tracing::info!(
                     chunk_ms = samples.len() / 16,
                     "skipped a chunk of a long clip with no speech"
@@ -779,6 +782,9 @@ impl OfflineGgufSession {
             crate::dictation::pad_for_parakeet(&mut chunk);
             let transcript = self.run(&chunk, options).wrap_err("transcription failed")?;
             let text = transcript.text.trim();
+            if !hearing.keeps(text) {
+                continue;
+            }
             if !text.is_empty() {
                 texts.push(text.to_string());
             }
@@ -983,6 +989,18 @@ fn trimmed_audio<'a>(
 /// (#968). Without the detector every chunk runs.
 pub(crate) fn chunk_may_hold_speech(samples: &[f32]) -> bool {
     crate::transcription::speech_detector::contains_speech(samples) != Some(false)
+}
+
+/// How a whole clip or one chunk of a long clip reaches the model:
+/// [`chunk_may_hold_speech`], or, when the detector heard nothing, a second
+/// of speech over steady background noise it missed (#4284). A decode of
+/// the latter that is only a stock phrase is dropped ([`Hearing::keeps`]).
+pub(crate) fn chunk_hearing(samples: &[f32]) -> Hearing {
+    Hearing::of(
+        !chunk_may_hold_speech(samples),
+        samples,
+        crate::transcription::noisy_speech::CLIP,
+    )
 }
 
 /// Whether `error` is a decode stopped at its output limit. A decoder that

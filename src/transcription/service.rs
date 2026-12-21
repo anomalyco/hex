@@ -12,6 +12,7 @@ use crate::transcription::engine::{
     HeldModel, dictation_busy, held, timestamp_level, transcribe_clip, transcribe_clip_timed,
 };
 use crate::transcription::models::TranscriptionSelection;
+use crate::transcription::noisy_speech::Hearing;
 use crate::transcription::transcript::{TimestampLevel, Transcript};
 
 /// The service's own model, for a selection the dictation engine does not
@@ -502,7 +503,8 @@ fn transcribe(
 ) -> std::result::Result<Transcript, TranscriptionServiceError> {
     check_canceled(canceled)?;
     let mut samples = clip.samples;
-    if heard_nothing(selection, &samples, timings) {
+    let hearing = hearing(selection, &samples, timings);
+    if hearing == Hearing::Silence {
         return Ok(Transcript::default());
     }
     let engine_has_model = if samples.len() <= SHARED_MAX_SAMPLES {
@@ -516,7 +518,7 @@ fn transcribe(
         if let Some(transcript) = shared {
             *active = WarmTranscriber::default();
             check_canceled(canceled)?;
-            return transcript;
+            return transcript.map(|transcript| kept(hearing, transcript));
         }
         samples = Arc::unwrap_or_clone(audio);
         false
@@ -532,26 +534,41 @@ fn transcribe(
     }
     let transcript = transcript?;
     check_canceled(canceled)?;
-    Ok(transcript)
+    Ok(kept(hearing, transcript))
 }
 
 /// Whether a GGUF clip holds only silence, as a long GGUF clip's silent
 /// chunks are skipped: models invent text for silence (#1194) or run to their
-/// generation cap (#968). Only an installed speech detector is asked, so a
-/// request never starts its download, and a timed request still gets the
+/// generation cap (#968). Speech over steady background noise the detector
+/// missed still runs (#4284). Only an installed speech detector is asked, so
+/// a request never starts its download, and a timed request still gets the
 /// model's own answer or refusal.
-fn heard_nothing(
+fn hearing(
     selection: &TranscriptionSelection,
     samples: &[f32],
     timings: TimestampLevel,
-) -> bool {
-    timings == TimestampLevel::None
+) -> Hearing {
+    let asks_detector = timings == TimestampLevel::None
         && matches!(
             crate::transcription::models::definition(selection.model).runtime,
             crate::transcription::models::ModelRuntime::Gguf(_)
         )
-        && crate::transcription::models::speech_detector_installed()
-        && !crate::transcription::gguf_session::chunk_may_hold_speech(samples)
+        && crate::transcription::models::speech_detector_installed();
+    if asks_detector {
+        crate::transcription::gguf_session::chunk_hearing(samples)
+    } else {
+        Hearing::Speech
+    }
+}
+
+/// `transcript`, or none when it is only a stock phrase decoded from a clip
+/// the detector heard nothing in (#3573).
+fn kept(hearing: Hearing, transcript: Transcript) -> Transcript {
+    if hearing.keeps(&transcript.text) {
+        transcript
+    } else {
+        Transcript::default()
+    }
 }
 
 /// Transcribes `samples` on a held model, with the model's own timings only
@@ -596,6 +613,38 @@ mod tests {
     use hound::{WavSpec, WavWriter};
 
     use super::*;
+
+    #[test]
+    fn speech_over_steady_noise_is_transcribed_without_an_invented_phrase() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        let mut seed = 17;
+        // A fan at -27 dBFS with two seconds of speech 5 dB over it (#4284).
+        let mut speech = noise(1_000, -27.0, &mut seed);
+        speech.extend(noise(2_000, -22.0, &mut seed));
+        speech.extend(noise(1_000, -27.0, &mut seed));
+        let hearing = crate::transcription::gguf_session::chunk_hearing(&speech);
+        assert_eq!(hearing, Hearing::OverNoise);
+        let transcript = |text: &str| Transcript {
+            text: text.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            kept(hearing, transcript("to the printer")).text,
+            "to the printer"
+        );
+        assert_eq!(kept(hearing, transcript("Thank you.")).text, "");
+        assert_eq!(
+            kept(Hearing::Speech, transcript("Thank you.")).text,
+            "Thank you."
+        );
+        // The fan alone is still skipped.
+        let fan = noise(4_000, -27.0, &mut seed);
+        assert_eq!(
+            crate::transcription::gguf_session::chunk_hearing(&fan),
+            Hearing::Silence
+        );
+    }
 
     #[test]
     fn wav_decode_downmixes_and_resamples_without_a_duration_limit() {

@@ -415,7 +415,9 @@ impl DictationClip {
     /// room, or a microphone turned down too far). A quiet clip that only
     /// passed the relative path also needs the detector to confirm speech;
     /// without one, it is discarded as before. A detector's "no speech" is
-    /// overruled when the live stream already showed words (#4084). Such a
+    /// overruled when the live stream already showed words (#4084), or when a
+    /// second of the clip is voiced over a raised steady background such as a
+    /// fan (#4284); a stock phrase decoded from such a clip is dropped. Such a
     /// capture is discarded quietly, with no tone or note; the log has the
     /// measured level, noise floor, relative threshold, and run length.
     pub fn is_near_silent(&self) -> bool {
@@ -466,6 +468,16 @@ impl DictationClip {
                     vad_ms = started.elapsed().as_millis() as u64,
                     "kept dictation the speech detector heard no speech in: its live text has words"
                 );
+                false
+            }
+            // Speech a few dB over steady background noise (#4284).
+            Some(false)
+                if crate::transcription::noisy_speech::keeps_clip(
+                    &self.samples[..released],
+                    level_dbfs,
+                    started,
+                ) =>
+            {
                 false
             }
             Some(false) => {
@@ -1669,6 +1681,24 @@ mod tests {
         }
         let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
         assert!(!clip.is_near_silent(), "the detector confirms the speech");
+    }
+
+    #[test]
+    fn speech_over_steady_noise_is_kept_when_the_detector_misses_it() {
+        // A fan at -27 dBFS with two seconds of speech 5 dB over it (#4284).
+        let mut samples = noise(-27.0, 16_000);
+        samples.extend(noise(-22.0, 32_000));
+        samples.extend(noise(-27.0, 16_000));
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        assert!(!DictationClip::for_test(samples).is_near_silent());
+        // The fan alone, or typing over it, is still discarded.
+        let mut typing = noise(-27.0, 16_000);
+        for _ in 0..20 {
+            typing.extend(noise(-10.0, 640));
+            typing.extend(noise(-27.0, 1_280));
+        }
+        assert!(DictationClip::for_test(typing).is_near_silent());
+        assert!(DictationClip::for_test(noise(-27.0, 64_000)).is_near_silent());
     }
 
     #[test]
