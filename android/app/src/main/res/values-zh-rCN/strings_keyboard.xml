@@ -110,4 +110,7 @@
     <string name="keyboard_off">关</string>
     <string name="settings_auto_capitalisation">自动大写</string>
     <string name="settings_auto_capitalisation_detail">句首字母自动大写</string>
+    <string name="keyboard_note_opencode_fallback">OpenCode 未响应：已在此手机上转写</string>
+    <string name="opencode_bar_listening">OpenCode · 正在聆听…</string>
+    <string name="opencode_bar_transcribing">OpenCode · 正在转写</string>
 </resources>

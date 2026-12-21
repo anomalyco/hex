@@ -42,6 +42,8 @@ internal fun speechSpan(first: Int, last: Int, count: Int, rate: Int = 16_000): 
  * what Whisper hears; any word is longer. */
 internal const val SPEECH_GAP_MS = 300
 internal const val SPEECH_MIN_MS = 120
+/** RMS threshold (−48 dBFS) used by MicCapture's voiced-speech check and RemoteSpeech's silence guard. */
+internal const val VOICED_RMS = 0.004
 
 /** Where speech starts ([first], -1 for none yet) and ends ([last]) in a recording, fed its blocks in order. */
 internal class SpeechEdges(private val rate: Int = 16_000) {
@@ -446,8 +448,8 @@ internal class MicCapture(
                 var energy = 0.0
                 for (i in count until count + n) energy += pcm[i].toDouble() * pcm[i]
                 val rms = sqrt(energy / n) / 32768.0
-                if (rms > .004) voiced += n
-                edges.block(count, n, rms > .004)
+                if (rms > VOICED_RMS) voiced += n
+                edges.block(count, n, rms > VOICED_RMS)
                 count += n
                 val end = ticket.end
                 if (end != null) {

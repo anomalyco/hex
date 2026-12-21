@@ -111,4 +111,7 @@
     <string name="keyboard_off">Kapalı</string>
     <string name="settings_auto_capitalisation">Otomatik büyük harf</string>
     <string name="settings_auto_capitalisation_detail">Cümle başlarını büyük harfle yazar</string>
+    <string name="keyboard_note_opencode_fallback">OpenCode yanıt vermedi: bu telefonda yazıya döküldü</string>
+    <string name="opencode_bar_listening">OpenCode · Dinliyor…</string>
+    <string name="opencode_bar_transcribing">OpenCode · Yazıya dökülüyor</string>
 </resources>
