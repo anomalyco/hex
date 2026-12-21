@@ -175,6 +175,7 @@ impl Editor {
 pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     let p = Paint::new(cx.system_dark(), cx.env().scale);
     let insets = cx.chrome_insets();
+    s.record_chrome_insets(insets);
     let gpu_live = s.has_window() && cx.renderer_kind().is_gpu();
     let root = el()
         .key("screenshot-editor")
@@ -184,6 +185,9 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     let Some(shot) = s.picture().filter(|_| s.on || s.zooming_out()) else {
         return root;
     };
+    if s.on {
+        s.mark_zoom_seen();
+    }
     let k = p.k;
     let markup = s.v11();
     if markup {
@@ -256,10 +260,7 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     if let (Some(recording), Some(clip)) = (&s.recording, &s.clip) {
         let panel = recording.view(p, s, clip, shot, panel, cx.is_reduced_motion(), insets);
-        return root
-            .child(panel)
-            .children(zoom::flying(p, s))
-            .children(recording.export_sheet(p, s));
+        return root.child(panel).children(recording.export_sheet(p, s));
     }
     if !has_window {
         panel = panel.child(
@@ -306,15 +307,13 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     {
         panel = panel.child(sessions::send_list(p, list, w));
     }
-    let send_bounds = if has_window { [w, h] } else { s.screen };
-    root.child(panel)
-        .children(
-            s.send
-                .as_ref()
-                .filter(|_| s.clip.is_none())
-                .map(|list| send_list(p, list, &layout, send_bounds)),
-        )
-        .children(zoom::flying(p, s))
+    let send_bounds = s.popup_bounds(&layout);
+    root.child(panel).children(
+        s.send
+            .as_ref()
+            .filter(|_| s.clip.is_none())
+            .map(|list| send_list(p, list, &layout, send_bounds)),
+    )
 }
 
 /// The shot, its marks, and the crop, taking the drags that draw.
@@ -328,7 +327,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout, gpu_live: bool) 
         (false, Tool::Highlight) => Cursor::Image(HIGHLIGHT_CURSOR),
         _ => Cursor::Crosshair,
     };
-    let image = el()
+    let mut image = el()
         .key("shot")
         .absolute(ix, iy)
         .size(iw, ih)
@@ -336,7 +335,6 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout, gpu_live: bool) 
         .fill(k.c.layer_02)
         .clip_rounded(INNER_RADIUS)
         .instant_changes();
-    let mut image = zoom::panel_shot(s, image);
     if s.clip.is_some() {
         image = image.pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit);
     } else {

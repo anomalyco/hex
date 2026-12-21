@@ -122,7 +122,8 @@ pub(super) struct Export {
     pub(super) crop: Option<Rect>,
 }
 
-/// The marks couldn't be drawn over the shot, so nothing left the editor.
+/// The marks couldn't be drawn over the shot, so nothing left the editor:
+/// a shot never goes out without the marks its preview shows.
 #[derive(Debug)]
 pub(super) struct MarksNotDrawn(pub(super) anyhow::Error);
 
@@ -135,26 +136,28 @@ impl std::fmt::Display for MarksNotDrawn {
 impl std::error::Error for MarksNotDrawn {}
 
 impl Export {
-    /// The edited shot as pixels and the rectangle of the shot they came from.
+    /// Cropped pixels with marks rendered as in preview; fails with
+    /// [`MarksNotDrawn`] rather than export an unmarked shot.
     fn pixels(&self) -> anyhow::Result<([u32; 4], Vec<u8>)> {
         let rect = marks::pixel_rect(self.crop, self.size);
         let rgba = self.render(rect).map_err(MarksNotDrawn)?;
         Ok((rect, rgba))
     }
 
-    /// The edited shot as a PNG.
+    /// The edited shot as a lossless PNG (Copy, Send, and Preview always use PNG).
     pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
         let (rect, rgba) = self.pixels()?;
         encode(rect[2], rect[3], &rgba, self.scale)
     }
 
-    /// The edited shot as a JPEG at `quality` (1–100).
+    /// The edited shot as a JPEG at `quality` (1–100), for JPEG Save.
     pub(super) fn jpeg(&self, quality: u32) -> anyhow::Result<Vec<u8>> {
         let (rect, rgba) = self.pixels()?;
         encode_jpeg(rect[2], rect[3], &rgba, self.scale, quality)
     }
 
-    /// The shot inside `rect` with its marks drawn in creation order.
+    /// Shot inside `rect` in creation order; future redaction targets are
+    /// blacked out before GPU upload and CPU redactions overwrite prior ink.
     pub(super) fn render(&self, rect: [u32; 4]) -> anyhow::Result<Vec<u8>> {
         let [x, y, w, h] = rect;
         if w == 0 || h == 0 {

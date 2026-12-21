@@ -19,15 +19,15 @@ const SCALE: f32 = 2.0;
 /// The area shot, on the display.
 const AREA: [f32; 4] = [190.0, 120.0, 420.0, 280.0];
 
-/// One frame of the scene: where the card and the editor's shot are.
+/// One frame of the scene: where the card is and whether the editor is entering.
 #[derive(Clone, Copy, Debug)]
 struct Row {
     t: f64,
     card: Option<[f32; 4]>,
     lift: f32,
     lent: Lent,
-    /// The editor's flying shot, while it shows.
-    flying: Option<[f32; 4]>,
+    /// Whether the editor's entrance still holds the card's preview.
+    entering: bool,
     chrome: bool,
 }
 
@@ -294,7 +294,7 @@ impl<S: Sides> Driver<S> {
             card: None,
             lift: 0.0,
             lent: Lent::No,
-            flying: None,
+            entering: false,
             chrome: false,
         };
         self.sides.cards(|cards| {
@@ -306,9 +306,7 @@ impl<S: Sides> Driver<S> {
         });
         self.sides.editor(|editor| {
             let zoom = editor.zoom.as_ref();
-            row.flying = zoom
-                .filter(|zoom| zoom.flies(t) && editor.picture().is_some())
-                .map(|zoom| zoom.flight.rect());
+            row.entering = zoom.is_some_and(|zoom| zoom.flies(t) && editor.picture().is_some());
             row.chrome = match zoom {
                 Some(zoom) => zoom.way == Way::In && zoom.arrived,
                 None => editor.on,
@@ -384,15 +382,12 @@ fn the_shot_never_jumps_between_the_card_and_the_editor() {
     let first = rows.iter().find(|row| row.card.is_some()).unwrap();
     assert_eq!(first.card, Some(AREA));
     assert_eq!(first.lift, 0.0);
-    // Whatever shows the shot (the card, or the editor's flying copy), it
-    // moves smoothly: no frame moves it more than a fast flight does.
-    let shown = |row: &Row| match (row.lent, row.flying) {
-        (_, Some(rect)) => Some(rect),
-        (Lent::Away, None) => None,
-        (_, None) => row.card,
-    };
+    // While the card itself is visible, it never jumps between frames.
     for pair in rows.windows(2) {
-        let (Some(a), Some(b)) = (shown(&pair[0]), shown(&pair[1])) else {
+        if pair[0].lent == Lent::Away || pair[1].lent == Lent::Away {
+            continue;
+        }
+        let (Some(a), Some(b)) = (pair[0].card, pair[1].card) else {
             continue;
         };
         let step = a
@@ -406,19 +401,16 @@ fn the_shot_never_jumps_between_the_card_and_the_editor() {
             pair[1].t
         );
     }
-    // The card goes only once the editor draws the shot exactly where it
-    // was, and comes back after the window-local leave fade with no flying
-    // copy returning over the display.
+    // The card hands off once the editor draws frame 0, then returns in place
+    // after the window-local leave fade.
     let away = rows.iter().position(|row| row.lent == Lent::Away).unwrap();
-    let card = rows[away - 1].card.unwrap();
-    let flying = rows[away].flying.unwrap();
-    assert!(near(flying, card, 0.01), "{flying:?} vs {card:?}");
+    assert!(rows[away].entering);
     let back = away
         + rows[away..]
             .iter()
             .position(|row| row.lent == Lent::No)
             .unwrap();
-    assert!(rows[back].flying.is_none());
+    assert!(!rows[back].entering);
     assert!(
         near(
             rows[back].card.unwrap(),
@@ -427,10 +419,8 @@ fn the_shot_never_jumps_between_the_card_and_the_editor() {
         ),
         "the returned card rests in its slot"
     );
-    // Then the editor goes, a moment later.
-    assert!(rows.last().unwrap().flying.is_none());
+    assert!(!rows.last().unwrap().entering);
     assert_eq!(rows.last().unwrap().lent, Lent::No);
-    // The panel chrome appears when the card hands off to the local window.
     let chrome = rows.iter().position(|row| row.chrome).unwrap();
     assert_eq!(chrome, away);
     assert!(super::super::super::with_home(|home| home.is_none()));
@@ -438,17 +428,17 @@ fn the_shot_never_jumps_between_the_card_and_the_editor() {
 
 #[test]
 fn a_close_mid_handoff_returns_the_card_without_a_flying_copy() {
-    let (mut driver, id, card) = opened();
+    let (mut driver, id, _) = opened();
     let handoff = driver.step(1.0 / 60.0);
     assert_eq!(handoff.lent, Lent::Away, "frame 0 hands the card off");
-    assert!(handoff.flying.is_some_and(|f| near(f, card, 0.01)));
+    assert!(handoff.entering);
 
     driver.close();
     assert!(!driver.sides.editor.on);
     let after = driver.step(1.0 / 60.0);
     assert!(
-        after.flying.is_none(),
-        "window-local exit has no return flight"
+        !after.entering,
+        "window-local exit ends the entrance immediately"
     );
     assert_eq!(
         after.lent,
@@ -460,7 +450,7 @@ fn a_close_mid_handoff_returns_the_card_without_a_flying_copy() {
     for _ in 0..120 {
         let row = driver.step(1.0 / 60.0);
         returned |= row.lent == Lent::No;
-        assert!(row.flying.is_none(), "no flying copy returns to the card");
+        assert!(!row.entering, "no entrance resumes while closing");
     }
     assert!(returned, "the card comes back after the leave fade");
     assert_eq!(driver.card(id).map(|(_, lent)| lent), Some(Lent::No));
@@ -517,10 +507,7 @@ fn a_new_shot_mid_zoom_still_returns_the_card_when_closing() {
     let mut returned = false;
     for _ in 0..120 {
         let row = driver.step(1.0 / 60.0);
-        assert!(
-            row.flying.is_none(),
-            "window-local exit has no return flight"
-        );
+        assert!(!row.entering);
         returned |= driver.card(id).is_some_and(|(_, lent)| lent == Lent::No);
     }
     assert!(returned, "the card returns after closing");
@@ -529,46 +516,26 @@ fn a_new_shot_mid_zoom_still_returns_the_card_when_closing() {
 }
 
 #[test]
-fn chrome_enters_with_the_handoff_and_small_shots_progress_smoothly() {
+fn chrome_enters_with_the_handoff() {
     let mut driver = Driver::new(Scene::new());
     let id = driver.shoot();
     for _ in 0..120 {
         driver.step(1.0 / 60.0);
     }
     driver.open(id);
-    // Handoff frame: pixel-locked on card, and the local panel chrome enters
-    // with the handoff rather than waiting on a display-coordinate glide.
     let first = driver.step(1.0 / 60.0);
     assert_eq!(first.lent, Lent::Away);
     assert!(first.chrome, "chrome enters with the handoff");
-    assert!(
-        first.flying.is_some(),
-        "the card rect holds through the handoff"
-    );
-
-    // A small shot whose width matches the card width still progresses smoothly along x/y.
-    let small = Zoom::new(From {
-        card: 1,
-        rect: [700.0, 420.0, 240.0, 160.0],
-        reduced: false,
-    });
-    let target = [360.0, 220.0, 240.0, 160.0];
-    let mid = [530.0, 320.0, 240.0, 160.0];
-    assert!(
-        (small.toward_panel(mid, target) - 0.5).abs() < 0.01,
-        "small shot progress should interpolate smoothly, got {}",
-        small.toward_panel(mid, target)
-    );
+    assert!(first.entering, "entrance holds through the preview beat");
 }
 
 #[test]
-fn undrawn_editor_holds_card_until_first_draw_and_caps_first_step() {
+fn undrawn_editor_holds_card_until_first_draw() {
     let mut driver = Driver::new(Scene::new());
     let id = driver.shoot();
     for _ in 0..120 {
         driver.step(1.0 / 60.0);
     }
-    let (card, _) = driver.card(id).unwrap();
     let mut from = None;
     driver.sides.cards(|cards| from = cards.lend_out(id));
     let shot = driver.area.editor();
@@ -577,51 +544,24 @@ fn undrawn_editor_holds_card_until_first_draw_and_caps_first_step() {
         editor.zoom = from.map(Zoom::new);
     });
     // While the editor's GPU surface is still coming up (view hasn't drawn frame 0),
-    // the card stays visible (Lent::Lending) and the flight does not advance.
+    // the card stays visible (Lent::Lending).
     for _ in 0..6 {
         let row = driver.step(1.0 / 60.0);
         assert_eq!(row.lent, Lent::Lending);
-        assert!(near(row.flying.unwrap(), card, 0.01));
+        assert!(row.entering);
     }
-    // Frame 0 draws pixel-locked on top of the card -> hands the card away.
+    // Frame 0 draws -> marks zoom seen -> next poll hands the card away.
     driver.sides.editor(|editor| {
-        editor.zoom.as_ref().unwrap().see();
+        editor.mark_zoom_seen();
     });
     let handoff = driver.step(1.0 / 60.0);
     assert_eq!(handoff.lent, Lent::Away);
-    assert!(near(handoff.flying.unwrap(), card, 0.01));
-    // Even if a 120 ms stall happens right after handoff, the first moving frame
-    // caps dt so the shot launches smoothly instead of lurching forward.
-    let first_move = driver.step(0.120);
-    let jump = first_move
-        .flying
-        .unwrap()
-        .iter()
-        .zip(card)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        jump < 35.0,
-        "first frame after stall lurched {jump} pt: {:?} -> {:?}",
-        card,
-        first_move.flying.unwrap()
-    );
+    assert!(handoff.chrome);
 }
 
 #[test]
-fn window_local_zoom_has_no_flying_layer_and_keeps_its_shot_visible() {
+fn window_local_zoom_masks_entrance_and_returns_card_on_close() {
     let (mut driver, id, _) = opened();
-    let paint = crate::rune_ui::controls::Paint::new(false, 1.0);
-    assert!(
-        super::flying(paint, &driver.sides.editor).is_none(),
-        "window-local zoom has no display-coordinate flying layer"
-    );
-    let shot = super::panel_shot(&driver.sides.editor, rune::el().key("shot"));
-    assert_eq!(
-        shot.key_ref(),
-        Some("shot"),
-        "the panel always draws its own shot"
-    );
 
     // The entrance still masks the live video layer until the preview lands.
     driver.step(1.0 / 60.0);
@@ -635,7 +575,7 @@ fn window_local_zoom_has_no_flying_layer_and_keeps_its_shot_visible() {
     let mut returned = false;
     for _ in 0..120 {
         let row = driver.step(1.0 / 60.0);
-        assert!(row.flying.is_none());
+        assert!(!row.entering);
         returned |= driver.card(id).is_some_and(|(_, lent)| lent == Lent::No);
     }
     assert!(returned, "give_back returns the card to the stack");
@@ -781,7 +721,7 @@ fn render(gpu: &rune::render::Gpu, out: &std::path::Path, hz: u32) {
             rect(row.card),
             row.lift,
             row.lent,
-            rect(row.flying),
+            row.entering,
             row.chrome
         ));
     });

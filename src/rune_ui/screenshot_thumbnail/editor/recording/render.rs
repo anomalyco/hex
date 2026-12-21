@@ -1,7 +1,7 @@
 use rune::tok::space;
 use rune::{El, Spring, SpringPair, SurfaceFit, Transition, el};
 
-use super::super::{Clip, Editor, Layout, Sessions, Shot, clamp_panel, zoom};
+use super::super::{Clip, Editor, Layout, Sessions, Shot, clamp_panel};
 use super::shell::{self, Action};
 use super::{Recording, panels, timeline};
 use crate::desktop::i18n::{tr, tr_fill};
@@ -98,7 +98,6 @@ impl Recording {
                     .color(p.muted()),
             );
         }
-        let mut preview = zoom::panel_shot(editor, preview);
         if current
             && !editor.zooming()
             && let Some(player) = clip.movie()

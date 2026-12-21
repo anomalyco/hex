@@ -623,7 +623,8 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         0.0
     };
     let total_h: f32 = items.iter().map(|&value| row_height(picker, value)).sum();
-    let (top, h) = placement(s.screen[1], panel_y, y, height, total_h, extra);
+    let [_, sh] = s.popup_bounds(l);
+    let (top, h) = placement(sh, panel_y, y, height, total_h, extra);
     let mut list = col()
         .key("annotation-choices")
         .size(inner, h)

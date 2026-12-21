@@ -252,6 +252,7 @@ pub(crate) struct Editor {
     window: Option<WindowHandle>,
     images: Option<Arc<rune::ImageCache>>,
     window_size: std::cell::Cell<Option<[f32; 2]>>,
+    chrome_insets: std::cell::Cell<Option<rune::ChromeInsets>>,
 }
 
 /// The panel in display points; all other rectangles relative to the panel.
@@ -346,6 +347,7 @@ impl Editor {
         let app = self.app.take();
         let window = self.window.take();
         let images = self.images.take();
+        let chrome_insets = self.chrome_insets.get();
         let now = self.now;
         *self = Self {
             #[cfg(test)]
@@ -357,6 +359,7 @@ impl Editor {
             app,
             window,
             images,
+            chrome_insets: std::cell::Cell::new(chrome_insets),
             ..Self::default()
         };
         self.markup_active = self.v11();
@@ -372,6 +375,7 @@ impl Editor {
         let app = self.app.take();
         let window = self.window.take();
         let images = self.images.take();
+        let chrome_insets = self.chrome_insets.get();
         let now = self.now;
         *self = Self {
             clip: Some(clip),
@@ -382,6 +386,7 @@ impl Editor {
             app,
             window,
             images,
+            chrome_insets: std::cell::Cell::new(chrome_insets),
             // An export of the recording shown before reports to nothing.
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
@@ -470,18 +475,6 @@ impl Editor {
     /// Whether the editor owns a native window.
     pub(super) fn has_window(&self) -> bool {
         self.window.is_some()
-    }
-
-    /// Resize the editor window to the rounded target size when it changes.
-    pub(super) fn sync_window_size(&self, size: [f32; 2]) {
-        let target = [size[0].round().max(1.0), size[1].round().max(1.0)];
-        if self.window_size.get() == Some(target) {
-            return;
-        }
-        self.window_size.set(Some(target));
-        if let Some(window) = &self.window {
-            window.resize_instant((target[0], target[1]));
-        }
     }
 
     fn pick(&mut self, tool: Tool) {
@@ -1131,7 +1124,7 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
                 s.recording = None;
             }
             if let Some(window) = &s.window {
-                window.hide();
+                window.close();
             }
             return true;
         }
@@ -1227,34 +1220,54 @@ fn cancel_talking() {
     crate::screenshots::narration::cancel();
 }
 
-/// Adds the editor's native window, hidden until a shot or recording opens.
+/// Adds the editor's native window, closed (and holding no GPU surface) until a shot or recording opens.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
-    use rune::{AppSpec, Chrome, CloseResponse, Titlebar, WindowOptions, WindowSpec};
+    use rune::{App, AppSpec, Chrome, CloseResponse, Titlebar, WindowOptions, WindowSpec};
     let spec = AppSpec {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((1.0, 1.0)),
         ..AppSpec::new("Hex", (MIN_W, 360.0), Editor::default, view::view)
     };
-    let spec = WindowSpec::new("screenshot-editor", spec)
+    let secondary = App::new(spec).windowless();
+    // `options` resets `MacWindowOptions`, so apply it before `macos_window`.
+    let spec = WindowSpec::from_app("screenshot-editor", secondary)
+        .options(WindowOptions::default().visible(false).resizable(false));
+    #[cfg(target_os = "macos")]
+    let spec = spec.macos_window(
+        rune::MacWindowOptions::default()
+            .collection_behavior(
+                (objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace
+                    | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary)
+                    .0,
+            )
+            .exclude_from_capture(!crate::capture_host::own_windows_recorded()),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
+    let spec = spec
         .titlebar(Titlebar::new(48.0).controls(true).own_frame(true))
         .chrome(Chrome {
             full_size_content: true,
             traffic_lights: Some((14.0, 17.0)),
             drag_regions: true,
         })
-        .options(WindowOptions::default().visible(false).resizable(false))
-        .exclude_from_capture(!crate::capture_host::own_windows_recorded())
         .modifier_keys()
+        .release_gpu_when_closed()
         .on_close_request(|s, tx| {
+            if !s.on {
+                s.leaving = None;
+                s.give_back();
+                return CloseResponse::Close;
+            }
             if !s.busy_closing() {
                 s.close(tx);
             }
             CloseResponse::Defer
         })
         .on_open_failed(|s, _, _| s.give_back())
-        .on_created(move |window| {
+        .on_window(|window| {
             #[cfg(target_os = "macos")]
             {
                 let number = window.window_number();
@@ -1265,6 +1278,10 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = window;
+        })
+        .on_window_released(|_| {
+            #[cfg(target_os = "macos")]
+            EDITOR_WINDOW.store(0, Ordering::Release);
         });
     let (app_handle, window) = app.window(spec);
     let wake = app_handle.clone();

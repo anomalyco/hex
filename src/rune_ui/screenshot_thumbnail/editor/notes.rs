@@ -282,7 +282,7 @@ fn anchor(l: &Layout, [a, b]: [f32; 2]) -> [f32; 2] {
 
 fn bubble_rect(s: &Editor, l: &Layout, [x, y]: [f32; 2], expanded: bool) -> [f32; 4] {
     let [px, py, pw, _] = l.panel;
-    let [sw, sh] = s.screen;
+    let [sw, sh] = s.popup_bounds(l);
     let w = METRICS.list_w.min((pw.min(sw) - 8.0).max(1.0));
     let h = if expanded {
         2.0 * METRICS.row_h_compact + 20.0

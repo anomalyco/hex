@@ -1577,6 +1577,49 @@ fn the_words_row_grows_to_three_lines() {
     assert!(ph <= 956.0 - MARGIN, "{ph}: the panel still fits");
 }
 
+#[test]
+fn native_window_bounds_popups_to_window_and_uses_initial_chrome_insets() {
+    let mut editor = Editor::still(shot([400, 120], 2.0), [1440.0, 900.0]);
+    let (_, window) = rune::App::new(rune::AppSpec::new(
+        "test",
+        (100.0, 100.0),
+        || (),
+        |_, _| rune::el(),
+    ))
+    .window(rune::WindowSpec::new(
+        "test-editor",
+        rune::AppSpec::new("test", (100.0, 100.0), Editor::default, view::view),
+    ));
+    editor.window = Some(window);
+    let insets = editor.effective_chrome_insets();
+    #[cfg(target_os = "macos")]
+    assert!(
+        insets.leading > 0.0,
+        "macOS reserves traffic-light width before frame 0"
+    );
+    let layout = editor.layout_with(insets);
+    assert_eq!(layout.panel[0], 0.0);
+    assert_eq!(layout.panel[1], 0.0);
+    assert_eq!(
+        editor.popup_bounds(&layout),
+        [layout.panel[2], layout.panel[3]],
+        "popups measure the native window rather than the whole display"
+    );
+    // Open the Color picker on a shallow native window and confirm the menu stays inside the window.
+    let mut rt = runtime(editor, [layout.panel[2], layout.panel[3]]);
+    rt.set_chrome_insets(insets);
+    rt.frame(0.0);
+    rt.click("annotation-color");
+    rt.settle_all();
+    rt.frame(0.0);
+    let menu = element_rect(&rt, "annotation-popup").expect("color menu");
+    assert!(
+        menu[1] + menu[3] <= layout.panel[3] + 1.0,
+        "menu {menu:?} must fit inside window height {}",
+        layout.panel[3]
+    );
+}
+
 fn key(key: Key) -> KeyEvent {
     KeyEvent {
         key,

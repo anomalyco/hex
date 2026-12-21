@@ -13,10 +13,8 @@ use std::time::Duration;
 
 use rune::{El, Spring, Tx};
 
-use super::super::flight::Flight;
 use super::super::{Lent, lend};
 use super::{Editor, Shot};
-use crate::rune_ui::controls::Paint;
 
 /// Panel chrome entering (`SNAP`) and exiting faster (`SNAP_EXIT` — exits
 /// run shorter than entrances).
@@ -36,6 +34,7 @@ const POLL_UNSEEN_S: f64 = 1.0 / 120.0;
 pub(crate) struct From {
     pub(crate) card: u64,
     /// Where the card is on the display, in points.
+    #[allow(dead_code)]
     pub(crate) rect: [f32; 4],
     /// Whether Reduce Motion is on: the card and the panel cross-fade.
     pub(crate) reduced: bool,
@@ -47,14 +46,10 @@ pub(super) enum Way {
     Out,
 }
 
-#[allow(dead_code)]
 pub(super) struct Zoom {
     card: u64,
     reduced: bool,
     way: Way,
-    /// Card geometry kept for placement math and tests.
-    flight: Flight,
-    card_rect: [f32; 4],
     /// Whether the view has drawn frame 0 on the editor window yet.
     drawn: Cell<bool>,
     /// Animation seconds we first waited for frame 0 to draw.
@@ -65,9 +60,6 @@ pub(super) struct Zoom {
     landed: Option<f64>,
     /// Far enough into the entrance for the panel chrome to show.
     arrived: bool,
-    /// Kept for callers that inspect whether the card has gone.
-    #[allow(dead_code)]
-    gone: bool,
 }
 
 impl Zoom {
@@ -76,15 +68,12 @@ impl Zoom {
             card: from.card,
             reduced: from.reduced,
             way: Way::In,
-            flight: Flight::at(from.rect, 1.0),
-            card_rect: from.rect,
             drawn: Cell::new(false),
             unseen_born: None,
             stepped: None,
             lent: false,
             landed: None,
             arrived: false,
-            gone: false,
         }
     }
 
@@ -95,26 +84,6 @@ impl Zoom {
     /// Whether the entrance still holds the card's preview.
     pub(super) fn flies(&self, now: f64) -> bool {
         !self.reduced && self.way == Way::In && self.landed.is_none_or(|at| now - at < CHROME_S)
-    }
-
-    /// How far `rect` has come from its card toward `shot`, its place in the
-    /// panel (0 on the card, 1 in the panel).
-    #[allow(dead_code)]
-    fn toward_panel(&self, rect: [f32; 4], shot: [f32; 4]) -> f32 {
-        let mut best_span = 0.0_f32;
-        let mut best_t = 1.0_f32;
-        for i in 0..4 {
-            let span = (shot[i] - self.card_rect[i]).abs();
-            if span > best_span {
-                best_span = span;
-                best_t = (rect[i] - self.card_rect[i]) / (shot[i] - self.card_rect[i]);
-            }
-        }
-        if best_span < 1.0 {
-            1.0
-        } else {
-            best_t.clamp(0.0, 1.0)
-        }
     }
 }
 
@@ -185,9 +154,71 @@ impl Editor {
         false
     }
 
-    /// Sizes, centers, shows, and focuses the editor's native window.
+    /// Remember the latest native window chrome insets for initial placement.
+    pub(super) fn record_chrome_insets(&self, insets: rune::ChromeInsets) {
+        if self.has_window() {
+            self.chrome_insets.set(Some(insets));
+        }
+    }
+
+    /// Chrome insets used to size and center the window before frame 0 renders.
+    pub(super) fn effective_chrome_insets(&self) -> rune::ChromeInsets {
+        if let Some(insets) = self.chrome_insets.get() {
+            return insets;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut insets = rune::ChromeInsets::default();
+            insets.leading = 74.0;
+            insets.height = 48.0;
+            insets
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            rune::ChromeInsets::default()
+        }
+    }
+
+    /// Surface bounds available to popups: the window itself when running in a
+    /// native window, or the display when rendered in an overlay/test surface.
+    pub(super) fn popup_bounds(&self, l: &super::Layout) -> [f32; 2] {
+        if self.has_window() {
+            [l.panel[2], l.panel[3]]
+        } else {
+            self.screen
+        }
+    }
+
+    /// Mark frame 0 of a card-opened editor as actually painted so `step_zoom`
+    /// only hides the thumbnail card once the editor window has drawn.
+    pub(super) fn mark_zoom_seen(&self) {
+        if let Some(zoom) = &self.zoom {
+            zoom.see();
+        }
+    }
+
+    /// Resize the editor window to the rounded target size (clamped to the
+    /// active display) when it changes.
+    pub(super) fn sync_window_size(&self, size: [f32; 2]) {
+        let [sw, sh] = self.screen;
+        let max_w = if sw > 0.0 { sw } else { size[0] };
+        let max_h = if sh > 0.0 { sh } else { size[1] };
+        let target = [
+            size[0].min(max_w).round().max(1.0),
+            size[1].min(max_h).round().max(1.0),
+        ];
+        if self.window_size.get() == Some(target) {
+            return;
+        }
+        self.window_size.set(Some(target));
+        if let Some(window) = &self.window {
+            window.resize_instant((target[0], target[1]));
+        }
+    }
+
+    /// Sizes, centers, opens, and focuses the editor's native window.
     pub(super) fn show_window(&mut self) {
-        let layout = self.layout();
+        let layout = self.layout_with(self.effective_chrome_insets());
         let [w, h] = [layout.panel[2], layout.panel[3]];
         self.sync_window_size([w, h]);
         let Some(window) = &self.window else {
@@ -206,11 +237,8 @@ impl Editor {
                 height: h,
             },
         );
-        window.show();
+        window.open();
         window.focus();
-        if let Some(zoom) = &self.zoom {
-            zoom.see();
-        }
     }
 
     /// One frame of the entrance; true while the view changes. Hands the card
@@ -293,18 +321,6 @@ pub(super) fn chrome(s: &Editor, panel: El) -> El {
     panel
         .opacity(if shows { 1.0 } else { 0.0 })
         .opacity_motion(spring)
-}
-
-/// The panel's own shot is always drawn inside the native window; there is
-/// no display-coordinate flyer to avoid duplicating.
-pub(super) fn panel_shot(_s: &Editor, shot: El) -> El {
-    shot
-}
-
-/// There is no display-coordinate flying layer in a panel-sized native
-/// window; the panel fades and scales locally instead.
-pub(super) fn flying(_p: Paint, _s: &Editor) -> Option<El> {
-    None
 }
 
 #[cfg(test)]
