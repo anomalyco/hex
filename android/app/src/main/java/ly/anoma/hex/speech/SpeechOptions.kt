@@ -11,7 +11,8 @@ internal enum class Style { Polished, Casual, Notes, Verbatim }
  * [DictationLanguage]; a language can be dictated without a layout of its own, and a layout can have keys
  * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН, Magyar's QWERTZ, Svenska's
  * QWERTY and Türkçe's Q type their letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
- * as iPhone Hex's Arabic does. */
+ * as iPhone Hex's Arabic does. 한국어 is Labs › Keyboard › Korean layout ([labs], off): 두벌식 keys whose jamo compose
+ * into syllables as typed ([ly.anoma.hex.keyboard.HangulComposer]), with no typing model either. */
 internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true, val labs: Boolean = false) {
     English("en", "English"), Spanish("es", "Español"), German("de", "Deutsch"), Norwegian("no", "Norsk"),
     French("fr", "Français"), Italian("it", "Italiano"), Portuguese("pt", "Português"),
@@ -19,7 +20,9 @@ internal enum class Spoken(val code: String, val label: String, val hasModel: Bo
     Swedish("sv", "Svenska", hasModel = false), Turkish("tr", "Türkçe", hasModel = false),
     // Apple's Arabic keyboard's rows and holds, as iPhone Hex draws them (iOS KeyboardLanguage.swift, #2433):
     // Arabic writes without capitals, so shift types the same letters, and its digits are Eastern Arabic.
-    Arabic("ar", "العربية", hasModel = false, labs = true);
+    Arabic("ar", "العربية", hasModel = false, labs = true),
+    // Apple's Korean 두벌식 rows, as iPhone Hex draws them (#2339): shift doubles ㅂㅈㄷㄱㅅ and gives ㅒ ㅖ.
+    Korean("ko", "한국어", hasModel = false, labs = true);
 
     // Whisper calls Bokmål "no"; the keyboard and its model use BCP 47 "nb".
     val layoutCode get() = if (this == Norwegian) "nb" else code
@@ -28,10 +31,10 @@ internal enum class Spoken(val code: String, val label: String, val hasModel: Bo
             "no", "nb", "nn" -> Norwegian
             else -> entries.firstOrNull { it.code == code }
         }
-        /** The layouts Keyboard › Keyboard layout offers: the Arabic one only while Labs › Keyboard › Arabic
-         * layout is on, so the lab off hides it exactly as a shipped build does. */
-        fun available(arabicLayout: Boolean = false): List<Spoken> =
-            entries.filter { !it.labs || (it == Arabic && arabicLayout) }
+        /** The layouts Keyboard › Keyboard layout offers: the Arabic and Korean ones only while their Labs › Keyboard
+         * switch is on, so the lab off hides it exactly as a shipped build does. */
+        fun available(arabicLayout: Boolean = false, koreanLayout: Boolean = false): List<Spoken> =
+            entries.filter { !it.labs || (it == Arabic && arabicLayout) || (it == Korean && koreanLayout) }
     }
 }
 

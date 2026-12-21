@@ -118,6 +118,15 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var arabicLayout: Boolean
         get() = prefs.getBoolean(ARABIC_LAYOUT, false)
         set(value) { prefs.edit().putBoolean(ARABIC_LAYOUT, value).apply() }
+    /** Labs › Keyboard › Korean layout: 한국어's 두벌식 keys join Keyboard › Keyboard layout, their jamo composed into
+     * syllables as typed, with no typing model. Off by default; the chosen layout is kept while it is off. */
+    var koreanLayout: Boolean
+        get() = prefs.getBoolean(KOREAN_LAYOUT, false)
+        set(value) { prefs.edit().putBoolean(KOREAN_LAYOUT, value).apply() }
+    /** The layout pinned in Keyboard › Keyboard layout, unless it is a Labs one whose switch is off: it stays saved,
+     * so turning the lab back on restores it. */
+    val pinnedLayout: Spoken?
+        get() = layout?.takeIf { it in Spoken.available(arabicLayout, koreanLayout) }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -361,6 +370,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val COMPACT_GERMAN = "compactGerman"
         const val HUNGARIAN_QWERTY = "hungarianQwerty"
         const val ARABIC_LAYOUT = "arabicLayout"
+        const val KOREAN_LAYOUT = "koreanLayout"
         const val LEARN_WORDS = "learnWords"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"

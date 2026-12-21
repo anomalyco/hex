@@ -269,6 +269,8 @@
     <string name="hungarian_qwerty_detail">Ungarisch auf QWERTY statt QWERTZ, mit denselben gehaltenen Akzenten</string>
     <string name="arabic_layout">Arabisches Layout</string>
     <string name="arabic_layout_detail">Fügt العربية zu Tastatur › Tastaturlayout hinzu, mit den arabischen Tasten von Apple; Buchstaben werden getippt wie angetippt (noch kein Tippmodell)</string>
+    <string name="korean_layout">Koreanisches Layout</string>
+    <string name="korean_layout_detail">Fügt 한국어 zu Tastatur › Tastaturlayout hinzu, mit den 두벌식-Tasten; Jamo werden beim Tippen zu Silben verbunden (noch kein Tippmodell)</string>
     <string name="learn_words">Neue Wörter lernen</string>
     <string name="learn_words_detail">Ein Wort, das du so behältst, wie du es getippt hast, kommt in dein persönliches Wörterbuch, wenn kein Wörterbuch es kennt</string>
     <string name="fast_taps">Großzügigeres schnelles Tippen</string>
