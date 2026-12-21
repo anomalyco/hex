@@ -8,18 +8,9 @@ use super::{ITEM_HEIGHT, Paint, Picker, Style, Tool};
 use crate::rune_ui::capture_capsule::surface;
 
 pub(super) const WIDTH_SAMPLE_W: f32 = 24.0;
-pub(super) const TEXT_TILE_W: f32 = 26.0;
 pub(super) const TEXT_TILE_BACKED_W: f32 = 28.0;
 pub(super) const TEXT_TILE_H: f32 = 20.0;
 const FONT_PREVIEW_W: f32 = 58.0;
-
-pub(super) fn text_tile_width(style: Style) -> f32 {
-    if style.text.backed() {
-        TEXT_TILE_BACKED_W
-    } else {
-        TEXT_TILE_W
-    }
-}
 
 pub(super) fn font_preview_size(px: u16) -> f32 {
     let t = ((f32::from(px) - 10.0) / (144.0 - 10.0)).clamp(0.0, 1.0);
@@ -171,7 +162,7 @@ pub(super) fn sample(p: Paint, picker: Picker, style: Style) -> El {
                 .child(text("Aa").font(font).color(p.text()).single_line())
         }
         Picker::Text => {
-            let tile_w = text_tile_width(style);
+            let tile_w = TEXT_TILE_BACKED_W;
             let style = Style { size: 11, ..style };
             let face = annotation::font(style, 1.0);
             let width = surface::measure("Aa", face);

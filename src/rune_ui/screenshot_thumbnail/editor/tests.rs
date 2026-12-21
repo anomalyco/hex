@@ -698,6 +698,38 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
 }
 
 #[test]
+fn v11_undo_and_redo_render_with_the_ghost_muted_icon_ink() {
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    let editor = Editor::still(shot([1440, 900], 1.0), SCREEN);
+    assert!(editor.layout().show_history);
+    use crate::rune_ui::controls::Paint;
+    let mut rt = runtime(editor, SCREEN);
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let expected = Paint::new(true, 2.0).k.c.icon_muted;
+    for key in ["undo", "redo"] {
+        let root = nodes
+            .iter()
+            .position(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        let color = nodes
+            .iter()
+            .find_map(|e| {
+                let mut parent = e.parent;
+                while let Some(index) = parent {
+                    if index == root {
+                        return e.text_color;
+                    }
+                    parent = nodes.get(index).and_then(|node| node.parent);
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("missing glyph for {key}"));
+        assert_eq!(color, expected, "{key} should be GhostMuted");
+    }
+}
+
+#[test]
 fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() {
     use crate::rune_ui::controls::METRICS;
     const SCREEN: [f32; 2] = [1920.0, 1080.0];
@@ -739,12 +771,8 @@ fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() 
         last_tool[0] + last_tool[2] <= options[0] + 0.5,
         "options sit right of the last tool: {last_tool:?} / {options:?}"
     );
-    let history = [rect("undo"), rect("redo"), rect("clear-marks")];
-    let actions = [
-        button(tr("Copy")),
-        button(tr("Send to…")),
-        rect("markup-more"),
-    ];
+    let history = [rect("undo"), rect("redo")];
+    let actions = [rect("send-to"), button(tr("Copy")), rect("markup-more")];
     let mut row = vec![rect("markup-tools"), options];
     row.extend(history);
     row.extend(actions);
@@ -787,7 +815,7 @@ fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() 
         "tool-C",
         "undo",
         "redo",
-        "clear-marks",
+        "send-to",
         "markup-more",
     ] {
         let [_, _, _, height] = rect(key);
@@ -931,15 +959,19 @@ fn narrow_toolbar_fits_without_clipping_and_without_fixed_rows() {
                 "{screen:?} {tool:?}: {:?}",
                 layout.panel
             );
-            let inner = pw - 2.0 * PAD;
             assert_eq!(layout.options[3], OPTIONS_H, "{screen:?} {tool:?}");
-            assert_eq!(layout.options[2], width.min(inner), "{screen:?} {tool:?}");
+            assert!(
+                layout.options[2] <= width,
+                "{screen:?} {tool:?}: {:?}",
+                layout.options
+            );
             assert!(
                 layout.options[0] >= PAD - 0.5
                     && layout.options[0] + layout.options[2] <= pw - PAD + 0.5,
                 "{screen:?} {tool:?} options overflow: {:?}",
                 layout.options
             );
+            assert_eq!(layout.bar_h, TOOLS_H, "{screen:?} {tool:?}");
             assert!(
                 layout.options[1] >= PAD - 0.5
                     && layout.options[1] + layout.options[3] <= ph - PAD + 0.5,
@@ -981,9 +1013,6 @@ fn narrow_toolbar_fits_without_clipping_and_without_fixed_rows() {
                 "tool-R",
                 "tool-T",
                 "tool-C",
-                "undo",
-                "redo",
-                "clear-marks",
                 "markup-more",
             ] {
                 controls.push(
@@ -991,12 +1020,15 @@ fn narrow_toolbar_fits_without_clipping_and_without_fixed_rows() {
                         .unwrap_or_else(|| panic!("missing {key} for {screen:?} {tool:?}")),
                 );
             }
-            for label in [tr("Copy"), tr("Send to…")] {
-                controls.push(
-                    button_rect(&rt, label)
-                        .unwrap_or_else(|| panic!("missing {label} for {screen:?} {tool:?}")),
-                );
+            for key in ["undo", "redo", "send-to"] {
+                if let Some(rect) = element_rect(&rt, key) {
+                    controls.push(rect);
+                }
             }
+            controls.push(
+                button_rect(&rt, tr("Copy"))
+                    .unwrap_or_else(|| panic!("missing Copy for {screen:?} {tool:?}")),
+            );
             for r in &controls {
                 assert!(r[2] > 0.0 && r[3] > 0.0, "{screen:?} {tool:?}: {r:?}");
                 assert!(

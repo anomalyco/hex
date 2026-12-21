@@ -71,7 +71,6 @@ fn label(dim: bool) -> &'static str {
 }
 
 struct Metrics {
-    label: Option<f32>,
     value: f32,
 }
 
@@ -79,11 +78,6 @@ impl Metrics {
     fn new(p: Paint, dim: bool) -> Self {
         let value = if dim { "95%" } else { "100" };
         Self {
-            label: (!dim).then(|| {
-                rune::text::measure(label(dim), &[], p.meta(), None)
-                    .0
-                    .ceil()
-            }),
             value: rune::text::measure(value, &[], p.tabular(p.meta()), None)
                 .0
                 .ceil(),
@@ -91,7 +85,7 @@ impl Metrics {
     }
 
     fn width(&self) -> f32 {
-        self.label.map_or(0.0, |w| w + super::GAP) + WIDTH + super::GAP + self.value
+        WIDTH + super::GAP + self.value
     }
 }
 
@@ -118,8 +112,7 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         r.value.to_string()
     };
     let metrics = Metrics::new(p, dim);
-    let label_width = metrics.label.filter(|_| available >= metrics.width());
-    let fixed = metrics.value + super::GAP + label_width.map_or(0.0, |w| w + super::GAP);
+    let fixed = metrics.value + super::GAP;
     let width = (available - fixed).clamp(64.0, WIDTH);
     let offset = (width - KNOB) * r.fraction();
     let track = row()
@@ -188,14 +181,6 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         .size(fixed + width, super::ITEM_HEIGHT)
         .center_y()
         .gap(super::GAP)
-        .children(label_width.map(|w| {
-            text(label)
-                .font(p.meta())
-                .color(p.muted())
-                .w(w)
-                .single_line()
-                .a11y_hidden()
-        }))
         .child(track)
         .child(
             text(display)
@@ -212,10 +197,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spotlight_reserves_only_track_gap_and_percentage() {
-        let metrics = Metrics::new(Paint::new(false, 1.0), true);
-        assert!(metrics.label.is_none());
-        assert_eq!(metrics.width(), WIDTH + super::super::GAP + metrics.value);
+    fn sliders_reserve_only_track_gap_and_value() {
+        let p = Paint::new(false, 1.0);
+        for dim in [false, true] {
+            let metrics = Metrics::new(p, dim);
+            assert_eq!(
+                metrics.width(),
+                WIDTH + super::super::GAP + metrics.value,
+                "dim={dim}"
+            );
+            assert_eq!(ideal_width(p, dim), metrics.width());
+        }
     }
 
     #[test]
