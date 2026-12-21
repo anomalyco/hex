@@ -135,7 +135,7 @@ pub(crate) fn area_selection(
     frame: [f32; 4],
     environment: &HudEnvironment,
 ) -> Option<HudSelection> {
-    if !finite_rect(frame) {
+    if !finite_rect(frame) || frame[2] < MIN_SELECTION_SIDE || frame[3] < MIN_SELECTION_SIDE {
         return None;
     }
     let display = display_for_frame(environment, current.display, frame);
@@ -164,7 +164,12 @@ pub(crate) fn dimension_selection(
     width: f32,
     height: f32,
 ) -> Option<HudSelection> {
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+    if current.is_empty_area()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
         return None;
     }
     let display = current.display;
@@ -185,6 +190,7 @@ pub(crate) fn apply_target(
         RecordKind::Screen => {
             *selection = HudSelection::full_display(selection.display);
         }
+        RecordKind::Area if selection.is_empty_area() => {}
         RecordKind::Area => {
             let display = selection.display;
             let frame =
@@ -314,6 +320,9 @@ pub(crate) fn reconcile_selection(
     let original_target = *target;
     let display = fallback_display(environment, selection);
     match *target {
+        RecordKind::Area if selection.is_empty_area() => {
+            *selection = HudSelection::empty_area(display);
+        }
         RecordKind::Screen => {
             *selection = HudSelection::full_display(display);
         }

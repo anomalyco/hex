@@ -85,7 +85,7 @@ pub(super) fn label(option: HudOption) -> &'static str {
 }
 
 /// Send together so the host can persist once and reconcile preview once.
-/// This never switches on a device or a per-take effect.
+/// Restoring defaults keeps tiles visible and turns per-take effects off.
 pub(super) fn defaults() -> Vec<HudAction> {
     let video = HudOptions::default();
     let tiles = HudVisibility::default();
@@ -98,5 +98,7 @@ pub(super) fn defaults() -> Vec<HudAction> {
         HudAction::Option(HudOption::CameraFrame(HudCameraFrame::default())),
         HudAction::ShowClicks(tiles.show_clicks),
         HudAction::ShowShortcuts(tiles.show_shortcuts),
+        HudAction::ClickHighlights(false),
+        HudAction::Keystrokes(false),
     ]
 }

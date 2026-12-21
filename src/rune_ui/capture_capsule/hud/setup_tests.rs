@@ -83,7 +83,7 @@ fn drag_threshold_clamp_and_reverse_crop_use_global_points() {
     assert_eq!(crop.update([-618.0, 352.0]), None);
     assert_eq!(
         crop.update([-617.0, 350.0]),
-        Some([-620.0, 350.0, 48.0, 48.0])
+        Some([-620.0, 350.0, 3.0, 0.0])
     );
     assert_eq!(
         crop.update([-999.0, 0.0]),
@@ -98,6 +98,12 @@ fn drag_threshold_clamp_and_reverse_crop_use_global_points() {
     assert_eq!(
         resize.update([20.0, 900.0]),
         Some([-428.0, 452.0, 48.0, 48.0])
+    );
+    // Grabbing just inside a handle keeps the pointer's offset from the edge.
+    let mut offset = Drag::new(AREA, BOUNDS, [-854.0, 205.0], false);
+    assert_eq!(
+        offset.update([-850.0, 205.0]),
+        Some([-856.0, 200.0, 476.0, 300.0])
     );
 }
 
@@ -296,6 +302,46 @@ fn panel_reserves_menu_room_and_keeps_its_dimensions() {
         setup_view::placement([0.0, 0.0, 500.0, 700.0]),
         [120.0, 454.0, 260.0, 196.0]
     );
+}
+
+#[test]
+fn empty_area_ignores_enter_clicks_tiny_and_cancelled_drags() {
+    let mut rt = runtime(false);
+    rt.update(|host, tx| {
+        host.hud.selection = HudSelection::empty_area(host.hud.selection.display);
+        host.state.sync(&host.hud);
+        tx.instant();
+    });
+    rt.frame(0.0);
+    let mut tx = Tx::default();
+    assert!(!key(&mut rt.state, &Key::Enter, &mut tx));
+    assert!(!key(&mut rt.state, &Key::Escape, &mut tx));
+    for end in [(0.0, 0.0), (47.0, 120.0), (150.0, 3.0)] {
+        rt.pointer_down(0.0, 0.0);
+        rt.pointer_move(180.0, 180.0);
+        rt.frame(0.0);
+        assert!(rt.find("hud-prompt").is_none());
+        assert!(rt.find("hud-record").is_none());
+        rt.pointer_up(end.0, end.1);
+        rt.frame(0.0);
+        assert!(rt.find("hud-prompt").is_some());
+    }
+    for escape in [false, true] {
+        rt.pointer_down(120.0, 120.0);
+        rt.pointer_move(300.0, 300.0);
+        rt.frame(0.0);
+        if escape {
+            assert!(key(&mut rt.state, &Key::Escape, &mut tx));
+            rt.pointer_up(300.0, 300.0);
+        } else {
+            rt.cancel_pointer();
+        }
+        rt.frame(0.0);
+        assert!(rt.find("hud-prompt").is_some());
+    }
+    assert!(rt.state.actions.is_empty());
+    assert!(key(&mut rt.state, &Key::Text(" ".into()), &mut tx));
+    assert_eq!(rt.state.actions, [HudAction::Target(RecordKind::Screen)]);
 }
 
 #[test]

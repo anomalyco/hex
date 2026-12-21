@@ -6,6 +6,27 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface::{ellipsize, measure};
 use crate::rune_ui::controls::Paint;
 
+pub(super) fn prompt(w: f32, h: f32, scale: f32) -> El {
+    let p = Paint::new(false, scale);
+    let copy = tr("Drag to select an area to record");
+    let width = (measure(copy, p.strong()).ceil() + 2.0 * PROMPT_INSET).min(w);
+    let mut pill = row()
+        .key("hud-prompt")
+        .absolute((w - width) * 0.5, (h - SOURCE_H) * 0.5)
+        .size(width, SOURCE_H)
+        .center()
+        .radius(SOURCE_H * 0.5)
+        .fill(p.k.c.bg_base)
+        .role("status")
+        .label(copy)
+        .description(tr("Press Space to select the full screen or Esc to cancel"))
+        .child(text(copy).font(p.strong()).color(p.text()).a11y_hidden());
+    for shadow in &p.k.elevation.overlay {
+        pill = pill.box_shadow(*shadow);
+    }
+    pill
+}
+
 pub(super) fn hint(p: Paint, w: f32, h: f32, crop: bool) -> El {
     let copy = if crop {
         tr("Drag a new area · Esc to restore")

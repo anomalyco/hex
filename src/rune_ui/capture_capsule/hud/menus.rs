@@ -267,7 +267,7 @@ enum Command {
     Page(Page),
     Back(Page),
     Choose(Page, HudOption),
-    Toggle(HudAction),
+    Toggle(Vec<HudAction>),
     Defaults,
     Done,
 }
@@ -298,7 +298,7 @@ fn activate<S: MenuHost>(s: &mut S, cmd: &Command, tx: &mut Tx) {
             dismiss(s, tx);
             s.hud_menu_actions(vec![HudAction::Device(device.clone())], tx);
         }
-        Command::Toggle(action) => s.hud_menu_actions(vec![action.clone()], tx),
+        Command::Toggle(actions) => s.hud_menu_actions(actions.clone(), tx),
         Command::Defaults => s.hud_menu_actions(options::defaults(), tx),
         Command::Done => dismiss(s, tx),
     }
@@ -425,7 +425,7 @@ fn options_view<S: MenuHost>(p: Paint, s: &HudSnapshot) -> El {
             button(
                 0,
                 retina,
-                Command::Toggle(HudAction::Option(HudOption::OneX(!one_x))),
+                Command::Toggle(vec![HudAction::Option(HudOption::OneX(!one_x))]),
             ),
             retina,
             !one_x,
@@ -456,32 +456,43 @@ fn options_view<S: MenuHost>(p: Paint, s: &HudSnapshot) -> El {
                 ),
         );
     }
-    let clicks = tr("Click highlights");
-    let keys = tr("Keyboard shortcuts");
+    let clicks_label = tr("Click highlights");
+    let keys_label = tr("Keyboard shortcuts");
     let show = s.visibility;
+    let clicks_on = s.effects.clicks && show.show_clicks;
+    let keys_on = s.effects.keys && show.show_shortcuts;
+    let click_actions = if clicks_on {
+        vec![HudAction::ClickHighlights(false)]
+    } else if show.show_clicks {
+        vec![HudAction::ClickHighlights(true)]
+    } else {
+        vec![
+            HudAction::ShowClicks(true),
+            HudAction::ClickHighlights(true),
+        ]
+    };
+    let key_actions = if keys_on {
+        vec![HudAction::Keystrokes(false)]
+    } else if show.show_shortcuts {
+        vec![HudAction::Keystrokes(true)]
+    } else {
+        vec![HudAction::ShowShortcuts(true), HudAction::Keystrokes(true)]
+    };
     let restore = tr("Restore defaults");
     let done = tr("Done");
     body.child(rule(p))
-        .child(heading(p, tr("Show on recording HUD")))
+        .child(heading(p, tr("Recording effects")))
         .child(toggle(
             p,
-            button(
-                count - 4,
-                clicks,
-                Command::Toggle(HudAction::ShowClicks(!show.show_clicks)),
-            ),
-            clicks,
-            show.show_clicks,
+            button(count - 4, clicks_label, Command::Toggle(click_actions)),
+            clicks_label,
+            clicks_on,
         ))
         .child(toggle(
             p,
-            button(
-                count - 3,
-                keys,
-                Command::Toggle(HudAction::ShowShortcuts(!show.show_shortcuts)),
-            ),
-            keys,
-            show.show_shortcuts,
+            button(count - 3, keys_label, Command::Toggle(key_actions)),
+            keys_label,
+            keys_on,
         ))
         .child(rule(p))
         .child(

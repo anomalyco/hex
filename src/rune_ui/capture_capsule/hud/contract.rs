@@ -61,6 +61,16 @@ pub(crate) struct HudSelection {
 }
 
 impl HudSelection {
+    /// The display is known, but the user hasn't selected any pixels yet.
+    pub(crate) fn empty_area(display: HudDisplay) -> Self {
+        let [x, y, ..] = display.frame;
+        Self::area(display, [x, y, 0.0, 0.0])
+    }
+
+    pub(crate) fn is_empty_area(&self) -> bool {
+        self.window.is_none() && self.frame[2] == 0.0 && self.frame[3] == 0.0
+    }
+
     pub(crate) fn full_display(display: HudDisplay) -> Self {
         Self {
             display,

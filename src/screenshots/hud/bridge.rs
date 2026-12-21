@@ -204,8 +204,7 @@ fn begin_permission_check(token: u64) -> bool {
     }
 }
 
-/// Open the HUD setup for a recording entry. `target` overrides the saved
-/// `record_kind` when the entry carried an explicit mode.
+/// Interactive entries start with an empty area unless given an explicit mode.
 pub(crate) fn open(entry: HudEntry, target: Option<RecordKind>) -> bool {
     if !crate::rune_ui::capture_capsule::hud::enabled() || !INSTALLED.load(Ordering::Acquire) {
         return false;

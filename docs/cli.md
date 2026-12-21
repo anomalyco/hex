@@ -989,6 +989,9 @@ support this lab.
   the recording controls show the click and keyboard shortcut tiles. Both
   default to `true`. Each effect starts off for every recording. Hiding a
   tile turns its effect off; showing it again leaves the effect off.
+  The **Recording effects** switches apply to the current take. Turning an
+  effect off keeps its tile visible. Turning on an effect with a hidden
+  tile also saves the preference to show that tile.
 - On macOS, recording's dev-build outputs are `screenshots.record_save_file`
   (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and

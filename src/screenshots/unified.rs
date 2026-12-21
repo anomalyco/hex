@@ -42,7 +42,7 @@ pub(super) fn annotate_ready() -> bool {
     state.is_unified() && state.open(toolbar::menu_open) == Open::Picker && annotate_available()
 }
 
-/// Opens the unified picker for recording, starting on the saved `record_kind`.
+/// The HUD waits for an area selection. The legacy picker uses the saved `record_kind`.
 pub(super) fn open_record() -> bool {
     if crate::rune_ui::capture_capsule::hud::enabled() {
         return crate::screenshots::hud::open(crate::screenshots::hud::HudEntry::Unified, None);

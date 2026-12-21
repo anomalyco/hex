@@ -96,26 +96,36 @@ impl Drag {
         for axis in 0..2 {
             let min = self.bounds[axis];
             let size = self.bounds[axis + 2];
-            if size < MIN_SELECTION_SIDE || !at[axis].is_finite() {
+            if size < MIN_SELECTION_SIDE || !at[axis].is_finite() || !self.start[axis].is_finite() {
                 return None;
             }
             let max = min + size;
             let point = at[axis].round().clamp(min, max);
             let start = self.start[axis].round().clamp(min, max);
             let edge = self.frame[axis] + self.frame[axis + 2];
+            let delta = point - start;
             let (origin, length) = match self.mode {
                 Gesture::New => (start.min(point), (point - start).abs()),
-                Gesture::Move => (self.frame[axis] + point - start, self.frame[axis + 2]),
+                Gesture::Move => (self.frame[axis] + delta, self.frame[axis + 2]),
                 Gesture::Resize(x, y) => match [x, y][axis] {
                     -1 => {
-                        let origin = point.min(edge - MIN_SELECTION_SIDE);
+                        let origin = (self.frame[axis] + delta)
+                            .max(min)
+                            .min(edge - MIN_SELECTION_SIDE);
                         (origin, edge - origin)
                     }
-                    1 => (self.frame[axis], point - self.frame[axis]),
+                    1 => (self.frame[axis], (edge + delta).min(max) - self.frame[axis]),
                     _ => (self.frame[axis], self.frame[axis + 2]),
                 },
             };
-            next[axis + 2] = length.round().clamp(MIN_SELECTION_SIDE, size);
+            // A new rectangle follows the pointer in either direction, even
+            // below the minimum. Only existing resize handles have a stop.
+            let minimum = if self.mode == Gesture::New {
+                0.0
+            } else {
+                MIN_SELECTION_SIDE
+            };
+            next[axis + 2] = length.round().clamp(minimum, size);
             next[axis] = origin.round().clamp(min, (max - next[axis + 2]).max(min));
         }
         self.preview = Some(next);
@@ -133,9 +143,11 @@ pub(super) fn window_at(windows: &[HudWindow], at: [f32; 2]) -> Option<HudAction
 
 fn pointer<S: SetupHost>(host: &mut S, d: &mut rune::Drag, tx: &mut Tx) {
     let hud = host.snapshot();
-    if !editable(hud) || host.active_menu().is_some() {
+    if !editable(hud) || host.active_menu().is_some() || host.setup().released.is_some() {
         return;
     }
+    tx.instant();
+    let empty = hud.selection.is_empty_area();
     let bounds = hud.selection.display.frame;
     let frame = hud.selection.frame;
     let point = [d.x + bounds[0], d.y + bounds[1]];
@@ -149,7 +161,7 @@ fn pointer<S: SetupHost>(host: &mut S, d: &mut rune::Drag, tx: &mut Tx) {
             }
         } else if target == RecordKind::Area {
             let state = host.setup_mut();
-            state.drag = Some(Drag::new(frame, bounds, point, state.crop));
+            state.drag = Some(Drag::new(frame, bounds, point, empty || state.crop));
         }
         return;
     }
@@ -164,7 +176,14 @@ fn pointer<S: SetupHost>(host: &mut S, d: &mut rune::Drag, tx: &mut Tx) {
     let preview = drag.update(point);
     if d.phase == Phase::Up {
         state.cancel();
-        if let Some(area) = preview {
+        if let Some(area) = preview
+            && area[2] >= MIN_SELECTION_SIDE
+            && area[3] >= MIN_SELECTION_SIDE
+            && area != frame
+        {
+            let timeout = std::time::Duration::from_secs(1);
+            state.released = Some((area, tx.clock() + timeout.as_secs_f64()));
+            tx.wake_after(timeout);
             host.dispatch(HudAction::Area(area), tx);
         }
     }
@@ -177,8 +196,13 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
     let state = host.setup();
     let setup = hud.phase == HudPhase::Setup;
     let [left, top, width, height] = hud.selection.display.frame;
-    let preview = state.drag.and_then(|drag| drag.preview).filter(|_| setup);
-    let waiting = setup && state.crop && preview.is_none();
+    let preview = state
+        .released
+        .map(|(area, _)| area)
+        .or_else(|| state.drag.and_then(|drag| drag.preview))
+        .filter(|_| setup);
+    let empty = setup && hud.selection.is_empty_area();
+    let waiting = setup && (empty || state.crop) && preview.is_none();
     let [gx, gy, w, h] = preview.unwrap_or(hud.selection.frame);
     let frame = [gx - left, gy - top, w, h];
     let mut root = el()
@@ -200,7 +224,7 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
             .cursor(cursor)
             .hit()
             .on_drag(pointer::<S>);
-        if hud.target == RecordKind::Area && !waiting {
+        if hud.target == RecordKind::Area && !waiting && !state.dragging() {
             plane = plane.child(
                 el().absolute(frame[0], frame[1])
                     .size(w, h)
@@ -215,12 +239,29 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
     }
     if waiting || !frame.iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
         if setup {
-            root = root.child(readout::hint(p, width, height, state.crop));
+            root = root.child(
+                el().key("hud-dim")
+                    .absolute(0.0, 0.0)
+                    .size(width, height)
+                    .fill(p.k.alpha(p.k.c.black, SETUP_SHADE))
+                    .instant_changes()
+                    .a11y_hidden(),
+            );
+            if !state.dragging() {
+                root = root.child(if empty {
+                    readout::prompt(width, height, hud.selection.display.scale)
+                } else {
+                    readout::hint(p, width, height, state.crop)
+                });
+            }
         }
         return root;
     }
     root = root.child(outline(p, hud, frame));
-    if setup {
+    if empty {
+        return root;
+    }
+    if setup && !state.dragging() {
         root = root.child(readout::hint(p, width, height, state.crop));
     }
     if setup && hud.target == RecordKind::Area {
@@ -257,11 +298,14 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
     root
 }
 
+const SETUP_SHADE: f32 = 0.26;
+
 fn outline(p: Paint, hud: &HudSnapshot, [x, y, w, h]: [f32; 4]) -> El {
     let setup = hud.phase == HudPhase::Setup;
     let [_, _, width, height] = hud.selection.display.frame;
     let mut layer = el().absolute(0.0, 0.0).size(width, height).a11y_hidden();
-    let shade = p.k.alpha(p.k.c.black, if setup { 0.26 } else { 0.22 });
+    let shade =
+        p.k.alpha(p.k.c.black, if setup { SETUP_SHADE } else { 0.22 });
     let left = x.clamp(0.0, width);
     let right = (x + w).clamp(0.0, width);
     let top = y.clamp(0.0, height);
@@ -276,7 +320,8 @@ fn outline(p: Paint, hud: &HudSnapshot, [x, y, w, h]: [f32; 4]) -> El {
     }
     let ring = if setup { p.text() } else { p.k.c.border_base };
     layer.child(
-        el().absolute(x, y)
+        el().key("hud-outline")
+            .absolute(x, y)
             .size(w, h)
             .border(RULE, ring)
             .instant_changes(),

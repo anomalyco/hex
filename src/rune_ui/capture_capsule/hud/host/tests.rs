@@ -127,6 +127,62 @@ fn live_feed_filters_stale_events_disabled_layers_and_invalid_chords() {
 }
 
 #[test]
+fn release_keeps_the_drawn_frame_until_the_controller_commits() {
+    let mut hud = snapshot();
+    hud.selection = HudSelection::empty_area(hud.selection.display);
+    let mut rt = Runtime::new(
+        Host::fixture(hud.clone(), 100),
+        view,
+        (960.0, 700.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert!(rt.find("hud-record").is_none());
+    let (x, y) = rt.find("hud-prompt").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(100.0, 80.0);
+    let outline = |rt: &Runtime<Host>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("hud-outline"))
+            .unwrap()
+            .rect
+    };
+    let check = |rt: &mut Runtime<Host>, committed: bool| {
+        rt.frame(0.0);
+        assert_eq!(outline(rt), [100.0, 80.0, 380.0, 270.0]);
+        assert!(rt.find("hud-prompt").is_none());
+        assert_eq!(rt.find("hud-record").is_some(), committed);
+        assert_eq!(rt.find("hud-width").is_some(), committed);
+    };
+    check(&mut rt, false);
+    rt.pointer_up(100.0, 80.0);
+    check(&mut rt, false);
+    // An unrelated publication can beat the action to the UI.
+    rt.update(|host, tx| {
+        host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
+    });
+    check(&mut rt, false);
+    hud.selection.frame = [-860.0, 180.0, 380.0, 270.0];
+    rt.update(|host, tx| {
+        host.apply(Some(Scene::new(hud.clone(), 0, Arc::from([]))), tx);
+    });
+    check(&mut rt, true);
+}
+
+#[test]
+fn rejected_area_change_can_be_cancelled_or_expire() {
+    let mut state = SetupState::default();
+    state.released = Some(([10.0, 10.0, 150.0, 100.0], 2.0));
+    assert!(state.cancel());
+    assert!(!state.dragging());
+    state.released = Some(([10.0, 10.0, 150.0, 100.0], 2.0));
+    assert!(!state.expire_release(1.9));
+    assert!(state.expire_release(2.0));
+    assert!(!state.dragging());
+}
+
+#[test]
 fn native_regions_only_cover_live_bar_and_armed_selection() {
     for dark in [false, true] {
         let mut hud = snapshot();

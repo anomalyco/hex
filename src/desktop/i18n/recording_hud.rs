@@ -6,6 +6,8 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Drag to select an area to record", ["Przeciągnij, aby wybrać obszar nagrywania", "拖动以选择录制区域", "ドラッグして録画範囲を選択", "Ziehe, um den Aufnahmebereich auszuwählen", "Arrastra para seleccionar el área que quieres grabar", "Перетягніть, щоб вибрати область запису"]),
+    ("Press Space to select the full screen or Esc to cancel", ["Naciśnij spację, aby wybrać cały ekran, lub Esc, aby anulować", "按空格键选择全屏，按 Esc 取消", "スペースキーで画面全体を選択、Esc でキャンセル", "Drücke die Leertaste für den gesamten Bildschirm oder Esc zum Abbrechen", "Pulsa la barra espaciadora para seleccionar toda la pantalla o Esc para cancelar", "Натисніть пробіл, щоб вибрати весь екран, або Esc, щоб скасувати"]),
     ("Recording options", ["Opcje nagrywania", "录制选项", "録画オプション", "Aufnahmeoptionen", "Opciones de grabación", "Параметри запису"]),
     ("Video", ["Wideo", "视频", "ビデオ", "Video", "Vídeo", "Відео"]),
     ("Video codec", ["Kodek wideo", "视频编码", "ビデオコーデック", "Videocodec", "Códec de vídeo", "Відеокодек"]),
@@ -18,7 +20,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Click highlights", ["Podświetlanie kliknięć", "点击高亮", "クリックのハイライト", "Klick-Hervorhebungen", "Resaltado de clics", "Підсвічування клацань"]),
     ("Highlight clicks", ["Podświetlaj kliknięcia", "高亮点击", "クリックをハイライト", "Klicks hervorheben", "Resaltar clics", "Підсвічувати клацання"]),
     ("Show shortcuts", ["Pokaż skróty", "显示快捷键", "ショートカットを表示", "Kürzel anzeigen", "Mostrar atajos", "Показувати комбінації"]),
-    ("Show on recording HUD", ["Pokaż na wskaźniku nagrywania", "在录制 HUD 上显示", "録画 HUD に表示", "Auf dem Aufnahme-HUD anzeigen", "Mostrar en el HUD de grabación", "Показувати на HUD запису"]),
+    ("Recording effects", ["Efekty nagrywania", "录制效果", "録画効果", "Aufnahmeeffekte", "Efectos de grabación", "Ефекти запису"]),
     ("Restore defaults", ["Przywróć domyślne", "恢复默认设置", "デフォルトに戻す", "Standard wiederherstellen", "Restaurar valores predeterminados", "Відновити типові значення"]),
     ("Back to recording options", ["Wróć do opcji nagrywania", "返回录制选项", "録画オプションに戻る", "Zurück zu den Aufnahmeoptionen", "Volver a las opciones de grabación", "Назад до параметрів запису"]),
     ("Camera", ["Kamera", "摄像头", "カメラ", "Kamera", "Cámara", "Камера"]),
@@ -89,6 +91,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Faites glisser pour sélectionner la zone à enregistrer"),
+    ("Press Space to select the full screen or Esc to cancel", "Appuyez sur Espace pour sélectionner tout l’écran ou sur Échap pour annuler"),
     ("Recording options", "Options d’enregistrement"),
     ("Video", "Vidéo"),
     ("Video codec", "Codec vidéo"),
@@ -101,7 +105,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Click highlights", "Surlignage des clics"),
     ("Highlight clicks", "Surligner les clics"),
     ("Show shortcuts", "Afficher les raccourcis"),
-    ("Show on recording HUD", "Afficher sur le HUD d’enregistrement"),
+    ("Recording effects", "Effets d’enregistrement"),
     ("Restore defaults", "Rétablir les valeurs par défaut"),
     ("Back to recording options", "Retour aux options d’enregistrement"),
     ("Camera", "Caméra"),
@@ -172,6 +176,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Arraste para selecionar a área a gravar"),
+    ("Press Space to select the full screen or Esc to cancel", "Pressione Espaço para selecionar a tela inteira ou Esc para cancelar"),
     ("Recording options", "Opções de gravação"),
     ("Video", "Vídeo"),
     ("Video codec", "Codec de vídeo"),
@@ -184,7 +190,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Click highlights", "Destaque de cliques"),
     ("Highlight clicks", "Destacar cliques"),
     ("Show shortcuts", "Mostrar atalhos"),
-    ("Show on recording HUD", "Mostrar no HUD de gravação"),
+    ("Recording effects", "Efeitos de gravação"),
     ("Restore defaults", "Restaurar padrões"),
     ("Back to recording options", "Voltar às opções de gravação"),
     ("Camera", "Câmera"),
@@ -255,6 +261,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Выделите мышью область для записи"),
+    ("Press Space to select the full screen or Esc to cancel", "Нажмите пробел, чтобы выбрать весь экран, или Esc для отмены"),
     ("Recording options", "Параметры записи"),
     ("Video", "Видео"),
     ("Video codec", "Видеокодек"),
@@ -267,7 +275,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Click highlights", "Подсветка щелчков"),
     ("Highlight clicks", "Подсвечивать щелчки"),
     ("Show shortcuts", "Показывать сочетания"),
-    ("Show on recording HUD", "Показывать на HUD записи"),
+    ("Recording effects", "Эффекты записи"),
     ("Restore defaults", "Восстановить по умолчанию"),
     ("Back to recording options", "Назад к параметрам записи"),
     ("Camera", "Камера"),
@@ -338,6 +346,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Húzással jelölje ki a rögzítendő területet"),
+    ("Press Space to select the full screen or Esc to cancel", "A teljes képernyő kijelöléséhez nyomja meg a szóközt, a megszakításhoz az Esc billentyűt"),
     ("Recording options", "Felvételi opciók"),
     ("Video", "Videó"),
     ("Video codec", "Videokodek"),
@@ -350,7 +360,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Click highlights", "Kattintáskiemelés"),
     ("Highlight clicks", "Kattintások kiemelése"),
     ("Show shortcuts", "Billentyűparancsok megjelenítése"),
-    ("Show on recording HUD", "Megjelenítés a felvételi kijelzőn"),
+    ("Recording effects", "Felvételi effektusok"),
     ("Restore defaults", "Alapértelmezések visszaállítása"),
     ("Back to recording options", "Vissza a felvételi opciókhoz"),
     ("Camera", "Kamera"),
@@ -421,6 +431,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Drag to select an area to record", "Kaydedilecek alanı seçmek için sürükleyin"),
+    ("Press Space to select the full screen or Esc to cancel", "Tüm ekranı seçmek için Boşluk, iptal etmek için Esc tuşuna basın"),
     ("Recording options", "Kayıt seçenekleri"),
     ("Video", "Video"),
     ("Video codec", "Video kodeği"),
@@ -433,7 +445,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Click highlights", "Tıklama vurguları"),
     ("Highlight clicks", "Tıklamaları vurgula"),
     ("Show shortcuts", "Kısayolları göster"),
-    ("Show on recording HUD", "Kayıt göstergesinde göster"),
+    ("Recording effects", "Kayıt efektleri"),
     ("Restore defaults", "Varsayılanları geri yükle"),
     ("Back to recording options", "Kayıt seçeneklerine dön"),
     ("Camera", "Kamera"),

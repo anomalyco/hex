@@ -23,18 +23,20 @@ enum Scene {
     MicMenu,
     CameraMenu,
     CameraFrame,
+    Prompt,
     Selection,
     Live,
     Discard,
 }
 
 impl Scene {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Setup,
         Self::Options,
         Self::MicMenu,
         Self::CameraMenu,
         Self::CameraFrame,
+        Self::Prompt,
         Self::Selection,
         Self::Live,
         Self::Discard,
@@ -45,7 +47,7 @@ impl Scene {
             Self::Setup => (308.0, 244.0),
             Self::Options | Self::CameraFrame => (600.0, 480.0),
             Self::MicMenu | Self::CameraMenu => (560.0, 244.0),
-            Self::Selection => (480.0, 360.0),
+            Self::Prompt | Self::Selection => (480.0, 360.0),
             Self::Live | Self::Discard => (400.0, 124.0),
         }
     }
@@ -58,6 +60,7 @@ impl Scene {
             Self::MicMenu => "mic-menu",
             Self::CameraMenu => "camera-menu",
             Self::CameraFrame => "camera-frame",
+            Self::Prompt => "prompt",
             Self::Selection => "selection",
             Self::Live => "live",
             Self::Discard => "discard",
@@ -144,6 +147,7 @@ fn fixture(scene: Scene) -> Fixture {
             hud.devices.camera_on = true;
         }
         Scene::Options | Scene::CameraFrame => hud.set_show_shortcuts(false),
+        Scene::Prompt => hud.selection = HudSelection::empty_area(display),
         Scene::Selection => {
             hud.selection.frame = [40.0, 32.0, 400.0, 260.0];
             hud.devices.system_audio = true;
@@ -189,6 +193,9 @@ fn view(host: &Fixture, cx: &mut Cx<Fixture>) -> El {
     let (w, h) = host.scene.size();
     let root = el().size(w, h).fill(p.k.c.layer_01);
     match host.scene {
+        Scene::Prompt => root
+            .child(selection::view(p, host, true))
+            .child(setup_view::view(p, host, [0.0, 0.0], true)),
         Scene::Selection => root.child(selection::view(p, host, true)),
         Scene::Live | Scene::Discard => {
             root.child(live_view::view::<Fixture>(p, &host.hud, &host.live))
@@ -332,6 +339,27 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
                     }
                 }
                 _ => unreachable!(),
+            }
+        }
+        Scene::Prompt => {
+            assert_eq!(get("hud-dim").rect, [0.0, 0.0, 480.0, 360.0]);
+            let pill = get("hud-prompt");
+            let [x, y, w, h] = pill.rect;
+            assert_eq!([x + w / 2.0, y + h / 2.0], [240.0, 180.0]);
+            assert_eq!(pill.radius, h / 2.0);
+            assert_eq!(
+                pill.label.as_deref(),
+                Some(tr("Drag to select an area to record"))
+            );
+            assert!(visible("hud-drag"));
+            for key in [
+                "hud-outline",
+                "hud-readout",
+                "hud-levels",
+                "hud-setup",
+                "hud-record",
+            ] {
+                assert!(find(key).is_none(), "{key}");
             }
         }
         Scene::Selection => {

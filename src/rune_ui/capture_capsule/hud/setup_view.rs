@@ -41,7 +41,9 @@ fn ink_mix(p: Paint, fraction: f32) -> rune::Color {
 }
 
 pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, [x, y]: [f32; 2], reduced: bool) -> El {
-    if host.snapshot().phase != super::contract::HudPhase::Setup {
+    if host.snapshot().phase != super::contract::HudPhase::Setup
+        || host.snapshot().selection.is_empty_area()
+    {
         return el();
     }
     let mut root = el()

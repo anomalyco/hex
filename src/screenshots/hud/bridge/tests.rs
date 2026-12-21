@@ -195,7 +195,8 @@ fn initial_selection_targets_pointer_display_and_window_under_pointer() {
     )
     .unwrap();
     assert_eq!(area_selection.display.id, 1);
-    assert!(area_selection.valid_for(RecordKind::Area));
+    assert!(area_selection.is_empty_area());
+    assert!(!area_selection.valid_for(RecordKind::Area));
 
     let window_selection = initial_selection(
         &screens,

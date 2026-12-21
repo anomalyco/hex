@@ -169,6 +169,15 @@ impl Host {
         let first = !self.shown || prior.is_none_or(|prev| prev.hud.session_id != hud.session_id);
         let moved = first || prior.is_none_or(|prev| prev.hud.selection.display != display);
         let phase = first || prior.is_none_or(|prev| prev.hud.phase != hud.phase);
+        if hud.phase == HudPhase::Setup
+            && prior.is_some_and(|prev| {
+                prev.hud.selection != hud.selection || prev.generation != scene.generation
+            })
+        {
+            self.setup.drag = None;
+            self.setup.released = None;
+            tx.instant();
+        }
         let keys = phase
             || prior.is_none_or(|prev| {
                 prev.hud.confirming_discard != hud.confirming_discard
@@ -419,6 +428,12 @@ impl Host {
         let reduced = self.reduced.get();
         let host_ns = self.host_ns();
         let mut dirty = self.setup.tooltip.poll(tx.clock());
+        if self.setup.expire_release(tx.clock()) {
+            tx.instant();
+            dirty = true;
+        } else if let Some((_, deadline)) = self.setup.released {
+            tx.wake_after(std::time::Duration::from_secs_f64(deadline - tx.clock()));
+        }
         dirty |= live::poll(self, &hud, host_ns, reduced, tx);
         dirty |= self.drawing.expire(host_ns, tx);
         #[cfg(all(target_os = "macos", hex_capture))]
@@ -451,6 +466,9 @@ impl SetupHost for Host {
     }
     fn dispatch(&mut self, action: HudAction, tx: &mut Tx) {
         self.actions(vec![action], tx);
+        if self.busy.is_some() {
+            self.setup.released = None;
+        }
     }
     fn active_menu(&self) -> Option<&Menu> {
         self.menu.as_ref()
@@ -494,7 +512,10 @@ fn on_key(host: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
         // Rune's modal handles Escape and restores the trigger.
         return false;
     }
-    if !matches!(event.key, Key::Escape | Key::Enter) {
+    let select_screen = host.snapshot().selection.is_empty_area()
+        && event.mods == rune::Mods::default()
+        && matches!(&event.key, Key::Text(text) if text == " ");
+    if !select_screen && !matches!(event.key, Key::Escape | Key::Enter) {
         return false;
     }
     if tx.key_repeat() {
@@ -542,6 +563,9 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
         .child(selection::view(p, host, reduced));
     match hud.phase {
         HudPhase::Setup => {
+            if hud.selection.is_empty_area() {
+                return root;
+            }
             let root = if host.setup.crop || host.setup.dragging() {
                 root
             } else {

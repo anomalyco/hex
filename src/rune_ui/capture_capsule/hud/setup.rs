@@ -44,6 +44,9 @@ pub(crate) struct SetupState {
     session: Option<u64>,
     pub(super) crop: bool,
     pub(super) drag: Option<Drag>,
+    // Keep the release frame on screen across intervening meter publications.
+    // The controller replaces the original frame asynchronously.
+    pub(super) released: Option<([f32; 4], f64)>,
     pub(super) fields: [TextEdit; 2],
     /// Call `tooltip.poll(tx.clock())` on wake and redraw when it returns true.
     pub(crate) tooltip: Tooltip,
@@ -66,6 +69,14 @@ impl SetupState {
         if hud.target != RecordKind::Area {
             self.crop = false;
             self.drag = None;
+            self.released = None;
+        }
+        if self
+            .released
+            .is_some_and(|(area, _)| area == hud.selection.frame)
+            || !editable(hud)
+        {
+            self.released = None;
         }
         if hud.phase == HudPhase::Setup {
             for index in 0..2 {
@@ -84,7 +95,7 @@ impl SetupState {
     }
 
     pub(crate) fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.released.is_some()
     }
 
     pub(super) fn target(&mut self, previous: RecordKind, next: RecordKind) -> Option<HudAction> {
@@ -99,7 +110,15 @@ impl SetupState {
 
     pub(super) fn cancel(&mut self) -> bool {
         let dragging = self.drag.take().is_some();
-        std::mem::take(&mut self.crop) || dragging
+        let released = self.released.take().is_some();
+        std::mem::take(&mut self.crop) || dragging || released
+    }
+
+    // A rejected area change may leave the controller's snapshot unchanged.
+    pub(super) fn expire_release(&mut self, now: f64) -> bool {
+        self.released
+            .take_if(|(_, deadline)| now >= *deadline)
+            .is_some()
     }
 }
 
@@ -127,7 +146,18 @@ pub(crate) fn key<S: SetupHost>(host: &mut S, key: &Key, tx: &mut Tx) -> bool {
         return false;
     }
     match key {
-        Key::Escape => host.setup_mut().cancel(),
+        Key::Escape => {
+            tx.instant();
+            host.setup_mut().cancel()
+        }
+        Key::Text(text)
+            if text == " "
+                && host.snapshot().selection.is_empty_area()
+                && !host.setup().dragging() =>
+        {
+            host.dispatch(HudAction::Target(RecordKind::Screen), tx);
+            true
+        }
         Key::Enter if tx.focused().is_none() && host.setup().can_start(host.snapshot()) => {
             host.dispatch(HudAction::Start, tx);
             true

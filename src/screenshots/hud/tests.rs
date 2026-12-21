@@ -134,6 +134,38 @@ fn open_starts_with_visible_tiles_effects_off_and_audio_only_preview() {
 }
 
 #[test]
+fn showing_and_enabling_hidden_shortcuts_applies_to_the_current_take() {
+    let settings = HudSettings {
+        show_shortcuts: false,
+        ..HudSettings::default()
+    };
+    let (mut controller, _) = setup(
+        settings,
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let show_shortcuts = controller.handle_action(HudAction::ShowShortcuts(true), T0);
+    assert!(show_shortcuts.commands.is_empty());
+    assert!(show_shortcuts.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Persist(HudPreference::ShowShortcuts(true))
+    )));
+    assert!(controller.snapshot().unwrap().visibility.show_shortcuts);
+    assert!(!controller.snapshot().unwrap().effects.keys);
+
+    let enable_keys = controller.handle_action(HudAction::Keystrokes(true), T0);
+    assert!(enable_keys.is_empty());
+    let (start, _) = start_recording(&mut controller, T0);
+    let HudCommandBody::Start(spec) = &start.body else {
+        panic!("expected Start body");
+    };
+    assert!(!spec.clicks);
+    assert!(spec.keys);
+}
+
+#[test]
 fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_camera_off() {
     let (mut controller, _) = setup(
         HudSettings::default(),
