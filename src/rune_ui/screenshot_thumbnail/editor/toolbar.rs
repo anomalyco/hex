@@ -11,7 +11,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN, COMMENT as COMMENT_ICON};
 
 use super::marks::Tool;
-use super::style::{HIGHLIGHTERS, Redaction, Style, parse_hex};
+use super::style::{Redaction, Style, parse_hex};
 use super::{Editor, Layout, PAD};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface::{self, CHIP_PX};
@@ -29,10 +29,14 @@ const MAX_POPUP_H: f32 = 280.0;
 const ITEM_HEIGHT: f32 = 26.0;
 const CUSTOM_HEIGHT: f32 = 30.0;
 const SWATCH_WIDTH: f32 = 26.0;
+const HIGHLIGHT_COLS: usize = 5;
+const HIGHLIGHT_MENU_WIDTH: f32 =
+    HIGHLIGHT_COLS as f32 * SWATCH_WIDTH + (HIGHLIGHT_COLS as f32 - 1.0) * GAP + 8.0;
 const GAP: f32 = 4.0;
 const TRIGGER_PX: f32 = 6.0;
 const CHEVRON: f32 = 16.0;
 const TOGGLE_ICON: f32 = 16.0;
+const DISABLED_OPACITY: f32 = 0.38;
 
 #[derive(Default)]
 pub(crate) struct Format {
@@ -40,7 +44,6 @@ pub(crate) struct Format {
     open: Option<Picker>,
     // Window coordinates include any horizontal scrolling of the options row.
     triggers: std::collections::HashMap<Picker, [f32; 4]>,
-    focused_swatch: Option<usize>,
     hex: TextEdit,
 }
 
@@ -50,13 +53,17 @@ impl Format {
         self.paint.set(Some(paint));
     }
 
-    fn paint(&self) -> Paint {
+    pub(super) fn paint(&self) -> Paint {
         self.paint.get().unwrap_or_else(|| Paint::new(false, 1.0))
     }
 }
 
 fn item_key(index: usize) -> String {
     format!("annotation-choice-{index}")
+}
+
+fn picker_disabled(tool: Tool, style: Style, picker: Picker) -> bool {
+    tool == Tool::Box && style.filled && picker == Picker::Width
 }
 
 impl Editor {
@@ -70,14 +77,21 @@ impl Editor {
             self.close_format();
             return;
         }
+        let style = self.active_style();
+        if picker_disabled(self.active_tool(), style, picker) {
+            return;
+        }
         self.close_note(true);
         self.send = None;
-        let style = self.active_style();
         if picker == Picker::Color {
             self.format.hex = TextEdit::new(picker::hex(style.color));
         }
         self.format.open = Some(picker);
-        let index = picker.choices(style).iter().position(|v| *v == style);
+        let tool = self.active_tool();
+        let index = picker
+            .choices_for(tool, style)
+            .iter()
+            .position(|v| *v == style);
         if let Some(index) = index {
             tx.focus_when_shown(item_key(index), tx.by_keys());
             tx.scroll_into_view(item_key(index));
@@ -113,8 +127,11 @@ impl Editor {
         let Some(picker) = self.format.open else {
             return false;
         };
+        let tool = self.active_tool();
+        let style = self.active_style();
         if crop_options(self)
-            || !picker::controls(self.active_tool(), self.active_style()).contains(&picker)
+            || picker_disabled(tool, style, picker)
+            || !picker::controls(tool, style).contains(&picker)
         {
             self.close_format();
             return false;
@@ -129,8 +146,8 @@ impl Editor {
             // The native editor handles insertion, selection and clipboard commands.
             return true;
         }
-        let style = self.active_style();
-        let items = picker.choices(style);
+        let highlight = tool == Tool::Highlight && picker == Picker::Color;
+        let items = picker.choices_for(tool, style);
         let count = items.len();
         let total = if picker == Picker::Color {
             count + 1 + usize::from(parse_hex(&self.format.hex.text).is_some())
@@ -155,11 +172,18 @@ impl Editor {
             }
             return true;
         }
+        let step = if highlight {
+            HIGHLIGHT_COLS.min(count.max(1))
+        } else {
+            1
+        };
         let next = match &key.key {
             Key::Tab if key.mods.shift => (i + total - 1) % total,
             Key::Tab => (i + 1) % total,
-            Key::Up => (i + count - 1) % count,
-            Key::Down => (i + 1) % count,
+            Key::Left if highlight => (i + count - 1) % count,
+            Key::Right if highlight => (i + 1) % count,
+            Key::Up => (i + count - step) % count,
+            Key::Down => (i + step) % count,
             Key::Home => 0,
             Key::End => count - 1,
             _ => return true,
@@ -190,12 +214,6 @@ fn button(p: Paint, key: &str, name: &str) -> El {
         .center()
 }
 
-fn swatch_width(width: f32) -> f32 {
-    ((width - picker::OPACITY_WIDTH - GAP) / HIGHLIGHTERS.len() as f32)
-        .floor()
-        .clamp(22.0, SWATCH_WIDTH)
-}
-
 fn crop_options(s: &Editor) -> bool {
     s.v11() && s.tool == Tool::Crop
 }
@@ -210,21 +228,15 @@ fn crop_options_width() -> f32 {
 
 fn trigger_extent(tool: Tool, style: Style, p: Paint) -> f32 {
     let controls = picker::controls(tool, style);
-    let swatches = if tool == Tool::Highlight {
-        SWATCH_WIDTH * HIGHLIGHTERS.len() as f32 + GAP
-    } else {
-        0.0
-    };
     let toggle = if matches!(tool, Tool::Arrow | Tool::Box) {
         GAP + ITEM_HEIGHT
     } else {
         0.0
     };
-    swatches
-        + controls
-            .iter()
-            .map(|picker| picker.width(style, p))
-            .sum::<f32>()
+    controls
+        .iter()
+        .map(|picker| picker.width(style, p))
+        .sum::<f32>()
         + controls.len().saturating_sub(1) as f32 * GAP
         + toggle
 }
@@ -233,21 +245,13 @@ fn trigger_extent(tool: Tool, style: Style, p: Paint) -> f32 {
 fn triggers(
     tool: Tool,
     style: Style,
-    width: f32,
+    _width: f32,
     p: Paint,
 ) -> impl Iterator<Item = (Picker, f32, f32)> {
-    let start = if tool == Tool::Highlight {
-        swatch_width(width) * HIGHLIGHTERS.len() as f32 + GAP
-    } else {
-        0.0
-    };
     picker::controls(tool, style)
         .iter()
-        .scan(start, move |x, &picker| {
-            let mut w = picker.width(style, p);
-            if picker == Picker::Text {
-                w = (w - (trigger_extent(tool, style, p) - width).max(0.0)).max(w.min(80.0));
-            }
+        .scan(0.0, move |x, &picker| {
+            let w = picker.width(style, p);
             let bounds = (picker, *x, w);
             *x += w + GAP;
             Some(bounds)
@@ -362,62 +366,53 @@ fn crop_done(p: Paint, s: &Editor) -> El {
         .key(CROP_DONE)
 }
 
-fn highlighters(p: Paint, style: Style, focused: Option<usize>, width: f32) -> El {
-    let mut group = row()
-        .key("highlighters")
-        .role("radiogroup")
-        .label(tr("Highlight"));
-    for (i, (name, color)) in HIGHLIGHTERS.into_iter().enumerate() {
-        let selected = color == style.color;
-        group = group.child(
-            button(p, &format!("highlighter-{i}"), tr(name))
-                .role("radio")
-                .checked(selected)
-                .size(width, ITEM_HEIGHT)
-                .help(tr(name))
-                .help_above()
-                .help_delay(0.8)
-                .help_open(focused == Some(i))
-                .on_focus_change(move |s: &mut Editor, on, tx| {
-                    if on || s.format.focused_swatch == Some(i) {
-                        s.format.focused_swatch = (on && tx.focus_visible()).then_some(i);
-                    }
-                })
-                .child(preview::swatch(p, color, selected, width).a11y_hidden())
-                .on_key(move |s: &mut Editor, key, tx| {
-                    let count = HIGHLIGHTERS.len();
-                    let next = match key.key {
-                        Key::Left | Key::Up => (i + count - 1) % count,
-                        Key::Right | Key::Down => (i + 1) % count,
-                        Key::Home => 0,
-                        Key::End => count - 1,
-                        _ => return false,
-                    };
-                    s.set_style(Style {
-                        color: HIGHLIGHTERS[next].1,
-                        ..s.active_style()
-                    });
-                    tx.focus(format!("highlighter-{next}"), true);
-                    true
-                })
-                .on_press(move |s: &mut Editor| {
-                    s.close_format();
-                    s.set_style(Style {
-                        color,
-                        ..s.active_style()
-                    });
-                }),
-        );
-    }
-    group
+pub(super) fn has_options(s: &Editor) -> bool {
+    s.v11() && (crop_options(s) || !picker::controls(s.active_tool(), s.active_style()).is_empty())
 }
 
-pub(super) fn has_options(s: &Editor) -> bool {
-    crop_options(s) || !picker::controls(s.active_tool(), s.active_style()).is_empty()
+fn content_width(tool: Tool, style: Style, p: Paint) -> f32 {
+    if tool == Tool::Crop {
+        return crop_options_width();
+    }
+    let controls = picker::controls(tool, style);
+    if controls.is_empty() {
+        return 0.0;
+    }
+    let width = trigger_extent(tool, style, p);
+    let slider = controls.iter().find(|picker| picker.has_slider(style));
+    width
+        + slider.map_or(0.0, |picker| {
+            GAP + slider::ideal_width(p, *picker == Picker::Spotlight)
+        })
+}
+
+/// The widest options strip across every tool and style, so the top bar can
+/// reserve a tool-invariant budget and keep right-side actions from moving.
+pub(super) fn max_options_width(p: Paint) -> f32 {
+    let default = Style::default();
+    let text = Style::text();
+    let backed = Style {
+        text: super::style::TextStyle::Pill,
+        ..text
+    };
+    let redacted = Style {
+        redaction: Redaction::Pixelate,
+        ..default
+    };
+    let mut max = crop_options_width();
+    for tool in Tool::ALL {
+        max = max.max(content_width(tool, default, p));
+        max = max.max(content_width(tool, text, p));
+        max = max.max(content_width(tool, backed, p));
+    }
+    max.max(content_width(Tool::Redact, redacted, p))
 }
 
 /// Content only. The parent supplies the divider and clearance from the tools.
 pub(super) fn options_width(s: &Editor) -> f32 {
+    if !s.v11() {
+        return 0.0;
+    }
     if crop_options(s) {
         return crop_options_width();
     }
@@ -425,16 +420,7 @@ pub(super) fn options_width(s: &Editor) -> f32 {
         return 0.0;
     }
     let p = s.format.paint();
-    let tool = s.active_tool();
-    let style = s.active_style();
-    let width = trigger_extent(tool, style, p);
-    let slider = picker::controls(tool, style)
-        .iter()
-        .find(|picker| picker.has_slider(style));
-    width
-        + slider.map_or(0.0, |picker| {
-            GAP + slider::ideal_width(p, *picker == Picker::Spotlight)
-        })
+    content_width(s.active_tool(), s.active_style(), p)
 }
 
 pub(super) fn options(s: &Editor, l: &Layout) -> El {
@@ -451,18 +437,11 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
     }
     let tool = s.active_tool();
     let style = s.active_style();
-    if tool == Tool::Highlight {
-        bar = bar.child(highlighters(
-            p,
-            style,
-            s.format.focused_swatch,
-            swatch_width(width),
-        ));
-    }
     for (picker, offset, w) in triggers(tool, style, width, p) {
         let title = picker.title();
-        let label = picker.label(style);
+        let label = picker.label_for(tool, style);
         let open = s.format.open == Some(picker);
+        let disabled = picker_disabled(tool, style, picker);
         let mut trigger = button(p, picker.key(), title)
             .size(w, ITEM_HEIGHT)
             .on_layout_tx(move |s: &mut Editor, rect, tx| {
@@ -471,12 +450,15 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
                     tx.live_only();
                 }
             })
-            .press_on_down()
+            .focusable(!disabled)
             .expanded(open)
             .a11y_value(label.clone())
             .help(format!("{title}: {label}"))
             .gap(GAP)
             .fill(if open { p.selection() } else { p.k.c.layer_02 });
+        if !disabled {
+            trigger = trigger.press_on_down();
+        }
         if picker.has_label() {
             trigger = trigger.px(TRIGGER_PX);
         }
@@ -491,13 +473,16 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
             trigger = trigger.child(
                 text(label)
                     .key(format!("{}-name", picker.key()))
-                    .font(p.meta())
+                    .font(p.tabular(p.meta()))
                     .color(p.text())
                     .shrink()
                     .min_w(0.0)
                     .truncate()
                     .a11y_hidden(),
             );
+        }
+        if disabled {
+            trigger = trigger.disabled(true).layer_opacity(DISABLED_OPACITY);
         }
         bar = bar.child(
             trigger
@@ -507,7 +492,11 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
                         .color(p.muted())
                         .a11y_hidden(),
                 )
-                .on_press(move |s: &mut Editor, tx: &mut Tx| s.toggle_picker(picker, tx)),
+                .on_press(move |s: &mut Editor, tx: &mut Tx| {
+                    if !disabled {
+                        s.toggle_picker(picker, tx);
+                    }
+                }),
         );
         if picker.has_slider(style) {
             let available = width - offset - w - GAP;
@@ -593,6 +582,31 @@ fn placement(
     }
 }
 
+fn highlight_grid(p: Paint, tool: Tool, picker: Picker, style: Style, items: &[Style]) -> El {
+    let mut grid = col().gap(GAP);
+    let mut line = row().gap(GAP);
+    for (i, &value) in items.iter().enumerate() {
+        let active = value == style;
+        let name = picker.label_for(tool, value);
+        let swatch = button(p, &item_key(i), &name)
+            .role("radio")
+            .checked(active)
+            .size(SWATCH_WIDTH, ITEM_HEIGHT)
+            .help(name.clone())
+            .child(preview::swatch(p, value.color, active, SWATCH_WIDTH).a11y_hidden())
+            .on_press(move |s: &mut Editor, tx: &mut Tx| {
+                s.set_style(value);
+                s.dismiss_picker(picker, tx);
+            });
+        line = line.child(swatch);
+        if (i + 1) % HIGHLIGHT_COLS == 0 || i + 1 == items.len() {
+            grid = grid.child(line);
+            line = row().gap(GAP);
+        }
+    }
+    grid
+}
+
 pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     if crop_options(s) {
         return None;
@@ -612,17 +626,27 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         .triggers
         .get(&picker)
         .map_or(x + offset, |rect| rect[0] - panel_x);
+    let highlight = tool == Tool::Highlight && picker == Picker::Color;
     // A menu can extend past either end of its group, including a lone mask trigger.
-    let menu_width = MENU_WIDTH.min((panel_width - 2.0 * PAD).max(8.0));
+    let wanted_width = if highlight {
+        HIGHLIGHT_MENU_WIDTH
+    } else {
+        MENU_WIDTH
+    };
+    let menu_width = wanted_width.min((panel_width - 2.0 * PAD).max(8.0));
     let inner = menu_width - 8.0;
     let left = anchor.clamp(PAD, (panel_width - PAD - menu_width).max(PAD));
-    let items = picker.choices(style);
+    let items = picker.choices_for(tool, style);
     let extra = if picker == Picker::Color {
         CUSTOM_HEIGHT
     } else {
         0.0
     };
-    let total_h: f32 = items.iter().map(|&value| row_height(picker, value)).sum();
+    let total_h: f32 = if highlight {
+        2.0 * ITEM_HEIGHT + GAP
+    } else {
+        items.iter().map(|&value| row_height(picker, value)).sum()
+    };
     let [_, sh] = s.popup_bounds(l);
     let (top, h) = placement(sh, panel_y, y, height, total_h, extra);
     let mut list = col()
@@ -633,56 +657,52 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     if h < total_h {
         list = list.scroll(ScrollSpec::default());
     }
-    let label_font = if matches!(picker, Picker::Font | Picker::Width) {
-        p.tabular(p.meta())
+    if highlight {
+        list = list.child(highlight_grid(p, tool, picker, style, &items));
     } else {
-        p.meta()
-    };
-    for (i, value) in items.into_iter().enumerate() {
-        let active = value == style;
-        let name = picker.label(value);
-        let row_h = row_height(picker, value);
-        let sample = if picker == Picker::Text {
-            row()
-                .size(preview::TEXT_TILE_BACKED_W, preview::TEXT_TILE_H)
-                .center()
-                .child(preview::sample(p, picker, value))
+        let label_font = if matches!(picker, Picker::Font | Picker::Width) {
+            p.tabular(p.meta())
         } else {
-            preview::sample(p, picker, value)
+            p.meta()
         };
-        let mut item = button(p, &item_key(i), &name)
-            .role("radio")
-            .checked(active)
-            .size(inner, row_h)
-            .justify_between()
-            .px(TRIGGER_PX)
-            .child(
-                row()
-                    .center_y()
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(GAP)
-                    .child(sample)
-                    .child(
-                        text(name)
-                            .font(label_font)
-                            .color(p.text())
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .a11y_hidden(),
-            )
-            .on_press(move |s: &mut Editor, tx: &mut Tx| {
-                s.set_style(value);
-                s.dismiss_picker(picker, tx);
-            });
-        if active {
-            item = item
-                .fill(p.selection())
-                .child(rune::icon(&CHECK, 16.0).color(p.text()).a11y_hidden());
+        for (i, value) in items.into_iter().enumerate() {
+            let active = value == style;
+            let name = picker.label_for(tool, value);
+            let row_h = row_height(picker, value);
+            let mut item = button(p, &item_key(i), &name)
+                .role("radio")
+                .checked(active)
+                .size(inner, row_h)
+                .justify_between()
+                .px(TRIGGER_PX)
+                .child(
+                    row()
+                        .center_y()
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(GAP)
+                        .child(preview::sample(p, picker, value))
+                        .child(
+                            text(name)
+                                .font(label_font)
+                                .color(p.text())
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut Editor, tx: &mut Tx| {
+                    s.set_style(value);
+                    s.dismiss_picker(picker, tx);
+                });
+            if active {
+                item = item
+                    .fill(p.selection())
+                    .child(rune::icon(&CHECK, 16.0).color(p.text()).a11y_hidden());
+            }
+            list = list.child(item);
         }
-        list = list.child(item);
     }
     // Mount as a panel sibling of the scrolling toolbar and the draggable canvas.
     // The raised surface handles the gaps around rows as well as the rows themselves.
@@ -740,14 +760,8 @@ mod tests {
         let p = s.format.paint();
         let default = Style::default();
         let text_default = Style::text();
-        let box_outlined = Picker::Shape.width(default, p)
-            + GAP
-            + Picker::Color.width(default, p)
-            + GAP
-            + Picker::Width.width(default, p)
-            + GAP
-            + ITEM_HEIGHT;
         let pen = Picker::Color.width(default, p) + GAP + Picker::Width.width(default, p);
+        let boxed = pen + GAP + Picker::Shape.width(default, p) + GAP + ITEM_HEIGHT;
         let text_standard = Picker::Color.width(text_default, p)
             + GAP
             + Picker::Font.width(text_default, p)
@@ -756,9 +770,12 @@ mod tests {
         for (tool, expected) in [
             (Tool::Crop, crop_options_width()),
             (Tool::Select, 0.0),
-            (Tool::Highlight, 316.0),
+            (
+                Tool::Highlight,
+                Picker::Color.width(default, p) + GAP + Picker::Opacity.width(default, p),
+            ),
             (Tool::Redact, Picker::Mask.width(default, p)),
-            (Tool::Box, box_outlined),
+            (Tool::Box, boxed),
             (Tool::Pen, pen),
             (Tool::Arrow, pen + GAP + ITEM_HEIGHT),
             (Tool::Text, text_standard),
@@ -773,13 +790,7 @@ mod tests {
         };
         s.pick(Tool::Box);
         s.set_style(filled);
-        let box_filled = Picker::Shape.width(filled, p)
-            + GAP
-            + Picker::Color.width(filled, p)
-            + GAP
-            + ITEM_HEIGHT;
-        assert_eq!(options_width(&s), box_filled);
-        assert!(box_filled < box_outlined);
+        assert_eq!(options_width(&s), boxed, "filled box keeps Width in place");
 
         let pill = Style {
             text: TextStyle::Pill,
@@ -805,6 +816,30 @@ mod tests {
     }
 
     #[test]
+    fn max_options_width_bounds_every_tool_and_style() {
+        let p = Paint::new(false, 1.0);
+        let max = max_options_width(p);
+        let default = Style::default();
+        let text = Style::text();
+        let backed = Style {
+            text: TextStyle::Pill,
+            ..text
+        };
+        let redacted = Style {
+            redaction: Redaction::Smooth,
+            ..default
+        };
+        for tool in Tool::ALL {
+            for style in [default, text, backed, redacted] {
+                assert!(
+                    content_width(tool, style, p) <= max,
+                    "{tool:?} {style:?} exceeds {max}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn formatting_dismisses_send_without_committing_the_text_draft() {
         let mut editor = Editor::default();
         editor.start_text([12.0, 16.0], None);
@@ -823,6 +858,26 @@ mod tests {
         editor.toggle_picker(Picker::Color, &mut tx);
         assert!(editor.format.open.is_none());
         assert_eq!(editor.typing, draft);
+    }
+
+    #[test]
+    fn filled_box_cannot_open_width_picker() {
+        let mut s = Editor::still(super::super::tests::shot([64, 64], 1.0), [1024.0, 768.0]);
+        s.pick(Tool::Box);
+        s.set_style(Style {
+            filled: true,
+            ..Style::default()
+        });
+        let mut tx = Tx::default();
+        s.toggle_picker(Picker::Width, &mut tx);
+        assert!(s.format.open.is_none());
+        s.format.open = Some(Picker::Width);
+        let escape = KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::NONE,
+        };
+        s.format_key(&escape, &mut tx);
+        assert!(s.format.open.is_none(), "guard closes stale Width popup");
     }
 
     #[test]
@@ -860,25 +915,22 @@ mod tests {
                 Tool::Redact,
             ] {
                 for (_, x, w) in triggers(tool, label, inner, p) {
-                    let slider = if matches!(tool, Tool::Spotlight | Tool::Redact) {
-                        GAP + 112.0
-                    } else {
-                        0.0
-                    };
-                    assert!(x + w + slider <= inner, "{tool:?} at {inner}");
+                    assert!(x + w <= inner, "{tool:?} at {inner}");
                 }
             }
         }
         let default = Style::default();
-        let width_w = Picker::Width.width(default, p);
         let arrow: Vec<_> = triggers(Tool::Arrow, default, 400.0, p).collect();
         assert_eq!(
             arrow,
-            [(Picker::Color, 0.0, 44.0), (Picker::Width, 48.0, width_w)]
+            [
+                (Picker::Color, 0.0, 44.0),
+                (Picker::Width, 48.0, Picker::Width.width(default, p))
+            ]
         );
         assert_eq!(
             trigger_extent(Tool::Arrow, default, p),
-            44.0 + GAP + width_w + GAP + ITEM_HEIGHT
+            44.0 + GAP + Picker::Width.width(default, p) + GAP + ITEM_HEIGHT
         );
     }
 

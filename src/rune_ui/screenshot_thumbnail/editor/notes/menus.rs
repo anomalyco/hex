@@ -3,6 +3,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons::TRASH;
 
 use super::super::style::Redaction;
+use super::super::topbar;
 use super::{Editor, Layout, METRICS, MORE, Mark, Paint, Popup, Tool, surface};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::meetings::MORE_ICON;
@@ -52,10 +53,47 @@ fn can_delete(s: &Editor) -> bool {
         && s.image_drag.is_none()
 }
 
-const ACTIONS: [&str; 3] = ["marks", "delete-mark", "shortcuts"];
+fn can_clear(s: &Editor) -> bool {
+    !(s.marks.is_empty() || s.gesture.is_some() || s.image_drag.is_some())
+}
+
+fn menu_actions(s: &Editor, l: &Layout) -> Vec<&'static str> {
+    let mut actions = Vec::new();
+    if !l.show_history {
+        actions.push("undo");
+        actions.push("redo");
+    }
+    if topbar::narrate(s) && !l.show_narrate {
+        actions.push("narrate");
+    }
+    actions.extend(["marks", "delete-mark", "clear-marks", "shortcuts"]);
+    actions
+}
+
+fn action_enabled(s: &Editor, action: &str) -> bool {
+    match action {
+        "undo" => topbar::can_undo(s),
+        "redo" => topbar::can_redo(s),
+        "delete-mark" => can_delete(s),
+        "clear-marks" => can_clear(s),
+        _ => true,
+    }
+}
 
 fn activate(s: &mut Editor, action: &str, tx: &mut Tx) {
     match action {
+        "undo" => {
+            topbar::apply_history(s, false);
+            tx.focus(MORE, tx.by_keys());
+        }
+        "redo" => {
+            topbar::apply_history(s, true);
+            tx.focus(MORE, tx.by_keys());
+        }
+        "narrate" => {
+            s.close_note(false);
+            s.annotate(tx);
+        }
         "marks" => {
             s.toggle_notes_panel(Popup::Marks);
             if let Some(i) = s.marks.len().checked_sub(1) {
@@ -70,80 +108,122 @@ fn activate(s: &mut Editor, action: &str, tx: &mut Tx) {
                 tx.focus(MORE, tx.by_keys());
             }
         }
+        "clear-marks" if can_clear(s) => {
+            s.close_note(false);
+            s.send = None;
+            s.finish_fields();
+            s.clear_marks();
+            tx.focus(MORE, tx.by_keys());
+        }
         "shortcuts" => s.toggle_help(),
         _ => {}
     }
 }
 
 pub(super) fn navigate(s: &Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
-    let current = ACTIONS.iter().position(|name| tx.focus_within(name));
+    let l = s.layout();
+    let actions = menu_actions(s, &l);
+    let current = actions.iter().position(|name| tx.focus_within(name));
     let delta = match key.key {
-        Key::Up => ACTIONS.len() - 1,
+        Key::Up => actions.len() - 1,
         Key::Down => 1,
         _ => return false,
     };
     let mut i = current.unwrap_or(if key.key == Key::Up {
         0
     } else {
-        ACTIONS.len() - 1
+        actions.len() - 1
     });
-    loop {
-        i = (i + delta) % ACTIONS.len();
-        if ACTIONS[i] != "delete-mark" || can_delete(s) {
-            tx.focus(ACTIONS[i], true);
-            tx.scroll_into_view(ACTIONS[i]);
+    for _ in 0..actions.len() {
+        i = (i + delta) % actions.len();
+        if action_enabled(s, actions[i]) {
+            tx.focus(actions[i], true);
+            tx.scroll_into_view(actions[i]);
             return true;
         }
     }
+    false
 }
 
 pub(super) fn actions(p: Paint, s: &Editor, l: &Layout) -> El {
-    let labels = [
-        tr_fill("Marks ({})", &s.marks.len().to_string()),
-        tr("Delete").to_owned(),
-        tr("Shortcuts").to_owned(),
-    ];
+    let actions = menu_actions(s, l);
+    let count = actions.len();
+    let mac = cfg!(target_os = "macos");
     let mut list = col().key("markup-menu-scroll");
-    for (key, label) in ACTIONS.into_iter().zip(labels) {
+    for key in actions {
+        let (label, trailing) = match key {
+            "undo" => (
+                tr("Undo").to_owned(),
+                (if mac { "⌘Z" } else { "Ctrl+Z" }).to_owned(),
+            ),
+            "redo" => (
+                tr("Redo").to_owned(),
+                (if mac { "⇧⌘Z" } else { "Ctrl+Shift+Z" }).to_owned(),
+            ),
+            "narrate" => (tr("Narrate").to_owned(), String::new()),
+            "marks" => (
+                tr_fill("Marks ({})", &s.marks.len().to_string()),
+                "›".to_owned(),
+            ),
+            "delete-mark" => (tr("Delete").to_owned(), "⌫".to_owned()),
+            "clear-marks" => (tr("Clear").to_owned(), String::new()),
+            _ => (tr("Shortcuts").to_owned(), "?".to_owned()),
+        };
+        let shown = trailing.clone();
         let mut button = Button::new(label.clone())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .press_on_return(true)
             .label_with(move |font, ink| {
-                let glyph = match key {
-                    "marks" => "›",
-                    "delete-mark" => "⌫",
-                    _ => "?",
-                };
-                row()
-                    .center_y()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .child(
-                        text(label)
-                            .font(font)
-                            .color(ink)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .single_line()
-                            .truncate(),
-                    )
-                    .child(text(glyph).font(font).color(ink))
+                let mut line = row().center_y().grow(1.0).min_w(0.0).gap(8.0).child(
+                    text(label)
+                        .font(font)
+                        .color(ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .single_line()
+                        .truncate(),
+                );
+                if !shown.is_empty() {
+                    line = line.child(text(shown).font(font).color(ink).single_line());
+                }
+                line
             })
             .on_press(move |s: &mut Editor, tx: &mut Tx| activate(s, key, tx));
-        if key == "delete-mark" {
-            button = button
-                .disabled(!can_delete(s))
-                .help(tr("Delete selected mark"))
-                .shortcut("Backspace");
-        } else if key == "shortcuts" {
-            button = button.shortcut("?");
+        match key {
+            "undo" => {
+                button = button.disabled(!topbar::can_undo(s)).shortcut(if mac {
+                    "⌘Z"
+                } else {
+                    "Ctrl+Z"
+                });
+            }
+            "redo" => {
+                button = button.disabled(!topbar::can_redo(s)).shortcut(if mac {
+                    "⇧⌘Z"
+                } else {
+                    "Ctrl+Shift+Z"
+                });
+            }
+            "narrate" => {}
+            "delete-mark" => {
+                button = button
+                    .disabled(!can_delete(s))
+                    .help(tr("Delete selected mark"))
+                    .shortcut("Backspace");
+            }
+            "clear-marks" => {
+                button = button.disabled(!can_clear(s));
+            }
+            "shortcuts" => {
+                button = button.shortcut("?");
+            }
+            _ => {}
         }
         list = list.child(button.build(p.k).key(key).h(METRICS.row_h_compact).w_full());
     }
     let shell = surface(p, "markup-menu", tr("More"), Popup::More);
-    popup(s, l, shell, ACTIONS.len(), list)
+    popup(s, l, shell, count, list)
 }
 
 fn mark_label(i: usize, mark: &Mark) -> String {

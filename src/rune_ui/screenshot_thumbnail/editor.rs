@@ -264,8 +264,9 @@ pub(crate) struct Layout {
     bar_right: f32,
     crop_pad: f32,
     actions: Rect,
-    history_above: bool,
-    extras_above: bool,
+    show_history: bool,
+    show_narrate: bool,
+    compact_copy: bool,
     options: [f32; 4],
     /// Visible portion of the shot inside the panel.
     image: [f32; 4],
@@ -1650,8 +1651,9 @@ mod integration_tests {
             assert_eq!(l.bar_right, rows.right);
             assert_eq!(l.options, rows.options);
             assert_eq!(l.actions, rows.actions);
-            assert_eq!(l.history_above, rows.history_above);
-            assert_eq!(l.extras_above, rows.extras_above);
+            assert_eq!(l.show_history, rows.show_history);
+            assert_eq!(l.show_narrate, rows.show_narrate);
+            assert_eq!(l.compact_copy, rows.compact_copy);
             assert_eq!(l.options[2], options_w);
             assert_eq!(l.options[3], OPTIONS_H);
             assert_eq!(l.image[1], PAD + l.bar_h + GAP);
@@ -1683,7 +1685,7 @@ mod integration_tests {
             }
             if l.options[2] == 0.0 {
                 assert_eq!(l.options[3], 0.0);
-                assert_eq!(l.actions[0], PAD + topbar::TOOLS_W);
+                assert_eq!(l.actions[0], l.options[0]);
             } else {
                 assert_eq!(l.actions[0], l.options[0] + l.options[2]);
             }
@@ -1691,22 +1693,18 @@ mod integration_tests {
     }
 
     #[test]
-    fn highlight_wraps_actions_before_options_and_shares_the_last_row_at_minimum_width() {
+    fn highlight_stays_single_row_and_overflows_actions_at_minimum_width() {
         for width in [MIN_W, 680.0] {
             let mut s = Editor::still(shot([120, 80], 1.0), [width, 640.0]);
             s.pick(Tool::Highlight);
             let l = s.layout();
-            assert_eq!(l.bar_h, 2.0 * TOOLS_H);
+            assert_eq!(l.bar_h, TOOLS_H, "strictly one row at {width}");
+            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.options[1], PAD + (TOOLS_H - OPTIONS_H) * 0.5);
+            assert!(l.options[0] > l.bar_left + topbar::TOOLS_W);
             assert_eq!(l.options[2], toolbar::options_width(&s));
-            assert_eq!(l.actions[1], PAD + TOOLS_H);
-            if width == MIN_W {
-                assert_eq!(l.options[0], PAD);
-                assert_eq!(l.options[1] + OPTIONS_H * 0.5, l.actions[1] + TOOLS_H * 0.5);
-                assert_eq!(l.actions[0], PAD + l.options[2]);
-            } else {
-                assert!(l.options[0] > PAD + topbar::TOOLS_W);
-                assert!(l.options[1] + OPTIONS_H <= l.actions[1]);
-            }
+            assert_eq!(l.actions[0], l.options[0] + l.options[2]);
+            assert!(l.compact_copy && !l.show_history, "narrow right-side tier");
         }
     }
 
