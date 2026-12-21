@@ -643,7 +643,8 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         0.0
     };
     let total_h: f32 = if highlight {
-        2.0 * ITEM_HEIGHT + GAP
+        let rows = items.len().div_ceil(HIGHLIGHT_COLS).max(1) as f32;
+        rows * ITEM_HEIGHT + (rows - 1.0) * GAP
     } else {
         items.iter().map(|&value| row_height(picker, value)).sum()
     };
