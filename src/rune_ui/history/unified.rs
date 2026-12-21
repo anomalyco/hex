@@ -10,7 +10,6 @@ use crate::rune_ui::{
     captures::{self, Listed},
 };
 use rune::el;
-use rune_kit::{Menu as KitMenu, MenuItem, Placement};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -28,21 +27,48 @@ pub(in crate::rune_ui) enum Filter {
     Annotations,
     Screenshots,
     Recordings,
-    Captures,
 }
 impl Filter {
+    fn key(self) -> &'static str {
+        match self {
+            Self::All => "history-tab-all",
+            Self::Dictations => "history-tab-dictations",
+            Self::Annotations => "history-tab-annotations",
+            Self::Screenshots => "history-tab-screenshots",
+            Self::Recordings => "history-tab-recordings",
+        }
+    }
     fn label(self) -> &'static str {
         match self {
-            Self::All => tr("All types"),
+            Self::All => tr("All"),
             Self::Dictations => tr("Dictations"),
             Self::Annotations => tr("Annotations"),
             Self::Screenshots => tr("Screenshots"),
-            Self::Recordings => tr("Screen recordings"),
-            Self::Captures => tr("Captures"),
+            Self::Recordings => tr("Recordings"),
         }
     }
     fn accepts(self, kind: Self) -> bool {
-        self == Self::All || self == kind || (self == Self::Captures && kind != Self::Dictations)
+        self == Self::All || self == kind
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    all: usize,
+    dictations: usize,
+    screenshots: usize,
+    recordings: usize,
+    annotations: usize,
+}
+impl Counts {
+    fn get(self, kind: Filter) -> usize {
+        match kind {
+            Filter::All => self.all,
+            Filter::Dictations => self.dictations,
+            Filter::Screenshots => self.screenshots,
+            Filter::Recordings => self.recordings,
+            Filter::Annotations => self.annotations,
+        }
     }
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -155,6 +181,7 @@ fn capture_rows_cached(
 
 #[cfg(test)]
 mod proof;
+mod rail;
 
 #[derive(Default)]
 pub(in crate::rune_ui) struct Pane {
@@ -196,7 +223,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     }
     let settings = &ui.settings.capture;
     let sources = Sources {
-        library: ui.settings.labs.screenshots,
+        library: ui.settings.labs.screenshots || ui.settings.screen_recording_on(),
         annotate: settings.enabled,
         roots: settings.annotation_roots(),
         days: settings.bundle_days,
@@ -276,46 +303,6 @@ pub(crate) fn show_all(ui: &mut Ui) {
     filter(ui, Filter::All);
     ui.history.search = TextEdit::default();
     ui.history.reload(ui.settings.labs.history_stats);
-}
-fn types(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let current = ui.history.unified.filter;
-    let menu = Menu::Pick("history-type");
-    let open = ui.open == Some(menu);
-    let trigger = Select::new::<&str>("history-type", &[])
-        .appearance(SelectAppearance::Inline)
-        .current(Some(current.label()))
-        .open(open)
-        .on_toggle(move |ui: &mut Ui| ui.open = (ui.open != Some(menu)).then_some(menu))
-        .trigger(p.k)
-        .label(tr("Type"))
-        .a11y_value(current.label());
-    let mut menu = KitMenu::new("history-types")
-        .trigger(trigger)
-        .placement(Placement::BottomEnd)
-        .open(open)
-        .on_close(|ui: &mut Ui| ui.open = None);
-    for f in [
-        Filter::All,
-        Filter::Dictations,
-        Filter::Annotations,
-        Filter::Screenshots,
-        Filter::Recordings,
-    ] {
-        if matches!(f, Filter::Screenshots | Filter::Recordings) && !ui.settings.labs.screenshots {
-            continue;
-        }
-        if f == Filter::Annotations
-            && !(ui.settings.capture.enabled || ui.settings.labs.screenshots)
-        {
-            continue;
-        }
-        menu = menu.item(
-            MenuItem::new(f.label())
-                .checked(current == f)
-                .on_select(move |ui: &mut Ui| filter(ui, f)),
-        );
-    }
-    menu.build(p.k, layer)
 }
 
 #[derive(Clone, Copy)]
@@ -423,7 +410,7 @@ fn empty(ui: &Ui, p: Paint) -> El {
     }
 }
 
-fn rows<'a>(ui: &'a Ui) -> Vec<Entry<'a>> {
+fn rows_with_counts<'a>(ui: &'a Ui) -> (Vec<Entry<'a>>, Counts) {
     let query: Vec<_> = ui
         .history
         .search
@@ -431,19 +418,45 @@ fn rows<'a>(ui: &'a Ui) -> Vec<Entry<'a>> {
         .split_whitespace()
         .map(str::to_lowercase)
         .collect();
-    let mut rows = ui
+    let mut counts = Counts {
+        dictations: ui.history.entries.len(),
+        ..Default::default()
+    };
+    let active = ui.history.unified.filter;
+    let mut matched: Vec<_> = ui
         .history
         .entries
         .iter()
         .map(Entry::Words)
-        .chain(ui.captures.entries.iter().map(Entry::File))
-        .filter(|r| ui.history.unified.filter.accepts(r.kind()) && r.matches(&query))
-        .collect::<Vec<_>>();
-    rows.sort_by_cached_key(|e| {
+        .filter(|r| active.accepts(r.kind()))
+        .collect();
+    for entry in &ui.captures.entries {
+        let row = Entry::File(entry);
+        if !row.matches(&query) {
+            continue;
+        }
+        let kind = row.kind();
+        match kind {
+            Filter::Screenshots => counts.screenshots += 1,
+            Filter::Recordings => counts.recordings += 1,
+            Filter::Annotations => counts.annotations += 1,
+            Filter::All | Filter::Dictations => {}
+        }
+        if active.accepts(kind) {
+            matched.push(row);
+        }
+    }
+    counts.all = counts.dictations + counts.screenshots + counts.recordings + counts.annotations;
+    matched.sort_by_cached_key(|e| {
         let r = e.projected(ui);
         std::cmp::Reverse((r.ready_at, r.id))
     });
-    rows
+    (matched, counts)
+}
+
+#[cfg(test)]
+fn rows<'a>(ui: &'a Ui) -> Vec<Entry<'a>> {
+    rows_with_counts(ui).0
 }
 /// A capture row's card: its kind, its picture, its words, and how it was
 /// made, with the actions its file has (Open in Editor, Copy, Show in
@@ -573,13 +586,8 @@ fn entry_kind_label(entry: &Listed) -> &'static str {
 }
 
 pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
-    // With no captures to mix in, the filter would list one kind.
-    let mut actions = Vec::new();
-    if ui.settings.capture.enabled || ui.settings.labs.screenshots {
-        actions.push(types(ui, p, layer));
-    }
-    actions.extend(header_actions(ui, p));
-    let all_rows = rows(ui);
+    let actions = header_actions(ui, p);
+    let (all_rows, counts) = rows_with_counts(ui);
     let n = all_rows.len();
     let searching = !ui.history.search.text.trim().is_empty();
     let mut list = col().key("history-list").label(tr("History"));
@@ -645,7 +653,8 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         .on_edit(|ui: &mut Ui| &mut ui.history.search)
         .build(p.k)
         .key("history-search");
-    let column = ld::list_column(p, search, "history-scroll", list);
+    let rail = rail::filter_rail(ui, p, counts, tr("Filter"));
+    let column = ld::list_column_with_rail(p, search, rail, "history-scroll", list);
     let picked = picked(ui, &all_rows);
     // A search or the type filter can leave the chosen dictation out of the
     // list; its card goes with it, as History's own search does.
@@ -679,8 +688,8 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         ),
     };
     // One empty state for a History with nothing at all; every other state
-    // keeps the list's width and the card beside it, as History always does.
-    let body = if n == 0 && !searching {
+    // (including an empty filter tab) keeps the list column, rail, and card.
+    let body = if n == 0 && !searching && ui.history.unified.filter == Filter::All {
         empty(ui, p)
     } else {
         ld::body(p, "history-body", column, detail)
