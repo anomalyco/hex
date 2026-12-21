@@ -241,6 +241,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Show quick-access cards for still screenshots; on by default (macOS, dev builds)",
     ),
     dev(
+        "screenshots.auto_close",
+        Kind::Bool,
+        "Close a quick-access card by itself after it rests 30 seconds with the pointer off it and not open in the editor; on by default. Restore Last Capture brings it back (macOS, dev builds)",
+    ),
+    dev(
         "screenshots.confirm_delete",
         Kind::Bool,
         "Ask before moving a quick-access screenshot card to Trash; off by default (macOS, dev builds)",

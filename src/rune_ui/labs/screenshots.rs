@@ -359,18 +359,18 @@ fn folder_row_legacy(p: Paint, label: &str, open_at: PathBuf) -> El {
 }
 
 /// Screenshot auto-close, under Quick access in dev builds: a screenshot
-/// card left alone closes by itself, as macOS's own thumbnail does. It reads
-/// and writes the same saved preference the standalone stable card did.
+/// card left alone closes by itself, on by default. It writes
+/// `screenshots.auto_close`; stable keeps its own Labs card.
 fn auto_close(ui: &Ui, p: Paint) -> El {
     toggle_row(
         p,
         "screenshot-auto-close",
         tr("Auto-close screenshot cards"),
         None,
-        ui.settings.labs.screenshot_auto_close,
+        ui.settings.screenshots.auto_close,
         |ui| {
             ui.update(|settings| {
-                settings.labs.screenshot_auto_close = !settings.labs.screenshot_auto_close;
+                settings.screenshots.auto_close = !settings.screenshots.auto_close;
             });
         },
     )
@@ -709,16 +709,17 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
 fn screenshot_settings_rows_toggle_from_the_label() {
     let mut rt = screenshots_pane_runtime();
     let (x, y) = rt.find("screenshot-auto-close/copy/label").unwrap();
-    let before = rt.state.settings.labs.screenshot_auto_close;
+    let before = rt.state.settings.screenshots.auto_close;
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
-    assert_ne!(rt.state.settings.labs.screenshot_auto_close, before);
+    assert_ne!(rt.state.settings.screenshots.auto_close, before);
 }
 
 /// The dev Labs card shows only a button that opens the Screenshots pane;
-/// the pane's auto-close switch writes the existing saved preference, and a
-/// stable build keeps its old card rows and separate companion cards.
+/// the pane's auto-close switch, on by default, writes
+/// `screenshots.auto_close`, and a stable build keeps its old card rows and
+/// separate companion cards.
 #[test]
 fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
     use crate::labs::Group;
@@ -743,11 +744,15 @@ fn dev_lab_opens_the_screenshots_pane_and_auto_close_lives_there() {
     tap(&mut dev, "open-screenshots-settings");
     assert_eq!(dev.state.pane, Pane::Capture);
     assert!(!dev.state.labs_open);
-    assert!(!dev.state.settings.labs.screenshot_auto_close);
+    assert!(dev.state.settings.screenshots.auto_close, "on by default");
     tap(&mut dev, "screenshot-auto-close/copy/label");
     assert!(
-        dev.state.settings.labs.screenshot_auto_close,
-        "the switch writes the existing preference"
+        !dev.state.settings.screenshots.auto_close,
+        "the switch writes screenshots.auto_close"
+    );
+    assert!(
+        !dev.state.settings.labs.screenshot_auto_close,
+        "the stable lab's switch is untouched"
     );
 
     // A link made before the cards were folded still lands on their owner.

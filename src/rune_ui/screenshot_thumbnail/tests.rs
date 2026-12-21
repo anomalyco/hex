@@ -356,10 +356,11 @@ fn auto_close_closes_only_a_card_left_alone() {
     assert_eq!(cards.cards[0].id, newest);
     // Its countdown starts once the pointer leaves it.
     cards.hover(None);
-    step(&mut cards, 10.0, &mut tx, true);
-    step(&mut cards, 10.0 + AUTO_CLOSE_S - 0.1, &mut tx, true);
+    let left = 2.0 * AUTO_CLOSE_S;
+    step(&mut cards, left, &mut tx, true);
+    step(&mut cards, left + AUTO_CLOSE_S - 0.1, &mut tx, true);
     assert_eq!(cards.cards.len(), 1);
-    step(&mut cards, 10.0 + AUTO_CLOSE_S, &mut tx, true);
+    step(&mut cards, left + AUTO_CLOSE_S, &mut tx, true);
     assert!(cards.cards.is_empty());
     // Both close as ✕ closes them, for Restore Last Capture.
     assert_eq!(cards.closed.len(), 2);

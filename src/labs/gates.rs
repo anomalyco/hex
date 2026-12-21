@@ -656,12 +656,18 @@ pub fn screen_recording() -> bool {
     feature_on(Feature::ScreenRecording)
 }
 
-/// Labs › Auto-close screenshot cards: a screenshot card left alone closes
-/// by itself (macOS; read on every poll of the cards, so turning it off
-/// keeps every card from then on).
+/// Whether a screenshot card left alone closes by itself (macOS; read on
+/// every poll of the cards, so turning it off keeps every card from then
+/// on). Dev builds fold it into Labs › Screenshots as
+/// `screenshots.auto_close`, on by default; stable keeps Labs › Auto-close
+/// screenshot cards, off by default like every lab.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn screenshot_auto_close() -> bool {
-    feature_on(Feature::ScreenshotAutoClose)
+    if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
+        crate::app_settings::screenshot_settings().auto_close
+    } else {
+        feature_on(Feature::ScreenshotAutoClose)
+    }
 }
 
 /// Labs › Unified capture: one capture bar for screenshots and recordings,

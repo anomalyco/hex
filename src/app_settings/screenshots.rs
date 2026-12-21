@@ -142,6 +142,10 @@ pub struct ScreenshotSettings {
     pub copy_file: bool,
     /// Shows quick-access cards for still screenshots.
     pub quick_access: bool,
+    /// A quick-access card left alone closes by itself after 30 seconds (on
+    /// by default; macOS dev builds; stable builds read Labs › Auto-close
+    /// screenshot cards instead).
+    pub auto_close: bool,
     /// Asks before moving a quick-access card's file to Trash (off by default).
     pub confirm_delete: bool,
     /// Where a still screenshot opens automatically (none by default).
@@ -269,6 +273,7 @@ impl ScreenshotSettings {
             save_file: true,
             copy_file: true,
             quick_access: true,
+            auto_close: true,
             confirm_delete: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
@@ -1652,6 +1657,7 @@ mod tests {
         assert!(!legacy.confirm_delete);
         assert_eq!(legacy.history_days, 7);
         assert!(legacy.save_file && legacy.copy_file && legacy.quick_access);
+        assert!(legacy.auto_close, "cards auto-close unless turned off");
         assert!(legacy.record_save_file && legacy.record_quick_access);
         assert!(!legacy.record_copy_file && !legacy.record_open_editor);
         assert!(legacy.area_hotkey.is_none());

@@ -304,7 +304,7 @@ impl Feature {
                 "Record the screen with its own shortcut, audio and delivery settings, independent of Annotate and Screenshots (labs.screen_recording, macOS, Windows, Linux)"
             }
             Self::ScreenshotAutoClose => {
-                "With Screenshots on, each shot's or recording's card in the corner closes by itself once it has rested five seconds with the pointer off it, no note on it, and not open in the editor; moving the pointer onto a card holds it, and the count starts again when the pointer leaves. The file is already saved, and Restore Last Capture brings a closed card back. Off, cards stay until you close them (macOS)"
+                "With Screenshots on, each shot's or recording's card in the corner closes by itself once it has rested 30 seconds with the pointer off it, no note on it, and not open in the editor; moving the pointer onto a card holds it, and the count starts again when the pointer leaves. The file is already saved, and Restore Last Capture brings a closed card back. Off, cards stay until you close them (macOS)"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"

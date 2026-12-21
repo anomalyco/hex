@@ -224,6 +224,7 @@ define_features! {
         "screenshots.save_file",
         "screenshots.copy_file",
         "screenshots.quick_access",
+        "screenshots.auto_close",
         "screenshots.confirm_delete",
         "screenshots.destination",
         "screenshots.show_clicks",

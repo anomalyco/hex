@@ -457,13 +457,14 @@ fn focus_menu_and_drag_each_pause_auto_close() {
             _ => s.drag_began(id, &mut tx),
         }
         step(&mut s, 0., &mut tx, true);
-        step(&mut s, 6., &mut tx, true);
+        let held = AUTO_CLOSE_S + 1.;
+        step(&mut s, held, &mut tx, true);
         assert!(s.get(id).is_some());
         s.focus_card(id, false, &mut tx);
         s.menu = None;
         s.drag_ended(id, &mut tx);
-        step(&mut s, 7., &mut tx, true);
-        step(&mut s, 7. + AUTO_CLOSE_S, &mut tx, true);
+        step(&mut s, held + 1., &mut tx, true);
+        step(&mut s, held + 1. + AUTO_CLOSE_S, &mut tx, true);
         assert!(s.get(id).is_none());
     }
 }
