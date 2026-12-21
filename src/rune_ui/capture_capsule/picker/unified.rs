@@ -7,6 +7,7 @@ use std::time::Duration;
 use rune::{El, Spring, TextStyle, el};
 
 use super::super::{flow::Mode, surface};
+use super::reticle::{POINTER_DISC, RETICLE, reticle, window_pointer};
 use super::unified_bar::bar;
 use super::{BADGE_H, BADGE_PX, DimStyle, FADE, Kind, POINTER_GAP, PickerState, WINDOW_RADIUS};
 use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality, ScreenshotSettings};
@@ -230,10 +231,6 @@ pub(super) const MOVE: Spring = Spring::new(0.065, 0.0);
 const VEIL_AREA: f32 = 0.18;
 const VEIL_WINDOW: f32 = 0.07;
 const VEIL_MIN: f32 = 4.0;
-pub(super) const RETICLE: f32 = 22.0;
-const POINTER_DISC: f32 = 18.0;
-const ARM: f32 = 9.0; // 9 + 4 gap + 9
-const ARM_W: f32 = 1.0;
 const TICK: f32 = 6.0;
 pub(super) const TICK_MIN_SIDE: f32 = 24.0;
 const AREA_RING: f32 = 1.0;
@@ -688,110 +685,6 @@ pub(super) fn add_ticks(mut target: El, p: Paint, tw: f32, th: f32) -> El {
     target
 }
 
-/// Finer 22 × 22 crosshair with four 9 × 1 white arms over dark twins one
-/// device pixel larger (even on 1x displays) and a 4 pt open centre.
-pub(super) fn reticle(p: Paint) -> El {
-    let k = p.k;
-    let white = k.c.white;
-    let dark = k.alpha(k.c.black, 0.5);
-    // On a 1x display the arms move half a point onto the pointer's own pixel.
-    let nudge = (p.hair - 0.5).max(0.0);
-    let arm_off = (RETICLE - ARM_W) * 0.5 + nudge;
-    let far = RETICLE - ARM + 2.0 * nudge;
-    let arms = [
-        (0.0, arm_off, ARM, ARM_W),
-        (far, arm_off, ARM, ARM_W),
-        (arm_off, 0.0, ARM_W, ARM),
-        (arm_off, far, ARM_W, ARM),
-    ];
-    let mut box_el = el()
-        .key("reticle")
-        .trace_name("reticle")
-        .absolute(0.0, 0.0)
-        .size(RETICLE, RETICLE)
-        .a11y_hidden();
-    for (ax, ay, aw, ah) in arms {
-        box_el = box_el.child(
-            el().absolute(ax - p.hair, ay - p.hair)
-                .size(aw + 2.0 * p.hair, ah + 2.0 * p.hair)
-                .fill(dark),
-        );
-    }
-    for (ax, ay, aw, ah) in arms {
-        box_el = box_el.child(el().absolute(ax, ay).size(aw, ah).fill(white));
-    }
-    box_el
-}
-
-/// Compact 18 pt pointer disc for Window and Full screen modes: a small camera
-/// silhouette for Screenshot or a crisp record dot for Record.
-fn window_pointer(p: Paint, purpose: Purpose) -> El {
-    let k = p.k;
-    let mut disc = el()
-        .key("camera")
-        .trace_name("camera")
-        .absolute(0.0, 0.0)
-        .size(POINTER_DISC, POINTER_DISC)
-        .radius(POINTER_DISC * 0.5)
-        .fill(k.c.bg_base)
-        .border(p.hair, k.c.border_base)
-        .a11y_hidden();
-    for shadow in &k.elevation.raised {
-        disc = disc.box_shadow(*shadow);
-    }
-    match purpose {
-        Purpose::Shot => {
-            let ink = p.text();
-            disc.child(
-                el().absolute(7.0, 4.75)
-                    .size(4.0, 1.25)
-                    .corners([0.75, 0.75, 0.0, 0.0])
-                    .fill(ink),
-            )
-            .child(
-                el().trace_name("camera-body")
-                    .absolute(4.0, 6.0)
-                    .size(10.0, 7.0)
-                    .radius(1.75)
-                    .fill(ink)
-                    .child(
-                        el().absolute(2.75, 1.25)
-                            .size(4.5, 4.5)
-                            .radius(2.25)
-                            .fill(k.c.bg_base)
-                            .child(
-                                el().absolute(1.25, 1.25)
-                                    .size(2.0, 2.0)
-                                    .radius(1.0)
-                                    .fill(ink),
-                            ),
-                    ),
-            )
-        }
-        Purpose::Record => disc.child(
-            el().trace_name("record-dot")
-                .absolute(5.5, 5.5)
-                .size(7.0, 7.0)
-                .radius(3.5)
-                .fill(p.danger()),
-        ),
-        Purpose::Text => {
-            // Three ruled lines, the shortest last, as text reads in a list.
-            let ink = p.text();
-            let mut lines = disc;
-            for (i, w) in [8.0f32, 10.0, 6.0].into_iter().enumerate() {
-                lines = lines.child(
-                    el().absolute(9.0 - w * 0.5, 5.5 + i as f32 * 2.75)
-                        .size(w, 1.5)
-                        .radius(0.75)
-                        .fill(ink),
-                );
-            }
-            lines
-        }
-    }
-}
-
 /// Completes the unified picker view: badge, reticle or compact pointer, and bar.
 pub(super) fn finish_view(
     root: El,
@@ -807,7 +700,7 @@ pub(super) fn finish_view(
     let options = s.options_open();
     let over_bar = s.bar_visible() && (bar_state.over || s.unified_menu_open() || options);
     let pointer = if mode == Some(Mode::Area) {
-        reticle(p)
+        reticle(p, bar_state.shown_purpose(), s.reticle_flip)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !dragging && !over_bar {
                 1.0
