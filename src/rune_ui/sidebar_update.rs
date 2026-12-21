@@ -5,6 +5,7 @@ use super::controls::PushSize;
 use super::sidebar::{FOOTER_LINE, SIDEBAR_PAD};
 use super::sidebar_v2::footer_pad;
 use super::*;
+use crate::desktop::i18n::tr_named;
 use rune::{Color, TextStyle};
 
 const SHOWN: usize = 3;
@@ -64,6 +65,19 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
         offer.label
     };
     let dot = p.accent();
+    // A channel switch names the version on a second line, so a long
+    // channel or version doesn't run past the button (#4234).
+    let switch = match status {
+        DesktopUpdateStatus::SwitchAvailable { channel, version } if hold.is_none() => {
+            Some((switch_action(channel), version.clone()))
+        }
+        _ => None,
+    };
+    let extra = if switch.is_some() {
+        p.meta().line_height
+    } else {
+        0.0
+    };
     // An available update is a state, not the screen's main action.
     let button = rune_kit::Button::new(label.clone())
         .variant(rune_kit::ButtonVariant::Neutral)
@@ -75,26 +89,41 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
             DesktopUpdateStatus::SwitchAvailable { .. } => &sidebar_v2::UPDATE_SWITCH,
             _ => &sidebar_v2::UPDATE_DOWNLOAD,
         };
+        let button = button.leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden());
+        let button = match switch {
+            Some((words, version)) => button
+                .label_with(move |font, color| two_lines(p, font, color, words, version))
+                .build_small_push(p.k)
+                .h(push_height(p, rune_kit::ControlSize::Regular) + extra),
+            None => button.build_small_push(p.k),
+        };
         button
-            .leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden())
-            .build_small_push(p.k)
             .key("sidebar-update")
             .self_start()
             .pl(sidebar_v2::INSET)
             .ml(sidebar_v2::INSET)
             .my(sidebar_v2::INSET)
     } else {
-        button
+        let button = button
             .label_with(move |font, color| {
+                let words = match switch {
+                    Some((words, version)) => two_lines(p, font, color, words, version),
+                    None => text(label).key("label").font(font).color(color),
+                };
                 row()
                     .key("sidebar-update-control")
                     .gap(8.0)
                     .center_y()
                     .child(controls::status_dot(dot))
-                    .child(text(label).key("label").font(font).color(color))
+                    .child(words)
             })
-            .build_push(p.k)
-            .key("sidebar-update")
+            .build_push(p.k);
+        if extra > 0.0 {
+            button.h(push_height(p, rune_kit::ControlSize::Large) + extra)
+        } else {
+            button
+        }
+        .key("sidebar-update")
     };
     let Some(hold) = hold else {
         return Some(button);
@@ -115,6 +144,45 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
                     .a11y_hidden(),
             ),
     )
+}
+
+/// A push button's height at `size`, which a two-line label grows by one
+/// line.
+fn push_height(p: Paint, size: rune_kit::ControlSize) -> f32 {
+    rune_kit::ButtonMetrics::kit(p.k).get(size).height
+}
+
+/// The switch's action, e.g. "Switch to Stable", without the version.
+fn switch_action(channel: &str) -> String {
+    let channel = match channel {
+        "dev" => crate::app_settings::UpdateChannel::Dev.label(),
+        "stable" => crate::app_settings::UpdateChannel::Stable.label(),
+        other => other,
+    };
+    tr_named("Switch to {channel}", &[("channel", tr(channel))])
+}
+
+/// A channel switch's label: the action, then the version in small, muted
+/// words below it.
+fn two_lines(p: Paint, font: TextStyle, color: Color, words: String, version: String) -> El {
+    col()
+        .key("sidebar-update-lines")
+        .items_start()
+        .shrink()
+        .child(
+            text(words)
+                .key("sidebar-update-action")
+                .font(font)
+                .color(color)
+                .truncate(),
+        )
+        .child(
+            text(version)
+                .key("sidebar-update-version")
+                .font(p.meta())
+                .color(p.muted())
+                .truncate(),
+        )
 }
 
 /// Under Download update on Windows, why this Hex can't update itself and
@@ -397,6 +465,108 @@ mod tests {
                 scenes::staged_update(Some(MeetingHold::Recording)),
                 |ui, cx| {
                     let p = Paint::window(cx.system_dark(), cx.env().scale);
+                    col()
+                        .fill(p.k.c.bg_deep)
+                        .padding(SIDEBAR_PAD)
+                        .children(control(ui, p))
+                },
+                size,
+                env,
+                rune::text::TextSystem::new(
+                    rune_theme_opencode::FONTS,
+                    rune_theme_opencode::FAMILIES,
+                ),
+            );
+            rt.set_font_smoothing(rune::FontSmoothing::Windfoil);
+            let (w, h) = ((size.0 * 2.0) as u32, (size.1 * 2.0) as u32);
+            let pixels = offscreen::draw(&gpu, &mut rt, w, h);
+            offscreen::compare_golden(&name, &folder.join(format!("{name}.png")), w, h, &pixels)
+                .unwrap();
+        }
+    }
+
+    fn switching(ui: &mut Ui) {
+        ui.view.as_mut().unwrap().update_status = DesktopUpdateStatus::SwitchAvailable {
+            channel: "stable".into(),
+            version: "2.13.0-rc.12+20261220".into(),
+        };
+    }
+
+    /// The switch names its channel, then its version on a line of its own,
+    /// both inside the button in either sidebar (#4234).
+    #[test]
+    fn a_channel_switch_puts_its_version_on_a_second_line_inside_the_button() {
+        for rows in [false, true] {
+            let mut rt = runtime("mac-update-ready");
+            rt.state.settings.labs.new_settings_window = rows;
+            switching(&mut rt.state);
+            refresh(&mut rt);
+            assert_eq!(
+                node(&rt, "sidebar-update")["name"],
+                "Switch to Stable 2.13.0-rc.12+20261220"
+            );
+            let elements = rt.elements();
+            let rect = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("no {key}"))
+                    .rect
+            };
+            let button = rect("sidebar-update");
+            let lines = rect("sidebar-update-lines");
+            let (label, version) = (
+                rect("sidebar-update-action"),
+                rect("sidebar-update-version"),
+            );
+            assert!(
+                version[1] >= label[1] + label[3],
+                "rows {rows}: {label:?} {version:?}"
+            );
+            for inner in [lines, version] {
+                assert!(inner[0] >= button[0], "rows {rows}: {inner:?} {button:?}");
+                assert!(inner[0] + inner[2] <= button[0] + button[2], "rows {rows}");
+                assert!(inner[1] >= button[1], "rows {rows}");
+                assert!(inner[1] + inner[3] <= button[1] + button[3], "rows {rows}");
+            }
+            assert!(
+                button[0] + button[2] <= METRICS.sidebar_w,
+                "rows {rows}: {button:?}"
+            );
+            press_update(&mut rt, DesktopAction::ConfirmUpdateSwitch);
+        }
+    }
+
+    /// The channel switch alone, in both sidebars.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
+    fn channel_switch_goldens() {
+        use rune::render::Gpu;
+        let Ok(gpu) = Gpu::try_new(Gpu::instance(), None) else {
+            assert!(
+                std::env::var_os("HEX_REQUIRE_GPU").is_none(),
+                "no GPU adapter"
+            );
+            return;
+        };
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        for (rows, dark) in [(false, false), (false, true), (true, false), (true, true)] {
+            let theme = if dark { "dark" } else { "light" };
+            let layout = if rows { "-v2" } else { "" };
+            let name = format!("rune-update-switch{layout}-{theme}");
+            let env = rune::Env {
+                system_dark: dark,
+                scale: 2.0,
+            };
+            let size = (METRICS.sidebar_w, 64.0);
+            let mut ui = scenes::staged_update(None);
+            ui.settings.labs.new_settings_window = rows;
+            switching(&mut ui);
+            let mut rt = offscreen::runtime(
+                ui,
+                |ui, cx| {
+                    let mut p = Paint::window(cx.system_dark(), cx.env().scale);
+                    p.rows_v2 = general::rows_v2(ui);
                     col()
                         .fill(p.k.c.bg_deep)
                         .padding(SIDEBAR_PAD)
