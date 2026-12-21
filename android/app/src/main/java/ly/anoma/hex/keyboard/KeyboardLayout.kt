@@ -75,6 +75,8 @@ internal data class KeyboardPage(
     /** Whether the layout is Arabic's (Labs › Keyboard › Arabic layout): its Eastern Arabic digits, ، ؛ ؟ and
      * its comma key's own mark. */
     val arabic: Boolean get() = letterLayout == "ar"
+    /** Whether the layout is 한국어's (Labs › Keyboard › Korean layout): its symbol pages go back to 한글. */
+    val korean: Boolean get() = letterLayout == "ko"
 
     /** The digits the keys type: the layout's own set, Arabic's ١ to ٠ for العربية. */
     val digitSet: String get() = KeyboardLetters.digits(letterLayout)

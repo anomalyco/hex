@@ -65,6 +65,8 @@
     <string name="keyboard_numbers">Numbers and symbols</string>
     <string name="keyboard_letters_label" translatable="false">ABC</string>
     <string name="keyboard_letters_label_arabic" translatable="false">أبج</string>
+    <!-- Labs › Keyboard › Korean layout: the symbol pages' way back to the two-set keys. -->
+    <string name="keyboard_letters_label_korean" translatable="false">한글</string>
     <string name="keyboard_letters">Letters</string>
     <string name="keyboard_emoji">Emoji</string>
     <string name="emoji_search_hint">Search emoji</string>

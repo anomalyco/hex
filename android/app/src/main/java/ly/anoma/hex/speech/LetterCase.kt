@@ -13,8 +13,15 @@ internal object LetterCase {
     /** The locale whole words are cased in. */
     fun locale(language: String?): Locale = if (turkish(language)) turkishLocale else Locale.ROOT
 
-    /** [c]'s capital: Turkish i takes İ (ı already takes I). */
-    fun upper(c: Char, language: String?): Char = if (c == 'i' && turkish(language)) 'İ' else c.uppercaseChar()
+    /** [c]'s capital: Turkish i takes İ (ı already takes I). Korean has no capitals: shift on the two-set (두벌식)
+     * keys types the five doubled consonants and ㅒ, ㅖ (Labs › Keyboard › Korean layout), and every other jamo stays. */
+    fun upper(c: Char, language: String?): Char = when {
+        c == 'i' && turkish(language) -> 'İ'
+        language == "ko" -> KOREAN_SHIFTED[c] ?: c
+        else -> c.uppercaseChar()
+    }
+
+    private val KOREAN_SHIFTED = mapOf('ㅂ' to 'ㅃ', 'ㅈ' to 'ㅉ', 'ㄷ' to 'ㄸ', 'ㄱ' to 'ㄲ', 'ㅅ' to 'ㅆ', 'ㅐ' to 'ㅒ', 'ㅔ' to 'ㅖ')
 
     /** [c]'s small letter: Turkish I takes ı (İ already takes i). */
     fun lower(c: Char, language: String?): Char = if (c == 'I' && turkish(language)) 'ı' else c.lowercaseChar()

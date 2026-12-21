@@ -566,6 +566,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // العربية (Labs › Keyboard › Arabic layout) labels the two pages as Apple's Arabic keyboard does.
         if (page.arabic) modeKey.label?.text = context.getString(
             if (symbols) R.string.keyboard_letters_label_arabic else R.string.keyboard_numbers_label_arabic)
+        // 한국어 (Labs › Keyboard › Korean layout): the way back to the letters says 한글, as iPhone Hex's does (#3080).
+        if (page.korean && symbols) modeKey.label?.text = context.getString(R.string.keyboard_letters_label_korean)
         modeKey.contentDescription = context.getString(if (symbols) R.string.keyboard_letters else R.string.keyboard_numbers)
         val commaLabel = page.commaText
         comma.label?.text = commaLabel
