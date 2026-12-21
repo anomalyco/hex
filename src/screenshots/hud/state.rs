@@ -146,6 +146,12 @@ pub(crate) enum HudEffect {
         generation: u64,
         start_host_ns: u64,
     },
+    /// The engine acknowledged the stop. The live take is over, but the
+    /// compact Processing HUD stays visible until delivery finishes.
+    RecordingFinished {
+        session_id: u64,
+        generation: u64,
+    },
     Closed {
         session_id: u64,
         reason: HudCloseReason,
@@ -181,8 +187,8 @@ pub(crate) enum HudEffect {
     /// A delivery failure after the stop ack. It never reopens or mutates a
     /// HUD session; the host surfaces it through the existing delivery error
     /// path and keeps recoverable staging.
-    #[cfg(test)]
     DeliveryFailed {
+        session_id: u64,
         error: HudError,
     },
     BarMoved {

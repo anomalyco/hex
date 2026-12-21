@@ -428,6 +428,45 @@ fn live_escape_routes_only_active_hud_interaction_while_overlay_unfocused() {
 }
 
 #[test]
+fn processing_session_is_open_but_not_recording() {
+    let display = HudDisplay {
+        id: 1,
+        frame: [0.0, 0.0, 1440.0, 900.0],
+        visible_frame: [0.0, 25.0, 1440.0, 875.0],
+        scale: 2.0,
+        safe_top: 25.0,
+    };
+    let selection = HudSelection::full_display(display);
+    let mut snapshot = HudSnapshot::new(9, RecordKind::Area, selection);
+    snapshot.phase = HudPhase::Processing;
+    snapshot.effects.draw = true;
+    snapshot.confirming_discard = true;
+    let epoch = super::super::session::Epoch {
+        session_id: 9,
+        generation: 3,
+    };
+    transport::update_session_state(Some(&snapshot), Some(epoch));
+    assert!(transport::session_active());
+    assert!(!transport::session_recording());
+    assert!(transport::session_processing());
+    assert!(!transport::live_escape_allowed(&snapshot));
+    assert_eq!(transport::session_epoch(), Some(epoch));
+
+    snapshot.phase = HudPhase::Recording;
+    transport::update_session_state(Some(&snapshot), Some(epoch));
+    assert!(transport::session_active());
+    assert!(transport::session_recording());
+    assert!(!transport::session_processing());
+    assert!(transport::live_escape_allowed(&snapshot));
+
+    transport::update_session_state(None, None);
+    assert!(!transport::session_active());
+    assert!(!transport::session_recording());
+    assert!(!transport::session_processing());
+    assert!(transport::session_epoch().is_none());
+}
+
+#[test]
 fn camera_catalog_maps_authorized_only_listing_states() {
     use scrawl_capture::capture::hud_camera::{
         CameraAuthorization, CameraDevice, CameraDevices, CameraError, CameraErrorCode,

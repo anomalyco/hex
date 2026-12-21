@@ -41,6 +41,9 @@ pub(crate) mod settings;
 pub(crate) mod state;
 
 #[cfg(all(target_os = "macos", hex_capture))]
+#[allow(unused_imports, reason = "wired by the capture delivery handoff")]
+pub(crate) use bridge::delivery_finished;
+#[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use bridge::{
     ack, camera_frame, finish_effects, hud_input, install, is_open, is_recording, live_escape,
     notices, open, publish_camera_frame, record_hotkey, resume_after_permission, settings_changed,

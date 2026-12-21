@@ -58,6 +58,9 @@ use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::surface::CHIP_H;
+#[cfg(target_os = "macos")]
+pub(crate) use clip::open_recording_progressive;
+pub(crate) use clip::update_recording_words;
 pub(crate) use narration::Narration;
 use narration::{GENERATION, OPEN};
 #[cfg(target_os = "macos")]
@@ -1327,26 +1330,29 @@ pub(crate) struct CardPreview {
 /// frames on its own.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn open_recording(movie: PathBuf, words: Vec<clip::Word>) {
-    open_movie(movie, words, None);
+    open_movie(movie, words, None, clip::shared_presented(None));
 }
 
-/// Open a temporary recording. The decoder, panel and each pending export
-/// retain the file independently of the originating capture or card.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_recording_leased(
-    path: PathBuf,
+fn open_movie(
+    movie: PathBuf,
     words: Vec<clip::Word>,
-    guard: Arc<dyn Send + Sync>,
+    guard: Option<Arc<dyn Send + Sync>>,
+    presented: clip::Presented,
 ) {
-    open_movie(path, words, Some(guard));
-}
-
-fn open_movie(movie: PathBuf, words: Vec<clip::Word>, guard: Option<Arc<dyn Send + Sync>>) {
     let Some(editor) = EDITOR.get().cloned() else {
+        clip::finish_presented(
+            &presented,
+            Err("the screenshot editor is unavailable".into()),
+        );
         return;
     };
+    if editor.window.is_closed() {
+        clip::finish_presented(&presented, Err("the screenshot editor is closed".into()));
+        return;
+    }
     let app = editor.app;
     let images = editor.images;
+    let worker_presented = Arc::clone(&presented);
     let spawned = std::thread::Builder::new()
         .name("hex-recording-editor".into())
         .spawn(move || {
@@ -1354,21 +1360,31 @@ fn open_movie(movie: PathBuf, words: Vec<clip::Word>, guard: Option<Arc<dyn Send
                 clip::load_with_cache(movie, words, Some(images.as_ref()))
             }) else {
                 tracing::warn!("could not open the recording");
+                clip::finish_presented(
+                    &worker_presented,
+                    Err("could not open the recording".into()),
+                );
                 return;
             };
             let screen = export::screen_under_pointer();
+            let ui_presented = Arc::clone(&worker_presented);
             app.update(move |s, tx| {
                 // Dictation stays dictation: nothing talks over a recording.
                 *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 s.load_clip(clip, screen);
                 s.attach_player();
                 s.show_window();
+                clip::finish_presented(&ui_presented, Ok(()));
                 tx.animated();
                 tx.wake_after(Duration::ZERO);
             });
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not open the recording editor");
+        clip::finish_presented(
+            &presented,
+            Err("could not start the recording editor".into()),
+        );
     }
 }
 

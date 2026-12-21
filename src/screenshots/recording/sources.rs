@@ -539,7 +539,22 @@ fn storage_kind(kind: SourceKind) -> RecordingSourceKind {
 /// capture video start), falling back to the existing annotation offset.
 /// Kept in staging until delivery hands copies off privately.
 pub(super) fn from_bundle(bundle: &Path, clean_start_ns: Option<u64>) -> Vec<SourceFile> {
-    from_bundle_impl(bundle, clean_start_ns, computer_audio_heard, heard)
+    // System candidates stay for `mux_with_info(..., skip_silent = true)`:
+    // the mux checks audibility in memory and reports which inputs it laid
+    // in, so no `scrawl-helper audio` WAV dump is needed before muxing.
+    from_bundle_impl(bundle, clean_start_ns, system_candidate, heard)
+}
+
+/// Keeps only the audio sources the mux actually laid into the movie.
+/// `audible_inputs` holds the indices into the candidate list that were
+/// audible; silent candidates are dropped from retained private sources.
+pub(crate) fn retain_audible(audio: &mut Vec<SourceFile>, audible_inputs: &[usize]) {
+    let mut index = 0;
+    audio.retain(|_| {
+        let keep = audible_inputs.contains(&index);
+        index += 1;
+        keep
+    });
 }
 
 /// [`from_bundle`] with a test seam for whether computer audio holds sound.
@@ -746,25 +761,14 @@ pub(super) fn heard(wav: &Path) -> bool {
 
 /// The computer's audio with nothing playing, once through AAC: no sample
 /// past -75 dBFS (measured takes sat at -91 dB), of 16 bits' 32768.
+#[cfg(test)]
 pub(super) const COMPUTER_SILENCE: u16 = 5;
 
-/// Whether the computer's audio file holds anything but silence, by its
-/// loudest sample. One that can't be read is kept: the mix decides.
-pub(super) fn computer_audio_heard(file: &Path) -> bool {
-    let wav = file.with_extension("level.wav");
-    let exported = scrawl_capture::helper::export_audio(file, &wav);
-    let heard = match &exported {
-        Ok(()) => louder_than(&wav, COMPUTER_SILENCE),
-        Err(_) => {
-            tracing::warn!(
-                code = "audio_level_failed",
-                "could not measure the computer's audio; keeping it"
-            );
-            true
-        }
-    };
-    let _ = fs::remove_file(&wav);
-    heard
+/// A regular, non-empty system-audio candidate. Whether it actually holds
+/// sound is decided in memory by the mux's `skip_silent` scan and reported
+/// through [`retain_audible`].
+fn system_candidate(file: &Path) -> bool {
+    fs::symlink_metadata(file).is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0)
 }
 
 /// Whether any sample of a 16-bit WAV is further from zero than `floor`.
@@ -1339,6 +1343,49 @@ mod tests {
         );
         assert!(lookup_registered(&movie).is_none());
         assert!(movie.is_file(), "user export stays untouched");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn system_candidates_skip_empty_files_without_dumping_audio_and_filter_by_mux() {
+        let base = base("system-candidates");
+        let bundle = base.join("bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("empty.m4a"), b"").unwrap();
+        fs::write(bundle.join("sound.m4a"), b"aac-ish").unwrap();
+        fs::write(
+            bundle.join("capture.json"),
+            r#"{"sources":[{"start_ns":5000000000}],"files":[
+                {"name":"empty.m4a","kind":{"type":"system_audio"},"start_ns":4990000000},
+                {"name":"sound.m4a","kind":{"type":"system_audio"},"start_ns":4980000000}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            from_bundle(&bundle, None),
+            vec![SourceFile {
+                file: bundle.join("sound.m4a"),
+                kind: SourceKind::System,
+                offset_ms: -20,
+            }]
+        );
+
+        let mut audio = vec![
+            SourceFile {
+                file: bundle.join("mic.wav"),
+                kind: SourceKind::Mic,
+                offset_ms: 0,
+            },
+            SourceFile {
+                file: bundle.join("sound.m4a"),
+                kind: SourceKind::System,
+                offset_ms: -20,
+            },
+        ];
+        retain_audible(&mut audio, &[0]);
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].kind, SourceKind::Mic);
+        retain_audible(&mut audio, &[]);
+        assert!(audio.is_empty());
         let _ = fs::remove_dir_all(base);
     }
 }

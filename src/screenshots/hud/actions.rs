@@ -34,6 +34,7 @@ impl HudController {
         match session.snapshot.phase {
             HudPhase::Setup => self.setup_action(session, action, now_ns, out),
             HudPhase::Recording => self.recording_action(session, action, now_ns, out),
+            HudPhase::Processing => {}
         }
     }
 
@@ -399,6 +400,7 @@ impl HudController {
                 }
                 session.snapshot.confirming_discard = false;
                 session.snapshot.status = None;
+                session.snapshot.phase = HudPhase::Processing;
                 self.send_pending(session, HudCommandBody::Finish, now_ns, out);
             }
             HudAction::OpenSettings

@@ -15,11 +15,12 @@ use super::types::{
     Presenter, Runtime, StillPlacement,
 };
 use crate::app_settings::ScreenshotSettings;
+use crate::capture_host::ClipPresented;
 use crate::history::captures::{
     ArchiveDraft, ArchiveFormat, CaptureDraft, CaptureKind, RecordingSourceAccess,
     RecordingSourceDraft,
 };
-use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
+use crate::rune_ui::screenshot_thumbnail::editor::clip::{DirectRecordingPreview, Word};
 
 /// System pasteboard adapter.
 #[derive(Clone, Copy, Debug)]
@@ -153,18 +154,21 @@ impl Presenter for SystemPresenter {
         _id: &ArtifactId,
         path: PathBuf,
         words: Vec<Word>,
+        preview: Option<DirectRecordingPreview>,
         lease: Option<FileLease>,
         sources: Option<Arc<Sources>>,
+        on_presented: Option<ClipPresented>,
     ) -> bool {
         if !path.is_file() {
             return false;
         }
-        match delivery_guard(lease, sources) {
-            Some(guard) => crate::rune_ui::screenshot_thumbnail::editor::open_recording_leased(
-                path, words, guard,
-            ),
-            None => crate::rune_ui::screenshot_thumbnail::editor::open_recording(path, words),
-        }
+        crate::rune_ui::screenshot_thumbnail::editor::open_recording_progressive(
+            path,
+            words,
+            preview,
+            delivery_guard(lease, sources),
+            on_presented,
+        );
         true
     }
 

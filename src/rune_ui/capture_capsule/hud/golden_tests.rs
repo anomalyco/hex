@@ -27,10 +27,11 @@ enum Scene {
     Selection,
     Live,
     Discard,
+    Processing,
 }
 
 impl Scene {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Setup,
         Self::Options,
         Self::MicMenu,
@@ -40,6 +41,7 @@ impl Scene {
         Self::Selection,
         Self::Live,
         Self::Discard,
+        Self::Processing,
     ];
 
     fn size(self) -> (f32, f32) {
@@ -48,7 +50,7 @@ impl Scene {
             Self::Options | Self::CameraFrame => (600.0, 480.0),
             Self::MicMenu | Self::CameraMenu => (560.0, 244.0),
             Self::Prompt | Self::Selection => (480.0, 360.0),
-            Self::Live | Self::Discard => (400.0, 124.0),
+            Self::Live | Self::Discard | Self::Processing => (400.0, 124.0),
         }
     }
 
@@ -64,6 +66,7 @@ impl Scene {
             Self::Selection => "selection",
             Self::Live => "live",
             Self::Discard => "discard",
+            Self::Processing => "processing",
         }
     }
 }
@@ -160,8 +163,12 @@ fn fixture(scene: Scene) -> Fixture {
                 host_ns: 1_000_000_000,
             });
         }
-        Scene::Live | Scene::Discard => {
-            hud.phase = HudPhase::Recording;
+        Scene::Live | Scene::Discard | Scene::Processing => {
+            hud.phase = if scene == Scene::Processing {
+                HudPhase::Processing
+            } else {
+                HudPhase::Recording
+            };
             hud.devices.camera_on = true;
             hud.timer_start_host_ns = Some(3_000_000_000);
             hud.confirming_discard = scene == Scene::Discard;
@@ -175,7 +182,7 @@ fn fixture(scene: Scene) -> Fixture {
         live: LiveState::default(),
     };
     host.setup.sync(&host.hud);
-    if host.hud.phase == HudPhase::Recording {
+    if matches!(host.hud.phase, HudPhase::Recording | HudPhase::Processing) {
         let snapshot = host.hud.clone();
         live::poll(
             &mut host,
@@ -197,7 +204,7 @@ fn view(host: &Fixture, cx: &mut Cx<Fixture>) -> El {
             .child(selection::view(p, host, true))
             .child(setup_view::view(p, host, [0.0, 0.0], true)),
         Scene::Selection => root.child(selection::view(p, host, true)),
-        Scene::Live | Scene::Discard => {
+        Scene::Live | Scene::Discard | Scene::Processing => {
             root.child(live_view::view::<Fixture>(p, &host.hud, &host.live))
         }
         Scene::Setup | Scene::Options | Scene::MicMenu | Scene::CameraMenu | Scene::CameraFrame => {
@@ -405,6 +412,24 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
                 }
             }
         }
+        Scene::Processing => {
+            let pill = get("hud-processing");
+            assert_eq!(pill.role, "status");
+            assert_eq!(pill.accessible_name.as_deref(), Some(tr("Processing…")));
+            assert_eq!(pill.rect[1], 26.0);
+            assert_eq!(pill.rect[3], 44.0);
+            assert!((pill.rect[0] + pill.rect[2] * 0.5 - 200.0).abs() < 0.5);
+            assert!((pill.radius - 14.0).abs() < 0.001, "radius {}", pill.radius);
+            for key in [
+                "hud-live",
+                "hud-finish",
+                "hud-selection",
+                "hud-camera-preview",
+                "hud-ink",
+            ] {
+                assert!(find(key).is_none(), "{key}");
+            }
+        }
     }
 }
 
@@ -414,6 +439,45 @@ fn hud_layout_and_visibility() {
         for dark in [false, true] {
             check_layout(scene, &runtime(scene, dark).elements());
         }
+    }
+}
+
+#[test]
+fn processing_host_renders_only_the_processing_pill() {
+    let bounds = [0.0, 0.0, 400.0, 124.0];
+    let display = HudDisplay {
+        id: 1,
+        frame: bounds,
+        visible_frame: bounds,
+        scale: SCALE,
+        safe_top: 0.0,
+    };
+    let mut hud = HudSnapshot::new(
+        1,
+        RecordKind::Area,
+        HudSelection::area(display, [20.0, 20.0, 200.0, 80.0]),
+    );
+    hud.phase = HudPhase::Processing;
+    hud.devices.camera_on = true;
+    hud.effects.draw = true;
+    let host = super::host::Host::fixture(hud, 100);
+    let mut rt = Runtime::new(
+        host,
+        super::host::view,
+        (400.0, 124.0),
+        Env::new(false, SCALE),
+    );
+    rt.frame(0.0);
+    assert!(rt.find("hud-processing").is_some());
+    for key in [
+        "hud-selection",
+        "hud-dim",
+        "hud-outline",
+        "hud-camera-preview",
+        "hud-ink",
+        "hud-live",
+    ] {
+        assert!(rt.find(key).is_none(), "{key}");
     }
 }
 

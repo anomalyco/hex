@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -342,17 +343,196 @@ pub fn finalize_capture_bundle_with_flags(
     )
 }
 
-/// Fast-path finalizer for plain video clips (Screenshots `⌘⇧5`): waits for the movie and
-/// transcribes narration in parallel, skipping candidate selection, autocrop, keyframe decoding,
-/// and WebP contact-sheet generation. Returns an error if the movie did not finish cleanly.
+/// What [`finalize_clip_bundle`] wrote, and the transcription still running
+/// after its manifest was published, when there is one.
+pub struct ClipFinalize {
+    pub dir: PathBuf,
+    pub bundle: ScrawlBundle,
+    pub summary: String,
+    pub deferred_transcript: Option<DeferredTranscript>,
+}
+
+/// A clip's transcription still running after its manifest was published.
+///
+/// [`Self::wait`] (or [`Self::wait_movie_words`]) awaits it, updates the
+/// bundle's manifest when the bundle is still on disk, and returns the words.
+#[derive(Debug)]
+pub struct DeferredTranscript {
+    rx: std::sync::mpsc::Receiver<TranscriptData>,
+    bundle_dir: PathBuf,
+    video_offset_ms: u64,
+}
+
+impl DeferredTranscript {
+    /// When the movie starts on the capture's clock (ms).
+    pub fn video_offset_ms(&self) -> u64 {
+        self.video_offset_ms
+    }
+
+    /// Waits for the background transcription and updates the bundle's
+    /// manifest if the bundle still exists on disk.
+    pub fn wait(self) -> TranscriptData {
+        let transcript = self.rx.recv().unwrap_or_default();
+        if let Ok(mut bundle) = crate::bundle::read_manifest(&self.bundle_dir) {
+            if bundle.transcript != transcript {
+                bundle.transcript = transcript.clone();
+                if let Err(error) = capture::publish_manifest(&self.bundle_dir, &bundle) {
+                    crate::log::scrawl_log(format!(
+                        "clip transcription: could not update {}: {error:#}",
+                        self.bundle_dir.display()
+                    ));
+                } else {
+                    mark_transcript_pending(&self.bundle_dir, &bundle);
+                }
+            }
+        }
+        transcript
+    }
+
+    /// Waits for the background transcription and returns its words on the
+    /// movie's clock plus any missing-transcript reason, updating the manifest
+    /// when the bundle still exists.
+    pub fn wait_movie_transcript(self) -> (Vec<crate::model::WordTiming>, Option<String>) {
+        let offset = self.video_offset_ms;
+        let transcript = self.wait();
+        let words = transcript
+            .words
+            .into_iter()
+            .map(|mut word| {
+                word.t0 = word.t0.saturating_sub(offset);
+                word.t1 = word.t1.saturating_sub(offset);
+                word
+            })
+            .collect();
+        (words, transcript.missing.map(|missing| missing.reason))
+    }
+
+    /// Waits for the background transcription and returns its words on the
+    /// movie's clock, updating the manifest when the bundle still exists.
+    pub fn wait_movie_words(self) -> Vec<crate::model::WordTiming> {
+        self.wait_movie_transcript().0
+    }
+}
+
+/// Owns a private copy of a clip's WAV so background transcription never
+/// reads the capture's bundle, which staging cleanup may remove.
+struct TempWav(PathBuf);
+
+impl Drop for TempWav {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::log::scrawl_log(format!(
+                "clip transcription: could not remove {}: {error}",
+                self.0.display()
+            ));
+        }
+    }
+}
+
+fn copy_wav_to_temp(wav_path: &Path, bundle_dir: &Path) -> Result<TempWav> {
+    let bytes = std::fs::read(wav_path)
+        .with_context(|| format!("could not read {}", wav_path.display()))?;
+    let directory = bundle_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = directory.join(format!("scrawl-clip-audio-{}.wav", make_bundle_id()));
+    crate::routing::undo::write_private(&path, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(error).with_context(|| format!("could not restrict {}", path.display()));
+        }
+    }
+    Ok(TempWav(path))
+}
+
+struct ClipTranscriptionJob {
+    wav_path: Option<PathBuf>,
+    temp_wav: Option<TempWav>,
+    recorded_audio: Option<RecordedAudio>,
+    transcriber: Option<Arc<dyn transcribe::Transcriber>>,
+}
+
+impl ClipTranscriptionJob {
+    fn run(self) -> TranscriptData {
+        let Self {
+            wav_path,
+            temp_wav,
+            recorded_audio,
+            transcriber,
+        } = self;
+        let transcript = {
+            let wav = match &temp_wav {
+                Some(temp) => Some(temp.0.as_path()),
+                None => wav_path.as_deref(),
+            };
+            match transcriber {
+                Some(transcriber) => {
+                    transcribe::transcribe_with(wav, recorded_audio.as_ref(), transcriber.as_ref())
+                }
+                None => transcribe::transcribe(wav, recorded_audio.as_ref()),
+            }
+        };
+        drop(temp_wav);
+        transcript
+    }
+}
+
+type ClipTranscriptionRx = std::sync::mpsc::Receiver<TranscriptData>;
+
+fn spawn_clip_transcription(job: ClipTranscriptionJob) -> ClipTranscriptionRx {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<TranscriptData>(1);
+    let pending = Arc::new(Mutex::new(Some(job)));
+    let worker_job = Arc::clone(&pending);
+    let worker_tx = tx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("capture-clip-transcribe".into())
+        .spawn(move || {
+            let job = worker_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(job) = job {
+                let _ = worker_tx.send(job.run());
+            }
+        });
+    if let Err(error) = spawned {
+        crate::log::scrawl_log(format!(
+            "clip transcription: could not start background thread ({error}); transcribing on the finishing thread"
+        ));
+        let job = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(job) = job {
+            let _ = tx.send(job.run());
+        }
+    }
+    drop(tx);
+    rx
+}
+
+/// Fast-path finalizer for plain video clips (Screenshots `⌘⇧5`): waits for the movie while
+/// transcribing narration on a background thread, skipping candidate selection, autocrop,
+/// keyframe decoding, and WebP contact-sheet generation. When transcription is still running
+/// once the movie finishes, the manifest is published immediately with an empty transcript and
+/// the running transcription is returned in [`ClipFinalize::deferred_transcript`]. Returns an
+/// error if the movie did not finish cleanly.
 pub fn finalize_clip_bundle(
     bundle_dir: &Path,
     target: TargetInfo,
     recording: capture::ScreenRecording,
     recorded_audio: Option<RecordedAudio>,
     note: Option<String>,
-    transcriber: Option<&dyn transcribe::Transcriber>,
-) -> Result<(PathBuf, ScrawlBundle, String)> {
+    transcriber: Option<Arc<dyn transcribe::Transcriber>>,
+) -> Result<ClipFinalize> {
     let capture::ScreenRecording {
         video: movie,
         duration_ms,
@@ -376,32 +556,57 @@ pub fn finalize_clip_bundle(
     }
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
     let has_wav = wav_path.exists();
-    let (transcript, finished) = std::thread::scope(|scope| {
-        let transcribe_handle = scope.spawn(|| {
-            if !has_wav && recorded_audio.is_none() {
-                return TranscriptData::default();
+    let audio_stopped_at_ms = recorded_audio
+        .as_ref()
+        .and_then(RecordedAudio::audio_stopped_at_ms);
+    let pending_transcript = if has_wav || recorded_audio.is_some() {
+        let memory_audio = recorded_audio
+            .as_ref()
+            .is_some_and(|audio| !audio.is_on_disk() && audio.sample_count() > 0);
+        let temp_wav = if has_wav && !memory_audio {
+            match copy_wav_to_temp(&wav_path, bundle_dir) {
+                Ok(temp) => Some(temp),
+                Err(error) => {
+                    crate::log::scrawl_log(format!(
+                        "clip transcription: could not snapshot {}: {error:#}",
+                        wav_path.display()
+                    ));
+                    None
+                }
             }
-            match transcriber {
-                Some(transcriber) => transcribe::transcribe_with(
-                    has_wav.then_some(wav_path.as_path()),
-                    recorded_audio.as_ref(),
-                    transcriber,
-                ),
-                None => transcribe::transcribe(
-                    has_wav.then_some(wav_path.as_path()),
-                    recorded_audio.as_ref(),
-                ),
-            }
-        });
-        let finished = movie.and_then(capture::Movie::wait);
-        let transcript = transcribe_handle.join().unwrap_or_default();
-        (transcript, finished)
-    });
+        } else {
+            None
+        };
+        Some(spawn_clip_transcription(ClipTranscriptionJob {
+            wav_path: has_wav.then(|| wav_path.clone()),
+            temp_wav,
+            recorded_audio,
+            transcriber,
+        }))
+    } else {
+        None
+    };
+    let finished = movie.and_then(capture::Movie::wait);
     let Some((video_path, video_offset_ms)) = finished else {
         anyhow::bail!(
             "{}",
             no_screen.unwrap_or_else(|| "the screen recording could not be saved".into())
         );
+    };
+    let (transcript, deferred_transcript) = match pending_transcript {
+        None => (TranscriptData::default(), None),
+        Some(rx) => match rx.try_recv() {
+            Ok(transcript) => (transcript, None),
+            Err(std::sync::mpsc::TryRecvError::Empty) => (
+                TranscriptData::default(),
+                Some(DeferredTranscript {
+                    rx,
+                    bundle_dir: bundle_dir.to_path_buf(),
+                    video_offset_ms,
+                }),
+            ),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => (TranscriptData::default(), None),
+        },
     };
     let id = bundle_dir
         .file_stem()
@@ -413,9 +618,6 @@ pub fn finalize_clip_bundle(
         .and_then(|n| n.to_str())
         .map(str::to_owned);
     let audio_rel = has_wav.then(|| "audio.wav".to_string());
-    let audio_stopped_at_ms = recorded_audio
-        .as_ref()
-        .and_then(RecordedAudio::audio_stopped_at_ms);
     let bundle = ScrawlBundle {
         version: 1,
         id,
@@ -447,7 +649,12 @@ pub fn finalize_clip_bundle(
         extra: Default::default(),
     };
     capture::publish_manifest(bundle_dir, &bundle)?;
-    Ok((bundle_dir.to_path_buf(), bundle, String::new()))
+    Ok(ClipFinalize {
+        dir: bundle_dir.to_path_buf(),
+        bundle,
+        summary: String::new(),
+        deferred_transcript,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1155,6 +1362,46 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_transcription_snapshot_is_private_beside_the_bundle_and_cleaned_up() {
+        let root =
+            std::env::temp_dir().join(format!("hex-pipeline-tempwav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle = root.join("bundle.scrawl");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let wav = bundle.join("audio.wav");
+        std::fs::write(&wav, b"wav-bytes").unwrap();
+
+        let temp = copy_wav_to_temp(&wav, &bundle).unwrap();
+        assert_eq!(temp.0.parent(), Some(root.as_path()));
+        assert_eq!(std::fs::read(&temp.0).unwrap(), b"wav-bytes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&temp.0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let path = temp.0.clone();
+        drop(temp);
+        assert!(!path.exists());
+
+        // A bundle with no parent falls back to the system temp dir, still 0600.
+        let temp = copy_wav_to_temp(&wav, Path::new("bundle.scrawl")).unwrap();
+        assert_eq!(temp.0.parent(), Some(std::env::temp_dir().as_path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&temp.0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(temp);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn artifact_failures_do_not_publish_a_manifest() {
         let root = std::env::temp_dir().join(make_bundle_id());
         std::fs::create_dir_all(&root).unwrap();
@@ -1568,5 +1815,148 @@ mod tests {
         let mut target = display();
         promote_display_target(&mut target, &[flag], &[], &windows);
         assert_eq!(target.app.as_deref(), Some("OpenCode"));
+    }
+
+    struct GatedTranscriber {
+        started: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl transcribe::Transcriber for GatedTranscriber {
+        fn transcribe(&self, _audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
+            let _ = self.started.send(());
+            let _ = self
+                .release
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
+            Ok(Some(TranscriptData {
+                source: "test".into(),
+                text: "hello world".into(),
+                words: vec![
+                    crate::model::WordTiming {
+                        t0: 500,
+                        t1: 700,
+                        text: "hello".into(),
+                    },
+                    crate::model::WordTiming {
+                        t0: 800,
+                        t1: 1_100,
+                        text: "world".into(),
+                    },
+                ],
+                ..Default::default()
+            }))
+        }
+    }
+
+    #[test]
+    fn a_slow_clip_transcript_publishes_the_bundle_and_delivers_words_later() {
+        let root = std::env::temp_dir().join(make_bundle_id());
+        let bundle_dir = root.join("clip.scrawl");
+        std::fs::create_dir_all(&root).unwrap();
+        let movie = root.join("recording.mp4");
+        std::fs::write(&movie, b"movie").unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let transcriber = Arc::new(GatedTranscriber {
+            started: started_tx,
+            release: Mutex::new(release_rx),
+        });
+        let recording = capture::ScreenRecording {
+            frames: Vec::new(),
+            video: Some(capture::Movie::written(movie, 250)),
+            duration_ms: 12_000,
+            no_screen: None,
+        };
+        let audio = RecordedAudio::new(vec![0.25; 1_600], 16_000, 0, Vec::new());
+        let dir = bundle_dir.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = finalize_clip_bundle(
+                &dir,
+                display(),
+                recording,
+                Some(audio),
+                None,
+                Some(transcriber),
+            );
+            let _ = done_tx.send(result);
+        });
+        let result = match done_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = release_tx.send(());
+                let _ = worker.join();
+                let _ = std::fs::remove_dir_all(&root);
+                panic!("clip finalizer waited for slow transcription: {error}");
+            }
+        };
+        let finalized = result.expect("clip finalized");
+        assert!(
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "background transcription started"
+        );
+        assert!(finalized.deferred_transcript.is_some());
+        assert!(finalized.bundle.transcript.words.is_empty());
+        let manifest = crate::bundle::read_manifest(&finalized.dir).unwrap();
+        assert!(manifest.transcript.words.is_empty());
+        assert_eq!(manifest.video_offset_ms, 250);
+        release_tx.send(()).unwrap();
+        let deferred = finalized.deferred_transcript.unwrap();
+        let words = deferred.wait_movie_words();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| (word.t0, word.t1, word.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(250, 450, "hello"), (550, 850, "world")]
+        );
+        let manifest = crate::bundle::read_manifest(&finalized.dir).unwrap();
+        assert_eq!(manifest.transcript.text, "hello world");
+        assert_eq!(manifest.transcript.words.len(), 2);
+        assert_eq!(
+            (
+                manifest.transcript.words[0].t0,
+                manifest.transcript.words[0].t1
+            ),
+            (500, 700)
+        );
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_deferred_transcript_skips_a_removed_bundle() {
+        let root = std::env::temp_dir().join(make_bundle_id());
+        let bundle_dir = root.join("gone.scrawl");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(TranscriptData {
+            source: "test".into(),
+            text: "late words".into(),
+            words: vec![crate::model::WordTiming {
+                t0: 600,
+                t1: 900,
+                text: "late".into(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        drop(tx);
+        let deferred = DeferredTranscript {
+            rx,
+            bundle_dir: bundle_dir.clone(),
+            video_offset_ms: 300,
+        };
+        assert_eq!(deferred.video_offset_ms(), 300);
+        std::fs::remove_dir_all(&bundle_dir).unwrap();
+        let words = deferred.wait_movie_words();
+        assert_eq!(words.len(), 1);
+        assert_eq!((words[0].t0, words[0].t1), (300, 600));
+        assert!(!bundle_dir.exists(), "a removed bundle stays removed");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

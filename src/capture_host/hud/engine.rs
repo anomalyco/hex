@@ -23,24 +23,41 @@ use crate::rune_ui::capture_capsule::hud::contract::{
     HudAck, HudAckBody, HudCommand, HudCommandBody, HudError, HudInputChannel, HudStartSpec,
     HudStatus,
 };
-use crate::screenshots::hud::{ack as hud_ack, notices as hud_notices};
+use crate::screenshots::hud::notices as hud_notices;
 use crate::screenshots::hud_audio::{LiveAudio, LiveAudioConfig, PreviewAudio};
 
 const REMEMBERED_HUD_BUNDLES: usize = 16;
 
-static HUD_BUNDLES: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+#[cfg(test)]
+static TEST_ACKS: Mutex<Vec<HudAck>> = Mutex::new(Vec::new());
 
-fn remember_hud_bundle(bundle: &Path) {
+fn hud_ack(ack: HudAck) {
+    #[cfg(test)]
+    TEST_ACKS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(ack.clone());
+    crate::screenshots::hud::ack(ack);
+}
+
+#[cfg(test)]
+pub(super) fn take_test_acks() -> Vec<HudAck> {
+    std::mem::take(&mut *TEST_ACKS.lock().unwrap_or_else(|error| error.into_inner()))
+}
+
+static HUD_BUNDLES: LazyLock<Mutex<Vec<(PathBuf, u64)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn remember_hud_bundle(bundle: &Path, session_id: u64) {
     let mut bundles = HUD_BUNDLES
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if bundles.iter().any(|known| known == bundle) {
+    if bundles.iter().any(|(known, _)| known == bundle) {
         return;
     }
     while bundles.len() >= REMEMBERED_HUD_BUNDLES {
         bundles.remove(0);
     }
-    bundles.push(bundle.to_path_buf());
+    bundles.push((bundle.to_path_buf(), session_id));
 }
 
 /// Whether `bundle` belongs to a v15 recording HUD take, so the legacy capture
@@ -50,7 +67,19 @@ pub(crate) fn owns_bundle(bundle: &Path) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
-        .any(|known| known == bundle)
+        .any(|(known, _)| known == bundle)
+}
+
+/// The HUD session that owns `bundle`, if any. Delivery completion uses this
+/// to close the Processing pill for the exact take it belongs to.
+#[allow(dead_code, reason = "wired by the capture delivery handoff")]
+pub(crate) fn session_for_bundle(bundle: &Path) -> Option<u64> {
+    HUD_BUNDLES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(known, _)| known == bundle)
+        .map(|(_, session_id)| *session_id)
 }
 
 /// Engine-owned HUD state on the listener thread.
@@ -208,15 +237,13 @@ impl CaptureHost {
                         }
                     };
                 }
-                let result = if self.active.is_none() && self.hud.active.is_none() {
-                    Ok(HudAckBody::Finished)
-                } else {
-                    Err(HudError::new(
-                        "finish_failed",
-                        "Could not finish the recording",
-                    ))
-                };
-                hud_ack(reply(result));
+                // No matching take to finish (it already failed or was reaped):
+                // an Ok(Finished) would leave the HUD in Processing forever with
+                // no delivery job to close it.
+                hud_ack(reply(Err(HudError::new(
+                    "finish_failed",
+                    "Could not finish the recording",
+                ))));
                 Ok(self.report(false, None))
             }
             HudCommandBody::Discard => {
@@ -313,7 +340,7 @@ impl CaptureHost {
             .ok_or_else(start_failed)?;
         self.ended.retain(|collector| !collector.is_finished());
         let bundle = new_bundle_dir(&bundle_parent).map_err(|_| start_failed())?;
-        remember_hud_bundle(&bundle);
+        remember_hud_bundle(&bundle, session_id);
         let live_audio = LiveAudio::start(
             LiveAudioConfig {
                 session_id,

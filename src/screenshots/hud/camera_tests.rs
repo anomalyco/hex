@@ -484,6 +484,7 @@ fn pending_camera_toggle_allows_finish_and_discard_with_late_ack_fenced() {
     let out = controller.handle_action(HudAction::Finish, T0 + 1);
     let finish = command(&out, HudCommandKind::Finish).clone();
     let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
     assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Finish);
     assert!(!snapshot.confirming_discard);
     let late = controller.handle_ack(
@@ -502,10 +503,18 @@ fn pending_camera_toggle_allows_finish_and_discard_with_late_ack_fenced() {
         "late camera ack is fenced by the Finish command"
     );
     let snapshot = controller.snapshot().unwrap();
-    assert_eq!(snapshot.phase, HudPhase::Recording);
+    assert_eq!(snapshot.phase, HudPhase::Processing);
     assert!(!snapshot.devices.camera_on);
     assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Finish);
+    let session_id = snapshot.session_id;
     let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0 + 3);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    assert!(
+        !out.effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::Closed { .. }))
+    );
+    let out = controller.finish_delivery(session_id, Ok(()));
     assert!(controller.snapshot().is_none());
     assert!(out.effects.iter().any(|effect| matches!(
         effect,

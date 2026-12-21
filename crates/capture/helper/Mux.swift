@@ -27,12 +27,27 @@ enum Mux {
     case remix
   }
 
-  static func run(movie: URL, audio: [Audio], out: URL) async throws -> [String: Any] {
+  /// Any decoded sample at or above this amplitude (about -76 dBFS) makes a track audible.
+  /// Matches Hex's previous 5/32768 computer-audio floor so quiet speech and quiet
+  /// system audio are never falsely dropped.
+  private static let silenceThreshold: Float = Float(5) / 32768.0
+
+  /// Keeps a helper-written movie readable by its owner only, even before the
+  /// caller applies its own permissions.
+  private static func restrictOwnerOnly(_ url: URL) {
+    _ = try? FileManager.default.setAttributes(
+      [.posixPermissions: 0o600],
+      ofItemAtPath: url.path
+    )
+  }
+
+  static func run(movie: URL, audio: [Audio], out: URL, skipSilent: Bool = false) async throws -> [String: Any] {
     try await write(
       movie: movie,
       audio: audio.map { Input(url: $0.url, offsetMs: $0.offsetMs, gain: nil) },
       out: out,
-      mode: .mux
+      mode: .mux,
+      skipSilent: skipSilent
     )
   }
 
@@ -44,7 +59,8 @@ enum Mux {
         movie: movie,
         audio: audio.map { Input(url: $0.url, offsetMs: $0.offsetMs, gain: $0.gain) },
         out: temp,
-        mode: .remix
+        mode: .remix,
+        skipSilent: false
       )
       guard !destinationExists(out) else { throw HelperError("The output already exists") }
       do {
@@ -52,6 +68,7 @@ enum Mux {
       } catch {
         throw HelperError("Could not publish the remixed movie")
       }
+      restrictOwnerOnly(out)
       result["path"] = out.path
       return result
     } catch {
@@ -115,7 +132,7 @@ enum Mux {
     }
   }
 
-  private static func write(movie: URL, audio: [Input], out: URL, mode: Mode) async throws -> [String: Any] {
+  private static func write(movie: URL, audio: [Input], out: URL, mode: Mode, skipSilent: Bool) async throws -> [String: Any] {
     let source = AVURLAsset(url: movie)
     let loadedVideo: AVAssetTrack?
     do {
@@ -148,7 +165,8 @@ enum Mux {
     }
     var audioTracks: [AVMutableCompositionTrack] = []
     var gains: [Float] = []
-    for input in audio {
+    var audibleInputs: [Int] = []
+    for (inputIndex, input) in audio.enumerated() {
       let asset = AVURLAsset(url: input.url)
       let loadedTrack: AVAssetTrack?
       if mode == .remix {
@@ -162,6 +180,9 @@ enum Mux {
       }
       guard let track = loadedTrack else {
         if mode == .remix { throw HelperError("The audio file has no audio track") }
+        continue
+      }
+      if skipSilent && mode == .mux && !hasAudibleAudio(track: track, asset: asset) {
         continue
       }
       let length: CMTime
@@ -210,6 +231,7 @@ enum Mux {
       }
       audioTracks.append(laid)
       gains.append(input.gain ?? 1.0)
+      audibleInputs.append(inputIndex)
     }
 
     if mode == .mux {
@@ -222,9 +244,48 @@ enum Mux {
       duration: duration,
       audioTracks: audioTracks,
       gains: gains,
+      audibleInputs: audibleInputs,
       out: out,
       mode: mode
     )
+  }
+
+  /// Whether `track` has a decoded sample at or above [`silenceThreshold`], stopping at the
+  /// first one. A file that can't be read is kept so the mix decides.
+  private static func hasAudibleAudio(track: AVAssetTrack, asset: AVURLAsset) -> Bool {
+    guard let reader = try? AVAssetReader(asset: asset) else { return true }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: 48_000,
+      AVNumberOfChannelsKey: 2,
+      AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true,
+      AVLinearPCMIsBigEndianKey: false,
+      AVLinearPCMIsNonInterleaved: false,
+    ])
+    output.alwaysCopiesSampleData = false
+    reader.add(output)
+    guard reader.startReading() else { return true }
+    defer { reader.cancelReading() }
+    while let sample = output.copyNextSampleBuffer() {
+      guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+      let length = CMBlockBufferGetDataLength(block)
+      guard length >= MemoryLayout<Float>.size else { continue }
+      var chunk = Data(count: length)
+      let status = chunk.withUnsafeMutableBytes { raw in
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
+      }
+      guard status == kCMBlockBufferNoErr else { return true }
+      let audible = chunk.withUnsafeBytes { raw -> Bool in
+        let samples = raw.bindMemory(to: Float.self)
+        for value in samples where abs(value) >= silenceThreshold {
+          return true
+        }
+        return false
+      }
+      if audible { return true }
+    }
+    return reader.status == .failed
   }
 
   private static func encode(
@@ -234,6 +295,7 @@ enum Mux {
     duration: CMTime,
     audioTracks: [AVMutableCompositionTrack],
     gains: [Float],
+    audibleInputs: [Int],
     out: URL,
     mode: Mode
   ) async throws -> [String: Any] {
@@ -321,7 +383,10 @@ enum Mux {
       if mode == .remix { throw HelperError("Could not read the movie") }
       throw HelperError(reader.error?.localizedDescription ?? "Could not read the movie")
     }
-    guard writer.startWriting() else {
+    let previousUmask = umask(0o077)
+    let startedWriting = writer.startWriting()
+    umask(previousUmask)
+    guard startedWriting else {
       if mode == .remix { throw HelperError("Could not write the movie") }
       throw HelperError(writer.error?.localizedDescription ?? "Could not write the movie")
     }
@@ -353,6 +418,7 @@ enum Mux {
       if mode == .remix { throw HelperError("Could not write the movie") }
       throw HelperError(writer.error?.localizedDescription ?? "Could not write the movie")
     }
+    restrictOwnerOnly(out)
     let written = try await AVURLAsset(url: out).load(.duration)
     guard written.seconds.isFinite && written.seconds > 0 else {
       if mode == .mux { try? FileManager.default.removeItem(at: out) }
@@ -369,6 +435,15 @@ enum Mux {
         "durationMs": Int((written.seconds * 1000).rounded()),
       ]
     }
-    return ["path": out.path, "audioTracks": audioTracks.count]
+    let (natural, transform) = try await sourceVideo.load(.naturalSize, .preferredTransform)
+    let shown = natural.applying(transform)
+    return [
+      "path": out.path,
+      "audioTracks": audioTracks.count,
+      "durationMs": Int((written.seconds * 1000).rounded()),
+      "width": Int(abs(shown.width).rounded()),
+      "height": Int(abs(shown.height).rounded()),
+      "audibleInputs": audibleInputs,
+    ]
   }
 }

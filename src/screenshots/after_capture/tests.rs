@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use super::super::artifact::{ArtifactId, ArtifactKind, ClipboardSnapshot, FileLease, TempStore};
 use super::super::recording::sources::{SourceFile, SourceKind, Sources, lookup_registered};
-use super::runner::{deliver_movie, deliver_still};
+use super::runner::{deliver_movie, deliver_movie_presenting, deliver_still};
 use super::types::*;
 use crate::app_settings::{ScreenshotDestination, ScreenshotSettings};
+use crate::capture_host::ClipPresented;
 use crate::history::captures::{CaptureKind, RecordingSourceAccess, RecordingSourceDraft};
 use crate::rune_ui::screenshot_thumbnail::Taken;
-use crate::rune_ui::screenshot_thumbnail::editor::clip::Word;
+use crate::rune_ui::screenshot_thumbnail::editor::clip::{DirectRecordingPreview, Word};
 
 mod movie;
 mod movie_visual;
@@ -160,6 +161,7 @@ struct EditorObservation {
     path: PathBuf,
     existed: bool,
     words: Vec<Word>,
+    preview: Option<([u32; 2], f32)>,
     sources: bool,
 }
 
@@ -247,12 +249,19 @@ impl Presenter for FakePresenter {
         id: &ArtifactId,
         path: PathBuf,
         words: Vec<Word>,
+        preview: Option<DirectRecordingPreview>,
         lease: Option<FileLease>,
         sources: Option<Arc<Sources>>,
+        on_presented: Option<ClipPresented>,
     ) -> bool {
         let existed = path.is_file();
+        let preview = preview.map(|preview| ([preview.width, preview.height], preview.scale));
         let mut state = self.lock();
         if state.fail_editor {
+            drop(state);
+            if let Some(on_presented) = on_presented {
+                on_presented(Err("editor refused the recording".into()));
+            }
             return false;
         }
         let keep = state.keep_editor_leases;
@@ -261,6 +270,7 @@ impl Presenter for FakePresenter {
             path,
             existed,
             words,
+            preview,
             sources: sources.is_some(),
         });
         if keep && let Some(lease) = lease {
@@ -268,6 +278,10 @@ impl Presenter for FakePresenter {
         }
         if keep && let Some(sources) = sources {
             state.held_sources.push(sources);
+        }
+        drop(state);
+        if let Some(on_presented) = on_presented {
+            on_presented(Ok(()));
         }
         true
     }

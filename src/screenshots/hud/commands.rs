@@ -14,7 +14,7 @@ use super::session::{Epoch, Session};
 use super::settings::normalize_microphone_setting;
 use super::state::{
     ERR_CAMERA_ACCESS_DENIED, ERR_COMMAND_TIMEOUT, ERR_INVALID_RESPONSE, ERR_SELECTION_FALLBACK,
-    HudCloseReason, HudEffect, HudOutput, fallback_error,
+    HudEffect, HudOutput, fallback_error,
 };
 
 impl HudController {
@@ -131,17 +131,21 @@ impl HudController {
             }
             HudCommandKind::Finish => match ack.result {
                 Ok(HudAckBody::Finished) => {
-                    out.effects.push(HudEffect::Closed {
+                    session.snapshot.phase = HudPhase::Processing;
+                    session.snapshot.confirming_discard = false;
+                    session.snapshot.status = None;
+                    out.effects.push(HudEffect::RecordingFinished {
                         session_id,
-                        reason: HudCloseReason::Finished,
+                        generation,
                     });
-                    keep = false;
                 }
                 Ok(_) => {
+                    session.snapshot.phase = HudPhase::Recording;
                     session.snapshot.status = Some(ERR_INVALID_RESPONSE);
                     session.snapshot.confirming_discard = false;
                 }
                 Err(error) => {
+                    session.snapshot.phase = HudPhase::Recording;
                     session.snapshot.status = Some(error);
                     session.snapshot.confirming_discard = false;
                 }
