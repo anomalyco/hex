@@ -3,7 +3,6 @@
 
 use super::controls::PushSize;
 use super::sidebar::{FOOTER_LINE, SIDEBAR_PAD};
-use super::sidebar_v2::footer_pad;
 use super::*;
 use rune::{Color, TextStyle};
 
@@ -50,9 +49,7 @@ fn sync_hold(ui: &mut Ui, busy: bool) -> bool {
     true
 }
 
-/// An available update, as a secondary button with a dot, as wide as the
-/// sidebar's items. Labs › New settings window makes it a small button only
-/// as wide as its words, led by a glyph instead of the dot.
+/// An available update, as a small secondary button led by its glyph.
 pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
     let status = &ui.view.as_ref()?.update_status;
     let offer = crate::updater::offer(status)?;
@@ -63,39 +60,23 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
     } else {
         offer.label
     };
-    let dot = p.accent();
+    let glyph = match status {
+        DesktopUpdateStatus::ReadyToRestart => &sidebar_v2::UPDATE_RESTART,
+        DesktopUpdateStatus::SwitchAvailable { .. } => &sidebar_v2::UPDATE_SWITCH,
+        _ => &sidebar_v2::UPDATE_DOWNLOAD,
+    };
     // An available update is a state, not the screen's main action.
-    let button = rune_kit::Button::new(label.clone())
+    let button = rune_kit::Button::new(label)
         .variant(rune_kit::ButtonVariant::Neutral)
         .disabled(hold.is_some())
-        .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())));
-    let button = if p.rows_v2 {
-        let glyph = match status {
-            DesktopUpdateStatus::ReadyToRestart => &sidebar_v2::UPDATE_RESTART,
-            DesktopUpdateStatus::SwitchAvailable { .. } => &sidebar_v2::UPDATE_SWITCH,
-            _ => &sidebar_v2::UPDATE_DOWNLOAD,
-        };
-        button
-            .leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden())
-            .build_small_push(p.k)
-            .key("sidebar-update")
-            .self_start()
-            .pl(sidebar_v2::INSET)
-            .ml(sidebar_v2::INSET)
-            .my(sidebar_v2::INSET)
-    } else {
-        button
-            .label_with(move |font, color| {
-                row()
-                    .key("sidebar-update-control")
-                    .gap(8.0)
-                    .center_y()
-                    .child(controls::status_dot(dot))
-                    .child(text(label).key("label").font(font).color(color))
-            })
-            .build_push(p.k)
-            .key("sidebar-update")
-    };
+        .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())))
+        .leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden())
+        .build_small_push(p.k)
+        .key("sidebar-update")
+        .self_start()
+        .pl(sidebar_v2::INSET)
+        .ml(sidebar_v2::INSET)
+        .my(sidebar_v2::INSET);
     let Some(hold) = hold else {
         return Some(button);
     };
@@ -111,7 +92,7 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
                     .font(p.description())
                     .color(p.muted())
                     .wrap()
-                    .px(footer_pad(p))
+                    .px(sidebar_v2::INSET)
                     .a11y_hidden(),
             ),
     )
@@ -131,7 +112,7 @@ pub(super) fn blocked(ui: &Ui, p: Paint) -> Option<El> {
             .color(p.faint())
             .wrap()
             .mt(4.0)
-            .px(footer_pad(p)),
+            .px(sidebar_v2::INSET),
     )
 }
 
@@ -146,12 +127,7 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
     // Keep the link before any preview rows, and only show whole rows.
     let mut shown = SHOWN;
     if ui.restart_hold.is_some() && !find_popover::sidebar::active(ui) {
-        let last = if p.rows_v2 {
-            "nav-labs-slot"
-        } else {
-            "nav-whats-new-slot"
-        };
-        let nav_end = cx.layout_with(last, |r| r[1] + r[3])?;
+        let nav_end = cx.layout_with("nav-labs-slot", |r| r[1] + r[3])?;
         let held = cx.layout_size("sidebar-update-held")?[1];
         let version = cx
             .layout_size("version-and-quit")
@@ -177,7 +153,7 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
     let link = row()
         .key("whats-new")
         .h(FOOTER_LINE)
-        .px(footer_pad(p))
+        .px(sidebar_v2::INSET)
         .center_y()
         .self_start()
         .radius(p.k.radius.sm)
@@ -212,7 +188,7 @@ pub(super) fn notes(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> Option<El> {
                 .font(p.k.ty.small)
                 .color(p.faint())
                 .truncate()
-                .px(footer_pad(p))
+                .px(sidebar_v2::INSET)
         });
     Some(
         col()
@@ -230,7 +206,7 @@ pub(super) fn styled_line(p: Paint, key: &str, words: &str, font: TextStyle, col
     row()
         .key(key)
         .h(FOOTER_LINE)
-        .px(sidebar_v2::footer_pad(p))
+        .px(sidebar_v2::INSET)
         .center_y()
         .self_start()
         .radius(p.k.radius.sm)
@@ -262,54 +238,51 @@ mod tests {
 
     #[test]
     fn restart_waits_for_capture_and_finalization_then_needs_a_fresh_press() {
-        for rows in [false, true] {
-            let mut rt = runtime("mac-update-ready");
-            rt.state.settings.labs.new_settings_window = rows;
-            assert!(!sync_hold(&mut rt.state, false));
-            mirror_event(&ControllerEvent::RecordingStarted {
-                id: "1".into(),
-                title: String::new(),
-                app: String::new(),
-                application: None,
-                automatic: false,
-            });
-            for expected in [MeetingHold::Recording, MeetingHold::Finishing] {
-                if expected == MeetingHold::Finishing {
-                    mirror_event(&ControllerEvent::Stopping);
-                }
-                assert!(sync_hold(&mut rt.state, true));
-                assert!(
-                    !sync_hold(&mut rt.state, true),
-                    "a steady hold needs no redraw"
-                );
-                refresh(&mut rt);
-                let button = node(&rt, "sidebar-update");
-                assert_eq!(button["name"], "Restart after meeting");
-                assert_eq!(button["description"], expected.reason());
-                let states = button["states"].as_array().unwrap();
-                assert!(states.iter().any(|s| s == "disabled"));
-                assert!(rt.find("sidebar-update-reason").is_some());
-                assert!(rt.find("save-error").is_none());
-                assert!(!rt.accessibility_action("sidebar-update", Action::Click, None));
-                let (x, y) = rt.find("sidebar-update").unwrap();
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-                rt.frame(0.0);
+        let mut rt = runtime("mac-update-ready");
+        assert!(!sync_hold(&mut rt.state, false));
+        mirror_event(&ControllerEvent::RecordingStarted {
+            id: "1".into(),
+            title: String::new(),
+            app: String::new(),
+            application: None,
+            automatic: false,
+        });
+        for expected in [MeetingHold::Recording, MeetingHold::Finishing] {
+            if expected == MeetingHold::Finishing {
+                mirror_event(&ControllerEvent::Stopping);
             }
-            mirror_event(&ControllerEvent::Transcribing);
-            assert!(!sync_hold(&mut rt.state, true));
-            mirror_event(&ControllerEvent::Discarded("1".into()));
+            assert!(sync_hold(&mut rt.state, true));
             assert!(
                 !sync_hold(&mut rt.state, true),
-                "recovery can outlast capture"
+                "a steady hold needs no redraw"
             );
-            assert!(sync_hold(&mut rt.state, false));
             refresh(&mut rt);
-            assert!(rt.find("sidebar-update-reason").is_none());
-            assert_eq!(node(&rt, "sidebar-update")["name"], "Restart to update");
-            assert!(matches!(&rt.state.service, Service::Fixture(sent) if sent.is_empty()));
-            press_update(&mut rt, DesktopAction::RestartIntoUpdate);
+            let button = node(&rt, "sidebar-update");
+            assert_eq!(button["name"], "Restart after meeting");
+            assert_eq!(button["description"], expected.reason());
+            let states = button["states"].as_array().unwrap();
+            assert!(states.iter().any(|s| s == "disabled"));
+            assert!(rt.find("sidebar-update-reason").is_some());
+            assert!(rt.find("save-error").is_none());
+            assert!(!rt.accessibility_action("sidebar-update", Action::Click, None));
+            let (x, y) = rt.find("sidebar-update").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
         }
+        mirror_event(&ControllerEvent::Transcribing);
+        assert!(!sync_hold(&mut rt.state, true));
+        mirror_event(&ControllerEvent::Discarded("1".into()));
+        assert!(
+            !sync_hold(&mut rt.state, true),
+            "recovery can outlast capture"
+        );
+        assert!(sync_hold(&mut rt.state, false));
+        refresh(&mut rt);
+        assert!(rt.find("sidebar-update-reason").is_none());
+        assert_eq!(node(&rt, "sidebar-update")["name"], "Restart to update");
+        assert!(matches!(&rt.state.service, Service::Fixture(sent) if sent.is_empty()));
+        press_update(&mut rt, DesktopAction::RestartIntoUpdate);
     }
 
     #[test]
@@ -347,11 +320,7 @@ mod tests {
                         .unwrap()
                         .rect
                 };
-                let nav = rect(if general::rows_v2(&rt.state) {
-                    "nav-labs-slot"
-                } else {
-                    "nav-whats-new-slot"
-                });
+                let nav = rect("nav-labs-slot");
                 let footer = rect("sidebar-update-held");
                 let credit = rect("built-with-opencode");
                 let reason = rect("sidebar-update-reason");

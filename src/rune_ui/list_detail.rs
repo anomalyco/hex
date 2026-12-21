@@ -17,6 +17,10 @@ pub(super) const HANG: f32 = METRICS.edge();
 pub(super) const ROW_X: f32 = 10.0;
 /// How far a list fades as rows slide under the search field.
 const LIST_FADE: (f32, f32) = (18.0, 28.0);
+/// Gap above a filter rail between the search field and the list.
+const RAIL_TOP: f32 = 8.0;
+/// Top and bottom list fades when a filter rail sits under the search field.
+const RAIL_LIST_FADE: (f32, f32) = (10.0, LIST_FADE.1);
 /// The pane bar's thumb: a sleek 4 pt pill at rest and 6 under the pointer,
 /// 2 pt in from the scrolling body's right edge.
 const PANE_THUMB: f32 = 4.0;
@@ -137,6 +141,18 @@ fn hairline(p: Paint, key: &str) -> El {
 /// The search field over the scrolling list, both inset alike from the
 /// panel's edge and the divider; the list's bar runs down the divider.
 pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> El {
+    list_column_with_rail(p, search, None, scroll_key, list)
+}
+
+/// [`list_column`] with an optional rail tucked between the search field and
+/// the scrolling list, aligned to the list column's horizontal inset.
+pub(super) fn list_column_with_rail(
+    p: Paint,
+    search: El,
+    rail: Option<El>,
+    scroll_key: &str,
+    list: El,
+) -> El {
     let column = match split_mode(p) {
         SplitMode::Normal => col()
             .key("list-column")
@@ -157,6 +173,11 @@ pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> E
             .shrink()
             .min_h(0.0),
     };
+    let fades = if rail.is_some() {
+        RAIL_LIST_FADE
+    } else {
+        LIST_FADE
+    };
     column
         .child(
             col()
@@ -165,11 +186,20 @@ pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> E
                 .pt(tune!(p, title_gap, TITLE_GAP))
                 .child(search),
         )
+        .children(rail.map(|rail| {
+            col()
+                .key("filter-rail")
+                .w_full()
+                .min_w(0.0)
+                .px(LIST_X)
+                .pt(RAIL_TOP)
+                .child(rail)
+        }))
         .child(super::faded_body(
             p.k,
             scroll_key,
             super::lists::source_list(list).px(LIST_X),
-            LIST_FADE,
+            fades,
         ))
 }
 

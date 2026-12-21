@@ -5,8 +5,8 @@ use crate::desktop::file_dialog::Pending;
 use crate::desktop::file_dialog::{Choice, Dialog, Target};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{
-    ButtonKind, METRICS, Paint, PushSize, button_enabled, described_row, folder_label, icon_button,
-    icon_described_row, note, segmented, setting_row, stack, toggle_row,
+    ButtonKind, METRICS, Paint, PushSize, button_enabled, clear_shortcut_button, described_row,
+    folder_label, icon_described_row, note, segmented, setting_row, stack, toggle_row,
 };
 use crate::rune_ui::lists::small_button;
 use crate::rune_ui::{Pane, ShortcutTarget, Ui, general::keys_button, settings};
@@ -216,17 +216,20 @@ pub(in crate::rune_ui) fn record_shortcut_row(
         None
     };
     let control = record_control(ui, p);
-    Some(match icon {
-        Some(glyph) => icon_described_row(
-            p,
-            "screenshot-record-shortcut",
-            glyph,
-            title,
-            description,
-            control,
-        ),
-        None => described_row(p, "screenshot-record-shortcut", title, description, control),
-    })
+    Some(
+        match icon {
+            Some(glyph) => icon_described_row(
+                p,
+                "screenshot-record-shortcut",
+                glyph,
+                title,
+                description,
+                control,
+            ),
+            None => described_row(p, "screenshot-record-shortcut", title, description, control),
+        }
+        .hover_group(),
+    )
 }
 
 /// Both the sidebar and Labs search lead to the independent recording card.
@@ -291,37 +294,24 @@ pub(super) fn terms(mut terms: String, advanced: bool) -> String {
 
 fn record_control(ui: &Ui, p: Paint) -> El {
     let saved = ui.settings.screenshots.record_hotkey.is_some();
-    let mut control = row().key("control").gap(4.0).center_y().child(keys_button(
-        ui,
-        p,
-        ShortcutTarget::ScreenshotRecord,
-    ));
+    let mut control = row().key("control").gap(4.0).center_y();
     if saved {
         control = control.child(clear_record_shortcut(p));
     }
-    control
+    control.child(keys_button(ui, p, ShortcutTarget::ScreenshotRecord))
 }
 
 /// Clears the saved recording shortcut.
 fn clear_record_shortcut(p: Paint) -> El {
-    icon_button(
-        p,
-        "clear-screenshot-record-shortcut",
-        &rune_theme_opencode::icons::TRASH,
-        tr("Clear shortcut"),
-        |ui: &mut Ui| {
-            ui.update(|settings| settings.screenshots.record_hotkey = None);
-        },
-    )
+    clear_shortcut_button(p, "clear-screenshot-record-shortcut", |ui: &mut Ui| {
+        ui.update(|settings| settings.screenshots.record_hotkey = None);
+    })
 }
 
 pub(super) fn options(p: Paint, rows: Vec<El>) -> El {
-    let group = col().key("rows");
-    if !p.rows_v2 {
-        return group.gap(12.0).children(rows);
-    }
     // The Lab already insets its options. Align the shared rows to that rail.
-    group
+    col()
+        .key("rows")
         .mx(-METRICS.row_px)
         .children(stack(p, rows.into_iter().map(Into::into).collect()))
 }

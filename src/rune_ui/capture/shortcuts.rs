@@ -6,7 +6,7 @@ use rune::row;
 
 use super::super::controls::{self, CardRow, Paint, icon_row, note};
 #[cfg(all(target_os = "macos", hex_capture))]
-use super::super::controls::{folding, icon_button, icon_row_tagged};
+use super::super::controls::{clear_shortcut_button, folding, icon_row_tagged};
 use super::super::general::keys_button;
 use super::super::icons::{CALL, PEN};
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -184,22 +184,19 @@ fn replay_shortcut_row(ui: &Ui, p: Paint) -> El {
     let mut control = row()
         .key("capture-replay-shortcut-control")
         .gap(4.0)
-        .center_y()
-        .child(keys_button(ui, p, ShortcutTarget::CaptureReplay));
+        .center_y();
     if ui.settings.capture.replay_hotkey.is_some() {
-        control = control.child(icon_button(
+        control = control.child(clear_shortcut_button(
             p,
             "clear-capture-replay-shortcut",
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
             |ui: &mut Ui| {
                 ui.update(|settings| settings.capture.replay_hotkey = None);
             },
         ));
     }
-    let plain = Paint { icons: false, ..p };
+    control = control.child(keys_button(ui, p, ShortcutTarget::CaptureReplay));
     icon_row_tagged(
-        plain,
+        p,
         "capture-replay-shortcut",
         &REFRESH,
         tr("Replay last 15 s"),
@@ -207,4 +204,5 @@ fn replay_shortcut_row(ui: &Ui, p: Paint) -> El {
         Some(tr("Press to save. Hold to narrate.")),
         control,
     )
+    .hover_group()
 }

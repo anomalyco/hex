@@ -147,7 +147,7 @@ pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
-use sidebar::{BuildKind, Pane, pane_header, pane_header_rule, sidebar};
+use sidebar::{BuildKind, Pane, pane_header, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
@@ -1521,11 +1521,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     cx.zoom(text_scale);
     ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = controls::settings_paint(
-        Paint::window(dark, cx.env().scale).viewport(cx.window_size()),
-        ui,
-    )
-    .landing(find_popover::landing(ui));
+    let p = Paint::window(dark, cx.env().scale)
+        .viewport(cx.window_size())
+        .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
@@ -1583,28 +1581,26 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
-        panel = panel
-            .child(pane_header(
-                p,
-                if ui.labs_open {
-                    tr("Labs")
-                } else {
-                    ui.pane.header_title(ui)
-                },
-                // A pane's views switch beside its title, in every pane.
-                if ui.labs_open {
-                    Some(labs::tabs(ui, p))
-                } else {
-                    match ui.pane {
-                        Pane::Meetings => meetings::view_switch(ui, p),
-                        #[cfg(hex_capture)]
-                        Pane::Capture => capture::view_switch(ui, p),
-                        _ => None,
-                    }
-                },
-                actions,
-            ))
-            .children((!p.rows_v2).then(|| pane_header_rule(p)));
+        panel = panel.child(pane_header(
+            p,
+            if ui.labs_open {
+                tr("Labs")
+            } else {
+                ui.pane.header_title(ui)
+            },
+            // A pane's views switch beside its title, in every pane.
+            if ui.labs_open {
+                Some(labs::tabs(ui, p))
+            } else {
+                match ui.pane {
+                    Pane::Meetings => meetings::view_switch(ui, p),
+                    #[cfg(hex_capture)]
+                    Pane::Capture => capture::view_switch(ui, p),
+                    _ => None,
+                }
+            },
+            actions,
+        ));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use rune::{El, col, row, text};
 
 use super::super::controls::{
-    self, ButtonKind, DESCRIPTION, METRICS, Paint, button, folder_label, icon_button, note,
-    segmented, setting_row, toggle_row, value_button,
+    self, ButtonKind, DESCRIPTION, METRICS, Paint, button, clear_shortcut_button, folder_label,
+    note, segmented, setting_row, toggle_row, value_button,
 };
 use super::super::general::keys_button;
 use super::super::lists::{self, small_button};
@@ -54,7 +54,6 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     *ui = crate::rune_ui::mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
     ui.settings.labs.screenshots = true;
-    ui.settings.labs.new_settings_window = true;
     ui.pane = Pane::Capture;
     ui.captures.view = crate::rune_ui::scrawl::View::Settings;
 }
@@ -312,22 +311,17 @@ pub(in crate::rune_ui) fn system_shortcut_notice(p: Paint, inset: bool) -> El {
 }
 
 pub(in crate::rune_ui) fn text_shortcut(ui: &Ui, p: Paint) -> El {
-    let mut control = row().key("control").gap(4.0).center_y().child(keys_button(
-        ui,
-        p,
-        ShortcutTarget::ScreenshotText,
-    ));
+    let mut control = row().key("control").gap(4.0).center_y();
     if ui.settings.screenshots.text_hotkey.is_some() {
-        control = control.child(icon_button(
+        control = control.child(clear_shortcut_button(
             p,
             "clear-screenshot-text-shortcut",
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
             |ui: &mut Ui| {
                 ui.update(|settings| settings.screenshots.text_hotkey = None);
             },
         ));
     }
+    control = control.child(keys_button(ui, p, ShortcutTarget::ScreenshotText));
     let description = if ui.settings.screenshots.text_hotkey.is_some()
         && ui.settings.active_screenshot_text_hotkey().is_none()
     {
@@ -342,6 +336,7 @@ pub(in crate::rune_ui) fn text_shortcut(ui: &Ui, p: Paint) -> El {
         Some(description),
         control,
     )
+    .hover_group()
 }
 
 fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
@@ -499,21 +494,7 @@ fn toggle_scale_to_1x(ui: &mut Ui) {
 }
 
 fn fact(p: Paint, key: &str, label: &str, value: El) -> El {
-    if p.rows_v2 {
-        return setting_row(p, key, label, None, value);
-    }
-    row()
-        .key(key)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(label)
-                .key("label")
-                .font(DESCRIPTION)
-                .color(p.muted())
-                .grow(1.0),
-        )
-        .child(value)
+    setting_row(p, key, label, None, value)
 }
 
 fn open_keyboard_settings() {
@@ -725,15 +706,8 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
 }
 
 #[test]
-fn screenshot_settings_rows_toggle_from_the_label_without_icons() {
+fn screenshot_settings_rows_toggle_from_the_label() {
     let mut rt = screenshots_pane_runtime();
-    rt.update(|ui, _| {
-        ui.settings.labs.new_settings_window = true;
-        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
-    });
-    rt.frame(0.0);
-    rt.settle_all();
-    rt.frame(0.0);
     let (x, y) = rt.find("screenshot-auto-close/copy/label").unwrap();
     let before = rt.state.settings.labs.screenshot_auto_close;
     rt.pointer_down(x, y);
@@ -1142,4 +1116,37 @@ fn a_saved_record_shortcut_works_and_clears_with_annotate_and_screenshots_off() 
     assert!(rt.find("screenshot-record-shortcut").is_some());
     assert!(rt.find("clear-screenshot-record-shortcut").is_none());
     assert!(rt.state.settings.screenshots.record_hotkey.is_none());
+}
+
+#[test]
+fn clear_shortcut_sits_left_of_keycaps_and_shows_on_row_hover() {
+    let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
+    let clear_key = "clear-screenshot-area-shortcut";
+    let clear = rt.presented(clear_key).unwrap().0;
+    let area_keys = rt.presented("screenshot-area-hotkey").unwrap().0;
+    let toolbar_keys = rt.presented("screenshot-hotkey").unwrap().0;
+    assert!(
+        clear[0] + clear[2] <= area_keys[0],
+        "clear button sits to the left of the shortcut keycaps: {clear:?} vs {area_keys:?}"
+    );
+    assert!(
+        ((area_keys[0] + area_keys[2]) - (toolbar_keys[0] + toolbar_keys[2])).abs() < 0.5,
+        "shortcut keycaps align on the same right edge with or without Clear: {area_keys:?} vs {toolbar_keys:?}"
+    );
+    let opacity = |rt: &rune::Runtime<Ui>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(clear_key))
+            .unwrap()
+            .opacity
+    };
+    assert_eq!(opacity(&rt), 0.0, "hidden at rest");
+    let (rx, ry) = rt.find("screenshot-area-shortcut/copy/label").unwrap();
+    rt.pointer_move(rx, ry);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(opacity(&rt), 1.0, "shown when hovering the row");
+    tap(&mut rt, clear_key);
+    assert!(rt.state.settings.screenshots.area_hotkey.is_none());
+    assert!(rt.find(clear_key).is_none());
 }

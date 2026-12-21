@@ -12,9 +12,7 @@ pub(super) use keycaps::*;
 pub(in crate::rune_ui) use landing::SETTING_ROW;
 use landing::landing_shade;
 pub(super) use modal::*;
-pub(super) use rows_v2::{
-    VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack, settings_paint,
-};
+pub(super) use rows_v2::{VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack};
 use rows_v2::{described_copy, label_gap};
 
 use rune::{
@@ -243,15 +241,6 @@ pub(crate) struct Paint {
     pub(super) tuning: Option<super::knobs::Values>,
     pub(super) k: &'static Kit,
     pub(super) hair: f32,
-    /// Labs › New settings window: rows on the Figma rows-v2 rhythm (14 pt
-    /// above and below, 4 pt between title and subtitle) on flat groups.
-    pub(super) rows_v2: bool,
-    /// Whether rows lead with their icon (Labs › New settings window can hide
-    /// them).
-    pub(super) icons: bool,
-    /// Which rows keep their icon, by row key, when only some do (Labs › New
-    /// settings layout's Limited icons, on General).
-    pub(super) icon_rows: Option<fn(&str) -> bool>,
     /// The row settings search just opened, shaded while it lands.
     pub(super) landing: Option<&'static str>,
     /// The zoomed window viewport in view points, or `(0.0, 0.0)` off-window.
@@ -265,9 +254,6 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
-            rows_v2: false,
-            icons: true,
-            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
         }
@@ -298,9 +284,6 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
-            rows_v2: false,
-            icons: true,
-            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
         }
@@ -314,15 +297,6 @@ impl Paint {
         }
     }
 
-    /// The icon sits on the title's first line even when the explanation wraps.
-    pub(super) fn row_icon(self, glyph: &'static rune::Icon) -> El {
-        let size = tune!(self, row_icon, METRICS.icon);
-        rune::icon(glyph, size)
-            .key("icon")
-            .mt((self.row_title().line_px() - size) / 2.0)
-            .color(self.k.c.icon_muted)
-            .a11y_hidden()
-    }
     /// Section and kind detail titles.
     pub(super) fn title(self) -> TextStyle {
         self.k.ty.body_medium
@@ -460,15 +434,7 @@ pub(super) fn card(p: Paint, key: &str, rows: Vec<impl Into<CardRow>>) -> El {
 
 /// Group related settings by tone. Elevation belongs to controls and overlays.
 pub(super) fn card_surface(p: Paint, key: &str) -> El {
-    let surface = if p.rows_v2 {
-        rows_v2::group_surface(p, key)
-    } else {
-        col()
-            .key(key)
-            .fill(tune!(p, group_fill, surface, p.k.c.surface_base))
-            .radius(tune!(p, group_radius, corner, p.k.radius.lg))
-            .border(p.hair, p.k.c.border_muted)
-    };
+    let surface = rows_v2::group_surface(p, key);
     #[cfg(hex_live_knobs)]
     let surface = surface.data(super::knobs::Part::Group);
     surface
@@ -519,11 +485,10 @@ pub(super) fn folds() -> Transition {
 }
 
 fn separator(p: Paint, key: String) -> El {
-    // Labs › New settings window: dividers stop on the rows' text rail.
-    let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
+    // Dividers stop on the rows' text rail.
     el().key(key)
         .h(p.hair)
-        .mx(tune!(p, divider, inset))
+        .mx(tune!(p, divider, METRICS.row_px))
         .fill(tune!(p, divider_ink, divider_color, p.k.c.border_muted))
         .a11y_hidden()
 }
@@ -777,22 +742,15 @@ pub(super) fn copy_row_tagged(
 ) -> El {
     let m = METRICS;
     let described = description.is_some() && !compact;
-    let glyph = glyph.filter(|_| p.icons && p.icon_rows.is_none_or(|keeps| keeps(key)));
     let height = if described {
-        tune!(
-            p,
-            described_h,
-            if p.rows_v2 { 0.0 } else { m.row_h_described }
-        )
+        tune!(p, described_h, 0.0)
     } else {
-        tune!(p, row_h, if p.rows_v2 { 0.0 } else { m.row_h })
+        tune!(p, row_h, 0.0)
     };
-    let (py, copy_py, copy_gap, tail) = match (p.rows_v2, compact) {
-        (_, true) => (4.0, 0.0, 0.0, 0.0),
-        (true, false) => rows_v2::ROW_SPACING,
-        // The shortcut's 32 pt hit target fits the same 44 pt line as a select.
-        (false, false) if described => (8.0, 0.0, 2.0, m.copy_tail),
-        (false, false) => (4.0, 0.0, 2.0, 0.0),
+    let (py, copy_py, copy_gap, tail) = if compact {
+        (4.0, 0.0, 0.0, 0.0)
+    } else {
+        rows_v2::ROW_SPACING
     };
     // The row is named by its title, so the title's text stays out of the
     // accessibility tree.
@@ -853,13 +811,9 @@ pub(super) fn copy_row_tagged(
                     .min_w(COPY_MIN_WIDTH + icon_lead)
                     .grow(1.0)
                     .gap(icon_lead - size);
-                if p.rows_v2 {
-                    lead.items_start()
-                        .child(rows_v2::row_icon(p, glyph))
-                        .child(copy)
-                } else {
-                    lead.items_start().child(p.row_icon(glyph)).child(copy)
-                }
+                lead.items_start()
+                    .child(rows_v2::row_icon(p, glyph))
+                    .child(copy)
             }
         })
         .child(control)
@@ -1231,7 +1185,7 @@ pub(super) fn button_enabled(
 }
 
 /// An icon-only Secondary button the height of [`button`].
-#[cfg(any(target_os = "macos", hex_capture))]
+#[cfg(target_os = "macos")]
 pub(super) fn icon_button(
     p: Paint,
     key: &str,
@@ -1248,21 +1202,18 @@ pub(super) fn icon_button(
         .key(key)
 }
 
-/// A quiet text action beside a row's control, such as a shortcut's Reset.
-/// Assistive technology reads `label`, which says more than the short `text`.
-pub(super) fn quiet_button(
-    p: Paint,
-    key: &str,
-    text: &str,
-    label: &str,
-    press: impl Fn(&mut Ui) + 'static,
-) -> El {
-    Button::new(text)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
+/// A hover-revealed Ghost trash button placed to the left of a shortcut's
+/// keycaps. The enclosing row must call `.hover_group()` so hovering or
+/// focusing the row reveals it.
+#[cfg(hex_capture)]
+pub(super) fn clear_shortcut_button(p: Paint, key: &str, press: impl Fn(&mut Ui) + 'static) -> El {
+    rune_kit::IconButton::new(&rune_theme_opencode::icons::TRASH)
+        .variant(rune_kit::IconButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .label(crate::desktop::i18n::tr("Clear shortcut"))
         .on_press(press)
         .build(p.k)
-        .label(label)
+        .group_opacity(0.0, 1.0)
         .key(key)
 }
 

@@ -30,8 +30,6 @@ use crate::policy::{Lock, Policy};
 /// sit level with the first line of the title.
 #[cfg(all(target_os = "macos", hex_capture))]
 const ROWS_V2_ICON_TOP: f32 = 10.0 + 4.0;
-#[cfg(all(target_os = "macos", hex_capture))]
-const CLASSIC_ICON_TOP: f32 = 10.0;
 
 /// Disclosure state for the collapsible sections inside the Capture pane.
 #[derive(Default)]
@@ -232,11 +230,7 @@ pub(super) fn fold_row(
 ) -> El {
     let c = &p.k.c;
     let chevron = if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT };
-    let radius = if p.rows_v2 {
-        p.k.radius.xl
-    } else {
-        p.k.radius.lg
-    };
+    let radius = p.k.radius.xl;
     let corners = if open {
         [0.0; 4]
     } else {
@@ -296,9 +290,6 @@ pub(super) fn fold_row(
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(super) fn with_icon(p: Paint, glyph: &'static rune::Icon, described: bool, inner: El) -> El {
     let key = inner.key_ref().unwrap_or_default().to_owned();
-    if !p.icons || p.icon_rows.is_some_and(|keeps| !keeps(&key)) {
-        return inner;
-    }
     let size = tune!(p, row_icon, METRICS.icon);
     let icon_lead = tune!(p, icon_lead, METRICS.icon_lead).max(size);
     let px = tune!(p, row_px, METRICS.row_px);
@@ -307,14 +298,9 @@ pub(super) fn with_icon(p: Paint, glyph: &'static rune::Icon, described: bool, i
         .color(p.k.c.icon_muted)
         .a11y_hidden();
     let (container, glyph) = if described {
-        let top = if p.rows_v2 {
-            ROWS_V2_ICON_TOP
-        } else {
-            CLASSIC_ICON_TOP
-        };
         (
             row().items_start(),
-            glyph.mt(top + (p.row_title().line_px() - size) / 2.0),
+            glyph.mt(ROWS_V2_ICON_TOP + (p.row_title().line_px() - size) / 2.0),
         )
     } else {
         (row().center_y(), glyph)
@@ -327,16 +313,10 @@ pub(super) fn with_icon(p: Paint, glyph: &'static rune::Icon, described: bool, i
         .child(inner.pl(0.0).pr(0.0).grow(1.0).shrink().min_w(0.0))
 }
 
-/// Indents a child row to the title rail beside an [`with_icon`] sibling while
-/// row icons are shown.
+/// Indents a child row to the title rail beside a [`with_icon`] sibling.
 #[cfg(all(target_os = "macos", hex_capture))]
-pub(super) fn indent_if_icons(p: Paint, item: El) -> El {
-    let key = item.key_ref().unwrap_or_default();
-    if p.icons && p.icon_rows.is_none_or(|keeps| keeps(key)) {
-        super::controls::nested(item)
-    } else {
-        item
-    }
+pub(super) fn indent_if_icons(_p: Paint, item: El) -> El {
+    super::controls::nested(item)
 }
 
 /// Appends `items` to `out`, prepending `glyph` to any row whose key is in

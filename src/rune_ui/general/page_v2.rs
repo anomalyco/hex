@@ -1,22 +1,10 @@
-//! Labs › New settings window: General's rows regrouped by job, in the order
-//! a dictation runs: the shortcut, the microphone, transcription, spelling,
-//! what happens while you talk, what Hex keeps, the app itself, then agents.
-//! Rows come from the same builders as the classic page and are placed by
-//! their keys, so a row a lab adds lands in its group without a second copy.
+//! General's rows grouped by job, in the order a dictation runs: the shortcut,
+//! the microphone, transcription, spelling, what happens while you talk, what
+//! Hex keeps, the app itself, then agents. Rows are placed by their keys, so a
+//! row a lab adds lands in its group automatically.
 use super::*;
 use crate::rune_ui::controls::section;
 use crate::rune_ui::{platform_settings as os, settings_body};
-
-/// Labs › New settings window: General groups its rows by job, with plainer
-/// names and one-click controls.
-pub(in crate::rune_ui) fn rows_v2(ui: &Ui) -> bool {
-    crate::labs::Feature::NewSettingsWindow.on(&ui.settings)
-}
-
-/// A row's copy under Labs › New settings window, or as it is today.
-pub(in crate::rune_ui) fn v2_copy(v2: bool, new: &'static str, old: &'static str) -> &'static str {
-    if v2 { new } else { old }
-}
 
 /// Each group's title and the row-key prefixes it takes, in display order.
 const GROUPS: &[(&str, &[&str])] = &[
@@ -126,26 +114,7 @@ fn place(key: &str) -> (usize, usize) {
     best.map_or((GROUPS.len(), 0), |(group, index, _)| (group, index))
 }
 
-/// Limited icons: only the groups of unlike rows keep theirs, where an icon
-/// tells one row from the next. Shortcut, Microphone, Spelling, While
-/// dictating and History are named by their heading, and their icons
-/// repeat (a mic twice, a window twice) or say what the keys and switches
-/// already show.
-fn keeps_icon(key: &str) -> bool {
-    key.starts_with("agent")
-        || matches!(
-            GROUPS.get(place(key).0).map(|(group, _)| *group),
-            Some("transcription" | "app")
-        )
-}
-
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let limited = ui.settings.labs.new_settings_window_icons
-        == crate::app_settings::SettingsRowsIcons::Limited;
-    let p = Paint {
-        icon_rows: limited.then_some(keeps_icon as fn(&str) -> bool),
-        ..p
-    };
     let mut content = controls::page(p, "content")
         .children(os::permissions_section(ui, p))
         .children(os::error_section(ui, p));
@@ -292,17 +261,11 @@ fn side_name(ui: &Ui) -> &'static str {
     }
 }
 
-/// A shortcut's keys: in their tray, or under the lab with no tray round
-/// them, in the other theme's keys, so a shortcut reads as keys at a glance. The
-/// button they sit in shows its hover fill where the tray was, so its edge
-/// appears only under the pointer.
+/// A shortcut's keys in the other theme, with no tray round them, so a
+/// shortcut reads as keys at a glance. The button they sit in shows its hover
+/// fill where the tray was, so its edge appears only under the pointer.
 pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
     use crate::rune_ui::controls::{KEY_GAP, TRAY_PADDING};
-    if !p.rows_v2 {
-        let keys = caps.iter().enumerate();
-        let keys = keys.map(|(index, cap)| keycap(p, index, cap, KeySize::Small, false));
-        return key_tray(p, "keys", KeySize::Small, keys);
-    }
     let keys_paint = crate::rune_ui::controls::key_paint(p);
     row()
         .key("keys")
@@ -316,15 +279,10 @@ pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
         )
 }
 
-/// A shortcut button's fill while it records. Labs › New settings window
-/// shows the hover fill, so the keys sit on the same surface while you edit
-/// as when you point.
+/// A shortcut button's fill while it records: the hover fill, so the keys sit
+/// on the same surface while you edit as when you point.
 pub(super) fn recording_fill(p: Paint) -> rune::Color {
-    if p.rows_v2 {
-        p.k.c.hover
-    } else {
-        p.k.c.bg_button_neutral
-    }
+    p.k.c.hover
 }
 
 /// The idle-mic setting as a switch that says what it does when on: the mic
@@ -464,28 +422,5 @@ mod tests {
         assert_eq!(place("history-clear-row").0, 5);
         assert_eq!(place("update-channel").0, 6);
         assert_eq!(place("something-new").0, 7);
-    }
-
-    #[test]
-    fn limited_icons_stay_on_the_groups_of_unlike_rows() {
-        for key in [
-            "transcription-language",
-            "transcription",
-            "dock-icon",
-            "agent-ready",
-            "agent-prompt-teach",
-        ] {
-            assert!(super::keeps_icon(key), "{key}");
-        }
-        for key in [
-            "dictation-shortcut",
-            "microphone",
-            "microphone-mode",
-            "vocabulary",
-            "indicator",
-            "history-clear-row",
-        ] {
-            assert!(!super::keeps_icon(key), "{key}");
-        }
     }
 }

@@ -7,25 +7,20 @@ use crate::rune_ui::{settings, shortcut_rule};
 
 pub(super) fn shortcut(ui: &Ui, p: Paint, key: &str, title: &str, target: ShortcutTarget) -> El {
     let slot = shortcut_rule::slot_of(target);
-    let mut control = row()
-        .key("control")
-        .gap(4.0)
-        .center_y()
-        .child(keys_button(ui, p, target));
+    let mut control = row().key("control").gap(4.0).center_y();
     let mut description = None;
     if let Some(binding) = slot.get(&ui.settings) {
         if ui.settings.hotkey_in_use(slot, binding) {
             description = Some(tr("Already in use"));
         }
-        control = control.child(icon_button(
+        control = control.child(clear_shortcut_button(
             p,
             &format!("clear-{key}"),
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
             move |ui| settings::erase(ui, target),
         ));
     }
-    setting_row(p, key, title, description, control)
+    control = control.child(keys_button(ui, p, target));
+    setting_row(p, key, title, description, control).hover_group()
 }
 
 pub(super) fn choice<T: Copy + Eq + 'static, const N: usize>(
