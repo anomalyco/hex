@@ -166,6 +166,13 @@ pub(super) fn narrow_editor() -> Editor {
     editor
 }
 
+pub(super) fn crop_editor() -> Editor {
+    let mut editor = Editor::still(shot([1200, 800], 2.0), FIXTURE_SCREEN);
+    editor.crop = Some([220.0, 160.0, 760.0, 480.0]);
+    editor.pick(Tool::Crop);
+    editor
+}
+
 fn runtime(editor: Editor, screen: [f32; 2]) -> rune::Runtime<Editor> {
     crate::rune_ui::offscreen::runtime(
         editor,
@@ -247,7 +254,6 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
         button(tr("Copy")),
         button(tr("Send to…")),
         rect("markup-more"),
-        rect("close"),
     ];
     for r in [last_tool, options]
         .into_iter()
@@ -257,6 +263,46 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
         assert!(
             (r[1] + r[3] * 0.5 - toolbar_center).abs() <= 1.5,
             "wide styles fixture toolbar is one row: {r:?}, center {toolbar_center}"
+        );
+    }
+    assert!(!has_key(&rt, "close"), "native window controls own closing");
+}
+
+#[test]
+fn crop_fixture_shows_eight_handles_reset_and_done_without_clipping() {
+    let editor = crop_editor();
+    assert_eq!(editor.active_tool(), Tool::Crop);
+    assert_eq!(editor.crop, Some([220.0, 160.0, 760.0, 480.0]));
+    assert!(editor.cropping.is_none());
+
+    let mut rt = runtime(editor, FIXTURE_SCREEN);
+    rt.frame(0.0);
+    assert!(has_key(&rt, "annotation-options"));
+    assert!(has_key(&rt, "crop-overlay"));
+    assert!(has_key(&rt, "crop-outline"));
+    assert!(has_key(&rt, "crop-reset"));
+    assert!(has_key(&rt, "crop-done"));
+    assert!(!has_key(&rt, "close"));
+    let panel = element_rect(&rt, "panel").expect("panel");
+    for handle in [
+        "crop-handle-nw",
+        "crop-handle-n",
+        "crop-handle-ne",
+        "crop-handle-e",
+        "crop-handle-se",
+        "crop-handle-s",
+        "crop-handle-sw",
+        "crop-handle-w",
+    ] {
+        let rect = element_rect(&rt, handle).unwrap_or_else(|| panic!("missing {handle}"));
+        let [x, y, w, h] = rect;
+        assert!(w > 0.0 && h > 0.0, "{handle}: {w}×{h}");
+        assert!(
+            x >= panel[0] - 0.5
+                && y >= panel[1] - 0.5
+                && x + w <= panel[0] + panel[2] + 0.5
+                && y + h <= panel[1] + panel[3] + 0.5,
+            "{handle} is clipped: {rect:?} in {panel:?}"
         );
     }
 }
@@ -467,7 +513,6 @@ fn narrow_fixture_fits_without_clipping_or_fixed_row_count() {
         "redo",
         "clear-marks",
         "markup-more",
-        "close",
     ] {
         controls.push(element_rect(&rt, key).unwrap_or_else(|| panic!("missing {key}")));
     }
@@ -500,7 +545,7 @@ fn editor_v11_goldens() {
     };
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut misses = Vec::new();
-    for slug in ["styles", "spotlight", "comments", "marks", "narrow"] {
+    for slug in ["styles", "spotlight", "comments", "marks", "narrow", "crop"] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             let name = format!("screenshot-editor-v11-{slug}-{theme}");
@@ -510,6 +555,7 @@ fn editor_v11_goldens() {
                 "comments" => (comments_editor(), FIXTURE_SCREEN),
                 "marks" => (marks_editor(), FIXTURE_SCREEN),
                 "narrow" => (narrow_editor(), NARROW_SCREEN),
+                "crop" => (crop_editor(), FIXTURE_SCREEN),
                 _ => unreachable!(),
             };
             let mut rt = crate::rune_ui::offscreen::runtime(

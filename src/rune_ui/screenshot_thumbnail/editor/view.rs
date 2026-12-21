@@ -12,7 +12,7 @@ use rune::{
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use super::clip::{Clip, Grip, duration_label, position_label, size_label};
-use super::marks::Tool;
+use super::marks::{self, CropHandle, Tool};
 use super::{
     Editor, GAP, Layout, Listen, MARGIN, MARKUP_W, MIN_W, Out, PAD, Pressed, SendList, Sessions,
     Shot, TOOLS_H, clamp_panel, clip, layers, matching, notes, render, toolbar, topbar,
@@ -38,12 +38,23 @@ const REDUCED: Spring =
     crate::rune_ui::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE);
 /// How small it grows from when opened directly (without a card zoom).
 const ENTER_SCALE: f32 = 0.96;
+/// Extra room around the shot in v11 Crop so edge handles sit unclipped.
+const CROP_PAD: f32 = space::S3;
 
 impl Editor {
     pub(super) fn layout(&self) -> Layout {
+        self.layout_with(rune::ChromeInsets::default())
+    }
+
+    pub(super) fn layout_with(&self, insets: rune::ChromeInsets) -> Layout {
         #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
         if let (Some(recording), Some(_)) = (&self.recording, &self.clip) {
-            return recording.layout(self);
+            let mut layout = recording.layout(self, insets);
+            if self.has_window() {
+                layout.panel[0] = 0.0;
+                layout.panel[1] = 0.0;
+            }
+            return layout;
         }
         let markup = self.v11();
         if markup
@@ -63,11 +74,20 @@ impl Editor {
         } else {
             0.0
         };
-        let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
-        let min_panel = if markup {
-            (sw - 2.0 * PAD).clamp(MIN_W, MARKUP_W).min(sw)
+        let crop_pad = if markup && self.tool == Tool::Crop && self.clip.is_none() {
+            CROP_PAD
         } else {
-            MIN_W
+            0.0
+        };
+        let (bar_left, bar_right) = topbar::bar_edges(insets);
+        let chrome_extra = (bar_left + bar_right - 2.0 * PAD).max(0.0);
+        let room_w = (sw - 2.0 * (MARGIN + PAD) - 2.0 * crop_pad).max(1.0);
+        let min_panel = if markup {
+            (sw - 2.0 * PAD)
+                .clamp(MIN_W + chrome_extra, MARKUP_W + chrome_extra)
+                .min(sw)
+        } else {
+            (MIN_W + chrome_extra).min(sw.max(MIN_W))
         };
         let min_inner = (min_panel - 2.0 * PAD).max(1.0);
         let words_at = |width| {
@@ -77,7 +97,7 @@ impl Editor {
                 0.0
             }
         };
-        let room_h = sh - 2.0 * (MARGIN + PAD + GAP) - strip_h;
+        let room_h = sh - 2.0 * (MARGIN + PAD + GAP + crop_pad) - strip_h;
         // Only a narrow crop may grow to twice its native size.
         let native = 1.0 / scale.max(1.0);
         let cap = if w * native < MIN_W * 0.5 {
@@ -101,10 +121,11 @@ impl Editor {
         let fit_at = |bar_h: f32| width_fit.min((room_h - bar_h - reserved).max(1.0) / h);
         let mut fit = fit_at(if markup { TOOLS_H } else { CHIP_H });
         let (inner, rows) = loop {
-            let inner = extent(w * fit).max(min_inner);
-            let rows = topbar::rows(self, inner);
+            let inner = (extent(w * fit) + 2.0 * crop_pad).max(min_inner);
+            let pw = inner + 2.0 * PAD;
+            let rows = topbar::rows(self, pw, insets);
             fit = fit.min(fit_at(rows.height));
-            if extent(w * fit).max(min_inner) == inner {
+            if (extent(w * fit) + 2.0 * crop_pad).max(min_inner) == inner {
                 break (inner, rows);
             }
         };
@@ -112,14 +133,21 @@ impl Editor {
         let ih = extent(h * fit);
         let pw = inner + 2.0 * PAD;
         let words_h = words_at(inner);
-        let iy = PAD + rows.height + GAP;
-        let sy = iy + ih + GAP;
+        let iy = PAD + rows.height + GAP + crop_pad;
+        let sy = iy + ih + GAP + crop_pad;
         let ph = sy + strip_h + words_h + PAD;
-        let pos = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
-        let [x, y] = clamp_panel(pos, [pw, ph], self.screen);
+        let [x, y] = if self.has_window() {
+            [0.0, 0.0]
+        } else {
+            let pos = self.pos.unwrap_or([(sw - pw) * 0.5, (sh - ph) * 0.5]);
+            clamp_panel(pos, [pw, ph], self.screen)
+        };
         let layout = Layout {
             panel: [x, y, pw, ph],
             bar_h: rows.height,
+            bar_left: rows.left,
+            bar_right: rows.right,
+            crop_pad,
             actions: rows.actions,
             history_above: rows.history_above,
             extras_above: rows.extras_above,
@@ -142,6 +170,8 @@ impl Editor {
 
 pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let insets = cx.chrome_insets();
+    let gpu_live = s.has_window() && cx.renderer_kind().is_gpu();
     let root = el()
         .key("screenshot-editor")
         .w_full()
@@ -156,13 +186,17 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
         s.format.set_paint(p);
         s.notes.set_paint(p);
     }
-    let layout = s.layout();
+    let layout = s.layout_with(insets);
     let [x, y, w, h] = layout.panel;
+    let has_window = s.has_window();
+    if has_window {
+        s.sync_window_size([w, h]);
+    }
     let mut panel = el()
         .key("panel")
         .absolute(x, y)
         .size(w, h)
-        .radius(RADIUS)
+        .radius(if has_window { 0.0 } else { RADIUS })
         .fill(k.c.bg_base)
         .role("dialog")
         .label(if s.clip.is_some() {
@@ -170,8 +204,10 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
         } else {
             tr("Screenshot")
         });
-    for shadow in &k.elevation.overlay {
-        panel = panel.box_shadow(*shadow);
+    if !has_window {
+        for shadow in &k.elevation.overlay {
+            panel = panel.box_shadow(*shadow);
+        }
     }
     // When zooming from a card, `zoom::chrome` is the single authority for the
     // panel's opacity reveal so no competing scale/opacity transition fights it.
@@ -187,9 +223,9 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
             ))
             .springs(SpringPair::new(ENTER, LEAVE))
     };
-    let mut panel = zoom::chrome(s, panel)
-        .hit()
-        .on_drag(|s: &mut Editor, d: &mut Drag, tx: &mut Tx| {
+    let mut panel = zoom::chrome(s, panel).hit();
+    if !has_window {
+        panel = panel.on_drag(|s: &mut Editor, d: &mut Drag, tx: &mut Tx| {
             match d.phase {
                 Phase::Down => {
                     let [x, y, ..] = s.layout().panel;
@@ -210,24 +246,33 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 }
             }
             tx.wake_after(Duration::ZERO);
-        })
-        .transition(travel);
+        });
+    }
+    let mut panel = panel.transition(travel);
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     if let (Some(recording), Some(clip)) = (&s.recording, &s.clip) {
-        let panel = recording.view(p, s, clip, shot, panel, cx.is_reduced_motion());
+        let panel = recording.view(p, s, clip, shot, panel, cx.is_reduced_motion(), insets);
         return root
             .child(panel)
             .children(zoom::flying(p, s))
             .children(recording.export_sheet(p, s));
     }
-    panel = panel
-        .child(
+    if !has_window {
+        panel = panel.child(
             el().absolute(0.0, 0.0)
                 .size(w, h)
                 .radius(RADIUS)
                 .border(p.hair, k.c.border_weak),
+        );
+    }
+    panel = panel
+        .child(
+            el().key("topbar-drag")
+                .absolute(0.0, 0.0)
+                .size(w, PAD + layout.bar_h)
+                .window_drag(),
         )
-        .child(main_bar(p, s, &layout).absolute(PAD, PAD));
+        .child(main_bar(p, s, &layout));
     if layout.options[3] > 0.0 {
         let options = toolbar::options(s, &layout);
         panel = panel.child(if layout.options[2] < toolbar::options_width(s) {
@@ -236,7 +281,10 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
             options
         });
     }
-    panel = panel.child(canvas_el(p, s, shot, layout));
+    panel = panel.child(canvas_el(p, s, shot, layout, gpu_live));
+    if markup && s.tool == Tool::Crop && s.clip.is_none() {
+        panel = panel.child(crop_overlay(p, s, shot, layout));
+    }
     if let Some(clip) = &s.clip {
         panel = panel
             .child(transport_el(p, clip, layout))
@@ -254,22 +302,22 @@ pub(crate) fn view(s: &Editor, cx: &mut Cx<Editor>) -> El {
     {
         panel = panel.child(sessions::send_list(p, list, w));
     }
+    let send_bounds = if has_window { [w, h] } else { s.screen };
     root.child(panel)
         .children(
             s.send
                 .as_ref()
                 .filter(|_| s.clip.is_none())
-                .map(|list| send_list(p, list, &layout, s.screen)),
+                .map(|list| send_list(p, list, &layout, send_bounds)),
         )
         .children(zoom::flying(p, s))
 }
 
 /// The shot, its marks, and the crop, taking the drags that draw.
-fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
+fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout, gpu_live: bool) -> El {
     let k = p.k;
     let [ix, iy, iw, ih] = layout.image;
     let fit = layout.fit;
-    let scale = shot.scale;
     let cursor = match (s.selected_image.is_some(), s.tool) {
         (true, _) | (_, Tool::Select) => Cursor::Default,
         (false, Tool::Text) => Cursor::Text,
@@ -287,7 +335,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     if s.clip.is_some() {
         image = image.pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit);
     } else {
-        let marks = render::canvas_marks(s, fit, scale, p);
+        let marks = render::canvas_marks(s, fit, gpu_live);
         if s.v11() && s.tool != Tool::Crop && s.crop.is_some() {
             let [x, y, ..] = s.viewport();
             image = image.child(
@@ -318,48 +366,35 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     if s.drop_hover {
         image = image.child(layers::drop_hover_overlay(p, [iw, ih], INNER_RADIUS));
     }
-    let crop = match s.cropping {
-        Some((a, b)) => Some([
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            (a[0] - b[0]).abs(),
-            (a[1] - b[1]).abs(),
-        ]),
-        None if !s.v11() || s.tool == Tool::Crop => s.crop,
-        None => None,
-    };
-    if let Some([cx, cy, cw, ch]) = crop {
-        let [cx, cy, cw, ch] = [cx * fit, cy * fit, cw * fit, ch * fit];
-        let shade = k.alpha(k.c.black, 0.55);
-        for [x, y, w, h] in [
-            [0.0, 0.0, iw, cy],
-            [0.0, cy + ch, iw, ih - cy - ch],
-            [0.0, cy, cx, ch],
-            [cx + cw, cy, iw - cx - cw, ch],
-        ] {
-            if w > 0.0 && h > 0.0 {
-                image = image.child(el().absolute(x, y).size(w, h).fill(shade));
-            }
-        }
-        let line = if s.v11() { space::S1 * 0.5 } else { 1.0 };
-        image = image.child(
-            el().key("crop-outline")
-                .absolute(cx, cy)
-                .size(cw, ch)
-                .border(line, k.c.white),
-        );
-        if s.v11() {
-            let side = space::S2;
-            for x in [cx, cx + cw] {
-                for y in [cy, cy + ch] {
-                    image = image.child(
-                        el().absolute(x - side * 0.5, y - side * 0.5)
-                            .size(side, side)
-                            .fill(k.c.white)
-                            .border(p.hair, shade),
-                    );
+    if !s.v11() {
+        let crop = match s.cropping {
+            Some((a, b)) => Some([
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                (a[0] - b[0]).abs(),
+                (a[1] - b[1]).abs(),
+            ]),
+            None => s.crop,
+        };
+        if let Some([cx, cy, cw, ch]) = crop {
+            let [cx, cy, cw, ch] = [cx * fit, cy * fit, cw * fit, ch * fit];
+            let shade = k.alpha(k.c.black, 0.55);
+            for [x, y, w, h] in [
+                [0.0, 0.0, iw, cy],
+                [0.0, cy + ch, iw, ih - cy - ch],
+                [0.0, cy, cx, ch],
+                [cx + cw, cy, iw - cx - cw, ch],
+            ] {
+                if w > 0.0 && h > 0.0 {
+                    image = image.child(el().absolute(x, y).size(w, h).fill(shade));
                 }
             }
+            image = image.child(
+                el().key("crop-outline")
+                    .absolute(cx, cy)
+                    .size(cw, ch)
+                    .border(1.0, k.c.white),
+            );
         }
     }
     // Paint passive shading over the marks. Only the clipped viewport owns input.
@@ -370,6 +405,121 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
             .border(p.hair, k.alpha(k.c.text_base, 0.14)),
     );
     layers::attach_canvas_input(image, s.clip.is_none(), cursor, fit)
+}
+
+/// Unclipped v11 Crop frame overlay over the picture and its `crop_pad` margin.
+fn crop_overlay(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
+    let k = p.k;
+    let [ix, iy, iw, ih] = layout.image;
+    let pad = layout.crop_pad;
+    let fit = layout.fit;
+    let frame = s.effective_crop();
+    let [lx, ly, lw, lh] = [
+        frame[0] * fit,
+        frame[1] * fit,
+        frame[2] * fit,
+        frame[3] * fit,
+    ];
+    let [fx, fy, fw, fh] = [pad + lx, pad + ly, lw, lh];
+    let shade = k.alpha(k.c.black, 0.55);
+    let mut dim = el()
+        .absolute(pad, pad)
+        .size(iw, ih)
+        .clip_rounded(INNER_RADIUS)
+        .instant_changes();
+    let left = lx.clamp(0.0, iw);
+    let top = ly.clamp(0.0, ih);
+    let right = (lx + lw).clamp(0.0, iw);
+    let bottom = (ly + lh).clamp(0.0, ih);
+    for [x, y, w, h] in [
+        [0.0, 0.0, iw, top],
+        [0.0, bottom, iw, ih - bottom],
+        [0.0, top, left, bottom - top],
+        [right, top, iw - right, bottom - top],
+    ] {
+        if w > 0.0 && h > 0.0 {
+            dim = dim.child(el().absolute(x, y).size(w, h).fill(shade).instant_changes());
+        }
+    }
+    let mut overlay = el()
+        .key("crop-overlay")
+        .absolute(ix - pad, iy - pad)
+        .size(iw + 2.0 * pad, ih + 2.0 * pad)
+        .instant_changes()
+        .child(dim)
+        .child(
+            el().key("crop-outline")
+                .absolute(fx, fy)
+                .size(fw, fh)
+                .border(space::S1 * 0.5, k.c.white)
+                .instant_changes(),
+        );
+    let side = space::S2;
+    let handle_border = k.alpha(k.c.black, 0.45);
+    for handle in marks::CROP_HANDLES {
+        let [hx, hy] = marks::crop_handle_center(frame, handle);
+        let (cx, cy) = (pad + hx * fit, pad + hy * fit);
+        overlay = overlay.child(
+            el().key(crop_handle_key(handle))
+                .absolute(cx - side * 0.5, cy - side * 0.5)
+                .size(side, side)
+                .fill(k.c.white)
+                .border(1.0, handle_border)
+                .instant_changes(),
+        );
+    }
+    overlay = overlay.child(
+        el().absolute(fx, fy)
+            .size(fw, fh)
+            .cursor(Cursor::Move)
+            .instant_changes(),
+    );
+    let zone = (2.0 * marks::CROP_HANDLE_REACH_PT * shot.scale.max(1.0) * fit)
+        .clamp(side, (2.0 * pad).max(side));
+    for handle in [
+        CropHandle::Top,
+        CropHandle::Right,
+        CropHandle::Bottom,
+        CropHandle::Left,
+        CropHandle::TopLeft,
+        CropHandle::TopRight,
+        CropHandle::BottomRight,
+        CropHandle::BottomLeft,
+    ] {
+        let [hx, hy] = marks::crop_handle_center(frame, handle);
+        let (cx, cy) = (pad + hx * fit, pad + hy * fit);
+        overlay = overlay.child(
+            el().absolute(cx - zone * 0.5, cy - zone * 0.5)
+                .size(zone, zone)
+                .cursor(crop_handle_cursor(handle))
+                .instant_changes(),
+        );
+    }
+    layers::attach_crop_input(overlay, fit, pad)
+}
+
+fn crop_handle_key(handle: CropHandle) -> &'static str {
+    match handle {
+        CropHandle::TopLeft => "crop-handle-nw",
+        CropHandle::Top => "crop-handle-n",
+        CropHandle::TopRight => "crop-handle-ne",
+        CropHandle::Right => "crop-handle-e",
+        CropHandle::BottomRight => "crop-handle-se",
+        CropHandle::Bottom => "crop-handle-s",
+        CropHandle::BottomLeft => "crop-handle-sw",
+        CropHandle::Left => "crop-handle-w",
+        CropHandle::Interior => "crop-interior",
+    }
+}
+
+fn crop_handle_cursor(handle: CropHandle) -> Cursor {
+    match handle {
+        CropHandle::TopLeft | CropHandle::BottomRight => Cursor::ResizeNwse,
+        CropHandle::TopRight | CropHandle::BottomLeft => Cursor::ResizeNesw,
+        CropHandle::Top | CropHandle::Bottom => Cursor::ResizeNs,
+        CropHandle::Left | CropHandle::Right => Cursor::ResizeEw,
+        CropHandle::Interior => Cursor::Move,
+    }
 }
 
 /// The tools and actions share one row when they fit. A recording shows
@@ -448,41 +598,32 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
                 s.open_send();
             }),
     ));
-    let close = IconButton::new(k.glyph.close);
-    let close = if markup {
+    if markup {
         bar = bar.child(notes::more(p, s));
-        close
-            .control_size(ControlSize::Regular)
-            .side(METRICS.row_h_compact)
-    } else {
-        close.control_size(ControlSize::Large)
-    };
-    let bar = bar.child(
-        close
-            .variant(IconButtonVariant::Ghost)
-            .label(tr("Close"))
-            .help(tr("Close"))
-            .on_press(|s: &mut Editor, tx: &mut Tx| s.close(tx))
-            .build(k)
-            .key("close"),
-    );
-    if !markup {
-        return bar;
     }
-    let inner = layout.panel[2] - 2.0 * PAD;
-    let inline = layout.options[0] > PAD;
+    if !markup {
+        let bar = bar.absolute(x, y);
+        return if w < MIN_W - 2.0 * PAD {
+            bar.scroll_x()
+        } else {
+            bar
+        };
+    }
+    let row1_w = (layout.panel[2] - layout.bar_left - layout.bar_right).max(1.0);
+    let inline = layout.options[3] > 0.0 && layout.options[0] > layout.bar_left;
     let mut result = el()
-        .size(inner, layout.bar_h)
-        .child(topbar::tools(p, s, inner, inline).absolute(0.0, 0.0));
+        .size(layout.panel[2], PAD + layout.bar_h)
+        .child(topbar::tools(p, s, row1_w, inline).absolute(layout.bar_left, PAD));
     if layout.history_above {
         let start = if inline {
-            layout.options[0] - PAD + layout.options[2]
+            layout.options[0] + layout.options[2]
         } else {
-            topbar::TOOLS_W
+            layout.bar_left + topbar::TOOLS_W
         };
+        let end = layout.panel[2] - layout.bar_right;
         let history = row()
-            .absolute(start, 0.0)
-            .size(inner - start, TOOLS_H)
+            .absolute(start, PAD)
+            .size((end - start).max(0.0), TOOLS_H)
             .center_y()
             .justify_end()
             .gap(topbar::ACTION_GAP)
@@ -493,7 +634,7 @@ fn main_bar(p: Paint, s: &Editor, layout: &Layout) -> El {
             history
         });
     }
-    let bar = bar.key("markup-actions").absolute(x - PAD, y - PAD);
+    let bar = bar.key("markup-actions").absolute(x, y);
     result.child(if layout.panel[2] < MIN_W {
         bar.scroll_x()
     } else {
@@ -972,8 +1113,10 @@ mod tests {
         let inner = l.panel[2] - 2.0 * PAD;
         assert!(inner > MARKUP_W);
         assert_eq!(inner, l.image[2]);
-        let rows = topbar::rows(&s, inner);
+        let rows = topbar::rows(&s, l.panel[2], rune::ChromeInsets::default());
         assert_eq!(l.bar_h, rows.height);
+        assert_eq!(l.bar_left, rows.left);
+        assert_eq!(l.bar_right, rows.right);
         assert_eq!(l.actions, rows.actions);
         assert_eq!(l.options, rows.options);
         assert_eq!(l.history_above, rows.history_above);
@@ -989,7 +1132,10 @@ mod tests {
                 s.pos = Some(pos);
                 let layout = s.layout();
                 assert!(layout.panel[2] <= width);
-                assert_eq!(layout.options[2], toolbar::options_width(&s));
+                assert_eq!(
+                    layout.options[2],
+                    toolbar::options_width(&s).min(layout.panel[2] - 2.0 * PAD)
+                );
                 assert_eq!(layout.actions[1] + layout.actions[3], PAD + layout.bar_h);
                 let [x, y, w, h] = send_rect(&layout, screen, LIST_ROWS);
                 assert!(x >= PAD && x + w <= width - PAD);

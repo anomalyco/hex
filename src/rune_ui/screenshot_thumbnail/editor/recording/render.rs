@@ -17,7 +17,7 @@ pub(super) fn translate(key: &'static str) -> String {
 }
 
 impl Recording {
-    fn slots(&self, editor: &Editor) -> shell::Layout {
+    fn slots(&self, editor: &Editor, insets: rune::ChromeInsets) -> shell::Layout {
         let [sw, sh] = editor.screen;
         let width = (sw - 2.0 * CLEARANCE).clamp(1.0, MAX_WIDTH);
         let metrics = shell::Metrics::current();
@@ -29,6 +29,7 @@ impl Recording {
                 height,
                 geometry.precision_height(),
                 geometry.height(),
+                insets,
             )
         };
         let [w, h] = self.dimensions;
@@ -41,8 +42,8 @@ impl Recording {
     }
 
     /// The card flight lands on the fitted picture, including for vertical video.
-    pub(in super::super) fn layout(&self, editor: &Editor) -> Layout {
-        let slots = self.slots(editor);
+    pub(in super::super) fn layout(&self, editor: &Editor, insets: rune::ChromeInsets) -> Layout {
+        let slots = self.slots(editor, insets);
         let [w, h] = slots.size;
         let [sw, sh] = editor.screen;
         let pos = editor.pos.unwrap_or([(sw - w) * 0.5, (sh - h) * 0.5]);
@@ -66,6 +67,7 @@ impl Recording {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn view(
         &self,
         p: Paint,
@@ -74,8 +76,9 @@ impl Recording {
         shot: &Shot,
         panel: El,
         reduced: bool,
+        insets: rune::ChromeInsets,
     ) -> El {
-        let layout = self.slots(editor);
+        let layout = self.slots(editor, insets);
         let current = self.picture_current(clip);
         let mut preview = el().key("shot").w_full().h_full().fill(p.k.c.black);
         if current {
@@ -134,16 +137,27 @@ impl Recording {
 
     fn menu(&self, p: Paint, layout: shell::Layout, editor: &Editor, panel: El) -> El {
         let [left, top, width, height] = layout.header;
+        let (_, trail) = shell::header_chrome_insets(left, layout.insets);
+        let stacked = height > METRICS.row_h_compact + 1.0;
+        let popover_trail = if stacked
+            && !(layout.insets.trailing > 0.0
+                && layout.insets.height > top + height - METRICS.row_h_compact)
+        {
+            0.0
+        } else {
+            trail
+        };
+        let header_menu_x = (left + width - popover_trail - panels::AUDIO_W).max(left);
         let footer = layout.footer[1] - POPOVER_GAP;
         let dispatch = Editor::recording_panel;
         match &self.open {
             Some(Action::Layers) => panel.child(
                 panels::layers(p, self.edit.layers, translate, dispatch)
-                    .absolute(left + width - panels::AUDIO_W, top + height + POPOVER_GAP),
+                    .absolute(header_menu_x, top + height + POPOVER_GAP),
             ),
             Some(Action::Audio) => panel.child(
                 panels::audio(p, &self.tracks(), translate, dispatch)
-                    .absolute(left + width - panels::AUDIO_W, top + height + POPOVER_GAP),
+                    .absolute(header_menu_x, top + height + POPOVER_GAP),
             ),
             Some(Action::Shortcuts) => panel.child(
                 panels::shortcuts(p, translate, dispatch)

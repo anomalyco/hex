@@ -150,5 +150,119 @@ fn selected_text_trigger_shows_current_sample_and_name_after_each_choice() {
         assert_eq!(rt.find("annotation-background").is_some(), style.backed());
     }
     rt.state.pick(Tool::Crop);
+    assert!(has_options(&rt.state));
+    rt.state.pick(Tool::Select);
     assert!(!has_options(&rt.state));
+}
+
+#[test]
+fn arrow_comment_switch_toggles_preference_and_shows_for_selected_arrows() {
+    let mut rt = runtime(Editor::still(shot([640, 400], 2.0), [960.0, 640.0]));
+    assert_eq!(rt.state.active_tool(), Tool::Arrow);
+    assert!(!rt.state.arrow_comment());
+
+    let nodes = rt.elements();
+    let toggle = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some(COMMENT))
+        .expect("missing arrow comment switch");
+    assert_eq!(toggle.role, "switch");
+    assert_eq!(toggle.label.as_deref(), Some(tr("Comment on arrows")));
+    assert!(!toggle.disabled);
+    assert!(toggle.visible[2] >= toggle.rect[2] - 1.0 && toggle.visible[3] >= ITEM_HEIGHT - 1.0);
+
+    let [gx, _, gw, _] = rect(&rt, "annotation-options");
+    let [cx, _, cw, _] = rect(&rt, COMMENT);
+    assert!((gw - options_width(&rt.state)).abs() <= 1.0);
+    assert!((cx + cw - gx - gw).abs() <= 1.0);
+
+    click(&mut rt, Picker::Color.key());
+    assert_eq!(rt.state.format.open, Some(Picker::Color));
+    click(&mut rt, COMMENT);
+    assert!(rt.state.arrow_comment());
+    assert!(rt.state.format.open.is_none());
+
+    click(&mut rt, COMMENT);
+    assert!(!rt.state.arrow_comment());
+
+    let mut arrow = Ink::new(Tool::Arrow, [40.0, 50.0], Style::default());
+    arrow.points.push([140.0, 90.0]);
+    rt.update(|s: &mut Editor, tx| {
+        s.marks.push(Mark::Ink(arrow));
+        s.pick(Tool::Select);
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.find(COMMENT).is_none());
+
+    rt.update(|s: &mut Editor, tx| {
+        s.select_mark(Some(0));
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.find(COMMENT).is_some());
+    click(&mut rt, COMMENT);
+    assert!(rt.state.arrow_comment());
+}
+
+#[test]
+fn crop_options_reset_and_done_buttons_control_crop_state() {
+    let mut editor = Editor::still(shot([640, 400], 2.0), [960.0, 640.0]);
+    editor.pick(Tool::Crop);
+    let mut rt = runtime(editor);
+    assert!(has_options(&rt.state));
+
+    let nodes = rt.elements();
+    let reset = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some(CROP_RESET))
+        .expect("missing crop reset button");
+    let done = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some(CROP_DONE))
+        .expect("missing crop done button");
+    assert_eq!(reset.label.as_deref(), Some(tr("Reset")));
+    assert!(reset.disabled, "reset stays disabled with no crop");
+    assert_eq!(done.label.as_deref(), Some(tr("Done")));
+    assert!(!done.disabled);
+
+    let [gx, _, gw, _] = rect(&rt, "annotation-options");
+    let [dx, _, dw, _] = rect(&rt, CROP_DONE);
+    assert!((gw - options_width(&rt.state)).abs() <= 1.0);
+    assert!(dx + dw <= gx + gw + 1.0);
+
+    rt.update(|s: &mut Editor, tx| {
+        s.crop = Some([20.0, 20.0, 180.0, 140.0]);
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(CROP_RESET) && !e.disabled)
+    );
+    click(&mut rt, CROP_RESET);
+    assert!(rt.state.crop.is_none());
+    assert_eq!(rt.state.tool, Tool::Crop);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(CROP_RESET) && e.disabled)
+    );
+
+    rt.update(|s: &mut Editor, tx| {
+        s.crop = Some([20.0, 20.0, 180.0, 140.0]);
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    click(&mut rt, CROP_DONE);
+    assert_eq!(rt.state.tool, Tool::Select);
+    assert_eq!(rt.state.crop, Some([20.0, 20.0, 180.0, 140.0]));
+    assert!(!has_options(&rt.state));
+    assert!(rt.find(CROP_RESET).is_none());
+    assert!(rt.find(CROP_DONE).is_none());
 }

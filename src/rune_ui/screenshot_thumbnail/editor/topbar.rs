@@ -14,10 +14,45 @@ use crate::rune_ui::icons::{
 pub(super) const TOOLS_W: f32 = Tool::ALL.len() as f32 * METRICS.row_h_compact;
 const DIVIDER_W: f32 = 2.0 * space::S2;
 pub(super) const ACTION_GAP: f32 = space::S1 * 0.5;
+/// Clearance kept between OS window controls (macOS traffic lights or
+/// Windows/Linux caption buttons) and row 1 topbar controls.
+pub(super) const CHROME_GAP: f32 = space::S2;
 
+/// Row 1 horizontal insets `(left, right)` from the panel's outer edges,
+/// clearing any leading or trailing OS window controls by [`CHROME_GAP`]
+/// (8 pt, exceeding Rune's 4 pt traffic-light clearance invariant).
+pub(super) fn bar_edges(insets: rune::ChromeInsets) -> (f32, f32) {
+    let left = if insets.leading > 0.0 {
+        insets.leading + CHROME_GAP
+    } else {
+        PAD
+    };
+    let right = if insets.trailing > 0.0 {
+        insets.trailing + CHROME_GAP
+    } else {
+        PAD
+    };
+    (left, right)
+}
+
+/// Measured still-editor topbar layout in panel coordinates (`x = 0` at the
+/// panel's left edge, `y = 0` at the panel's top edge).
+///
+/// Row 1 (`y = PAD`, height `TOOLS_H`) clears `insets.leading` on the left and
+/// `insets.trailing` on the right via [`bar_edges`]. Wrapped rows
+/// (`y >= PAD + TOOLS_H`, i.e. `y >= 40`) sit below the macOS traffic-light
+/// band (`17 + 14 + 4 = 35 <= 40`) and align to `PAD` so narrow windows keep
+/// full horizontal room.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rows {
     pub height: f32,
+    /// Panel-relative left edge of row 1 (`PAD` when `insets.leading == 0`).
+    pub left: f32,
+    /// Right margin of row 1 from the panel's right edge (`PAD` when `insets.trailing == 0`).
+    pub right: f32,
+    /// Options strip rect `[x, y, w, h]` in panel coordinates.
     pub options: Rect,
+    /// Actions row rect `[x, y, w, h]` in panel coordinates.
     pub actions: Rect,
     pub history_above: bool,
     pub extras_above: bool,
@@ -28,21 +63,28 @@ pub(super) fn narrate(s: &Editor) -> bool {
 }
 
 /// Measure the same localized labels and padding used by the native buttons.
+/// `panel_w` is the panel's full outer width in points; all returned rects use
+/// panel coordinates (`x = 0` at the panel's left edge).
 /// Wrap delivery actions first, then history, then options as a last resort.
-pub(super) fn rows(s: &Editor, inner: f32) -> Rows {
+pub(super) fn rows(s: &Editor, panel_w: f32, insets: rune::ChromeInsets) -> Rows {
+    let (left, right) = bar_edges(insets);
+    let row1_w = (panel_w - left - right).max(1.0);
     if !s.v11() {
         return Rows {
             height: CHIP_H,
+            left,
+            right,
             options: [PAD, PAD, 0.0, 0.0],
-            actions: [PAD, PAD, inner, CHIP_H],
+            actions: [left, PAD, row1_w, CHIP_H],
             history_above: false,
             extras_above: false,
         };
     }
+    let inner = (panel_w - 2.0 * PAD).max(1.0);
     let label = |name| surface::measure(tr(name), surface::medium()).ceil() + 2.0 * CHIP_PX;
     let history = 2.0 * METRICS.row_h_compact + label("Clear");
-    let actions =
-        label("Copy") + label("Send to…") + 2.0 * METRICS.row_h_compact + 3.0 * ACTION_GAP;
+    // Native OS window controls own closing; only Copy, Send to…, and More stay here.
+    let actions = label("Copy") + label("Send to…") + METRICS.row_h_compact + 2.0 * ACTION_GAP;
     let mut extras = 0.0;
     if narrate(s) {
         extras += label("Narrate") + ACTION_GAP;
@@ -51,37 +93,80 @@ pub(super) fn rows(s: &Editor, inner: f32) -> Rows {
         extras += label("Retry") + ACTION_GAP;
     }
     let width = toolbar::options_width(s);
-    let inline = width > 0.0 && TOOLS_W + DIVIDER_W + width <= inner;
-    let offset = if inline { TOOLS_W + DIVIDER_W } else { 0.0 };
+    let inline = width > 0.0 && TOOLS_W + DIVIDER_W + width <= row1_w;
     let wrapped = width > 0.0 && !inline;
-    let left = if inline { offset + width } else { TOOLS_W };
-    let options = [
-        PAD + offset,
-        PAD + if wrapped { TOOLS_H } else { 0.0 } + (TOOLS_H - OPTIONS_H) * 0.5,
-        width.min(inner),
-        if width > 0.0 { OPTIONS_H } else { 0.0 },
-    ];
+    // Row 2 starts at `PAD + TOOLS_H` (40 pt), below macOS traffic lights.
+    // If trailing caption buttons extend deeper than row 1, clear them on row 2 too.
+    let row2_right = if insets.trailing > 0.0 && insets.height > PAD + TOOLS_H {
+        right
+    } else {
+        PAD
+    };
+    let row2_w = (panel_w - PAD - row2_right).max(1.0);
+    let used_row1 = if inline {
+        TOOLS_W + DIVIDER_W + width
+    } else {
+        TOOLS_W
+    };
+    let options = if inline {
+        [
+            left + TOOLS_W + DIVIDER_W,
+            PAD + (TOOLS_H - OPTIONS_H) * 0.5,
+            width.min(row1_w),
+            OPTIONS_H,
+        ]
+    } else if wrapped {
+        [
+            PAD,
+            PAD + TOOLS_H + (TOOLS_H - OPTIONS_H) * 0.5,
+            width.min(row2_w),
+            OPTIONS_H,
+        ]
+    } else {
+        [PAD, PAD, 0.0, 0.0]
+    };
     // The flexible status label has horizontal padding even when empty.
     let gap = 2.0 * space::S1 + 2.0 * ACTION_GAP;
-    let single = !wrapped && left + gap + history + extras + actions <= inner;
-    let history_above = !single && left + gap + history <= inner;
-    let extras_above =
-        wrapped && width + actions + gap + extras > inner && left + gap + history + extras <= inner;
-    let right = actions
+    let single = !wrapped && used_row1 + gap + history + extras + actions <= row1_w;
+    let history_above = !single && used_row1 + gap + history <= row1_w;
+    let extras_above = wrapped
+        && width + actions + gap + extras > row2_w
+        && used_row1 + gap + history + extras <= row1_w;
+    let needed = actions
         + gap
         + if history_above { 0.0 } else { history }
         + if extras_above { 0.0 } else { extras };
-    let (start, line) = if single {
-        (left, 0.0)
-    } else if wrapped && width + right <= inner {
-        (width, 1.0)
+    let (actions_rect, line) = if single {
+        (
+            [
+                left + used_row1,
+                PAD,
+                (row1_w - used_row1).max(0.0),
+                TOOLS_H,
+            ],
+            0.0,
+        )
+    } else if wrapped && width + needed <= row2_w {
+        (
+            [
+                PAD + width,
+                PAD + TOOLS_H,
+                (row2_w - width).max(0.0),
+                TOOLS_H,
+            ],
+            1.0,
+        )
+    } else if wrapped {
+        ([PAD, PAD + 2.0 * TOOLS_H, inner, TOOLS_H], 2.0)
     } else {
-        (0.0, if wrapped { 2.0 } else { 1.0 })
+        ([PAD, PAD + TOOLS_H, row2_w, TOOLS_H], 1.0)
     };
     Rows {
         height: (line + 1.0) * TOOLS_H,
+        left,
+        right,
         options,
-        actions: [PAD + start, PAD + line * TOOLS_H, inner - start, TOOLS_H],
+        actions: actions_rect,
         history_above,
         extras_above,
     }
@@ -311,5 +396,67 @@ mod tests {
         apply_history(&mut s, false);
         assert!(s.typing.is_none() && s.redo_stack.is_empty());
         assert!(matches!(s.marks.as_slice(), [Mark::Ink(ink)] if ink.text == "First"));
+    }
+
+    #[test]
+    fn bar_edges_reserve_chrome_gap_only_where_insets_are_present() {
+        assert_eq!(bar_edges(rune::ChromeInsets::default()), (PAD, PAD));
+
+        let mut mac = rune::ChromeInsets::default();
+        mac.leading = 78.0;
+        assert_eq!(bar_edges(mac), (78.0 + CHROME_GAP, PAD));
+
+        let mut win = rune::ChromeInsets::default();
+        win.trailing = 138.0;
+        assert_eq!(bar_edges(win), (PAD, 138.0 + CHROME_GAP));
+
+        let mut both = rune::ChromeInsets::default();
+        both.leading = 78.0;
+        both.trailing = 138.0;
+        assert_eq!(bar_edges(both), (78.0 + CHROME_GAP, 138.0 + CHROME_GAP));
+    }
+
+    #[test]
+    fn rows_clear_macos_traffic_lights_on_row1_and_align_wrapped_row2_to_pad() {
+        let mut s = Editor::still(shot([100, 80], 1.0), [1440.0, 900.0]);
+        s.pick(Tool::Highlight);
+
+        let mut mac = rune::ChromeInsets::default();
+        mac.leading = 78.0;
+        mac.height = 40.0;
+
+        let wide = rows(&s, 1280.0, mac);
+        assert_eq!(wide.left, 78.0 + CHROME_GAP);
+        assert_eq!(wide.right, PAD);
+        assert_eq!(wide.height, TOOLS_H);
+        assert_eq!(wide.options[0], wide.left + TOOLS_W + DIVIDER_W);
+        assert_eq!(wide.actions[0], wide.options[0] + wide.options[2]);
+        assert!((wide.actions[0] + wide.actions[2] - (1280.0 - PAD)).abs() < 0.5);
+
+        // Narrow enough that options wrap to row 2 (y >= PAD + TOOLS_H = 40),
+        // which sits below the traffic-light band and aligns to PAD.
+        let narrow = rows(&s, 560.0, mac);
+        assert!(narrow.height >= 2.0 * TOOLS_H);
+        assert_eq!(narrow.options[0], PAD);
+        assert!(narrow.options[1] >= PAD + TOOLS_H);
+        assert!(narrow.actions[1] >= PAD + TOOLS_H);
+
+        // Trailing caption buttons leave room at the right edge of row 1.
+        let mut win = rune::ChromeInsets::default();
+        win.trailing = 138.0;
+        win.height = 40.0;
+        let win_wide = rows(&s, 1280.0, win);
+        assert_eq!(win_wide.left, PAD);
+        assert_eq!(win_wide.right, 138.0 + CHROME_GAP);
+        assert_eq!(win_wide.height, TOOLS_H);
+        assert!(
+            (win_wide.actions[0] + win_wide.actions[2] - (1280.0 - win_wide.right)).abs() < 0.5
+        );
+
+        // Legacy mode also clears leading and trailing insets on row 1.
+        s.v11_override = Some(false);
+        let legacy_mac = rows(&s, 640.0, mac);
+        assert_eq!(legacy_mac.actions[0], 78.0 + CHROME_GAP);
+        assert_eq!(legacy_mac.actions[2], 640.0 - (78.0 + CHROME_GAP) - PAD);
     }
 }

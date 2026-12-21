@@ -315,14 +315,19 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -
         .on_key_preview(Editor::comment_action)
         .grow(1.0)
         .min_w(0.0);
-    let save = Button::new("↵")
+    let action = if ink.comment.is_empty() {
+        tr("Add")
+    } else {
+        tr("Save")
+    };
+    let save = Button::new(format!("{action} ↵"))
         .variant(ButtonVariant::Neutral)
         .help(tr("Save comment"))
         .on_press(|s: &mut Editor| s.close_note(true))
         .build(p.k)
         .label(tr("Save comment"))
         .key("save-comment");
-    let mut actions = row().center_y().h(METRICS.row_h_compact);
+    let mut actions = row().center_y().h(METRICS.row_h_compact).gap(4.0);
     if !ink.comment.is_empty() {
         actions = actions.child(
             Button::new(tr("Delete comment"))
@@ -332,13 +337,7 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -
                 .key("delete-comment"),
         );
     }
-    actions = actions.child(el().grow(1.0)).child(
-        Button::new(tr("Delete arrow"))
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |s: &mut Editor| s.delete_from_panel(i))
-            .build(p.k)
-            .key("delete-arrow"),
-    );
+    actions = actions.child(el().grow(1.0)).child(save);
     surface(
         p,
         &format!("comment-{i}"),
@@ -349,14 +348,7 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -
     .size(w, h)
     .padding(8.0)
     .gap(4.0)
-    .child(
-        row()
-            .h(METRICS.row_h_compact)
-            .center_y()
-            .gap(4.0)
-            .child(input)
-            .child(save),
-    )
+    .child(row().h(METRICS.row_h_compact).center_y().child(input))
     .child(actions)
 }
 

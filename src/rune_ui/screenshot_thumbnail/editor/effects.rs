@@ -99,6 +99,52 @@ pub(super) fn underlay(
     }
 }
 
+/// Apply one highlight fill in place, using the underlay's highlight formula.
+pub(super) fn apply_highlight(pixels: &mut [u8], size: [u32; 2], region: &Region) {
+    underlay(pixels, [0, 0, size[0], size[1]], &[], &[*region], 0);
+}
+
+fn visit_spotlight(size: [u32; 2], region: &Region, dim: u8, visit: &mut impl FnMut(usize, u8)) {
+    let (width, height) = (size[0] as usize, size[1] as usize);
+    let opening = Opening::new(region);
+    for row in 0..height {
+        let py = row as f32 + 0.5;
+        for col in 0..width {
+            let alpha = opening_alpha(&opening, col as f32 + 0.5, py, dim);
+            visit((row * width + col) * 4, alpha);
+        }
+    }
+}
+
+/// Dim the whole buffer outside one spotlight opening in place.
+pub(super) fn apply_spotlight(pixels: &mut [u8], size: [u32; 2], region: &Region, dim: u8) {
+    if buffer_size(pixels.len(), [0, 0, size[0], size[1]]).is_none() {
+        return;
+    }
+    visit_spotlight(size, region, dim, &mut |offset, alpha| {
+        if alpha > 0 {
+            let dst = read_pixel(pixels, offset);
+            let over = source_over(dst, [0.0; 3], f32::from(alpha) / 255.0);
+            write_pixel(pixels, offset, over);
+        }
+    });
+}
+
+/// Straight-alpha black plate for one spotlight opening.
+pub(super) fn spotlight_plate(size: [u32; 2], region: &Region, dim: u8) -> Vec<u8> {
+    let mut plate = vec![0u8; (size[0] as usize) * (size[1] as usize) * 4];
+    visit_spotlight(size, region, dim, &mut |offset, alpha| {
+        plate[offset + 3] = alpha
+    });
+    plate
+}
+
+fn opening_alpha(opening: &Opening, x: f32, y: f32, dim: u8) -> u8 {
+    let distance = opening.signed_distance(x, y);
+    let cover = distance.map_or(0.0, |d| (0.5 - d).clamp(0.0, 1.0));
+    to_u8((1.0 - cover) * f32::from(dim.min(100)) / 100.0)
+}
+
 /// Replace every pixel touched by a redaction. Black and Secure are fully
 /// opaque and independent of the underlying pixels; all bounds round outward
 /// to whole shot pixels and overlap in a deterministic, order-safe way.
@@ -153,6 +199,11 @@ pub(super) fn redact(rgba: &mut [u8], rect: [u32; 4], regions: &[Region]) {
 
     // Hard redactions always paint last so soft masks cannot uncover them.
     paint_hard(rgba, rect, width, &prepared);
+}
+
+/// Apply one redaction in place, keeping Black and Secure source-independent.
+pub(super) fn redact_region(pixels: &mut [u8], size: [u32; 2], region: &Region) {
+    redact(pixels, [0, 0, size[0], size[1]], &[*region]);
 }
 
 fn paint_hard(rgba: &mut [u8], rect: [u32; 4], width: usize, prepared: &[PreparedRegion]) {
@@ -216,32 +267,37 @@ impl Opening {
     }
 
     fn contains(&self, x: f32, y: f32) -> bool {
+        self.signed_distance(x, y).is_some_and(|d| d <= 0.0)
+    }
+
+    fn rounded_distance(&self, x: f32, y: f32) -> f32 {
+        let dx = (self.left + self.radius - x)
+            .max(x - (self.right - self.radius))
+            .max(0.0);
+        let dy = (self.top + self.radius - y)
+            .max(y - (self.bottom - self.radius))
+            .max(0.0);
+        dx.hypot(dy) - self.radius
+    }
+
+    fn signed_distance(&self, x: f32, y: f32) -> Option<f32> {
         if x < self.left || x >= self.right || y < self.top || y >= self.bottom {
-            return false;
+            return None;
         }
         match self.shape {
-            Shape::Rectangle => true,
-            Shape::Rounded => {
-                if self.radius <= 0.0 {
-                    return true;
-                }
-                let dx = (self.left + self.radius - x)
-                    .max(x - (self.right - self.radius))
-                    .max(0.0);
-                let dy = (self.top + self.radius - y)
-                    .max(y - (self.bottom - self.radius))
-                    .max(0.0);
-                dx * dx + dy * dy <= self.radius * self.radius
-            }
+            Shape::Rectangle => Some(-1.0),
+            Shape::Rounded if self.radius <= 0.0 => Some(-1.0),
+            Shape::Rounded => Some(self.rounded_distance(x, y)),
             Shape::Ellipse => {
                 let rx = (self.right - self.left) / 2.0;
                 let ry = (self.bottom - self.top) / 2.0;
                 if rx <= 0.0 || ry <= 0.0 {
-                    return false;
+                    return None;
                 }
                 let nx = (x - (self.left + rx)) / rx;
                 let ny = (y - (self.top + ry)) / ry;
-                nx * nx + ny * ny <= 1.0
+                let norm = (nx / rx).hypot(ny / ry).max(f32::EPSILON);
+                Some((nx * nx + ny * ny - 1.0) / (2.0 * norm))
             }
         }
     }
@@ -339,19 +395,11 @@ fn multiply_pixel(dst: [f32; 4], src: [f32; 3], src_alpha: f32) -> [f32; 4] {
 }
 
 fn read_pixel(rgba: &[u8], offset: usize) -> [f32; 4] {
-    [
-        f32::from(rgba[offset]) / 255.0,
-        f32::from(rgba[offset + 1]) / 255.0,
-        f32::from(rgba[offset + 2]) / 255.0,
-        f32::from(rgba[offset + 3]) / 255.0,
-    ]
+    std::array::from_fn(|i| f32::from(rgba[offset + i]) / 255.0)
 }
 
 fn write_pixel(rgba: &mut [u8], offset: usize, pixel: [f32; 4]) {
-    rgba[offset] = to_u8(pixel[0]);
-    rgba[offset + 1] = to_u8(pixel[1]);
-    rgba[offset + 2] = to_u8(pixel[2]);
-    rgba[offset + 3] = to_u8(pixel[3]);
+    rgba[offset..offset + 4].copy_from_slice(&pixel.map(to_u8));
 }
 
 fn to_u8(value: f32) -> u8 {
@@ -1246,5 +1294,158 @@ mod tests {
         assert_ne!(one, two, "scale changes secure pattern and blur");
         assert!(one.chunks_exact(4).all(|p| p[3] == 255));
         assert!(two.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    fn composite_plate(base: &[u8], plate: &[u8]) -> Vec<u8> {
+        let mut out = base.to_vec();
+        for (dst, src) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(plate.as_chunks::<4>().0)
+        {
+            let alpha = f32::from(src[3]) / 255.0;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let under = [
+                f32::from(dst[0]) / 255.0,
+                f32::from(dst[1]) / 255.0,
+                f32::from(dst[2]) / 255.0,
+                f32::from(dst[3]) / 255.0,
+            ];
+            let over = source_over(under, [0.0; 3], alpha);
+            *dst = [
+                to_u8(over[0]),
+                to_u8(over[1]),
+                to_u8(over[2]),
+                to_u8(over[3]),
+            ];
+        }
+        out
+    }
+
+    #[test]
+    fn spotlight_plate_composites_to_the_same_pixels_as_apply_spotlight() {
+        let size = [48, 36];
+        let base = noise(size[0] as usize, size[1] as usize, 23);
+        for shape in Shape::ALL {
+            for dim in [0u8, 1, 40, 50, 100] {
+                let region = scaled(light([8.4, 5.7, 39.2, 30.6], shape), 1.5);
+                let mut direct = base.clone();
+                apply_spotlight(&mut direct, size, &region, dim);
+                let plate = spotlight_plate(size, &region, dim);
+                assert_eq!(plate.len(), (size[0] * size[1] * 4) as usize);
+                assert_eq!(
+                    composite_plate(&base, &plate),
+                    direct,
+                    "{shape:?} dim {dim}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spotlight_plate_is_clear_inside_and_dims_outside_with_soft_edges() {
+        let size = [40u32, 40u32];
+        let region = light([4.0, 4.0, 36.0, 36.0], Shape::Rounded);
+        let plate = spotlight_plate(size, &region, 50);
+        assert_eq!(pixel(&plate, 40, 20, 20), [0, 0, 0, 0], "inside is clear");
+        assert_eq!(
+            pixel(&plate, 40, 0, 0),
+            [0, 0, 0, 128],
+            "outside carries the dim alpha"
+        );
+        let outside = plate.chunks_exact(4).filter(|p| p[3] == 128).count();
+        let inside = plate.chunks_exact(4).filter(|p| p[3] == 0).count();
+        assert!(outside > 0 && inside > 0);
+        assert!(
+            plate.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 128),
+            "the rounded edge is anti-aliased"
+        );
+        assert!(
+            plate.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]),
+            "the plate only carries black with alpha"
+        );
+
+        let rectangle = spotlight_plate(size, &light([4.0, 4.0, 36.0, 36.0], Shape::Rectangle), 50);
+        assert!(
+            rectangle.chunks_exact(4).all(|p| p[3] == 0 || p[3] == 128),
+            "straight edges stay pixel crisp"
+        );
+    }
+
+    #[test]
+    fn apply_highlight_matches_one_underlay_highlight_pass() {
+        let rect = [0, 0, 24, 14];
+        let base = noise(24, 14, 11);
+        for color in [[255, 128, 0], [255, 255, 255], [0x17, 0x17, 0x17]] {
+            let region = scaled(highlight([3.2, 1.6, 20.7, 12.1], color, 55), 1.5);
+            let mut single = base.clone();
+            apply_highlight(&mut single, [24, 14], &region);
+            let mut batch = base.clone();
+            underlay(&mut batch, rect, &[], &[region], 0);
+            assert_eq!(single, batch, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn redact_region_matches_one_redaction_pass_and_forces_opaque_pixels() {
+        let size = [28u32, 20u32];
+        let bounds: [f32; 4] = [2.3, 1.7, 22.4, 16.2];
+        let (x0, y0) = (bounds[0].floor() as i64, bounds[1].floor() as i64);
+        let (x1, y1) = (bounds[2].ceil() as i64, bounds[3].ceil() as i64);
+        for kind in Redaction::ALL {
+            let region = redaction(bounds, kind, 60);
+            let mut single = noise(size[0] as usize, size[1] as usize, 17);
+            let mut batch = single.clone();
+            redact_region(&mut single, size, &region);
+            redact(&mut batch, [0, 0, size[0], size[1]], &[region]);
+            assert_eq!(single, batch, "{kind:?}");
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    assert_eq!(
+                        pixel(&single, size[0] as usize, x as usize, y as usize)[3],
+                        255
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordered_hard_then_soft_redactions_never_sample_hidden_pixels() {
+        let (width, height) = (40usize, 32usize);
+        let (hx0, hx1, hy0, hy1) = (12usize, 25usize, 8usize, 21usize);
+        let base = noise(width, height, 47);
+        let mut variant = base.clone();
+        for y in hy0..hy1 {
+            for x in hx0..hx1 {
+                let offset = (y * width + x) * 4;
+                variant[offset] = 255 - variant[offset];
+                variant[offset + 1] = variant[offset + 1].wrapping_add(97);
+                variant[offset + 2] = variant[offset + 2].wrapping_add(53);
+                variant[offset + 3] = 255;
+            }
+        }
+        let size = [width as u32, height as u32];
+        let hard_bounds = [12.3, 8.7, 24.2, 20.4];
+        let soft_bounds = [2.0, 1.0, 30.0, 29.0];
+        for hard_kind in [Redaction::Black, Redaction::Secure] {
+            for soft_kind in [Redaction::Smooth, Redaction::Pixelate] {
+                let hard = redaction(hard_bounds, hard_kind, 40);
+                let soft = redaction(soft_bounds, soft_kind, 60);
+                let mut from_base = base.clone();
+                let mut from_variant = variant.clone();
+                redact_region(&mut from_base, size, &hard);
+                redact_region(&mut from_variant, size, &hard);
+                redact_region(&mut from_base, size, &soft);
+                redact_region(&mut from_variant, size, &soft);
+                assert_eq!(
+                    from_base, from_variant,
+                    "{hard_kind:?} before {soft_kind:?}"
+                );
+            }
+        }
     }
 }

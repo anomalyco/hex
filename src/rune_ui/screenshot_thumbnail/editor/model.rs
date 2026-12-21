@@ -26,6 +26,8 @@ pub(crate) struct Model {
     pub(crate) dim: u8,
     /// Remembered drawing options for each tool during this editor session.
     styles: [Style; Tool::ALL.len()],
+    /// Whether drawing an arrow opens its comment field automatically.
+    arrow_comment: bool,
     /// Slider adjustments coalesce into one history step from press to release.
     adjusting: bool,
     adjust_before: Option<Snapshot>,
@@ -41,6 +43,7 @@ impl Default for Model {
             selected: None,
             dim: DEFAULT_DIM,
             styles,
+            arrow_comment: false,
             adjusting: false,
             adjust_before: None,
         }
@@ -263,6 +266,22 @@ impl Editor {
             return;
         }
         self.model.set_default(self.tool, style);
+    }
+
+    /// Whether drawing an arrow opens its comment field automatically.
+    pub(super) fn arrow_comment(&self) -> bool {
+        self.model.arrow_comment
+    }
+
+    /// Flip the Arrow tool's comment preference without touching history.
+    pub(super) fn toggle_arrow_comment(&mut self) {
+        self.model.arrow_comment = !self.model.arrow_comment;
+    }
+
+    /// Set the Arrow tool's comment preference without touching history.
+    #[cfg(test)]
+    pub(super) fn set_arrow_comment(&mut self, on: bool) {
+        self.model.arrow_comment = on;
     }
 
     /// Set background dimming for spotlight openings. Dimming joins history
@@ -492,6 +511,36 @@ mod tests {
         let history = s.undo_stack.len();
         s.clear_marks();
         assert_eq!(s.undo_stack.len(), history, "empty clear records nothing");
+    }
+
+    #[test]
+    fn arrow_comment_is_a_session_preference_outside_history() {
+        let mut s = editor();
+        assert!(!s.arrow_comment(), "defaults off");
+        assert!(s.undo_stack.is_empty());
+
+        s.toggle_arrow_comment();
+        assert!(s.arrow_comment());
+        assert!(s.undo_stack.is_empty(), "toggling records no history");
+        assert!(s.redo_stack.is_empty());
+
+        s.set_arrow_comment(false);
+        assert!(!s.arrow_comment());
+        s.set_arrow_comment(true);
+        s.toggle_arrow_comment();
+        assert!(!s.arrow_comment());
+
+        s.commit_mark(ink(Tool::Arrow, Style::default()));
+        let history = s.undo_stack.len();
+        s.toggle_arrow_comment();
+        assert!(s.arrow_comment());
+        assert_eq!(s.undo_stack.len(), history, "toggle adds no undo step");
+        s.undo();
+        assert!(s.marks.is_empty());
+        assert!(s.arrow_comment(), "undo leaves the preference alone");
+        s.redo();
+        assert_eq!(s.marks.len(), 1);
+        assert!(s.arrow_comment(), "redo leaves the preference alone");
     }
 
     #[test]
