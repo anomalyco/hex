@@ -189,11 +189,6 @@ pub(super) const SCENES: &[Scene] = &[
             .set_filter(history::unified::Filter::Annotations);
     }),
     #[cfg(all(target_os = "macos", hex_capture))]
-    ("mac-history-types", |ui| {
-        unified_history(ui);
-        ui.open = Some(Menu::Pick("history-type"));
-    }),
-    #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-history-capture", |ui| {
         unified_history(ui);
         ui.history.selected = None;
