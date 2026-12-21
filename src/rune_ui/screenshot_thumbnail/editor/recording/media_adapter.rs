@@ -29,10 +29,10 @@ impl Editor {
         );
         let mut recording = Recording::new(edit, clip.pixels, fps);
         #[cfg(target_os = "macos")]
-        if let (Some(player), Some(overlay)) = (&clip.player, &self.overlay) {
+        if let (Some(player), Some(app)) = (&clip.player, &self.app) {
             // Rune notifies on load (including an already completed load),
             // failure and end. A paused card shouldn't need an idle timer.
-            player.set_waker(Recording::frame_waker(overlay));
+            player.set_waker(Recording::frame_waker(app));
             recording.metadata_wait = 0;
         }
         recording.attach_audio(clip);

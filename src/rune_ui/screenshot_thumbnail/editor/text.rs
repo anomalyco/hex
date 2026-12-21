@@ -31,6 +31,12 @@ impl Default for Writing {
     }
 }
 
+impl Writing {
+    pub(super) fn editing_index(&self) -> Option<usize> {
+        self.index
+    }
+}
+
 impl Editor {
     pub(super) fn start_text(&mut self, at: [f32; 2], index: Option<usize>) {
         self.finish_typing();

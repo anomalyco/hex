@@ -9,12 +9,13 @@ use std::cell::Cell;
 
 use rune::edit::InputBudget;
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, el, row};
-use rune_kit::{Button, ButtonVariant, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, TextInput};
+use rune_theme_opencode::icons::ARROW_UP;
 
 use super::marks::{Ink, Mark, Tool};
 use super::{Editor, Layout};
 use crate::desktop::i18n::tr;
-use crate::rune_ui::controls::{METRICS, Paint};
+use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 
 const LIMIT: InputBudget = InputBudget::utf16_user(500);
 const FIELD: &str = "arrow-comment";
@@ -279,11 +280,15 @@ fn anchor(l: &Layout, [a, b]: [f32; 2]) -> [f32; 2] {
     [x + (a * l.fit).min(w), y + (b * l.fit).min(h)]
 }
 
-fn bubble_rect(s: &Editor, l: &Layout, [x, y]: [f32; 2]) -> [f32; 4] {
+fn bubble_rect(s: &Editor, l: &Layout, [x, y]: [f32; 2], expanded: bool) -> [f32; 4] {
     let [px, py, pw, _] = l.panel;
-    let [sw, sh] = s.screen;
+    let [sw, sh] = s.popup_bounds(l);
     let w = METRICS.list_w.min((pw.min(sw) - 8.0).max(1.0));
-    let h = 2.0 * METRICS.row_h_compact + 20.0;
+    let h = if expanded {
+        2.0 * METRICS.row_h_compact + 20.0
+    } else {
+        METRICS.row_h_compact + 16.0
+    };
     let above = y - h - METRICS.label_gap;
     let below = y + METRICS.label_gap;
     let top = if above >= l.image[1] || below + h + py > sh - 4.0 {
@@ -301,8 +306,11 @@ fn bubble_rect(s: &Editor, l: &Layout, [x, y]: [f32; 2]) -> [f32; 4] {
 }
 
 fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -> El {
-    let [x, y, w, h] = bubble_rect(s, l, at);
+    let has_value = !s.notes.field.text.trim().is_empty();
+    let expanded = has_value || !ink.comment.is_empty();
+    let [x, y, w, h] = bubble_rect(s, l, at, expanded);
     let input = TextInput::new(&s.notes.field)
+        .plain()
         .width(None)
         .label(tr("Arrow comment"))
         .placeholder(tr("Add a comment…"))
@@ -314,50 +322,70 @@ fn bubble(p: Paint, l: &Layout, s: &Editor, i: usize, ink: &Ink, at: [f32; 2]) -
         .on_mount(|_: &mut Editor, tx: &mut Tx| tx.focus(FIELD, false))
         .on_key_preview(Editor::comment_action)
         .grow(1.0)
+        .shrink()
         .min_w(0.0);
-    let save = Button::new("↵")
-        .variant(ButtonVariant::Neutral)
+    let save = IconButton::new(&ARROW_UP)
+        .variant(if has_value {
+            IconButtonVariant::Submit
+        } else {
+            IconButtonVariant::Neutral
+        })
+        .control_size(ControlSize::Regular)
+        .side(METRICS.row_h_compact)
+        .label(tr("Save comment"))
         .help(tr("Save comment"))
+        .disabled(!expanded)
         .on_press(|s: &mut Editor| s.close_note(true))
         .build(p.k)
-        .label(tr("Save comment"))
+        .radius(METRICS.row_h_compact * 0.5)
         .key("save-comment");
-    let mut actions = row().center_y().h(METRICS.row_h_compact);
-    if !ink.comment.is_empty() {
-        actions = actions.child(
-            Button::new(tr("Delete comment"))
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut Editor| s.delete_comment())
-                .build(p.k)
-                .key("delete-comment"),
-        );
-    }
-    actions = actions.child(el().grow(1.0)).child(
-        Button::new(tr("Delete arrow"))
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |s: &mut Editor| s.delete_from_panel(i))
-            .build(p.k)
-            .key("delete-arrow"),
-    );
-    surface(
+    let shell = surface(
         p,
         &format!("comment-{i}"),
         tr("Arrow comment"),
         Popup::Comment(i),
     )
+    .border(p.hair.max(1.0), p.k.c.border_focus)
+    .radius(CAPSULE.radius)
     .absolute(x, y)
     .size(w, h)
-    .padding(8.0)
-    .gap(4.0)
-    .child(
-        row()
-            .h(METRICS.row_h_compact)
+    .padding(8.0);
+    if expanded {
+        let mut actions = row()
+            .key("comment-actions")
             .center_y()
+            .h(METRICS.row_h_compact)
+            .gap(4.0);
+        if !ink.comment.is_empty() {
+            actions = actions.child(
+                Button::new(tr("Delete comment"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut Editor| s.delete_comment())
+                    .build(p.k)
+                    .key("delete-comment"),
+            );
+        }
+        actions = actions.child(el().grow(1.0)).child(save);
+        shell
             .gap(4.0)
-            .child(input)
-            .child(save),
-    )
-    .child(actions)
+            .child(
+                row()
+                    .key("comment-input")
+                    .h(METRICS.row_h_compact)
+                    .center_y()
+                    .child(input),
+            )
+            .child(actions)
+    } else {
+        shell.child(
+            row()
+                .key("comment-input")
+                .h(METRICS.row_h_compact)
+                .center_y()
+                .child(input)
+                .child(save),
+        )
+    }
 }
 
 fn pin(p: Paint, l: &Layout, i: usize, ink: &Ink, [x, y]: [f32; 2]) -> El {

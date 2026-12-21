@@ -2,14 +2,16 @@
 //! ink marks, the live text draft, redactions and selection handles, shared
 //! by the editor's preview and the exported file.
 //!
-//! The preview runs every frame, so the expensive pixel passes are cached in
-//! [`Raster`] by the inputs that can change them. Drawing ink, moving
-//! selection or typing never copies or uploads the screenshot again.
+//! The preview keeps the shot image mounted underneath and draws every layer
+//! in the canonical stack order, so adding or moving a mark never replaces
+//! the screenshot and pixel effects are cached in [`Raster`] by the exact
+//! inputs that can change them.
 
 use rune::{Color, El, LineCap, Shape as RuneShape, canvas, el};
 
 use super::Editor;
 use super::marks::{Ink, Mark, Tool};
+use super::stack::{self, LayerKind, StackItem};
 use super::style::{Redaction, Shape};
 use crate::rune_ui::capture_capsule::ink::layer;
 use crate::rune_ui::controls::Paint;
@@ -19,12 +21,8 @@ mod raster;
 #[cfg(test)]
 mod tests;
 
-use raster::Patch;
 pub(crate) use raster::Raster;
-pub(super) use raster::{
-    apply_redactions, apply_underlay, blit_redactions, compose_base, is_gpu_ink, premask_all,
-    regions_for,
-};
+use raster::{Patch, SlotArt, is_gpu_ink};
 
 /// Selection outlines and handles sit on the picture, not in the chrome, so
 /// they read the same in either appearance and over any screenshot.
@@ -43,6 +41,7 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     match ink.tool {
         Tool::Text => super::text::label(ink, fit, scale),
+        Tool::Box if ink.style.filled => filled_shape_el(ink, fit, scale),
         Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box => {
             let segments = ink.segments(scale);
             if segments.is_empty() {
@@ -67,18 +66,37 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     }
 }
 
+fn filled_shape_el(ink: &Ink, fit: f32, scale: f32) -> El {
+    shape_canvas(ink, fit, scale).unwrap_or_else(el)
+}
+
 fn highlight_el(ink: &Ink, fit: f32, scale: f32) -> El {
-    let [left, top, right, bottom] = ink.bounds(scale);
-    let width = (right - left) * fit;
-    let height = (bottom - top) * fit;
-    if width <= 0.0 || height <= 0.0 {
-        return el();
-    }
-    let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     let opacity = f32::from(ink.style.opacity.min(100)) / 100.0;
     if opacity <= 0.0 {
         return el();
     }
+    let Some(mut element) = shape_canvas(ink, fit, scale) else {
+        return el();
+    };
+    if opacity < 1.0 {
+        element = element.opacity(opacity);
+    }
+    if !is_normal_highlight(ink.style.color) {
+        element = element.blend_mode(rune::BlendMode::Multiply);
+    }
+    element
+}
+
+/// A solid filled shape over `ink`'s bounds, shared by highlights and filled
+/// shape marks.
+fn shape_canvas(ink: &Ink, fit: f32, scale: f32) -> Option<El> {
+    let [left, top, right, bottom] = ink.bounds(scale);
+    let width = (right - left) * fit;
+    let height = (bottom - top) * fit;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     let shape = match ink.style.shape {
         Shape::Rectangle => RuneShape::new().rounded_rect([0.0, 0.0, width, height], 0.0, color),
         Shape::Rounded | Shape::Ellipse => {
@@ -89,17 +107,11 @@ fn highlight_el(ink: &Ink, fit: f32, scale: f32) -> El {
             RuneShape::new().fill(local, color)
         }
     };
-    let multiply = !is_normal_highlight(ink.style.color);
-    let mut element = canvas(shape)
-        .absolute(left * fit, top * fit)
-        .size(width, height);
-    if opacity < 1.0 {
-        element = element.opacity(opacity);
-    }
-    if multiply {
-        element = element.blend_mode(rune::BlendMode::Multiply);
-    }
-    element
+    Some(
+        canvas(shape)
+            .absolute(left * fit, top * fit)
+            .size(width, height),
+    )
 }
 
 fn is_normal_highlight(color: [u8; 3]) -> bool {
@@ -115,11 +127,18 @@ fn redaction_black_el(mark: &Mark, fit: f32) -> Option<El> {
     )
 }
 
-fn base_image_el(pixels: &rune::Pixels, size: [u32; 2], fit: f32) -> El {
+fn base_image_el(shot: &super::Shot, fit: f32) -> El {
+    let size = shot.size;
     el().key("shot-base")
         .absolute(0.0, 0.0)
         .size(size[0] as f32 * fit, size[1] as f32 * fit)
-        .pixels_fit(pixels, rune::SurfaceFit::Fit)
+        .pixels_fit(shot.image.pixels(), rune::SurfaceFit::Fit)
+}
+
+fn plate_el(image: &rune::Image, size: [u32; 2], fit: f32) -> El {
+    el().absolute(0.0, 0.0)
+        .size(size[0] as f32 * fit, size[1] as f32 * fit)
+        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
 }
 
 fn patch_el(patch: &Patch, fit: f32) -> El {
@@ -129,123 +148,181 @@ fn patch_el(patch: &Patch, fit: f32) -> El {
         .pixels_fit(patch.image.pixels(), rune::SurfaceFit::Fill)
 }
 
+fn spotlight_dim_els(
+    ink: &Ink,
+    size: [u32; 2],
+    fit: f32,
+    scale: f32,
+    dim: u8,
+    key: &str,
+) -> Vec<El> {
+    let alpha = (f32::from(dim.min(100)) / 100.0).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return Vec::new();
+    }
+    let [sw, sh] = [size[0] as f32, size[1] as f32];
+    let [left, top, right, bottom] = ink.bounds(scale);
+    let left = left.clamp(0.0, sw);
+    let top = top.clamp(0.0, sh);
+    let right = right.clamp(0.0, sw);
+    let bottom = bottom.clamp(0.0, sh);
+    let parts: Vec<(&str, f32, f32, f32, f32)> = if right <= left || bottom <= top {
+        vec![("full", 0.0, 0.0, sw, sh)]
+    } else {
+        vec![
+            ("top", 0.0, 0.0, sw, top),
+            ("bottom", 0.0, bottom, sw, sh - bottom),
+            ("left", 0.0, top, left, bottom - top),
+            ("right", right, top, sw - right, bottom - top),
+        ]
+    };
+    let color = Color::BLACK.alpha(alpha);
+    let mut elements = Vec::new();
+    for (name, x, y, w, h) in parts {
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        elements.push(
+            el().key(format!("{key}-dim-{name}"))
+                .absolute(x * fit, y * fit)
+                .size(w * fit, h * fit)
+                .fill(color),
+        );
+    }
+    elements
+}
+
 /// Every element of the editor's canvas, relative to the shot's top-left
 /// corner and without the crop transform, which the caller positions/clips.
-pub(super) fn canvas_marks(s: &Editor, fit: f32, scale: f32, p: Paint) -> Vec<El> {
+pub(super) fn canvas_marks(s: &Editor, fit: f32, gpu_live: bool) -> Vec<El> {
     let Some(shot) = s.picture() else {
         return Vec::new();
     };
-    let regions = regions_for(&s.marks, s.draft.as_ref(), scale);
-    let prepared = s.raster.prepare(s, &regions);
+    let scale = shot.scale;
     let size = shot.size;
-    let underlay_ready = prepared
-        .underlay
-        .as_ref()
-        .is_some_and(|image| image.pixels().size() == (size[0], size[1]));
-    let base_ready = prepared
-        .base
-        .as_ref()
-        .is_some_and(|image| image.pixels().size() == (size[0], size[1]));
-    let composited = if underlay_ready {
-        prepared.underlay.as_ref()
-    } else if base_ready {
-        prepared.base.as_ref()
-    } else {
-        None
-    };
-    let mut elements = Vec::new();
-    match composited {
-        Some(image) => elements.push(base_image_el(image.pixels(), size, fit)),
-        None => {
-            elements.push(base_image_el(shot.image.pixels(), size, fit));
-            for (i, mark) in s.marks.iter().enumerate() {
-                if let Mark::Image(img) = mark {
-                    elements.push(super::layers::image_mark_el(img, fit).key(format!("mark-{i}")));
+    let dim = s.model.dim;
+    let prepared = s.raster.prepare(s, gpu_live);
+    let mut elements = vec![base_image_el(shot, fit)];
+    for (slot, item) in stack::build(s).into_iter().enumerate() {
+        match item {
+            StackItem::Typing { .. } => {
+                if let Some(typing) = s.typing_el(fit, scale) {
+                    elements.push(typing.key("typing"));
                 }
+            }
+            StackItem::Mark { index } => {
+                let Some(mark) = s.marks.get(index) else {
+                    continue;
+                };
+                let key = format!("mark-{index}");
+                emit_mark(
+                    mark,
+                    fit,
+                    scale,
+                    size,
+                    dim,
+                    slot,
+                    &key,
+                    &prepared,
+                    &mut elements,
+                );
+            }
+            StackItem::Draft => {
+                let Some(mark) = s.draft.as_ref() else {
+                    continue;
+                };
+                emit_mark(
+                    mark,
+                    fit,
+                    scale,
+                    size,
+                    dim,
+                    slot,
+                    "draft",
+                    &prepared,
+                    &mut elements,
+                );
             }
         }
     }
-
-    let editing = s.writing.index;
-    for (i, mark) in s.marks.iter().enumerate() {
-        let Mark::Ink(ink) = mark else {
-            continue;
-        };
-        if editing == Some(i) && ink.tool == Tool::Text {
-            continue;
-        }
-        if is_gpu_ink(ink) {
-            elements.push(ink_el(ink, fit, scale).key(format!("mark-{i}")));
-        }
-    }
-    if let Some(Mark::Ink(ink)) = &s.draft
-        && is_gpu_ink(ink)
-    {
-        elements.push(ink_el(ink, fit, scale).key("draft"));
-    }
-
-    if let Some(typing) = s.typing_el(fit, scale) {
-        elements.push(typing.key("typing"));
-    }
-
-    let mut redaction_index = 0usize;
-    for (i, mark) in s.marks.iter().enumerate() {
-        let Mark::Ink(ink) = mark else {
-            continue;
-        };
-        if ink.tool != Tool::Redact {
-            continue;
-        }
-        let patch = prepared
-            .use_patches
-            .then(|| {
-                prepared
-                    .patches
-                    .get(redaction_index)
-                    .and_then(|patch| patch.as_ref())
-            })
-            .flatten();
-        let element = if let Some(patch) = patch {
-            patch_el(patch, fit).key(format!("mark-{i}"))
-        } else {
-            // Fail closed: if a source-dependent mask could not be built,
-            // an opaque block still hides what the drag covered.
-            redaction_black_el(mark, fit)
-                .unwrap_or_else(el)
-                .key(format!("mark-{i}"))
-        };
-        elements.push(element);
-        redaction_index += 1;
-    }
-    if let Some(mark @ Mark::Ink(ink)) = &s.draft
-        && ink.tool == Tool::Redact
-    {
-        let patch = prepared
-            .use_patches
-            .then(|| {
-                prepared
-                    .patches
-                    .get(redaction_index)
-                    .and_then(|patch| patch.as_ref())
-            })
-            .flatten();
-        let element = if let Some(patch) = patch {
-            patch_el(patch, fit).key("draft")
-        } else {
-            redaction_black_el(mark, fit)
-                .unwrap_or_else(el)
-                .key("draft")
-        };
-        elements.push(element);
-    }
-
-    elements.extend(selection_handles(s, fit, scale, p));
+    elements.extend(selection_handles(s, fit, scale));
     elements
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_mark(
+    mark: &Mark,
+    fit: f32,
+    scale: f32,
+    size: [u32; 2],
+    dim: u8,
+    slot: usize,
+    key: &str,
+    prepared: &raster::Prepared,
+    elements: &mut Vec<El>,
+) {
+    match stack::layer_kind(mark) {
+        LayerKind::Vector => {
+            if let Mark::Ink(ink) = mark
+                && is_gpu_ink(ink)
+            {
+                elements.push(ink_el(ink, fit, scale).key(key.to_owned()));
+            }
+        }
+        LayerKind::Highlight => {
+            if let Mark::Ink(ink) = mark {
+                elements.push(highlight_el(ink, fit, scale).key(key.to_owned()));
+            }
+        }
+        LayerKind::Image => {
+            if let Mark::Image(img) = mark {
+                elements.push(super::layers::image_mark_el(img, fit).key(key.to_owned()));
+            }
+        }
+        LayerKind::Spotlight => {
+            let Mark::Ink(ink) = mark else {
+                return;
+            };
+            if ink.style.shape == Shape::Rectangle {
+                elements.extend(spotlight_dim_els(ink, size, fit, scale, dim, key));
+            } else if let Some(SlotArt::Plate(image)) = prepared.slots.get(slot) {
+                elements.push(plate_el(image, size, fit).key(key.to_owned()));
+            }
+        }
+        LayerKind::Redact => {
+            let Mark::Ink(ink) = mark else {
+                return;
+            };
+            match ink.style.redaction {
+                Redaction::Black => {
+                    elements.push(
+                        redaction_black_el(mark, fit)
+                            .unwrap_or_else(el)
+                            .key(key.to_owned()),
+                    );
+                }
+                _ => match prepared.slots.get(slot) {
+                    Some(SlotArt::Patch(patch)) => {
+                        elements.push(patch_el(patch, fit).key(key.to_owned()));
+                    }
+                    _ => {
+                        // Fail closed while a standalone patch uploads or when it
+                        // could not be built: an opaque block still hides the drag.
+                        elements.push(
+                            redaction_black_el(mark, fit)
+                                .unwrap_or_else(el)
+                                .key(key.to_owned()),
+                        );
+                    }
+                },
+            }
+        }
+    }
 }
 
 // ─── Selection handles ──────────────────────────────────────────────────────
 
-fn selection_handles(s: &Editor, fit: f32, scale: f32, p: Paint) -> Vec<El> {
+fn selection_handles(s: &Editor, fit: f32, scale: f32) -> Vec<El> {
     if s.typing.is_some() {
         return Vec::new();
     }
@@ -256,7 +333,10 @@ fn selection_handles(s: &Editor, fit: f32, scale: f32, p: Paint) -> Vec<El> {
         return Vec::new();
     };
     match mark {
-        Mark::Image(img) => vec![super::layers::selection_overlay(p, img.rect, fit)],
+        Mark::Image(img) => {
+            let p = Paint::new(false, 1.0);
+            vec![super::layers::selection_overlay(p, img.rect, fit)]
+        }
         Mark::Ink(ink) if s.v11() => ink_selection(ink, fit, scale, s.tool == Tool::Select),
         Mark::Ink(_) => Vec::new(),
     }

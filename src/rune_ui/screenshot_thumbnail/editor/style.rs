@@ -27,7 +27,9 @@ pub(crate) const HIGHLIGHTERS: [(&str, [u8; 3]); 10] = [
 ];
 
 pub(crate) const WIDTHS: [u16; 9] = [1, 2, 3, 4, 6, 8, 12, 16, 24];
-pub(crate) const FONT_SIZES: [u16; 12] = [10, 13, 16, 20, 24, 30, 36, 48, 60, 72, 96, 144];
+pub(crate) const FONT_SIZES: [u16; 16] = [
+    10, 12, 13, 14, 16, 18, 20, 24, 30, 32, 36, 48, 60, 72, 96, 144,
+];
 pub(crate) const OPACITIES: [(&str, u8); 5] = [
     ("Faint", 20),
     ("Light", 40),
@@ -125,6 +127,7 @@ pub(crate) struct Style {
     pub(crate) background_opacity: u8,
     pub(crate) redaction: Redaction,
     pub(crate) strength: u8,
+    pub(crate) filled: bool,
 }
 
 impl Default for Style {
@@ -138,6 +141,7 @@ impl Default for Style {
             background_opacity: 100,
             redaction: Redaction::Black,
             strength: 40,
+            filled: false,
         }
     }
 }
@@ -193,6 +197,8 @@ mod tests {
         assert_eq!(ink.shape, Shape::Rectangle);
         assert_eq!(ink.redaction, Redaction::Black);
         assert_eq!(ink.strength, 40);
+        assert!(!ink.filled);
+        assert!(!Style::legacy(super::super::marks::Tool::Box).filled);
         assert_eq!(Some(Style::highlight().color), parse_hex("#ffdc00"));
         assert_eq!(Style::highlight().opacity, 40);
         assert_eq!(Style::text().text, TextStyle::Standard);

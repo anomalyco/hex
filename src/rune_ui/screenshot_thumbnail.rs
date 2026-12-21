@@ -646,6 +646,7 @@ pub(crate) fn show_in_recordings(shown: bool) {
 }
 
 /// Where card `id`, open in the editor, rests now; none once it's gone.
+#[cfg(test)]
 fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
 }

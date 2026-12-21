@@ -226,11 +226,11 @@ fn mark_row(p: Paint, i: usize, mark: &Mark, selected: bool) -> El {
         )
 }
 
-// The menu can extend beyond a shallow shot. Measure room in the overlay
-// window, then return to panel coordinates just like the canvas.
+// Measure available room inside the editor window (or overlay surface in tests),
+// then return to panel coordinates just like the canvas.
 pub(super) fn placement(s: &Editor, l: &Layout, rows: usize) -> [f32; 4] {
     let [px, py, pw, _] = l.panel;
-    let [sw, sh] = s.screen;
+    let [sw, sh] = s.popup_bounds(l);
     let [x, y, w, h] = s.notes.trigger;
     let (right, top, bottom) = if w > 0.0 && h > 0.0 {
         (x + w, y, y + h)

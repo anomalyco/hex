@@ -10,8 +10,6 @@ use crate::rune_hud::spring::{Spec, Spring};
 
 /// The way in: `GLIDE` (critically damped, so neither size nor place overshoots).
 pub(crate) const FLY: Spec = Spec::new(0.32, 0.0);
-/// The way back out: `GLIDE_EXIT` (~20% shorter than entrance, per Kit motion).
-pub(crate) const FLY_OUT: Spec = Spec::new(0.26, 0.0);
 /// Its corner and shadow, a little ahead of its size, so it reads as
 /// lifting off the screen before it shrinks away from it.
 pub(crate) const LIFT: Spec = Spec::new(0.20, 0.0);

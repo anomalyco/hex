@@ -219,6 +219,10 @@ fn verify(rt: &rune::Runtime<Editor>, scene: &str) {
     if scene == "default" {
         assert!(rt.presented("recording-reset").is_none());
     }
+    assert!(
+        rt.presented("recording-close").is_none(),
+        "{scene}: native window controls own closing"
+    );
     let [_, _, w, h] = rect("recording-precision");
     assert_eq!([w, h], [32.0, 32.0]);
     let [_, _, w, h] = rect("recording-timeline");
@@ -296,6 +300,7 @@ fn recording_v15_goldens() {
                 (h * env.scale).round() as u32,
             );
             let mut rt = offscreen::runtime(editor, view::view, (w, h), env, text);
+            rt.set_chrome_insets(rune::ChromeInsets::default());
             if scene == "rename" {
                 rt.click("recording-name");
                 assert!(rt.state.recording.as_ref().unwrap().rename.editing());

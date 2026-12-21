@@ -75,7 +75,7 @@ impl Editor {
         }
         #[cfg(target_os = "macos")]
         let picture_changed = self.poll_picture();
-        let overlay = self.overlay.clone();
+        let app = self.app.clone();
         let width = self.layout().strip[2];
         let (Some(r), Some(clip)) = (&mut self.recording, &mut self.clip) else {
             return false;
@@ -85,7 +85,7 @@ impl Editor {
         {
             moved |= picture_changed;
         }
-        moved |= r.poll_frames(clip, width, overlay.as_ref());
+        moved |= r.poll_frames(clip, width, app.as_ref());
         if !clip.playing {
             return moved;
         }

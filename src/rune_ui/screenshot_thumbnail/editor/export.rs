@@ -1,14 +1,16 @@
-//! Reading a shot in, and the edited shot out: drawn on the GPU as the
-//! editor draws it, then copied, saved, or sent.
+//! Reading a shot in, and the edited shot out, as the editor draws it.
 
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
-use rune::{Cx, El, OverlayHandle, el};
+use rune::{AppHandle, Cx, El, el};
 
-use super::marks::{self, Ink, Mark, Rect};
+use super::effects::{self, Region};
+use super::image_layer;
+use super::marks::{self, Ink, Mark, Rect, Tool};
 use super::render;
+use super::stack::{self, LayerKind, StackItem, layer_kind};
 use super::{Dest, Editor, Out, Sessions, Shot};
 
 #[cfg(target_os = "macos")]
@@ -18,12 +20,10 @@ pub(super) use movie::RemixScratch;
 #[cfg(target_os = "macos")]
 pub(crate) use movie::{MovieEdit, TrackEdit};
 
-/// What a sent shot says in the session.
 #[cfg(target_os = "macos")]
 const SEND_TEXT: &str = "Screenshot";
 
-/// The size in points of the display under the pointer, where the overlay
-/// opens.
+/// The size in points of the display under the pointer.
 pub(super) fn screen_under_pointer() -> [f32; 2] {
     use scrawl_capture::screens;
     let displays = screens::displays();
@@ -34,11 +34,21 @@ pub(super) fn screen_under_pointer() -> [f32; 2] {
 }
 
 /// The PNG or JPEG at `path`, as a shot: its pixels and its pixels per point.
+#[cfg(test)]
 pub(super) fn decode(path: &std::path::Path) -> anyhow::Result<Shot> {
     decode_bytes(&std::fs::read(path)?)
 }
 
+#[cfg(test)]
 pub(super) fn decode_bytes(bytes: &[u8]) -> anyhow::Result<Shot> {
+    decode_bytes_with_cache(bytes, None)
+}
+
+/// Decodes a PNG or JPEG into a shot, uploading it on `cache` when shared.
+pub(super) fn decode_bytes_with_cache(
+    bytes: &[u8],
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Shot> {
     let (size, rgba, scale) = if super::image_layer::is_jpeg(bytes) {
         let decoded = super::image_layer::decode_jpeg_bytes(bytes)?;
         (
@@ -50,10 +60,14 @@ pub(super) fn decode_bytes(bytes: &[u8]) -> anyhow::Result<Shot> {
         decode_png(bytes)?
     };
     let rgba = Arc::new(rgba);
-    let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+    let image = match cache {
+        Some(cache) => cache.rgba(size[0], size[1], (*rgba).clone()),
+        None => rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone()),
+    };
     image
         .wait()
         .map_err(|_| anyhow::anyhow!("could not decode the screenshot"))?;
+    image.warm();
     Ok(Shot {
         image,
         rgba,
@@ -122,34 +136,28 @@ impl std::fmt::Display for MarksNotDrawn {
 impl std::error::Error for MarksNotDrawn {}
 
 impl Export {
-    /// The edited shot as pixels: cropped, with its marks drawn as the
-    /// editor draws them, at the shot's own pixels, and the rectangle of the
-    /// shot those pixels came from. When the marks can't be drawn it fails
-    /// with [`MarksNotDrawn`] rather than give the shot without them.
+    /// Cropped pixels with marks rendered as in preview; fails with
+    /// [`MarksNotDrawn`] rather than export an unmarked shot.
     fn pixels(&self) -> anyhow::Result<([u32; 4], Vec<u8>)> {
         let rect = marks::pixel_rect(self.crop, self.size);
         let rgba = self.render(rect).map_err(MarksNotDrawn)?;
         Ok((rect, rgba))
     }
 
-    /// The edited shot as a PNG.
+    /// The edited shot as a lossless PNG (Copy, Send, and Preview always use PNG).
     pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
         let (rect, rgba) = self.pixels()?;
         encode(rect[2], rect[3], &rgba, self.scale)
     }
 
-    /// The edited shot as a JPEG at `quality` (1–100), for a save in the
-    /// still settings' JPEG format.
+    /// The edited shot as a JPEG at `quality` (1–100), for JPEG Save.
     pub(super) fn jpeg(&self, quality: u32) -> anyhow::Result<Vec<u8>> {
         let (rect, rgba) = self.pixels()?;
         encode_jpeg(rect[2], rect[3], &rgba, self.scale, quality)
     }
 
-    /// The shot inside `rect` with its image layers, effects, ink and
-    /// redactions, rendered as the editor preview shows them. CPU-only edits
-    /// never need a GPU; vector ink is drawn over the composited pixels and
-    /// redactions are written back from the CPU pass as a final fail-closed
-    /// step.
+    /// Shot inside `rect` in creation order; future redaction targets are
+    /// blacked out before GPU upload and CPU redactions overwrite prior ink.
     pub(super) fn render(&self, rect: [u32; 4]) -> anyhow::Result<Vec<u8>> {
         let [x, y, w, h] = rect;
         if w == 0 || h == 0 {
@@ -161,157 +169,177 @@ impl Export {
                     .is_some_and(|bottom| bottom <= self.size[1]),
             "the export rectangle lies outside the screenshot"
         );
-        let full_rect = [0, 0, self.size[0], self.size[1]];
-        let regions = render::regions_for(&self.marks, None, self.scale);
-        let has_images = self.marks.iter().any(|mark| matches!(mark, Mark::Image(_)));
-        let underlay_active =
-            (!regions.lights.is_empty() && self.dim > 0) || !regions.highlights.is_empty();
-        let has_redactions = !regions.redactions.is_empty();
-        let inks: Vec<Ink> = self
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Ink(ink) if render::is_gpu_ink(ink) => Some(ink.clone()),
+        let expected = (self.size[0] as usize).saturating_mul(self.size[1] as usize * 4);
+        anyhow::ensure!(
+            self.rgba.len() >= expected,
+            "the screenshot pixels are missing for export"
+        );
+        let stack: Vec<&Mark> = stack::build_marks(&self.marks)
+            .into_iter()
+            .filter_map(|item| match item {
+                StackItem::Mark { index } => self.marks.get(index),
                 _ => None,
             })
             .collect();
-        let needs_gpu = !inks.is_empty();
-        let gpu = if needs_gpu {
-            let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None)
-                .map_err(|error| anyhow::anyhow!("no GPU for the export: {error:?}"))?;
-            let max = gpu.device.limits().max_texture_dimension_2d;
-            anyhow::ensure!(
-                self.size[0].max(self.size[1]) <= max,
-                "the shot is larger than the GPU draws ({max} px)"
-            );
-            Some(gpu)
-        } else {
-            None
-        };
-
-        if !needs_gpu {
-            let (raw, redacted) = if has_redactions {
-                let full_raw = render::compose_base(&self.rgba, self.size, full_rect, &self.marks)?;
-                let redacted_full =
-                    render::apply_redactions(&full_raw, full_rect, &regions.redactions);
-                let redacted = marks::crop(&redacted_full, self.size[0], rect);
-                let raw = if rect == full_rect {
-                    full_raw
-                } else {
-                    marks::crop(&full_raw, self.size[0], rect)
-                };
-                (raw, Some(redacted))
-            } else {
-                (
-                    render::compose_base(&self.rgba, self.size, rect, &self.marks)?,
-                    None,
-                )
-            };
-            if let Some(redacted) = redacted {
-                let mut output = if underlay_active {
-                    render::apply_underlay(
-                        &raw,
-                        rect,
-                        &regions.lights,
-                        &regions.highlights,
-                        self.dim,
-                    )
-                } else {
-                    raw
-                };
-                render::blit_redactions(&mut output, &redacted, rect, &regions.redactions);
-                return Ok(output);
-            }
-            if underlay_active {
-                return Ok(render::apply_underlay(
-                    &raw,
-                    rect,
-                    &regions.lights,
-                    &regions.highlights,
-                    self.dim,
-                ));
-            }
-            return Ok(raw);
-        }
-        let gpu = gpu.expect("a GPU was created for vector ink");
-        let cpu_layers = has_images || underlay_active || has_redactions;
-        if !cpu_layers {
-            let fallback = self.image.clone();
-            let (image, base_size, base_offset) =
-                match render::compose_base(&self.rgba, self.size, rect, &self.marks) {
-                    Ok(raw) => {
-                        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, raw);
-                        image
-                            .wait()
-                            .map_err(|_| anyhow::anyhow!("could not upload the edited shot"))?;
-                        (image, [w, h], [0.0, 0.0])
+        let redact = stack
+            .iter()
+            .any(|mark| matches!(*mark, Mark::Ink(ink) if ink.tool == Tool::Redact));
+        let mut raster = redact.then(|| self.rgba[..expected].to_vec());
+        let mut display = marks::crop(&self.rgba, self.size[0], rect);
+        let crop_size = [w, h];
+        let crop_origin = [x as f32, y as f32];
+        let mut drawer = None;
+        let mut at = 0;
+        while at < stack.len() {
+            let mark = stack[at];
+            at += 1;
+            match (mark, layer_kind(mark)) {
+                (_, LayerKind::Vector) => {
+                    let start = at - 1;
+                    while at < stack.len() && layer_kind(stack[at]) == LayerKind::Vector {
+                        at += 1;
                     }
-                    Err(error) => {
-                        if fallback.pixels().size() != (self.size[0], self.size[1]) {
-                            return Err(error);
+                    let inks: Vec<Ink> = stack[start..at]
+                        .iter()
+                        .filter_map(|mark| gpu_ink(mark).cloned())
+                        .collect();
+                    if inks.is_empty() {
+                        continue;
+                    }
+                    if drawer.is_none() {
+                        drawer = Some(GpuDrawer::new(self.size)?);
+                    }
+                    let future: Vec<[f32; 4]> = stack[at..]
+                        .iter()
+                        .filter_map(|mark| redact_bounds(mark, self.scale))
+                        .collect();
+                    let pixels = if future.is_empty() {
+                        std::mem::take(&mut display)
+                    } else {
+                        let mut upload = display.clone();
+                        for bounds in future {
+                            premask_region(&mut upload, crop_size, bounds, rect);
                         }
-                        (fallback, self.size, [-(x as f32), -(y as f32)])
+                        upload
+                    };
+                    let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, pixels);
+                    image
+                        .wait()
+                        .map_err(|_| anyhow::anyhow!("could not upload the edited shot"))?;
+                    let view = ExportView {
+                        image,
+                        base_size: crop_size,
+                        base_offset: [0.0, 0.0],
+                        shot_size: self.size,
+                        scale: self.scale,
+                        inks,
+                        origin: crop_origin,
+                    };
+                    display = drawer
+                        .as_mut()
+                        .expect("drawer exists")
+                        .draw(view, crop_size);
+                }
+                (Mark::Image(img), _) => {
+                    if let Some(raster) = &mut raster {
+                        image_layer::composite_image(raster, self.size, [0.0; 2], img);
                     }
-                };
-            let view = ExportView {
-                image,
-                base_size,
-                base_offset,
-                shot_size: self.size,
-                scale: self.scale,
-                inks,
-                origin: [x as f32, y as f32],
-            };
-            return Ok(render_offscreen(&gpu, view, [w, h]));
+                    image_layer::composite_image(&mut display, crop_size, crop_origin, img);
+                }
+                (Mark::Ink(ink), LayerKind::Highlight) => {
+                    let full = region(ink, self.scale, [0.0; 2]);
+                    let crop = region(ink, self.scale, crop_origin);
+                    if let Some(raster) = &mut raster {
+                        effects::apply_highlight(raster, self.size, &full);
+                    }
+                    effects::apply_highlight(&mut display, crop_size, &crop);
+                }
+                (Mark::Ink(ink), LayerKind::Spotlight) => {
+                    let full = region(ink, self.scale, [0.0; 2]);
+                    let crop = region(ink, self.scale, crop_origin);
+                    if let Some(raster) = &mut raster {
+                        effects::apply_spotlight(raster, self.size, &full, self.dim);
+                    }
+                    effects::apply_spotlight(&mut display, crop_size, &crop, self.dim);
+                }
+                (Mark::Ink(ink), LayerKind::Redact) => {
+                    if let Some(raster) = &mut raster {
+                        effects::redact_region(
+                            raster,
+                            self.size,
+                            &region(ink, self.scale, [0.0; 2]),
+                        );
+                        if let Some([tx, ty, tw, th]) = region_target(ink.bounds(self.scale), rect)
+                        {
+                            let src_stride = self.size[0] as usize * 4;
+                            let dst_stride = w as usize * 4;
+                            for row in ty..ty + th {
+                                let from = row as usize * src_stride + tx as usize * 4;
+                                let to = (row - y) as usize * dst_stride + (tx - x) as usize * 4;
+                                display[to..to + tw as usize * 4]
+                                    .copy_from_slice(&raster[from..from + tw as usize * 4]);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
-
-        let (raw, redacted) = if has_redactions {
-            let full_raw = render::compose_base(&self.rgba, self.size, full_rect, &self.marks)?;
-            let redacted_full = render::apply_redactions(&full_raw, full_rect, &regions.redactions);
-            let redacted = marks::crop(&redacted_full, self.size[0], rect);
-            let raw = if rect == full_rect {
-                full_raw
-            } else {
-                marks::crop(&full_raw, self.size[0], rect)
-            };
-            (raw, Some(redacted))
-        } else {
-            (
-                render::compose_base(&self.rgba, self.size, rect, &self.marks)?,
-                None,
-            )
-        };
-        let mut base = if underlay_active {
-            render::apply_underlay(&raw, rect, &regions.lights, &regions.highlights, self.dim)
-        } else {
-            raw
-        };
-        // Never upload source pixels that a redaction is meant to hide.
-        if has_redactions {
-            render::premask_all(&mut base, rect, &regions.redactions);
-        }
-        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, base);
-        image
-            .wait()
-            .map_err(|_| anyhow::anyhow!("could not upload the edited shot"))?;
-        let view = ExportView {
-            image,
-            base_size: [w, h],
-            base_offset: [0.0, 0.0],
-            shot_size: self.size,
-            scale: self.scale,
-            inks,
-            origin: [x as f32, y as f32],
-        };
-        let mut output = render_offscreen(&gpu, view, [w, h]);
-        if let Some(redacted) = redacted {
-            render::blit_redactions(&mut output, &redacted, rect, &regions.redactions);
-        }
-        Ok(output)
+        Ok(display)
     }
 }
 
-/// The PNG `screenshots` writes, marked with its pixels per point.
+fn gpu_ink(mark: &Mark) -> Option<&Ink> {
+    let Mark::Ink(ink) = mark else {
+        return None;
+    };
+    (!matches!(ink.tool, Tool::Select | Tool::Crop)).then_some(ink)
+}
+
+fn redact_bounds(mark: &Mark, scale: f32) -> Option<[f32; 4]> {
+    match mark {
+        Mark::Ink(ink) if ink.tool == Tool::Redact => Some(ink.bounds(scale)),
+        _ => None,
+    }
+}
+
+fn region(ink: &Ink, scale: f32, offset: [f32; 2]) -> Region {
+    let mut bounds = ink.bounds(scale);
+    bounds[0] -= offset[0];
+    bounds[2] -= offset[0];
+    bounds[1] -= offset[1];
+    bounds[3] -= offset[1];
+    Region {
+        bounds,
+        style: ink.style,
+        scale,
+    }
+}
+
+fn region_target(bounds: [f32; 4], rect: [u32; 4]) -> Option<[u32; 4]> {
+    bounds.iter().all(|value| value.is_finite()).then_some(())?;
+    let (rx, ry) = (i64::from(rect[0]), i64::from(rect[1]));
+    let (right, bottom) = (rx + i64::from(rect[2]), ry + i64::from(rect[3]));
+    let x0 = (bounds[0].min(bounds[2]).floor() as i64).clamp(rx, right);
+    let y0 = (bounds[1].min(bounds[3]).floor() as i64).clamp(ry, bottom);
+    let x1 = (bounds[0].max(bounds[2]).ceil() as i64).clamp(rx, right);
+    let y1 = (bounds[1].max(bounds[3]).ceil() as i64).clamp(ry, bottom);
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+fn premask_region(pixels: &mut [u8], size: [u32; 2], bounds: [f32; 4], rect: [u32; 4]) {
+    let Some([x, y, w, h]) = region_target(bounds, rect) else {
+        return;
+    };
+    let stride = size[0] as usize * 4;
+    for row in y - rect[1]..y - rect[1] + h {
+        let start = row as usize * stride + (x - rect[0]) as usize * 4;
+        if let Some(slice) = pixels.get_mut(start..start + w as usize * 4) {
+            slice.as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn encode(width: u32, height: u32, rgba: &[u8], scale: f32) -> anyhow::Result<Vec<u8>> {
     crate::screenshots::save::encode(width, height, rgba, f64::from(scale))
@@ -329,7 +357,6 @@ fn encode(width: u32, height: u32, rgba: &[u8], _scale: f32) -> anyhow::Result<V
     Ok(bytes)
 }
 
-/// The JPEG `screenshots` writes, marked with its pixels per point.
 #[cfg(target_os = "macos")]
 fn encode_jpeg(
     width: u32,
@@ -352,10 +379,7 @@ fn encode_jpeg(
     anyhow::bail!("the screenshot editor saves JPEG on macOS only")
 }
 
-/// `bytes` to `out`, as the still's format names them; a send says `words`,
-/// or [`SEND_TEXT`] without any. Copying, sending, and previewing always
-/// write PNG, so the clipboard and a chat get the lossless picture; a save
-/// writes the format the still settings chose.
+/// `bytes` to `out`; a send says `words`, or [`SEND_TEXT`] without any.
 #[cfg(target_os = "macos")]
 pub(super) fn deliver(out: &Out, bytes: &[u8], words: &str) -> anyhow::Result<()> {
     use crate::screenshots::save;
@@ -393,12 +417,10 @@ pub(super) fn deliver(out: &Out, bytes: &[u8], _: &str) -> anyhow::Result<()> {
     }
 }
 
-/// What a recording's export needs, taken from the editor.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) struct ClipExport {
     pub(super) movie: std::path::PathBuf,
-    /// An export can outlive its panel. Copy holds this through the
-    /// clipboard's own handoff in save::copy_saved.
+    /// Holds the source through Copy's clipboard handoff.
     _guard: Option<Arc<dyn Send + Sync>>,
     /// The span kept, when it's less than the whole recording.
     pub(super) trim: Option<[u64; 2]>,
@@ -408,7 +430,6 @@ pub(super) struct ClipExport {
     /// The contact sheet's RGBA and size.
     pub(super) sheet: Option<(u32, u32, Vec<u8>)>,
     pub(super) words: String,
-    /// Durable exports from this open recording.
     saved_movies: super::clip::SavedMovies,
     /// Where explicit Send persists user-visible exports; tests override it.
     pub(super) folder: Option<std::path::PathBuf>,
@@ -417,8 +438,7 @@ pub(super) struct ClipExport {
     edits: Option<movie::MovieEdit>,
 }
 
-/// A movie written for Copy or Preview. A scratch export can be removed when
-/// its handoff fails; the source movie never can.
+/// A movie written for Copy or Preview; scratch exports can be removed.
 #[cfg(target_os = "macos")]
 struct Written {
     path: std::path::PathBuf,
@@ -454,12 +474,9 @@ impl ClipExport {
         }
     }
 
-    /// Remember an export only after it exists, keeping one durable path for
-    /// each edit state so a later Send reuses the newest Save.
+    /// Remember an export only after it exists, per edit state.
     #[cfg(target_os = "macos")]
     fn remember_saved(&self, path: &std::path::Path) {
-        // Edited exports are not cached: a later Send publishes a fresh durable
-        // path instead of ever reusing a path from a different edit.
         if self.edits.is_some() {
             return;
         }
@@ -485,10 +502,8 @@ impl ClipExport {
         });
     }
 
-    /// Explicit Send must publish a path that survives this panel and any
-    /// private temporary lease. Reuse an existing export for the same edit
-    /// state, or a durable unedited recording; otherwise persist one in the
-    /// screenshots folder before the session message names it.
+    /// Explicit Send reuses a durable export for the same edit state, or
+    /// persists one in the screenshots folder before the message names it.
     #[cfg(target_os = "macos")]
     pub(super) fn sent_movie(
         &self,
@@ -531,8 +546,7 @@ impl ClipExport {
         Ok(movie)
     }
 
-    /// Whether the source path is leased or lives in the private temporary
-    /// artifact store, rather than a user export or capture package.
+    /// Whether the source path is leased or in the private temporary store.
     #[cfg(target_os = "macos")]
     fn private_source(&self) -> bool {
         if self._guard.is_some() {
@@ -545,9 +559,7 @@ impl ClipExport {
         })
     }
 
-    /// The span kept, as a movie: copied as a file, saved in the
-    /// screenshots folder, or sent as its contact sheet with its words and
-    /// the movie's path. `progress` hears how far a shrink is.
+    /// The span kept, as a movie: copied, saved, or sent as its sheet.
     #[cfg(target_os = "macos")]
     pub(super) fn deliver(&self, out: &Out, progress: &mut dyn FnMut(f64)) -> anyhow::Result<()> {
         use crate::screenshots::save;
@@ -599,8 +611,7 @@ impl ClipExport {
         }
     }
 
-    /// Writes the edited movie to `out` (a Save path or scratch output), after
-    /// any private temporary remix and before trim, quality and size.
+    /// Writes the edited movie to `out`, before trim, quality and size.
     #[cfg(target_os = "macos")]
     fn write_to(&self, out: &std::path::Path, progress: &mut dyn FnMut(f64)) -> anyhow::Result<()> {
         if self.edits.is_some() {
@@ -609,8 +620,7 @@ impl ClipExport {
         super::clip::write_span(&self.movie, self.trim, self.shrink, out, progress)
     }
 
-    /// The movie to copy or preview: the recording itself when kept whole,
-    /// else a scratch export beside the editor's other temporary files.
+    /// The movie to copy or preview: the recording itself, or a scratch span.
     #[cfg(target_os = "macos")]
     fn written(&self, progress: &mut dyn FnMut(f64)) -> anyhow::Result<Written> {
         if self.edits.is_some() {
@@ -636,8 +646,7 @@ impl ClipExport {
     }
 }
 
-/// Whether a chosen Save path names the source movie itself (including
-/// symlinked parent directories and hard links).
+/// Whether a chosen Save path names the source movie itself.
 #[cfg(target_os = "macos")]
 fn same_path(path: &std::path::Path, movie: &std::path::Path) -> bool {
     if path == movie {
@@ -666,13 +675,11 @@ fn same_path(path: &std::path::Path, movie: &std::path::Path) -> bool {
     false
 }
 
-/// Scratch space for edited previews and clipboard copies.
 #[cfg(target_os = "macos")]
 fn scratch() -> std::path::PathBuf {
     std::env::temp_dir().join("hex-screenshots")
 }
 
-/// What a sent recording says: its words, then where its movie is.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) -> String {
     let line = format!(
@@ -687,9 +694,8 @@ pub(super) fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) ->
     }
 }
 
-/// Reads the open sessions into the list, on its own thread.
-pub(super) fn load_sessions(overlay: Option<OverlayHandle<Editor>>) {
-    let Some(overlay) = overlay else {
+pub(super) fn load_sessions(app: Option<AppHandle<Editor>>) {
+    let Some(app) = app else {
         return;
     };
     let spawned = std::thread::Builder::new()
@@ -702,7 +708,7 @@ pub(super) fn load_sessions(overlay: Option<OverlayHandle<Editor>>) {
                     Sessions::Failed
                 }
             };
-            overlay.update(move |s, tx| {
+            app.update(move |s, tx| {
                 if let Some(list) = &mut s.send {
                     list.sessions = sessions;
                     list.selected = 0;
@@ -737,9 +743,7 @@ fn recent_sessions() -> anyhow::Result<Vec<Dest>> {
     anyhow::bail!("sending a screenshot works on macOS only")
 }
 
-/// What the export's offscreen view draws: the composited base at its pixels,
-/// shifted so the crop's corner is the output's origin, with vector ink in
-/// shot coordinates over it.
+/// The export's offscreen view: base pixels with vector ink over them.
 struct ExportView {
     image: rune::Image,
     base_size: [u32; 2],
@@ -750,19 +754,38 @@ struct ExportView {
     origin: [f32; 2],
 }
 
-fn render_offscreen(gpu: &rune::render::Gpu, state: ExportView, size: [u32; 2]) -> Vec<u8> {
-    let [w, h] = size;
-    let mut rt = crate::rune_ui::offscreen::runtime(
-        state,
-        export_view,
-        (w as f32, h as f32),
-        rune::Env {
-            system_dark: true,
-            scale: 1.0,
-        },
-        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
-    );
-    crate::rune_ui::offscreen::draw(gpu, &mut rt, w, h)
+/// The GPU and text system vector ink is drawn with, made once per export.
+struct GpuDrawer {
+    gpu: rune::render::Gpu,
+    text: Option<rune::text::TextSystem>,
+}
+
+impl GpuDrawer {
+    fn new(size: [u32; 2]) -> anyhow::Result<Self> {
+        let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None)
+            .map_err(|error| anyhow::anyhow!("no GPU for the export: {error:?}"))?;
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        anyhow::ensure!(
+            size[0].max(size[1]) <= max,
+            "the shot is larger than the GPU draws ({max} px)"
+        );
+        let text =
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut drawer = Self { gpu, text: None };
+        drawer.text = Some(text);
+        Ok(drawer)
+    }
+
+    fn draw(&mut self, state: ExportView, size: [u32; 2]) -> Vec<u8> {
+        let [w, h] = size;
+        let text = self.text.take().expect("one text system for the export");
+        let env = rune::Env::new(true, 1.0);
+        let mut rt =
+            crate::rune_ui::offscreen::runtime(state, export_view, (w as f32, h as f32), env, text);
+        let pixels = crate::rune_ui::offscreen::draw(&self.gpu, &mut rt, w, h);
+        self.text = Some(rt.text);
+        pixels
+    }
 }
 
 fn export_view(s: &ExportView, _: &mut Cx<ExportView>) -> El {
@@ -781,14 +804,46 @@ fn export_view(s: &ExportView, _: &mut Cx<ExportView>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::super::marks::Tool;
-    use super::super::style::{Redaction, Style};
+    use super::super::marks::{ImageMark, Tool};
+    use super::super::style::{Redaction, Shape, Style};
     use super::*;
 
     fn redact_mark(from: [f32; 2], to: [f32; 2], style: Style) -> Mark {
         let mut ink = Ink::new(Tool::Redact, from, style);
         ink.points = vec![from, to];
         Mark::Ink(ink)
+    }
+
+    fn ink_mark(tool: Tool, from: [f32; 2], to: [f32; 2], style: Style) -> Mark {
+        let mut ink = Ink::new(tool, from, style);
+        ink.points = vec![from, to];
+        Mark::Ink(ink)
+    }
+
+    fn image_mark(id: u64, rect: [f32; 4], color: [u8; 4]) -> Mark {
+        let rgba = Arc::new(color.repeat(16));
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(4, 4, (*rgba).clone());
+        image.wait().unwrap();
+        Mark::Image(ImageMark {
+            id,
+            rect,
+            rgba,
+            source_size: [4, 4],
+            image,
+        })
+    }
+
+    fn gpu_available() -> bool {
+        if rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).is_err() {
+            eprintln!("skipping GPU export test: no GPU adapter");
+            return false;
+        }
+        true
+    }
+
+    fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * width + x) * 4) as usize;
+        rgba[at..at + 4].try_into().unwrap()
     }
 
     fn solid_export(size: [u32; 2], color: [u8; 4], marks: Vec<Mark>, dim: u8) -> Export {
@@ -1020,5 +1075,221 @@ mod tests {
     #[test]
     fn a_cropped_pixelate_redaction_matches_the_full_source_render() {
         assert_cropped_redaction_matches_full(Redaction::Pixelate);
+    }
+
+    #[test]
+    fn redactions_then_vector_ink_exports_on_top() {
+        if !gpu_available() {
+            return;
+        }
+        let ink = Style {
+            color: [255, 0, 0],
+            size: 6,
+            ..Style::default()
+        };
+        for kind in [Redaction::Black, Redaction::Pixelate, Redaction::Secure] {
+            let redaction = Style {
+                redaction: kind,
+                strength: 60,
+                ..Style::default()
+            };
+            let marks = vec![
+                redact_mark([4.0, 4.0], [56.0, 36.0], redaction),
+                ink_mark(Tool::Box, [10.0, 10.0], [50.0, 30.0], ink),
+                ink_mark(Tool::Arrow, [12.0, 22.0], [48.0, 22.0], ink),
+            ];
+            let rgba = solid_export([60, 40], [40, 120, 200, 255], marks, 0)
+                .render([0, 0, 60, 40])
+                .unwrap();
+            let corner = pixel_at(&rgba, 60, 7, 7);
+            assert_eq!(corner[3], 255, "{kind:?} stays opaque");
+            if kind == Redaction::Black {
+                assert_eq!(corner, [0, 0, 0, 255]);
+            }
+            let box_edge = pixel_at(&rgba, 60, 30, 10);
+            assert!(
+                box_edge[0] > 180 && box_edge[1] < 90,
+                "{kind:?} box over redaction: {box_edge:?}"
+            );
+            let arrow = pixel_at(&rgba, 60, 30, 22);
+            assert!(
+                arrow[0] > 180 && arrow[1] < 90,
+                "{kind:?} arrow over redaction: {arrow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_after_a_redaction_exports_on_top() {
+        if !gpu_available() {
+            return;
+        }
+        let mut text = Ink::new(
+            Tool::Text,
+            [10.0, 10.0],
+            Style {
+                color: [255, 255, 255],
+                size: 36,
+                ..Style::text()
+            },
+        );
+        text.text = "AB".into();
+        let marks = vec![
+            redact_mark([0.0, 0.0], [120.0, 60.0], Style::default()),
+            Mark::Ink(text),
+        ];
+        let rgba = solid_export([120, 60], [20, 40, 80, 255], marks, 0)
+            .render([0, 0, 120, 60])
+            .unwrap();
+        assert_eq!(pixel_at(&rgba, 120, 1, 1), [0, 0, 0, 255]);
+        let bright = (0..120u32)
+            .flat_map(|x| (0..60u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                let pixel = pixel_at(&rgba, 120, x, y);
+                pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180
+            })
+            .count();
+        assert!(
+            bright > 20,
+            "text over redaction drew {bright} bright pixels"
+        );
+    }
+
+    #[test]
+    fn vector_ink_before_a_redaction_is_covered() {
+        if !gpu_available() {
+            return;
+        }
+        let ink = Style {
+            color: [255, 0, 0],
+            size: 6,
+            ..Style::default()
+        };
+        let marks = vec![
+            ink_mark(Tool::Box, [10.0, 10.0], [50.0, 30.0], ink),
+            redact_mark([20.0, 5.0], [40.0, 35.0], Style::default()),
+        ];
+        let rgba = solid_export([60, 40], [40, 120, 200, 255], marks, 0)
+            .render([0, 0, 60, 40])
+            .unwrap();
+        assert_eq!(pixel_at(&rgba, 60, 30, 10), [0, 0, 0, 255]);
+        let red = pixel_at(&rgba, 60, 15, 10);
+        assert!(red[0] > 180 && red[1] < 90, "{red:?}");
+        assert_eq!(pixel_at(&rgba, 60, 5, 5), [40, 120, 200, 255]);
+    }
+
+    #[test]
+    fn an_image_after_a_box_exports_over_the_box() {
+        if !gpu_available() {
+            return;
+        }
+        let ink = Style {
+            color: [255, 0, 0],
+            size: 6,
+            ..Style::default()
+        };
+        let marks = vec![
+            ink_mark(Tool::Box, [5.0, 15.0], [55.0, 35.0], ink),
+            image_mark(1, [10.0, 10.0, 30.0, 20.0], [20, 220, 40, 255]),
+        ];
+        let rgba = solid_export([60, 40], [10, 20, 40, 255], marks, 0)
+            .render([0, 0, 60, 40])
+            .unwrap();
+        let covered = pixel_at(&rgba, 60, 30, 15);
+        assert!(
+            covered[1] > 200 && covered[0] < 60,
+            "image over box: {covered:?}"
+        );
+        let red = pixel_at(&rgba, 60, 7, 15);
+        assert!(red[0] > 180 && red[1] < 90, "{red:?}");
+    }
+
+    #[test]
+    fn a_highlight_after_a_box_exports_over_the_box() {
+        if !gpu_available() {
+            return;
+        }
+        let box_style = Style {
+            color: [255, 0, 0],
+            size: 6,
+            ..Style::default()
+        };
+        let highlight = Style {
+            color: [255, 255, 255],
+            opacity: 100,
+            shape: Shape::Rectangle,
+            ..Style::default()
+        };
+        let marks = vec![
+            ink_mark(Tool::Box, [5.0, 15.0], [55.0, 35.0], box_style),
+            ink_mark(Tool::Highlight, [10.0, 10.0], [50.0, 30.0], highlight),
+        ];
+        let rgba = solid_export([60, 40], [200, 200, 200, 255], marks, 0)
+            .render([0, 0, 60, 40])
+            .unwrap();
+        assert_eq!(pixel_at(&rgba, 60, 30, 15), [255, 255, 255, 255]);
+        let red = pixel_at(&rgba, 60, 7, 15);
+        assert!(red[0] > 180 && red[1] < 90, "{red:?}");
+        assert_eq!(pixel_at(&rgba, 60, 30, 25), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn an_earlier_hard_redaction_hides_pixels_from_a_later_soft_redaction() {
+        let make_base = |hidden: [u8; 3]| -> Arc<Vec<u8>> {
+            let (width, height) = (40u32, 30u32);
+            let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    let color = if (10..30).contains(&x) && (8..22).contains(&y) {
+                        [hidden[0], hidden[1], hidden[2], 255]
+                    } else {
+                        [
+                            ((x * 13 + y * 7) % 256) as u8,
+                            ((x * 5 + y * 11) % 256) as u8,
+                            ((x * 17 + y * 3) % 256) as u8,
+                            255,
+                        ]
+                    };
+                    rgba.extend_from_slice(&color);
+                }
+            }
+            Arc::new(rgba)
+        };
+        let render = |hidden: [u8; 3], hard: Redaction, soft: Redaction| -> Vec<u8> {
+            let rgba = make_base(hidden);
+            let image = rune::ImageCache::new(Arc::new(|| {})).rgba(40, 30, (*rgba).clone());
+            image.wait().unwrap();
+            let hard_style = Style {
+                redaction: hard,
+                strength: 40,
+                ..Style::default()
+            };
+            let soft_style = Style {
+                redaction: soft,
+                strength: 60,
+                ..Style::default()
+            };
+            let export = Export {
+                image,
+                rgba,
+                size: [40, 30],
+                scale: 1.0,
+                marks: vec![
+                    redact_mark([10.0, 8.0], [30.0, 22.0], hard_style),
+                    redact_mark([2.0, 1.0], [38.0, 29.0], soft_style),
+                ],
+                dim: 0,
+                crop: None,
+            };
+            export.render([0, 0, 40, 30]).unwrap()
+        };
+        for hard in [Redaction::Black, Redaction::Secure] {
+            for soft in [Redaction::Smooth, Redaction::Pixelate] {
+                let first = render([255, 0, 0], hard, soft);
+                let second = render([0, 255, 0], hard, soft);
+                assert_eq!(first, second, "{hard:?} then {soft:?}");
+                assert!(first.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            }
+        }
     }
 }

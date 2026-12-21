@@ -186,8 +186,8 @@ impl Ink {
     }
 
     /// Whether `at` picks this mark: near a stroke, inside a block or
-    /// text, or inside a spotlight opening. `scale` is the shot's pixels
-    /// per point.
+    /// text, inside a filled shape, or inside a spotlight opening. `scale`
+    /// is the shot's pixels per point.
     pub(crate) fn hit(&self, at: [f32; 2], scale: f32) -> bool {
         if self.points.is_empty() {
             return false;
@@ -209,6 +209,12 @@ impl Ink {
                 .segments(scale)
                 .iter()
                 .any(|(a, b, _)| distance_to_segment(at, *a, *b) <= pad),
+            Tool::Box if self.style.filled => {
+                let Some((a, b)) = self.endpoints() else {
+                    return false;
+                };
+                shape_contains(self.style.shape, normalized_rect(a, b), at, scale)
+            }
             Tool::Box | Tool::Highlight | Tool::Redact | Tool::Text => true,
             Tool::Spotlight => {
                 let Some((a, b)) = self.endpoints() else {
@@ -512,6 +518,194 @@ pub(crate) fn pixel_rect(rect: Option<Rect>, size: [u32; 2]) -> [u32; 4] {
     [x, y, w, h]
 }
 
+/// One of the crop frame's eight resize handles, or its interior for panning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CropHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+    Interior,
+}
+
+/// The eight resize handles, clockwise from the top-left corner.
+pub(super) const CROP_HANDLES: [CropHandle; 8] = [
+    CropHandle::TopLeft,
+    CropHandle::Top,
+    CropHandle::TopRight,
+    CropHandle::Right,
+    CropHandle::BottomRight,
+    CropHandle::Bottom,
+    CropHandle::BottomLeft,
+    CropHandle::Left,
+];
+
+/// How near a crop handle, in points, a press still grabs it.
+pub(super) const CROP_HANDLE_REACH_PT: f32 = 10.0;
+
+/// A near tie between a corner and an edge midpoint picks the corner.
+const CROP_HANDLE_TIE_EPSILON: f32 = 0.001;
+
+/// Where `handle` sits on `rect`, in shot pixels.
+pub(super) fn crop_handle_center(rect: Rect, handle: CropHandle) -> [f32; 2] {
+    let [x, y, w, h] = rect;
+    let (x1, y1) = (x + w, y + h);
+    let (mx, my) = (x + w * 0.5, y + h * 0.5);
+    match handle {
+        CropHandle::TopLeft => [x, y],
+        CropHandle::Top => [mx, y],
+        CropHandle::TopRight => [x1, y],
+        CropHandle::Right => [x1, my],
+        CropHandle::BottomRight => [x1, y1],
+        CropHandle::Bottom => [mx, y1],
+        CropHandle::BottomLeft => [x, y1],
+        CropHandle::Left => [x, my],
+        CropHandle::Interior => [mx, my],
+    }
+}
+
+fn is_corner_handle(handle: CropHandle) -> bool {
+    matches!(
+        handle,
+        CropHandle::TopLeft
+            | CropHandle::TopRight
+            | CropHandle::BottomRight
+            | CropHandle::BottomLeft
+    )
+}
+
+/// The crop handle at `at`, in shot pixels. Corners win ties with edge
+/// midpoints so a tiny frame stays resizable by its corners; a press inside
+/// the frame that misses every handle pans it.
+pub(super) fn hit_crop_handle(rect: Rect, at: [f32; 2], scale: f32) -> Option<CropHandle> {
+    let reach = CROP_HANDLE_REACH_PT * scale.max(1.0);
+    let mut best: Option<(CropHandle, f32)> = None;
+    for handle in CROP_HANDLES {
+        let d = distance(at, crop_handle_center(rect, handle));
+        if d > reach {
+            continue;
+        }
+        let score = if is_corner_handle(handle) {
+            d - CROP_HANDLE_TIE_EPSILON
+        } else {
+            d
+        };
+        if best.is_none_or(|(_, best_score)| score < best_score) {
+            best = Some((handle, score));
+        }
+    }
+    if let Some((handle, _)) = best {
+        return Some(handle);
+    }
+    let [x, y, w, h] = rect;
+    let inside = (x..=x + w).contains(&at[0]) && (y..=y + h).contains(&at[1]);
+    inside.then_some(CropHandle::Interior)
+}
+
+/// The crop frame after dragging `handle` from `start` to `pointer`, in shot
+/// pixels, inside a shot `size` pixels. `shift` locks a corner drag to the
+/// starting crop's aspect ratio.
+pub(super) fn adjust_crop(
+    start_crop: Rect,
+    handle: CropHandle,
+    start: [f32; 2],
+    pointer: [f32; 2],
+    size: [u32; 2],
+    scale: f32,
+    shift: bool,
+) -> Rect {
+    let (sw, sh) = (size[0] as f32, size[1] as f32);
+    let [x, y, w, h] = start_crop;
+    let min_edge = (MIN_PT * scale.max(1.0)).ceil().max(1.0);
+    let min_w = min_edge.min(sw).min(w.max(1.0));
+    let min_h = min_edge.min(sh).min(h.max(1.0));
+    let px = pointer[0].clamp(0.0, sw);
+    let py = pointer[1].clamp(0.0, sh);
+    match handle {
+        CropHandle::Interior => {
+            let nx = (x + px - start[0]).round().clamp(0.0, (sw - w).max(0.0));
+            let ny = (y + py - start[1]).round().clamp(0.0, (sh - h).max(0.0));
+            [nx, ny, w, h]
+        }
+        CropHandle::Top => {
+            let bottom = y + h;
+            let top = py.round().clamp(0.0, (bottom - min_h).max(0.0));
+            [x, top, w, bottom - top]
+        }
+        CropHandle::Bottom => {
+            let bottom = py.round().clamp((y + min_h).min(sh), sh);
+            [x, y, w, bottom - y]
+        }
+        CropHandle::Left => {
+            let right = x + w;
+            let left = px.round().clamp(0.0, (right - min_w).max(0.0));
+            [left, y, right - left, h]
+        }
+        CropHandle::Right => {
+            let right = px.round().clamp((x + min_w).min(sw), sw);
+            [x, y, right - x, h]
+        }
+        CropHandle::TopLeft
+        | CropHandle::TopRight
+        | CropHandle::BottomRight
+        | CropHandle::BottomLeft => {
+            let (left, top, right, bottom) = (x, y, x + w, y + h);
+            let moving_left = matches!(handle, CropHandle::TopLeft | CropHandle::BottomLeft);
+            let moving_top = matches!(handle, CropHandle::TopLeft | CropHandle::TopRight);
+            let ax = if moving_left { right } else { left };
+            let ay = if moving_top { bottom } else { top };
+            let (ex, ey) = if shift && w > 0.0 && h > 0.0 {
+                let raw_w = (if moving_left { ax - px } else { px - ax }).max(0.0);
+                let raw_h = (if moving_top { ay - py } else { py - ay }).max(0.0);
+                let max_w = (if moving_left { ax } else { sw - ax }).max(0.0);
+                let max_h = (if moving_top { ay } else { sh - ay }).max(0.0);
+                let min_factor = (min_w / w).max(min_h / h);
+                let max_factor = (max_w / w).min(max_h / h).max(min_factor);
+                let factor = (raw_w / w).max(raw_h / h).max(min_factor).min(max_factor);
+                let new_w = w * factor;
+                let new_h = h * factor;
+                let ex = if moving_left { ax - new_w } else { ax + new_w };
+                let ey = if moving_top { ay - new_h } else { ay + new_h };
+                (ex.round().clamp(0.0, sw), ey.round().clamp(0.0, sh))
+            } else {
+                let ex = if moving_left {
+                    px.round().clamp(0.0, (ax - min_w).max(0.0))
+                } else {
+                    px.round().clamp((ax + min_w).min(sw), sw)
+                };
+                let ey = if moving_top {
+                    py.round().clamp(0.0, (ay - min_h).max(0.0))
+                } else {
+                    py.round().clamp((ay + min_h).min(sh), sh)
+                };
+                (ex, ey)
+            };
+            let (x0, x1) = if moving_left { (ex, ax) } else { (ax, ex) };
+            let (y0, y1) = if moving_top { (ey, ay) } else { (ay, ey) };
+            [x0, y0, x1 - x0, y1 - y0]
+        }
+    }
+}
+
+/// The crop frame as whole shot pixels inside `size`, or `None` when it
+/// covers the whole shot and leaves nothing to crop.
+pub(super) fn normalize_crop(rect: Rect, size: [u32; 2]) -> Option<Rect> {
+    let (sw, sh) = (size[0] as f32, size[1] as f32);
+    let [x, y, w, h] = rect;
+    let clamp_x = |v: f32| v.round().clamp(0.0, sw);
+    let clamp_y = |v: f32| v.round().clamp(0.0, sh);
+    let x0 = clamp_x(x.min(x + w));
+    let x1 = clamp_x(x.max(x + w));
+    let y0 = clamp_y(y.min(y + h));
+    let y1 = clamp_y(y.max(y + h));
+    let (w, h) = (x1 - x0, y1 - y0);
+    (x0 != 0.0 || y0 != 0.0 || w != sw || h != sh).then_some([x0, y0, w, h])
+}
+
 /// `rgba` (`width` pixels wide) cut to `rect`.
 pub(crate) fn crop(rgba: &[u8], width: u32, rect: [u32; 4]) -> Vec<u8> {
     let [x, y, w, h] = rect;
@@ -800,6 +994,62 @@ mod tests {
     }
 
     #[test]
+    fn filled_shapes_hit_inside_and_outlined_boxes_keep_block_hits() {
+        let rect = [[20.0, 20.0], [120.0, 80.0]];
+        let filled = Style {
+            filled: true,
+            ..Style::default()
+        };
+        for shape in Shape::ALL {
+            let mark = ink(Tool::Box, &rect, Style { shape, ..filled });
+            assert_eq!(mark.bounds(1.0), [20.0, 20.0, 120.0, 80.0], "{shape:?}");
+            assert!(mark.hit([70.0, 50.0], 1.0), "{shape:?} center");
+            assert!(
+                !mark.hit([15.0, 50.0], 1.0),
+                "{shape:?} pad outside the shape"
+            );
+            assert!(
+                !mark.hit([5.0, 50.0], 1.0),
+                "{shape:?} outside bounds and pad"
+            );
+        }
+        for shape in [Shape::Rounded, Shape::Ellipse] {
+            let mark = ink(Tool::Box, &rect, Style { shape, ..filled });
+            assert!(
+                !mark.hit([22.0, 22.0], 1.0),
+                "{shape:?} square corner stays outside the filled shape"
+            );
+        }
+        let rectangle = ink(
+            Tool::Box,
+            &rect,
+            Style {
+                shape: Shape::Rectangle,
+                ..filled
+            },
+        );
+        assert!(
+            rectangle.hit([22.0, 22.0], 1.0),
+            "rectangle fills its corner"
+        );
+
+        let outlined = ink(Tool::Box, &rect, Style::default());
+        assert!(!outlined.style.filled);
+        assert!(
+            outlined.hit([22.0, 22.0], 1.0),
+            "outlined corner stays clickable"
+        );
+        assert!(
+            outlined.hit([15.0, 50.0], 1.0),
+            "outlined pad stays clickable"
+        );
+        assert!(
+            !outlined.hit([5.0, 50.0], 1.0),
+            "outlined bounds and pad still apply"
+        );
+    }
+
+    #[test]
     fn text_bounds_match_rune_measurement_and_backed_padding() {
         let at = [20.0, 30.0];
         let style = Style::text();
@@ -935,5 +1185,385 @@ mod tests {
         assert_eq!(out.len(), 16);
         assert_eq!(&out[..4], &rgba[20..24]);
         assert_eq!(&out[8..12], &rgba[36..40]);
+    }
+
+    #[test]
+    fn crop_handles_sit_on_corners_edges_and_center() {
+        assert_eq!(CROP_HANDLE_REACH_PT, 10.0);
+        assert_eq!(
+            CROP_HANDLES,
+            [
+                CropHandle::TopLeft,
+                CropHandle::Top,
+                CropHandle::TopRight,
+                CropHandle::Right,
+                CropHandle::BottomRight,
+                CropHandle::Bottom,
+                CropHandle::BottomLeft,
+                CropHandle::Left,
+            ]
+        );
+        let rect = [10.0, 20.0, 100.0, 60.0];
+        let expected = [
+            (CropHandle::TopLeft, [10.0, 20.0]),
+            (CropHandle::Top, [60.0, 20.0]),
+            (CropHandle::TopRight, [110.0, 20.0]),
+            (CropHandle::Right, [110.0, 50.0]),
+            (CropHandle::BottomRight, [110.0, 80.0]),
+            (CropHandle::Bottom, [60.0, 80.0]),
+            (CropHandle::BottomLeft, [10.0, 80.0]),
+            (CropHandle::Left, [10.0, 50.0]),
+            (CropHandle::Interior, [60.0, 50.0]),
+        ];
+        for (handle, point) in expected {
+            assert_eq!(crop_handle_center(rect, handle), point, "{handle:?}");
+        }
+    }
+
+    #[test]
+    fn crop_handle_hits_handles_reach_interior_and_corners_win_ties() {
+        let rect = [100.0, 100.0, 120.0, 80.0];
+        for handle in CROP_HANDLES {
+            let center = crop_handle_center(rect, handle);
+            assert_eq!(
+                hit_crop_handle(rect, center, 1.0),
+                Some(handle),
+                "{handle:?}"
+            );
+        }
+        assert_eq!(
+            hit_crop_handle(rect, [94.0, 94.0], 1.0),
+            Some(CropHandle::TopLeft)
+        );
+        assert_eq!(hit_crop_handle(rect, [88.0, 88.0], 1.0), None);
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 92.0], 1.0),
+            Some(CropHandle::Top)
+        );
+        assert_eq!(hit_crop_handle(rect, [160.0, 88.0], 1.0), None);
+        assert_eq!(
+            hit_crop_handle(rect, [228.0, 140.0], 1.0),
+            Some(CropHandle::Right)
+        );
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 188.0], 1.0),
+            Some(CropHandle::Bottom)
+        );
+        assert_eq!(
+            hit_crop_handle(rect, [92.0, 140.0], 1.0),
+            Some(CropHandle::Left)
+        );
+        assert_eq!(hit_crop_handle(rect, [160.0, 84.0], 1.0), None);
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 84.0], 2.0),
+            Some(CropHandle::Top)
+        );
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 92.0], 0.25),
+            Some(CropHandle::Top)
+        );
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 140.0], 1.0),
+            Some(CropHandle::Interior)
+        );
+        assert_eq!(
+            hit_crop_handle(rect, [160.0, 112.0], 1.0),
+            Some(CropHandle::Interior)
+        );
+        assert_eq!(hit_crop_handle(rect, [0.0, 0.0], 1.0), None);
+        assert_eq!(hit_crop_handle(rect, [300.0, 300.0], 1.0), None);
+
+        let tiny = [50.0, 50.0, 1.0, 1.0];
+        assert_eq!(
+            hit_crop_handle(tiny, [50.25, 50.0], 1.0),
+            Some(CropHandle::TopLeft)
+        );
+        assert_eq!(
+            hit_crop_handle(tiny, [50.75, 50.0], 1.0),
+            Some(CropHandle::TopRight)
+        );
+        assert_eq!(
+            hit_crop_handle(tiny, [50.5, 50.0], 1.0),
+            Some(CropHandle::Top)
+        );
+        let flat = [50.0, 50.0, 0.0, 40.0];
+        assert_eq!(
+            hit_crop_handle(flat, [50.0, 50.0], 1.0),
+            Some(CropHandle::TopLeft)
+        );
+    }
+
+    #[test]
+    fn edge_midpoint_drags_move_only_their_edge() {
+        let start_crop = [100.0, 80.0, 200.0, 120.0];
+        let drag = |handle, pointer| {
+            adjust_crop(
+                start_crop,
+                handle,
+                [150.0, 100.0],
+                pointer,
+                [400, 300],
+                1.0,
+                false,
+            )
+        };
+        assert_eq!(
+            drag(CropHandle::Top, [170.0, 50.0]),
+            [100.0, 50.0, 200.0, 150.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Top, [170.0, 49.6]),
+            [100.0, 50.0, 200.0, 150.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Top, [170.0, -40.0]),
+            [100.0, 0.0, 200.0, 200.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Top, [170.0, 199.0]),
+            [100.0, 196.0, 200.0, 4.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Bottom, [170.0, 260.0]),
+            [100.0, 80.0, 200.0, 180.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Bottom, [170.0, 999.0]),
+            [100.0, 80.0, 200.0, 220.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Bottom, [170.0, 81.0]),
+            [100.0, 80.0, 200.0, 4.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Left, [70.0, 110.0]),
+            [70.0, 80.0, 230.0, 120.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Left, [-50.0, 110.0]),
+            [0.0, 80.0, 300.0, 120.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Left, [299.0, 110.0]),
+            [296.0, 80.0, 4.0, 120.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Right, [350.0, 110.0]),
+            [100.0, 80.0, 250.0, 120.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Right, [999.0, 110.0]),
+            [100.0, 80.0, 300.0, 120.0]
+        );
+        assert_eq!(
+            drag(CropHandle::Right, [101.0, 110.0]),
+            [100.0, 80.0, 4.0, 120.0]
+        );
+        assert_eq!(
+            adjust_crop(
+                start_crop,
+                CropHandle::Left,
+                [150.0, 100.0],
+                [295.0, 110.0],
+                [400, 300],
+                2.0,
+                false,
+            ),
+            [292.0, 80.0, 8.0, 120.0]
+        );
+    }
+
+    #[test]
+    fn corner_drags_anchor_opposite_corner_and_clamp() {
+        let start_crop = [100.0, 80.0, 200.0, 120.0];
+        let drag = |handle, pointer| {
+            adjust_crop(
+                start_crop,
+                handle,
+                [150.0, 140.0],
+                pointer,
+                [400, 300],
+                1.0,
+                false,
+            )
+        };
+        assert_eq!(
+            drag(CropHandle::TopLeft, [60.0, 40.0]),
+            [60.0, 40.0, 240.0, 160.0]
+        );
+        assert_eq!(
+            drag(CropHandle::TopLeft, [60.4, 39.6]),
+            [60.0, 40.0, 240.0, 160.0]
+        );
+        assert_eq!(
+            drag(CropHandle::TopLeft, [-30.0, -20.0]),
+            [0.0, 0.0, 300.0, 200.0]
+        );
+        assert_eq!(
+            drag(CropHandle::TopLeft, [299.0, 199.0]),
+            [296.0, 196.0, 4.0, 4.0]
+        );
+
+        assert_eq!(
+            drag(CropHandle::TopRight, [350.0, 50.0]),
+            [100.0, 50.0, 250.0, 150.0]
+        );
+        assert_eq!(
+            drag(CropHandle::TopRight, [999.0, -10.0]),
+            [100.0, 0.0, 300.0, 200.0]
+        );
+        assert_eq!(
+            drag(CropHandle::TopRight, [101.0, 199.0]),
+            [100.0, 196.0, 4.0, 4.0]
+        );
+
+        assert_eq!(
+            drag(CropHandle::BottomRight, [360.0, 260.0]),
+            [100.0, 80.0, 260.0, 180.0]
+        );
+        assert_eq!(
+            drag(CropHandle::BottomRight, [999.0, 999.0]),
+            [100.0, 80.0, 300.0, 220.0]
+        );
+        assert_eq!(
+            drag(CropHandle::BottomRight, [101.0, 81.0]),
+            [100.0, 80.0, 4.0, 4.0]
+        );
+
+        assert_eq!(
+            drag(CropHandle::BottomLeft, [40.0, 250.0]),
+            [40.0, 80.0, 260.0, 170.0]
+        );
+        assert_eq!(
+            drag(CropHandle::BottomLeft, [-99.0, 999.0]),
+            [0.0, 80.0, 300.0, 220.0]
+        );
+        assert_eq!(
+            drag(CropHandle::BottomLeft, [299.0, 81.0]),
+            [296.0, 80.0, 4.0, 4.0]
+        );
+    }
+
+    #[test]
+    fn interior_pan_clamps_to_shot_without_changing_size() {
+        let start_crop = [100.0, 80.0, 200.0, 120.0];
+        let start = [150.0, 100.0];
+        let pan = |crop: Rect, start: [f32; 2], pointer: [f32; 2]| {
+            adjust_crop(
+                crop,
+                CropHandle::Interior,
+                start,
+                pointer,
+                [400, 300],
+                1.0,
+                false,
+            )
+        };
+        assert_eq!(
+            pan(start_crop, start, [180.0, 130.0]),
+            [130.0, 110.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [150.4, 100.6]),
+            [100.0, 81.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [0.0, 100.0]),
+            [0.0, 80.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [150.0, 0.0]),
+            [100.0, 0.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [400.0, 100.0]),
+            [200.0, 80.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [150.0, 300.0]),
+            [100.0, 180.0, 200.0, 120.0]
+        );
+        assert_eq!(
+            pan(start_crop, start, [400.0, 300.0]),
+            [200.0, 180.0, 200.0, 120.0]
+        );
+        let full = [0.0, 0.0, 400.0, 300.0];
+        assert_eq!(pan(full, [200.0, 150.0], [399.0, 299.0]), full);
+        assert_eq!(pan(full, [200.0, 150.0], [0.0, 0.0]), full);
+    }
+
+    #[test]
+    fn shift_locks_corner_aspect_ratio_within_bounds_and_min_size() {
+        let start_crop = [100.0, 80.0, 200.0, 100.0];
+        let lock = |crop: Rect, handle, pointer| {
+            adjust_crop(crop, handle, [0.0, 0.0], pointer, [400, 300], 1.0, true)
+        };
+        assert_eq!(
+            lock(start_crop, CropHandle::TopLeft, [200.0, 60.0]),
+            [60.0, 60.0, 240.0, 120.0]
+        );
+        assert_eq!(
+            lock(start_crop, CropHandle::TopRight, [250.0, 40.0]),
+            [100.0, 40.0, 280.0, 140.0]
+        );
+        assert_eq!(
+            lock(start_crop, CropHandle::BottomRight, [260.0, 160.0]),
+            [100.0, 80.0, 160.0, 80.0]
+        );
+        assert_eq!(
+            lock(start_crop, CropHandle::BottomLeft, [40.0, 200.0]),
+            [40.0, 80.0, 260.0, 130.0]
+        );
+        assert_eq!(
+            lock(start_crop, CropHandle::BottomRight, [320.0, 240.0]),
+            [100.0, 80.0, 300.0, 150.0]
+        );
+        assert_eq!(
+            lock(start_crop, CropHandle::TopLeft, [299.0, 179.0]),
+            [292.0, 176.0, 8.0, 4.0]
+        );
+        assert_eq!(
+            lock(
+                [100.0, 80.0, 100.0, 100.0],
+                CropHandle::BottomRight,
+                [400.0, 300.0]
+            ),
+            [100.0, 80.0, 220.0, 220.0]
+        );
+        assert_eq!(
+            adjust_crop(
+                start_crop,
+                CropHandle::TopLeft,
+                [0.0, 0.0],
+                [200.0, 60.0],
+                [400, 300],
+                1.0,
+                false,
+            ),
+            [200.0, 60.0, 100.0, 120.0]
+        );
+    }
+
+    #[test]
+    fn normalize_crop_rounds_clamps_and_drops_full_bounds() {
+        let size = [400, 300];
+        assert_eq!(normalize_crop([0.0, 0.0, 400.0, 300.0], size), None);
+        assert_eq!(normalize_crop([-0.2, 0.3, 400.4, 299.4], size), None);
+        assert_eq!(
+            normalize_crop([10.4, 20.6, 100.2, 50.8], size),
+            Some([10.0, 21.0, 101.0, 50.0])
+        );
+        assert_eq!(
+            normalize_crop([380.0, 280.0, 50.0, 50.0], size),
+            Some([380.0, 280.0, 20.0, 20.0])
+        );
+        assert_eq!(
+            normalize_crop([-20.0, -10.0, 100.0, 80.0], size),
+            Some([0.0, 0.0, 80.0, 70.0])
+        );
+        assert_eq!(
+            normalize_crop([110.0, 80.0, -100.0, -60.0], size),
+            Some([10.0, 20.0, 100.0, 60.0])
+        );
     }
 }

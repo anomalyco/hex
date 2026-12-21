@@ -430,18 +430,29 @@ pub(super) fn read_macos_clipboard_image() -> Option<DecodedImage> {
     })
 }
 
-/// Uploads `decoded` pixels into a `rune::Image` and wraps them as an `ImageMark`.
-pub(super) fn build_image_mark(
+/// Uploads `decoded` pixels into a `rune::Image` on `cache` (or a local
+/// throwaway cache when `None`) and wraps them as an `ImageMark`. Warms the
+/// image so Rune starts its GPU upload immediately instead of deferring it
+/// and skipping the image's first frame.
+pub(super) fn build_image_mark_with_cache(
     id: u64,
     rect: Rect,
     decoded: DecodedImage,
+    cache: Option<&rune::ImageCache>,
 ) -> anyhow::Result<ImageMark> {
     let rgba = Arc::new(decoded.rgba);
-    let image =
-        rune::ImageCache::new(Arc::new(|| {})).rgba(decoded.width, decoded.height, (*rgba).clone());
+    let image = match cache {
+        Some(cache) => cache.rgba(decoded.width, decoded.height, (*rgba).clone()),
+        None => rune::ImageCache::new(Arc::new(|| {})).rgba(
+            decoded.width,
+            decoded.height,
+            (*rgba).clone(),
+        ),
+    };
     image
         .wait()
         .map_err(|_| anyhow::anyhow!("could not upload image layer"))?;
+    image.warm();
     Ok(ImageMark {
         id,
         rect,
@@ -449,6 +460,16 @@ pub(super) fn build_image_mark(
         source_size: [decoded.width, decoded.height],
         image,
     })
+}
+
+/// Uploads `decoded` pixels with a local throwaway image cache.
+#[cfg(test)]
+pub(super) fn build_image_mark(
+    id: u64,
+    rect: Rect,
+    decoded: DecodedImage,
+) -> anyhow::Result<ImageMark> {
+    build_image_mark_with_cache(id, rect, decoded, None)
 }
 
 // ─── High-quality CPU compositing ────────────────────────────────────────────
