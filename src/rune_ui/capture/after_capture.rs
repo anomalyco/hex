@@ -397,6 +397,7 @@ fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
                 || (mac_rec && s.record_quick_access));
         if show_quick {
             footer.push(with_icon(p, &CORNER, false, screenshots::corner_row(ui, p)));
+            footer.push(indent_if_icons(p, screenshots::stack_order_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::auto_close_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::confirm_delete_row(ui, p)));
         }

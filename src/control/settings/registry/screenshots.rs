@@ -226,6 +226,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Corner of the quick-access stack: bottom_left (default), bottom_right, top_left, or top_right (macOS, dev builds)",
     ),
     dev(
+        "screenshots.stack_order",
+        Kind::Choice(&["newest_first", "oldest_first"]),
+        "Which end of the quick-access stack the newest screenshot rests at: newest_first (default) or oldest_first (macOS, dev builds)",
+    ),
+    dev(
         "screenshots.save_file",
         Kind::Bool,
         "Save a still screenshot as a file in screenshots.folder; on by default (macOS, dev builds)",
@@ -249,6 +254,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "screenshots.confirm_delete",
         Kind::Bool,
         "Ask before moving a quick-access screenshot card to Trash; off by default (macOS, dev builds)",
+    ),
+    dev(
+        "screenshots.dismiss_hint_shown",
+        Kind::Bool,
+        "Remember that the one-time notice on first dismissing a saved quick-access card has shown; off by default (macOS, dev builds)",
     ),
     dev(
         "screenshots.destination",

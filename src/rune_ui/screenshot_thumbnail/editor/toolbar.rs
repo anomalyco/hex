@@ -6,7 +6,7 @@ mod slider;
 
 use std::cell::Cell;
 
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use rune_theme_opencode::icons::{CHECK, CHEVRON_DOWN, COMMENT as COMMENT_ICON};
 
@@ -15,7 +15,7 @@ use super::style::{Redaction, Style, parse_hex};
 use super::{Editor, Layout, PAD};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface::{self, CHIP_PX};
-use crate::rune_ui::controls::Paint;
+use crate::rune_ui::controls::{METRICS, Paint};
 use picker::Picker;
 
 const HEX: &str = "annotation-hex";
@@ -26,7 +26,10 @@ const CROP_RESET: &str = "crop-reset";
 const CROP_DONE: &str = "crop-done";
 const MENU_WIDTH: f32 = 180.0;
 const MAX_POPUP_H: f32 = 280.0;
+/// Popup menu row and swatch height; keeps 10 px and 24 px font rows distinct.
 const ITEM_HEIGHT: f32 = 26.0;
+/// Inline options strip control height, matching tool and action buttons.
+const PILL_HEIGHT: f32 = METRICS.row_h_compact;
 const CUSTOM_HEIGHT: f32 = 30.0;
 const SWATCH_WIDTH: f32 = 26.0;
 const HIGHLIGHT_COLS: usize = 5;
@@ -229,7 +232,7 @@ fn crop_options_width() -> f32 {
 fn trigger_extent(tool: Tool, style: Style, p: Paint) -> f32 {
     let controls = picker::controls(tool, style);
     let toggle = if matches!(tool, Tool::Arrow | Tool::Box) {
-        GAP + ITEM_HEIGHT
+        GAP + PILL_HEIGHT
     } else {
         0.0
     };
@@ -271,7 +274,8 @@ fn icon_toggle(
         .checked(on)
         .press_on_return()
         .help(help)
-        .size(ITEM_HEIGHT, ITEM_HEIGHT);
+        .size(PILL_HEIGHT, PILL_HEIGHT)
+        .radius(p.k.radius.lg);
     if on {
         toggle = toggle
             .fill(p.k.c.bg_icon_button_contrast)
@@ -285,6 +289,8 @@ fn icon_toggle(
     } else {
         toggle = toggle
             .fill(p.k.c.layer_02)
+            .border(p.hair, Color::TRANSPARENT)
+            .hover_border(p.k.c.border_base)
             .child(rune::icon(icon, TOGGLE_ICON).color(p.text()).a11y_hidden());
     }
     toggle
@@ -344,7 +350,8 @@ fn crop_reset(p: Paint, s: &Editor) -> El {
             s.reset_crop();
         })
         .build(p.k)
-        .h(ITEM_HEIGHT)
+        .h(PILL_HEIGHT)
+        .radius(p.k.radius.lg)
         .key(CROP_RESET)
 }
 
@@ -362,7 +369,8 @@ fn crop_done(p: Paint, s: &Editor) -> El {
             s.apply_crop();
         })
         .build(p.k)
-        .h(ITEM_HEIGHT)
+        .h(PILL_HEIGHT)
+        .radius(p.k.radius.lg)
         .key(CROP_DONE)
 }
 
@@ -443,7 +451,8 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
         let open = s.format.open == Some(picker);
         let disabled = picker_disabled(tool, style, picker);
         let mut trigger = button(p, picker.key(), title)
-            .size(w, ITEM_HEIGHT)
+            .size(w, PILL_HEIGHT)
+            .radius(p.k.radius.lg)
             .on_layout_tx(move |s: &mut Editor, rect, tx| {
                 s.format.triggers.insert(picker, rect);
                 if s.format.open != Some(picker) {
@@ -455,9 +464,17 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
             .a11y_value(label.clone())
             .help(format!("{title}: {label}"))
             .gap(GAP)
-            .fill(if open { p.selection() } else { p.k.c.layer_02 });
+            .fill(if open { p.selection() } else { p.k.c.layer_02 })
+            .border(
+                p.hair,
+                if open {
+                    p.k.c.border_base
+                } else {
+                    Color::TRANSPARENT
+                },
+            );
         if !disabled {
-            trigger = trigger.press_on_down();
+            trigger = trigger.press_on_down().hover_border(p.k.c.border_base);
         }
         if picker.has_label() {
             trigger = trigger.px(TRIGGER_PX);
@@ -762,7 +779,7 @@ mod tests {
         let default = Style::default();
         let text_default = Style::text();
         let pen = Picker::Color.width(default, p) + GAP + Picker::Width.width(default, p);
-        let boxed = pen + GAP + Picker::Shape.width(default, p) + GAP + ITEM_HEIGHT;
+        let boxed = pen + GAP + Picker::Shape.width(default, p) + GAP + PILL_HEIGHT;
         let text_standard = Picker::Color.width(text_default, p)
             + GAP
             + Picker::Font.width(text_default, p)
@@ -778,7 +795,7 @@ mod tests {
             (Tool::Redact, Picker::Mask.width(default, p)),
             (Tool::Box, boxed),
             (Tool::Pen, pen),
-            (Tool::Arrow, pen + GAP + ITEM_HEIGHT),
+            (Tool::Arrow, pen + GAP + PILL_HEIGHT),
             (Tool::Text, text_standard),
         ] {
             s.pick(tool);
@@ -931,7 +948,7 @@ mod tests {
         );
         assert_eq!(
             trigger_extent(Tool::Arrow, default, p),
-            44.0 + GAP + Picker::Width.width(default, p) + GAP + ITEM_HEIGHT
+            44.0 + GAP + Picker::Width.width(default, p) + GAP + PILL_HEIGHT
         );
     }
 

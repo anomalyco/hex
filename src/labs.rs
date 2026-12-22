@@ -1374,11 +1374,13 @@ mod tests {
             "screenshots.hide_desktop_icons",
             "screenshots.toolbar_position",
             "screenshots.stack_corner",
+            "screenshots.stack_order",
             "screenshots.save_file",
             "screenshots.copy_file",
             "screenshots.quick_access",
             "screenshots.auto_close",
             "screenshots.confirm_delete",
+            "screenshots.dismiss_hint_shown",
             "screenshots.destination",
         ] {
             assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));

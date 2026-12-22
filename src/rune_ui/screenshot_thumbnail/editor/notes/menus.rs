@@ -37,6 +37,7 @@ pub(super) fn trigger(p: Paint, s: &Editor) -> El {
             }
         })
         .build(p.k)
+        .radius(p.k.radius.lg)
         .key(MORE)
         .on_layout_tx(|s: &mut Editor, rect, tx| {
             s.notes.trigger = rect;
