@@ -92,3 +92,71 @@ pub(super) fn bring_forward(window: &rune::AppHandle<Ui>) {
         let _ = runtime.send(Request::ReloadSettings);
     }
 }
+
+/// The main window's size and AppKit policy, applied to `app` before it
+/// makes the window.
+///
+/// The window always opens on the active Space: a closed window is only
+/// ordered out, and AppKit keeps it on the Space it was last shown on, so
+/// reopening it from the menu bar would switch back there. Setting the
+/// collection behavior replaces AppKit's own, so the resizable window names
+/// `FullScreenPrimary` itself (green button, ⌃⌘F). The first-run tour
+/// (`fixed`) keeps one size, which tiling window managers float, and its
+/// `FullScreenNone` keeps it out of full screen.
+///
+/// Order matters: `window_options` resets Rune's `MacWindowOptions`, so it
+/// runs before `macos_window`, or the tour would lose its collection
+/// behavior.
+pub(super) fn window_policy<S: 'static>(mut app: rune::App<S>, fixed: bool) -> rune::App<S> {
+    if fixed {
+        app = app.window_options(crate::rune_ui::fixed_window());
+    }
+    app.macos_window(
+        rune::MacWindowOptions::default().collection_behavior(collection_behavior(fixed)),
+    )
+}
+
+fn collection_behavior(fixed: bool) -> usize {
+    use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+    let full_screen = if fixed {
+        Behavior::FullScreenNone
+    } else {
+        Behavior::FullScreenPrimary
+    };
+    Behavior::MoveToActiveSpace.0 | full_screen.0
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+
+    use super::window_policy;
+
+    /// The collection behavior and resizability the window would be made with.
+    fn made_with(fixed: bool) -> (usize, bool) {
+        let app = rune::App::new(rune::AppSpec::new(
+            "test",
+            (100.0, 100.0),
+            || (),
+            |_, _| rune::el(),
+        ));
+        let app = window_policy(app, fixed);
+        let behavior = app.macos_window.window_collection_behavior().unwrap_or(0);
+        (behavior, app.window_options.resizable)
+    }
+
+    #[test]
+    fn the_window_goes_full_screen_but_the_first_run_tour_does_not() {
+        let (window, resizable) = made_with(false);
+        assert!(resizable);
+        assert_ne!(window & Behavior::MoveToActiveSpace.0, 0);
+        assert_ne!(window & Behavior::FullScreenPrimary.0, 0);
+        assert_eq!(window & Behavior::FullScreenNone.0, 0);
+
+        let (tour, resizable) = made_with(true);
+        assert!(!resizable);
+        assert_ne!(tour & Behavior::MoveToActiveSpace.0, 0);
+        assert_ne!(tour & Behavior::FullScreenNone.0, 0);
+        assert_eq!(tour & Behavior::FullScreenPrimary.0, 0);
+    }
+}
