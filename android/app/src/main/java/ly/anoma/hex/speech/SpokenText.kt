@@ -67,8 +67,12 @@ internal object SpokenText {
         // Turkish "ııı", "eee", "ımm", "hımm" and "hmm", but never "e", "ee" or the numeral II: case-sensitive, since
         // ignoring case would read I as ı and i alike. A sentence's capital may lead.
         "tr" -> "(?-i:[ıI]ı+|[eE]ee+|[ıI]mm+|[hH]ımm+|[hH]mm*)"
+        // Indonesian "eee", "emm" and "hmm", but never "e" or "eh", which are interjections ("eh, kamu di mana?").
+        "id" -> indonesianSounds
         else -> null
     }
+
+    const val indonesianSounds = "e{3,}|e+m{2,}|hm{2,}"
 
     private fun stripFillers(text: String, fillers: String?): String {
         if (fillers == null) return collapse(text)
@@ -432,6 +436,12 @@ internal object SpokenText {
         "hu" to ("a abban akkor aki ami amikor az azt azért be csak de egy el ez ezt ha hogy hol hogyan igen is itt jó ki kell köszönöm meg mert még mi miért mint most már nagyon nem nincs ott sem szia te ti vagy van volt én és ő ők").split(' ').toSet(),
         "tr" to ("acaba ama ancak artık aslında az bana bazen bazı belki ben beni benim bile bir biraz biz bize bizi bizim bu buna bunu bunun burada çok çünkü da daha de değil diye en evet gibi göre hayır hem hemen hep hepsi her hiç için ile ise işte kadar ki kim mi mı mu mü nasıl ne neden nerede o olan olarak oldu olur ona onu onun orada sana sen seni senin siz size sizi sizin sonra şey şimdi şu tamam teşekkürler ve veya ya yani yine yok zaten").split(' ').toSet(),
         "sv" to ("att av alla alltid aldrig andra bara både blev blir bra då de dem den denna deras dessa det detta dig du där efter eller en er ett faktiskt fler från för hans har henne hennes hon honom hur här i igen inte jag ju kan kanske med men mig mindre mot mycket måste när ni nu någon något och också om oss på redan sedan sig sin sina sitt ska skulle som så till under upp ut vad var vara varför vem vi vid vilken vilket väl än ännu är över").split(' ').toSet(),
+        // Indonesian, leaving out words that are also names ("Ada", "Indah") and "Anda", which Indonesian spelling
+        // always capitalises, mid-sentence too.
+        "id" to ("adalah agar akan aku apa apakah atau bagaimana bahwa banyak baru begitu belum benar bisa buat bukan " +
+            "dalam dan dari dengan deh di dia dong enggak gak harus hanya ini itu jadi jangan jika juga kalau kami kamu kapan " +
+            "karena kasih kenapa ke kita kok lagi lebih mau mereka masih mungkin nanti nggak oke pada para saja sama sangat " +
+            "saya sedang sekarang semua siapa sih sudah supaya tapi terima tetapi tidak tolong udah untuk yang ya").split(' ').toSet(),
         "nl" to ("aan als bij dan dat de die dit door een en er het hij hem hun ik in is je jij kan maar me met mijn naar niet nog nu of om ook op te toch tot u uit van voor wat we wij wel zal ze zij zijn").split(' ').toSet(),
         "no" to ("alle at av bare da de del dem den denne der det dette du eller en er et etter for fordi fra går ha han " +
             "har hun hva hvis hvor i igjen ikke inn ja jeg kan kanskje med men mer meg min nei når og også om opp på så " +

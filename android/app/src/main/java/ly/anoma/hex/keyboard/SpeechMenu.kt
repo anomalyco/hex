@@ -73,7 +73,7 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
                         show(Page.NextDictation)
                     }
                 row(s(R.string.keyboard_menu_feedback), s(R.string.keyboard_menu_arrow)) { show(Page.Feedback) }
-                // Cleanup repairs English, Spanish, German and Norwegian: another language says so rather
+                // Cleanup repairs English, Spanish, German, Norwegian and Indonesian: another language says so rather
                 // than an On that would never run (SpokenCleanup.supports).
                 if ((prefs.language?.let { listOf(it) } ?: prefs.automaticCandidates).all { SpokenCleanup.supports(it.code) })
                     row(s(R.string.keyboard_menu_clean), onOff(prefs.clean)) { prefs.clean = !prefs.clean; home() }

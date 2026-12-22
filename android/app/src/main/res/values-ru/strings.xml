@@ -97,7 +97,7 @@
     <string name="settings_translate_needs_spanish">Только с испанского на английский. Чтобы включить, выберите язык диктовки Español</string>
     <string name="settings_clean">Очищать сказанное</string>
     <string name="settings_clean_detail">Убирает «эм», повторы и исправленные слова</string>
-    <string name="settings_clean_unavailable">Доступно для английского, испанского, немецкого и норвежского</string>
+    <string name="settings_clean_unavailable">Доступно для английского, испанского, немецкого, норвежского и индонезийского</string>
     <string name="dictation_vocabulary">Свой словарь</string>
     <string name="dictation_vocabulary_detail">Имена и термины пишутся так, как вы хотите</string>
     <string name="dictation_vocabulary_hint">Одно имя или термин в строке</string>
