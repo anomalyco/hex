@@ -2,7 +2,8 @@
 //! days, newest first: the shots and recordings the Lab saved, and
 //! Annotate's annotations and replays, each with its thumbnail, kind and
 //! length, time, and the words said over it, which the search reads. A
-//! click opens one in the editor and a drag carries its file out; Copy and
+//! click opens one in the editor (on Linux and Windows, its movie or
+//! picture in the default app) and a drag carries its file out; Copy and
 //! Move to Trash wait on the row's hover. It reads the capture history
 //! (`history::captures`) and the captures folder (`history::annotations`)
 //! only while it shows, and again only once either changes.
@@ -388,7 +389,8 @@ pub(super) fn meta(entry: &Listed) -> String {
 
 /// Opens entry `id` in the editor: a shot with the words said over it, a
 /// recording or an annotation's movie to trim, or the picture of an
-/// annotation whose movie expired.
+/// annotation whose movie expired. Linux and Windows open the same file in
+/// its default app.
 pub(super) fn open(ui: &mut Ui, id: u64) {
     let Some(entry) = ui.captures.entry(id) else {
         return;
@@ -407,8 +409,31 @@ pub(super) fn open(ui: &mut Ui, id: u64) {
         }
         Listed::Annotated(annotation) => open_annotation(annotation),
     }
+    // Linux and Windows have no editor yet, so the row opens its movie or
+    // picture in the default app rather than doing nothing.
     #[cfg(not(target_os = "macos"))]
-    let _ = entry;
+    {
+        if let Some(path) = open_target(entry)
+            && let Err(error) = rune::open_path(path)
+        {
+            tracing::warn!(%error, "could not open the capture");
+            crate::feedback::play(crate::feedback::Tone::Error);
+        }
+    }
+}
+
+/// What a click opens where there is no editor: a saved shot or recording's
+/// file, or an annotation's movie, else its picture once the movie expired.
+/// An annotation with neither opens nothing rather than its package folder.
+#[cfg(any(not(target_os = "macos"), test))]
+fn open_target(entry: &Listed) -> Option<&Path> {
+    match entry {
+        Listed::Saved(saved) => Some(saved.file.as_path()),
+        Listed::Annotated(annotation) => annotation
+            .movie
+            .as_deref()
+            .or(annotation.picture.as_deref()),
+    }
 }
 
 /// Opens an annotation in the editor: its movie to trim, or its picture
@@ -895,6 +920,46 @@ mod tests {
             timed,
             "a model's own times stay"
         );
+    }
+
+    /// Without an editor, a click opens an annotation's movie, else its
+    /// picture, and never its package folder.
+    #[test]
+    fn a_click_opens_the_movie_then_the_picture_never_the_package() {
+        let pane = CapturesPane::fixture();
+        let Some(Listed::Annotated(annotation)) = pane
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, Listed::Annotated(_)))
+            .cloned()
+        else {
+            panic!("the fixture lists an annotation");
+        };
+        let movie = annotation.movie.clone().expect("fixture movie");
+        let mut entry = Listed::Annotated(annotation);
+        assert_eq!(open_target(&entry), Some(movie.as_path()));
+
+        let Listed::Annotated(annotation) = &mut entry else {
+            unreachable!()
+        };
+        annotation.movie = None;
+        annotation.expired = true;
+        let picture = annotation.bundle.join("frames/frame-01.png");
+        annotation.picture = Some(picture.clone());
+        assert_eq!(open_target(&entry), Some(picture.as_path()));
+
+        let Listed::Annotated(annotation) = &mut entry else {
+            unreachable!()
+        };
+        annotation.picture = None;
+        assert_eq!(open_target(&entry), None, "no package folder");
+
+        let saved = pane
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, Listed::Saved(_)))
+            .expect("the fixture lists a saved shot");
+        assert_eq!(open_target(saved), Some(saved.file()));
     }
 
     #[test]
