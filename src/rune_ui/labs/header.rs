@@ -3,6 +3,7 @@
 //! favour of a quiet `Show enabled` toggle beside search.
 
 use rune::{Cursor, El, Tx, el, row, text};
+use rune_kit::{ButtonSkin, ButtonVariant};
 
 use super::super::Ui;
 use super::super::controls::Paint;
@@ -35,19 +36,24 @@ pub(in crate::rune_ui) fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
 /// Quiet toggle button beside `Search labs` showing the live count of enabled
 /// labs without discarding the remembered category filter.
 fn show_enabled_toggle(ui: &Ui, p: Paint) -> El {
-    let c = &p.k.c;
+    let k = p.k;
+    let c = &k.c;
     let on = ui.lab_store.enabled_only;
     let on_count = shown(ui).into_iter().filter(|row| row.on).count();
     let label = tr("Show enabled");
+    let contrast = on.then(|| ButtonSkin::for_variant(k, ButtonVariant::Contrast));
     let dot = el()
         .key("dot")
         .size(DOT, DOT)
         .radius(DOT / 2.0)
         .a11y_hidden();
-    let dot = if on {
-        dot.fill(c.bg_accent)
-    } else {
-        dot.border(1.0, c.icon_muted)
+    let dot = match &contrast {
+        Some(skin) => dot.fill(skin.ink),
+        None => dot.border(1.0, c.icon_muted),
+    };
+    let (label_color, count_color, hover, pressed) = match &contrast {
+        Some(skin) => (skin.ink, k.alpha(skin.ink, 0.72), skin.hover, skin.pressed),
+        None => (p.muted(), p.faint(), c.hover, c.pressed),
     };
     let button = row()
         .key("labs-show-enabled")
@@ -58,34 +64,40 @@ fn show_enabled_toggle(ui: &Ui, p: Paint) -> El {
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(p.k.radius.lg)
+        .radius(k.radius.lg)
         .focusable(true)
         .focus_ring(2.0, 0.0, c.border_focus)
         .cursor(Cursor::Pointer)
-        .hover(c.hover)
-        .press(c.pressed)
+        .hover(hover)
+        .press(pressed)
         .on_press(|ui: &mut Ui, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.enabled_only = !ui.lab_store.enabled_only;
         })
         .child(dot)
         .child(
+            // Constant weight across off/on so toggling never shifts width.
             text(label)
                 .key("label")
-                .font(if on { p.k.ty.ui_medium } else { p.k.ty.ui })
-                .color(if on { p.text() } else { p.muted() })
+                .font(k.ty.ui_medium)
+                .color(label_color)
                 .a11y_hidden(),
         )
         .child(
             text(on_count.to_string())
                 .key("count")
                 .font(p.tabular(p.meta()))
-                .color(if on { p.muted() } else { p.faint() })
+                .color(count_color)
                 .a11y_hidden(),
         );
-    if on {
-        button.fill(c.info.bg).border(p.hair, c.info.border)
-    } else {
-        button.border(p.hair, c.border_base)
+    match &contrast {
+        Some(skin) => {
+            let mut active = k.elevate(button.fill(skin.fill), &skin.shadows);
+            if let Some([top, bottom]) = skin.sheen {
+                active = active.gradient(top, bottom);
+            }
+            active
+        }
+        None => button.border(p.hair, c.border_base),
     }
 }
