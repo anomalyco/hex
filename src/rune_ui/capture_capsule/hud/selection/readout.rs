@@ -41,16 +41,28 @@ pub(super) fn hint(p: Paint, visible: [f32; 4], crop: bool, avoid: Option<[f32; 
         return None;
     }
     let x = vx + (vw - width) * 0.5;
-    let y = (vy + vh - placement::MARGIN - placement::HINT_H).max(vy);
-    if avoid.is_some_and(|panel| {
-        placement::overlaps_padded(
-            [x, y, width, placement::HINT_H],
-            panel,
-            placement::HINT_CLEARANCE,
-        )
-    }) {
+    let bottom_y = (vy + vh - placement::MARGIN - placement::HINT_H).max(vy);
+    let hits = |y: f32| {
+        avoid.is_some_and(|panel| {
+            placement::overlaps_padded(
+                [x, y, width, placement::HINT_H],
+                panel,
+                placement::HINT_CLEARANCE,
+            )
+        })
+    };
+    let y = if !hits(bottom_y) {
+        bottom_y
+    } else if crop {
+        // Keep the crop instruction visible when the panel sits at the bottom.
+        let top_y = (vy + placement::MARGIN).min((vy + vh - placement::HINT_H).max(vy));
+        if hits(top_y) {
+            return None;
+        }
+        top_y
+    } else {
         return None;
-    }
+    };
     let mut tag = row()
         .key("hud-hint")
         .absolute(x, y)

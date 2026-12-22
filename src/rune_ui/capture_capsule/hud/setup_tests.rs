@@ -424,6 +424,27 @@ fn hint_sits_above_the_dock_and_hides_under_the_panel() {
     rt.frame(0.0);
     assert!(rt.find("hud-hint").is_none());
 
+    // In crop mode the hint is the only prompt, so move it to the top when the
+    // panel covers the bottom slot.
+    rt.update(|host, tx| {
+        host.state.crop = true;
+        host.avoid = Some(overlapping);
+        tx.instant();
+    });
+    rt.frame(0.0);
+    let crop_hint = rt
+        .elements()
+        .into_iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("hud-hint"))
+        .expect("crop hint moves to the top");
+    assert_eq!(crop_hint.rect[1], 24.0 + placement::MARGIN);
+    rt.update(|host, _| {
+        host.avoid = Some([0.0, 0.0, 960.0, 700.0]);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("hud-hint").is_none());
+    rt.update(|host, _| host.state.crop = false);
+
     // Exact 8 pt clearance boundary does not suppress the hint.
     rt.update(|host, _| {
         host.avoid = Some([
