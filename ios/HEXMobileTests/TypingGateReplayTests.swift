@@ -31,9 +31,11 @@ import XCTest
 /// - `HEX_TYPING_GATE_SMART_CONTEXT=1`: Labs › Smart context autocorrect on, with the typing
 ///   model in the folder `HEX_TYPING_LM_DIR` names. Its answers are worked out on the test's
 ///   own thread, so each is there by the next key (and the decode times include them).
+/// - `HEX_TYPING_GATE_LIVE=1`: Labs › Words fix themselves as you type on.
 /// With any of them, `report-<lang>.json` also holds the words learned, Adaptive touch's state
-/// and the decode times. An item may carry `context` (the text already before the cursor),
-/// `session`, `at` (its time in seconds) and `ender` (the mark, or "\n" for return, typed in place
+/// and the decode times, with how often the letters on screen weren't the start of `want`, and
+/// `shown-<lang>.json` the words as they stood before each space. An item may carry
+/// `context` (the text already before the cursor), `session`, `at` (its time in seconds) and `ender` (the mark, or "\n" for return, typed in place
 /// of its last space).
 @MainActor
 final class TypingGateReplayTests: XCTestCase {
@@ -70,6 +72,7 @@ final class TypingGateReplayTests: XCTestCase {
         var reverts = false
         var pool: Int?
         var smartContext = false
+        var live = false
 
         init(_ environment: [String: String]) {
             persists = environment["HEX_TYPING_GATE_PERSIST"] == "1"
@@ -83,10 +86,11 @@ final class TypingGateReplayTests: XCTestCase {
             reverts = environment["HEX_TYPING_GATE_REVERTS"] == "1"
             pool = environment["HEX_TYPING_GATE_POOL"].flatMap { Int($0) }
             smartContext = environment["HEX_TYPING_GATE_SMART_CONTEXT"] == "1"
+            live = environment["HEX_TYPING_GATE_LIVE"] == "1"
         }
 
         var keepsAWorld: Bool { persists || adaptive }
-        var reports: Bool { keepsAWorld || bias != nil || ender != nil || reverts || pool != nil || smartContext }
+        var reports: Bool { keepsAWorld || bias != nil || ender != nil || reverts || pool != nil || smartContext || live }
     }
 
     /// What a run with options keeps from item to item.
@@ -111,6 +115,9 @@ final class TypingGateReplayTests: XCTestCase {
     private var spaceUs: [Int] = []
     private var letterUs: [Int] = []
     private var takenBack = 0
+    private var liveUs: [Int] = []
+    private var shown: [String: String] = [:]
+    private var letters = (typed: 0, wrong: 0, rewritten: 0)
     /// `HEX_TYPING_GATE_SMART_CONTEXT`: the typing model every keyboard of the run reads.
     private var typingModel: KeyboardNeuralLM?
 
@@ -167,6 +174,8 @@ final class TypingGateReplayTests: XCTestCase {
         try json.write(to: URL(fileURLWithPath: folder + "/output-\(code).json"))
         if options.reports {
             try report(world, language: language, to: folder + "/report-\(code).json")
+            try JSONSerialization.data(withJSONObject: shown, options: [.sortedKeys])
+                .write(to: URL(fileURLWithPath: folder + "/shown-\(code).json"))
         }
     }
 
@@ -178,7 +187,8 @@ final class TypingGateReplayTests: XCTestCase {
             return ["n": sorted.count, "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": sorted.last!,
                     "mean": Double(sorted.reduce(0, +)) / Double(sorted.count)]
         }
-        var out: [String: Any] = ["spaceUs": spread(spaceUs), "letterUs": spread(letterUs), "takenBack": takenBack]
+        var out: [String: Any] = ["spaceUs": spread(spaceUs), "letterUs": spread(letterUs), "takenBack": takenBack, "liveUs": spread(liveUs),
+                                  "letters": ["typed": letters.typed, "wrong": letters.wrong, "rewritten": letters.rewritten]]
         if typingModel != nil { out["smartContext"] = true }
         if let world {
             out["learned"] = world.learned
@@ -280,7 +290,9 @@ final class TypingGateReplayTests: XCTestCase {
             for: item, language: language, model: model, checker: checker, width: width, world: world, pool: options.pool
         )
         defer { cleanup() }
+        engine.setLiveWords(options.live)
         let prefix = target.text.count
+        var wanted = ""
         let timed = options.reports
 
         func press(_ point: CGPoint, id: Int) {
@@ -397,7 +409,19 @@ final class TypingGateReplayTests: XCTestCase {
                             y: min(max(p.y, nearest.minY + 0.5), nearest.maxY - 0.5))
             }
             let typed = space && truths != nil ? wordBeforeCursor(droppingSpace: false) : nil
+            let before = timed ? wordBeforeCursor(droppingSpace: false) ?? "" : ""
             press(p, id: i)
+            if timed, !space, ch.isLetter {
+                wanted += lower
+                let now = plain(wordBeforeCursor(droppingSpace: false) ?? "")
+                letters.typed += 1
+                if now != wanted { letters.wrong += 1 }
+                if now.dropLast() != plain(before) { letters.rewritten += 1 }
+                if options.live { liveUs.append(engine.liveWords.decodeUs) }
+            } else if timed, space {
+                shown[item.id, default: ""] += before + " "
+                wanted = ""
+            }
             if timed {
                 if space {
                     if engine.spaceDecodeUs > 0 { spaceUs.append(engine.spaceDecodeUs) }

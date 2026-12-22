@@ -33,4 +33,12 @@ extension FullKeyboardEngine {
             recordCorrection(original: token, corrected: suggestion.replacement, ending: " ", changes: [])
         }
     }
+
+    /// Types an emoji from the emoji panel: no spacing or autocorrect around it.
+    func insertEmoji(_ text: String, source: String) {
+        commitHangulComposition()
+        adaptiveTouch?.forget()
+        learning?.didFinish(word: AutocorrectEngine.currentToken(in: typingContext), language: autocorrect.language.rawValue)
+        insert(text, source: source)
+    }
 }

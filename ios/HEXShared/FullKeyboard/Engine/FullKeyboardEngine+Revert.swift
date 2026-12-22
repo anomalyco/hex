@@ -34,7 +34,7 @@ extension FullKeyboardEngine {
             }
             return Array(filtered.prefix(2)) + [chip]
         }
-        return suggestions
+        return offeringTyped(suggestions)
     }
 
     /// The strip's revert: what you typed back in place of the latest autocorrection, without

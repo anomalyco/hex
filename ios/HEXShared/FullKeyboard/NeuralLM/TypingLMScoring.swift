@@ -20,16 +20,21 @@ nonisolated struct TypingLMSnapshot: Sendable {
     /// none: a test's, or one whose words the strip must not read.
     private let ranked: [Word]
     private let lookup: @Sendable (_ word: String, _ rarity: Double?) -> Double?
+    /// The odds of every way a word can begin, for Labs › Words fix themselves as you type
+    /// (`LiveWordDecoder`); nil unless it asked for them (`TypingLMScoring.readWords`).
+    let words: TypingLMWordOdds?
 
     init(
         contextKey: String,
         prefetchMS: Double? = nil,
         topWords: [Word] = [],
+        words: TypingLMWordOdds? = nil,
         lookup: @escaping @Sendable (_ word: String, _ rarity: Double?) -> Double?
     ) {
         self.contextKey = contextKey
         self.prefetchMS = prefetchMS
         self.ranked = topWords
+        self.words = words
         self.lookup = lookup
     }
 
@@ -108,6 +113,9 @@ nonisolated protocol TypingLMScoring: AnyObject, Sendable {
     /// boundary is stored, with its context key (`TypingLMContext.key`), so a strip showing
     /// that boundary's next word may offer it without a keystroke. Nil stops the calls.
     func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?)
+    /// Has every boundary worked out from now on carry `TypingLMSnapshot.words`, over a table
+    /// built once a request, off the caller's thread. Nil stops it.
+    func readWords(_ request: TypingLMWordTable.Request?)
     /// Forgets the odds it holds (the keyboard hid, or the field is one it must not read).
     func clearPrefetch()
     /// Duration in ms of the last completed boundary prefetch (read only while typing logs record).
@@ -131,6 +139,8 @@ extension TypingLMScoring {
     var lastPrefetchMS: Double? { nil }
 
     func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?) {}
+
+    func readWords(_ request: TypingLMWordTable.Request?) {}
 
     func lookupState(leftContext: String) -> TypingLMLookupState {
         let key = TypingLMContext.key(leftContext)

@@ -135,6 +135,9 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     private var lifecycleObserver: (@Sendable (LifecycleEvent) -> Void)?
     /// Owned by `queue`.
     private var runtime: Runtime?
+    /// The table of the model's words the live decoder asked for, once built.
+    private var wordRequest: TypingLMWordTable.Request?
+    private var wordTable: TypingLMWordTable?
 
     private let execution: Execution
     private let locate: @Sendable () -> TypingLMModelStore.Installed?
@@ -230,7 +233,10 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             state = .unavailable(.memoryWarning)
             return had
         }
-        dispatch { [self] in runtime = nil }
+        dispatch { [self] in
+            runtime = nil
+            wordTable = nil
+        }
         if had {
             let sample = memory()
             note("typing model: released for a memory warning \(sample)")
@@ -349,6 +355,23 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         }
         queue.async { [self] in
             deliver(runtime.flatMap { try? $0.scores(left: key, candidates: words, right: right) })
+        }
+    }
+
+    func readWords(_ request: TypingLMWordTable.Request?) {
+        dispatch { [self] in
+            guard request != wordRequest else { return }
+            wordRequest = request
+            wordTable = nil
+            guard request != nil, runtime != nil else { return }
+            // The boundary being typed after now is worked out again, with its words.
+            let ticket: (key: String, generation: UInt64)? = lock.withLock {
+                guard let key = wantedKey else { return nil }
+                generation &+= 1
+                pendingKey = key
+                return (key, generation)
+            }
+            if let ticket { prefetch(ticket.key, ticket: ticket.generation) }
         }
     }
 
@@ -539,7 +562,10 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     private func prefetch(_ key: String, ticket: UInt64) {
         guard lock.withLock({ generation == ticket }), let runtime else { return }
         let started = DispatchTime.now().uptimeNanoseconds
-        let odds = try? runtime.nextWordOdds(after: key)
+        if wordTable == nil, let wordRequest {
+            wordTable = TypingLMWordTable(tokenizer: runtime.tokenizer, request: wordRequest)
+        }
+        let odds = try? runtime.nextWordOdds(after: key, table: wordTable)
         let elapsedMS = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         var ready: String?
         lock.withLock {
@@ -549,7 +575,7 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             guard let odds else { return }
             cachedPrefetchMS = elapsedMS
             cached = TypingLMSnapshot(
-                contextKey: odds.contextKey, prefetchMS: elapsedMS, topWords: odds.topWords(limit: Self.stripWords)
+                contextKey: odds.contextKey, prefetchMS: elapsedMS, topWords: odds.topWords(limit: Self.stripWords), words: odds.words
             ) { word, rarity in
                 odds.logProb(of: word, rarity: rarity)
             }
@@ -603,7 +629,7 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             return ids
         }
 
-        func nextWordOdds(after key: String) throws -> TypingLMSnapshot? {
+        func nextWordOdds(after key: String, table: TypingLMWordTable? = nil) throws -> TypingLMSnapshot? {
             let head = tokenizer.bos.map { [$0] } ?? []
             let ids = head + context(key, room: KeyboardNeuralLM.window - head.count)
             guard !ids.isEmpty, var row = KeyboardNeuralLM.row(try rows(for: ids), at: ids.count - 1) else { return nil }
@@ -612,7 +638,8 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             let tokenizer = tokenizer
             return TypingLMSnapshot(
                 contextKey: key,
-                topWords: KeyboardNeuralLM.wholeWords(in: odds, tokenizer: tokenizer, limit: KeyboardNeuralLM.stripWords)
+                topWords: KeyboardNeuralLM.wholeWords(in: odds, tokenizer: tokenizer, limit: KeyboardNeuralLM.stripWords),
+                words: table.map { TypingLMWordOdds(table: $0, odds: odds) }
             ) { word, rarity in
                 KeyboardNeuralLM.logProb(of: word, rarity: rarity, in: odds, tokenizer: tokenizer)
             }

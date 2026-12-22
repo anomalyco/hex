@@ -479,6 +479,17 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Words fix themselves as you type"),
+                detail: spatialAutocorrectOn
+                    ? String(localized: "Reads the whole word from your taps, so a slip corrects itself before you press space")
+                    : String(localized: "Needs Spatial autocorrect"),
+                isOn: keyboardBinding(\.liveWords)
+            )
+            .disabled(!spatialAutocorrectOn)
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Adaptive touch"),
                 detail: String(localized: "Learns where you tap each key"),
                 isOn: toggleBinding(
