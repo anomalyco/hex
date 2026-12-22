@@ -754,6 +754,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // Every OS's recorder reports through the same local API.
         rows.push(row(Feature::MeetingLifecycleEvents, None));
         rows.push(row(Feature::MeetingTags, None));
+        rows.push(row(Feature::MeetingExportDetails, None));
         rows.push(row(Feature::MeetingRetranscribe, None));
         rows.push(row(Feature::SpeakerDiarization, None));
         // Only macOS decodes imported audio.

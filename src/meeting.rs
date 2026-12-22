@@ -56,6 +56,7 @@ mod delta;
 mod echo;
 mod edit;
 mod entry;
+mod export_details;
 mod export_name;
 mod finish;
 pub(crate) mod finished_events;

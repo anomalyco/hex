@@ -162,6 +162,32 @@ write the same tags as the Meetings pane:
 While the lab is off, `--tag` and `meetings tags` refuse with an error and rows
 carry no `tags` field.
 
+## Meeting details in exported Markdown (Labs)
+
+With Labs › Meeting details in Markdown on (`hex labs on meeting-export-details`),
+each exported meeting Markdown file opens with YAML frontmatter that tools can
+read without parsing the transcript:
+
+```yaml
+---
+id: "1798033729000-1001"          # the same id `hex meetings show` takes
+started: "2026-12-23T13:48:49Z"   # UTC
+duration_seconds: 1805            # omitted while unknown
+participants:                     # remote speakers Hex named; [] when none
+  - "Alex Kim"
+attendees:                        # calendar guests; omitted without any
+  - "Alex Kim"
+tags:                             # only while Labs › Meeting tags is on
+  - "Acme"
+---
+```
+
+Speakers told apart only by voice (`Speaker 1`, …) are not listed. The details
+are written whenever Hex writes the whole file (a new export, or a rewrite of
+one you haven't edited). For a single index of every meeting, use
+`hex meetings list --json`, whose rows carry the same id, start, duration,
+speakers, and tags.
+
 Exact stems clearly outrank fuzzy matches. Passages matching every unquoted
 term exactly come first, whatever their scores. Within each tier a prefix
 counts half as much as an exact stem, one or two edits 0.35, and a Soundex

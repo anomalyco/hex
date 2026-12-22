@@ -385,6 +385,11 @@ pub struct LabsSettings {
     /// meeting, filter the Recordings list by one, and keep them in the
     /// exported Markdown's YAML frontmatter (every OS; Labs › Meeting tags).
     pub meeting_tags: bool,
+    /// The exported Markdown's YAML frontmatter also names the meeting's id,
+    /// start, duration, named participants, and calendar attendees, so other
+    /// tools can filter meetings without reading each transcript (every OS;
+    /// Labs › Meeting details in Markdown, issue 4333).
+    pub meeting_export_details: bool,
     /// A finished meeting's saved audio can be transcribed again in another
     /// language, keeping the old transcript (every OS; Labs › Transcribe
     /// meetings again).
@@ -840,6 +845,7 @@ impl Default for LabsSettings {
             meet_app_speaker_names: false,
             meeting_lifecycle_events: false,
             meeting_tags: false,
+            meeting_export_details: false,
             meeting_retranscribe: false,
             speaker_diarization: false,
             meeting_audio_source: false,
