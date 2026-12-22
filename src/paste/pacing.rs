@@ -6,6 +6,9 @@
 //! local app reads the modifier flags every event carries, so it gets
 //! [`LOCAL_GAP`], and the paste lands about 36 ms sooner. An app Hex can't
 //! name gets the remote pace.
+//!
+//! Clients that sync the clipboard to a remote session in the background
+//! also wait before ⌘V and restore the clipboard later ([`paste_timing`]).
 
 use std::time::Duration;
 
@@ -71,6 +74,63 @@ pub(crate) fn shortcut_gap(bundle_id: Option<&str>) -> Duration {
     }
 }
 
+/// Omnissa Horizon's client (formerly VMware Horizon) copies a clipboard
+/// change to the remote session in the background, while keys go at once: a
+/// ⌘V posted right after the write pastes the session's previous clipboard
+/// (#4304). Windows waits the same way for it (#4202).
+const CLIPBOARD_SYNCING_FAMILIES: &[&str] = &["com.omnissa.horizon", "com.vmware.horizon"];
+
+/// How long a clipboard-syncing client gets between the clipboard write and
+/// ⌘V.
+pub(crate) const SYNC_PASTE_DELAY: Duration = Duration::from_millis(400);
+
+/// How long a clipboard-syncing client keeps the dictation on the clipboard
+/// before the previous clipboard comes back, so the session never fetches
+/// the restored one instead.
+pub(crate) const SYNC_RESTORE_DELAY: Duration = Duration::from_secs(3);
+
+/// Whether `bundle_id` names a client that syncs the clipboard to a remote
+/// session in the background.
+fn syncs_clipboard(bundle_id: &str) -> bool {
+    CLIPBOARD_SYNCING_FAMILIES.iter().any(|family| {
+        bundle_id
+            .get(..family.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(family))
+    })
+}
+
+/// How a clipboard paste into one app is timed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PasteTiming {
+    /// The pause between ⌘V's events.
+    pub(crate) gap: Duration,
+    /// The wait between writing the clipboard and posting ⌘V: none, unless
+    /// the app syncs the clipboard to a remote session.
+    pub(crate) wait: Duration,
+    /// How long after ⌘V the previous clipboard comes back.
+    pub(crate) restore: Duration,
+}
+
+/// How a clipboard paste into the app `bundle_id` names is timed, restoring
+/// after `default_restore` unless the app syncs the clipboard to a remote
+/// session.
+pub(crate) fn paste_timing(bundle_id: Option<&str>, default_restore: Duration) -> PasteTiming {
+    let syncs = bundle_id.is_some_and(syncs_clipboard);
+    PasteTiming {
+        gap: shortcut_gap(bundle_id),
+        wait: if syncs {
+            SYNC_PASTE_DELAY
+        } else {
+            Duration::ZERO
+        },
+        restore: if syncs {
+            SYNC_RESTORE_DELAY
+        } else {
+            default_restore
+        },
+    }
+}
+
 /// The gap between Return's events for the app `bundle_id` names.
 pub(crate) fn return_gap(bundle_id: Option<&str>) -> Duration {
     if bundle_id.is_some_and(|id| !is_remote_control_client(id)) {
@@ -131,6 +191,32 @@ mod tests {
     fn an_unnamed_app_gets_the_slow_pace() {
         assert_eq!(shortcut_gap(None), REMOTE_GAP);
         assert_eq!(return_gap(None), REMOTE_GAP);
+    }
+
+    #[test]
+    fn horizon_waits_for_its_clipboard_sync() {
+        let default = Duration::from_millis(500);
+        for client in [
+            "com.omnissa.horizon.client.mac",
+            "COM.OMNISSA.HORIZON.CLIENT.MAC",
+            "com.vmware.horizon",
+        ] {
+            let timing = paste_timing(Some(client), default);
+            assert_eq!(timing.gap, REMOTE_GAP, "{client}");
+            assert_eq!(timing.wait, SYNC_PASTE_DELAY, "{client}");
+            assert_eq!(timing.restore, SYNC_RESTORE_DELAY, "{client}");
+        }
+        for app in [
+            None,
+            Some("com.apple.Safari"),
+            Some("com.vmware.fusion"),
+            Some("com.omnissa"),
+        ] {
+            let timing = paste_timing(app, default);
+            assert_eq!(timing.gap, shortcut_gap(app), "{app:?}");
+            assert_eq!(timing.wait, Duration::ZERO, "{app:?}");
+            assert_eq!(timing.restore, default, "{app:?}");
+        }
     }
 
     #[test]

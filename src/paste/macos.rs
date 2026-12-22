@@ -122,9 +122,8 @@ const REMOTE_DESKTOP_CLIENTS: &[&str] = &[
     "com.microsoft.windowsapp",
     "com.apple.ScreenSharing",
 ];
-// Omnissa Horizon deployments often disable clipboard redirection, so a paste
-// inserts nothing (#3601). With Labs › Type into Omnissa Horizon on, Hex types
-// into its client the same paced way.
+// Omnissa Horizon deployments often disable clipboard redirection (#3601), so
+// Labs › Type into Omnissa Horizon types into its client the same paced way.
 const HORIZON_CLIENT: &str = "com.omnissa.horizon.client.mac";
 const SYSTEM_TRANSLATED_FLAVOR: u32 = 1 << 8;
 /// `kPasteboardFlavorPromised`: the owner provides the data only when asked.
@@ -509,12 +508,13 @@ impl Paster {
         };
 
         let clipboard_restore = self.clipboard_restore.clone();
-        let gap = super::pacing::shortcut_gap(bundle_id);
+        let timing = super::pacing::paste_timing(bundle_id, CLIPBOARD_RESTORE_DELAY);
         complete_paste(
             &mut self.settle,
             || {
+                thread::sleep(timing.wait);
                 if focused() {
-                    keyboard::post_command_paced('v', gap)
+                    keyboard::post_command_paced('v', timing.gap)
                 } else {
                     Err(eyre!("paste target changed"))
                 }
@@ -525,7 +525,7 @@ impl Paster {
                 };
                 let deadline = Instant::now() + promise::PASTE_READ_DEADLINE;
                 thread::spawn(move || {
-                    thread::sleep(CLIPBOARD_RESTORE_DELAY);
+                    thread::sleep(timing.restore);
                     let after = after_paste(posted, lazy.is_some(), || {
                         lazy.as_ref().is_some_and(|(paste, _)| {
                             promise::await_read(
