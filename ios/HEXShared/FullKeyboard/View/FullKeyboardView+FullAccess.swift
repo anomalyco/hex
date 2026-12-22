@@ -47,6 +47,11 @@ extension FullKeyboardView {
             refreshStrip()
             return
         }
+        pasteCopy()
+    }
+
+    /// Reads the clipboard and types it.
+    func pasteCopy(feedback: Bool = true) {
         let pasteboard = UIPasteboard.general
         // The read blocks while iOS asks Allow Paste, so its length tells whether it asked.
         let start = ProcessInfo.processInfo.systemUptime
@@ -59,7 +64,7 @@ extension FullKeyboardView {
             if pointsToSetting { showAllowPasteHint() }
             return
         }
-        keyFeedback()
+        if feedback { keyFeedback() }
         clipboard.markPasted()
         recordManualPasteIfEnabled(text, changeCount: pasteboard.changeCount)
         if !pointsToSetting && readDuration < KeyboardClipboardTracker.askedReadDuration {
@@ -67,10 +72,12 @@ extension FullKeyboardView {
         }
         typingLog?.edit("paste", [TypingLogField("inserted", .string(text))])
         engine.commitHangulComposition()
+        noteInsertForUndo(text, after: engine.typingContext)
         engine.forgetTextAroundKeys()
         engine.target.insertText(text)
         engine.textDidChange()
         typingLog?.context("paste")
+        hasUnpastedCopy = false
         if pointsToSetting { showAllowPasteHint() }
         refreshStrip()
         onTextEdit?()

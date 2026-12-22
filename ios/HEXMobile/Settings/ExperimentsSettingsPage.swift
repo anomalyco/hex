@@ -343,6 +343,14 @@ struct ExperimentsSettingsPage: View {
 
         SettingsCard {
             SettingsToggleRow(
+                title: String(localized: "Tools in the bar"),
+                detail: String(localized: "An arrow above the keys opens clipboard, style, translation, undo and more"),
+                isOn: keyboardBinding(\.barTools)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Comma and period keys"),
                 detail: String(localized: "Comma and period beside the space bar"),
                 isOn: keyboardBinding(\.commaPeriodKeys)

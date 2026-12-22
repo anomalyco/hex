@@ -107,6 +107,9 @@ struct HEXMobileApp: App {
             } else if case .translationSettings = request {
                 openedFromKeyboard = false
                 openPage = .dictation
+            } else if case .keyboardSettings = request {
+                openedFromKeyboard = false
+                openPage = .keyboard
             } else if case .home = request {
                 openedFromKeyboard = false
                 showSetup = false
