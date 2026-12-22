@@ -179,9 +179,9 @@ fn arrow_comment_switch_toggles_preference_and_shows_for_selected_arrows() {
     assert_eq!(toggle.role, "switch");
     assert_eq!(toggle.label.as_deref(), Some(tr("Comment on arrows")));
     assert!(!toggle.disabled);
-    assert!((toggle.rect[2] - ITEM_HEIGHT).abs() <= 1.0);
-    assert!((toggle.rect[3] - ITEM_HEIGHT).abs() <= 1.0);
-    assert!(toggle.visible[2] >= ITEM_HEIGHT - 1.0 && toggle.visible[3] >= ITEM_HEIGHT - 1.0);
+    assert!((toggle.rect[2] - PILL_HEIGHT).abs() <= 1.0);
+    assert!((toggle.rect[3] - PILL_HEIGHT).abs() <= 1.0);
+    assert!(toggle.visible[2] >= PILL_HEIGHT - 1.0 && toggle.visible[3] >= PILL_HEIGHT - 1.0);
     assert!(rt.find("annotation-comment-switch").is_none());
     assert!(
         !nodes
@@ -301,8 +301,8 @@ fn shape_fill_toggle_disables_width_in_place_and_updates_selected_shape() {
     assert_eq!(fill.role, "switch");
     assert_eq!(fill.label.as_deref(), Some(tr("Filled shape")));
     assert!(!fill.disabled);
-    assert!((fill.rect[2] - ITEM_HEIGHT).abs() <= 1.0);
-    assert!((fill.rect[3] - ITEM_HEIGHT).abs() <= 1.0);
+    assert!((fill.rect[2] - PILL_HEIGHT).abs() <= 1.0);
+    assert!((fill.rect[3] - PILL_HEIGHT).abs() <= 1.0);
     assert!(rt.find(Picker::Width.key()).is_some());
 
     let [gx, _, gw, _] = rect(&rt, "annotation-options");

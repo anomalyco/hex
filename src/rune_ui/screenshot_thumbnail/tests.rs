@@ -8,6 +8,8 @@ thread_local! {
     /// What the editor lent or gave back, for a test standing in for the
     /// stack's overlay.
     pub(super) static LENT: std::cell::RefCell<Vec<(u64, Lent)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Cards the editor dismissed after a copy (Labs › Close editor after copy).
+    pub(super) static DISMISSED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(super) fn shot(size: [u32; 2]) -> Shot {
@@ -615,7 +617,7 @@ fn only_the_dragged_file_is_protected_from_auto_close_until_its_drag_ends() {
 
 #[test]
 fn dragging_a_file_keeps_card_labels_and_hides_delete_until_release() {
-    fn walk<'a>(node: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    fn walk<'a>(node: &'a rune::rune_json::Value, out: &mut Vec<&'a rune::rune_json::Value>) {
         out.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
             walk(child, out);

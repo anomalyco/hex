@@ -12,6 +12,7 @@
 //! tools stay hidden.
 
 pub(crate) mod clip;
+mod copy_close;
 mod effects;
 mod export;
 pub(super) mod image_layer;
@@ -73,8 +74,8 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
-const TOOLS_H: f32 = 32.0;
-const OPTIONS_H: f32 = 30.0;
+const TOOLS_H: f32 = crate::rune_ui::controls::METRICS.row_h;
+const OPTIONS_H: f32 = crate::rune_ui::controls::METRICS.row_h_compact;
 /// Leave room for the widest tool set without resizing small shots on each pick.
 const MARKUP_W: f32 = 1088.0;
 const LEGACY_TOOLS: [Tool; 6] = [
@@ -475,12 +476,6 @@ impl Editor {
         self.finish_export();
     }
 
-    /// Whether an export, save panel, or dictation the window must not cut
-    /// short is still running.
-    fn busy_closing(&self) -> bool {
-        self.listen != Listen::Idle || self.export_busy()
-    }
-
     fn keys(&self) {
         if let Some(window) = &self.window {
             window.focus();
@@ -857,7 +852,7 @@ impl Editor {
                 match result {
                     Ok(()) => {
                         let note = match &out {
-                            Out::Copy => tr("Copied").to_owned(),
+                            Out::Copy => return app.update(move |s, tx| s.copied_if(generation, tx)),
                             Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,
@@ -1266,10 +1261,10 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     #[cfg(not(target_os = "macos"))]
     let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
     let spec = spec
-        .titlebar(Titlebar::new(48.0).controls(true).own_frame(true))
+        .titlebar(Titlebar::new(TOOLS_H).controls(true).own_frame(true))
         .chrome(Chrome {
             full_size_content: true,
-            traffic_lights: Some((14.0, 17.0)),
+            traffic_lights: Some((14.0, 15.0)),
             drag_regions: true,
         })
         .modifier_keys()
@@ -1686,7 +1681,7 @@ mod integration_tests {
             assert_eq!(l.compact_copy, rows.compact_copy);
             assert_eq!(l.options[2], options_w);
             assert_eq!(l.options[3], OPTIONS_H);
-            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
+            assert_eq!(l.image[1], l.bar_h + GAP);
             assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
         }
@@ -1705,7 +1700,7 @@ mod integration_tests {
                 "image stays centered for {tool:?}"
             );
             assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
-            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.actions[1], 0.0);
             assert_eq!(l.options[2], toolbar::options_width(&s));
             if tool == Tool::Crop {
                 assert!(l.crop_pad > 0.0, "crop reserves room for its handles");
@@ -1729,8 +1724,8 @@ mod integration_tests {
             s.pick(Tool::Highlight);
             let l = s.layout();
             assert_eq!(l.bar_h, TOOLS_H, "strictly one row at {width}");
-            assert_eq!(l.actions[1], PAD);
-            assert_eq!(l.options[1], PAD + (TOOLS_H - OPTIONS_H) * 0.5);
+            assert_eq!(l.actions[1], 0.0);
+            assert_eq!(l.options[1], (TOOLS_H - OPTIONS_H) * 0.5);
             assert!(l.options[0] > l.bar_left + topbar::TOOLS_W);
             assert_eq!(l.options[2], toolbar::options_width(&s));
             assert_eq!(l.actions[0], l.options[0] + l.options[2]);

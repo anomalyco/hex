@@ -1,10 +1,14 @@
-//! Feature locks an organization sets through managed preferences (macOS
-//! configuration profiles) in the `anomaly.hex` domain: `DisableMeetings`,
-//! `DisableAnnotate`, `DisableOpenCodeProcessing`, `DisableTransforms`, and
-//! `DisableLabs`, plus `RestrictTransformsToLoopback`, which keeps
-//! transformations on but holds their `fetch` to this computer and runs no
-//! programs. Only a value the profile forces counts, so a key a person
-//! wrote with `defaults write` locks nothing. Other OSes have no locks.
+//! Feature locks an organization sets: `DisableMeetings`, `DisableAnnotate`,
+//! `DisableOpenCodeProcessing`, `DisableTransforms`, and `DisableLabs`, plus
+//! `RestrictTransformsToLoopback`, which keeps transformations on but holds
+//! their `fetch` to this computer and runs no programs.
+//!
+//! On macOS they are managed preferences (configuration profiles) in the
+//! `anomaly.hex` domain, and only a value the profile forces counts, so a key
+//! a person wrote with `defaults write` locks nothing. On Windows they are
+//! nonzero DWORDs under `HKLM\SOFTWARE\Policies\Anomaly\Hex` (where
+//! `DisableUpdates` lives); only the machine-wide hive counts, since a person
+//! can write their own `HKCU`. Linux has no locks.
 //!
 //! The policy is read once per process. A locked feature reads as off
 //! everywhere without its saved setting changing: `AppSettings` turns its
@@ -47,7 +51,8 @@ impl Lock {
         Self::LoopbackTransforms,
     ];
 
-    /// Its key in the `anomaly.hex` managed preferences.
+    /// Its key in the `anomaly.hex` managed preferences (macOS) and its
+    /// value name under the machine-wide policy key (Windows).
     pub const fn key(self) -> &'static str {
         match self {
             Self::Meetings => "DisableMeetings",
@@ -86,7 +91,7 @@ impl Policy {
     /// This process's policy, read once.
     pub fn current() -> Self {
         // A UI test can force a policy on its own thread, so a locked row is
-        // exercised without a managed Mac. Only Linux renders the panes
+        // exercised without a managed computer. Only Linux renders the panes
         // tests, so only there does the override exist.
         #[cfg(all(test, target_os = "linux"))]
         if let Some(forced) = FORCED_FOR_TEST.with(|slot| *slot.borrow()) {
@@ -218,7 +223,7 @@ impl Policy {
 #[cfg(all(test, target_os = "linux"))]
 thread_local! {
     /// The policy a test forced on this thread ([`Policy::forced_for_test`]),
-    /// read ahead of the process's own so a locked row needs no managed Mac.
+    /// read ahead of the process's own so a locked row needs no managed computer.
     static FORCED_FOR_TEST: std::cell::RefCell<Option<Policy>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -255,7 +260,25 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+
+    /// The policy key `DisableUpdates` already lives under.
+    const POLICY_KEY: &str = r"SOFTWARE\Policies\Anomaly\Hex";
+
+    /// Whether the machine-wide policy sets `key` to a nonzero DWORD. `HKCU`
+    /// is ignored: a person can write their own hive, so it locks nothing.
+    pub fn forced(key: &str) -> bool {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(POLICY_KEY)
+            .and_then(|policies| policies.get_value::<u32, _>(key))
+            .is_ok_and(|value| value != 0)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     pub fn forced(_key: &str) -> bool {
         false

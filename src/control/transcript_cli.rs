@@ -184,6 +184,26 @@ pub enum MeetingsCommand {
         #[command(flatten)]
         output: crate::control::cli::Output,
     },
+    /// Mute the recording meeting's microphone; the call's audio keeps
+    /// recording (macOS; Labs › Mute the microphone while recording).
+    /// Exits 1 when nothing is recording or the lab is off.
+    Mute {
+        /// Only this meeting (the id `hex status --json` prints); another
+        /// meeting recording is left as it is and the command exits 1.
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        output: crate::control::cli::Output,
+    },
+    /// Bring the recording meeting's microphone back (macOS; Labs › Mute
+    /// the microphone while recording).
+    Unmute {
+        /// Only this meeting (the id `hex status --json` prints).
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        output: crate::control::cli::Output,
+    },
     /// Copy the last meeting's transcript to the clipboard.
     CopyLast {
         #[command(flatten)]
@@ -896,6 +916,8 @@ fn meetings_to(
         // `main` sends these to the running Hex.
         MeetingsCommand::Record { .. }
         | MeetingsCommand::Stop { .. }
+        | MeetingsCommand::Mute { .. }
+        | MeetingsCommand::Unmute { .. }
         | MeetingsCommand::CopyLast { .. }
         | MeetingsCommand::Delete { .. }
         | MeetingsCommand::Retranscribe { .. }

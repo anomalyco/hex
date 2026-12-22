@@ -22,6 +22,7 @@ impl Feature {
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
+                    | Self::ScreenshotCopyCloses
             )
     }
 
@@ -137,6 +138,7 @@ mod tests {
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
+            Feature::ScreenshotCopyCloses,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

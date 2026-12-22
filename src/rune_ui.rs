@@ -147,7 +147,7 @@ pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
-use sidebar::{BuildKind, Pane, pane_header, sidebar};
+use sidebar::{BuildKind, Pane, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
@@ -456,7 +456,7 @@ pub(crate) fn fixed_window() -> rune::WindowOptions {
 
 fn spec() -> AppSpec<Ui> {
     AppSpec {
-        title: "Hex",
+        title: "Hex".into(),
         size: WINDOW_SIZE,
         min_size: Some(MIN_WINDOW_SIZE),
         init: Ui::fixture_base,
@@ -1305,7 +1305,7 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
             Pane::General => ui.history.cancel_clear(tx),
             Pane::History => ui.history.cancel_delete(tx),
             Pane::Modes => modes::cancel_delete(ui, tx),
-            Pane::Meetings => meetings::cancel_edit(ui),
+            Pane::Meetings => meetings::cancel_edit(ui) || meetings::handle_escape(ui, tx),
             _ => false,
         }
     }
@@ -1520,7 +1520,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     cx.zoom(text_scale);
     ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = Paint::window(dark, cx.env().scale)
+    let refined = crate::labs::refined_navigation(&ui.settings.labs);
+    let p = Paint::window_with(dark, cx.env().scale, refined)
         .viewport(cx.window_size())
         .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
@@ -1536,7 +1537,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let mut layer = Vec::new();
     let (actions, body) = match ui.pane {
         _ if ui.labs_open => (
-            vec![labs::search_field(ui, p)],
+            labs::header_actions(ui, p),
             labs::page(ui, p, cx, &mut layer),
         ),
         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
@@ -1579,25 +1580,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
-        panel = panel.child(pane_header(
-            p,
-            if ui.labs_open {
-                tr("Labs")
-            } else {
-                ui.pane.header_title(ui)
-            },
-            None,
-            // A pane's views switch beside its title, in every pane.
-            if ui.labs_open {
-                Some(labs::tabs(ui, p))
-            } else {
-                match ui.pane {
-                    Pane::Meetings => meetings::view_switch(ui, p),
-                    _ => None,
-                }
-            },
-            actions,
-        ));
+        panel = panel.child(sidebar::pane_header_for(ui, p, actions));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {

@@ -619,7 +619,7 @@ fn tiny_shots_keep_their_handle_clearance_from_collapsing_crop() {
     rt.frame(0.0);
     let panel = element_rect(&rt, "panel").expect("panel");
     let overlay = element_rect(&rt, "crop-overlay").expect("crop overlay");
-    assert!(overlay[1] >= panel[1] + PAD + TOOLS_H + GAP - 0.5);
+    assert!(overlay[1] >= panel[1] + TOOLS_H + GAP - 0.5);
     assert!(overlay[1] + overlay[3] <= panel[1] + panel[3] + 0.5);
     assert!(overlay[0] >= panel[0] - 0.5 && overlay[0] + overlay[2] <= panel[0] + panel[2] + 0.5);
 }
@@ -736,7 +736,7 @@ fn the_shot_fits_the_display_and_never_grows_past_its_points() {
     assert_eq!(layout.options[2], toolbar::options_width(&editor));
     assert_eq!(layout.image[0], ((w - 720.0) / 2.0).round());
     assert!(
-        layout.image[1] >= PAD + TOOLS_H + GAP,
+        layout.image[1] >= TOOLS_H + GAP,
         "canvas sits below the toolbar"
     );
     assert_eq!(
@@ -854,7 +854,11 @@ fn a_decoded_shot_waits_for_the_flight_to_land() {
 }
 
 /// First matching accessibility node in the editor.
-fn a11y_node(node: &serde_json::Value, field: &str, value: &str) -> Option<serde_json::Value> {
+fn a11y_node(
+    node: &rune::rune_json::Value,
+    field: &str,
+    value: &str,
+) -> Option<rune::rune_json::Value> {
     if node[field].as_str() == Some(value) {
         return Some(node.clone());
     }
@@ -883,7 +887,7 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
         let tree = rt.accessibility_json();
         a11y_node(&tree, "key", key).unwrap_or_else(|| panic!("no {key}; {:?}", rt.find(key)))
     };
-    let disabled = |node: &serde_json::Value| {
+    let disabled = |node: &rune::rune_json::Value| {
         node["states"]
             .as_array()
             .is_some_and(|states| states.iter().any(|state| state == "disabled"))
@@ -970,7 +974,7 @@ fn wide_toolbar_places_options_history_and_actions_on_one_row_without_overlap() 
     let button =
         |label: &str| button_rect(&rt, label).unwrap_or_else(|| panic!("no button {label}"));
     let panel = rect("panel");
-    let toolbar_center = panel[1] + PAD + TOOLS_H * 0.5;
+    let toolbar_center = panel[1] + TOOLS_H * 0.5;
     let last_tool = rect("tool-C");
     let options = rect("annotation-options");
     assert!(
@@ -1073,7 +1077,7 @@ fn crop_offers_options_while_empty_select_reserves_no_options_row() {
     assert!(crop_layout.crop_pad > 0.0, "Crop reserves handle clearance");
     assert_eq!(
         crop_layout.image[1],
-        PAD + crop_layout.bar_h + GAP + crop_layout.crop_pad,
+        crop_layout.bar_h + GAP + crop_layout.crop_pad,
         "canvas clears the toolbar and crop handles"
     );
     let mut rt = runtime(crop, SCREEN);
@@ -1109,7 +1113,7 @@ fn crop_offers_options_while_empty_select_reserves_no_options_row() {
     assert_eq!(select_layout.bar_h, TOOLS_H);
     assert_eq!(
         select_layout.image[1],
-        PAD + select_layout.bar_h + GAP,
+        select_layout.bar_h + GAP,
         "canvas follows the actual toolbar height"
     );
     assert_eq!(select_layout.image[1], baseline.image[1]);
@@ -1135,7 +1139,7 @@ fn crop_offers_options_while_empty_select_reserves_no_options_row() {
     let selected_layout = selected.layout();
     assert_eq!(selected_layout.options[3], OPTIONS_H);
     assert_eq!(selected_layout.options[2], width);
-    assert_eq!(selected_layout.image[1], PAD + selected_layout.bar_h + GAP);
+    assert_eq!(selected_layout.image[1], selected_layout.bar_h + GAP);
     let mut rt = runtime(selected, SCREEN);
     rt.frame(0.0);
     let panel = element_rect(&rt, "panel").expect("panel");

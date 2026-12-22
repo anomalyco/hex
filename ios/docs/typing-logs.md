@@ -89,7 +89,7 @@ The keyboard appeared (`trigger`: `appear`), the field changed while it showed
   (`iOS 26.1`), `version` and `build` of Hex, `locale`, `languages` (first
   four preferred), `keyboardLanguage` (the keyboard's `primaryLanguage`),
   `inputMode` (the field's input mode language), `fullAccess`.
-- `settings`: `autocorrect` (Hex's), `spatialAutocorrect`, `swipeTyping`, `emoji`,
+- `settings`: `autocorrect` (Hex's), `spatialAutocorrect`, `liveWords`, `swipeTyping`, `emoji`,
   `emojiSuggestions`, `key_popups`, `haptics`, `learnHowIType`, `cleanupTagger`,
   `hexKeyPlacement`, `dictationLanguage` (BCP 47, or `automatic`), `keyboardLayout`
   (`en`/`nb`/`es`/`de`, empty for the dictation bar), `style` (dictation style),
@@ -189,7 +189,7 @@ cursor, for every `edit` (and `dictation`) line remove `deleted` (a string;
 
 | `op` | fields |
 | --- | --- |
-| `insert` | `inserted`, `src`: `key` (a character or space), `accent` (long-press pick), `slide` (hold 123, slide, let go), `flick` (a docked iPad key pulled down: the character over its letter), `bar` (the dictation bar's space) |
+| `insert` | `inserted`, `src`: `key` (a character or space), `accent` (long-press pick), `slide` (hold 123, slide, let go), `flick` (a docked iPad key pulled down: the character over its letter), `bar` (the dictation bar's space). With Labs › Words fix themselves as you type, a letter also has `live_us` (reading the word again, in microseconds), and one that changed the letters before it has `deleted` (what it took back), `inserted` (what went in for that and the letter) and `typed` (what the keys typed of the word so far) |
 | `delete` | `deleted` (the character), `src`: `key` (on press), `repeat` (held, 75 ms), `repeat_fast` (after 0.85 s, two at a time), `bar`, `selection` (Two-thumb selection's Delete), `selection_cut`, `selection_dictate` (its Dictate, when the dictation's words arrive and replace the range; `deletedCount` when the range is longer than 80 characters) |
 | `delete_word` | `deleted`, `src`: `repeat_word` (held past 1.4 s) |
 | `autocorrect` | `from`, `to`, `deleted` (= `from`), `inserted` (`to` + space). Applied on space (or `src: "context_model"` for retroactive neural repair). Forward edits also carry `lm_state` (`off`/`unloaded`/`word0`/`stale`/`not_ready`/`multi_token`/`hit`), `lm_ms` (prefetch ms, 2 decimals, when available), `lm_delta` (`ln P(to) - ln P(from)` in nats, 2 decimals, on `hit` when both have single-token odds), `lm_changed_pick` (bool), and `bigram_pick` (only when `lm_changed_pick` is true; `.hextm`'s own pick or `"<none>"`). Retroactive `context_model` edits also carry `lm_ms` (clause rescore ms) and `lm_delta` (raw clause `Δ log P` in nats). |

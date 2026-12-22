@@ -283,6 +283,8 @@
     <string name="clipboard_history_detail">Kopyaladıklarınızı okur ve son 20 metni bu telefonda, sabitlemediğiniz sürece her birini bir saat tutar. Bir uygulamanın hassas olarak işaretlediği metinleri atlar. Kapatmak bunları siler.</string>
     <string name="offer_copied">Az önce kopyaladığımı öner</string>
     <string name="offer_copied_detail">Pano geçmişi ve Klavye araçları açıkken, son 2 dakikada kopyalanan metin boş bir alanda şeritte bir kez görünür. Yazmak için dokunun, gizlemek için ✕.</string>
+    <string name="clipboard_keys">Pano tuşları</string>
+    <string name="clipboard_keys_detail">Hex tuşunun yanında kopyala, yapıştır ve pano simgeleri. Kopyala seçili metni, hiçbir şey seçili değilse tüm alanı alır. Pano, Pano geçmişi açıkken görünür. Parola alanlarında asla görünmez.</string>
     <string name="password_manager_suggestions">Parola yöneticisi önerileri</string>
     <string name="password_manager_suggestions_detail">Otomatik doldurma hizmetinizdeki girişleri, kodları ve kartları öneri şeridinde gösterir</string>
     <string name="voice_only_mode">Yalnızca ses modu</string>
@@ -309,6 +311,8 @@
     <string name="volume_in_menu_detail">Hex menüsüne, telefonun ses düzeyi denetimlerini açan “Ses düzeyi” öğesini ekler</string>
     <string name="recent_languages_first">Önce son kullanılan diller</string>
     <string name="recent_languages_first_detail">Hex menüsünde en son seçtiğiniz dilleri Otomatik’ten sonra en üstte listeler</string>
+    <string name="silent_keys">Sessiz tuşlar</string>
+    <string name="silent_keys_detail">Tuşlar tıklamaz. Titreşim ve dikte sesleri kalır</string>
     <string name="key_click_volume">Tuş tıklama ses düzeyi</string>
     <string name="key_click_volume_detail">Tuş tıklamasını telefonunkinin yerine sizin ayarladığınız düzeyde çalar. Dokunma seslerini izler</string>
     <string name="key_click_volume_percent">%%%1$d</string>

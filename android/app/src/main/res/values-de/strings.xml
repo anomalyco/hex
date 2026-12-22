@@ -290,6 +290,8 @@
     <string name="clipboard_history_detail">Liest, was du kopierst, und behält die letzten 20 Texte auf diesem Telefon, jeden eine Stunde lang, außer du pinnst ihn an. Überspringt Text, den eine App als vertraulich markiert. Ausschalten löscht sie.</string>
     <string name="offer_copied">Gerade Kopiertes anbieten</string>
     <string name="offer_copied_detail">Mit eingeschaltetem Zwischenablage-Verlauf und Tastaturwerkzeugen erscheint ein in den letzten 2 Minuten kopierter Text einmal in der Leiste eines leeren Felds. Tippe darauf, um ihn einzufügen, oder auf ✕, um ihn auszublenden.</string>
+    <string name="clipboard_keys">Zwischenablage-Tasten</string>
+    <string name="clipboard_keys_detail">Symbole zum Kopieren, Einfügen und für die Zwischenablage neben der Hex-Taste. Kopieren nimmt den markierten Text oder das ganze Feld, wenn nichts markiert ist. Zwischenablage erscheint mit eingeschaltetem Zwischenablage-Verlauf. Nie in Passwortfeldern.</string>
     <string name="password_manager_suggestions">Vorschläge des Passwortmanagers</string>
     <string name="password_manager_suggestions_detail">Zeigt Anmeldedaten, Codes und Karten aus deinem Autofill-Dienst in der Vorschlagsleiste</string>
     <string name="voice_only_mode">Nur-Stimme-Modus</string>
@@ -316,6 +318,8 @@
     <string name="volume_in_menu_detail">Fügt dem Hex-Menü „Lautstärke“ hinzu, das die Lautstärkeregler des Telefons öffnet</string>
     <string name="recent_languages_first">Zuletzt verwendete Sprachen zuerst</string>
     <string name="recent_languages_first_detail">Listet die Sprachen, die du zuletzt im Hex-Menü gewählt hast, zuerst, nach Automatisch</string>
+    <string name="silent_keys">Lautlose Tasten</string>
+    <string name="silent_keys_detail">Die Tasten klicken nicht. Haptik und Diktiertöne bleiben</string>
     <string name="key_click_volume">Lautstärke des Tastenklicks</string>
     <string name="key_click_volume_detail">Spielt den Tastenklick in der eingestellten Lautstärke statt der des Telefons. Folgt den Touch-Tönen</string>
     <string name="key_click_volume_percent">%1$d%%</string>

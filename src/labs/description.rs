@@ -297,6 +297,9 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start a hands-free dictation and long-press again to finish; the dictation shortcut can finish it too, and a long press finishes a hands-free dictation the shortcut started. Clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)"
             }
+            Self::ScreenshotCopyCloses => {
+                "With Screenshots on, pressing Copy or Command-C in the screenshot editor puts the edited picture on the clipboard, then closes the editor and dismisses the card in the corner it was opened from. A screenshot saved to a file stays saved; one that wasn't saved is let go. If the copy fails, the editor stays open with your edits. Recordings are unchanged. Off, the editor stays open after Copy (macOS)"
+            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"
             }

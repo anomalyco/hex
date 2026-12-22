@@ -3,6 +3,7 @@
 use crate::dictation::indicator::DotFrame;
 use crate::rune_hud::classic::ClassicFrame;
 use crate::rune_hud::hud_placement::Layout;
+use rune::wgpu;
 
 use super::{
     DOT_BYTES, DOT_UNIFORM_BINDING, DOT_UNIFORM_BYTES, DotUniforms, Target, bytes, packed_dots,
@@ -52,6 +53,7 @@ impl Painter {
         linear: bool,
         dots_only: bool,
     ) -> Painter {
+        wgpu::register_wgsl_compiler();
         let immediates = device.features().contains(wgpu::Features::IMMEDIATES)
             && device.limits().max_immediate_size >= DOT_UNIFORM_BYTES;
         let source = include_str!("../rune_hud.wgsl");

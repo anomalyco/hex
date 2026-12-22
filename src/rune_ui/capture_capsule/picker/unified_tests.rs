@@ -1,6 +1,6 @@
+use rune::rune_json::Value;
 use rune::text::TextSystem;
 use rune::{Env, Runtime};
-use serde_json::Value;
 
 use super::unified::{
     AnnotateAim, Bar, BarAction, Look, Purpose, READOUT_H, RecordOption, RecordOptions,
@@ -210,7 +210,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         find(key).unwrap_or_else(|| {
             panic!(
                 "missing key {key} in tree:\n{}",
-                serde_json::to_string_pretty(&tree).unwrap()
+                rune::rune_json::to_string_pretty(&tree).unwrap()
             )
         })
     };
@@ -230,7 +230,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         assert!(
             text["children"]
                 .as_array()
-                .is_none_or(std::vec::Vec::is_empty),
+                .is_none_or(|children| children.is_empty()),
             "the Text segment's label is drawn, not announced twice: {text}"
         );
     } else {
@@ -259,7 +259,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     assert!(
         annotate["children"]
             .as_array()
-            .is_none_or(std::vec::Vec::is_empty),
+            .is_none_or(|children| children.is_empty()),
         "decorative keycap and inner label are hidden from screen readers: {annotate}"
     );
 

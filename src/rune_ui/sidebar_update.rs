@@ -219,7 +219,7 @@ mod tests {
     use crate::meeting::active::mirror_event;
     use crate::meeting::watcher::ControllerEvent;
     use crate::rune_ui::accessibility_tests::{node, runtime};
-    use rune::accesskit::Action;
+    use rune::a11y::Action;
 
     fn refresh(rt: &mut rune::Runtime<Ui>) {
         rt.invalidate();

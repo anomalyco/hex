@@ -306,6 +306,19 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, avoid: Option<[f32; 4]>, re
 }
 
 const SETUP_SHADE: f32 = 0.26;
+const SETUP_RING_ALPHA: f32 = 0.96;
+const SETUP_EDGE_ALPHA: f32 = 0.52;
+const RECORD_RING_ALPHA: f32 = 0.72;
+const RECORD_EDGE_ALPHA: f32 = 0.45;
+
+fn outline_colors(p: Paint, setup: bool) -> (rune::Color, rune::Color) {
+    let (ring, edge) = if setup {
+        (SETUP_RING_ALPHA, SETUP_EDGE_ALPHA)
+    } else {
+        (RECORD_RING_ALPHA, RECORD_EDGE_ALPHA)
+    };
+    (p.k.alpha(p.k.c.white, ring), p.k.alpha(p.k.c.black, edge))
+}
 
 fn outline(p: Paint, hud: &HudSnapshot, [x, y, w, h]: [f32; 4]) -> El {
     let setup = hud.phase == HudPhase::Setup;
@@ -325,12 +338,68 @@ fn outline(p: Paint, hud: &HudSnapshot, [x, y, w, h]: [f32; 4]) -> El {
     ] {
         layer = layer.child(el().absolute(x, y).size(w, h).fill(shade).instant_changes());
     }
-    let ring = if setup { p.text() } else { p.k.c.border_base };
-    layer.child(
-        el().key("hud-outline")
-            .absolute(x, y)
-            .size(w, h)
-            .border(RULE, ring)
-            .instant_changes(),
-    )
+    let (ring, edge) = outline_colors(p, setup);
+    layer
+        .child(
+            el().key("hud-outline-edge")
+                .absolute(x - RULE, y - RULE)
+                .size(w + 2.0 * RULE, h + 2.0 * RULE)
+                .border(RULE, edge)
+                .instant_changes(),
+        )
+        .child(
+            el().key("hud-outline")
+                .absolute(x, y)
+                .size(w, h)
+                .border(RULE, ring)
+                .instant_changes(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+
+    use super::super::contract::{HudDisplay, HudSelection};
+    use super::*;
+
+    #[test]
+    fn outline_uses_dual_contrast_strokes_for_setup_and_recording() {
+        for dark in [false, true] {
+            let p = Paint::new(dark, 2.0);
+            let k = p.k;
+            assert_eq!(
+                outline_colors(p, true),
+                (k.alpha(k.c.white, 0.96), k.alpha(k.c.black, 0.52))
+            );
+            assert_eq!(
+                outline_colors(p, false),
+                (k.alpha(k.c.white, 0.72), k.alpha(k.c.black, 0.45))
+            );
+        }
+
+        let bounds = [0.0, 0.0, 480.0, 360.0];
+        let display = HudDisplay {
+            id: 1,
+            frame: bounds,
+            visible_frame: bounds,
+            scale: 2.0,
+            safe_top: 0.0,
+        };
+        let frame = [40.0, 32.0, 200.0, 120.0];
+        fn draw(hud: &HudSnapshot, _: &mut Cx<HudSnapshot>) -> El {
+            outline(Paint::new(true, 2.0), hud, hud.selection.frame)
+        }
+        for phase in [HudPhase::Setup, HudPhase::Recording] {
+            let mut hud = HudSnapshot::new(1, RecordKind::Area, HudSelection::area(display, frame));
+            hud.phase = phase;
+            let mut rt = Runtime::new(hud, draw, (480.0, 360.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            assert_eq!(rt.presented("hud-outline").map(|(r, _)| r), Some(frame));
+            assert_eq!(
+                rt.presented("hud-outline-edge").map(|(r, _)| r),
+                Some([39.0, 31.0, 202.0, 122.0])
+            );
+        }
+    }
 }

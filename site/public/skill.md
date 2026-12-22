@@ -174,8 +174,8 @@ hex labs list
 
 Settings keys are dotted paths (`dictation_hotkey`, `history_retention`,
 `meetings.retention`). Read before writing, and never change a setting the
-person did not name. Managed Macs may lock features; a locked setting refuses
-the write.
+person did not name. Managed Macs and Windows PCs may lock features; a locked
+setting refuses the write.
 
 ## Transcribe a file
 

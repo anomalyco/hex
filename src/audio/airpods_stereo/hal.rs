@@ -92,6 +92,14 @@ unsafe extern "C" {
         out_data: *mut c_void,
     ) -> OSStatus;
 
+    fn AudioObjectGetPropertyDataSize(
+        in_object_id: AudioObjectID,
+        in_address: *const AudioObjectPropertyAddress,
+        in_qualifier_data_size: u32,
+        in_qualifier_data: *const c_void,
+        out_data_size: *mut u32,
+    ) -> OSStatus;
+
     fn AudioObjectSetPropertyData(
         in_object_id: AudioObjectID,
         in_address: *const AudioObjectPropertyAddress,
@@ -205,23 +213,21 @@ fn read_array<T: Copy + Default>(
         return None;
     }
     let mut size: u32 = 0;
-    // SAFETY: A size query takes a null buffer, as CoreAudio documents.
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            object,
-            &property,
-            0,
-            ptr::null(),
-            &mut size,
-            ptr::null_mut(),
-        )
-    };
-    if status != 0 || size == 0 {
+    // `AudioObjectGetPropertyData` with a null buffer is not a size query:
+    // newer macOS rejects it with `'nope'`, which left every device list
+    // empty. The size has its own call.
+    // SAFETY: The address and size outlive the call; no qualifier is read.
+    let status =
+        unsafe { AudioObjectGetPropertyDataSize(object, &property, 0, ptr::null(), &mut size) };
+    // A size that is not a whole number of elements would leave `values`
+    // shorter than the byte count CoreAudio is told it may write.
+    if status != 0 || size == 0 || !(size as usize).is_multiple_of(element) {
         return None;
     }
     let mut values = vec![T::default(); size as usize / element];
-    // SAFETY: `values` holds exactly the byte count the query reported, and
-    // CoreAudio writes no more than that.
+    // SAFETY: `values` holds exactly the byte count the query reported (a
+    // nonzero whole number of elements), and CoreAudio writes no more than
+    // that.
     let status = unsafe {
         AudioObjectGetPropertyData(
             object,
@@ -232,7 +238,7 @@ fn read_array<T: Copy + Default>(
             values.as_mut_ptr().cast::<c_void>(),
         )
     };
-    if status != 0 {
+    if status != 0 || !(size as usize).is_multiple_of(element) {
         return None;
     }
     // The property may report a smaller count than the size query did; keep
@@ -706,6 +712,9 @@ unsafe extern "C" fn idle_io_proc(
 mod tests {
     use super::*;
 
+    /// `kAudioHardwarePropertyDefaultOutputDevice`.
+    const DEFAULT_OUTPUT_DEVICE: AudioObjectPropertySelector = u32::from_be_bytes(*b"dOut");
+
     /// Read-only, and safe with or without AirPods connected: every device
     /// CoreAudio enumerates reports a UID that translates back to it, which
     /// fails if the device UID selector drifts from `'uid '` to `'uidd'`.
@@ -713,6 +722,16 @@ mod tests {
     fn device_uids_translate_back_to_their_devices() {
         let hal = CoreAudioHal::new();
         let devices = hal.all_devices();
+        // A machine with a default output device has at least one device, so
+        // an empty list here means enumeration itself failed.
+        let default_output =
+            read::<AudioObjectID>(SYSTEM_OBJECT, DEFAULT_OUTPUT_DEVICE, SCOPE_GLOBAL).unwrap_or(0);
+        if default_output != 0 {
+            assert!(
+                devices.contains(&default_output),
+                "the default output device {default_output} was not enumerated"
+            );
+        }
         let mut checked = 0;
         for device in devices {
             let Some(uid) = device_uid(device).filter(|uid| !uid.is_empty()) else {

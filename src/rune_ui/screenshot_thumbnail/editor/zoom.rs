@@ -139,6 +139,14 @@ impl Editor {
         }
     }
 
+    /// The card the editor holds is dismissed instead of flying back, if it
+    /// holds one (Labs › Close editor after copy).
+    pub(super) fn dismiss_card(&mut self) {
+        if let Some(zoom) = self.zoom.take() {
+            super::super::dismiss_lent(zoom.card);
+        }
+    }
+
     /// Marks a card-opened editor as closing: the panel fades locally and
     /// the leave timer returns the card and hides the window.
     pub(super) fn zoom_out(&mut self) -> bool {
@@ -170,7 +178,7 @@ impl Editor {
         {
             let mut insets = rune::ChromeInsets::default();
             insets.leading = 74.0;
-            insets.height = 48.0;
+            insets.height = super::TOOLS_H;
             insets
         }
         #[cfg(not(target_os = "macos"))]

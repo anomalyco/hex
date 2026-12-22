@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::rune_ui::Ui;
 use crate::rune_ui::onboarding_kit;
+use rune::wgpu;
 
 /// The window's compositor: the UI, through the first run's GPU stage or
 /// the practice game's strike and burn while they show.

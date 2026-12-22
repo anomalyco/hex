@@ -217,6 +217,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var offerCopied: Boolean
         get() = prefs.getBoolean(OFFER_COPIED, false)
         set(value) { prefs.edit().putBoolean(OFFER_COPIED, value).apply() }
+    /** Labs › Keyboard › Clipboard keys: Copy, Paste and Clipboard icons beside the Hex key while the strip is idle
+     * ([ly.anoma.hex.keyboard.ClipboardKeys], #4353). Off by default. */
+    var clipboardKeys: Boolean
+        get() = prefs.getBoolean(CLIPBOARD_KEYS, false)
+        set(value) { prefs.edit().putBoolean(CLIPBOARD_KEYS, value).apply() }
     /** Labs › Keyboard › Password manager suggestions: Android's inline autofill suggestions in the
      * strip, off by default. Hex shows the service's own chips and never reads them. */
     var passwordManagerSuggestions: Boolean
@@ -252,8 +257,17 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var keyClickPercent: Int
         get() = KeyClick.clamp(prefs.getInt(KEY_CLICK_PERCENT, KeyClick.DEFAULT))
         set(value) { prefs.edit().putInt(KEY_CLICK_PERCENT, KeyClick.clamp(value)).apply() }
-    /** The percent the keys click at, or null for the phone's own level (the lab off). */
-    val clickPercent: Int? get() = if (keyClickVolume) keyClickPercent else null
+    /** Labs › Keyboard › Silent keys: the keys play no click at all, while haptics and dictation sounds stay (#4357).
+     * Off by default. */
+    var silentKeys: Boolean
+        get() = prefs.getBoolean(SILENT_KEYS, false)
+        set(value) { prefs.edit().putBoolean(SILENT_KEYS, value).apply() }
+    /** The percent the keys click at, [KeyClick.SILENT] for none (Silent keys), or null for the phone's own level. */
+    val clickPercent: Int? get() = when {
+        silentKeys -> KeyClick.SILENT
+        keyClickVolume -> keyClickPercent
+        else -> null
+    }
     /** Labs › Keyboard › Keypress vibration strength: typing taps at [keyVibrationPercent] of the vibrator's range
      * instead of its default tap, on phones with amplitude control (#3319). Off by default. */
     var keyVibration: Boolean
@@ -396,6 +410,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val PASSWORD_MANAGER_SUGGESTIONS = "passwordManagerSuggestions"
         const val CLIPBOARD_HISTORY = "clipboardHistory"
         const val OFFER_COPIED = "offerCopied"
+        const val CLIPBOARD_KEYS = "clipboardKeys"
         const val VOICE_ONLY = "voiceOnly"
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
         const val VOICE_BAR_FIRST = "voiceBarFirst"
@@ -410,6 +425,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val RECENT_LANGUAGES_FIRST = "recentLanguagesFirst"
         const val KEY_CLICK_VOLUME = "keyClickVolume"
         const val KEY_CLICK_PERCENT = "keyClickPercent"
+        const val SILENT_KEYS = "silentKeys"
         const val KEY_VIBRATION = "keyVibration"
         const val KEY_VIBRATION_PERCENT = "keyVibrationPercent"
         const val KEY_COLORS = "keyColors"

@@ -117,6 +117,9 @@ fn walkthrough(recover: bool) {
             .unwrap();
     }
     let h = History::new(store);
+    #[cfg(not(target_os = "macos"))]
+    let _ = recover;
+    #[cfg(target_os = "macos")]
     if recover {
         use crate::transcription::{Transcriber, WarmTranscriber, engine::TranscriptionEngine};
         let path = PathBuf::from(std::env::var_os("HEX_PROOF_MODEL").unwrap());
@@ -224,14 +227,19 @@ fn walkthrough(recover: bool) {
     ui.history.reload(false);
     ui.captures = captures::CapturesPane::fixture_empty();
     ui.captures.entries = entries;
-    let scope = Scope::new(&root, Some(7));
-    let picker = crate::paste::recent::snapshot(&h, Some(&scope), 8, now);
-    assert_eq!(picker.len(), 8);
-    assert_eq!(
-        picker.iter().find(|r| !r.cancelled).unwrap().preview,
-        "The label overlaps the chart."
-    );
-    assert!(!picker.iter().any(|row|row.preview=="Legacy annotation"||row.preview.contains("Scroll through")));
+    #[cfg(target_os = "macos")]
+    {
+        let scope = Scope::new(&root, Some(7));
+        let picker = crate::paste::recent::snapshot(&h, Some(&scope), 8, now);
+        assert_eq!(picker.len(), 8);
+        assert_eq!(
+            picker.iter().find(|r| !r.cancelled).unwrap().preview,
+            "The label overlaps the chart."
+        );
+        assert!(!picker.iter().any(
+            |row| row.preview == "Legacy annotation" || row.preview.contains("Scroll through")
+        ));
+    }
     let mut rt = open_runtime(ui);
     let dictations = 11 + usize::from(recover);
     let total = dictations + 4;

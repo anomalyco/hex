@@ -170,6 +170,7 @@ pub(crate) fn view(s: &DimState, cx: &mut Cx<DimState>) -> El {
             .trace_name("recording dim")
             .absolute(0.0, 0.0)
             .size(w, h)
+            .clip_soft(0.0)
             .opacity(if s.on { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
             .child(picker::dim(
@@ -178,6 +179,7 @@ pub(crate) fn view(s: &DimState, cx: &mut Cx<DimState>) -> El {
                 [x - dx, y - dy, tw, th],
                 false,
                 picker::unified::Look::Classic,
+                [w, h],
             )),
     )
 }

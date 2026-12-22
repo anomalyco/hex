@@ -37,7 +37,6 @@ pub enum CapsuleKeys {
     Popover,
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// How far an edit or caret move steps in the open search field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextStep {
@@ -46,7 +45,6 @@ pub enum TextStep {
     Line,
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// An editing key in the open search field (`CapsuleKeys::List`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EditKey {
@@ -59,8 +57,8 @@ pub enum EditKey {
     SelectAll,
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-/// A key the capsule gets from Hex's tap, or from the Windows keyboard hook.
+/// A key the capsule gets from Hex's tap, from the Windows keyboard hook, or
+/// on Wayland from its own surface while the search is open.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CapsuleKey {
     /// The capture shortcut: the picker records what it is on, and the
@@ -81,14 +79,17 @@ pub enum CapsuleKey {
         shift: bool,
     },
     /// Shift went down (true) or up while the list or suggestions show.
+    /// Only the macOS tap and Windows hook see Shift on its own.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Shift(bool),
     /// A mouse button went down anywhere, while the list is open. The click
-    /// still reaches the app under it.
+    /// still reaches the app under it. Linux's Wayland capsule closes its
+    /// search from an outside press instead.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Press,
 }
 
 impl CapsuleKey {
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     /// Whether holding this key in the open search list repeats its edit,
     /// navigation, or character entry rather than firing a one-shot action.
     pub fn repeats_in_search(&self) -> bool {

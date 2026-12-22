@@ -1,7 +1,7 @@
 //! The unified capture bar's opt-in timer toggle: visibility, local session
 //! state, width claim, and hiding the frozen preview while armed.
 
-use serde_json::Value;
+use rune::rune_json::Value;
 
 use super::unified::{Bar, BarAction, Purpose};
 use super::unified_tests::{a11y_nodes, runtime, sample_bar, unified_state};
@@ -98,7 +98,7 @@ fn timer_toggle_is_local_accessible_and_keeps_its_width() {
     assert!(
         before["children"]
             .as_array()
-            .is_none_or(std::vec::Vec::is_empty),
+            .is_none_or(|children| children.is_empty()),
         "the icon and duration are drawn, not announced twice: {before}"
     );
 

@@ -821,6 +821,12 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   tap of it stops the recording). With neither, Settings reports that the HUD
   is unavailable rather than presenting a normal focus-taking window as an
   overlay.
+- With layer-shell, Annotate's capsule takes the keyboard only while its
+  Send to search is open, so typing filters the sessions there. It gives the
+  keyboard back once the search closes (Esc, or a click outside the capsule,
+  which that click only closes), a session is sent, the desktop moves the
+  keyboard elsewhere, or the capsule hides. The capsule's other states, and
+  the capsule on X11 or XWayland, never take the keyboard.
 - Shortcuts come from the GlobalShortcuts portal or from your own keybindings
   for the `hex` commands ([Shortcuts](#shortcuts)). Hex reads no input devices
   and needs no `input` group membership or other device permission. If the

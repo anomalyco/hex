@@ -317,7 +317,7 @@ fn stop_hits_its_center_edges_and_corners_but_not_its_neighbors() {
 
 #[test]
 fn stop_is_one_named_action_for_keyboard_and_accessibility() {
-    use rune::accesskit::Action;
+    use rune::a11y::Action;
     for keyboard in [true, false] {
         let (mut rt, commands, _) = runtime(live_recording("keys"), false, true, RECORDING);
         assert!(!rt.accessibility_action("stop", Action::Click, None));

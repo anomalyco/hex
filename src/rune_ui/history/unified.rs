@@ -1,5 +1,7 @@
-//! Unified History: dictations and captures in one list. Row actions stay
-//! with their existing owners; paste receipts exist only on macOS.
+//! Unified History: dictations and captures in one list. On macOS it is
+//! always available; on Linux and Windows it sits behind Refined navigation.
+//! Row actions stay with their existing owners; paste receipts exist only on
+//! macOS.
 use super::*;
 #[cfg(target_os = "macos")]
 use crate::capture_host::paste_source::Id as Receipt;
@@ -152,6 +154,8 @@ fn capture_rows_cached(
     let mut receipts = BTreeMap::new();
     #[cfg(not(target_os = "macos"))]
     let receipts = ();
+    // Off macOS there is no capture library or ready receipts, so Annotate's
+    // bundles come straight from its folders.
     if s.library || (s.annotate && cfg!(not(target_os = "macos"))) {
         for a in annotations::in_folders(&s.roots, now) {
             bundles.insert(a.manifest_id.clone(), a);
@@ -244,7 +248,7 @@ pub(in crate::rune_ui) struct Pane {
 }
 impl Pane {
     /// The type filter the pane draws, for scenes and tests.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(any(not(test), not(target_os = "macos")), allow(dead_code))]
     pub(in crate::rune_ui) fn set_filter(&mut self, value: Filter) {
         self.filter = value;
     }
@@ -258,7 +262,7 @@ impl Pane {
 }
 
 pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
-    if !ui.history.unified.enabled
+    if !super::dispatch::should_poll(ui)
         || ui.pane != Destination::History
         || ui.labs_open
         || ui.captures.fixture
@@ -339,13 +343,13 @@ fn filter(ui: &mut Ui, value: Filter) {
 }
 
 /// Opens the whole History from the picker's Show all row.
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn show_all_history(ui: &mut Ui, tx: &mut Tx) {
     show_all(ui);
     super::super::show(ui, super::super::Destination::History, tx);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn show_all(ui: &mut Ui) {
     filter(ui, Filter::All);
     ui.history.search = TextEdit::default();
@@ -745,13 +749,7 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         };
         list = list.child(el.position_in_set(i + 1, n));
     }
-    let search = TextInput::new(&ui.history.search)
-        .placeholder(tr("Search history"))
-        .width(None)
-        .leading_icon(p.k.glyph.search)
-        .on_edit(|ui: &mut Ui| &mut ui.history.search)
-        .build(p.k)
-        .key("history-search");
+    let search = super::dispatch::search_field(ui, p);
     let rail = rail::filter_rail(ui, p, counts, tr("Filter"));
     let column = ld::list_column_with_rail(p, search, rail, "history-scroll", list);
     let picked = picked(ui, &all_rows);

@@ -431,6 +431,9 @@ pub fn preload() -> Result<()> {
                 if level.is_none() {
                     start_tone.retract();
                 }
+                if let Some(request) = request {
+                    start_tone.follow(request);
+                }
                 let tone = match request {
                     Some(Request::Audition(set, what)) => {
                         audition.play(&sounds, set, what, level, |cue, sound| {
@@ -444,12 +447,7 @@ pub fn preload() -> Result<()> {
                         None
                     }
                     _ if level.is_none() => continue,
-                    Some(Request::Play(tone, percent)) => {
-                        if tone == Tone::DictationStart {
-                            start_tone.cancel_pending();
-                        }
-                        Some((tone, percent))
-                    }
+                    Some(Request::Play(tone, percent)) => Some((tone, percent)),
                     Some(Request::ProvisionalStart) => {
                         start_tone.request(received_at);
                         // Opening during the chord grace keeps a cold device off
@@ -472,8 +470,8 @@ pub fn preload() -> Result<()> {
                         output.play(sound.clone().amplify(f32::from(percent) / 100.0), tone);
                     }
                 } else if timed_out && start_tone.is_due(Instant::now()) {
-                    // Only an empty queue reaches here, so a retraction sent while
-                    // the device opened always wins over the tone.
+                    // Only an empty queue reaches here, so a retraction or a later
+                    // cue sent while the device opened always wins over the tone.
                     let start = sounds.set(sound_set()).start.clone();
                     let (sound, retracted) = Retractable::new(start);
                     if output.play(sound, Tone::DictationStart) {
@@ -1092,6 +1090,22 @@ impl ProvisionalStart {
 
     fn cancel_pending(&mut self) {
         self.due = None;
+    }
+
+    /// Drops a pending tone once a cue that ends the current press is asked
+    /// for: a definitive start replaces it, and a stop, cancel, or audition
+    /// queued behind it must not be followed by the start tone it already
+    /// superseded. Done and error sounds belong to earlier jobs or unrelated
+    /// sources, and onboarding sounds play alongside a press, so all of them
+    /// leave its start tone to sound.
+    fn follow(&mut self, request: Request) {
+        if matches!(
+            request,
+            Request::Play(Tone::DictationStart | Tone::DictationStop | Tone::Cancel, _)
+                | Request::Audition(..)
+        ) {
+            self.cancel_pending();
+        }
     }
 
     fn retract(&mut self) {
@@ -1752,6 +1766,39 @@ mod tests {
         assert!(!start.is_due(now + CHORD_GRACE));
         start.cancel_pending();
         assert!(!start.is_due(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_later_cue_queued_behind_a_provisional_start_drops_it() {
+        let now = Instant::now();
+        for later in [
+            Request::Play(Tone::DictationStart, 100),
+            Request::Play(Tone::DictationStop, 100),
+            Request::Play(Tone::Cancel, 100),
+            Request::Audition(SoundSet::Classic, Audition::Dictation),
+        ] {
+            let mut start = ProvisionalStart::default();
+            start.request(now);
+            start.follow(later);
+            assert!(!start.is_due(now + CHORD_GRACE), "{later:?}");
+        }
+        // Housekeeping requests, done and error sounds (which belong to earlier
+        // jobs or unrelated sources), and sounds outside dictation, such as an
+        // onboarding sound during the practice game, leave it to sound.
+        for other in [
+            Request::Prepare,
+            Request::Refresh,
+            Request::StopAudition,
+            Request::Play(Tone::DictationDone, 100),
+            Request::Play(Tone::Error, 100),
+            Request::Play(Tone::Onboarding(OnboardingTone::Hexagon), 100),
+            Request::Play(Tone::Onboarding(OnboardingTone::ShortcutDown), 100),
+        ] {
+            let mut start = ProvisionalStart::default();
+            start.request(now);
+            start.follow(other);
+            assert!(start.is_due(now + CHORD_GRACE), "{other:?}");
+        }
     }
 
     #[test]

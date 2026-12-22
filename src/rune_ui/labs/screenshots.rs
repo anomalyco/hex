@@ -173,6 +173,10 @@ pub(in crate::rune_ui) fn corner_row(ui: &Ui, p: Paint) -> El {
     actions::corner(ui, p)
 }
 
+pub(in crate::rune_ui) fn stack_order_row(ui: &Ui, p: Paint) -> El {
+    actions::stack_order(ui, p)
+}
+
 pub(in crate::rune_ui) fn auto_close_row(ui: &Ui, p: Paint) -> El {
     auto_close(ui, p)
 }
@@ -473,6 +477,7 @@ fn still_settings_are_on_the_capture_pane_and_write_their_choices() {
         "matrix-still-1x",
         "screenshot-folder",
         "screenshot-corner",
+        "screenshot-stack-order",
         "screenshot-auto-close",
         "screenshot-confirm-delete",
     ] {
@@ -525,6 +530,7 @@ fn still_settings_are_on_the_capture_pane_and_write_their_choices() {
 fn screenshot_after_capture_matrix_hides_its_footer_rows_and_keeps_one_action() {
     let mut rt = screenshots_pane_runtime();
     assert!(rt.find("screenshot-folder").is_some());
+    assert!(rt.find("screenshot-stack-order").is_some());
     assert!(rt.find("screenshot-auto-close").is_some());
     assert!(rt.find("screenshot-confirm-delete").is_some());
 
@@ -537,6 +543,7 @@ fn screenshot_after_capture_matrix_hides_its_footer_rows_and_keeps_one_action() 
     assert!(rt.find("screenshot-auto-close").is_none());
     assert!(rt.find("screenshot-confirm-delete").is_none());
     assert!(rt.find("screenshot-corner").is_none());
+    assert!(rt.find("screenshot-stack-order").is_none());
     assert!(rt.find("screenshot-folder").is_some());
 
     tap(&mut rt, "matrix-still-save");
@@ -729,7 +736,9 @@ fn capture_area_is_optional_and_independent_of_the_toolbar() {
 
 #[test]
 fn screenshot_outputs_and_picker_preferences_are_independent() {
-    use crate::app_settings::{ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar};
+    use crate::app_settings::{
+        ScreenshotCorner, ScreenshotDestination, ScreenshotStackOrder, ScreenshotToolbar,
+    };
     let mut rt = screenshots_pane_runtime();
     rt.update(|ui, _| {
         ui.settings.screenshots.record_save_file = false;
@@ -762,10 +771,16 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
         "screenshot-corner-control",
         ScreenshotCorner::TopRight.id(),
     );
+    pick(
+        &mut rt,
+        "screenshot-stack-order-control",
+        ScreenshotStackOrder::OldestFirst.id(),
+    );
     let s = &rt.state.settings.screenshots;
     assert!(s.cursor_info && s.hide_desktop_icons);
     assert_eq!(s.toolbar_position, ScreenshotToolbar::None);
     assert_eq!(s.stack_corner, ScreenshotCorner::TopRight);
+    assert_eq!(s.stack_order, ScreenshotStackOrder::OldestFirst);
     tap(&mut rt, "matrix-still-save");
     assert!(rt.find("screenshot-folder").is_none());
     tap(&mut rt, "matrix-still-copy");
@@ -776,6 +791,7 @@ fn screenshot_outputs_and_picker_preferences_are_independent() {
     tap(&mut rt, "matrix-still-quick-access");
     assert!(rt.find("output-error").is_none());
     assert!(rt.find("screenshot-corner").is_none());
+    assert!(rt.find("screenshot-stack-order").is_none());
     assert_eq!(
         rt.state.settings.screenshots.destination,
         ScreenshotDestination::Pin

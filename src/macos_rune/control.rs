@@ -174,6 +174,9 @@ impl Pump {
             ControlCommand::Screenshot { pick } => screenshot(pick, reply),
             ControlCommand::MeetingRecord { title } => self.meeting(false, title, None, reply),
             ControlCommand::MeetingStop { id } => self.meeting(true, None, id.as_deref(), reply),
+            ControlCommand::MeetingMicrophone { muted, id } => {
+                Some(self.meeting_microphone(muted, id.as_deref()))
+            }
             ControlCommand::MeetingDelete { id } => {
                 Some(control::meeting_deleted(crate::meeting::delete(&id)))
             }
@@ -430,6 +433,29 @@ impl Pump {
             deadline: Instant::now() + CONFIRM_WAIT,
         });
         None
+    }
+
+    /// `hex meetings mute|unmute` (Labs › Mute the microphone while
+    /// recording): flips the switch here, as the recording capsule does, so
+    /// `hex status` reads it at once, then hands the recorder the same request.
+    fn meeting_microphone(&mut self, muted: bool, expected_id: Option<&str>) -> ControlReply {
+        let (request, answer) = match control::meetings::plan_mute(
+            &self.meeting_state,
+            control::meetings::MuteGates::current(),
+            muted,
+            expected_id,
+        ) {
+            Ok(planned) => planned,
+            Err(reply) => return reply,
+        };
+        let before = crate::meeting::microphone_muted();
+        crate::meeting::set_microphone_muted(muted);
+        if let Err(error) = self.runtime.meeting(request) {
+            crate::meeting::set_microphone_muted(before);
+            return ControlReply::error("unavailable", error);
+        }
+        self.meeting_dirty = true;
+        answer
     }
 
     /// `hex meetings import` (Labs › Import audio from the command line):

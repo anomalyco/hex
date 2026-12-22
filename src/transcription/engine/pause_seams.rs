@@ -10,6 +10,8 @@
 //! dictation no longer decodes the whole clip again (#3719). A window whose
 //! new text still ends in a question mark while a piece follows stopped
 //! mid-question too, so it grows by the next piece and decodes again (#3890).
+//! A chunk the detector heard speech in that decoded empty is decoded again
+//! the same way, with the piece on either side of it (#4364).
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -48,6 +50,32 @@ pub(super) fn seam_windows(texts: &[String], tail_follows: bool) -> Vec<Range<us
         index = last + 1;
     }
     windows
+}
+
+/// The windows to decode again at release, in order and without overlap:
+/// each question-mark seam ([`seam_windows`]) and each gap, a chunk the
+/// detector heard speech in that decoded empty, with the piece on either side
+/// of it (the tail counts when `tail_follows`). Decoding only that stretch
+/// recovers the gap's words without decoding the whole clip again (#4364).
+pub(super) fn redecode_windows(prefix: &Prefix, tail_follows: bool) -> Vec<Range<usize>> {
+    let pieces = prefix.texts.len() + usize::from(tail_follows);
+    let gaps = prefix
+        .gaps
+        .iter()
+        .map(|&gap| gap.saturating_sub(1)..(gap + 2).min(pieces));
+    let mut windows: Vec<Range<usize>> = seam_windows(&prefix.texts, tail_follows)
+        .into_iter()
+        .chain(gaps)
+        .collect();
+    windows.sort_by_key(|window| window.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(windows.len());
+    for window in windows {
+        match merged.last_mut() {
+            Some(last) if window.start < last.end => last.end = last.end.max(window.end),
+            _ => merged.push(window),
+        }
+    }
+    merged
 }
 
 /// Grows `window` by the piece after it, merging the next queued window when
@@ -248,6 +276,47 @@ mod tests {
         let mut queued = VecDeque::from([2..4]);
         assert_eq!(regrow(&(0..2), "Two? Three?", 5, &mut queued), Some(0..4));
         assert!(queued.is_empty());
+    }
+
+    fn prefix(texts: &[&str], gaps: &[usize]) -> Prefix {
+        Prefix {
+            texts: pieces(texts),
+            languages: Vec::new(),
+            spans: Vec::new(),
+            gaps: gaps.to_vec(),
+            selection: None,
+        }
+    }
+
+    /// Regression (#4364): one chunk that decoded empty made release decode
+    /// the whole clip, which ran a long dictation out of GPU memory. Only the
+    /// gap and the pieces beside it decode again; every other chunk stays.
+    #[test]
+    // Single ranges are the windows under test.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_gap_decodes_again_with_only_its_neighbours() {
+        let words = ["One.", "Two.", "", "Four.", "Five.", "Six."];
+        assert_eq!(redecode_windows(&prefix(&words, &[2]), true), [1..4]);
+        // A gap first or last takes only the neighbour it has, or the tail.
+        assert_eq!(
+            redecode_windows(&prefix(&["", "Two."], &[0]), false),
+            [0..2]
+        );
+        assert_eq!(redecode_windows(&prefix(&["One.", ""], &[1]), true), [0..3]);
+        assert_eq!(
+            redecode_windows(&prefix(&["One.", ""], &[1]), false),
+            [0..2]
+        );
+        // Adjacent gaps, and a gap beside a question's seam, merge.
+        let both = ["One.", "", "", "Four.", "Five?", "Six.", "", "Eight."];
+        assert_eq!(
+            redecode_windows(&prefix(&both, &[1, 2, 6]), false),
+            [0..4, 4..8]
+        );
+        let asks = ["One?", "", "Three.", "Four.", "Five."];
+        assert_eq!(redecode_windows(&prefix(&asks, &[1]), false), [0..3]);
+        // Without a gap or a question nothing decodes again.
+        assert!(redecode_windows(&prefix(&["One.", "Two."], &[]), true).is_empty());
     }
 
     /// Regression: a seam re-decode that returned nothing once cleared the

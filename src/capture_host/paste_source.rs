@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -36,12 +37,14 @@ pub(crate) struct Id {
 }
 
 impl Id {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn bundle(&self) -> &Path {
         &self.dir
     }
 
     /// An identity for the window's fixture scenes. It names no folder, so
     /// it resolves to nothing.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn fixture(ready_at: u64) -> Self {
         Self {
             dir: PathBuf::new(),
@@ -66,8 +69,21 @@ fn compute_binding(
     let dir_bytes = canonical_dir.as_os_str().as_encoded_bytes();
     h.update((dir_bytes.len() as u64).to_le_bytes());
     h.update(dir_bytes);
-    h.update(meta.dev().to_le_bytes());
-    h.update(meta.ino().to_le_bytes());
+    #[cfg(unix)]
+    {
+        h.update(meta.dev().to_le_bytes());
+        h.update(meta.ino().to_le_bytes());
+    }
+    #[cfg(not(unix))]
+    {
+        h.update(meta.len().to_le_bytes());
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        h.update(modified.to_le_bytes());
+    }
     h.update(generation);
     h.update(ready_at.to_le_bytes());
     let id_bytes = bundle.id.as_bytes();
@@ -114,6 +130,7 @@ fn legacy_summary_matches(dir: &Path, canonical_dir: &Path) -> bool {
 /// A receipt belongs to the bundle (so deletion needs no index cleanup).
 /// It binds identity, original package inode/path, and completion time.
 /// Never rewrite an existing receipt.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn mark_ready(dir: &Path, ready_at: u64) -> io::Result<()> {
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
@@ -130,12 +147,11 @@ pub(crate) fn mark_ready(dir: &Path, ready_at: u64) -> io::Result<()> {
         generation,
         binding: Some(binding),
     })?;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join(READY))?
-        .write_all(&stamp)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(dir.join(READY))?.write_all(&stamp)?;
     if let Some(parent) = canonical.parent() {
         CACHE
             .lock()
@@ -159,6 +175,7 @@ struct FileStamp {
 }
 
 impl FileStamp {
+    #[cfg(unix)]
     fn from_meta(meta: &fs::Metadata) -> Self {
         Self {
             dev: meta.dev(),
@@ -166,6 +183,26 @@ impl FileStamp {
             len: meta.len(),
             mtime: (meta.mtime(), meta.mtime_nsec()),
             ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        let stamp = |time: io::Result<std::time::SystemTime>| {
+            let elapsed = time
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            match elapsed {
+                Some(elapsed) => (elapsed.as_secs() as i64, i64::from(elapsed.subsec_nanos())),
+                None => (0, 0),
+            }
+        };
+        Self {
+            dev: 0,
+            ino: 0,
+            len: meta.len(),
+            mtime: stamp(meta.modified()),
+            ctime: stamp(meta.created()),
         }
     }
 }
@@ -316,11 +353,15 @@ fn scan_root(raw_root: &Path, canonical_root: &Path) -> Vec<StampedEntry> {
 pub(crate) fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
     // Refuse links and devices. O_NONBLOCK also refuses to hang on a FIFO
     // substituted between discovery and open.
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+    #[cfg(not(unix))]
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > max {
         return None;
@@ -330,6 +371,7 @@ pub(crate) fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Roots<'a> {
     #[cfg(test)]
     One(&'a Path),
@@ -350,6 +392,7 @@ impl<'a> Scope<'a> {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn in_roots(roots: &'a [PathBuf], days: Option<u32>) -> Self {
         Self {
             roots: Roots::Many(roots),
@@ -444,6 +487,7 @@ impl<'a> Scope<'a> {
     /// The picture the picker's preview shows for `bundle` in `dir`: its
     /// first keyframe, else its contact sheet. Only a plain relative name
     /// inside the bundle is followed, as `resolve` follows no other.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn picture(dir: &Path, bundle: &ScrawlBundle) -> Option<PathBuf> {
         let inside = |name: &str| {
             let path = Path::new(name);
@@ -461,6 +505,7 @@ impl<'a> Scope<'a> {
             .or_else(|| inside(&bundle.contact_sheet))
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn resolve(&self, id: &Id, now: u64) -> Option<(PathBuf, ScrawlBundle)> {
         let allowed: HashSet<PathBuf> =
             self.canonical_roots().into_iter().map(|(_, c)| c).collect();

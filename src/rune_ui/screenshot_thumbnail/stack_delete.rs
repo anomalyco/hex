@@ -25,6 +25,7 @@ impl Cards {
             return;
         }
         self.hover(None);
+        self.swipe.clear_card(id);
         if self.confirm_delete {
             self.deletion = Some(Deletion {
                 id,

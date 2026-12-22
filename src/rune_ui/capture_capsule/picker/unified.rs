@@ -4,12 +4,14 @@
 
 use std::time::Duration;
 
-use rune::{El, Spring, TextStyle, el};
+use rune::{El, Shadow, Spring, TextStyle, el};
 
 use super::super::{flow::Mode, surface};
-use super::reticle::{POINTER_DISC, RETICLE, reticle, window_pointer};
+use super::reticle::{POINTER_DISC, RETICLE, ocr_tag, reticle, window_pointer};
 use super::unified_bar::bar;
-use super::{BADGE_H, BADGE_PX, DimStyle, FADE, Kind, POINTER_GAP, PickerState, WINDOW_RADIUS};
+use super::{
+    AREA_RING, BADGE_H, BADGE_PX, DimStyle, FADE, Kind, POINTER_GAP, PickerState, WINDOW_RADIUS,
+};
 use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality, ScreenshotSettings};
 use crate::desktop::i18n::tr;
 use crate::desktop::overlay_dock::Claim;
@@ -226,12 +228,16 @@ impl Bar {
 }
 
 pub(super) const MOVE: Spring = Spring::new(0.065, 0.0);
-const VEIL_AREA: f32 = 0.18;
+const VEIL_AREA: f32 = 0.24;
 const VEIL_WINDOW: f32 = 0.07;
 const VEIL_MIN: f32 = 4.0;
 const TICK: f32 = 6.0;
 pub(super) const TICK_MIN_SIDE: f32 = 24.0;
-const AREA_RING: f32 = 1.0;
+const AREA_RING_ALPHA: f32 = 0.98;
+const AREA_EDGE_ALPHA: f32 = 0.52;
+const AREA_SHADOW_OFFSET_Y: f32 = 1.0;
+const AREA_SHADOW_BLUR: f32 = 4.0;
+const AREA_SHADOW_ALPHA: f32 = 0.35;
 const WINDOW_RING: f32 = 1.0;
 const SCREEN_RING: f32 = 1.5;
 pub(super) const READOUT_H: f32 = 18.0;
@@ -617,10 +623,10 @@ pub(super) fn dim_style(p: Paint, kind: Kind, tw: f32, th: f32, tinted: bool) ->
             veil,
             radius: 0.0,
             ring: AREA_RING,
-            ring_color: k.alpha(k.c.white, 0.96),
-            edge: p.hair,
+            ring_color: k.alpha(k.c.white, AREA_RING_ALPHA),
+            edge: AREA_RING,
             edge_radius: 0.0,
-            edge_color: k.alpha(k.c.black, 0.34),
+            edge_color: k.alpha(k.c.black, AREA_EDGE_ALPHA),
             tint: k.alpha(k.c.white, 0.0),
         },
         Kind::Window => DimStyle {
@@ -646,14 +652,20 @@ pub(super) fn dim_style(p: Paint, kind: Kind, tw: f32, th: f32, tinted: bool) ->
     }
 }
 
+/// Corner tick `(stroke, outset)` in points: 1.5 pt at 2x / 1 pt at 1x, with
+/// the dark twin's inner edge flush against `AREA_RING` (3 pt out at any scale).
+fn tick_metrics(pad: f32) -> (f32, f32) {
+    let stroke = 2.0 - pad;
+    (stroke, AREA_RING + stroke + pad)
+}
+
 /// Four outside corner ticks (`TICK × TICK`) over one-pixel larger dark twins.
 pub(super) fn add_ticks(mut target: El, p: Paint, tw: f32, th: f32) -> El {
     let k = p.k;
-    let light = k.alpha(k.c.white, 0.96);
-    let dark = k.alpha(k.c.black, 0.34);
+    let light = k.alpha(k.c.white, AREA_RING_ALPHA);
+    let dark = k.alpha(k.c.black, AREA_EDGE_ALPHA);
     let pad = p.hair;
-    // 1.5 pt strokes 2.5 pt out on Retina; whole pixels (1 and 3) on a 1x display.
-    let (stroke, outset) = (2.0 - pad, 2.0 + pad);
+    let (stroke, outset) = tick_metrics(pad);
     // `border_sides` order is `[top, right, bottom, left]`.
     let corners = [
         (-outset, -outset, [true, false, false, true]),
@@ -683,6 +695,25 @@ pub(super) fn add_ticks(mut target: El, p: Paint, tw: f32, th: f32) -> El {
     target
 }
 
+/// The selected area's outer shadow behind `dim`; `shadow_outside` keeps the
+/// unfilled selection cutout clear.
+pub(super) fn area_shadow(p: Paint, [sx, sy, sw, sh]: [f32; 4]) -> El {
+    el().key("area-shadow")
+        .trace_name("area-shadow")
+        .absolute(sx - AREA_RING, sy - AREA_RING)
+        .size(sw + 2.0 * AREA_RING, sh + 2.0 * AREA_RING)
+        .shadow_outside()
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: AREA_SHADOW_OFFSET_Y,
+            blur: AREA_SHADOW_BLUR,
+            spread: 0.0,
+            color: p.k.alpha(p.k.c.black, AREA_SHADOW_ALPHA),
+            inset: false,
+        })
+        .a11y_hidden()
+}
+
 /// Completes the unified picker view: badge, reticle or compact pointer, and bar.
 pub(super) fn finish_view(
     root: El,
@@ -694,11 +725,13 @@ pub(super) fn finish_view(
     reduced: bool,
 ) -> El {
     let mode = s.aim.as_ref().map(|aim| aim.mode);
+    let area = mode == Some(Mode::Area);
     let dragging = s.aim.as_ref().is_some_and(|aim| aim.drag.is_some());
     let options = s.options_open();
     let over_bar = s.bar_visible() && (bar_state.over || s.unified_menu_open() || options);
-    let pointer = if mode == Some(Mode::Area) {
-        reticle(p, bar_state.shown_purpose(), s.reticle_flip)
+    let purpose = bar_state.shown_purpose();
+    let pointer = if area {
+        reticle(p, purpose, s.reticle_flip)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !dragging && !over_bar {
                 1.0
@@ -707,7 +740,7 @@ pub(super) fn finish_view(
             })
             .opacity_motion(FADE)
     } else {
-        window_pointer(p, bar_state.shown_purpose())
+        window_pointer(p, purpose)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
@@ -724,7 +757,15 @@ pub(super) fn finish_view(
             badge
         })
     };
-    let root = root.child(layer).child(pointer);
+    let mut root = root.child(layer).child(pointer);
+    if purpose == Purpose::Text {
+        root = root.child(
+            ocr_tag(p, area, s.reticle_flip)
+                .live_offset(&s.camera)
+                .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
+                .opacity_motion(FADE),
+        );
+    }
     if !bar_state.has_toolbar() {
         return root;
     }
@@ -737,4 +778,91 @@ pub(super) fn finish_view(
             .child(super::unified_options::popover(gp, s, bar_state));
     }
     root.child(bar(gp, s, bar_state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_selection_uses_upgraded_dual_stroke_and_veil() {
+        for dark in [false, true] {
+            let p = Paint::new(dark, 2.0);
+            let k = p.k;
+            let area = dim_style(p, Kind::Area, 200.0, 120.0, false);
+            assert_eq!(area.veil, 0.24);
+            assert_eq!(area.ring, 1.0);
+            assert_eq!(area.ring_color, k.alpha(k.c.white, 0.98));
+            assert_eq!(area.edge, 1.0);
+            assert_eq!(area.edge_color, k.alpha(k.c.black, 0.52));
+
+            let window = dim_style(p, Kind::Window, 200.0, 120.0, false);
+            assert_eq!(window.veil, VEIL_WINDOW);
+            assert_eq!(window.ring_color, k.alpha(k.c.border_focus, 0.98));
+            assert_eq!(window.edge, 0.0);
+
+            let screen = dim_style(p, Kind::Screen, 200.0, 120.0, false);
+            assert_eq!(screen.veil, 0.0);
+            assert_eq!(screen.ring_color, k.c.border_focus);
+        }
+    }
+
+    #[test]
+    fn area_tick_dark_twin_clears_outer_edge_without_overlap() {
+        for scale in [1.0_f32, 2.0, 3.0] {
+            let pad = 1.0 / scale;
+            let (stroke, outset) = tick_metrics(pad);
+            let dark_inner = -(outset + pad) + (stroke + 2.0 * pad);
+            assert!((dark_inner + AREA_RING).abs() < 1e-5, "scale={scale}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn area_shadow_punches_interior_hole_around_outer_edge() {
+        use super::super::tests as classic;
+        use super::super::unified_tests::{runtime, sample_bar, unified_state};
+
+        let idle = runtime(
+            unified_state(
+                classic::aim(Mode::Area, [300.0, 220.0]),
+                sample_bar(Purpose::Shot, false),
+            ),
+            true,
+        );
+        assert!(idle.presented("area-shadow").is_none());
+
+        let mut aim = classic::aim(Mode::Area, [300.0, 220.0]);
+        aim.drag = Some([100.0, 120.0]);
+        let mut state = unified_state(aim, sample_bar(Purpose::Shot, false));
+        state.backdrop = false;
+        let rt = runtime(state, true);
+        assert_eq!(
+            rt.presented("area-shadow").map(|(r, _)| r),
+            Some([99.0, 119.0, 202.0, 102.0])
+        );
+        let order: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let shadow_at = order
+            .iter()
+            .position(|k| k == "area-shadow")
+            .expect("area-shadow element");
+        let dim_at = order.iter().position(|k| k == "dim").expect("dim element");
+        assert!(
+            shadow_at < dim_at,
+            "area-shadow must paint before dim: {order:?}"
+        );
+        assert!(
+            !rt.core().tree.has_paint_order,
+            "area-shadow must keep Rune's tree-order paint fast path"
+        );
+        let shadow = rt.instances.iter().find(|i| {
+            i.params[1] == rune::render::KIND_SHADOW
+                && i.uv == [0.0, -2.0, 404.0, 204.0]
+                && i.params[2] == 4.0
+        });
+        assert!(
+            shadow.is_some(),
+            "expected cutout-hole outer shadow matching the 1 pt edge frame"
+        );
+    }
 }

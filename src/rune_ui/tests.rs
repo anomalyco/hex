@@ -3304,7 +3304,7 @@ fn a_model_without_the_saved_language_falls_back_to_its_own_visibly() {
 fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
     let mut rt = runtime("mac-settings", true, GOLDEN_SIZE);
     let lang_rect = element(&rt, "transcription-language").rect;
-    let model_rect = element(&rt, "transcription").rect;
+    let model_rect = element(&rt, "transcription/card/transcription").rect;
     assert!(
         lang_rect[1] < model_rect[1],
         "Language {lang_rect:?} sits above Speech model {model_rect:?}"
@@ -4706,6 +4706,7 @@ mod meeting_again;
 mod my_languages;
 mod onboarding_check;
 mod panes;
+mod refined_nav;
 mod settings_window;
 
 /// Rune hands focus back to a menu's trigger when it closes. A key the

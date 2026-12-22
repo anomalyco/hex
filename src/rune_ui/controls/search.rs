@@ -1,9 +1,6 @@
 //! Borderless filled search field (`30 pt`, `radius.lg`) shared by pane headers
 //! and list columns.
 
-// Used in PR 4 behind RefinedNavigation.
-#![allow(dead_code)]
-
 use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, row};
@@ -18,7 +15,6 @@ pub(in crate::rune_ui) const SEARCH_HEIGHT: f32 = 30.0;
 
 type EditFn = fn(&mut Ui) -> &mut TextEdit;
 type Hook = Rc<dyn Fn(&mut Ui, &mut Tx)>;
-type EscapeHook = Rc<dyn Fn(&mut Ui, &mut Tx) -> bool>;
 
 /// Builder for a `30 pt`, `radius.lg` borderless filled search field.
 ///
@@ -35,7 +31,6 @@ pub(in crate::rune_ui) struct FilledSearch<'a> {
     edit: EditFn,
     on_change: Option<Hook>,
     on_clear: Option<Hook>,
-    on_escape: Option<EscapeHook>,
 }
 
 impl<'a> FilledSearch<'a> {
@@ -55,7 +50,6 @@ impl<'a> FilledSearch<'a> {
             edit,
             on_change: None,
             on_clear: None,
-            on_escape: None,
         }
     }
 
@@ -91,16 +85,6 @@ impl<'a> FilledSearch<'a> {
         self
     }
 
-    /// Replaces the default Escape behavior when not composing; return `true`
-    /// to consume the key event.
-    pub(in crate::rune_ui) fn on_escape(
-        mut self,
-        f: impl Fn(&mut Ui, &mut Tx) -> bool + 'static,
-    ) -> Self {
-        self.on_escape = Some(Rc::new(f));
-        self
-    }
-
     pub(in crate::rune_ui) fn build(self, p: Paint) -> El {
         let edit = self.edit;
         let clear: Hook = match (self.on_clear, self.on_change.clone()) {
@@ -115,7 +99,6 @@ impl<'a> FilledSearch<'a> {
             }),
         };
         let escape_clear = Rc::clone(&clear);
-        let on_escape = self.on_escape;
 
         let mut input = TextInput::new(self.state)
             .plain()
@@ -127,9 +110,6 @@ impl<'a> FilledSearch<'a> {
             .on_key(move |ui: &mut Ui, e: &KeyEvent, tx: &mut Tx| {
                 if e.key != Key::Escape || edit(ui).is_composing() {
                     return false;
-                }
-                if let Some(escape) = &on_escape {
-                    return escape(ui, tx);
                 }
                 if edit(ui).text.is_empty() {
                     edit(ui).focused = false;

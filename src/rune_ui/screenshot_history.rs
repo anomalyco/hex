@@ -54,6 +54,7 @@ pub(super) const TRAFFIC_LIGHTS: (f32, f32) =
 struct Panel {
     epoch: u64,
     open: bool,
+    refined: bool,
     pending_close: u64,
     size: (f32, f32),
     listing: Listing,
@@ -136,7 +137,7 @@ fn on_window_geometry(s: &mut Panel, geometry: WindowGeometry, _: &mut Tx) -> bo
 
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     let spec = AppSpec {
-        title: tr("Capture history"),
+        title: tr("Capture history").into(),
         size: SIZE,
         min_size: Some(window::MIN_SIZE),
         init: Panel::default,
@@ -255,6 +256,8 @@ pub(crate) fn toggle() {
             .map_or([0., 0., 800., 600.], |i| displays[i].visible);
         let (position, size) = frame(visible);
         s.size = size;
+        s.refined =
+            crate::labs::refined_navigation(&crate::app_settings::AppSettings::saved_labs());
         s.open = true;
         OPEN.store(true, Ordering::Release);
         s.actions = worker(handle, s.epoch);

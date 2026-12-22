@@ -60,19 +60,6 @@ strip = true
 transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-# The crates Rune patches in its own workspace (Rune's README, "Depending on
-# Rune"): a dependency's `[patch]` never reaches the workspace that depends on
-# it, and without these Hex builds against stock winit, sctk-adwaita,
-# parley_engine, wgpu-hal, and naga. Patch winit and sctk-adwaita together
-# (Rune's winit calls the vendored frame's `AdwaitaFrame::content_corner_radius`).
-# Rune's AccessKit adapters and tiny-skia-path are path dependencies inside the
-# Rune checkout and need no patch. Bump the rev with the rune pin below.
-winit = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-naga = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 clap_complete = { version = "4.6.11", default-features = false }
@@ -168,7 +155,7 @@ rmcp = { version = "3.5.1", default-features = false, features = ["server", "mac
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "io-std"] }
 anyhow = "1.0.104"
 # The capture capsule's motion-lint trace.
-rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512" }
 scrawl-capture = { path = "crates/capture", default-features = false }
 pollster = "1.0.1"
 # Screenshot PNGs and the screenshot editor's export.
@@ -179,16 +166,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # Bounded, pure-Rust JPEG encoding for local window captures.
 jpeg-encoder = "0.6"
 # The local API's `/profile/vitals`; it reports nothing off macOS.
-procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512" }
 # Explicit Rune features: omit `embedded-fonts` (Hex supplies `rune_theme_opencode::FONTS`,
 # saving ~1.25 MB), `pdf-preview`, `hunspell`, and `web-video`.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "media", "macos-media", "metal-backend", "native-file-dialog", "macos-background-cursor", "png", "svg", "wayland-csd-frame", "wayland-csd-title", "x11"] }
-rune-knobs = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", optional = true, features = ["panel"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512", default-features = false, features = ["accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "full-runtime", "gif", "headless", "icc", "ico", "icons", "jpeg", "json", "layer-effects", "macos-background-cursor", "macos-media", "macos-standard-menus", "media", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "partial-damage", "png", "retained-paint", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "webp", "windows-media", "x11"] }
+rune-knobs = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512", optional = true, features = ["panel"] }
 # Hex renders no Markdown or syntax-highlighted code blocks, so omit `syntax` (`rune-highlights`).
-rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
-# The welcome hero's own GPU pass (`rune_ui::hero`); Rune's version.
-wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512", default-features = false, features = ["studio"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "e63ebe867d439027cacc81372c9931802c8ef512" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }

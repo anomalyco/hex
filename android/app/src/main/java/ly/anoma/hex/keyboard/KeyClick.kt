@@ -7,8 +7,11 @@ import kotlin.math.pow
 
 /** The key click each key plays as it goes down. With Labs › Keyboard › Key click volume off ([percent] null) it is
  * Android's own level-less click, which itself follows Touch sounds. On, it is played at [scalar]'s level; Android's
- * volume overload doesn't check Touch sounds, so Hex checks it here first. The system volume still scales both. */
+ * volume overload doesn't check Touch sounds, so Hex checks it here first. The system volume still scales both.
+ * Labs › Keyboard › Silent keys ([SILENT]) plays nothing at all (#4357). */
 internal object KeyClick {
+    /** The percent that stands for Labs › Keyboard › Silent keys: no click, whatever Touch sounds or the volume say. */
+    const val SILENT = 0
     const val MIN = 5
     const val MAX = 100
     const val STEP = 5
@@ -21,7 +24,11 @@ internal object KeyClick {
     /** The raw amplitude scalar [AudioManager.playSoundEffect] takes for [percent]: 1 at 100%, 3 dB less per 10%. */
     fun scalar(percent: Int): Float = 10f.pow((clamp(percent) - MAX) / 10f * DB_PER_TEN / 20f)
 
+    /** Whether a key plays any click at [percent]: everything but [SILENT]. */
+    fun audible(percent: Int?) = percent != SILENT
+
     fun play(context: Context, sound: Int, percent: Int?) {
+        if (!audible(percent)) return
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         if (percent == null) { audio.playSoundEffect(sound); return }
         if (touchSounds(context)) audio.playSoundEffect(sound, scalar(percent))

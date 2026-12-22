@@ -73,6 +73,9 @@ struct FullKeyboardSettings {
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
     /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
     static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
+    /// Simulator scenes pass `--experiment-live-words` for Settings › Labs › Words fix
+    /// themselves as you type.
+    static let liveWordsLaunchArgument = "--experiment-live-words"
     /// Simulator scenes pass `--experiment-period-punctuation` for Settings › Labs ›
     /// Punctuation on the period key.
     static let periodPunctuationLaunchArgument = "--experiment-period-punctuation"
@@ -125,6 +128,7 @@ struct FullKeyboardSettings {
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
+        static let liveWords = "experiments.liveWords"
         static let periodPunctuation = "experiments.periodPunctuation"
         static let emojiFavourites = "experiments.emojiFavourites"
         static let holdSpaceDictates = "experiments.holdSpaceDictates"
@@ -456,6 +460,15 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
     }
 
+    /// Settings › Labs › Words fix themselves as you type: the word being typed is read again
+    /// as a whole after every letter, so a slip corrects itself before space
+    /// (`FullKeyboardEngine+LiveWords`). Off by default; it reads taps with Spatial autocorrect's
+    /// model, so it does nothing without it. Stored as `experiments.liveWords`.
+    var liveWords: Bool {
+        get { defaults?.bool(forKey: Key.liveWords) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.liveWords) }
+    }
+
     /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
     /// letters page offers `?` and `!` beside its own and `…`, as SwiftKey's does, where
     /// Android's period already holds both. Off, it offers `.` and `…` as before. Stored as
@@ -581,6 +594,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.noCommaKeyLaunchArgument) {
             noCommaKey = true
+        }
+        if arguments.contains(Self.liveWordsLaunchArgument) {
+            liveWords = true
         }
         if arguments.contains(Self.periodPunctuationLaunchArgument) {
             periodPunctuation = true

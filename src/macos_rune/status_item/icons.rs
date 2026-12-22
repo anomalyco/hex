@@ -37,7 +37,6 @@ pub(super) enum MenuIcon {
     StopScreenRecording,
     RestoreCapture,
     ScreenshotHistory,
-    OpenFolder,
 }
 
 impl MenuIcon {
@@ -68,7 +67,6 @@ impl MenuIcon {
             Self::StopScreenRecording => "stop.circle.fill",
             Self::RestoreCapture => "arrow.uturn.backward.square",
             Self::ScreenshotHistory => "clock.arrow.circlepath",
-            Self::OpenFolder => "folder",
         }
     }
 }
@@ -113,7 +111,7 @@ pub(super) fn apply_recording_tint(button: &NSStatusBarButton, red: bool) {
 mod tests {
     use super::*;
 
-    const EVERY_ICON: [MenuIcon; 25] = [
+    const EVERY_ICON: [MenuIcon; 24] = [
         MenuIcon::RecordMeeting,
         MenuIcon::StopMeeting,
         MenuIcon::MuteMicrophone,
@@ -138,7 +136,6 @@ mod tests {
         MenuIcon::StopScreenRecording,
         MenuIcon::RestoreCapture,
         MenuIcon::ScreenshotHistory,
-        MenuIcon::OpenFolder,
     ];
 
     #[test]

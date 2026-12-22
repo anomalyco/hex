@@ -39,7 +39,7 @@
 ## Docs
 
 - [Transforms](https://anoma.ly/hex/docs/transforms.md): JavaScript and TypeScript in `~/.config/hex/hex.config.ts` that rewrites dictated text before it is pasted
-- [Managed settings](https://anoma.ly/hex/docs/admin.md): macOS configuration-profile keys that turn Meetings, Annotate, OpenCode processing, transforms, Labs, and updates off
+- [Managed settings](https://anoma.ly/hex/docs/admin.md): macOS configuration-profile keys and Windows HKLM policy values that turn Meetings, Annotate, OpenCode processing, transforms, Labs, and updates off
 - [CLI and transcripts](https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md): `hex history`, `hex meetings list|show|chapters|search`, and `hex mcp --meetings-dir`
 - [Control CLI](https://github.com/anomalyco/hex/blob/dev/docs/cli.md): status, dictation, settings, models, and the local API
 - [Windows](https://github.com/anomalyco/hex/blob/dev/docs/windows.md) and [Linux](https://github.com/anomalyco/hex/blob/dev/docs/linux.md): each platform's setup and limits

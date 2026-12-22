@@ -1,10 +1,6 @@
 //! Single-line underline tab rail with a hairline bottom rule, active accent
 //! indicator, and horizontal edge-faded scrolling.
 
-// Until PR 4 adopts the shared rail in cross-platform panes, only macOS
-// unified History (`cfg(all(target_os = "macos", hex_capture))`) calls it.
-#![cfg_attr(not(all(target_os = "macos", hex_capture)), allow(dead_code))]
-
 use rune::{Cursor, El, Orientation, Tx, col, el, row, text};
 
 use super::Paint;

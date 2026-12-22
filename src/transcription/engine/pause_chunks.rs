@@ -243,11 +243,14 @@ pub(super) struct ChunkCache {
     session: u64,
     covered_samples: usize,
     texts: Vec<String>,
-    /// The language the model reported for each of `texts`, if any.
+    /// The language the model reported for each non-empty piece of `texts`.
     languages: Vec<Option<String>>,
     /// Where each of `texts` lies in the capture's clip, so a seam can be
     /// decoded again without the rest of the clip.
     spans: Vec<Range<usize>>,
+    /// Indexes into `texts` of chunks the detector heard speech in that
+    /// decoded empty: release decodes each again with its neighbours.
+    gaps: Vec<usize>,
     /// The model selection the chunks were decoded with.
     selection: Option<TranscriptionSelection>,
     failed: bool,
@@ -258,6 +261,7 @@ pub(super) struct Prefix {
     pub(super) texts: Vec<String>,
     pub(super) languages: Vec<Option<String>>,
     pub(super) spans: Vec<Range<usize>>,
+    pub(super) gaps: Vec<usize>,
     pub(super) selection: Option<TranscriptionSelection>,
 }
 
@@ -295,6 +299,7 @@ pub(super) fn handle_chunk(
             texts: Vec::new(),
             languages: Vec::new(),
             spans: Vec::new(),
+            gaps: Vec::new(),
             selection: Some(chunk.selection.clone()),
             failed: false,
         }),
@@ -324,16 +329,20 @@ pub(super) fn handle_chunk(
                 entry.spans.push(start..start + chunk_len);
             } else if detected == Some(true) {
                 // The detector confirmed speech in this chunk and the decoder
-                // returned none of it. Counting it as covered would let
-                // release reuse an empty prefix and drop the clause (#3900);
-                // fail the cache so release transcribes the whole clip.
+                // returned none of it. Counting it as silence would drop the
+                // clause (#3900), and failing the whole cache made release
+                // decode the entire clip at once, which can exhaust GPU
+                // memory on a long dictation (#4364). Keep it as a gap that
+                // release decodes again with the pieces around it.
                 tracing::warn!(
                     session = chunk.session,
                     chunk_ms = chunk_len / 16,
-                    "a pause chunk with speech decoded empty; transcribing the full clip"
+                    "a pause chunk with speech decoded empty; decoding it again with its neighbours on finish"
                 );
-                entry.failed = true;
-                return;
+                entry.gaps.push(entry.texts.len());
+                entry.texts.push(String::new());
+                let start = entry.covered_samples;
+                entry.spans.push(start..start + chunk_len);
             }
             entry.covered_samples += chunk_len;
             tracing::debug!(
@@ -382,6 +391,7 @@ pub(super) fn take_usable(
         texts: entry.texts,
         languages: entry.languages,
         spans: entry.spans,
+        gaps: entry.gaps,
         selection: entry.selection,
     })
 }
@@ -595,7 +605,7 @@ impl Worker {
         let sealed_tail = &clip[finish.sealed_end..];
         let tail_skipped = sealed_tail.is_empty()
             || !worth_decoding(detector_heard_nothing(sealed_tail), sealed_tail);
-        let windows = super::pause_seams::seam_windows(&prefix.texts, !tail_skipped);
+        let windows = super::pause_seams::redecode_windows(&prefix, !tail_skipped);
         let (prefix, tail_start) = if windows.is_empty() {
             (prefix.texts, finish.sealed_end)
         } else {
@@ -603,8 +613,9 @@ impl Worker {
             tracing::info!(
                 session = finish.session,
                 chunks,
+                gaps = prefix.gaps.len(),
                 windows = windows.len(),
-                "a pause chunk ended in a question mark; decoding the pieces around it again"
+                "a pause chunk ended in a question mark or decoded empty; decoding the pieces around it again"
             );
             match self.redecode_seams(prefix, &windows, !tail_skipped, &clip, &finish, &job.cancel)
             {
@@ -618,7 +629,7 @@ impl Worker {
                     tracing::info!(
                         session = finish.session,
                         %reason,
-                        "could not decode a question mark's seam again; transcribing the full clip"
+                        "could not decode a pause seam again; transcribing the full clip"
                     );
                     self.offline(clip, offline, Source::Offline, started, job);
                     return;
@@ -1077,6 +1088,7 @@ mod tests {
             texts: vec!["Hello.".into()],
             languages: vec![None],
             spans: vec![0..1],
+            gaps: Vec::new(),
             selection: None,
             failed: false,
         });
@@ -1106,29 +1118,28 @@ mod tests {
 
     /// Regression: a chunk the detector heard speech in that decoded to
     /// nothing advanced coverage without keeping a transcript, so release
-    /// reused an empty prefix and dropped that clause (#3900). It must make
-    /// the cache unusable so release decodes the whole clip instead.
+    /// reused an empty prefix and dropped that clause (#3900). Failing the
+    /// whole cache instead decoded the entire clip at release (#4364): the
+    /// chunk now stays as a gap, and later chunks keep decoding.
     #[test]
-    fn an_empty_decode_of_a_chunk_that_holds_speech_falls_back_to_the_whole_clip() {
+    fn an_empty_decode_of_a_chunk_that_holds_speech_is_kept_as_a_gap() {
         let _heard = crate::transcription::speech_detector::override_for_test(Some(true));
         let audio = utterance(&[(4_000, 800)], -70.0);
-        let len = audio.len();
+        let first = audio.len();
         let mut cache = None;
         handle_chunk(&mut cache, speech_chunk(31, audio), |_, _, _| {
             Ok(String::new().into())
         });
-        assert!(
-            cache.as_ref().expect("cache entry").failed,
-            "an empty decode of speech must not stand in for the chunk"
-        );
-        // A later chunk cannot revive a prefix that already lost speech.
-        handle_chunk(
-            &mut cache,
-            speech_chunk(31, utterance(&[(2_000, 0)], -70.0)),
-            |_, _, _| Ok("Later.".into()),
-        );
-        assert!(cache.as_ref().expect("cache entry").failed);
-        assert!(take_usable(&mut cache, &finish_for(31, len), len).is_err());
+        let later = utterance(&[(2_000, 0)], -70.0);
+        let len = first + later.len();
+        handle_chunk(&mut cache, speech_chunk(31, later), |_, _, _| {
+            Ok("Later.".into())
+        });
+        assert!(!cache.as_ref().expect("cache entry").failed);
+        let prefix = take_usable(&mut cache, &finish_for(31, len), len).expect("usable prefix");
+        assert_eq!(prefix.texts, ["", "Later."]);
+        assert_eq!(prefix.spans, [0..first, first..len]);
+        assert_eq!(prefix.gaps, [0]);
     }
 
     /// Genuine silence is not a failed chunk: a quiet piece never reaches the
@@ -1332,6 +1343,7 @@ mod tests {
             texts: vec!["Second.".into()],
             languages: vec![None],
             spans: vec![0..1],
+            gaps: Vec::new(),
             selection: None,
             failed: false,
         });

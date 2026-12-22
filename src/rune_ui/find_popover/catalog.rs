@@ -999,6 +999,13 @@ fn capture(ui: &Ui, c: &mut Catalog) {
             .keywords("screenshot thumbnail stack left right bottom top");
             c.add(
                 pane,
+                "screenshot-stack-order",
+                section,
+                tr_both("Stack order"),
+            )
+            .keywords("screenshot thumbnail stack newest oldest order top bottom");
+            c.add(
+                pane,
                 "screenshot-auto-close",
                 section,
                 tr_both("Auto-close screenshot cards"),

@@ -1,9 +1,9 @@
 //! Session chooser shared by stills and the legacy recording editor.
 
-use super::super::{Editor, Out, PAD, SendList, Sessions, matching};
+use super::super::{Editor, Out, PAD, SendList, Sessions, TOOLS_H, matching};
 use super::INNER_RADIUS;
 use crate::desktop::i18n::tr;
-use crate::rune_ui::capture_capsule::surface::{self, CHIP_H, CHIP_PX, medium};
+use crate::rune_ui::capture_capsule::surface::{self, CHIP_PX, medium};
 use crate::rune_ui::controls::Paint;
 use rune::{El, Tx, el, row, text};
 
@@ -15,7 +15,7 @@ pub(super) fn send_list(p: Paint, list: &SendList, w: f32) -> El {
     let k = p.k;
     let mut body = rune::col()
         .key("send-list")
-        .absolute(w - PAD - LIST_W, PAD + CHIP_H + 4.0)
+        .absolute(w - PAD - LIST_W, TOOLS_H + 4.0)
         .w(LIST_W)
         .padding(4.0)
         .radius(INNER_RADIUS + 4.0)

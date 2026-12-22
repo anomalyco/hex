@@ -26,6 +26,7 @@ pub(crate) mod picker;
 #[cfg(target_os = "macos")]
 pub(crate) mod recording_dim;
 pub(crate) mod surface;
+mod surface_keys;
 #[cfg(target_os = "macos")]
 pub(crate) mod toolbar;
 pub(crate) mod tuning;
@@ -467,6 +468,9 @@ pub(crate) struct CapsuleState {
         crate::capture_host::CapsuleKeys,
         crate::capture_host::CapsuleKeyGrab,
     )>,
+    /// The open search's keys from the capsule's own surface, where no tap
+    /// feeds it (Linux Wayland).
+    surface_keys: surface_keys::SurfaceKeys,
     /// Whether the pointer is on each [`Part`].
     hovering: [bool; 2],
     /// Clock second the open search caret's current blink run started at.
@@ -506,6 +510,7 @@ impl CapsuleState {
             presence: Presence::Down,
             dock: dock::Docked::default(),
             keys: None,
+            surface_keys: surface_keys::SurfaceKeys::default(),
             hovering: [false; 2],
             caret_since: None,
             caret_last: None,
@@ -950,8 +955,10 @@ fn place(overlay: &OverlayHandle<CapsuleState>, margin: f32) {
     }));
 }
 
-/// Takes, changes, or lets go of the keys the capsule wants from Hex's tap.
+/// Takes, changes, or lets go of the keys the capsule wants from Hex's tap,
+/// and where no tap feeds the open search, the surface's keyboard.
 fn take_keys(s: &mut CapsuleState) {
+    surface_keys::sync(s);
     let wanted = s.flow.keys();
     match (wanted, &mut s.keys) {
         (None, held) => *held = None,
@@ -1040,6 +1047,7 @@ impl CaptureCapsule {
             Align, DisplayTarget, ExclusiveZone, OverlayInput, OverlayLevel, OverlayOptions,
             OverlayPlacement, OverlaySpec, ScreenEdge,
         };
+        let surface_keys = surface_keys::wanted_here();
         let spec = OverlaySpec::new("Hex capture", (PANEL_W, PANEL_H), view)
             .options(OverlayOptions {
                 placement: Some(OverlayPlacement::Edge {
@@ -1052,6 +1060,9 @@ impl CaptureCapsule {
                 level: OverlayLevel::AboveOverlays,
                 exclude_from_capture: !crate::capture_host::own_windows_recorded(),
                 input: OverlayInput::Regions,
+                // Only where no tap feeds the open search (Linux Wayland),
+                // and only while it types (`surface_keys`).
+                keys: surface_keys::policy(surface_keys),
                 prewarm: true,
                 ..Default::default()
             })
@@ -1068,6 +1079,12 @@ impl CaptureCapsule {
             // hidden pose rather than settling.
             .animate_reveal()
             .poll(poll)
+            .on_key(surface_keys::on_key)
+            .on_focus(surface_keys::on_focus)
+            // While the search holds the keys (Wayland), a press outside the
+            // panel closes it, as the tap's click away does elsewhere.
+            .outside(surface_keys::OUTSIDE_NAMESPACE, surface_keys::on_outside)
+            .outside_hole_frame(rune::OutsideHoleFrame::Overlay)
             .compositor(TraceFrames::default())
             .on_created(|c| {
                 if let Some(window) = c.window_number {
@@ -1079,6 +1096,7 @@ impl CaptureCapsule {
             });
         let mut state = CapsuleState::new(true);
         state.act = Some(Arc::new(act));
+        state.surface_keys.on = surface_keys;
         state.sound = Some(Arc::new(|cue| crate::feedback::play(tone(cue))));
         let overlay = app.overlay(spec, state);
         let handle = overlay.clone();

@@ -17,8 +17,8 @@
 //! - `toggleScreenshotHistory:` -> `crate::screenshots::toggle_history()`
 //! - `restoreCapture:` -> `crate::screenshots::restore_last()` (already
 //!   exists; `validateMenuItem:` dims it unless `crate::screenshots::can_restore()`)
-//! - `openScreenshotsFolder:` -> `crate::screenshots::open_folder()` (shared
-//!   by Open Screenshots Folder and Open Recordings Folder)
+//! - `openScreenshotsFolder:` -> `crate::screenshots::open_folder()` (the
+//!   hoisted plain-text Open Screenshots Folder / Open Recordings Folder rows)
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
@@ -72,6 +72,9 @@ pub(super) struct CaptureMenuState {
     pub(super) screen: CaptureRow,
     pub(super) restore: CaptureRow,
     pub(super) history: CaptureRow,
+    /// Divider between the direct capture modes and the rows below them in the
+    /// More Capture submenu.
+    pub(super) more_capture_separator_shown: bool,
     pub(super) open_folder: CaptureRow,
     pub(super) open_recordings_folder: CaptureRow,
 }
@@ -80,7 +83,6 @@ impl CaptureMenuState {
     pub(super) fn compute(
         screenshots_on: bool,
         recording_on: bool,
-        dev_build: bool,
         history_on: bool,
         active_clip_elapsed_ms: Option<u64>,
         settings: &AppSettings,
@@ -92,10 +94,9 @@ impl CaptureMenuState {
             .map(|elapsed| tr_fill("Recording screen · {}", elapsed));
         let button_timer = elapsed.as_deref().map(|elapsed| format!(" {elapsed}"));
 
-        let dev_stills = screenshots_on && dev_build;
-        let copy_text_shown = dev_stills;
         let record_screen_shown = recording_on && !active_shown;
-        let history_shown = dev_stills && history_on;
+        let history_shown = screenshots_on && history_on;
+        let more_capture_separator_shown = screenshots_on;
         let open_recordings_folder_shown = !screenshots_on && recording_on;
         let section_shown = screenshots_on || record_screen_shown || open_recordings_folder_shown;
 
@@ -118,9 +119,9 @@ impl CaptureMenuState {
                 Some(MenuIcon::TakeScreenshot),
             ),
             copy_text: CaptureRow::new(
-                copy_text_shown,
+                screenshots_on,
                 copy_text_title(),
-                key_for(copy_text_shown, settings.active_screenshot_text_hotkey()),
+                key_for(screenshots_on, settings.active_screenshot_text_hotkey()),
                 Some(MenuIcon::CopyText),
             ),
             record_screen: CaptureRow::new(
@@ -131,21 +132,21 @@ impl CaptureMenuState {
             ),
             more_capture: CaptureRow::new(screenshots_on, more_capture_title(), None, None),
             area: CaptureRow::new(
-                dev_stills,
+                screenshots_on,
                 capture_area_title(),
-                key_for(dev_stills, settings.active_screenshot_area_hotkey()),
+                key_for(screenshots_on, settings.active_screenshot_area_hotkey()),
                 Some(MenuIcon::CaptureArea),
             ),
             window: CaptureRow::new(
-                dev_stills,
+                screenshots_on,
                 capture_window_title(),
-                key_for(dev_stills, settings.active_screenshot_window_hotkey()),
+                key_for(screenshots_on, settings.active_screenshot_window_hotkey()),
                 Some(MenuIcon::CaptureWindow),
             ),
             screen: CaptureRow::new(
-                dev_stills,
+                screenshots_on,
                 capture_full_screen_title(),
-                key_for(dev_stills, settings.active_screenshot_screen_hotkey()),
+                key_for(screenshots_on, settings.active_screenshot_screen_hotkey()),
                 Some(MenuIcon::CaptureScreen),
             ),
             restore: CaptureRow::new(
@@ -160,17 +161,18 @@ impl CaptureMenuState {
                 key_for(history_shown, settings.active_screenshot_history_hotkey()),
                 Some(MenuIcon::ScreenshotHistory),
             ),
+            more_capture_separator_shown,
             open_folder: CaptureRow::new(
                 screenshots_on,
                 open_screenshots_folder_title(),
                 None,
-                Some(MenuIcon::OpenFolder),
+                None,
             ),
             open_recordings_folder: CaptureRow::new(
                 open_recordings_folder_shown,
                 open_recordings_folder_title(),
                 None,
-                Some(MenuIcon::OpenFolder),
+                None,
             ),
         }
     }
@@ -282,8 +284,10 @@ pub(super) fn build_top(
     }
 }
 
-/// Builds the Capture section and appends it to `menu` in display order.
-/// Call right after the Vocabulary row (before Recent Captures).
+/// Builds the Capture section and appends it to `menu` in display order,
+/// ending with the hoisted plain-text folder rows (Open Screenshots Folder or
+/// Open Recordings Folder). Call right after the Vocabulary row; Recent
+/// Captures is then installed before `open_folder`.
 pub(super) fn build_section(
     menu: &NSMenu,
     target: &StatusItemTarget,
@@ -314,13 +318,6 @@ pub(super) fn build_section(
         mtm,
     );
     apply_icon(&history, Some(MenuIcon::ScreenshotHistory));
-    let open_folder = action_item(
-        target,
-        &open_screenshots_folder_title(),
-        sel!(openScreenshotsFolder:),
-        mtm,
-    );
-    apply_icon(&open_folder, Some(MenuIcon::OpenFolder));
 
     let more_capture_separator = NSMenuItem::separatorItem(mtm);
     for item in [
@@ -330,7 +327,6 @@ pub(super) fn build_section(
         &more_capture_separator,
         &restore,
         &history,
-        &open_folder,
     ] {
         item.setHidden(true);
     }
@@ -340,7 +336,6 @@ pub(super) fn build_section(
     more_capture_menu.addItem(&more_capture_separator);
     more_capture_menu.addItem(&restore);
     more_capture_menu.addItem(&history);
-    more_capture_menu.addItem(&open_folder);
 
     let section_separator = NSMenuItem::separatorItem(mtm);
     let take_screenshot = action_item(target, &take_screenshot_title(), sel!(takeScreenshot:), mtm);
@@ -352,13 +347,18 @@ pub(super) fn build_section(
     let more_capture = plain_item(&more_capture_title(), mtm);
     apply_icon(&more_capture, None);
     more_capture.setSubmenu(Some(&more_capture_menu));
+    let open_folder = action_item(
+        target,
+        &open_screenshots_folder_title(),
+        sel!(openScreenshotsFolder:),
+        mtm,
+    );
     let open_recordings_folder = action_item(
         target,
         &open_recordings_folder_title(),
         sel!(openScreenshotsFolder:),
         mtm,
     );
-    apply_icon(&open_recordings_folder, Some(MenuIcon::OpenFolder));
 
     for item in [
         &section_separator,
@@ -366,6 +366,7 @@ pub(super) fn build_section(
         &copy_text,
         &record_screen,
         &more_capture,
+        &open_folder,
         &open_recordings_folder,
     ] {
         item.setHidden(true);
@@ -411,7 +412,6 @@ impl CaptureMenuItems {
         let state = CaptureMenuState::compute(
             true,
             recording_on,
-            true,
             history_on,
             active_clip_elapsed_ms(),
             settings,
@@ -446,10 +446,9 @@ impl CaptureMenuItems {
         apply_row(&section.area, &state.area);
         apply_row(&section.window, &state.window);
         apply_row(&section.screen, &state.screen);
-        let direct_modes_shown = state.area.shown || state.window.shown || state.screen.shown;
         section
             .more_capture_separator
-            .setHidden(!direct_modes_shown);
+            .setHidden(!state.more_capture_separator_shown);
         apply_row(&section.restore, &state.restore);
         apply_row(&section.history, &state.history);
         apply_row(&section.open_folder, &state.open_folder);
@@ -464,7 +463,9 @@ fn apply_row(item: &NSMenuItem, row: &CaptureRow) {
     let hidden = !row.shown;
     if item.isHidden() != hidden {
         item.setHidden(hidden);
-        apply_icon(item, row.icon);
+        if let Some(icon) = row.icon {
+            apply_icon(item, Some(icon));
+        }
     }
     if item.title().to_string() != row.title {
         item.setTitle(&NSString::from_str(&row.title));
@@ -521,8 +522,9 @@ mod tests {
     #[test]
     fn neither_lab_shows_no_capture_section() {
         let settings = enabled_settings(false, false);
-        let state = CaptureMenuState::compute(false, false, true, false, None, &settings);
+        let state = CaptureMenuState::compute(false, false, false, None, &settings);
         assert!(!state.section_shown);
+        assert!(!state.more_capture_separator_shown);
         assert!(state.active_status.is_none());
         assert!(!state.active_stop.shown);
         assert!(state.button_timer.is_none());
@@ -534,7 +536,7 @@ mod tests {
     #[test]
     fn screenshots_only_shows_stills_and_more_capture() {
         let settings = enabled_settings(true, false);
-        let state = CaptureMenuState::compute(true, false, true, true, None, &settings);
+        let state = CaptureMenuState::compute(true, false, true, None, &settings);
         assert!(state.section_shown);
         assert!(state.active_status.is_none());
         assert!(!state.active_stop.shown);
@@ -555,6 +557,7 @@ mod tests {
         assert!(state.more_capture.shown);
         assert_eq!(state.more_capture.title, "More Capture");
         assert!(state.more_capture.icon.is_none());
+        assert!(state.more_capture_separator_shown);
         assert!(state.area.shown && state.window.shown && state.screen.shown);
         assert_eq!(state.area.title, "Capture Area");
         assert_eq!(state.window.title, "Capture Window");
@@ -586,14 +589,15 @@ mod tests {
         ));
         assert!(state.open_folder.shown);
         assert_eq!(state.open_folder.title, "Open Screenshots Folder");
-        assert!(matches!(state.open_folder.icon, Some(MenuIcon::OpenFolder)));
+        assert!(state.open_folder.key.is_none());
+        assert!(state.open_folder.icon.is_none());
         assert!(!state.open_recordings_folder.shown);
     }
 
     #[test]
     fn screen_recording_only_shows_record_and_recordings_folder() {
         let settings = enabled_settings(false, true);
-        let state = CaptureMenuState::compute(false, true, true, false, None, &settings);
+        let state = CaptureMenuState::compute(false, true, false, None, &settings);
         assert!(state.section_shown);
         assert!(!state.take_screenshot.shown);
         assert!(!state.copy_text.shown);
@@ -608,14 +612,13 @@ mod tests {
             Some(MenuIcon::RecordScreen)
         ));
         assert!(!state.more_capture.shown);
+        assert!(!state.more_capture_separator_shown);
         assert!(!state.area.shown && !state.window.shown && !state.screen.shown);
         assert!(!state.restore.shown && !state.history.shown && !state.open_folder.shown);
         assert!(state.open_recordings_folder.shown);
         assert_eq!(state.open_recordings_folder.title, "Open Recordings Folder");
-        assert!(matches!(
-            state.open_recordings_folder.icon,
-            Some(MenuIcon::OpenFolder)
-        ));
+        assert!(state.open_recordings_folder.key.is_none());
+        assert!(state.open_recordings_folder.icon.is_none());
         assert!(state.active_status.is_none());
         assert!(state.button_timer.is_none());
     }
@@ -623,7 +626,7 @@ mod tests {
     #[test]
     fn both_labs_show_all_rows_without_recordings_folder() {
         let settings = enabled_settings(true, true);
-        let state = CaptureMenuState::compute(true, true, true, true, None, &settings);
+        let state = CaptureMenuState::compute(true, true, true, None, &settings);
         assert!(state.section_shown);
         assert!(state.take_screenshot.shown);
         assert!(state.copy_text.shown);
@@ -635,29 +638,61 @@ mod tests {
         assert!(!state.active_stop.shown);
         assert!(state.button_timer.is_none());
 
-        // Stable builds hide dev-only direct screenshot modes, OCR, and history
-        // while keeping Take Screenshot, Record Screen, Restore, and Open Folder.
-        let stable = CaptureMenuState::compute(true, true, false, true, None, &settings);
-        assert!(!stable.copy_text.shown);
-        assert!(!stable.area.shown && !stable.window.shown && !stable.screen.shown);
-        assert!(!stable.history.shown);
-        assert!(stable.take_screenshot.shown);
-        assert!(stable.record_screen.shown);
-        assert!(stable.more_capture.shown);
-        assert!(stable.restore.shown && stable.open_folder.shown);
-
         // History off hides Screenshot History only.
-        let no_history = CaptureMenuState::compute(true, true, true, false, None, &settings);
+        let no_history = CaptureMenuState::compute(true, true, false, None, &settings);
         assert!(!no_history.history.shown);
         assert!(no_history.area.shown && no_history.restore.shown);
+        assert!(no_history.more_capture_separator_shown);
         assert!(no_history.open_folder.shown);
+    }
+
+    #[test]
+    fn folder_rows_are_plain_text_and_more_capture_has_no_dangling_divider() {
+        let settings = enabled_settings(true, true);
+
+        // Direct screenshot modes plus Restore keep the divider between them,
+        // and the hoisted folder row has neither an icon nor a shortcut.
+        let stills = CaptureMenuState::compute(true, true, false, None, &settings);
+        assert!(stills.more_capture.shown);
+        assert!(stills.more_capture_separator_shown);
+        assert!(stills.open_folder.shown);
+        assert!(stills.open_folder.icon.is_none());
+        assert!(stills.open_folder.key.is_none());
+        assert_eq!(stills.open_folder.title, "Open Screenshots Folder");
+        assert!(!stills.open_recordings_folder.shown);
+
+        // Screen recording alone shows the plain-text recordings folder row,
+        // not the screenshots one or an empty More Capture submenu.
+        let recording_only = CaptureMenuState::compute(false, true, true, None, &settings);
+        assert!(recording_only.section_shown);
+        assert!(recording_only.record_screen.shown);
+        assert!(!recording_only.more_capture.shown);
+        assert!(!recording_only.more_capture_separator_shown);
+        assert!(!recording_only.open_folder.shown);
+        assert!(recording_only.open_recordings_folder.shown);
+        assert!(recording_only.open_recordings_folder.icon.is_none());
+        assert!(recording_only.open_recordings_folder.key.is_none());
+        assert_eq!(
+            recording_only.open_recordings_folder.title,
+            "Open Recordings Folder"
+        );
+
+        // Neither lab leaves the section, both folder rows, and More Capture
+        // hidden.
+        let off = enabled_settings(false, false);
+        let neither = CaptureMenuState::compute(false, false, true, None, &off);
+        assert!(!neither.section_shown);
+        assert!(!neither.more_capture.shown);
+        assert!(!neither.more_capture_separator_shown);
+        assert!(!neither.open_folder.shown);
+        assert!(!neither.open_recordings_folder.shown);
     }
 
     #[test]
     fn clashing_shortcuts_are_not_advertised() {
         let mut settings = enabled_settings(true, true);
         settings.paste_last_hotkey = Some(settings.screenshots.hotkey.clone());
-        let state = CaptureMenuState::compute(true, true, true, true, None, &settings);
+        let state = CaptureMenuState::compute(true, true, true, None, &settings);
         assert!(state.take_screenshot.shown);
         assert!(state.take_screenshot.key.is_none());
     }
@@ -665,7 +700,7 @@ mod tests {
     #[test]
     fn active_screen_recording_hoists_status_and_stop() {
         let settings = enabled_settings(true, true);
-        let state = CaptureMenuState::compute(true, true, true, true, Some(754_000), &settings);
+        let state = CaptureMenuState::compute(true, true, true, Some(754_000), &settings);
         assert_eq!(
             state.active_status.as_deref(),
             Some("Recording screen · 12:34")
@@ -691,7 +726,7 @@ mod tests {
         // stop block shows at the top and the empty middle section stays hidden
         // (no stray duplicate divider).
         let off = enabled_settings(false, false);
-        let alone = CaptureMenuState::compute(false, false, true, false, Some(500), &off);
+        let alone = CaptureMenuState::compute(false, false, false, Some(500), &off);
         assert!(!alone.section_shown);
         assert_eq!(
             alone.active_status.as_deref(),
@@ -705,8 +740,7 @@ mod tests {
 
         // With recording only, the idle start row gives way to the hoisted stop row.
         let rec_only = enabled_settings(false, true);
-        let recording_only =
-            CaptureMenuState::compute(false, true, true, false, Some(61_000), &rec_only);
+        let recording_only = CaptureMenuState::compute(false, true, false, Some(61_000), &rec_only);
         assert!(recording_only.section_shown);
         assert!(!recording_only.record_screen.shown);
         assert!(recording_only.open_recordings_folder.shown);

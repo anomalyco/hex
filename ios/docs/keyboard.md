@@ -599,6 +599,61 @@ not be there.
   type stays out of): there nothing is handed over and what was held is dropped. The first
   word of a text or a line stays with the typing model both ways: a model that reads left
   to right has nothing to read there.
+
+## Words fix themselves as you type (Settings › Labs › Words fix themselves as you type)
+
+Off until turned on (`experiments.liveWords`, `--experiment-live-words`). Off, the keyboard
+types exactly as before. On, the word being typed is read again as a whole after every letter
+and the field shows its likeliest reading, so "yhe" turns into "the" at its third tap instead
+of at space (`FullKeyboardEngine+LiveWords`, `LiveWordDecoder`).
+
+- **The reading:** a beam of 20 letter strings, one letter a tap, each priced by how near its
+  taps landed to its keys (a Gaussian with a wide tail, on the same centres Spatial
+  autocorrect reads: Adaptive touch's when it has them) and by how likely a word starting
+  with it is here. That is the word list's frequencies, the word before (`.hextm`), and with
+  Smart context autocorrect the neural model's odds, from the one prediction it already makes
+  a word (`TypingLMSnapshot.words`): no letter runs the model. The odds of every word that
+  starts with some letters are one range of a sorted list, added up beforehand
+  (`LiveWordOdds`, `TypingLMWordOdds`).
+- **What it may show:** the letters typed, unless the start of a real word beats them by a nat.
+  One of your own words, a word you kept and chat shorthand (`shorthandAllowlist`) stay as
+  typed, and so do letters on the way to a word Hex never suggests; no reading is ever on its
+  way to one. It reads letters only: apostrophes, accents and capitals go in at space.
+- **Space** reads a word that shows something else once more, now as a finished one
+  (`replacementOnSpace(of:before:)`): the likeliest whole word, which must beat letters that
+  are a word themselves by four nats, with what autocorrect makes of it (an apostrophe, an
+  accent, a capital). Autocorrect's own fix of the letters typed is not asked: it would swap
+  a word that already shows right for another. A word that shows just what was typed gets
+  autocorrect as always.
+- **Taking it back:** while the word shows something else, the strip's left slot offers the
+  letters typed. Picking them, or delete and then the strip after the word, puts them back and
+  teaches the keys as reverting any autocorrection does. Delete inside a word this changed
+  leaves the rest of that word as the keys type it.
+- **Where it stays out:** without Spatial autocorrect or a typing model for the language, with
+  a second language beside the first (bilingual autocorrect), in Caps Lock, in front of other
+  letters, where the field turns autocorrection off, in secure fields, and with VoiceOver on.
+- **A changed letter is one edit:** what differs is deleted and the new letters go in. A host
+  that reports the field late may show any step of it, which `HostShadowText.earlier` knows.
+- **Typing logs:** `docs/typing-logs.md`'s `insert`, and `liveWords` in `session_start.settings`.
+
+Measured with `TypingGateReplayTests` (`HEX_TYPING_GATE_LIVE=1`, Smart context autocorrect on),
+as the share of words wrong just before space and after it, off and on:
+
+| Taps | Before space | After space |
+|---|---|---|
+| 6,848 words tapped by Google's typists | 9.8% → 1.3% | 0.55% → 0.53% |
+| 7,407 words from one person's typing logs | 13.3% → 3.1% | 1.76% → 1.90% |
+| Held-out gate, English (every fourth item) | 22.6% → 10.3% | 3.26% → 3.14% |
+| Held-out gate, Spanish | 29.9% → 18.9% | 7.36% → 7.54% |
+| Held-out gate, German | 26.1% → 8.9% | 6.09% → 5.68% |
+| Held-out gate, French | 30.4% → 21.4% | 8.47% → 8.47% |
+| Held-out gate, Italian | 28.2% → 13.9% | 7.40% → 7.67% |
+
+What it costs after space is mostly rare words typed on purpose that no list has, until they
+are learned or kept. Google's taps are its [Tap Typing with Touch Sensing
+Images](https://github.com/google-research-datasets/tap-typing-with-touch-sensing-images)
+dataset, CC BY 4.0.
+
 ## Offensive words (Settings › Keyboard › Suggest swear words)
 
 Like Apple's

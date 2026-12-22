@@ -24,7 +24,7 @@ pub(super) fn panel(s: &Panel, cx: &mut Cx<Panel>) -> El {
     if !s.open {
         return el();
     }
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let p = Paint::window_with(cx.system_dark(), cx.env().scale, s.refined);
     let k = p.k;
     let (vw, vh) = cx.window_size();
     let size = if vw > 0. && vh > 0. { (vw, vh) } else { s.size };

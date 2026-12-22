@@ -67,8 +67,6 @@ const AREA_RING: f32 = 1.0;
 /// The dark hairline just outside the area's white ring, so the area reads
 /// over white content as well as dark (Scrawl's vanishes over white).
 const AREA_EDGE: f32 = 0.5;
-/// How far the dim reaches past the target: past any display's far corner.
-const REACH: f32 = 8192.0;
 /// The target moving to the next window, growing, or closing.
 const MOVE: Spring = Spring::new(0.24, 0.0);
 pub(super) const FADE: Spring = Spring::new(0.20, 0.0);
@@ -433,22 +431,19 @@ impl Scene {
                 .map_or((Kind::None, empty), |rect| (Kind::Area, rect)),
             Mode::Screen | Mode::Iphone => screen(),
         };
-        // The Area reticle draws its own "OCR" tag for a text read, so the
-        // floating pill would double it while aiming; as soon as a drag starts
-        // the reticle fades and the pill takes over, as it stays for windows
-        // and screens.
-        let reticle_ocr =
-            aim.mode == Mode::Area && aim.drag.is_none() && cursor == Some(unified::Purpose::Text);
-        let cursor = if reticle_ocr { None } else { cursor };
-        if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
-            && (kind != Kind::Area || purpose == unified::Purpose::Text)
-        {
+        // Unified Text draws its own compact "OCR" tag across all modes and
+        // drags, so skip the floating pill (and the Area size / window label).
+        let text_tag = cursor == Some(unified::Purpose::Text);
+        let cursor_pos = (!text_tag && cursor.is_some() && kind != Kind::Area)
+            .then_some(aim.pointer)
+            .flatten();
+        if text_tag || cursor_pos.is_some() {
             return Self {
                 on: true,
                 size,
                 kind,
                 target,
-                badge: Some(layout.cursor(purpose, pointer, size)),
+                badge: cursor_pos.map(|pointer| layout.cursor(pointer, size)),
             };
         }
         let label = match kind {
@@ -465,7 +460,10 @@ impl Scene {
         };
         let badge = label.map(|label| {
             let max = (size[0] - 2.0 * (BADGE_MARGIN + px) - 2.0).min(BADGE_MAX);
-            let (text, width) = layout.get(&label, style, max);
+            let (text, width) = match kind {
+                Kind::Area => layout.get_tabular(&label, style, max),
+                _ => layout.get(&label, style, max),
+            };
             let w = width + 2.0 * px;
             // An area is drawn only while a drag has a pointer.
             let anchor = match aim.pointer {
@@ -605,7 +603,7 @@ pub(crate) struct PickerState {
     classic_purpose: unified::Purpose,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
-    /// Whether the Area reticle's bottom-right cue is flipped inward at edges.
+    /// Whether the pointer cue (Record dot or OCR tag) is flipped left/up.
     pub(super) reticle_flip: [bool; 2],
     /// Where that bar rests on its display.
     pub(super) bar_place: bar_place::BarPlace,
@@ -739,7 +737,10 @@ impl PickerState {
                     aim.scale,
                 ),
             });
-            if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
+            if aim.drag.is_none()
+                && self.unified.as_ref().is_some_and(|b| !b.over)
+                && aim.windows.is_some()
+            {
                 shared.annotate = match aim.hovered_allowing(false) {
                     Some(w) => unified::AnnotateAim::Window(w.id),
                     None => unified::AnnotateAim::Desktop,
@@ -780,8 +781,10 @@ impl PickerState {
                 self.badge_alpha.set(0.0);
             }
         }
-        let reticle_flip = if self.unified.is_some() && aim.mode == Mode::Area {
-            reticle::flip_for_edge(purpose, aim.pointer, aim.size())
+        let area = aim.mode == Mode::Area;
+        let reticle_flip = if self.unified.is_some() && (area || purpose == unified::Purpose::Text)
+        {
+            reticle::flip_for_edge(purpose, area, aim.pointer, aim.drag, aim.size())
         } else {
             [false, false]
         };
@@ -801,10 +804,16 @@ impl PickerState {
             tx.live_only();
             return;
         };
-        aim.pointer = Some(clamp_point(at, aim.size()));
+        let clamped = clamp_point(at, aim.size());
+        if aim.pointer.replace(clamped) == Some(clamped) {
+            tx.live_only();
+            return;
+        }
+        let was_none = self.scene.kind == Kind::None;
         if self.restage() {
             // A new window springs to it; a drag follows the pointer.
-            if self.aim.as_ref().is_some_and(|aim| aim.drag.is_some()) {
+            let drag = self.aim.as_ref().is_some_and(|aim| aim.drag.is_some());
+            if drag || (was_none && self.scene.kind == Kind::None) {
                 tx.instant();
             } else {
                 tx.animated();
@@ -820,11 +829,12 @@ impl PickerState {
             return;
         }
         let purpose = self.purpose();
-        let Some(aim) = &mut self.aim else {
+        let Some(at) = self.aim.as_ref().map(|aim| clamp_point(at, aim.size())) else {
             return;
         };
-        let at = clamp_point(at, aim.size());
-        aim.pointer = Some(at);
+        self.camera.set(self.pointer_offset(at));
+        let Some(aim) = &mut self.aim else { return };
+        let same = aim.pointer.replace(at) == Some(at) && aim.drag.is_some();
         match (aim.mode, phase) {
             (Mode::Area, Phase::Down) => {
                 aim.drag = Some(at);
@@ -838,6 +848,7 @@ impl PickerState {
                 tx.instant();
                 self.restage();
             }
+            (Mode::Area, Phase::Move) if same => tx.live_only(),
             (Mode::Area, Phase::Move) => {
                 tx.instant();
                 self.restage();

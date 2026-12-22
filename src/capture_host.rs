@@ -89,7 +89,7 @@ mod own_windows;
 #[cfg(test)]
 mod recording_tests;
 pub(crate) use microphone::recording_level;
-#[cfg(target_os = "macos")]
+#[cfg(hex_capture)]
 pub(crate) mod paste_source;
 mod permissions;
 #[cfg_attr(target_os = "macos", allow(dead_code))]

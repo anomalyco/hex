@@ -1420,7 +1420,7 @@ final class AutocorrectEngine {
     /// Also hands it the words never to offer: the language's offensive words, less the swear
     /// words while Suggest swear words is on. Words Hex learned are left out when offensive;
     /// your `UILexicon` words never are.
-    private func syncUserWords() {
+    func syncUserWords() {
         guard let model = decoder?.model else { return }
         let id = ObjectIdentifier(model)
         if let built = userWordsBuilt, built.revision == userWordsRevision, built.model == id { return }

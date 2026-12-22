@@ -639,6 +639,13 @@ pub fn annotate_pointer_screen() -> bool {
     feature_on(Feature::AnnotatePointerScreen)
 }
 
+/// Labs › Close editor after copy: a successful Copy in the still screenshot
+/// editor closes it and dismisses its card (macOS; read as each copy lands).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshot_copy_closes() -> bool {
+    feature_on(Feature::ScreenshotCopyCloses)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).

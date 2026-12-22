@@ -47,6 +47,7 @@ hex
 │   ├── record [--title T]         as the menu bar's Record Meeting; needs meetings.enabled
 │   │                              (busy while the last meeting stops or transcribes)
 │   ├── stop                       Stop & Transcribe; unchanged once it is stopping
+│   ├── mute|unmute [--id ID]      Labs (macOS): leave the recording's microphone out or bring it back (below)
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
 │   ├── import <file> [--title T] [--started-at TIME]  Labs (macOS): import an audio file as a meeting (below)
@@ -442,6 +443,21 @@ recording has started carries that id as `"id"` (`--json`), ready for
 `meetings stop --id`; the reply sent after 8 s without a confirmed recording
 has no `"id"`.
 
+`meetings mute` and `meetings unmute` (`meeting-microphone` with `"muted"`
+and an optional `"id"`; Labs › Mute the microphone while recording,
+`labs.meeting_microphone_mute`, macOS) are the recording capsule's
+microphone switch: the recording leaves your microphone out, or takes it
+back, while the call's audio keeps recording. `--id` acts only on that
+meeting, as for `meetings stop --id`. Either answers at once; `changed` is
+false when the microphone was already so. Each recording starts with the
+microphone in, and the switch clears when it ends. So a caller never wrongly
+believes the microphone is muted, nothing changes and the command exits 1
+when the lab is off (`disabled`), Meetings is off (`feature-off`), no meeting
+is recording (`not-recording`), the meeting is still starting or is stopping
+(`busy`), or another meeting than `--id` records (`meeting-mismatch`). Linux
+and Windows answer `disabled`. While a meeting records or stops with the lab
+on, `hex status --json` reports `meeting.microphone_muted`.
+
 `meetings delete <id>` is the Meetings pane's Delete, carried out by the
 running Hex on every OS: it moves the meeting's exported Markdown, any
 separate notes file Hex tracks, and then its recording folder to the Trash,
@@ -651,6 +667,7 @@ dictation {action, print?, raw?}                 action: start | stop | toggle |
 paste-last
 typed-text
 meeting-record {title?} | meeting-stop {id?} | meeting-copy-last | meeting-delete {id}
+meeting-microphone {muted, id?}                  Labs › Mute the microphone while recording; macOS
 meeting-retranscribe {id, language?} | meeting-retranscribe-cancel {id} | meeting-restore-transcript {id}
 meeting-import {path, title?, started_at_ms?}     path absolute; macOS
 settings-get {key?} | settings-set {key, value} | settings-apply {values}
@@ -745,6 +762,9 @@ meeting.id          the recording's meeting id while recording or stopping (and,
 meeting.started_at_ms  Unix epoch milliseconds the recording started, the same on every poll,
                     while recording or stopping with Labs › Meeting status in the API on;
                     absent otherwise
+meeting.microphone_muted  whether the recording leaves the microphone out, while recording or
+                    stopping with Labs › Mute the microphone while recording on (macOS);
+                    absent otherwise
 meeting.transcription  {"transcribed_ms", "total_ms"} while transcribing with Labs › Meeting
                     status in the API on and audio left to read; absent otherwise
 model               the saved selection; installed is about that model
@@ -780,7 +800,7 @@ shortcut-in-use        another Hex shortcut already uses that binding
 not-found              no such capture (or no readable supported annotation manifest), no meeting with that id,
                        or no connected microphone for `dictation --mic`
 meeting-recording      deleting a meeting that is still recording
-meeting-mismatch       `meeting-stop` named an id, but another meeting (or one still
+meeting-mismatch       `meeting-stop` or `meeting-microphone` named an id, but another meeting (or one still
                        starting) is recording; it keeps recording
 meeting-transcribing   deleting a meeting that is still transcribing
 meeting-notes          deleting a meeting while Hex writes its notes
@@ -805,7 +825,8 @@ busy                   something is in progress (recording, a meeting stopping o
 resource-exhausted     a running Hex refused a `hex transcribe` piece as too large or too long
 discarded              `stop` dropped the clip: no audio yet, or silent; nothing transcribes
 no-speech              `dictation start --print` or `stop --print` heard no speech, or `hex transcribe`'s file had none; nothing printed (exit 4)
-not-recording          `dictation stop --print` with nothing recording
+not-recording          `dictation stop --print` with nothing recording, or `meeting-microphone`
+                       with no meeting recording
 unavailable            a part of Hex the command needs isn't available
 unsupported            this build or OS can't do it (e.g. restart from a development binary)
 failed                 Hex tried and failed (the message has the cause)
@@ -916,7 +937,7 @@ support this lab.
   excluded calendars) take the JSON value the file stores.
 - `ui_language` takes `en`, `pl`, `zh` (Simplified Chinese), `zh-Hant`
   (Traditional Chinese), `ja`, `de`, `es`, `uk`, `pt`, `fr`, `ru`, `hu`,
-  `tr`, `it`, or `none` (follow the system language), the same languages Settings offers.
+  `tr`, `it`, `nl`, or `none` (follow the system language), the same languages Settings offers.
   Following the system, a Chinese locale with the Hant script or the TW, HK,
   or MO region shows Traditional Chinese; other Chinese locales show
   Simplified.

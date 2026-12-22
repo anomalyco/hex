@@ -494,22 +494,16 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
                 indicator.clone(),
             )
         })?;
-    // A closed window is only ordered out, and AppKit keeps it on the Space
-    // it was last shown on: reopening it from the menu bar would switch back
-    // to that Space. Bring it to the active Space instead.
-    let native = rune::MacWindowOptions::default()
-        .collection_behavior(objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace.0);
-    let mut app = crate::rune_ui::app(Default::default())
-        .args(Vec::new())
-        .accessory()
-        .macos_window(native);
     // The first-run tour opens centred at one size; a tiling window manager
     // would otherwise stretch it to half the screen.
     // Local layout tuning needs to cross the inspector's docking threshold
     // even when the isolated development profile hasn't finished the tour.
-    if !onboarding_completed && !cfg!(hex_live_knobs) {
-        app = app.window_options(crate::rune_ui::fixed_window());
-    }
+    let fixed = !onboarding_completed && !cfg!(hex_live_knobs);
+    let app = crate::rune_ui::app(Default::default())
+        .args(Vec::new())
+        .accessory();
+    // Size limits, then the AppKit policy: the first would reset the second.
+    let mut app = window::window_policy(app, fixed);
     let window = app.handle();
     let _ = WINDOW.set(window.clone());
     // The status item is created inside the loop; Hex can't run without a
