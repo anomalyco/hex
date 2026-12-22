@@ -1199,7 +1199,8 @@ mod tests {
             "No text found",
             "Couldn't read text. Try again.",
             "Text not copied. Press {} to copy it.",
-            "Text not copied. Use Copy text in the menu bar.",
+            "Text not copied. Use {} in the menu bar.",
+            "Copy text (OCR)",
         ] {
             assert_every_language(&table, english);
         }

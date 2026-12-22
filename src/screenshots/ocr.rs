@@ -67,8 +67,13 @@ impl Message {
                 Some(keys) => {
                     crate::desktop::i18n::tr_fill("Text not copied. Press {} to copy it.", keys)
                 }
-                None => crate::desktop::i18n::tr("Text not copied. Use Copy text in the menu bar.")
-                    .to_owned(),
+                None => {
+                    let item = crate::desktop::i18n::menu_label(
+                        "Copy Text (OCR)",
+                        crate::desktop::i18n::tr("Copy text (OCR)"),
+                    );
+                    crate::desktop::i18n::tr_fill("Text not copied. Use {} in the menu bar.", &item)
+                }
             },
         }
     }
@@ -726,7 +731,9 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
                 notify: &notify_ptr,
                 lab_on: &lab_ptr,
             };
-            runtime.finish_early(id, started, &ctx, (Outcome::Busy, None));
+            if runtime.finish_early(id, started, &ctx, (Outcome::Busy, None)) == Outcome::Busy {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return;
         }
     };
@@ -1225,16 +1232,16 @@ mod tests {
         );
         assert_eq!(
             Message::NotCopied.render(None),
-            "Text not copied. Use Copy text in the menu bar."
+            "Text not copied. Use Copy Text (OCR) in the menu bar."
         );
         assert_eq!(
             Message::NotCopied.render(Some("")),
-            "Text not copied. Use Copy text in the menu bar."
+            "Text not copied. Use Copy Text (OCR) in the menu bar."
         );
     }
 
     #[test]
-    fn not_copied_notice_last_longer() {
+    fn not_copied_notice_lasts_longer() {
         assert_eq!(Message::NotCopied.duration(), Duration::from_secs(6));
     }
 

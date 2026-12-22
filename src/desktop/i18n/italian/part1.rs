@@ -550,7 +550,7 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Couldn't read text. Try again.", "Impossibile leggere il testo. Riprova."),
     ("Text copied", "Testo copiato"),
     ("Text not copied. Press {} to copy it.", "Testo non copiato. Premi {} per copiarlo."),
-    ("Text not copied. Use Copy text in the menu bar.", "Testo non copiato. Usa Copia testo nella barra dei menu."),
+    ("Text not copied. Use {} in the menu bar.", "Testo non copiato. Usa {} nella barra dei menu."),
     ("restart Hex to start recording", "riavvia Hex per iniziare a registrare"),
     ("Record an area, a window or an entire screen with optional audio", "Registra un'area, una finestra o l'intero schermo, con audio opzionale"),
     ("If audio can’t be added to the video, Hex saves it as a separate WAV file", "Se non è possibile aggiungere l'audio al video, Hex lo salva come file WAV separato"),
