@@ -254,10 +254,7 @@ pub fn archive_enabled() -> bool {
 pub fn archive_configure(enabled: bool, history_days: u32) {
     let policy = ArchivePolicy::new(enabled, history_days);
     *policy_lock() = policy;
-    let recording_enabled = cfg!(all(target_os = "macos", hex_capture))
-        && enabled
-        && crate::labs::screenshots()
-        && crate::labs::screen_recording();
+    let recording_enabled = cfg!(all(target_os = "macos", hex_capture)) && enabled;
     configure_recording_policy(recording_enabled, history_days);
     if cfg!(test) {
         return;
@@ -1237,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn recording_labs_do_not_change_still_history_policy() {
+    fn recording_policy_follows_still_history_configure() {
         let _lock = RECORDING_POLICY_TEST
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -1245,7 +1242,10 @@ mod tests {
         archive_configure(true, 3);
         assert!(archive_policy().enabled);
         assert_eq!(archive_policy().days, 3);
-        assert!(!recording_policy().enabled);
+        assert_eq!(
+            recording_policy().enabled,
+            cfg!(all(target_os = "macos", hex_capture))
+        );
         archive_configure(false, 7);
         assert!(!archive_policy().enabled);
         assert_eq!(archive_policy().days, 7);

@@ -53,11 +53,7 @@ pub(crate) fn enabled() -> bool {
     if !PLATFORM_ELIGIBLE {
         return false;
     }
-    gate(
-        true,
-        crate::labs::screenshots(),
-        crate::app_settings::screen_recording_on(),
-    )
+    gate(true, true, crate::app_settings::screen_recording_on())
 }
 
 #[cfg(test)]

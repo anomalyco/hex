@@ -5,7 +5,8 @@ use std::fs;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
-use scrawl_capture::model::ScrawlBundle;
+use crate::history::captures::{CaptureDraft, CaptureKind, CaptureStore, CaptureWord};
+use scrawl_capture::model::{RgbaFrame, ScrawlBundle};
 
 const MOVIE: &[u8] = include_bytes!("../../../tests/fixtures/media/rgbw.mp4");
 const MANIFEST: &[u8] = include_bytes!("../../../tests/fixtures/annotations/marked-v1.json");
@@ -85,6 +86,16 @@ fn fixed_now() -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(1_700_000_000_000)
 }
 
+fn deliver_with_mux(
+    bundle: &Path,
+    settings: &ScreenshotSettings,
+    now: SystemTime,
+    mux_audio: impl FnOnce(&Path, &Path, &Path, i64) -> bool,
+    copy_file: impl FnOnce(&Path) -> bool,
+) -> DeliveryReport {
+    deliver_with_hooks(bundle, settings, now, mux_audio, copy_file, |_| {})
+}
+
 fn deliver_fallback(
     bundle: &Path,
     settings: &ScreenshotSettings,
@@ -92,6 +103,24 @@ fn deliver_fallback(
     copy_file: impl FnOnce(&Path) -> bool,
 ) -> DeliveryReport {
     deliver_with_mux(bundle, settings, now, |_, _, _, _| false, copy_file)
+}
+
+fn contact_sheet_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let frame = RgbaFrame::new(0, width, height, rgba.repeat((width * height) as usize));
+    scrawl_capture::render::encode_png(&frame).unwrap()
+}
+
+fn history_bundle(base: &Path, manifest: &ScrawlBundle, sheet: Option<&[u8]>) -> PathBuf {
+    let dir = base
+        .join(".clip-staging")
+        .join(staging_name(1_700_000_000_000));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("recording.mp4"), MOVIE).unwrap();
+    if let Some(bytes) = sheet {
+        fs::write(dir.join(&manifest.contact_sheet), bytes).unwrap();
+    }
+    scrawl_capture::bundle::publish(&dir, manifest).unwrap();
+    dir
 }
 
 #[test]
@@ -505,6 +534,156 @@ fn silent_mic_prefers_audible_manifest_audio() {
     );
     assert!(report.staging_removed);
     assert!(!bundle.exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn successful_delivery_records_a_history_draft_with_scaled_thumbnail() {
+    let base = temp_base("history");
+    let mut manifest: ScrawlBundle = serde_json::from_slice(MANIFEST).unwrap();
+    manifest.audio = None;
+    manifest.duration_ms = 3_200;
+    manifest.video_offset_ms = 120;
+    manifest.transcript.text = "  Move this  ".into();
+    manifest.transcript.words = vec![
+        scrawl_capture::model::WordTiming {
+            t0: 100,
+            t1: 200,
+            text: "Move".into(),
+        },
+        scrawl_capture::model::WordTiming {
+            t0: 700,
+            t1: 1_050,
+            text: "this".into(),
+        },
+    ];
+    let sheet = contact_sheet_png(800, 600, [10, 20, 30, 255]);
+    let bundle = history_bundle(&base, &manifest, Some(&sheet));
+    let folder = base.join("exports");
+    let recorded = RefCell::new(None);
+    let report = deliver_with_hooks(
+        &bundle,
+        &settings(&folder),
+        fixed_now(),
+        |_, _, _, _| false,
+        |_| false,
+        |draft| *recorded.borrow_mut() = Some(draft),
+    );
+    assert!(!report.failed(), "{:?}", report.failures);
+    assert!(report.saved && report.staging_removed);
+    let draft = recorded.into_inner().expect("history draft recorded");
+    let movie = report.movie.clone().unwrap();
+    assert_eq!(draft.kind, CaptureKind::Recording);
+    assert_eq!(draft.file, movie);
+    assert_eq!(draft.size, [400, 300]);
+    assert_eq!(draft.duration_ms, 3_200);
+    assert_eq!(draft.words, "Move this");
+    assert_eq!(
+        draft.timed,
+        vec![
+            CaptureWord {
+                t0: 0,
+                t1: 80,
+                text: "Move".into(),
+            },
+            CaptureWord {
+                t0: 580,
+                t1: 930,
+                text: "this".into(),
+            },
+        ]
+    );
+    let thumb = scrawl_capture::render::decode_png(std::io::Cursor::new(&draft.thumbnail_png))
+        .expect("valid PNG thumbnail");
+    assert_eq!((thumb.width, thumb.height), (240, 180));
+    assert!(thumb.width.max(thumb.height) <= crate::history::captures::THUMB_PX);
+    assert_eq!(&thumb.rgba[..4], &[10u8, 20, 30, 255][..]);
+
+    let store_base = temp_base("history-store");
+    let mut store = CaptureStore::open(store_base.join("captures"));
+    let now_ms = 1_700_000_000_000;
+    let thumbnail = draft.thumbnail_png.clone();
+    let id = store.record(draft, now_ms).unwrap();
+    let listed = store.list("", now_ms);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].kind, CaptureKind::Recording);
+    assert_eq!(listed[0].file, movie);
+    assert_eq!(listed[0].words, "Move this");
+    assert_eq!(listed[0].duration_ms, 3_200);
+    assert_eq!(fs::read(store.thumbnail(id)).unwrap(), thumbnail);
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&store_base);
+}
+
+#[test]
+fn missing_contact_sheet_still_records_history_with_empty_thumbnail() {
+    let base = temp_base("history-no-sheet");
+    let mut manifest: ScrawlBundle = serde_json::from_slice(MANIFEST).unwrap();
+    manifest.audio = None;
+    manifest.transcript.text = "   ".into();
+    let bundle = history_bundle(&base, &manifest, None);
+    let folder = base.join("exports");
+    let recorded = RefCell::new(None);
+    let report = deliver_with_hooks(
+        &bundle,
+        &settings(&folder),
+        fixed_now(),
+        |_, _, _, _| false,
+        |_| false,
+        |draft| *recorded.borrow_mut() = Some(draft),
+    );
+    assert!(!report.failed(), "{:?}", report.failures);
+    assert!(report.saved);
+    let draft = recorded.into_inner().expect("history draft recorded");
+    assert!(draft.thumbnail_png.is_empty());
+    assert_eq!(draft.words, "Move this");
+    assert_eq!(draft.timed.len(), 2);
+    assert_eq!(draft.file, report.movie.unwrap());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn small_contact_sheet_keeps_its_png_bytes() {
+    let base = temp_base("history-small-sheet");
+    let mut manifest: ScrawlBundle = serde_json::from_slice(MANIFEST).unwrap();
+    manifest.audio = None;
+    let sheet = contact_sheet_png(120, 80, [1, 2, 3, 255]);
+    let bundle = history_bundle(&base, &manifest, Some(&sheet));
+    let folder = base.join("exports");
+    let recorded = RefCell::new(None);
+    let report = deliver_with_hooks(
+        &bundle,
+        &settings(&folder),
+        fixed_now(),
+        |_, _, _, _| false,
+        |_| false,
+        |draft| *recorded.borrow_mut() = Some(draft),
+    );
+    assert!(!report.failed(), "{:?}", report.failures);
+    let draft = recorded.into_inner().expect("history draft recorded");
+    assert_eq!(draft.thumbnail_png, sheet);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn failed_save_does_not_record_history() {
+    let base = temp_base("history-save-off");
+    let bundle = bundle_fixture(&base, Some(MOVIE), false, None, None);
+    let folder = base.join("exports");
+    let mut config = settings(&folder);
+    config.record_save_file = false;
+    let report = deliver_with_hooks(
+        &bundle,
+        &config,
+        fixed_now(),
+        |_, _, _, _| false,
+        |_| false,
+        |_: CaptureDraft| panic!("a failed delivery must not record history"),
+    );
+    assert!(report.failed());
+    assert!(report.failures.contains(&FAIL_SAVE_OFF_UNSUPPORTED));
+    assert!(!report.saved);
+    assert!(bundle.is_dir());
     let _ = fs::remove_dir_all(&base);
 }
 

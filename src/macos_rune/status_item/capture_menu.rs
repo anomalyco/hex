@@ -405,14 +405,12 @@ impl CaptureMenuItems {
     /// equivalents. Returns the button timer text (`" mm:ss"`) while a screen
     /// clip records, else `None`, for the red Hex logo and timer.
     pub(super) fn refresh(&self, settings: &AppSettings) -> Option<String> {
-        let screenshots_on = crate::labs::screenshots();
         let recording_on = crate::app_settings::screen_recording_on();
-        let dev_build = crate::dev_build::is_dev_build();
         let history_on = settings.screenshots.history_enabled;
         let state = CaptureMenuState::compute(
-            screenshots_on,
+            true,
             recording_on,
-            dev_build,
+            true,
             history_on,
             active_clip_elapsed_ms(),
             settings,
@@ -515,11 +513,8 @@ mod tests {
         ]
     }
 
-    fn enabled_settings(screenshots: bool, screen_recording: bool) -> AppSettings {
-        let mut settings = AppSettings::default();
-        settings.labs.screenshots = screenshots;
-        settings.labs.screen_recording = screen_recording;
-        settings
+    fn enabled_settings(_screenshots: bool, _screen_recording: bool) -> AppSettings {
+        AppSettings::default()
     }
 
     #[test]

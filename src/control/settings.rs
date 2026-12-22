@@ -229,6 +229,30 @@ fn unknown(name: &str) -> ControlError {
             "Sidebar search is always on now: type in the sidebar's search field to search settings.",
         );
     }
+    if name == "labs.screenshots" {
+        return ControlError::new(
+            "unknown-setting",
+            "Screenshots no longer needs a lab: screenshots are on by default on macOS now, with control+option+command+1 through 7 as the default shortcuts and screenshots.* settings for customization.",
+        );
+    }
+    if name == "labs.screen_recording" {
+        return ControlError::new(
+            "unknown-setting",
+            "Screen recording no longer needs a lab: screen recording is always available on macOS, Windows and Linux capture builds now.",
+        );
+    }
+    if name == "labs.screenshot_auto_close" {
+        return ControlError::new(
+            "unknown-setting",
+            "Auto-close screenshot cards graduated: screenshots.auto_close controls it now, on by default; set it off to keep cards open until you close them.",
+        );
+    }
+    if name == "labs.unified_capture" {
+        return ControlError::new(
+            "unknown-setting",
+            "Unified capture graduated: the capture bar for screenshots and recordings is always available on macOS now.",
+        );
+    }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
         return ControlError::new(
             "unknown-setting",
@@ -452,17 +476,6 @@ pub fn apply(
             return Err(ControlError::new(
                 "shortcut-in-use",
                 "The capture shortcut is already in use; set capture.hotkey to another \
-                 shortcut first",
-            ));
-        }
-        "labs.screenshots"
-            if candidate.labs.screenshots
-                && candidate
-                    .hotkey_in_use(HotkeySlot::Screenshot, &candidate.screenshots.hotkey) =>
-        {
-            return Err(ControlError::new(
-                "shortcut-in-use",
-                "The capture toolbar shortcut is already in use; set screenshots.hotkey to another \
                  shortcut first",
             ));
         }
@@ -801,7 +814,7 @@ mod tests {
     /// the record shortcut to Annotate's chord.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_screen_recording_lab_and_annotate_never_share_a_shortcut() {
+    fn screen_recording_and_annotate_never_share_a_shortcut() {
         let chord = |code: u16, label: &str, modifiers: crate::app_settings::HotkeyModifiers| {
             HotkeyBinding {
                 modifiers,
@@ -818,7 +831,6 @@ mod tests {
             },
             ..AppSettings::default()
         };
-        settings.labs.screen_recording = true;
         settings.capture.hotkey = chord(
             u16::from(b's'),
             "S",
@@ -864,8 +876,6 @@ mod tests {
     fn screen_recording_shortcut_validation_and_capture_off_independence() {
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
-        settings.labs.screenshots = false;
-        settings.labs.screen_recording = true;
         settings.screenshots.record_hotkey = None;
 
         let change = apply(
@@ -881,7 +891,8 @@ mod tests {
             Some(&record)
         );
 
-        // While Screen recording is on, Annotate cannot take the record chord.
+        // Screen recording is always available, so Annotate cannot take the
+        // record chord.
         let error = apply(
             &change.settings,
             "capture.hotkey",
@@ -933,12 +944,6 @@ mod tests {
             assert_eq!(error.code, "shortcut-in-use");
             assert_eq!(annotate_on.active_screenshot_record_hotkey(), None);
         }
-
-        // With the Lab off, a saved record shortcut holds no key.
-        let mut off = change.settings;
-        off.labs.screen_recording = false;
-        assert!(!off.hotkey_in_use(HotkeySlot::Dictation, &record));
-        assert!(off.active_screenshot_record_hotkey().is_none());
     }
 
     #[test]
@@ -966,15 +971,17 @@ mod tests {
             error.message
         );
 
-        // An imported save-off preference leaves the Lab visible and the
+        // An imported save-off preference keeps recording available and the
         // shortcut inactive until Save is turned on to fix it.
         let mut imported = settings;
         imported.screenshots.record_save_file = false;
-        imported.labs.screenshots = false;
-        imported.labs.screen_recording = true;
         imported.screenshots.record_hotkey =
             Some(crate::app_settings::HotkeyBinding::screenshot_record_default());
-        assert!(imported.screen_recording_on());
+        assert_eq!(
+            imported.screen_recording_on(),
+            cfg!(hex_capture),
+            "screen recording stays available on capture builds"
+        );
         assert!(imported.active_screenshot_record_hotkey().is_none());
         let fixed = apply(&imported, "screenshots.record_save_file", "on", &rules()).unwrap();
         assert!(fixed.settings.screenshots.record_save_file);
@@ -1010,8 +1017,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn area_hotkey_conflicts_with_active_shortcuts_and_clears_with_none() {
-        let mut settings = AppSettings::default();
-        settings.labs.screenshots = true;
+        let settings = AppSettings::default();
 
         let error = apply(
             &settings,
@@ -1047,23 +1053,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cleared.settings.screenshots.area_hotkey, None);
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn dev_capture_default_collision_blocks_enabling_the_lab_until_free() {
-        if !crate::dev_build::is_dev_build() {
-            return;
-        }
-        let mut settings = AppSettings::default();
-        settings.labs.screenshots = false;
-        // A saved shortcut already owns the dev toolbar default chord.
-        settings.raw_dictation_hotkey = Some(settings.screenshots.hotkey.clone());
-        let error = apply(&settings, "labs.screenshots", "on", &rules()).unwrap_err();
-        assert_eq!(error.code, "shortcut-in-use");
-        settings.raw_dictation_hotkey = None;
-        let change = apply(&settings, "labs.screenshots", "on", &rules()).unwrap();
-        assert!(change.settings.labs.screenshots);
     }
 
     fn rules() -> ShortcutRules {
@@ -1291,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_screenshot_options_parse_in_range_and_stay_dev_only() {
+    fn the_screenshot_options_parse_in_range() {
         let settings = AppSettings::default();
 
         let change = apply(&settings, "screenshots.format", "JPEG", &rules()).unwrap();
@@ -1375,8 +1364,7 @@ mod tests {
         let cleared = apply(&settings, "screenshots.text_hotkey", "none", &rules()).unwrap();
         assert_eq!(cleared.settings.screenshots.text_hotkey, None);
 
-        // Stable keeps these keys and their saved values but never writes
-        // them; the options Screenshots always had stay writable.
+        // These options stay writable in stable builds too.
         #[cfg(target_os = "macos")]
         {
             let _stable = crate::dev_build::pretend_stable();
@@ -1392,22 +1380,20 @@ mod tests {
                 "screenshots.image_1x",
                 "screenshots.text_hotkey",
                 "screenshots.confirm_delete",
+                "screenshots.hotkey",
             ] {
-                let error = unavailable(name).expect(name);
-                assert_eq!(error.code, "unsupported", "{name}");
-                assert!(error.message.contains("dev builds"), "{}", error.message);
+                assert!(unavailable(name).is_none(), "{name}");
             }
-            assert!(unavailable("screenshots.hotkey").is_none());
         }
     }
 
     #[test]
-    fn new_screenshot_options_parse_validate_and_stay_dev_only() {
+    fn new_screenshot_options_parse_and_validate() {
         use crate::app_settings::{ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar};
 
         let mut settings = AppSettings::default();
-        // Recording must be independent of Annotate (on by default), so start
-        // with Annotate explicitly off before exercising the new Lab.
+        // Start with Annotate explicitly off before exercising screenshot and
+        // recording options.
         #[cfg(hex_capture)]
         {
             settings.capture.enabled = false;
@@ -1541,13 +1527,10 @@ mod tests {
             ScreenshotDestination::None
         );
 
-        let recording = apply(&settings, "labs.screen_recording", "on", &rules()).unwrap();
-        assert!(recording.settings.labs.screen_recording);
-        let has_record_default = recording.settings.screenshots.record_hotkey.is_some();
+        let has_record_default = settings.screenshots.record_hotkey.is_some();
         assert_eq!(has_record_default, cfg!(target_os = "macos"));
-        assert!(!recording.settings.labs.screenshots);
         #[cfg(hex_capture)]
-        assert!(!recording.settings.capture_on());
+        assert!(!settings.capture_on());
 
         // A screenshot or recording may not be left with no usable output.
         let mut no_still = settings.clone();
@@ -1597,12 +1580,13 @@ mod tests {
             .is_ok()
         );
 
-        // Stable keeps these keys and their saved values but never writes
-        // the new dev options; existing screenshot settings stay writable.
+        // Screenshot and recording settings stay writable in stable builds.
         #[cfg(target_os = "macos")]
         {
             let _stable = crate::dev_build::pretend_stable();
             for name in [
+                "screenshots.hotkey",
+                "screenshots.record_hotkey",
                 "screenshots.area_hotkey",
                 "screenshots.window_hotkey",
                 "screenshots.screen_hotkey",
@@ -1622,20 +1606,6 @@ mod tests {
                 "screenshots.record_quick_access",
                 "screenshots.record_copy_file",
                 "screenshots.record_open_editor",
-            ] {
-                let error = unavailable(name).expect(name);
-                assert_eq!(error.code, "unsupported", "{name}");
-                assert!(
-                    error.message.contains("dev builds"),
-                    "{name}: {}",
-                    error.message
-                );
-            }
-            for name in [
-                "screenshots.hotkey",
-                "screenshots.record_hotkey",
-                "labs.screenshots",
-                "labs.screen_recording",
             ] {
                 assert!(unavailable(name).is_none(), "{name}");
             }
@@ -2037,6 +2007,26 @@ mod tests {
             get(&settings, "labs.new_settings_window_agents_done").is_ok(),
             "the agent setup's finished flag stays a setting"
         );
+    }
+
+    #[test]
+    fn retired_screenshot_labs_explain_themselves() {
+        let settings = AppSettings::default();
+        for (key, expected) in [
+            ("labs.screenshots", "on by default on macOS"),
+            ("labs.screen_recording", "always available"),
+            ("labs.screenshot_auto_close", "screenshots.auto_close"),
+            ("labs.unified_capture", "Unified capture graduated"),
+        ] {
+            let error = get(&settings, key).unwrap_err();
+            assert_eq!(error.code, "unknown-setting", "{key}");
+            assert!(error.message.contains(expected), "{key}: {}", error.message);
+            assert!(
+                !error.message.contains("Did you mean"),
+                "{key}: {}",
+                error.message
+            );
+        }
     }
 
     #[test]

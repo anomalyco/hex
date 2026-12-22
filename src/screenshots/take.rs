@@ -31,7 +31,7 @@ pub(super) fn pixels(
     Ok(match target {
         // Direct region capture fits a fractional selection into an even-sized
         // video frame. Copy native pixels instead so text edges never resample.
-        CaptureTarget::Area { rect } if crate::dev_build::is_dev_build() => {
+        CaptureTarget::Area { rect } => {
             let bounds = shot.display_frame;
             let frame = capture_core::screenshot_with_options(
                 &capture_core::Source::Display(shot.display_id),
@@ -66,12 +66,11 @@ pub(super) fn take(
     let at = Instant::now();
     let (image, scale) = pixels(target, &shot, frozen)?;
     let scale = scale.round().max(1.0);
-    let image =
-        if crate::dev_build::is_dev_build() && matches!(target, CaptureTarget::Window { .. }) {
-            super::window::style(image, shot.display_id, scale, &settings)?
-        } else {
-            image
-        };
+    let image = if matches!(target, CaptureTarget::Window { .. }) {
+        super::window::style(image, shot.display_id, scale, &settings)?
+    } else {
+        image
+    };
     let capture_ms = ms(at);
     let clipboard = objc2_app_kit::NSPasteboard::generalPasteboard();
     deliver(
@@ -102,7 +101,6 @@ fn deliver(
     let mut flashed = false;
     if !settings.copy_only
         && settings.quick_access
-        && crate::labs::unified_capture()
         && let Some(overlays) = OVERLAYS.get()
         && let Some(rect) = shot.capture
         && (!settings.save_file || std::fs::create_dir_all(&folder).is_ok())

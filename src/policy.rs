@@ -390,7 +390,6 @@ mod tests {
         assert!(annotate_features.contains(&Feature::AnnotateReplay));
         assert!(annotate_features.contains(&Feature::AnnotatePointerScreen));
         assert!(annotate_features.contains(&Feature::GnomeAnnotate));
-        assert!(annotate_features.contains(&Feature::Screenshots));
 
         let mut saved = AppSettings::default();
         for &feature in &annotate_features {

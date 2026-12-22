@@ -32,20 +32,19 @@ pub enum HotkeySlot {
     TerminalPaste,
     /// Toggle mode's cancel shortcut.
     Cancel,
-    /// Labs › Screenshots' Open capture toolbar shortcut (macOS).
+    /// Screenshots' open capture toolbar shortcut (macOS).
     Screenshot,
-    /// Labs › Screen recording's record shortcut (capture builds, independent
-    /// Lab).
+    /// Screen recording's record shortcut (capture builds).
     ScreenshotRecord,
-    /// Labs › Screenshots' text shortcut (macOS, dev builds).
+    /// Screenshots' text shortcut (macOS).
     ScreenshotText,
-    /// Labs › Screenshots' direct area shortcut (macOS, dev builds).
+    /// Screenshots' direct area shortcut (macOS).
     ScreenshotArea,
-    /// Labs › Screenshots' window picker shortcut (macOS, dev builds).
+    /// Screenshots' window picker shortcut (macOS).
     ScreenshotWindow,
-    /// Labs › Screenshots' direct full-screen shortcut (macOS, dev builds).
+    /// Screenshots' direct full-screen shortcut (macOS).
     ScreenshotScreen,
-    /// Labs › Screenshots' history overlay shortcut (macOS, dev builds).
+    /// Screenshots' history overlay shortcut (macOS).
     ScreenshotHistory,
 }
 
@@ -189,7 +188,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.hotkey = b,
             reset: |s| s.screenshots.hotkey = HotkeyBinding::screenshot_default(),
             clear: None,
-            reserved_against: |s, _| cfg!(target_os = "macos") && s.labs.screenshots,
+            reserved_against: |_, _| cfg!(target_os = "macos"),
         },
         SlotDescriptor {
             slot: Self::ScreenshotArea,
@@ -198,11 +197,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.area_hotkey = Some(b),
             reset: |s| s.screenshots.area_hotkey = HotkeyBinding::screenshot_area_default(),
             clear: Some(|s| s.screenshots.area_hotkey = None),
-            // Developer-build optional shortcuts count as in use only while
-            // their Lab is on in a dev build.
-            reserved_against: |s, _| {
-                cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
-            },
+            reserved_against: |_, _| cfg!(target_os = "macos"),
         },
         SlotDescriptor {
             slot: Self::ScreenshotWindow,
@@ -211,11 +206,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.window_hotkey = Some(b),
             reset: |s| s.screenshots.window_hotkey = HotkeyBinding::screenshot_window_default(),
             clear: Some(|s| s.screenshots.window_hotkey = None),
-            // Developer-build optional shortcuts count as in use only while
-            // their Lab is on in a dev build.
-            reserved_against: |s, _| {
-                cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
-            },
+            reserved_against: |_, _| cfg!(target_os = "macos"),
         },
         SlotDescriptor {
             slot: Self::ScreenshotScreen,
@@ -224,9 +215,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.screen_hotkey = Some(b),
             reset: |s| s.screenshots.screen_hotkey = HotkeyBinding::screenshot_screen_default(),
             clear: Some(|s| s.screenshots.screen_hotkey = None),
-            reserved_against: |s, _| {
-                cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
-            },
+            reserved_against: |_, _| cfg!(target_os = "macos"),
         },
         SlotDescriptor {
             slot: Self::ScreenshotHistory,
@@ -235,9 +224,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.history_hotkey = Some(b),
             reset: |s| s.screenshots.history_hotkey = HotkeyBinding::screenshot_history_default(),
             clear: Some(|s| s.screenshots.history_hotkey = None),
-            reserved_against: |s, _| {
-                cfg!(target_os = "macos") && crate::dev_build::is_dev_build() && s.labs.screenshots
-            },
+            reserved_against: |_, _| cfg!(target_os = "macos"),
         },
         SlotDescriptor {
             slot: Self::ScreenshotRecord,
@@ -252,10 +239,9 @@ impl HotkeySlot {
                 };
             },
             clear: None,
-            // The independent Screen recording Lab owns the record shortcut:
-            // while it is on it reserves against every other active shortcut,
-            // including Annotate's active capture shortcuts; while off it
-            // holds no key against other shortcuts.
+            // Screen recording owns the record shortcut: on a capture build it
+            // reserves against every other active shortcut, including
+            // Annotate's active capture shortcuts.
             reserved_against: |s, _| s.screen_recording_on(),
         },
         SlotDescriptor {
@@ -439,7 +425,7 @@ impl AppSettings {
     /// on or off, since turning captures on can't pull them apart. A saved
     /// Screenshots record shortcut never shares a key with Annotate's active
     /// capture shortcuts, and on macOS it never shares one with Annotate's
-    /// saved capture shortcuts either, whether the Lab or Annotate is on.
+    /// saved capture shortcuts either, whether Annotate is on.
     /// Screenshots' text shortcut never holds a key against another
     /// shortcut: a saved one wins and the text shortcut waits for a free
     /// key.
@@ -545,7 +531,7 @@ pub fn check_shortcut_policy(
     }
     // macOS reads the microphone key at Hex's own session tap, before the
     // annotated-session tap Screenshots' keys go through, so a shot never sees
-    // it however the labs are set.
+    // it however the shortcuts are set.
     if cfg!(target_os = "macos")
         && binding.uses_microphone_key()
         && matches!(

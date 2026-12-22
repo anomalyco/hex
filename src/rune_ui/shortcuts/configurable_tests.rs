@@ -389,10 +389,8 @@ fn extras_and_caps_lock_are_mac_only_and_numbered() {
 }
 
 #[test]
-fn screenshots_and_recording_follow_platform_labs_and_save_file() {
+fn screenshots_and_recording_follow_platform_and_save_file() {
     let mut settings = keyed_settings();
-    settings.labs.screenshots = true;
-    settings.labs.screen_recording = true;
     settings.screenshots.area_hotkey = Some(binding("2"));
     settings.screenshots.window_hotkey = Some(binding("4"));
     settings.screenshots.screen_hotkey = Some(binding("5"));
@@ -417,7 +415,7 @@ fn screenshots_and_recording_follow_platform_labs_and_save_file() {
     );
     assert!(get(&rows, "Copy text").keys.is_empty());
     assert_eq!(get(&rows, "Record screen").keys, binding("7").keycaps());
-    if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
+    if cfg!(target_os = "macos") {
         let annotate = get(&rows, "Start Annotate from unified capture");
         assert!(!annotate.keys.is_empty());
     }
@@ -440,22 +438,14 @@ fn screenshots_and_recording_follow_platform_labs_and_save_file() {
 
     // An unbound recording shortcut stays listed as Not assigned.
     settings.screenshots.record_hotkey = None;
-    let rows = catalogue(&mac(settings.clone()));
-    assert!(get(&rows, "Record screen").keys.is_empty());
-
-    // Labs off hides the groups entirely.
-    settings.labs.screenshots = false;
-    settings.labs.screen_recording = false;
     let rows = catalogue(&mac(settings));
-    assert!(find(&rows, "Open capture toolbar").is_none());
-    assert!(find(&rows, "Record screen").is_none());
+    assert!(get(&rows, "Record screen").keys.is_empty());
 }
 
 #[test]
-fn stable_builds_hide_dev_only_shortcuts() {
+fn stable_builds_keep_graduated_shortcuts_and_hide_dev_only_translate() {
     let _stable = crate::dev_build::pretend_stable();
     let mut settings = keyed_settings();
-    settings.labs.screenshots = true;
     settings.labs.translate = true;
     settings.translate_hotkey = Some(binding("t"));
     settings.labs.more_dictation_shortcuts = true;
@@ -468,17 +458,17 @@ fn stable_builds_hide_dev_only_shortcuts() {
         });
 
     let rows = catalogue(&mac(settings));
-    assert!(find(&rows, "Open capture toolbar").is_some());
-    for hidden in [
+    for shown in [
+        "Open capture toolbar",
         "Capture area",
         "Capture window",
         "Capture full screen",
         "Show screenshot history",
         "Copy text",
-        "Translate",
     ] {
-        assert!(find(&rows, hidden).is_none(), "{hidden}");
+        assert!(find(&rows, shown).is_some(), "{shown}");
     }
+    assert!(find(&rows, "Translate").is_none());
     assert!(find(&rows, "Extra shortcut 1").is_some());
 }
 
@@ -570,8 +560,6 @@ fn ids_are_stable_unique_and_groups_are_v3_plus_screenshots() {
     settings.labs.terminal_paste_shortcut = true;
     settings.labs.typed_text = true;
     settings.labs.translate = true;
-    settings.labs.screenshots = true;
-    settings.labs.screen_recording = true;
     settings.labs.annotate_replay = true;
     settings.model_switch_other = Some(KeyboardModelChoice {
         model: settings.transcription.model,

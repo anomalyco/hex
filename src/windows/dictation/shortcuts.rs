@@ -132,7 +132,7 @@ mod tests {
     use crate::windows::input::WindowsHotkey;
 
     #[test]
-    fn screen_recording_registers_only_while_its_lab_is_on() {
+    fn screen_recording_registers_when_a_binding_is_set() {
         let binding = HotkeyBinding::screenshot_record_default();
         let mut settings = AppSettings {
             screenshots: ScreenshotSettings {
@@ -147,21 +147,13 @@ mod tests {
                 .clone()
         };
 
-        settings.labs.screen_recording = false;
-        settings.labs.screenshots = true;
-        settings.capture.enabled = true;
-        assert!(
-            registered(&settings).is_none(),
-            "the lab off registers nothing, even with Annotate and Screenshots on"
-        );
+        assert_eq!(registered(&settings), Some(WindowsHotkey::from(&binding)));
 
-        // Independent of Annotate and Labs › Screenshots.
-        settings.labs.screen_recording = true;
-        settings.labs.screenshots = false;
+        // Independent of Annotate.
         settings.capture.enabled = false;
         assert_eq!(registered(&settings), Some(WindowsHotkey::from(&binding)));
 
-        settings.labs.screen_recording = false;
+        settings.screenshots.record_hotkey = None;
         assert!(registered(&settings).is_none());
     }
 }

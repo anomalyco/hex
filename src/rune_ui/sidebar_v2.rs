@@ -90,6 +90,8 @@ pub(super) fn tile(p: Paint, key: &str, fallback: &'static Icon) -> El {
         "nav-output" => Some(&OUTPUT),
         "nav-history" => Some(&HISTORY),
         "nav-capture" => Some(&CAPTURE),
+        // Annotate falls back to SCRAWL_ICON at 16 pt inside the 24 pt tile.
+        "nav-annotate" => None,
         "nav-whats-new" => Some(&WHATS_NEW),
         "nav-labs" => Some(&LABS),
         "nav-meetings" => Some(&MEETINGS),

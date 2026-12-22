@@ -131,17 +131,15 @@ fn record_camera_frame_normalizes_only_offered_shapes() {
 }
 
 #[test]
-fn effective_settings_keep_camera_choices_in_stable_and_normalize_them() {
+fn effective_settings_keep_camera_choices_and_normalize_them() {
     let saved = custom_camera();
-    for dev_build in [false, true] {
-        let effective = effective_screenshot_settings(saved.clone(), dev_build);
-        if cfg!(target_os = "macos") {
-            assert_eq!(effective.record_camera, "camera-1");
-            assert_eq!(effective.record_camera_frame, RECORD_CAMERA_FRAME_PORTRAIT);
-        } else {
-            assert_eq!(effective.record_camera, RECORD_CAMERA_DEFAULT);
-            assert_eq!(effective.record_camera_frame, RECORD_CAMERA_FRAME_CIRCLE);
-        }
+    let effective = effective_screenshot_settings(saved.clone());
+    if cfg!(target_os = "macos") {
+        assert_eq!(effective.record_camera, "camera-1");
+        assert_eq!(effective.record_camera_frame, RECORD_CAMERA_FRAME_PORTRAIT);
+    } else {
+        assert_eq!(effective.record_camera, RECORD_CAMERA_DEFAULT);
+        assert_eq!(effective.record_camera_frame, RECORD_CAMERA_FRAME_CIRCLE);
     }
 
     let stale = ScreenshotSettings {
@@ -149,7 +147,7 @@ fn effective_settings_keep_camera_choices_in_stable_and_normalize_them() {
         record_camera_frame: "oval".into(),
         ..ScreenshotSettings::default()
     };
-    let effective = effective_screenshot_settings(stale, true);
+    let effective = effective_screenshot_settings(stale);
     assert_eq!(effective.record_camera, RECORD_CAMERA_DEFAULT);
     assert_eq!(effective.record_camera_frame, RECORD_CAMERA_FRAME_CIRCLE);
 

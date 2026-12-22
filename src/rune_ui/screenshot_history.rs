@@ -249,9 +249,6 @@ pub(crate) fn toggle() {
             }
             return;
         }
-        if !crate::labs::screenshots() {
-            return;
-        }
         let displays = screens::current();
         let pointer = screens::pointer().unwrap_or_default();
         let visible = screens::index_at(&displays, pointer)
@@ -281,14 +278,6 @@ fn worker(handle: &'static Handle, epoch: u64) -> Option<SyncSender<(Shot, Actio
         .spawn(move || {
             let mut previous = None;
             loop {
-                if !crate::labs::screenshots() {
-                    handle.app.update(move |s, _| {
-                        if s.epoch == epoch {
-                            s.close();
-                        }
-                    });
-                    break;
-                }
                 let generation = removal::generation();
                 let mut listing = archive::list();
                 let mut undo = None;

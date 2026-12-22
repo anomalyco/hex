@@ -116,9 +116,6 @@ fn history_days(days: u32) -> u32 {
 /// The live history gate and effective retention. Callers taking a store lock
 /// read this while holding that lock for the final guarded mutation.
 pub(super) fn live_history_days() -> Option<u32> {
-    if !crate::labs::screenshots() {
-        return None;
-    }
     let settings = crate::app_settings::screenshot_settings();
     settings
         .history_enabled

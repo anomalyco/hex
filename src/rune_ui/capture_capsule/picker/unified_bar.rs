@@ -41,9 +41,8 @@ const TIMER_GAP: f32 = 4.0;
 #[cfg(target_os = "macos")]
 const TIMER_ICON: f32 = toolbar::KIND_ICON;
 
-/// These four labels change only with the UI language, and Text only exists in
-/// developer builds. In particular the 10 Hz dock poll must not reshape them to
-/// rediscover an unchanged width.
+/// These four labels change only with the UI language. In particular the 10 Hz
+/// dock poll must not reshape them to rediscover an unchanged width.
 #[cfg(target_os = "macos")]
 fn label_widths() -> [f32; 4] {
     type Cached = Option<([&'static str; 4], [f32; 4])>;
@@ -70,7 +69,7 @@ fn label_widths() -> [f32; 4] {
     })
 }
 
-/// Left to right when stills are available. Text remains developer-only.
+/// Left to right when stills are available.
 #[cfg(target_os = "macos")]
 pub(super) fn purposes(recording: bool, text: bool) -> &'static [Purpose] {
     const SHOT: &[Purpose] = &[Purpose::Shot];
@@ -85,7 +84,7 @@ pub(super) fn purposes(recording: bool, text: bool) -> &'static [Purpose] {
     }
 }
 
-/// A recording-only bar needs no switcher, even in developer builds.
+/// A recording-only bar needs no switcher.
 #[cfg(target_os = "macos")]
 fn choices(bar: &Bar) -> &'static [Purpose] {
     if bar.controls.stills {
@@ -108,14 +107,11 @@ fn purpose_width(purpose: Purpose, widths: [f32; 4]) -> f32 {
     label + 2.0 * PURPOSE_PX
 }
 
-/// Whether the bar's opt-in timer control shows: developer builds only, in
-/// Screenshot mode, and only when a delay is configured (zero is Off).
+/// Whether the bar's opt-in timer control shows: in Screenshot mode, and only
+/// when a delay is configured (zero is Off).
 #[cfg(target_os = "macos")]
 fn shows_timer(bar: &Bar) -> bool {
-    crate::dev_build::is_dev_build()
-        && bar.controls.stills
-        && bar.purpose == Purpose::Shot
-        && bar.timer_seconds > 0
+    bar.controls.stills && bar.purpose == Purpose::Shot && bar.timer_seconds > 0
 }
 
 #[cfg(target_os = "macos")]

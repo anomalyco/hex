@@ -2510,12 +2510,12 @@ fn a_rows_copy_leaves_the_selection() {
 /// take, so the icons never paint over the words.
 #[test]
 fn a_long_row_title_ends_before_the_hover_actions() {
-    let rt = runtime("captures", true, PANE_SIZE);
+    let rt = runtime("mac-history", true, PANE_SIZE);
     let part = |key: &str| {
         rt.elements()
             .into_iter()
-            .find(|e| e.path.contains("capture4/") && e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("capture4 has no {key}"))
+            .find(|e| e.path.contains("history-file4/") && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("history-file4 has no {key}"))
             .rect
     };
     let title = part("title");

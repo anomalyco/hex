@@ -472,13 +472,6 @@ fn hover(ui: &mut Ui, hits: Vec<rune::Picked>, tx: &mut rune::Tx) {
             {
                 "meetings-search"
             }
-            #[cfg(all(hex_capture, not(target_os = "macos")))]
-            Pane::Capture
-                if super::capture::has_list(ui)
-                    && ui.captures.view == super::scrawl::View::Annotations =>
-            {
-                "inset/captures-list"
-            }
             _ => "inset/content",
         };
         let fallback = target(&hits);

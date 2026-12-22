@@ -449,7 +449,7 @@ fn encode_where(settings: &LabsSettings, reaches: impl Fn(Feature) -> bool) -> S
 /// The names of the features on, for `hex status`.
 pub fn active_names(settings: &AppSettings) -> Vec<String> {
     Feature::available()
-        .filter(|feature| feature.card_owner() == *feature && feature.on(settings))
+        .filter(|feature| feature.on(settings))
         .map(|feature| feature.name().into())
         .collect()
 }
@@ -466,7 +466,7 @@ pub fn log_launch() {
         screen_vocabulary = crate::app_settings::screen_vocabulary(),
         learn_from_corrections = crate::app_settings::learn_from_corrections(),
         cursor_context = cursor_context(),
-        screen_recording = screen_recording(),
+        screen_recording = crate::app_settings::screen_recording_on(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
         "labs"
@@ -512,6 +512,10 @@ mod tests {
             "new-settings-window",
             "sidebar-search",
             "settings-rows",
+            "screenshots",
+            "screen-recording",
+            "screenshot-auto-close",
+            "unified-capture",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -1199,7 +1203,6 @@ mod tests {
             opencode_in_wsl: true,
             typed_text: true,
             live_text: true,
-            screen_recording: true,
             ..LabsSettings::default()
         };
         let bank = encode(&labs);
@@ -1213,7 +1216,6 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
-        assert_eq!(bank.is_on(Feature::ScreenRecording), cfg!(hex_capture));
     }
 
     #[test]
@@ -1301,155 +1303,28 @@ mod tests {
     }
 
     #[test]
-    fn unified_capture_requires_screenshots_and_screenshots_declares_companion_keys() {
-        let unified = Feature::UnifiedCapture;
-        assert_eq!(unified.name(), "unified-capture");
-        assert_eq!(unified.settings_key(), "labs.unified_capture");
-        assert_eq!(unified.group(), Group::Annotate);
-        assert_eq!(unified.audience(), Audience::Everyone);
-        assert_eq!(unified.oses(), &[Os::Macos]);
-        assert!(!unified.on(&AppSettings::default()));
-
-        let base = LabsSettings::default();
-        // Turning on unified_capture without screenshots leaves the runtime gate false.
-        apply(&LabsSettings {
-            unified_capture: true,
-            screenshots: false,
-            ..base.clone()
-        });
-        assert!(!unified_capture());
-
-        // With both enabled on macOS, unified_capture() matches screenshots().
-        apply(&LabsSettings {
-            unified_capture: true,
-            screenshots: true,
-            ..base.clone()
-        });
-        assert_eq!(unified_capture(), screenshots());
-
-        // A dev build carries it with Screenshots alone.
-        #[cfg(target_os = "macos")]
-        {
-            apply(&LabsSettings {
-                unified_capture: false,
-                screenshots: true,
-                ..base.clone()
-            });
-            assert!(screenshots());
-            assert!(unified_capture());
-            let _stable = crate::dev_build::pretend_stable();
-            assert!(!unified_capture());
+    fn retired_screenshot_labs_are_not_features() {
+        for name in [
+            "screenshots",
+            "screen-recording",
+            "screenshot-auto-close",
+            "unified-capture",
+        ] {
+            assert_eq!(Feature::from_name(name), None, "{name}");
+            let error = resolve(name, |_| true).unwrap_err().to_string();
+            assert!(error.contains("graduated"), "{name}: {error}");
         }
-        apply(&base);
-
         for key in [
+            "labs.screenshots",
+            "labs.screen_recording",
+            "labs.screenshot_auto_close",
+            "labs.unified_capture",
             "screenshots.hotkey",
-            "screenshots.area_hotkey",
-            "screenshots.window_hotkey",
-            "screenshots.screen_hotkey",
-            "screenshots.history_hotkey",
-            "screenshots.text_hotkey",
-            "screenshots.folder",
-            "screenshots.format",
-            "screenshots.jpeg_quality",
-            "screenshots.freeze_screen",
-            "screenshots.timer_seconds",
-            "screenshots.window_wallpaper",
-            "screenshots.window_padding",
-            "screenshots.window_shadow",
-            "screenshots.copy_only",
-            "screenshots.image_1x",
-            "screenshots.history_enabled",
-            "screenshots.history_days",
-            "screenshots.cursor_info",
-            "screenshots.hide_desktop_icons",
-            "screenshots.toolbar_position",
-            "screenshots.stack_corner",
-            "screenshots.save_file",
-            "screenshots.copy_file",
-            "screenshots.quick_access",
-            "screenshots.auto_close",
-            "screenshots.confirm_delete",
-            "screenshots.destination",
-        ] {
-            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
-        }
-        for key in [
             "screenshots.record_hotkey",
-            "screenshots.scale_to_1x",
-            "screenshots.max_resolution",
-            "screenshots.frame_rate",
-            "screenshots.quality",
-            "screenshots.record_codec",
-            "screenshots.export_size",
-            "screenshots.export_folder",
-            "screenshots.record_kind",
-            "screenshots.record_microphone",
-            "screenshots.record_system_audio",
-            "screenshots.record_save_file",
-            "screenshots.record_quick_access",
-            "screenshots.record_copy_file",
-            "screenshots.record_open_editor",
+            "screenshots.auto_close",
         ] {
-            assert_eq!(
-                Feature::for_settings_key(key),
-                Some(Feature::ScreenRecording)
-            );
+            assert_eq!(Feature::for_settings_key(key), None, "{key}");
         }
-    }
-
-    #[test]
-    fn screen_recording_is_independent_of_screenshots_and_annotate() {
-        let feature = Feature::ScreenRecording;
-        assert_eq!(feature.name(), "screen-recording");
-        assert_eq!(feature.settings_key(), "labs.screen_recording");
-        assert_eq!(feature.group(), Group::Annotate);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(hex_capture));
-        assert_eq!(feature.added(), 20261215);
-        assert_eq!(
-            feature.extra_settings_keys().len(),
-            15,
-            "recording keys belong to the independent Recording Lab"
-        );
-
-        let base = LabsSettings::default();
-        apply(&LabsSettings {
-            screen_recording: true,
-            screenshots: false,
-            ..base.clone()
-        });
-        assert_eq!(screen_recording(), cfg!(hex_capture));
-        assert!(!screenshots());
-        apply(&base);
-        assert!(!screen_recording());
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn status_hides_companion_screenshot_labs_in_dev_and_lists_them_in_stable() {
-        let mut settings = AppSettings::default();
-        settings.labs.screenshots = true;
-        settings.labs.unified_capture = true;
-        settings.labs.screenshot_auto_close = true;
-        let dev = active_names(&settings);
-        assert!(dev.contains(&"screenshots".to_owned()));
-        assert!(!dev.contains(&"unified-capture".to_owned()));
-        assert!(!dev.contains(&"screenshot-auto-close".to_owned()));
-        {
-            let _stable = crate::dev_build::pretend_stable();
-            let stable = active_names(&settings);
-            assert!(stable.contains(&"screenshots".to_owned()));
-            assert!(stable.contains(&"unified-capture".to_owned()));
-            assert!(stable.contains(&"screenshot-auto-close".to_owned()));
-        }
-        assert!(
-            settings.labs.unified_capture,
-            "the saved switch is untouched"
-        );
-        assert!(settings.labs.screenshot_auto_close);
     }
 
     #[test]

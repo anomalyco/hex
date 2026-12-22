@@ -312,7 +312,7 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
     }
 
     // Screenshots
-    if enabled(ui, Feature::Screenshots) {
+    if is_mac(ui) {
         rows.push(Entry::new(
             "shortcuts-screenshot-toolbar",
             SCREENSHOTS,
@@ -321,48 +321,46 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
             keys_for(ui, None, Some(&settings.screenshots.hotkey)),
             "screenshot capture picker",
         ));
-        if crate::dev_build::is_dev_build() {
-            for (id, action, binding, aliases) in [
-                (
-                    "shortcuts-screenshot-area",
-                    "Capture area",
-                    settings.screenshots.area_hotkey.as_ref(),
-                    "screenshot area",
-                ),
-                (
-                    "shortcuts-screenshot-window",
-                    "Capture window",
-                    settings.screenshots.window_hotkey.as_ref(),
-                    "screenshot window",
-                ),
-                (
-                    "shortcuts-screenshot-screen",
-                    "Capture full screen",
-                    settings.screenshots.screen_hotkey.as_ref(),
-                    "screenshot screen display",
-                ),
-                (
-                    "shortcuts-screenshot-history",
-                    "Show screenshot history",
-                    settings.screenshots.history_hotkey.as_ref(),
-                    "screenshot history overlay",
-                ),
-                (
-                    "shortcuts-screenshot-copy-text",
-                    "Copy text",
-                    settings.screenshots.text_hotkey.as_ref(),
-                    "screenshot ocr text",
-                ),
-            ] {
-                rows.push(Entry::new(
-                    id,
-                    SCREENSHOTS,
-                    action,
-                    "",
-                    keys_for(ui, None, binding),
-                    aliases,
-                ));
-            }
+        for (id, action, binding, aliases) in [
+            (
+                "shortcuts-screenshot-area",
+                "Capture area",
+                settings.screenshots.area_hotkey.as_ref(),
+                "screenshot area",
+            ),
+            (
+                "shortcuts-screenshot-window",
+                "Capture window",
+                settings.screenshots.window_hotkey.as_ref(),
+                "screenshot window",
+            ),
+            (
+                "shortcuts-screenshot-screen",
+                "Capture full screen",
+                settings.screenshots.screen_hotkey.as_ref(),
+                "screenshot screen display",
+            ),
+            (
+                "shortcuts-screenshot-history",
+                "Show screenshot history",
+                settings.screenshots.history_hotkey.as_ref(),
+                "screenshot history overlay",
+            ),
+            (
+                "shortcuts-screenshot-copy-text",
+                "Copy text",
+                settings.screenshots.text_hotkey.as_ref(),
+                "screenshot ocr text",
+            ),
+        ] {
+            rows.push(Entry::new(
+                id,
+                SCREENSHOTS,
+                action,
+                "",
+                keys_for(ui, None, binding),
+                aliases,
+            ));
         }
         if let Some(binding) = settings.active_screenshot_annotate_hotkey() {
             rows.push(Entry::new(
@@ -377,7 +375,7 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
     }
 
     // Screen recording
-    if enabled(ui, Feature::ScreenRecording)
+    if crate::app_settings::screen_recording_on()
         && (is_mac(ui) || settings.screenshots.record_save_file)
     {
         rows.push(Entry::new(
@@ -472,16 +470,13 @@ fn enabled(ui: &Ui, feature: Feature) -> bool {
         && feature.on(&ui.settings)
         && feature.managed().is_none()
         && match feature {
-            Feature::Screenshots | Feature::MoreDictationShortcuts | Feature::CapsLockDictation => {
-                is_mac(ui)
-            }
+            Feature::MoreDictationShortcuts | Feature::CapsLockDictation => is_mac(ui),
             Feature::Translate | Feature::AnnotateReplay => is_mac(ui) && feature.on_this_os(),
             Feature::TypedText => ui.platform.caps.os == Os::Linux,
             Feature::TerminalPasteShortcut => {
                 matches!(ui.platform.caps.os, Os::Linux | Os::Windows)
             }
             Feature::TapOrHold => matches!(ui.platform.caps.os, Os::Macos | Os::Linux),
-            Feature::ScreenRecording => cfg!(hex_capture),
             _ => feature.on_this_os(),
         }
 }

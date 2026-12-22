@@ -5,7 +5,6 @@ use std::sync::RwLock;
 use rune::tok::space;
 
 use super::{Group, Knob, Knobs, METRICS, Ui};
-use crate::labs::Feature;
 
 const INSET: f32 = space::S3 / 2.0;
 
@@ -83,10 +82,8 @@ fn read(k: &Knobs) -> Option<Tuning> {
 
 static CURRENT: RwLock<Option<Tuning>> = RwLock::new(None);
 
-pub(super) fn enabled(ui: &Ui) -> bool {
-    crate::dev_build::is_local_build()
-        && Feature::Screenshots.on(&ui.settings)
-        && Feature::ScreenRecording.on(&ui.settings)
+pub(super) fn enabled(_ui: &Ui) -> bool {
+    crate::dev_build::is_local_build() && crate::app_settings::screen_recording_on()
 }
 
 pub(super) fn publish(ui: &Ui) {
@@ -103,18 +100,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recording_knobs_require_both_labs() {
-        let mut ui = Ui::fixture_base();
-        for screenshots in [false, true] {
-            for recording in [false, true] {
-                Feature::Screenshots.set_field(&mut ui.settings, screenshots);
-                Feature::ScreenRecording.set_field(&mut ui.settings, recording);
-                let groups = super::super::groups(&ui);
-                assert_eq!(
-                    groups.iter().any(|g| g.name == GROUP.name),
-                    screenshots && recording
-                );
-            }
+    fn recording_knobs_show_only_on_a_local_capture_build() {
+        let ui = Ui::fixture_base();
+        let has_group = || {
+            super::super::groups(&ui)
+                .iter()
+                .any(|group| group.name == GROUP.name)
+        };
+        assert!(has_group());
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert!(!has_group());
         }
     }
 

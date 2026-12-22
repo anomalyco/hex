@@ -39,10 +39,9 @@ fn tap(rt: &mut Runtime<Ui>, key: &str) {
 }
 
 #[test]
-fn preview_scene_exposes_capture_screenshots_and_annotate_with_fixture_state() {
+fn preview_scene_exposes_capture_and_annotate_with_fixture_state() {
     let mut rt = runtime("mac-settings-rows-knobs");
     assert!(rt.state.settings.capture.enabled);
-    assert!(rt.state.settings.labs.screenshots);
     assert!(
         rt.state
             .platform
@@ -64,9 +63,12 @@ fn preview_scene_exposes_capture_screenshots_and_annotate_with_fixture_state() {
         "fixture history includes sample captures and annotations"
     );
     let initial = rt.state.settings.clone();
+    assert!(rt.find("nav-annotate").is_some());
     assert!(rt.find("nav-capture").is_some());
-    assert!(rt.find("nav-annotate").is_none());
     assert!(rt.find("nav-screenshots").is_none());
+    tap(&mut rt, "nav-annotate");
+    assert_eq!(rt.state.pane, Pane::Annotate);
+    assert!(rt.find("capture-enabled").is_some());
     tap(&mut rt, "nav-capture");
     assert_eq!(rt.state.pane, Pane::Capture);
     assert!(rt.state.captures.fixture);
@@ -76,16 +78,6 @@ fn preview_scene_exposes_capture_screenshots_and_annotate_with_fixture_state() {
     {
         assert!(rt.find("capture-settings-scroll").is_some());
         assert!(rt.find("screenshot-format").is_some());
-        assert!(rt.find("capture-enabled").is_some());
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        assert!(rt.find("captures-list").is_some());
-        tap(&mut rt, "capture-view/segment1");
-        assert_eq!(rt.state.captures.view, scrawl::View::Settings);
-        assert!(rt.find("capture-settings-scroll").is_some());
-        tap(&mut rt, "capture-view/segment0");
-        assert_eq!(rt.state.captures.view, scrawl::View::Annotations);
     }
 
     assert!(
@@ -106,7 +98,6 @@ fn preview_scene_exposes_capture_screenshots_and_annotate_with_fixture_state() {
 fn the_regular_settings_scene_keeps_capture_out_of_its_fixture() {
     let rt = runtime("mac-settings-rows");
     assert!(rt.state.platform.scrawl.is_none());
-    assert!(!rt.state.settings.labs.screenshots);
     assert!(rt.find("nav-capture").is_none());
     assert!(rt.find("nav-annotate").is_none());
     assert!(rt.find("nav-screenshots").is_none());
@@ -114,10 +105,10 @@ fn the_regular_settings_scene_keeps_capture_out_of_its_fixture() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn stable_builds_keep_capture_without_the_dev_screenshots_section() {
+fn stable_builds_keep_annotate_and_capture_without_a_screenshots_pane() {
     let _stable = crate::dev_build::pretend_stable();
     let rt = runtime("mac-settings-rows-knobs");
+    assert!(rt.find("nav-annotate").is_some());
     assert!(rt.find("nav-capture").is_some());
     assert!(rt.find("nav-screenshots").is_none());
-    assert!(rt.find("nav-annotate").is_none());
 }

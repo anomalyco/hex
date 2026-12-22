@@ -1,4 +1,4 @@
-//! The Screenshots section of the unified Capture settings pane (macOS dev).
+//! The Screenshots section of the Capture pane (macOS).
 
 use rune::El;
 

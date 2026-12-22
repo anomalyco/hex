@@ -121,7 +121,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             name: "Hex screenshot picker",
             screen_label: crate::desktop::i18n::tr("Full screen · Click to capture"),
             exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-            prewarm: crate::labs::screenshots(),
+            prewarm: true,
             created: |window| PICKER_WINDOW.store(window, Ordering::Release),
         },
     );
@@ -140,7 +140,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
 
 /// Only warm inside a live app with Screenshots enabled, never for CLI reads.
 fn warm_text() {
-    if crate::dev_build::is_dev_build() && OVERLAYS.get().is_some() && crate::labs::screenshots() {
+    if OVERLAYS.get().is_some() {
         crate::screenshot_ocr::prewarm();
     }
 }
@@ -211,10 +211,10 @@ pub(crate) fn open(record: bool) -> bool {
         direct::invalidate();
         if !crate::app_settings::screen_recording_on() {
             false
-        } else if crate::labs::unified_capture() {
-            unified::open_record()
         } else {
-            toolbar::open()
+            // Fall back to the recording toolbar when the unified bar could not open.
+            unified::open_record()
+                || (crate::capture_host::snapshot().recording.is_none() && toolbar::open())
         }
     } else if let Some(opened) = direct::resume_after_permission(direct::Resume::Screenshot) {
         opened
@@ -276,9 +276,6 @@ pub(crate) fn open_folder() {
 }
 
 pub(crate) fn open_text() -> bool {
-    if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
-        return false;
-    }
     if ocr::recover_if_pending() {
         direct::invalidate();
         return true;
@@ -297,11 +294,7 @@ fn open_picker(
     launch: picker::Launch,
 ) -> bool {
     let record = purpose == picker::Purpose::Record;
-    let allowed = if record {
-        crate::app_settings::screen_recording_on()
-    } else {
-        crate::labs::screenshots()
-    };
+    let allowed = !record || crate::app_settings::screen_recording_on();
     if !allowed || OVERLAYS.get().is_none() {
         return false;
     }
@@ -336,21 +329,18 @@ fn open_picker(
             }
             return;
         }
-        // Permission arrives after the person may have switched the pending
-        // purpose or mode; use the latest intent, never the initial request.
-        let Some(intent) = front().picker_asking_intent(id) else {
+        // Permission arrives after the person may have canceled or superseded
+        // the pending request; never stage a stale session.
+        if front().picker_asking_intent(id).is_none() {
             return;
-        };
-        let record = intent.purpose == picker::Purpose::Record;
+        }
         // A unified session can switch from Record to a still at any time.
         let still = crate::app_settings::screenshot_settings().for_still();
-        let unified = crate::labs::unified_capture();
-        let hide_desktop_icons =
-            still.hide_desktop_icons && crate::labs::screenshots() && (!record || unified);
+        let hide_desktop_icons = still.hide_desktop_icons;
         let stage = move |opening| {
             unified::stage_session(id, opened, fast_path, still.timer_seconds, opening);
         };
-        if still.freeze_screen && (unified || !record) {
+        if still.freeze_screen {
             if front().begin_freeze(id) {
                 freeze::open(id, hide_desktop_icons, stage);
             }
@@ -384,16 +374,14 @@ fn open_picker(
 /// Restore Last Capture: brings back the card closed last. Safe from any
 /// thread.
 pub(crate) fn restore_last() {
-    if crate::labs::screenshots()
-        && let Some(overlays) = OVERLAYS.get()
-    {
+    if let Some(overlays) = OVERLAYS.get() {
         overlays.thumbnail.restore();
     }
 }
 
 /// Whether Restore Last Capture has a card to bring back.
 pub(crate) fn can_restore() -> bool {
-    crate::labs::screenshots() && crate::rune_ui::screenshot_thumbnail::restorable()
+    crate::rune_ui::screenshot_thumbnail::restorable()
 }
 
 /// Stops work that must not outlive the Screenshots feature or process:
@@ -435,37 +423,18 @@ pub(crate) fn reconcile_settings() {
     if crate::screenshots::hud::is_open() && !crate::desktop::process_exit::quitting() {
         let _ = crate::screenshots::hud::settings_changed();
     }
-    let screenshots = crate::labs::screenshots();
-    if !screenshots || crate::desktop::process_exit::quitting() {
+    if crate::desktop::process_exit::quitting() {
         shutdown();
     }
-    let recording_on = crate::app_settings::screen_recording_on();
-    let recording_available = recording_on && crate::capture_host::snapshot().recording.is_none();
-    if !screenshots && !recording_on {
-        cancel();
-        toolbar::close();
-        return;
-    }
-    if screenshots {
-        warm_text();
-    } else {
-        timer::cancel();
-        direct::invalidate();
-    }
-    let unified_on = crate::labs::unified_capture();
+    warm_text();
+    let recording_available = crate::app_settings::screen_recording_on()
+        && crate::capture_host::snapshot().recording.is_none();
     if !recording_available {
         toolbar::close();
     }
     let load_mics_for = {
         let mut state = front();
-        if !screenshots
-            && !state.is_unified()
-            && let Some(id) = state.cancel_still_picker()
-        {
-            shift::set_dragging(false);
-            close_session(id);
-        }
-        unified::reconcile_picker(&mut state, unified_on)
+        unified::reconcile_picker(&mut state)
     };
     if let Some(id) = load_mics_for {
         unified::spawn_microphone_load(id);
@@ -493,18 +462,12 @@ fn shift_ready() -> bool {
 /// Modifier flags from Hex's session tap: arms or cancels the off-thread
 /// Shift-to-Annotate hold timer while Labs › Unified capture is on.
 pub(crate) fn modifiers(flags: u64) {
-    if !crate::labs::unified_capture() {
-        return;
-    }
     shift::watch_flags(flags, shift_ready());
 }
 
 /// Invoked on the `hex-shift-hold` worker thread once bare Shift stays held
 /// past `shift::HOLD`.
 fn on_shift_hold(token: u64) {
-    if !crate::labs::unified_capture() {
-        return;
-    }
     if shift::complete_hold(token, normalized_flags(), shift_ready()) {
         unified::annotate(true);
     }
@@ -622,7 +585,6 @@ fn spawn_shoot(target: CaptureTarget, started: std::time::Instant, frozen: Optio
 
 /// `hex screenshot`: the whole display under the pointer, at once.
 pub(crate) fn shoot_display() -> anyhow::Result<Option<std::path::PathBuf>> {
-    anyhow::ensure!(crate::labs::screenshots(), "Labs › Screenshots is off");
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
     take::take(
         CaptureTarget::Display { at },
@@ -939,18 +901,6 @@ fn reset_tap_with(flags: u64) {
     shift::arm(flags);
 }
 
-/// Whether the tap has nothing to consider: no held key, no picker or
-/// recording, both Labs off and no HUD recording left to stop.
-fn tap_inactive(
-    taken: bool,
-    open: Open,
-    screenshots: bool,
-    screen_recording: bool,
-    hud_recording: bool,
-) -> bool {
-    !taken && open == Open::Nothing && !screenshots && !screen_recording && !hud_recording
-}
-
 /// The session tap's key, on its thread. Does nothing while the Labs are
 /// off and no key it took is still down, except the stop-only record chord
 /// while a HUD recording is still running.
@@ -971,24 +921,13 @@ pub(crate) fn key(key: Key) -> Take {
         }
         return Take::Only;
     }
-    let lab = crate::labs::unified_capture();
     let (open, unified) = {
         let state = front();
         (
             state.open(crate::rune_ui::capture_capsule::toolbar::menu_open),
-            state.takes_bar_keys(lab),
+            state.takes_bar_keys(true),
         )
     };
-    if tap_inactive(
-        taken.0 != 0,
-        open,
-        crate::labs::screenshots(),
-        crate::app_settings::screen_recording_on(),
-        hud::is_recording(),
-    ) && crate::capture_host::snapshot().recording.is_none()
-    {
-        return Take::No;
-    }
     let shortcuts = Shortcuts {
         shot: crate::app_settings::screenshot_hotkey(),
         area: crate::app_settings::screenshot_area_hotkey(),
@@ -1555,16 +1494,6 @@ mod tests {
             (Take::No, Effect::None)
         );
         assert_eq!(taken.0, 0, "a suspended press is not masked");
-    }
-
-    #[test]
-    fn hud_recording_keeps_the_tap_live_after_both_labs_turn_off() {
-        assert!(tap_inactive(false, Open::Nothing, false, false, false));
-        assert!(!tap_inactive(false, Open::Nothing, false, false, true));
-        assert!(!tap_inactive(false, Open::Nothing, true, false, false));
-        assert!(!tap_inactive(false, Open::Nothing, false, true, false));
-        assert!(!tap_inactive(true, Open::Nothing, false, false, false));
-        assert!(!tap_inactive(false, Open::Picker, false, false, false));
     }
 
     #[test]

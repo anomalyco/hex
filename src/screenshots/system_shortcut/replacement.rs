@@ -286,21 +286,11 @@ fn preflight_conflicts(current: &AppSettings, next: &AppSettings, targets: &Targ
     Ok(())
 }
 
-fn ensure_dev_macos(current: &AppSettings, require_screenshots_lab: bool) -> Result<()> {
+fn ensure_macos() -> Result<()> {
     ensure!(
         cfg!(target_os = "macos"),
         "replacing macOS screenshot shortcuts is only available on macOS"
     );
-    ensure!(
-        crate::dev_build::is_dev_build(),
-        "replacing macOS screenshot shortcuts is only available in developer builds"
-    );
-    if require_screenshots_lab {
-        ensure!(
-            current.labs.screenshots,
-            "turn on Labs › Screenshots before replacing macOS screenshot shortcuts"
-        );
-    }
     Ok(())
 }
 
@@ -529,7 +519,7 @@ fn replace_with(
     platform: &mut dyn Platform,
     backup_path: &Path,
 ) -> Result<()> {
-    ensure_dev_macos(current, true)?;
+    ensure_macos()?;
     let targets = Targets::new();
     let next = with_targets(current, &targets);
     preflight_conflicts(current, &next, &targets)?;
@@ -596,7 +586,7 @@ fn restore_with(
     platform: &mut dyn Platform,
     backup_path: &Path,
 ) -> Result<()> {
-    ensure_dev_macos(current, false)?;
+    ensure_macos()?;
     ensure!(
         backup::exists(backup_path),
         "no macOS screenshot shortcut backup exists to restore"
@@ -688,9 +678,8 @@ pub(crate) fn has_backup() -> bool {
 
 /// Replaces macOS's ⇧⌘3, ⇧⌘4, and ⇧⌘5 with Hex's full screen, direct area,
 /// and capture toolbar shortcuts, saving Hex's new bindings through `save`.
-/// Does nothing unless this is a developer build on macOS with Labs ›
-/// Screenshots on, the target Hex bindings do not conflict, and no backup
-/// already exists.
+/// Does nothing unless this is macOS, the target Hex bindings do not conflict,
+/// and no backup already exists.
 pub(crate) fn replace(
     current: &AppSettings,
     save: impl FnOnce(&AppSettings) -> anyhow::Result<()>,

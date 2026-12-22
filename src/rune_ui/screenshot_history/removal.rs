@@ -25,9 +25,6 @@ impl Policy {
 }
 
 fn current_policy() -> Option<Policy> {
-    if !crate::labs::screenshots() {
-        return None;
-    }
     let settings = crate::app_settings::screenshot_settings();
     if !settings.history_enabled {
         return None;

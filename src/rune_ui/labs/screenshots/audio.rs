@@ -5,12 +5,14 @@ use crate::audio::hex_microphone::is_hex_virtual_device_name;
 use crate::desktop::onboarding::{
     PermissionAction, PermissionKind, PermissionState, permission_warnings,
 };
+use crate::rune_ui::controls::{self, value_button};
+use crate::rune_ui::lists;
 use crate::rune_ui::{platform::PlatformRequest, settings};
 
 const MIC: &str = "record-microphone-control";
 
 pub(super) fn refresh(ui: &mut Ui) {
-    if (ui.labs_open || ui.pane == Pane::Capture)
+    if ui.pane == Pane::Capture
         && ui.live()
         && ui.is_on_screen()
         && ui.settings.screen_recording_on()
@@ -159,8 +161,6 @@ mod tests {
         let mut rt = screenshots_pane_runtime();
         rt.update(|ui, _| {
             ui.settings.capture.enabled = false;
-            ui.settings.labs.screenshots = false;
-            ui.settings.labs.screen_recording = true;
             ui.settings.screenshots.toolbar_position = ScreenshotToolbar::None;
             ui.microphones = Ok(crate::audio::InputDevices {
                 names: vec!["Studio input".into(), "Hex Microphone".into()],
@@ -178,7 +178,6 @@ mod tests {
         let mut rt = recording();
         assert!(rt.find("matrix-rec-save").is_some());
         assert!(rt.find("screenshot-corner").is_some());
-        assert!(crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         assert!(
             !microphones(&rt.state)
                 .iter()
@@ -210,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_recording_keeps_audio_and_folder_but_hides_dev_outputs() {
+    fn recording_keeps_audio_and_folder_controls() {
         let _stable = crate::dev_build::pretend_stable();
         let mut rt = recording();
         rt.update(|ui, _| {
@@ -223,24 +222,20 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         for key in [
-            "after-recording",
             "matrix-rec-save",
             "matrix-rec-copy",
             "matrix-rec-quick-access",
             "matrix-rec-editor",
-            "screenshot-corner",
         ] {
-            assert!(rt.find(key).is_none(), "{key}");
+            assert!(rt.find(key).is_some(), "{key}");
         }
         assert!(rt.find("choose-screenshot-folder").is_some());
-        assert!(!crate::rune_ui::labs::recording::terms(String::new(), true).contains("clipboard"));
         pick(&mut rt, MIC, RECORD_MICROPHONE_NONE);
         tap(&mut rt, "record-system-audio");
         let s = &rt.state.settings.screenshots;
         assert_eq!(s.record_microphone, RECORD_MICROPHONE_NONE);
         assert!(s.record_system_audio);
         assert!(!s.record_save_file && s.record_copy_file && s.record_open_editor);
-        assert!(s.for_still().record_save_file);
     }
 
     #[test]

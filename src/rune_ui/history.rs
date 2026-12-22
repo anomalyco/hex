@@ -28,7 +28,7 @@ mod heatmap;
 mod ocr_prompt;
 mod selection;
 mod stats;
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
 pub(super) mod unified;
 
 pub(super) use self::audio::AudioCopy;
@@ -38,7 +38,7 @@ use super::output::preview;
 
 #[derive(Default)]
 pub(super) struct HistoryPane {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     pub(super) unified: unified::Pane,
     store: Option<History>,
     pub(super) entries: Vec<HistoryEntry>,
@@ -130,7 +130,7 @@ impl HistoryPane {
     /// The host's store; `None` when it could not open one.
     pub(super) fn shared(store: Option<History>) -> Self {
         Self {
-            #[cfg(all(target_os = "macos", hex_capture))]
+            #[cfg(hex_capture)]
             unified: unified::Pane::live(),
             error: store
                 .is_none()
@@ -789,7 +789,7 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
 
 /// The header's actions and the list + detail body.
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     if ui.history.unified.enabled {
         return unified::view(ui, p, layer);
     }
@@ -883,7 +883,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
 /// What Clear all is called: its row's title, and the button that confirms
 /// it. With annotations in the list too, it says it clears only dictations.
 pub(super) fn clear_labels(ui: &Ui) -> (&'static str, &'static str) {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     if ui.history.unified.enabled {
         let label = tr("Clear dictation history");
         return (label, label);

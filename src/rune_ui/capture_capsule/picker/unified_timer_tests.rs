@@ -21,7 +21,7 @@ fn a11y_states(node: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn timer_control_is_off_for_off_text_record_and_stable_builds() {
+fn timer_control_is_off_for_off_text_and_record_bars() {
     for (purpose, annotate, seconds) in [
         (Purpose::Shot, true, 0),
         (Purpose::Text, true, 5),
@@ -55,8 +55,8 @@ fn timer_control_is_off_for_off_text_record_and_stable_builds() {
         true,
     );
     assert!(
-        rt.presented("timer").is_none(),
-        "the timer toggle is a developer-build control"
+        rt.presented("timer").is_some(),
+        "the timer toggle ships in stable builds"
     );
     drop(stable);
 }

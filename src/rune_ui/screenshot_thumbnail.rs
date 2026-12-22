@@ -703,11 +703,16 @@ fn card_size(_shot: &Shot) -> (f32, f32) {
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
-    step(s, now, tx, crate::labs::screenshot_auto_close())
+    step(
+        s,
+        now,
+        tx,
+        crate::app_settings::screenshot_settings().auto_close,
+    )
 }
 
 /// One poll of the cards at `now`; `auto_close` is
-/// `labs::screenshot_auto_close`, read each poll so turning it off keeps
+/// `screenshot_settings().auto_close`, read each poll so turning it off keeps
 /// every card.
 fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;

@@ -87,14 +87,6 @@ const fn read_only(name: &'static str, kind: Kind, about: &'static str, why: &'s
     }
 }
 
-/// A setting only dev builds offer; stable keeps it but never writes it.
-const fn dev(name: &'static str, kind: Kind, about: &'static str) -> Key {
-    Key {
-        dev_build: true,
-        ..key(name, kind, about)
-    }
-}
-
 const UNIT: Kind = Kind::Number { min: 0.0, max: 1.0 };
 const MODEL_CHANGE: &str = "change the transcription model with `hex model use`";
 
@@ -781,16 +773,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: dictation's microphone opens through Apple's voice processing, so Control Center's Mic Mode can offer Voice Isolation and background noise is reduced; meetings, captures, and the level meter stay on normal capture (macOS)",
     ),
     key(
-        "labs.screenshots",
-        Kind::Bool,
-        "Labs: screenshots.hotkey (control+option+command+1 in dev builds, command+shift+4 in stable) opens the capture toolbar; the image is copied and saved to screenshots.folder (macOS)",
-    ),
-    key(
-        "labs.screen_recording",
-        Kind::Bool,
-        "Labs: record the screen with screenshots.record_hotkey and its delivery settings, independent of Annotate and Screenshots (macOS, Windows, Linux); encoding and system-audio options are macOS only",
-    ),
-    key(
         "labs.annotate_replay",
         Kind::Bool,
         "Labs: keep a rolling 15-second screen buffer so hex capture replay or capture.replay_hotkey saves what just happened; macOS shows the screen-recording dot the whole time it's on (macOS 27+)",
@@ -824,16 +806,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.annotate_arrow_suggestions",
         Kind::Bool,
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
-    ),
-    key(
-        "labs.screenshot_auto_close",
-        Kind::Bool,
-        "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting 30 seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
-    ),
-    key(
-        "labs.unified_capture",
-        Kind::Bool,
-        "Labs: with Screenshots on, use one capture bar for screenshots and recordings and hold Shift to annotate. Dev builds include this with Screenshots regardless of this saved switch (macOS)",
     ),
     key(
         "labs.annotate_shortcut_pastes",

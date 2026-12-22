@@ -196,7 +196,7 @@ fn scan(folders: &[PathBuf], now_ms: u64, cache: &mut HashMap<PathBuf, Cached>) 
 
 /// The Captures view's bounded annotation source across `folders`, read by the
 /// mixed History reader off the window thread. Presence here never authorizes paste.
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
 pub(crate) fn in_folders(folders: &[PathBuf], now: u64) -> Vec<Annotation> {
     let mut cache = shared()
         .as_mut()
@@ -231,12 +231,14 @@ fn shared() -> MutexGuard<'static, Option<Shared>> {
 }
 
 /// The listed annotations' revision. Safe from any thread.
+#[allow(dead_code)]
 pub fn revision() -> u64 {
     REVISION.load(Ordering::Acquire)
 }
 
 /// Starts a scan of the captures folder on its own thread, unless one runs
 /// or ran in the last few seconds. Safe from any thread.
+#[allow(dead_code)]
 pub fn refresh() {
     {
         let mut shared = shared();
@@ -275,6 +277,7 @@ pub fn refresh() {
 
 /// The annotations the last scan found, newest first, matching every word
 /// of `query`. One trashed while that scan ran is left out.
+#[allow(dead_code)]
 pub fn list(query: &str) -> Vec<Annotation> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     shared()
@@ -424,7 +427,7 @@ mod tests {
         fs::remove_dir_all(tmp).unwrap();
     }
 
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     #[test]
     fn in_folders_persists_its_mtime_cache_across_expired_and_live_bundles() {
         let tmp = folder("cached");

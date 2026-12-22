@@ -554,10 +554,8 @@ impl Front {
         let record_allowed = *annotate || recording_available();
         intent.purpose = match intent.purpose {
             Purpose::Shot if record_allowed => Purpose::Record,
-            Purpose::Shot | Purpose::Record if crate::dev_build::is_dev_build() => Purpose::Text,
-            Purpose::Shot => return None,
+            Purpose::Shot | Purpose::Record => Purpose::Text,
             Purpose::Text => Purpose::Shot,
-            Purpose::Record => Purpose::Shot,
         };
         Some((*id, intent.purpose))
     }
@@ -599,9 +597,7 @@ impl Front {
         match &mut self.state {
             State::PickerAsking { intent, launch, .. } => {
                 let still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
-                let unified_record = intent.purpose == Purpose::Record
-                    && crate::labs::unified_capture()
-                    && crate::labs::screenshots();
+                let unified_record = intent.purpose == Purpose::Record;
                 if !still && !unified_record {
                     return None;
                 }
@@ -622,7 +618,7 @@ impl Front {
             } => {
                 let was_purpose = intent.purpose;
                 let was_still = matches!(was_purpose, Purpose::Shot | Purpose::Text);
-                if !was_still && (!*unified || !crate::labs::screenshots()) {
+                if !was_still && !*unified {
                     return None;
                 }
                 intent.purpose = purpose;
@@ -648,6 +644,7 @@ impl Front {
 
     /// Cancels an open still picker (shot or text) without touching a
     /// recording picker.
+    #[cfg(test)]
     pub(super) fn cancel_still_picker(&mut self) -> Option<u64> {
         match self.state {
             State::PickerAsking { id, intent, .. } if intent.purpose != Purpose::Record => {
@@ -873,11 +870,12 @@ mod tests {
                 mode: RecordKind::Area,
             })
         );
-        // Open unified with annotate: switches cleanly; reconciled off blocks Record.
+        // Open unified with annotate: switches cleanly; recording stays
+        // available even when annotate is reconciled off.
         assert_eq!(front.picker_set_purpose(Purpose::Shot), Some(id));
         assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
-        assert_eq!(front.picker_set_purpose(Purpose::Record), None);
+        assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.reconcile_unified_annotate(true), Some(id));
         assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
@@ -1062,11 +1060,11 @@ mod tests {
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
-        // When annotate becomes unavailable (recording starts), flip to Record is blocked,
-        // and once recording ends (`reconcile_unified_annotate(true)`), flip works again.
+        // Recording remains available when annotate is reconciled off.
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
-        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
         assert_eq!(front.reconcile_unified_annotate(false), None);
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
         assert_eq!(front.reconcile_unified_annotate(true), Some(id));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
@@ -1167,11 +1165,11 @@ mod tests {
             front.picker_set_mode(RecordKind::Window),
             Some((id, Purpose::Record))
         );
-        // Reconciling annotate=false downgrades unified Record -> Shot in place without closing.
+        // Reconciling annotate=false keeps unified Record in place without closing.
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
         assert!(!front.unified_ready());
         assert_eq!(front.reconcile_unified_annotate(false), None);
-        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
+        assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
         assert!(!front.is_unified());
         assert!(!front.unified_ready());
 
@@ -1419,10 +1417,6 @@ mod tests {
 
     #[test]
     fn direct_shortcuts_switch_the_picker_and_regular_launch_restores_toolbar() {
-        crate::labs::apply(&crate::app_settings::LabsSettings {
-            screenshots: true,
-            ..Default::default()
-        });
         let mut front = Front::new();
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         front.picker_permission(id, true, true, true);
@@ -1484,6 +1478,5 @@ mod tests {
             })
         );
         assert_eq!(record.picker_launch(), Some(Launch::Direct));
-        crate::labs::apply(&crate::app_settings::LabsSettings::default());
     }
 }

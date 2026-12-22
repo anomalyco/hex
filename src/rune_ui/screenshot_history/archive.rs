@@ -73,9 +73,6 @@ fn merge_listing(
 /// The merged, gated history: private stills and saved recording references
 /// newest first, with a deterministic key tie-break.
 pub(super) fn list() -> Listing {
-    if !crate::labs::screenshots() {
-        return Listing::Disabled;
-    }
     let settings = crate::app_settings::screenshot_settings();
     if !settings.history_enabled {
         return Listing::Disabled;
@@ -113,9 +110,6 @@ fn resolve_private(target: &Identity, history_days: u32) -> Option<Shot> {
 /// Revalidates a snapshot identity against the live history and the file on
 /// disk. Raw: pending-removal suppression belongs to the caller.
 pub(super) fn resolve(target: &Identity) -> Option<Shot> {
-    if !crate::labs::screenshots() {
-        return None;
-    }
     let settings = crate::app_settings::screenshot_settings();
     if !settings.history_enabled {
         return None;

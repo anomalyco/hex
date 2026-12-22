@@ -62,12 +62,6 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         return Ok(());
     }
     let feature = resolve(name, Feature::shipped)?;
-    if feature == Feature::UnifiedCapture && feature.card_owner() == Feature::Screenshots {
-        println!(
-            "Unified capture is built into Screenshots in dev builds. Use `hex labs on screenshots` or `hex labs off screenshots`."
-        );
-        return Ok(());
-    }
     if let Some(lock) = feature.managed() {
         return Err(eyre!(lock.refusal()));
     }
@@ -143,7 +137,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 43] = [
+const GRADUATED: [(&str, &str); 47] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -316,6 +310,22 @@ const GRADUATED: [(&str, &str); 43] = [
         "settings-rows",
         "settings-rows graduated: flat groups, plainer names and one-click controls are in every settings view now",
     ),
+    (
+        "screenshots",
+        "screenshots graduated: screenshots are on by default on macOS now, with control+option+command+1 through 7 as the default shortcuts; use hex settings set screenshots.* to customize",
+    ),
+    (
+        "screen-recording",
+        "screen-recording graduated: screen recording is always available on macOS, Windows and Linux capture builds now; set its shortcut with hex settings set screenshots.record_hotkey",
+    ),
+    (
+        "screenshot-auto-close",
+        "screenshot-auto-close graduated: screenshot cards close by themselves after 30 seconds now; set screenshots.auto_close off to keep them open",
+    ),
+    (
+        "unified-capture",
+        "unified-capture graduated: the unified capture bar for screenshots and recordings is always available on macOS now",
+    ),
 ];
 
 pub(super) fn resolve(name: &str, reaches: impl Fn(Feature) -> bool + Copy) -> Result<Feature> {
@@ -328,7 +338,6 @@ pub(super) fn resolve(name: &str, reaches: impl Fn(Feature) -> bool + Copy) -> R
             eyre!(
                 "unknown Labs feature {name:?}; this Hex has: {}",
                 Feature::available_where(reaches)
-                    .filter(|feature| feature.card_owner() == *feature)
                     .map(Feature::name)
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -337,7 +346,7 @@ pub(super) fn resolve(name: &str, reaches: impl Fn(Feature) -> bool + Copy) -> R
 }
 
 fn list(settings: &AppSettings) -> String {
-    let cards = || Feature::available().filter(|feature| feature.card_owner() == *feature);
+    let cards = || Feature::available();
     let width = cards()
         .map(|feature| feature.name().len())
         .max()
@@ -363,11 +372,7 @@ fn list(settings: &AppSettings) -> String {
                 "off"
             },
             feature.audience().name(),
-            if feature == Feature::Screenshots && Feature::UnifiedCapture.card_owner() == feature {
-                "Use unified capture for screenshots and recordings. Cards close after 30 seconds; set screenshots.auto_close off to keep them"
-            } else {
-                feature.description()
-            },
+            feature.description(),
             feature.settings_key(),
         ));
     }
@@ -378,25 +383,4 @@ fn list(settings: &AppSettings) -> String {
 pub fn run_retired_experiments() -> Result<()> {
     println!("Experiments are now Labs: hex labs, hex labs on|off <feature>");
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn only_dev_lists_screenshot_controls_as_one_lab() {
-    let settings = AppSettings::default();
-    let dev = list(&settings);
-    let _stable = crate::dev_build::pretend_stable();
-    let stable = list(&settings);
-    for feature in [
-        Feature::Screenshots,
-        Feature::UnifiedCapture,
-        Feature::ScreenshotAutoClose,
-    ] {
-        let listed = |text: &str| {
-            text.lines()
-                .any(|line| line.split_whitespace().next() == Some(feature.name()))
-        };
-        assert!(listed(&stable), "{}", feature.name());
-        assert_eq!(listed(&dev), feature == Feature::Screenshots);
-    }
 }

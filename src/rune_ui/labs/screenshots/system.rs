@@ -1,6 +1,7 @@
 //! A saved backup keeps Restore available even if the user edits a binding.
 use super::*;
 use crate::app_settings::{self, AppSettings};
+use crate::rune_ui::lists::{self, small_button};
 use crate::rune_ui::{Service, settings};
 use crate::screenshots::system_shortcut::replacement;
 use anyhow::{Result, ensure};
@@ -19,10 +20,7 @@ pub(super) struct State {
 }
 
 fn available(ui: &Ui) -> bool {
-    crate::dev_build::is_dev_build()
-        && ui.settings.labs.screenshots
-        && ui.pane == Pane::Capture
-        && !ui.labs_open
+    ui.pane == Pane::Capture && !ui.labs_open
 }
 
 pub(super) fn poll(ui: &mut Ui) -> bool {
@@ -69,7 +67,7 @@ fn apply(ui: &mut Ui, action: Action) -> Result<()> {
     let path = app_settings::path().map_err(|e| anyhow::anyhow!("{e}"))?;
     let (current, issue) =
         AppSettings::load_checked_from(&path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    ensure!(issue.is_none() && current.labs.screenshots);
+    ensure!(issue.is_none());
     ensure!(replacement::has_backup() == (action == Action::Restore));
     let mut saved = None;
     let save = |candidate: &AppSettings| {
@@ -224,14 +222,14 @@ mod tests {
     }
 
     #[test]
-    fn backup_survives_reopening_the_lab_and_a_failed_restore() {
+    fn backup_survives_reopening_the_pane_and_a_failed_restore() {
         let mut rt = screenshots_pane_runtime();
         tap(&mut rt, "capture-direct-shortcuts-fold");
         let before = rt.state.settings.clone();
         rt.update(|ui, _| {
-            ui.settings.labs.screenshots = false;
+            ui.pane = crate::rune_ui::Pane::Annotate;
             poll(ui);
-            ui.settings.labs.screenshots = true;
+            ui.pane = crate::rune_ui::Pane::Capture;
             refresh(ui, || true);
         });
         rt.frame(0.0);

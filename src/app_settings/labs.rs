@@ -100,7 +100,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.new_settings_window`, `labs.new_settings_window_icons`, `labs.settings_rows`, `labs.settings_rows_icons`, `labs.sidebar_search`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.new_settings_window`, `labs.new_settings_window_icons`, `labs.settings_rows`, `labs.settings_rows_icons`, `labs.sidebar_search`, `labs.screenshots`, `labs.screen_recording`, `labs.screenshot_auto_close`, `labs.unified_capture`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -334,13 +334,6 @@ pub struct LabsSettings {
     /// On Wayland, a screen capture asks the desktop for the monitor under the
     /// pointer, and each monitor keeps its own ScreenCast choice (Linux).
     pub annotate_pointer_screen: bool,
-    /// The capture toolbar opens from a shortcut on macOS; direct capture
-    /// shortcuts, still settings and delivery live under `screenshots.*`.
-    pub screenshots: bool,
-    /// Records the screen independently of Annotate and Screenshots, with its
-    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
-    /// capture builds; Labs › Screen recording).
-    pub screen_recording: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -488,14 +481,6 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
-    /// A screenshot card left alone in the corner closes by itself after a
-    /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
-    /// screenshot cards).
-    pub screenshot_auto_close: bool,
-    /// With Screenshots on, the screenshot and record shortcuts open one picker
-    /// with a capture bar, a finer crosshair, Shift to annotate, and a Trash
-    /// target while dragging a card (macOS; Labs › Unified capture).
-    pub unified_capture: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -795,8 +780,6 @@ impl Default for LabsSettings {
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
-            screenshot_auto_close: false,
-            unified_capture: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,
@@ -822,8 +805,6 @@ impl Default for LabsSettings {
             gnome_meeting_capsules: false,
             gnome_annotate: false,
             annotate_pointer_screen: false,
-            screenshots: false,
-            screen_recording: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,

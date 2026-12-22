@@ -492,7 +492,7 @@ fn poll() {
 #[cfg(hex_capture)]
 fn screenshot_hotkeys() -> ScreenshotHotkeys {
     screenshot_hotkeys_for(
-        crate::labs::screenshots(),
+        true,
         ScreenshotHotkeys {
             shot: crate::app_settings::screenshot_hotkey(),
             area: crate::app_settings::screenshot_area_hotkey(),

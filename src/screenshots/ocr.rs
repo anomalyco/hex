@@ -90,7 +90,7 @@ fn show(message: Message) {
 }
 
 fn enabled() -> bool {
-    crate::dev_build::is_dev_build() && crate::labs::screenshots()
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

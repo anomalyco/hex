@@ -1170,9 +1170,7 @@ impl Pump {
             StatusItemAction::OpenMeetings => show(&self.window, Destination::Meetings(None)),
             StatusItemAction::ViewCaptureHistory => {
                 #[cfg(hex_capture)]
-                let open_overlay = crate::dev_build::is_dev_build()
-                    && crate::labs::screenshots()
-                    && crate::app_settings::screenshot_settings().history_enabled;
+                let open_overlay = crate::app_settings::screenshot_settings().history_enabled;
                 #[cfg(not(hex_capture))]
                 let open_overlay = false;
                 if open_overlay {

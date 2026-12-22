@@ -198,57 +198,6 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
-    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
-        "screenshots.hotkey",
-        "screenshots.area_hotkey",
-        "screenshots.window_hotkey",
-        "screenshots.screen_hotkey",
-        "screenshots.history_hotkey",
-        "screenshots.text_hotkey",
-        "screenshots.folder",
-        "screenshots.format",
-        "screenshots.jpeg_quality",
-        "screenshots.freeze_screen",
-        "screenshots.timer_seconds",
-        "screenshots.window_wallpaper",
-        "screenshots.window_padding",
-        "screenshots.window_shadow",
-        "screenshots.copy_only",
-        "screenshots.image_1x",
-        "screenshots.history_enabled",
-        "screenshots.history_days",
-        "screenshots.cursor_info",
-        "screenshots.hide_desktop_icons",
-        "screenshots.toolbar_position",
-        "screenshots.stack_corner",
-        "screenshots.save_file",
-        "screenshots.copy_file",
-        "screenshots.quick_access",
-        "screenshots.auto_close",
-        "screenshots.confirm_delete",
-        "screenshots.destination",
-        "screenshots.show_clicks",
-        "screenshots.show_shortcuts",
-        "screenshots.record_camera",
-        "screenshots.record_camera_frame"
-    ];
-    ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
-        "screenshots.record_hotkey",
-        "screenshots.scale_to_1x",
-        "screenshots.max_resolution",
-        "screenshots.frame_rate",
-        "screenshots.quality",
-        "screenshots.record_codec",
-        "screenshots.export_size",
-        "screenshots.export_folder",
-        "screenshots.record_kind",
-        "screenshots.record_microphone",
-        "screenshots.record_system_audio",
-        "screenshots.record_save_file",
-        "screenshots.record_quick_access",
-        "screenshots.record_copy_file",
-        "screenshots.record_open_editor"
-    ];
     AnnotateReplay => labs(annotate_replay), "annotate-replay", Annotate, Everyone, MACOS, 20261104, extra: ["capture.replay_hotkey"];
     CapsLockDictation => labs(caps_lock_dictation), "caps-lock-dictation", Shortcuts, Everyone, MACOS, 20261107, extra: ["labs.caps_lock_light"];
     OpenCodeInWsl => labs(opencode_in_wsl), "opencode-in-wsl", Output, Everyone, WINDOWS, 20261108;
@@ -289,14 +238,12 @@ define_features! {
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
-    ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
     MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
-    UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
@@ -336,18 +283,6 @@ impl Feature {
     /// The group Labs lists it under. Every feature picks one.
     pub const fn group(self) -> Group {
         self.descriptor().group
-    }
-
-    /// Dev groups the screenshot controls without rewriting stable preferences.
-    pub(crate) fn card_owner(self) -> Self {
-        match self {
-            Self::UnifiedCapture | Self::ScreenshotAutoClose
-                if crate::dev_build::is_dev_build() =>
-            {
-                Self::Screenshots
-            }
-            _ => self,
-        }
     }
 
     /// The day it joined Labs, as `yyyymmdd`. Labs marks the newest as New.
@@ -406,7 +341,6 @@ impl Feature {
                     false
                 }
             }
-            Self::ScreenRecording => cfg!(hex_capture),
             _ => self.oses().contains(&Os::CURRENT),
         }
     }
@@ -436,13 +370,6 @@ impl Feature {
                 // Off, a modifier-only shortcut can't be double-tap-only, so
                 // it falls back as a fresh load would.
                 settings.normalize_double_tap_settings();
-            }
-            Self::ScreenRecording =>
-            {
-                #[cfg(hex_capture)]
-                if self.on(settings) {
-                    settings.clear_record_shortcut_sharing_capture();
-                }
             }
             // Off, no shortcut keeps a key only the feature allows.
             Self::StandaloneSpecialKeys => settings.repair_special_keys(),

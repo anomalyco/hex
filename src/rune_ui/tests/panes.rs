@@ -2993,6 +2993,7 @@ fn labs_lists_every_toggle_off_by_default() {
         "Meetings left the sidebar"
     );
     for hidden in [
+        "nav-annotate",
         "nav-capture",
         "nav-voice-filter",
         "nav-hud-lab",
@@ -3835,9 +3836,9 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     // inherits a note.
     crate::screenshots::clear_save_error();
 
-    // Stable keeps the folder controls inline on the Lab card.
+    // Stable keeps the folder controls on the Capture pane.
     let _stable = crate::dev_build::pretend_stable();
-    let mut rt = runtime("mac-labs-screenshots", true, (980.0, 4000.0));
+    let mut rt = runtime("mac-capture", true, (980.0, 4000.0));
     assert_eq!(rt.state.settings.screenshots.folder, None);
     let shown = element(&rt, "choose-screenshot-folder")
         .label
@@ -3849,7 +3850,7 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     let open_node = crate::rune_ui::accessibility_tests::node(&rt, "open-screenshot-folder");
     assert_eq!(open_node["role"], "button");
     assert_eq!(open_node["name"], "Open folder");
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let card = element(&rt, "after-capture/card").rect;
     let chooser_rect = element(&rt, "choose-screenshot-folder").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert_eq!(
@@ -3937,10 +3938,10 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
     let target = root.join("Pictures").join("Hex");
 
-    // Stable keeps the folder controls inline on the Lab card.
+    // Stable keeps the folder controls on the Capture pane.
     let _stable = crate::dev_build::pretend_stable();
-    let mut rt = runtime("mac-labs-screenshots", true, (860.0, 4000.0));
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let mut rt = runtime("mac-capture", true, (860.0, 4000.0));
+    let card = element(&rt, "after-capture/card").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert!(
         open_rect[0] + open_rect[2] <= card[0] + card[2],
@@ -4011,17 +4012,14 @@ fn labs_groups_follow_each_os() {
             assert!(!grouped.contains(id), "{scene}: {id} appears twice");
         }
         let shown = |id: &str| grouped.iter().chain(&featured).any(|card| card == id);
-        assert_eq!(
-            shown(crate::labs::Feature::ScreenRecording.name()),
-            cfg!(hex_capture),
-            "{scene}: screen recording follows the capture build"
+        assert!(
+            !shown("screen-recording"),
+            "{scene}: screen recording graduated out of Labs"
         );
-        if scene != "mac-labs" {
-            assert!(
-                !shown(crate::labs::Feature::Screenshots.name()),
-                "{scene}: stills remain macOS-only"
-            );
-        }
+        assert!(
+            !shown("screenshots"),
+            "{scene}: screenshots graduated out of Labs"
+        );
         for id in shows {
             assert!(shown(id), "{scene} shows {id}");
         }
@@ -4047,7 +4045,6 @@ fn labs_groups_follow_each_os() {
             rt.update(|ui, _| ui.lab_store.group = Some(crate::labs::Group::Annotate));
             settle(&mut rt);
             assert!(rt.find("group-annotate").is_some(), "{scene}");
-            assert!(rt.find("lab-card-screen-recording").is_some(), "{scene}");
             assert!(cards(&rt, "lab-featured-").is_empty(), "{scene}");
         }
     }

@@ -82,13 +82,7 @@ pub(super) fn stage_session(
             // The picker's record gate is recording's own availability; the
             // Annotate keycap is kept separately in `Bar::annotate`.
             let recording = recording_available();
-            let intent = match state.stage_picker(
-                id,
-                crate::labs::unified_capture(),
-                recording,
-                delay,
-                opening,
-            ) {
+            let intent = match state.stage_picker(id, true, recording, delay, opening) {
                 PermissionOutcome::Allowed(intent) => intent,
                 PermissionOutcome::Stale => return None,
                 PermissionOutcome::Denied => {
@@ -195,19 +189,10 @@ fn sync_bar_controls(id: u64, launch: Launch) {
 /// main thread. Returns the unified session id whose microphones should load
 /// when recording just became available. Annotate and recording never gate
 /// each other; a picker with neither stills nor recording available closes.
-pub(super) fn reconcile_picker(state: &mut super::picker::Front, unified_on: bool) -> Option<u64> {
+pub(super) fn reconcile_picker(state: &mut super::picker::Front) -> Option<u64> {
     let settings = crate::app_settings::screenshot_settings();
     let controls = Controls::of(&settings);
     let available = controls.stills || controls.recording;
-    if state.is_unified() && !unified_on {
-        if let Some(id) = state.cancel_picker() {
-            super::shift::set_dragging(false);
-            dock(None);
-            super::close_session(id);
-            *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
-        }
-        return None;
-    }
     if state.is_unified() {
         if !available {
             if let Some(id) = state.cancel_picker() {
@@ -285,9 +270,6 @@ pub(crate) fn act(action: BarAction) {
         BarAction::Timer(armed) => super::front().arm_timer(armed),
         BarAction::Purpose(purpose) => {
             if purpose == Purpose::Record && !recording_available() {
-                return;
-            }
-            if purpose == Purpose::Shot && !crate::labs::screenshots() {
                 return;
             }
             if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
@@ -393,9 +375,6 @@ pub(super) fn chord(purpose: Purpose) {
     if purpose == Purpose::Record && !can_record {
         return;
     }
-    if purpose == Purpose::Shot && !crate::labs::screenshots() {
-        return;
-    }
     if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
         let mode = super::front().picker_mode();
         let _ = open_hud(mode);
@@ -431,9 +410,6 @@ pub(super) fn chord(purpose: Purpose) {
 pub(super) fn flip() {
     // A recording-only picker has no purpose to flip to; a stills picker
     // flips only onto Record when recording is available.
-    if !crate::labs::screenshots() {
-        return;
-    }
     let mut state = super::front();
     if let Some((id, purpose)) = state.picker_flip() {
         if purpose == Purpose::Record && !recording_available() {
@@ -479,10 +455,6 @@ pub(super) fn capture_full_screen() {
         (purpose, target, timing, frozen)
     };
     if purpose == Purpose::Record && !recording_available() {
-        crate::feedback::play(crate::feedback::Tone::Error);
-        return;
-    }
-    if purpose == Purpose::Shot && !crate::labs::screenshots() {
         crate::feedback::play(crate::feedback::Tone::Error);
         return;
     }
@@ -595,20 +567,14 @@ mod tests {
         );
         assert!(saved.is_empty());
 
-        // ⌘⇧5 refuses when session annotate is reconciled off.
+        // ⌘⇧5 switches to Record even when session annotate is reconciled off.
         front.reconcile_unified_annotate(false);
-        assert_eq!(
-            chord_step(&mut front, Purpose::Record, true, |k| saved.push(k)),
-            None
-        );
-        front.reconcile_unified_annotate(true);
-
-        // ⌘⇧5 while in Shot switches purpose to Record (keeping Window scope) without saving kind.
         assert_eq!(
             chord_step(&mut front, Purpose::Record, true, |k| saved.push(k)),
             Some(Chord::Purpose(id))
         );
         assert!(saved.is_empty());
+        front.reconcile_unified_annotate(true);
 
         // Repeated ⌘⇧5 while in Record cycles Window -> Screen -> Area -> Window and saves each kind.
         for kind in [RecordKind::Screen, RecordKind::Area, RecordKind::Window] {

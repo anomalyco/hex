@@ -82,9 +82,9 @@ const PANES: &[(&str, Pane)] = &[
     ("history", Pane::History),
     ("meetings", Pane::Meetings),
     #[cfg(hex_capture)]
-    ("capture", Pane::Capture),
+    ("annotate", Pane::Annotate),
     #[cfg(hex_capture)]
-    ("annotate", Pane::Capture),
+    ("capture", Pane::Capture),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("screenshots", Pane::Capture),
     ("voice-filter", Pane::VoiceFilter),

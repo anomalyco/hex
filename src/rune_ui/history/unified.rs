@@ -1,8 +1,11 @@
-//! The gated Mac History window. Row actions stay with their existing
-//! owners; this view cannot reinterpret a file as something to paste.
+//! Unified History: dictations and captures in one list. Row actions stay
+//! with their existing owners; paste receipts exist only on macOS.
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::capture_host::paste_source::Id as Receipt;
+#[cfg(target_os = "macos")]
 use crate::capture_host::paste_source::Scope;
+#[cfg(target_os = "macos")]
 use crate::history::timeline::{self, Owner, PasteId, Row};
 use crate::history::{annotations, captures as saved};
 use crate::rune_ui::{
@@ -10,9 +13,13 @@ use crate::rune_ui::{
     captures::{self, Listed},
 };
 use rune::el;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(target_os = "macos")]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 /// A capture's picture in the detail: as wide as the card, and this tall at
 /// most.
@@ -81,12 +88,11 @@ struct Sources {
 }
 
 fn kind_visible(ui: &Ui, kind: Filter) -> bool {
-    let screenshots = ui.settings.labs.screenshots;
     match kind {
         Filter::All | Filter::Dictations => true,
-        Filter::Screenshots => screenshots,
-        Filter::Recordings => screenshots || ui.settings.screen_recording_on(),
-        Filter::Annotations => ui.settings.capture.enabled || screenshots,
+        Filter::Screenshots => cfg!(target_os = "macos"),
+        Filter::Recordings => cfg!(hex_capture),
+        Filter::Annotations => ui.settings.capture.enabled || cfg!(target_os = "macos"),
     }
 }
 
@@ -100,9 +106,14 @@ fn active_filter(ui: &Ui) -> Filter {
 }
 
 /// Merge on manifest identity without promoting an unmarked copy to a
-/// pasteable receipt. A library annotation and a ready Hex receipt for the
-/// same manifest produce one row with the completion timestamp.
-type FileRows = (Vec<Listed>, BTreeMap<PathBuf, Receipt>);
+/// pasteable receipt. On macOS, a library annotation and a ready Hex receipt
+/// for the same manifest produce one row with the completion timestamp.
+#[cfg(target_os = "macos")]
+type Receipts = BTreeMap<PathBuf, Receipt>;
+#[cfg(not(target_os = "macos"))]
+type Receipts = ();
+type FileRows = (Vec<Listed>, Receipts);
+#[cfg(target_os = "macos")]
 type MarkedCache = HashMap<
     PathBuf,
     (
@@ -112,6 +123,9 @@ type MarkedCache = HashMap<
         annotations::Annotation,
     ),
 >;
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct MarkedCache;
 
 fn capture_rows(s: &Sources, now: u64, cache: &mut MarkedCache) -> FileRows {
     let files = if s.library || s.recordings {
@@ -124,7 +138,7 @@ fn capture_rows(s: &Sources, now: u64, cache: &mut MarkedCache) -> FileRows {
 
 #[cfg(test)]
 fn capture_rows_from(s: &Sources, now: u64, indexed: Vec<saved::CaptureEntry>) -> FileRows {
-    capture_rows_cached(s, now, indexed, &mut MarkedCache::new())
+    capture_rows_cached(s, now, indexed, &mut MarkedCache::default())
 }
 
 fn capture_rows_cached(
@@ -134,55 +148,63 @@ fn capture_rows_cached(
     cache: &mut MarkedCache,
 ) -> FileRows {
     let mut bundles = BTreeMap::new();
+    #[cfg(target_os = "macos")]
     let mut receipts = BTreeMap::new();
-    if s.library {
+    #[cfg(not(target_os = "macos"))]
+    let receipts = ();
+    if s.library || (s.annotate && cfg!(not(target_os = "macos"))) {
         for a in annotations::in_folders(&s.roots, now) {
             bundles.insert(a.manifest_id.clone(), a);
         }
     }
-    if s.annotate {
-        let scope = Scope::in_roots(&s.roots, s.days);
-        let mut next = MarkedCache::new();
-        for ready in timeline::marked(&scope, timeline::MAX_MARKED, now) {
-            let Owner::Paste(PasteId::Capture(id)) = ready.id else {
-                continue;
-            };
-            let dir = id.bundle().to_path_buf();
-            let mtime = scrawl_capture::bundle::manifest_name(&dir)
-                .and_then(|name| std::fs::symlink_metadata(dir.join(name)).ok())
-                .and_then(|meta| meta.modified().ok());
-            let resolved = match (mtime, cache.remove(&dir)) {
-                (Some(m), Some((at, movie_path, cached_id, mut a)))
-                    if at == m && cached_id == id =>
-                {
-                    if let Some(movie) = &movie_path {
-                        let present = movie.is_file();
-                        a.movie = present.then(|| movie.clone());
-                        a.expired = !present;
+    #[cfg(target_os = "macos")]
+    {
+        if s.annotate {
+            let scope = Scope::in_roots(&s.roots, s.days);
+            let mut next = MarkedCache::new();
+            for ready in timeline::marked(&scope, timeline::MAX_MARKED, now) {
+                let Owner::Paste(PasteId::Capture(id)) = ready.id else {
+                    continue;
+                };
+                let dir = id.bundle().to_path_buf();
+                let mtime = scrawl_capture::bundle::manifest_name(&dir)
+                    .and_then(|name| std::fs::symlink_metadata(dir.join(name)).ok())
+                    .and_then(|meta| meta.modified().ok());
+                let resolved = match (mtime, cache.remove(&dir)) {
+                    (Some(m), Some((at, movie_path, cached_id, mut a)))
+                        if at == m && cached_id == id =>
+                    {
+                        if let Some(movie) = &movie_path {
+                            let present = movie.is_file();
+                            a.movie = present.then(|| movie.clone());
+                            a.expired = !present;
+                        }
+                        a.at_ms = ready.ready_at;
+                        Some((m, movie_path, a))
                     }
-                    a.at_ms = ready.ready_at;
-                    Some((m, movie_path, a))
+                    (m, _) => scope.resolve(&id, now).map(|(resolved_dir, manifest)| {
+                        let movie_path = manifest.video.as_ref().map(|v| resolved_dir.join(v));
+                        let mut a = annotations::from_manifest(&resolved_dir, manifest);
+                        a.at_ms = ready.ready_at;
+                        (m.unwrap_or(SystemTime::UNIX_EPOCH), movie_path, a)
+                    }),
+                };
+                let Some((m, movie_path, a)) = resolved else {
+                    continue;
+                };
+                if mtime.is_some() {
+                    next.insert(dir, (m, movie_path, id.clone(), a.clone()));
                 }
-                (m, _) => scope.resolve(&id, now).map(|(resolved_dir, manifest)| {
-                    let movie_path = manifest.video.as_ref().map(|v| resolved_dir.join(v));
-                    let mut a = annotations::from_manifest(&resolved_dir, manifest);
-                    a.at_ms = ready.ready_at;
-                    (m.unwrap_or(SystemTime::UNIX_EPOCH), movie_path, a)
-                }),
-            };
-            let Some((m, movie_path, a)) = resolved else {
-                continue;
-            };
-            if mtime.is_some() {
-                next.insert(dir, (m, movie_path, id.clone(), a.clone()));
+                receipts.insert(a.bundle.clone(), id);
+                bundles.insert(a.manifest_id.clone(), a);
             }
-            receipts.insert(a.bundle.clone(), id);
-            bundles.insert(a.manifest_id.clone(), a);
+            *cache = next;
+        } else {
+            cache.clear();
         }
-        *cache = next;
-    } else {
-        cache.clear();
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cache;
     let mut files = BTreeMap::new();
     if s.library || s.recordings {
         for e in indexed {
@@ -216,7 +238,7 @@ pub(in crate::rune_ui) struct Pane {
     source: Option<Sources>,
     last_read: Option<Instant>,
     revision: u64,
-    receipts: BTreeMap<PathBuf, Receipt>,
+    receipts: Receipts,
     marked_cache: MarkedCache,
     reader: Option<Receiver<(FileRows, MarkedCache)>>,
 }
@@ -246,7 +268,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     }
     let settings = &ui.settings.capture;
     let sources = Sources {
-        library: ui.settings.labs.screenshots,
+        library: cfg!(target_os = "macos"),
         recordings: ui.settings.screen_recording_on(),
         annotate: settings.enabled,
         roots: settings.annotation_roots(),
@@ -259,8 +281,8 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
         state.last_read = None;
         ui.captures.entries.clear();
         ui.captures.entries_version = ui.captures.entries_version.wrapping_add(1);
-        state.receipts.clear();
-        state.marked_cache.clear();
+        state.receipts = Default::default();
+        state.marked_cache = Default::default();
         state.source = Some(sources.clone());
         changed = true;
     }
@@ -268,8 +290,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
         match rx.try_recv() {
             Ok(((rows, receipts), cache)) => {
                 let entries_changed = rows != ui.captures.entries;
-                changed |= entries_changed || receipts != state.receipts;
-                state.receipts = receipts;
+                changed |= entries_changed || merge_receipts(receipts, &mut state.receipts);
                 state.marked_cache = cache;
                 if entries_changed {
                     ui.captures.entries_version = ui.captures.entries_version.wrapping_add(1);
@@ -318,11 +339,13 @@ fn filter(ui: &mut Ui, value: Filter) {
 }
 
 /// Opens the whole History from the picker's Show all row.
+#[cfg(target_os = "macos")]
 pub(crate) fn show_all_history(ui: &mut Ui, tx: &mut Tx) {
     show_all(ui);
     super::super::show(ui, super::super::Destination::History, tx);
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn show_all(ui: &mut Ui) {
     filter(ui, Filter::All);
     ui.history.search = TextEdit::default();
@@ -345,6 +368,7 @@ impl Entry<'_> {
             },
         }
     }
+    #[cfg(target_os = "macos")]
     fn projected(self, ui: &Ui) -> Row<Owner> {
         match self {
             Self::Words(e) => Row::words(
@@ -362,6 +386,13 @@ impl Entry<'_> {
                 ui.history.unified.receipts.get(&a.bundle),
             ),
             Self::File(Listed::Saved(e)) => Row::file(e.at_ms, &e.file, None),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn at_ms(self) -> u64 {
+        match self {
+            Self::Words(e) => e.timestamp_ms,
+            Self::File(e) => e.at_ms(),
         }
     }
     fn matches(self, terms: &[String]) -> bool {
@@ -474,11 +505,40 @@ fn rows_with_counts<'a>(ui: &'a Ui) -> (Vec<Entry<'a>>, Counts) {
         }
     }
     counts.all = counts.dictations + counts.screenshots + counts.recordings + counts.annotations;
+    #[cfg(target_os = "macos")]
     matched.sort_by_cached_key(|e| {
         let r = e.projected(ui);
         std::cmp::Reverse((r.ready_at, r.id))
     });
+    #[cfg(not(target_os = "macos"))]
+    matched.sort_by_cached_key(|e| {
+        let tie = match *e {
+            Entry::Words(entry) => Tie::Words(entry.id),
+            Entry::File(entry) => Tie::File(listed_key(entry)),
+        };
+        std::cmp::Reverse((e.at_ms(), tie))
+    });
     (matched, counts)
+}
+
+/// Tie-break like `timeline::Owner`: dictations before files, each descending.
+#[cfg(not(target_os = "macos"))]
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Tie {
+    File(PathBuf),
+    Words(u64),
+}
+
+#[cfg(target_os = "macos")]
+fn merge_receipts(receipts: Receipts, state: &mut Receipts) -> bool {
+    let changed = receipts != *state;
+    *state = receipts;
+    changed
+}
+
+#[cfg(not(target_os = "macos"))]
+fn merge_receipts(_receipts: Receipts, _state: &mut Receipts) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -486,7 +546,7 @@ fn rows<'a>(ui: &'a Ui) -> Vec<Entry<'a>> {
     rows_with_counts(ui).0
 }
 /// A capture row's card: its kind, its picture, its words, and how it was
-/// made, with the actions its file has (Open in Editor, Copy, Show in
+/// made, with the actions its file has (Open in Editor on macOS, Copy, Show in
 /// Finder, Move to Trash — confirming when `confirm_delete` is on).
 fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
     use crate::rune_ui::list_detail as ld;
@@ -501,14 +561,17 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
             .is_some_and(|(armed, _)| *armed == id);
     let mut actions = Vec::new();
     if !armed {
-        if matches!(entry, Listed::Annotated(_)) {
-            actions.push(ld::ghost_icon(
-                p,
-                "file-open",
-                ld::EDIT_ICON,
-                tr("Open in Editor"),
-                move |ui: &mut Ui, _| captures::open(ui, id),
-            ));
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(entry, Listed::Annotated(_)) {
+                actions.push(ld::ghost_icon(
+                    p,
+                    "file-open",
+                    ld::EDIT_ICON,
+                    tr("Open in Editor"),
+                    move |ui: &mut Ui, _| captures::open(ui, id),
+                ));
+            }
         }
         actions.push(captures::copy_action(ui, p, id, false));
         actions.push(ld::ghost_icon(

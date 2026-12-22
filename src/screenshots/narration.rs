@@ -25,7 +25,7 @@ pub(crate) fn started() {
         *OVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return;
     }
-    let request = crate::labs::screenshots().then(editor::narration).flatten();
+    let request = editor::narration();
     *OVER.lock().unwrap_or_else(|e| e.into_inner()) = request.clone();
     if let Some(request) = request {
         editor::listen(request, Listen::Recording);

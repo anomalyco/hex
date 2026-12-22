@@ -1,5 +1,6 @@
 //! Retention also limits which recordings appear. Clearing only deletes private copies.
 use super::*;
+use crate::rune_ui::lists::{self, small_button};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[derive(Default)]

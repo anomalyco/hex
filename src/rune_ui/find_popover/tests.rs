@@ -26,15 +26,12 @@ impl Drop for RestoreLanguage {
     }
 }
 
-/// Shows `pane` as a result would, its settings view included.
+/// Shows `pane` as a result would.
 fn show(rt: &mut Runtime<Ui>, pane: Pane) {
     rt.update(move |ui, tx| {
         ui.select_pane(pane, tx);
-        match pane {
-            Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
-            #[cfg(hex_capture)]
-            Pane::Capture => capture::select_view(ui, scrawl::View::Settings, tx),
-            _ => {}
+        if pane == Pane::Meetings {
+            meetings::select_view(ui, meetings::View::Settings, tx);
         }
     });
     rt.settle_all();

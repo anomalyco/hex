@@ -153,8 +153,6 @@ fn binding(code: u16, label: &str) -> HotkeyBinding {
 
 fn settings() -> AppSettings {
     let mut settings = AppSettings::default();
-    settings.labs.screenshots = true;
-    settings.labs.screen_recording = false;
     settings.screenshots.record_hotkey = None;
     settings.screenshots.hotkey = binding(22, "6");
     settings.screenshots.area_hotkey = None;
@@ -415,7 +413,6 @@ fn replace_rejects_conflicting_hex_bindings_before_any_change() {
         let mut current = current.clone();
         if conflict == targets.toolbar {
             current.screenshots.record_hotkey = Some(conflict);
-            current.labs.screen_recording = true;
         } else {
             current.screenshots.window_hotkey = Some(conflict);
         }
@@ -444,34 +441,18 @@ fn replace_rejects_conflicting_hex_bindings_before_any_change() {
 }
 
 #[test]
-fn replace_requires_dev_build_and_screenshots_lab() {
+fn replace_does_not_require_a_dev_build_or_screenshots_lab() {
     let dir = TempDir::new("gates");
     let path = dir.backup();
-    let mut off = settings();
-    off.labs.screenshots = false;
+    let _stable = crate::dev_build::pretend_stable();
+    let current = settings();
     let mut platform = FakePlatform::empty();
-    let (result, saved, calls) = run_replace(&mut platform, &off, &path, false);
-    assert!(result.is_err());
-    assert!(saved.is_none());
-    assert_eq!(calls, 0);
-    assert_eq!(platform.reads, 0);
-    assert!(platform.writes.is_empty());
-    assert_eq!(platform.activations, 0);
-    assert!(!backup::exists(&path));
-
-    {
-        let _stable = crate::dev_build::pretend_stable();
-        let current = settings();
-        let mut platform = FakePlatform::empty();
-        let (result, saved, calls) = run_replace(&mut platform, &current, &path, false);
-        assert!(result.is_err());
-        assert!(saved.is_none());
-        assert_eq!(calls, 0);
-        assert_eq!(platform.reads, 0);
-        assert!(platform.writes.is_empty());
-        assert_eq!(platform.activations, 0);
-        assert!(!backup::exists(&path));
-    }
+    let next = replaced(&mut platform, &current, &path);
+    assert_eq!(
+        next.screenshots.area_hotkey,
+        Some(Targets::new().area.clone())
+    );
+    assert!(backup::exists(&path));
 }
 
 #[test]
