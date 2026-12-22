@@ -230,8 +230,8 @@ export default defineHexConfig({
 - A script gets `fetch`, `node:child_process` (`exec`, `execFile`), and
   `node:util`, but no filesystem, environment, `process`, or npm packages.
 - `fetch` and `node:child_process` reach the network only after Hex approves
-  the config's exact content hash. Managed Macs can restrict transforms to
-  loopback or turn them off entirely.
+  the config's exact content hash. Managed Macs and Windows PCs can restrict
+  transforms to loopback or turn them off entirely.
 - Transforms run in the order the person selects in Output, after word
   replacements and an optional AI rewrite.
 
@@ -272,13 +272,15 @@ hex mcp
 - No account, no cloud transcription, no in-app telemetry. Usage is measured by
   release downloads, not by the app.
 
-## Managed Macs
+## Managed Macs and Windows PCs
 
-Configuration-profile keys in the `anomaly.hex` domain can disable Meetings,
-Annotate, OpenCode processing, transforms, Labs, and updates, or hold transforms
-to loopback. They are macOS only; Windows reads only `DisableUpdates`, and
-Linux reads none. A locked feature reads as off everywhere and refuses the CLI
-and local API. Removing the profile restores the person's own settings.
+Organization keys can disable Meetings, Annotate, OpenCode processing,
+transforms, Labs, and updates, or hold transforms to loopback. On macOS they
+are configuration-profile keys in the `anomaly.hex` domain. On Windows they are
+DWORD values under `HKLM\SOFTWARE\Policies\Anomaly\Hex` (machine-wide only;
+any nonzero value locks). Linux reads none. A locked feature reads as off
+everywhere and refuses the CLI and local API. Removing the profile or policy
+value restores the person's own settings.
 
 ## Labs
 
