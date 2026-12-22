@@ -31,13 +31,6 @@ fn window_kit(dark: bool, refined: bool) -> Kit {
         gap: 2.0,
         ..rune_kit::SegmentedMetrics::kit(&kit)
     });
-    if !dark {
-        kit.metrics.switch_look = Some(rune_kit::SwitchLook {
-            track_border: 1.0,
-            track_border_off: kit.c.icon_muted,
-            ..rune_kit::SwitchLook::kit(&kit)
-        });
-    }
     if refined {
         // TODO(PR 4): kit.metrics.segmented_look = Some(rune_kit::SegmentedLook::recessed(&kit));
     }
@@ -58,7 +51,7 @@ impl Paint {
     }
 
     /// The window gives each segment a groove, so a 6 pt track encloses a
-    /// 4 pt indicator. On pale groups the off switch also needs an outline.
+    /// 4 pt indicator.
     pub(in crate::rune_ui) fn window(dark: bool, scale: f32) -> Self {
         Self::window_with(dark, scale, false)
     }
