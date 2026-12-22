@@ -461,6 +461,10 @@ pub struct LabsSettings {
     /// A read-only Shortcuts pane lists every available keyboard shortcut in
     /// one place (every OS, dev builds; Labs › Keyboard shortcuts).
     pub keyboard_shortcuts: bool,
+    /// The window uses the refined navigation layout: an underline rail in
+    /// Labs, drill-in Settings, and anchored split dividers (every OS, dev
+    /// builds; Labs › Refined navigation).
+    pub refined_navigation: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -788,6 +792,7 @@ impl Default for LabsSettings {
             translate: false,
             local_ocr: false,
             keyboard_shortcuts: false,
+            refined_navigation: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,

@@ -78,6 +78,7 @@ pub(in crate::rune_ui) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     Some(segmented_tx(
         p,
         "capture-view",
+        tr("View"),
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {

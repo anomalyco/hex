@@ -52,6 +52,7 @@ pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
     segmented_tx(
         p,
         "labs-tab",
+        tr("View"),
         &[tr("Discover"), tr("Enabled")],
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
@@ -254,6 +255,8 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let all = tr("All");
     let mut bar = row()
         .key("chips")
+        .role("radiogroup")
+        .label(tr("Category"))
         .px(CHIP_BAR_PX)
         .pt(tune!(p, title_gap, super::super::list_detail::TITLE_GAP))
         .pb(super::super::list_detail::BODY_TOP)

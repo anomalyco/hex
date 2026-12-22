@@ -58,6 +58,7 @@ mod meetings;
 mod menu;
 mod middle_mouse;
 mod model_switch;
+mod navigation;
 pub(crate) mod numbers;
 mod onboarding;
 mod only_my_languages;
@@ -417,6 +418,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         settings_rows::TRANSLATIONS,
         shortcut_picks_mode::TRANSLATIONS,
         shortcut_screens::TRANSLATIONS,
+        navigation::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,
