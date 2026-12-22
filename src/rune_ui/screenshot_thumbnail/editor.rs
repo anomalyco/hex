@@ -12,6 +12,7 @@
 //! tools stay hidden.
 
 pub(crate) mod clip;
+mod copy_close;
 mod effects;
 mod export;
 pub(super) mod image_layer;
@@ -475,12 +476,6 @@ impl Editor {
         self.finish_export();
     }
 
-    /// Whether an export, save panel, or dictation the window must not cut
-    /// short is still running.
-    fn busy_closing(&self) -> bool {
-        self.listen != Listen::Idle || self.export_busy()
-    }
-
     fn keys(&self) {
         if let Some(window) = &self.window {
             window.focus();
@@ -857,7 +852,7 @@ impl Editor {
                 match result {
                     Ok(()) => {
                         let note = match &out {
-                            Out::Copy => tr("Copied").to_owned(),
+                            Out::Copy => return app.update(move |s, tx| s.copied_if(generation, tx)),
                             Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,

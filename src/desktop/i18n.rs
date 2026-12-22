@@ -70,6 +70,7 @@ mod recording_hud;
 mod rise_and_fall;
 mod routing;
 mod russian;
+mod screenshot_copy_closes;
 mod screenshot_workflow;
 mod screenshots;
 mod settings;
@@ -419,6 +420,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         shortcut_picks_mode::TRANSLATIONS,
         shortcut_screens::TRANSLATIONS,
         navigation::TRANSLATIONS,
+        screenshot_copy_closes::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,

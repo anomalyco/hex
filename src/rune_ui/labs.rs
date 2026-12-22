@@ -879,6 +879,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
                     rows.push(row(feature, Some(&CAMERA)));
                 }
             }
+            // The screenshot editor's still Copy closes it and its card.
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::ScreenshotCopyCloses, Some(&CAMERA)));
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {
