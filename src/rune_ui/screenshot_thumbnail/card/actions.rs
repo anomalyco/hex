@@ -5,7 +5,7 @@ use rune::{Cursor, El, Icon, Tx, el, icon, row, text};
 use rune_theme_opencode::icons;
 
 use super::super::{CardKey, Cards, Entry, files};
-use super::{delete_label, edit_label, glyphs, menu};
+use super::{delete_label, drag, edit_label, glyphs, menu};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 
@@ -22,7 +22,16 @@ enum Face {
     Trash,
 }
 
-pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool) -> El {
+/// `reduced` is the system's Reduce Transparency preference, for the picture
+/// a drag from a button shows.
+pub(super) fn view(
+    p: Paint,
+    card: &Entry,
+    w: f32,
+    h: f32,
+    confirm_delete: bool,
+    reduced: bool,
+) -> El {
     let id = card.id;
     let recording = card.shot.recording.is_some();
     let right = w - CORNER - TARGET;
@@ -31,8 +40,9 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
     let copy_x = (w - pair_w) * 0.5;
     let edit_x = copy_x + COPY_W + PAIR_GAP - (TARGET - CAPSULE.row_h) * 0.5;
     let center_y = (h - TARGET) * 0.5;
+    let draggable = |target| drag::source(target, p, id, true, reduced);
     let action = |key: &str, label, face, kind| {
-        icon_target(p, label, face)
+        draggable(icon_target(p, label, face))
             .key(format!("card-{id}-{key}"))
             .on_press(move |s: &mut Cards, tx: &mut Tx| s.act(id, kind, tx))
     };
@@ -78,11 +88,11 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
             CardKey::Reveal,
         )
     } else {
-        icon_target(
+        draggable(icon_target(
             p,
             tr("More"),
             Face::Corner(&icons::OUTLINE_DOTS, CAPSULE.icon),
-        )
+        ))
         .key(format!("card-more-{id}"))
         .has_popup(rune::HasPopup::Menu)
         .on_press(move |s: &mut Cards, tx: &mut Tx| {
@@ -92,7 +102,7 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
     };
     layer
         .child(
-            copy_target(p, copied)
+            draggable(copy_target(p, copied))
                 .key(format!("card-{id}-copy"))
                 .absolute(copy_x, center_y)
                 .on_press(move |s: &mut Cards, tx: &mut Tx| s.act(id, CardKey::Copy, tx)),

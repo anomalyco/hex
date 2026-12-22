@@ -3,6 +3,7 @@
 //! so the layout's own springs stay out of the way.
 
 mod actions;
+pub(super) mod drag;
 mod glyphs;
 mod menu;
 mod metadata;
@@ -119,10 +120,24 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     } else {
         shell
     };
-    // A new capture can move the source card while its OS drag is live.
-    let shell = shell.on_drag_end(move |s: &mut Cards, _, tx| s.drag_ended(id, tx));
+    // Rune tells only the element a drag began on that it ended, so a
+    // button's drag keeps the buttons mounted, unseen, until then.
+    let dragged = s.file_drag == Some(id) && s.action_drag;
+    let shell = if active || dragged {
+        let actions = actions::view(p, card, w, h, s.confirm_delete, reduced_transparency)
+            .opacity(if dragged { 0.0 } else { 1.0 })
+            .opacity_motion(Anim::INSTANT);
+        shell.child(if dragged {
+            actions.inert().a11y_hidden()
+        } else {
+            actions
+        })
+    } else {
+        shell
+    };
     if !settled {
-        return shell.a11y_hidden();
+        // A new capture can move the source card while its OS drag is live.
+        return drag::ended(shell, id).a11y_hidden();
     }
     let a11y_name = match &card.shot.recording {
         Some(recording) => metadata::label(recording),
@@ -163,17 +178,6 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
             s.menu = Some(id);
             menu::full(id, recording, s.confirm_delete, press, tx)
         })
-        .drag_out(move |s: &Cards| {
-            if s.deletion.is_some() {
-                return None;
-            }
-            s.get(id).filter(|card| card.lent == Lent::No).map(|card| {
-                rune::DragItem::new()
-                    .file(card.shot.path.clone())
-                    .within_app()
-            })
-        })
-        .on_drag_start(move |s: &mut Cards, tx| s.drag_began(id, tx))
         .hit()
         .on_hover_change(move |s: &mut Cards, on, tx| {
             if on {
@@ -184,11 +188,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
             tx.animated();
             tx.wake_after(std::time::Duration::ZERO);
         });
-    let shell = if active {
-        shell.child(actions::view(p, card, w, h, s.confirm_delete))
-    } else {
-        shell
-    };
+    let shell = drag::source(shell, p, id, false, reduced_transparency);
     if let Some((text, _)) = &card.note
         && (!active || text != super::files::copied_note(recording))
     {
