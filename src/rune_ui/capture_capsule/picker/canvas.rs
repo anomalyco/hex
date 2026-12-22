@@ -7,7 +7,7 @@ use rune::{Cursor, Cx, El, Live, Transition, el, row, text};
 use super::super::flow::Mode;
 use super::{
     AREA_EDGE, AREA_RING, BADGE_PX, BADGE_TEXT, Badge, CAMERA, DIM, FADE, Kind, MOVE, PickerState,
-    REACH, TINT, WINDOW_RADIUS, WINDOW_RING, Window, unified,
+    TINT, WINDOW_RADIUS, WINDOW_RING, Window, unified,
 };
 use crate::rune_ui::controls::Paint;
 
@@ -46,19 +46,27 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
     }
     let reduced = cx.is_reduced_motion();
     let look = s.look();
-    let layer = el()
+    let mut layer = el()
         .key("layer")
         .trace_name("picker")
         .absolute(0.0, 0.0)
         .size(w, h)
+        .clip_soft(0.0)
         .opacity(if scene.on { 1.0 } else { 0.0 })
         .opacity_motion(FADE)
         .motion(if s.unified.is_some() {
             unified::MOVE
         } else {
             MOVE
-        })
-        .child(dim(p, scene.kind, scene.target, true, look));
+        });
+    if look == unified::Look::Unified
+        && scene.kind == Kind::Area
+        && scene.target[2] > 0.0
+        && scene.target[3] > 0.0
+    {
+        layer = layer.child(unified::area_shadow(p, scene.target));
+    }
+    layer = layer.child(dim(p, scene.kind, scene.target, true, look, [w, h]));
     if let Some(bar) = &s.unified {
         let gp = super::super::glass::paint(cx.system_dark(), cx.env().scale);
         return unified::finish_view(root, layer, p, gp, s, bar, reduced);
@@ -159,8 +167,8 @@ pub(in crate::rune_ui::capture_capsule) struct DimStyle {
 
 /// The dim around `target` (`[x, y, w, h]` in the overlay's points) and
 /// the outline `kind` gives it: one border reaching past every edge of the
-/// display, so it moves with the target in one piece. A window is tinted
-/// only while `tinted`, as the picker aims; the recording dim
+/// display `screen`, so it moves with the target in one piece. A window is
+/// tinted only while `tinted`, as the picker aims; the recording dim
 /// ([`super::super::recording_dim`]) draws the same hole and outline untinted.
 pub(in crate::rune_ui::capture_capsule) fn dim(
     p: Paint,
@@ -168,6 +176,7 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
     [x, y, tw, th]: [f32; 4],
     tinted: bool,
     look: unified::Look,
+    screen: [f32; 2],
 ) -> El {
     let k = p.k;
     let style = match look {
@@ -208,10 +217,11 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
             }
         }
     };
+    let reach = (screen[0].max(screen[1]).ceil() + style.radius).max(1.0);
     let mut target = el()
         .key("target")
         .trace_name("target")
-        .absolute(REACH, REACH)
+        .absolute(reach, reach)
         .size(tw, th)
         .radius(style.radius)
         .fill(style.tint)
@@ -236,13 +246,16 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
     {
         target = unified::add_ticks(target, p, tw, th);
     }
-    el().key("dim")
+    let mut dim = el()
+        .key("dim")
         .trace_name("dim")
-        .absolute(x - REACH, y - REACH)
-        .size(tw + 2.0 * REACH, th + 2.0 * REACH)
-        .radius(style.radius + REACH)
-        .border(REACH, k.alpha(k.c.black, style.veil))
-        .child(target)
+        .absolute(x - reach, y - reach)
+        .size(tw + 2.0 * reach, th + 2.0 * reach)
+        .radius(style.radius + reach);
+    if style.veil > 0.0 {
+        dim = dim.border(reach, k.alpha(k.c.black, style.veil));
+    }
+    dim.child(target)
 }
 
 /// Scrawl's camera cursor: a dark disc with a camera on it.
