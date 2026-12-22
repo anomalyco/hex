@@ -122,16 +122,18 @@ pub(crate) struct Request {
     pub target: Target,
 }
 
+/// The app a paste was asked for and whichever of its focused window and
+/// field it names (#4294). Never Hex itself.
 pub(crate) struct Target {
     pid: i32,
-    focus: crate::accessibility::PasteFocus,
+    focus: crate::accessibility::paste_target::PasteTarget,
 }
 impl Target {
     pub(crate) fn capture() -> Option<Self> {
         let pid = crate::dictation::context::frontmost_pid()?;
         Some(Self {
             pid,
-            focus: crate::accessibility::PasteFocus::capture(pid)?,
+            focus: crate::accessibility::paste_target::PasteTarget::capture(pid)?,
         })
     }
     pub(crate) fn in_front(&self) -> bool {

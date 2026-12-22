@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use crate::dictation::caret_text::{Keep, bounded_units};
 
 mod live;
+#[cfg(hex_capture)]
+pub(crate) mod paste_target;
 pub(crate) mod probe;
 pub(crate) mod tree;
 pub(crate) mod watch;
