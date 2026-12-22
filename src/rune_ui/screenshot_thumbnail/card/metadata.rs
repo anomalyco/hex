@@ -1,5 +1,5 @@
-//! Recording facts sit centred at the card's bottom edge, aligned with
-//! Delete, and fade out while the card is active. The card owns the
+//! Recording facts sit centred at the card's bottom edge, aligned with the
+//! corner buttons, and fade out while the card is active. The card owns the
 //! accessible name and all pointer interaction.
 
 use rune::{El, el, icon, row, text};
@@ -9,21 +9,21 @@ use super::super::editor::clip::{duration_label, size_label};
 use super::actions::dark_face;
 use super::glyphs::{VOLUME, VOLUME_SIZE};
 use crate::desktop::i18n::tr_fill;
-use crate::rune_ui::controls::Paint;
+use crate::rune_ui::controls::{CAPSULE, Paint};
 
-const BOTTOM: f32 = super::actions::DELETE_INSET;
-const HEIGHT: f32 = 20.0;
-const PAD_X: f32 = 7.0;
-const GAP: f32 = 5.0;
-const DOT: f32 = 3.0;
-const MAX_W: f32 = 118.0;
+const BOTTOM: f32 = super::actions::CORNER_INSET;
+const HEIGHT: f32 = 18.0;
+const PAD_X: f32 = CAPSULE.row_inset;
+const GAP: f32 = rune::tok::space::S1;
+const DOT: f32 = CAPSULE.row_gap;
+const MAX_W: f32 = 120.0;
 
 pub(super) fn badge(p: Paint, recording: &Recording, w: f32, h: f32, id: u64) -> El {
     let dark = rune_theme_opencode::kit(true);
     let ink = dark.c.text_base;
     let number = |value| {
         text(value)
-            .font(p.tabular(dark.ty.text_xsmall_medium))
+            .font(p.tabular(dark.ty.small_medium))
             .color(ink)
             .single_line()
     };

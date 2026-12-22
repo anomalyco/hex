@@ -545,16 +545,23 @@ fn keyboard_focus_exposes_the_correct_actions_without_hover() {
             assert_eq!(pin, corner_slot);
         }
 
-        // Center the pair as a group, for both the pencil and the scissors.
+        // Copy and Edit share one horizontal row, centered on the card.
         let (copy, _) = rt.presented("card-1-copy").unwrap();
         let (edit, _) = rt.presented("card-1-edit").unwrap();
+        assert_eq!((copy[2], copy[3]), (92.0, 44.0), "movie={movie}");
+        assert_eq!((edit[2], edit[3]), (44.0, 44.0), "movie={movie}");
         for target in [copy, edit] {
-            assert_eq!(target[0] + target[2] / 2., card[0] + card[2] / 2.);
+            assert_eq!(
+                target[1] + target[3] * 0.5,
+                card[1] + card[3] * 0.5,
+                "movie={movie}"
+            );
         }
-        assert!(copy[1] + copy[3] <= edit[1]);
-        let top = copy[1] - card[1];
-        let bottom = card[1] + card[3] - (edit[1] + edit[3]);
-        assert_eq!(top, bottom, "movie={movie}");
+        assert!(copy[0] + copy[2] <= edit[0], "movie={movie}");
+        assert_eq!((edit[0] + 6.0) - (copy[0] + copy[2]), 8.0, "movie={movie}");
+        let left = copy[0] - card[0];
+        let right = card[0] + card[2] - (edit[0] + 38.0);
+        assert_eq!(left, right, "movie={movie}");
     }
 }
 

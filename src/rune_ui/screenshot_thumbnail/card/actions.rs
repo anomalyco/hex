@@ -10,9 +10,10 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, METRICS, Paint};
 
 const TARGET: f32 = METRICS.row_h;
-const COPY_W: f32 = 4. * rune::tok::space::S6;
+const COPY_W: f32 = 92.0;
+const PAIR_GAP: f32 = rune::tok::space::S2;
 const CORNER: f32 = CAPSULE.row_gap;
-pub(super) const DELETE_INSET: f32 = CORNER + (TARGET - CAPSULE.row_h) * 0.5;
+pub(super) const CORNER_INSET: f32 = CORNER + (TARGET - CAPSULE.close) * 0.5;
 const HELP_DELAY: f64 = 0.8;
 
 enum Face {
@@ -26,8 +27,10 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
     let recording = card.shot.recording.is_some();
     let right = w - CORNER - TARGET;
     let bottom = h - CORNER - TARGET;
-    let copy_y = (h - 2. * TARGET) * 0.5;
-    let edit_y = copy_y + TARGET;
+    let pair_w = COPY_W + PAIR_GAP + CAPSULE.row_h;
+    let copy_x = (w - pair_w) * 0.5;
+    let edit_x = copy_x + COPY_W + PAIR_GAP - (TARGET - CAPSULE.row_h) * 0.5;
+    let center_y = (h - TARGET) * 0.5;
     let action = |key: &str, label, face, kind| {
         icon_target(p, label, face)
             .key(format!("card-{id}-{key}"))
@@ -91,7 +94,7 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
         .child(
             copy_target(p, copied)
                 .key(format!("card-{id}-copy"))
-                .absolute((w - COPY_W) * 0.5, copy_y)
+                .absolute(copy_x, center_y)
                 .on_press(move |s: &mut Cards, tx: &mut Tx| s.act(id, CardKey::Copy, tx)),
         )
         .child(
@@ -101,7 +104,7 @@ pub(super) fn view(p: Paint, card: &Entry, w: f32, h: f32, confirm_delete: bool)
                 Face::Edit { recording },
                 CardKey::Edit,
             )
-            .absolute((w - TARGET) * 0.5, edit_y),
+            .absolute(edit_x, center_y),
         )
         .child(
             action(
@@ -179,19 +182,19 @@ fn icon_target(p: Paint, label: &'static str, style: Face) -> El {
 fn copy_target(p: Paint, copied: bool) -> El {
     // The pill stays white over both light and dark captures.
     let k = rune_theme_opencode::kit(false);
-    let (label, glyph, size, ink) = if copied {
-        (tr("Copied"), &icons::CHECK, CAPSULE.icon, k.c.success.fg)
+    let (label, glyph, ink) = if copied {
+        (tr("Copied"), &icons::CHECK, k.c.success.fg)
     } else {
-        (tr("Copy"), &glyphs::COPY, glyphs::COPY_SIZE, k.c.text_base)
+        (tr("Copy"), &icons::COPY, k.c.text_base)
     };
     let face = row()
-        .size(COPY_W, CAPSULE.header_h)
-        .radius(CAPSULE.header_h * 0.5)
+        .size(COPY_W, CAPSULE.row_h)
+        .radius(CAPSULE.row_h * 0.5)
         .center()
         .gap(CAPSULE.icon_gap)
         .fill(k.c.white)
         .group_fill(k.c.bg_base)
-        .child(icon(glyph, size).color(ink))
+        .child(icon(glyph, CAPSULE.icon).color(ink))
         .child(
             text(label)
                 .font(p.strong())

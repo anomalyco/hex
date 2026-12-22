@@ -5,9 +5,9 @@ use rune::Icon;
 /// Defines a Quick Access icon and its optical draw size. Every stroked glyph
 /// scales its SVG `stroke-width` by `view / size` so all glyphs render at the
 /// theme's `1.0 pt` outline weight with `round` caps and joins (`PLAY` and
-/// `VOLUME` mirror `crate::rune_ui::icons`; `PENCIL`, `TRASH`, `FOLDER`, and
-/// `COPY` mirror `rune_theme_opencode::icons`; `DISMISS`, `PIN`, and `SCISSORS`
-/// are optically balanced on the 16 pt grid).
+/// `VOLUME` mirror `crate::rune_ui::icons`; `PENCIL`, `TRASH`, and `FOLDER`
+/// mirror `rune_theme_opencode::icons`; `DISMISS`, `PIN`, and `SCISSORS` are
+/// optically balanced on the 16 pt grid).
 macro_rules! glyph {
     (
         $static:ident,
@@ -97,20 +97,11 @@ glyph!(
     "M1.5 13.5V2.5H5.5L8.5 5.5H14.5V13.5H1.5Z",
 );
 glyph!(
-    COPY,
-    COPY_SIZE,
-    "hex-qa-copy",
-    16.0,
-    15.0,
-    "1.067",
-    "M9.5 3.5V1.5H1.5V10.5H4.5M6.5 14.5V5.5H14.5V14.5H6.5Z",
-);
-glyph!(
     VOLUME,
     VOLUME_SIZE,
     "hex-qa-volume",
     24.0,
-    13.0,
-    "1.846",
+    12.0,
+    "2",
     "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728",
 );
