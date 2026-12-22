@@ -323,6 +323,8 @@
     <string name="volume_in_menu_detail">Добавляет в меню Hex пункт «Громкость», который открывает регуляторы громкости телефона</string>
     <string name="recent_languages_first">Недавние языки первыми</string>
     <string name="recent_languages_first_detail">Показывает языки, недавно выбранные в меню Hex, первыми после «Автоматически»</string>
+    <string name="silent_keys">Беззвучные клавиши</string>
+    <string name="silent_keys_detail">Клавиши не щёлкают. Вибрация и звуки диктовки остаются</string>
     <string name="key_click_volume">Громкость щелчка клавиш</string>
     <string name="key_click_volume_detail">Воспроизводит щелчок клавиш с заданной вами громкостью вместо громкости телефона. Учитывает звуки при касании</string>
     <string name="key_click_volume_percent">%1$d%%</string>

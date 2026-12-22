@@ -337,6 +337,8 @@
     <string name="volume_in_menu_detail">Adds Volume to the Hex menu, which opens the phone’s volume controls</string>
     <string name="recent_languages_first">Recent languages first</string>
     <string name="recent_languages_first_detail">Lists the languages you last picked in the Hex menu first, after Automatic</string>
+    <string name="silent_keys">Silent keys</string>
+    <string name="silent_keys_detail">The keys make no click. Haptics and dictation sounds stay</string>
     <string name="key_click_volume">Key click volume</string>
     <string name="key_click_volume_detail">Plays the key click at the level you set instead of the phone’s. Follows Touch sounds</string>
     <string name="key_click_volume_percent">%1$d%%</string>
