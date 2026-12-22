@@ -145,8 +145,7 @@ impl Presenter for SystemPresenter {
         }
         // Pin opens the descriptor synchronously before spawning decode, so
         // the temporary may be released after this call returns.
-        crate::rune_ui::screenshot_pin::open(path);
-        true
+        crate::rune_ui::screenshot_pin::open(path)
     }
 
     fn open_movie_editor(

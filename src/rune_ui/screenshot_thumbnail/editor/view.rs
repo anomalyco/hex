@@ -136,6 +136,11 @@ impl Editor {
         let pw = base_inner + 2.0 * PAD;
         let base_ih = extent(h * fit);
         let canvas_top = PAD + rows.height + GAP;
+        // Keep handle clearance from consuming a tiny shot's whole height.
+        let crop_pad = crop_pad
+            .min(base_ih * 0.25)
+            .min((pw - 2.0 * PAD) * 0.25)
+            .max(0.0);
         // Crop absorbs its handle clearance inside the same panel box as the
         // uncropped editor, so entering Crop never resizes the window.
         let (fit, iw, ih, iy) = if crop_pad > 0.0 {
@@ -458,7 +463,7 @@ fn crop_overlay(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     }
     let mut overlay = el()
         .key("crop-overlay")
-        .absolute(ix - pad, iy - pad)
+        .absolute(ix - pad, (iy - pad).max(PAD + layout.bar_h + GAP))
         .size(iw + 2.0 * pad, ih + 2.0 * pad)
         .instant_changes()
         .child(dim)

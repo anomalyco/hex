@@ -109,11 +109,12 @@ impl Editor {
     }
 
     pub(super) fn recording_action(&mut self, action: Action, tx: &mut Tx) {
+        let busy = self.export_busy();
         let Some(r) = &mut self.recording else { return };
         if !self.on || self.saving.is_some() || r.drag.is_some() {
             return;
         }
-        if self.exporting.is_some()
+        if busy
             && matches!(
                 action,
                 Action::Close | Action::Export | Action::Send | Action::Copy | Action::Layers

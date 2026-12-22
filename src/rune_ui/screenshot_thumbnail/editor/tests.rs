@@ -537,6 +537,94 @@ fn stills_and_legacy_clips_keep_their_export_close_and_note_semantics() {
 }
 
 #[test]
+fn finishing_a_close_during_the_leave_fade_releases_open_media() {
+    let guard = Arc::new(());
+    let weak = Arc::downgrade(&guard);
+    let mut recording = clip();
+    recording.guard = Some(guard);
+    let mut editor = Editor::default();
+    editor.load_clip(recording, [960.0, 640.0]);
+    let mut tx = Tx::default();
+    editor.close(&mut tx);
+    assert!(editor.leaving.is_some() && editor.clip.is_some() && !editor.on);
+    editor.finish_close();
+    assert!(editor.leaving.is_none());
+    assert!(editor.clip.is_none());
+    assert!(weak.upgrade().is_none(), "the recording lease is released");
+
+    let mut still = Editor::still(shot([64, 48], 2.0), [960.0, 640.0]);
+    still.pending_shot = Some(shot([64, 48], 2.0));
+    still.export_in_flight = true;
+    still.finish_close();
+    assert!(still.shot.is_none() && still.pending_shot.is_none());
+    assert!(!still.on && !still.export_in_flight);
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut recording = v15_editor();
+        recording.close(&mut tx);
+        assert!(recording.recording.is_some());
+        recording.finish_close();
+        assert!(recording.recording.is_none() && recording.clip.is_none());
+    }
+}
+
+#[test]
+fn stale_still_export_completions_are_ignored_after_the_open_shot_changes() {
+    let mut editor = Editor::still(shot([64, 48], 2.0), [960.0, 640.0]);
+    editor.generation = 2;
+    let mut tx = Tx::default();
+    editor.note_if(1, "Copied".into(), &mut tx);
+    editor.failed_if(1, "Couldn't copy".into(), Out::Copy, &mut tx);
+    assert!(
+        editor.note.is_none() && editor.failed.is_none(),
+        "a stale shot A completion never lands on shot B"
+    );
+    editor.note_if(2, "Copied".into(), &mut tx);
+    assert_eq!(
+        editor.note.as_ref().map(|(note, _)| note.as_str()),
+        Some("Copied")
+    );
+    editor.failed_if(2, "Couldn't copy".into(), Out::Copy, &mut tx);
+    assert!(matches!(editor.failed, Some(Out::Copy)));
+}
+
+#[test]
+fn legacy_clip_export_at_original_size_blocks_overlapping_exports() {
+    let mut editor = Editor {
+        clip: Some(clip()),
+        export_size: crate::app_settings::ExportSize::Original,
+        screen: [960.0, 640.0],
+        on: true,
+        ..Editor::default()
+    };
+    let mut tx = Tx::default();
+    editor.export_in_flight = true;
+    editor.deliver(Out::Send(send_target()), &mut tx);
+    assert!(editor.note.is_none(), "the overlapping export never starts");
+    assert!(editor.export_in_flight && editor.busy_closing());
+    editor.export_succeeded(&Out::Copy, false, &mut tx);
+    assert!(!editor.export_in_flight && editor.exporting.is_none());
+}
+
+#[test]
+fn tiny_shots_keep_their_handle_clearance_from_collapsing_crop() {
+    let mut editor = Editor::still(shot([60, 30], 2.0), [960.0, 640.0]);
+    editor.pick(Tool::Crop);
+    let layout = editor.layout();
+    assert!(layout.crop_pad > 0.0);
+    assert!(layout.image[2] >= 30.0, "width kept: {:?}", layout.image);
+    assert!(layout.image[3] >= 15.0, "height kept: {:?}", layout.image);
+    let mut rt = runtime(editor, [960.0, 640.0]);
+    rt.frame(0.0);
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let overlay = element_rect(&rt, "crop-overlay").expect("crop overlay");
+    assert!(overlay[1] >= panel[1] + PAD + TOOLS_H + GAP - 0.5);
+    assert!(overlay[1] + overlay[3] <= panel[1] + panel[3] + 0.5);
+    assert!(overlay[0] >= panel[0] - 0.5 && overlay[0] + overlay[2] <= panel[0] + panel[2] + 0.5);
+}
+
+#[test]
 fn save_offers_the_recordings_own_name_and_a_cancel_changes_nothing() {
     let mut editor = Editor {
         clip: Some(clip()),

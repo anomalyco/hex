@@ -332,6 +332,21 @@ impl HudController {
         Ok(spec)
     }
 
+    /// Restart setup preview after a Start action stopped the camera preview
+    /// but failed validation before emitting a Start command. The forced
+    /// generation bump fences stale acks and frames from the stopped preview.
+    pub(crate) fn restore_setup_preview(&mut self, now_ns: u64) -> HudOutput {
+        let mut out = HudOutput::default();
+        let Some(mut session) = self.session.take() else {
+            return out;
+        };
+        if session.snapshot.phase == HudPhase::Setup && !session.blocking_pending() {
+            self.sync_preview(&mut session, now_ns, &mut out, true);
+        }
+        self.session = Some(session);
+        out
+    }
+
     fn start_recording(&mut self, session: &mut Session, now_ns: u64, out: &mut HudOutput) {
         match self.validate_start(session) {
             Ok(spec) => {

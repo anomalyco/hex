@@ -91,7 +91,14 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
                 p,
                 "open-recording-settings",
                 tr("Open Capture settings"),
-                |ui: &mut Ui, tx: &mut rune::Tx| ui.select_pane(Pane::Capture, tx),
+                |ui: &mut Ui, tx: &mut rune::Tx| {
+                    ui.select_pane(Pane::Capture, tx);
+                    super::super::capture::select_view(
+                        ui,
+                        super::super::scrawl::View::Settings,
+                        tx,
+                    );
+                },
             ));
     }
     let state = &ui.lab_store.recording;
@@ -563,6 +570,8 @@ mod tests {
 
     #[test]
     fn portable_dev_recording_copies_the_movie_and_keeps_start_without_a_portal() {
+        use crate::rune_ui::scrawl::View;
+
         let mut rt = runtime("linux-labs-recording");
         if crate::dev_build::is_dev_build() {
             rt.update(|ui, _| {
@@ -575,8 +584,11 @@ mod tests {
             tap(&mut rt, "open-recording-settings");
             assert_eq!(rt.state.pane, Pane::Capture);
             assert!(!rt.state.labs_open);
-            #[cfg(not(target_os = "macos"))]
-            tap(&mut rt, "capture-view/segment1");
+            assert_eq!(
+                rt.state.captures.view,
+                View::Settings,
+                "opens the Settings segment without a second click"
+            );
             rt.update(|ui, _| ui.settings.screenshots.record_save_file = false);
             rt.frame(0.0);
             rt.settle_all();

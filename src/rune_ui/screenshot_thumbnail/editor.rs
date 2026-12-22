@@ -49,7 +49,7 @@ use rune::{AppHandle, Phase, Tx, WindowHandle};
 use rune::{Key, KeyEvent};
 
 use self::clip::Clip;
-use self::export::{Export, deliver, load_sessions};
+use self::export::{Export, ExportGuard, deliver, load_sessions};
 use self::marks::{Ink, Mark, Rect, Tool};
 use self::shortcuts::on_key;
 #[cfg(test)]
@@ -187,6 +187,8 @@ pub(crate) struct Editor {
     /// A recording's export under way: the button pressed and the share
     /// done. Another waits until it's over.
     exporting: Option<(Pressed, f32)>,
+    /// An export is running, including one whose button shows no progress.
+    export_in_flight: bool,
     /// The macOS display ID the editor is currently pinned to.
     display_id: Option<u32>,
     /// The display's size in points.
@@ -459,10 +461,24 @@ impl Editor {
         }
     }
 
+    fn finish_close(&mut self) {
+        self.leaving = None;
+        self.give_back();
+        self.shot = None;
+        self.pending_shot = None;
+        self.clip = None;
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        {
+            self.recording = None;
+        }
+        self.on = false;
+        self.finish_export();
+    }
+
     /// Whether an export, save panel, or dictation the window must not cut
     /// short is still running.
     fn busy_closing(&self) -> bool {
-        self.listen != Listen::Idle || self.saving.is_some() || self.exporting.is_some()
+        self.listen != Listen::Idle || self.export_busy()
     }
 
     fn keys(&self) {
@@ -700,7 +716,7 @@ impl Editor {
         self.finish_fields();
         self.send = None;
         tx.animated();
-        if !self.on || self.saving.is_some() || self.exporting.is_some() {
+        if !self.on || self.saving.is_some() || self.export_busy() {
             return;
         }
         if self.picture().is_none() {
@@ -810,6 +826,7 @@ impl Editor {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
         let words = self.words.trim().to_owned();
+        let generation = self.generation;
         let app = self.app.clone();
         let cache = self.images.clone();
         let spawned = std::thread::Builder::new()
@@ -841,16 +858,16 @@ impl Editor {
                     Ok(()) => {
                         let note = match &out {
                             Out::Copy => tr("Copied").to_owned(),
-                            Out::Save(path) => return saved(&app, path, None, false),
+                            Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,
                         };
-                        app.update(move |s, tx| s.note(note, tx));
+                        app.update(move |s, tx| s.note_if(generation, note, tx));
                     }
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "could not export the edited screenshot");
                         let note = export_failure(&error, &out);
-                        app.update(move |s, tx| s.failed(note, out, tx));
+                        app.update(move |s, tx| s.failed_if(generation, note, out, tx));
                     }
                 }
             });
@@ -869,7 +886,7 @@ impl Editor {
         let Some(clip) = &self.clip else {
             return;
         };
-        if self.exporting.is_some() {
+        if self.export_busy() {
             return;
         }
         let settings = crate::app_settings::screenshot_settings();
@@ -888,6 +905,9 @@ impl Editor {
         tx: &mut Tx,
         deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
     ) {
+        if self.export_busy() {
+            return;
+        }
         let pressed = out.pressed();
         if progress {
             self.exporting = Some((pressed, 0.0));
@@ -895,11 +915,13 @@ impl Editor {
         } else if let Out::Send(dest) = &out {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
+        self.export_in_flight = true;
         let app = self.app.clone();
         let generation = self.generation;
         let spawned = std::thread::Builder::new()
             .name("hex-recording-export".into())
             .spawn(move || {
+                let guard = ExportGuard::new(app.clone(), generation);
                 let mut shown = 0u8;
                 let mut progress = |share: f64| {
                     let percent = (share * 100.0).floor().clamp(0.0, 99.0) as u8;
@@ -920,6 +942,7 @@ impl Editor {
                     }
                 };
                 let result = deliver(&out, &mut progress);
+                guard.done();
                 let Some(app) = app else {
                     return;
                 };
@@ -954,7 +977,7 @@ impl Editor {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start a recording export");
-            self.exporting = None;
+            self.finish_export();
         }
     }
 
@@ -963,7 +986,7 @@ impl Editor {
     /// delivery has finished; Preview never closes, and legacy clips keep
     /// their notes and source-only save close rule.
     fn export_succeeded(&mut self, out: &Out, close_recording: bool, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         match out {
             Out::Save(path) => {
                 if close_recording || self.source() == Some(path.as_path()) {
@@ -981,7 +1004,7 @@ impl Editor {
     }
 
     fn export_failed(&mut self, note: String, out: Out, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         self.failed(note, out, tx);
     }
 
@@ -1118,15 +1141,7 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(at) = s.leaving {
         if now - at >= LEAVE_S {
-            s.leaving = None;
-            s.give_back();
-            s.shot = None;
-            s.pending_shot = None;
-            s.clip = None;
-            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-            {
-                s.recording = None;
-            }
+            s.finish_close();
             if let Some(window) = &s.window {
                 window.close();
             }
@@ -1261,8 +1276,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         .release_gpu_when_closed()
         .on_close_request(|s, tx| {
             if !s.on {
-                s.leaving = None;
-                s.give_back();
+                s.finish_close();
                 return CloseResponse::Close;
             }
             if !s.busy_closing() {
@@ -1270,7 +1284,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             }
             CloseResponse::Defer
         })
-        .on_open_failed(|s, _, _| s.give_back())
+        .on_open_failed(|s, _, _| s.finish_close())
         .on_window(|window| {
             #[cfg(target_os = "macos")]
             {

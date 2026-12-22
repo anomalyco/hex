@@ -6,7 +6,10 @@ use super::environment::{
     LoadedEnvironment, audio_availability, canonical_pointer_target, convert_windows,
     initial_selection, ready_selection, target_is_ready,
 };
-use super::runner::{DeferredStartState, deferred_start_state, start_ready};
+use super::runner::{
+    DeferredStartState, accepts_host_event, complete_effects_reply, deferred_start_state,
+    start_ready,
+};
 use super::settings::{apply_preference, hud_settings_from_settings};
 use super::transport::{self, PendingRequest};
 use crate::app_settings::{
@@ -535,6 +538,11 @@ fn camera_catalog_maps_authorized_only_listing_states() {
     assert!(!failed.available);
     assert!(!failed.authorized);
     assert!(failed.cameras.is_empty());
+    assert!(
+        super::camera::catalog_update(Err(CameraError::new(CameraErrorCode::HelperUnavailable)))
+            .is_none(),
+        "a transient listing error must not wipe the existing catalog"
+    );
 }
 
 #[test]
@@ -598,4 +606,107 @@ fn concrete_private_registration_tracks_and_releases_window_guards() {
     registration.clear();
     assert!(!crate::capture_host::is_hud_window(7303));
     registration.clear();
+}
+
+#[test]
+fn stale_generation_unavailable_and_cancel_setup_stay_valid() {
+    use crate::rune_ui::capture_capsule::hud::host::Body;
+
+    assert!(!accepts_host_event(7, 3, 8, 3, &Body::Unavailable));
+    assert!(accepts_host_event(7, 3, 7, 3, &Body::Unavailable));
+    assert!(accepts_host_event(7, 3, 7, 2, &Body::Unavailable));
+    assert!(accepts_host_event(7, 3, 7, 2, &Body::CancelSetup));
+    assert!(!accepts_host_event(7, 3, 7, 2, &Body::Actions(Vec::new())));
+}
+
+#[test]
+fn start_validation_failure_restores_setup_preview_after_camera_stop() {
+    use super::super::controller::HudController;
+    use super::super::state::ERR_SELECTION_AREA;
+    use super::super::support_tests::{T0, availability, display, environment, request};
+    use crate::rune_ui::capture_capsule::hud::contract::{
+        HudAction, HudCommandKind, HudInputChannel,
+    };
+
+    let mut controller = HudController::default();
+    let _ = controller.set_availability(availability(), T0);
+    let _ = controller.set_environment(environment());
+    let _ = controller.set_camera_catalog(
+        HudCameraCatalog {
+            cameras: vec!["cam-a".into()],
+            labels: vec!["Built-in".into()],
+            available: true,
+            authorized: true,
+        },
+        T0,
+    );
+    let _ = controller.open(
+        request(RecordKind::Area, HudSelection::empty_area(display())),
+        T0,
+    );
+    let toggle = controller.handle_action(HudAction::Tile(HudInputChannel::Camera), T0);
+    assert!(
+        toggle
+            .commands
+            .iter()
+            .any(|command| command.kind() == HudCommandKind::Preview)
+    );
+    assert!(controller.snapshot().unwrap().devices.camera_on);
+    let before = controller.epoch().unwrap();
+    let failed = controller.handle_action(HudAction::Start, T0 + 1);
+    assert!(failed.commands.is_empty());
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Setup);
+    assert_eq!(snapshot.status, Some(ERR_SELECTION_AREA));
+    assert!(snapshot.devices.camera_on);
+    let restored = controller.restore_setup_preview(T0 + 2);
+    let preview = restored
+        .commands
+        .iter()
+        .find(|command| command.kind() == HudCommandKind::Preview)
+        .expect("failed Start validation restarts preview");
+    assert!(preview.generation > before.generation);
+    assert!(matches!(
+        &preview.body,
+        HudCommandBody::Preview(config) if config.camera.is_some()
+    ));
+    let restored_snapshot = controller.snapshot().unwrap();
+    assert!(restored_snapshot.devices.camera_on);
+    assert_eq!(
+        restored_snapshot.pending_cmd.unwrap().kind,
+        HudCommandKind::Preview
+    );
+}
+
+#[test]
+fn failed_finish_effects_reply_keeps_finished_effects() {
+    use crate::screenshots::hud_effects::{
+        EFFECTS_SCHEMA_VERSION, EffectMask, EffectsData, SelectionRect,
+    };
+    use std::sync::mpsc;
+
+    let session_id = u64::MAX - 9;
+    let (reply, receiver) = mpsc::sync_channel(1);
+    drop(receiver);
+    let data = EffectsData {
+        version: EFFECTS_SCHEMA_VERSION,
+        session_id,
+        generation: 1,
+        start_host_ns: 10,
+        stop_host_ns: 20,
+        target: SelectionRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        },
+        enabled: EffectMask::default(),
+        captured: EffectMask::default(),
+        dropped: Default::default(),
+        clicks: Vec::new(),
+        keys: Vec::new(),
+        strokes: Vec::new(),
+    };
+    complete_effects_reply(reply, session_id, Some(data.clone()));
+    assert_eq!(transport::take_finished_effects(session_id), Some(data));
 }

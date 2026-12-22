@@ -325,6 +325,9 @@ fn show(
             "recording action failed"
         );
     }
+    if !report.failures.is_empty() {
+        crate::feedback::play(crate::feedback::Tone::Error);
+    }
     if let Some(deferred) = deferred_transcript
         && let Some(movie) = report.backing.clone()
     {

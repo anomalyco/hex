@@ -168,12 +168,23 @@ const STOP_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(450)
 /// turned off, and for an active HUD recording after its Labs turn off.
 /// Nothing while an Annotate capture records. Safe from any thread.
 pub(crate) fn record() -> bool {
+    record_inner(true)
+}
+
+/// The menu bar's Record Screen / Stop Screen Recording item: like [`record`],
+/// but never debounced, so a click right after starting can stop at once.
+pub(crate) fn record_from_menu() -> bool {
+    record_inner(false)
+}
+
+fn record_inner(debounce: bool) -> bool {
     if hud::record_hotkey() {
         return true;
     }
     match crate::capture_host::snapshot().recording {
         Some(recording) if recording.clip => {
-            if crate::audio::CaptureInstant::now().duration_since(recording.since) < STOP_DEBOUNCE {
+            let elapsed = crate::audio::CaptureInstant::now().duration_since(recording.since);
+            if stop_is_debounced(debounce, elapsed) {
                 return true;
             }
             let stop = crate::capture_host::CaptureControl::Scrawl(
@@ -190,13 +201,17 @@ pub(crate) fn record() -> bool {
     }
 }
 
+/// Whether a stop launched `elapsed` after its recording began is ignored to
+/// guard the shortcut against key repeat.
+fn stop_is_debounced(debounce: bool, elapsed: std::time::Duration) -> bool {
+    debounce && elapsed < STOP_DEBOUNCE
+}
+
 /// Opens the picker to shoot or, with `record`, reopens the recording toolbar
 /// (or the unified picker when Labs › Unified capture is on).
 /// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
-    if timer::active() {
-        timer::cancel();
-    }
+    timer::abort();
     if record {
         if let Some(opened) = hud::resume_after_permission() {
             return opened;
@@ -279,11 +294,11 @@ pub(crate) fn open_text() -> bool {
     if !crate::dev_build::is_dev_build() || !crate::labs::screenshots() {
         return false;
     }
+    timer::abort();
     if ocr::recover_if_pending() {
         direct::invalidate();
         return true;
     }
-    timer::cancel();
     if let Some(opened) = direct::resume_after_permission(direct::Resume::Text) {
         return opened;
     }
@@ -1468,6 +1483,15 @@ mod tests {
             ),
             (Take::No, Effect::None)
         );
+    }
+
+    #[test]
+    fn the_record_shortcut_debounces_a_stop_but_the_menu_item_never_does() {
+        let quick = std::time::Duration::from_millis(10);
+        assert!(stop_is_debounced(true, quick));
+        assert!(!stop_is_debounced(false, quick));
+        assert!(!stop_is_debounced(true, STOP_DEBOUNCE));
+        assert!(!stop_is_debounced(false, STOP_DEBOUNCE));
     }
 
     #[test]

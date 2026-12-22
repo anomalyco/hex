@@ -8,6 +8,8 @@
 //! picker-selected area, window, or display without a second click.
 
 mod camera;
+#[cfg(test)]
+pub(crate) use camera::catalog_update;
 mod effects;
 mod environment;
 mod frames;
@@ -127,6 +129,7 @@ fn ensure_worker() -> bool {
     let Some(runner) = worker.pending.take() else {
         return false;
     };
+    transport::reset_shutdown();
     let spawned = std::thread::Builder::new()
         .name("hex-hud-controller".into())
         .spawn(move || runner.run());
@@ -161,16 +164,6 @@ fn send_to_worker(command: Command) -> bool {
         return false;
     }
     transport::send_command(command)
-}
-
-fn send_to_worker_blocking(command: Command) -> bool {
-    if !INSTALLED.load(Ordering::Acquire) {
-        return false;
-    }
-    if !ensure_worker() {
-        return false;
-    }
-    transport::send_command_blocking(command)
 }
 
 fn begin_permission_check(token: u64) -> bool {
@@ -338,10 +331,14 @@ pub(crate) fn ack(ack: HudAck) {
 }
 
 /// Complete post-stop delivery for a HUD session. The controller closes the
-/// Processing HUD only for this exact session; stale ids are ignored. Sent
-/// reliably so a full command queue can never leave the Processing pill stuck.
+/// Processing HUD only for this exact session; stale ids are ignored. Uses a
+/// dedicated queue so a full command queue or sleeping controller never blocks
+/// the Rune main thread and never drops the result.
 pub(crate) fn delivery_finished(session_id: u64, result: Result<(), HudError>) {
-    let _ = send_to_worker_blocking(Command::Delivery { session_id, result });
+    if !INSTALLED.load(Ordering::Acquire) || !ensure_worker() {
+        return;
+    }
+    transport::send_delivery(session_id, result);
 }
 
 /// Bounded worker status/level sender for capture workers. Frames carry a
@@ -441,7 +438,7 @@ pub(crate) fn shutdown() -> bool {
         pending.cleanup();
     }
     if let Some(handle) = handle {
-        let _ = transport::send_command(Command::Shutdown);
+        transport::request_shutdown();
         if handle.thread().id() != std::thread::current().id() {
             let _ = handle.join();
         }

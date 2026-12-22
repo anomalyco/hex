@@ -422,10 +422,20 @@ fn state_error(event: &CameraStateEvent) -> HudError {
     }
 }
 
+/// Catalog update for a completed listing. A transient listing error returns
+/// `None` so the caller keeps its existing catalog instead of wiping it.
+pub(crate) fn catalog_update(
+    result: Result<CameraDevices, CameraError>,
+) -> Option<HudCameraCatalog> {
+    result.ok().map(catalog_from_listing)
+}
+
+#[cfg(test)]
 pub(super) fn catalog_from_devices(result: Result<CameraDevices, CameraError>) -> HudCameraCatalog {
-    let Ok(listing) = result else {
-        return HudCameraCatalog::default();
-    };
+    result.ok().map(catalog_from_listing).unwrap_or_default()
+}
+
+fn catalog_from_listing(listing: CameraDevices) -> HudCameraCatalog {
     let mut cameras = Vec::new();
     let mut labels = Vec::new();
     for device in listing.devices {

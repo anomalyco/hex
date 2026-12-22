@@ -176,7 +176,13 @@ enum Mux {
           throw HelperError("Could not read the audio file")
         }
       } else {
-        loadedTrack = try await asset.loadTracks(withMediaType: .audio).first
+        do {
+          loadedTrack = try await asset.loadTracks(withMediaType: .audio).first
+        } catch {
+          // A corrupt or truncated optional audio candidate is skipped so the
+          // remaining valid tracks are still muxed.
+          continue
+        }
       }
       guard let track = loadedTrack else {
         if mode == .remix { throw HelperError("The audio file has no audio track") }
@@ -193,12 +199,18 @@ enum Mux {
           throw HelperError("Could not read the audio duration")
         }
       } else {
-        length = try await asset.load(.duration)
+        do {
+          length = try await asset.load(.duration)
+        } catch {
+          continue
+        }
       }
       if mode == .remix {
         guard length.seconds.isFinite && length.seconds > 0 else {
           throw HelperError("The audio file has no duration")
         }
+      } else {
+        guard length.seconds.isFinite && length.seconds > 0 else { continue }
       }
       let offset = input.offsetMs
       let from: CMTime

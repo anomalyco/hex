@@ -74,7 +74,8 @@ struct Countdown {
 
 /// The countdown across threads. A new start replaces the old entry and
 /// retires its worker; `cancel` only wins while the countdown is still
-/// waiting, so a shot that has already been committed runs once.
+/// waiting, so a shot that has already been committed runs once, while
+/// `abort` also stops a committed shot before a new capture opens.
 struct Session {
     next: u64,
     countdown: Option<Countdown>,
@@ -121,6 +122,13 @@ impl Session {
             }
             _ => None,
         }
+    }
+
+    /// Ends any countdown, including a committed shot still waiting to fire,
+    /// returning its epoch. Opening another capture uses this so the old shot
+    /// cannot land on top of the new picker.
+    fn abort(&mut self) -> Option<u64> {
+        self.countdown.take().map(|countdown| countdown.epoch)
     }
 
     /// Commits this countdown's one shot. Only the waiting stage can fire,
@@ -238,6 +246,18 @@ pub(crate) fn cancel() -> bool {
         return false;
     };
     timer.hide(epoch);
+    true
+}
+
+/// Ends any countdown, including a shot already committed and waiting to
+/// fire, hiding its overlay before a new capture opens. Safe from any thread.
+pub(crate) fn abort() -> bool {
+    let Some(epoch) = session().abort() else {
+        return false;
+    };
+    if let Some(timer) = TIMER.get() {
+        timer.hide(epoch);
+    }
     true
 }
 
@@ -549,6 +569,30 @@ mod tests {
         assert!(!session.claim(second.epoch), "one shot per countdown");
         session.retire(second.epoch);
         assert!(!session.current(second.epoch));
+    }
+
+    #[test]
+    fn aborting_a_committed_shot_stops_it_before_it_fires() {
+        let now = Instant::now();
+        let mut session = Session::new();
+        let countdown = session.begin(now, 5);
+        assert!(session.claim(countdown.epoch));
+        assert_eq!(
+            session.cancel(),
+            None,
+            "Escape still cannot take back a committed shot"
+        );
+        assert_eq!(session.abort(), Some(countdown.epoch));
+        assert!(
+            !session.current(countdown.epoch),
+            "the worker sees its shot was aborted and skips the capture"
+        );
+        assert!(!session.claim(countdown.epoch));
+        assert_eq!(session.abort(), None);
+
+        let waiting = session.begin(now, 5);
+        assert_eq!(session.abort(), Some(waiting.epoch));
+        assert!(!session.current(waiting.epoch));
     }
 
     #[test]

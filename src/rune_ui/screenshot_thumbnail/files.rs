@@ -17,24 +17,26 @@ pub(super) fn copy(
     lease: Option<super::Lease>,
 ) {
     spawn("hex-card-copy", move || {
-        let _lease = lease;
-        #[cfg(target_os = "macos")]
-        let copied = crate::screenshots::save::copy_saved(&path, recording);
-        #[cfg(not(target_os = "macos"))]
-        let copied: anyhow::Result<()> = {
-            let _ = (&path, recording);
-            Err(anyhow::anyhow!("cards copy on macOS only"))
-        };
-        let note = match copied {
-            Ok(()) => copied_note(recording),
-            Err(_) => {
-                tracing::warn!("could not copy the capture");
-                tr("Couldn't copy")
+        with_pool(move || {
+            let _lease = lease;
+            #[cfg(target_os = "macos")]
+            let copied = crate::screenshots::save::copy_saved(&path, recording);
+            #[cfg(not(target_os = "macos"))]
+            let copied: anyhow::Result<()> = {
+                let _ = (&path, recording);
+                Err(anyhow::anyhow!("cards copy on macOS only"))
+            };
+            let note = match copied {
+                Ok(()) => copied_note(recording),
+                Err(_) => {
+                    tracing::warn!("could not copy the capture");
+                    tr("Couldn't copy")
+                }
+            };
+            if let Some(overlay) = overlay {
+                overlay.update(move |s, tx| s.note(id, note.to_owned(), tx));
             }
-        };
-        if let Some(overlay) = overlay {
-            overlay.update(move |s, tx| s.note(id, note.to_owned(), tx));
-        }
+        });
     });
 }
 
@@ -205,8 +207,10 @@ pub(super) fn delete(
     std::thread::Builder::new()
         .name("hex-card-trash".into())
         .spawn(move || {
-            let ok = checked_trash(&path, identity, move_to_trash);
-            overlay.update(move |s, tx| s.deleted(id, ok, tx));
+            with_pool(move || {
+                let ok = checked_trash(&path, identity, move_to_trash);
+                overlay.update(move |s, tx| s.deleted(id, ok, tx));
+            });
         })
         .is_ok()
 }
@@ -214,10 +218,12 @@ pub(super) fn delete(
 /// Legacy history also calls this for annotation bundles.
 pub(crate) fn trash(path: PathBuf) {
     spawn("hex-card-trash", move || {
-        if !move_to_trash(&path) {
-            tracing::warn!("could not trash the capture");
-            crate::feedback::play(crate::feedback::Tone::Error);
-        }
+        with_pool(move || {
+            if !move_to_trash(&path) {
+                tracing::warn!("could not trash the capture");
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
+        });
     });
 }
 
@@ -238,4 +244,15 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(work) {
         tracing::warn!(%error, "could not start {name}");
     }
+}
+
+/// AppKit work on a worker thread needs its own autorelease pool.
+#[cfg(target_os = "macos")]
+fn with_pool<R>(work: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| work())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_pool<R>(work: impl FnOnce() -> R) -> R {
+    work()
 }

@@ -2,12 +2,51 @@
 //! capture rows (thumbnail, title + metadata, inline Copy & Pin buttons), then
 //! a plain `View History` item. Hidden when neither Screenshots nor Screen
 //! recording is enabled or no matching captures exist on disk; cached by
-//! `(captures::revision(), shots_on, rec_on, history_on)`.
+//! `(captures::revision(), shots_on, rec_on, history_on, row labels)` while
+//! every shown file still exists.
+
+use std::path::PathBuf;
 
 use crate::history::captures::{CaptureEntry, CaptureKind};
 
 pub(super) const MAX_RECENT: usize = 3;
 pub(super) use imp::RecentCaptures;
+
+/// What the cached strip was built from: its inputs, its row labels, and the
+/// shown files so an external delete or move rebuilds it even when the history
+/// revision is unchanged.
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+struct CapturesCache {
+    revision: u64,
+    shots_on: bool,
+    rec_on: bool,
+    history_on: bool,
+    copy_label: String,
+    pin_label: String,
+    paths: Vec<PathBuf>,
+}
+
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+impl CapturesCache {
+    fn matches(
+        &self,
+        revision: u64,
+        shots_on: bool,
+        rec_on: bool,
+        history_on: bool,
+        copy_label: &str,
+        pin_label: &str,
+    ) -> bool {
+        self.revision == revision
+            && self.shots_on == shots_on
+            && self.rec_on == rec_on
+            && self.history_on == history_on
+            && self.copy_label == copy_label
+            && self.pin_label == pin_label
+            && self.paths.iter().all(|path| path.exists())
+    }
+}
 
 /// Short display title for a capture row, stripping Hex's `"Hex Screenshot "`
 /// or `"Hex Recording "` filename prefix so timestamps remain legible.
@@ -141,7 +180,9 @@ mod imp {
         NSString,
     };
 
-    use super::{MAX_RECENT, aspect_fill_crop, format_meta, format_title, select_recent};
+    use super::{
+        CapturesCache, MAX_RECENT, aspect_fill_crop, format_meta, format_title, select_recent,
+    };
     use crate::desktop::i18n::{menu_label as label, tr};
     use crate::history::captures::{self, CaptureEntry, CaptureKind};
     use crate::macos_rune::status_item::{StatusItemTarget, action_item};
@@ -153,8 +194,6 @@ mod imp {
     const THUMB_H: f64 = 24.0;
     const BTN_SIZE: f64 = 22.0;
 
-    type CacheKey = (u64, bool, bool, bool);
-
     /// The Recent Captures strip inside the macOS status bar `NSMenu`:
     /// a divider above, up to three custom-view rows, and `View History`.
     pub(in super::super) struct RecentCaptures {
@@ -162,7 +201,7 @@ mod imp {
         slots: [Retained<NSMenuItem>; MAX_RECENT],
         view_history: Retained<NSMenuItem>,
         view_history_title: RefCell<String>,
-        cache: RefCell<Option<CacheKey>>,
+        cache: RefCell<Option<CapturesCache>>,
     }
 
     impl RecentCaptures {
@@ -198,7 +237,7 @@ mod imp {
         }
 
         /// Rebuilds the custom rows only when `(captures::revision(), shots_on,
-        /// rec_on, history_on)` changed since the last refresh.
+        /// rec_on, history_on, row labels)` changed or a shown file vanished.
         pub(in super::super) fn refresh(&self) {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
@@ -211,8 +250,15 @@ mod imp {
             let shots_on = crate::labs::screenshots();
             let rec_on = crate::labs::screen_recording();
             let history_on = crate::app_settings::screenshot_settings().history_enabled;
-            let key = (captures::revision(), shots_on, rec_on, history_on);
-            if *self.cache.borrow() == Some(key) {
+            let revision = captures::revision();
+            let copy_label = tr("Copy");
+            let pin_label = tr("Pin to screen");
+            let cached = self.cache.borrow().as_ref().is_some_and(|cache| {
+                cache.matches(
+                    revision, shots_on, rec_on, history_on, copy_label, pin_label,
+                )
+            });
+            if cached {
                 return;
             }
             let recent = if shots_on || rec_on {
@@ -220,13 +266,14 @@ mod imp {
             } else {
                 Vec::new()
             };
+            let paths = recent.iter().map(|entry| entry.file.clone()).collect();
             let visible = !recent.is_empty();
             self.separator.setHidden(!visible);
             self.view_history.setHidden(!visible);
             let mut entries = recent.into_iter();
             for slot in &self.slots {
                 if let Some(entry) = entries.next() {
-                    let row = CaptureRowView::new(entry, mtm);
+                    let row = CaptureRowView::new(entry, mtm, copy_label, pin_label);
                     let as_view: &NSView = &row;
                     slot.setView(Some(as_view));
                     slot.setHidden(false);
@@ -236,7 +283,15 @@ mod imp {
                 }
             }
             // Assign after AppKit calls so no `RefCell` borrow spans a callback.
-            self.cache.replace(Some(key));
+            self.cache.replace(Some(CapturesCache {
+                revision,
+                shots_on,
+                rec_on,
+                history_on,
+                copy_label: copy_label.to_owned(),
+                pin_label: pin_label.to_owned(),
+                paths,
+            }));
         }
     }
 
@@ -306,7 +361,12 @@ mod imp {
     );
 
     impl CaptureRowView {
-        fn new(entry: CaptureEntry, mtm: MainThreadMarker) -> Retained<Self> {
+        fn new(
+            entry: CaptureEntry,
+            mtm: MainThreadMarker,
+            copy_label: &str,
+            pin_label: &str,
+        ) -> Retained<Self> {
             let (title_str, meta_str) = (format_title(&entry), format_meta(&entry));
             let thumbnail = captures::thumbnail(entry.id)
                 .filter(|p| p.exists())
@@ -317,14 +377,14 @@ mod imp {
             let (btn_y, copy_x) = ((ROW_H - BTN_SIZE) * 0.5, ROW_W - PILL_X - 6.0 - BTN_SIZE);
             let copy_button = make_action_button(
                 "doc.on.doc",
-                tr("Copy"),
+                copy_label,
                 rect(copy_x, btn_y, BTN_SIZE, BTN_SIZE),
                 mtm,
             );
             let pin_button = (entry.kind == CaptureKind::Shot).then(|| {
                 make_action_button(
                     "pin",
-                    tr("Pin to screen"),
+                    pin_label,
                     rect(copy_x - 4.0 - BTN_SIZE, btn_y, BTN_SIZE, BTN_SIZE),
                     mtm,
                 )
@@ -719,8 +779,6 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     fn shot(id: u64, file: &str, size: [u32; 2]) -> CaptureEntry {
@@ -823,6 +881,30 @@ mod tests {
         let recs_only = select_recent(entries, false, true);
         let rec_ids: Vec<u64> = recs_only.iter().map(|e| e.id).collect();
         assert_eq!(rec_ids, vec![4, 2]);
+    }
+
+    #[test]
+    fn cache_invalidates_when_a_shown_file_disappears_or_labels_change() {
+        let folder = std::env::temp_dir().join(format!("hex-recent-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("shot.png");
+        std::fs::write(&file, b"x").unwrap();
+        let cache = CapturesCache {
+            revision: 1,
+            shots_on: true,
+            rec_on: false,
+            history_on: false,
+            copy_label: "Copy".into(),
+            pin_label: "Pin to screen".into(),
+            paths: vec![file.clone()],
+        };
+        assert!(cache.matches(1, true, false, false, "Copy", "Pin to screen"));
+        assert!(!cache.matches(2, true, false, false, "Copy", "Pin to screen"));
+        assert!(!cache.matches(1, true, false, false, "Copier", "Pin to screen"));
+        assert!(!cache.matches(1, true, false, false, "Copy", "Épingler"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!cache.matches(1, true, false, false, "Copy", "Pin to screen"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

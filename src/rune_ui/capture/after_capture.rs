@@ -400,7 +400,7 @@ fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
             footer.push(indent_if_icons(p, screenshots::auto_close_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::confirm_delete_row(ui, p)));
         }
-        if dev && ui.settings.labs.screenshots {
+        if dev && ui.settings.labs.screenshots && !s.copy_only {
             let items = screenshots::history_rows(ui, p);
             push_iconed(
                 &mut footer,
@@ -527,5 +527,48 @@ fn apply(ui: &mut Ui, action: Action) {
         Action::RecCopy => update_shots(ui, |s| s.record_copy_file ^= true),
         Action::RecSave => update_shots(ui, |s| s.record_save_file = true),
         _ => {}
+    }
+}
+
+#[cfg(all(test, target_os = "macos", hex_capture))]
+mod tests {
+    use super::*;
+    use crate::rune_ui::accessibility_tests::runtime;
+
+    #[test]
+    fn copy_only_hides_still_footer_rows_including_history() {
+        let mut rt = runtime("mac-screenshots");
+        rt.update(|ui, _| {
+            ui.settings.labs.screenshots = true;
+            ui.settings.screenshots.copy_only = true;
+        });
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in [
+            "screenshot-folder",
+            "screenshot-corner",
+            "screenshot-history-enabled",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn enabling_save_leaves_copy_only_with_both_actions() {
+        let mut s = ScreenshotSettings {
+            copy_only: true,
+            save_file: false,
+            copy_file: true,
+            quick_access: false,
+            destination: Dest::None,
+            ..Default::default()
+        };
+        assert_eq!(still_values(&s), (false, true, false, Dest::None));
+        // The Save checkbox expands copy-only, then toggles save_file on.
+        expand_copy_only(&mut s);
+        assert!(!s.copy_only && !s.save_file && s.copy_file);
+        s.save_file ^= true;
+        assert_eq!(still_values(&s), (true, true, false, Dest::None));
     }
 }
