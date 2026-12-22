@@ -990,8 +990,9 @@ fn process_button(
                 state.mask_release = false;
             }
             // A dictation shortcut's modifiers are down and its key may
-            // follow: the HUD's GPU device and pipelines start on a thread
-            // now, so the HUD shows at once rather than after them (#1229).
+            // follow: the HUD's GPU device and Rune's pipelines start on a
+            // thread now, so the HUD shows sooner (#1229). The HUD's own
+            // painter is made on its first frame's device (#4322).
             if modifier_event
                 && is_down
                 && !state.capture.is_down()
@@ -1005,10 +1006,7 @@ fn process_button(
                 .flatten()
                 .any(|binding| state.holds(binding))
             {
-                rune::warm_gpu_with(
-                    crate::rune_hud::Painter::FEATURES,
-                    crate::rune_hud::prepare_gpu,
-                );
+                rune::warm_gpu(crate::rune_hud::Painter::FEATURES);
             }
             if modifier_event && crate::capture_host::wants_input() {
                 report_modifiers(&state.modifiers);
