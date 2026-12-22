@@ -26,6 +26,9 @@ const OCR_HALO_OPACITY: f32 = 0.75;
 const RECORD_DOT: f32 = 4.5;
 const RECORD_DOT_OFFSET: f32 = 7.0;
 const OCR_TAG_OFFSET: f32 = 4.5;
+/// Diagonal offset from the 18 pt `POINTER_DISC` center so the compact OCR tag
+/// sits clear of the disc rim in Window and Full screen modes.
+const WINDOW_OCR_TAG_OFFSET: f32 = 8.5;
 const OCR_TAG_W: f32 = 22.0;
 const OCR_TAG_H: f32 = 11.0;
 const OCR_TAG_RADIUS: f32 = 2.5;
@@ -33,11 +36,22 @@ const OCR_TAG_FILL_ALPHA: f32 = 0.88;
 const OCR_TAG_BORDER_ALPHA: f32 = 0.22;
 const OCR_TAG_FONT: TextStyle = TextStyle::new(7.5, 650.0).lh(OCR_TAG_H).tracking(0.22);
 
-/// Whether a bottom-right reticle cue would run off the display's right or
-/// bottom edge and should flip to the opposite side of the crosshair.
+fn ocr_tag_offset(area: bool) -> f32 {
+    if area {
+        OCR_TAG_OFFSET
+    } else {
+        WINDOW_OCR_TAG_OFFSET
+    }
+}
+
+/// Whether a pointer cue (the Record dot or the OCR tag) should flip to the
+/// left of or above the pointer: outside the dragged Area when dragging
+/// backward, and inward when it would cross a display edge.
 pub(super) fn flip_for_edge(
     purpose: Purpose,
+    area: bool,
     pointer: Option<[f32; 2]>,
+    drag: Option<[f32; 2]>,
     [sw, sh]: [f32; 2],
 ) -> [bool; 2] {
     let Some([px, py]) = pointer else {
@@ -49,10 +63,25 @@ pub(super) fn flip_for_edge(
             let reach = RECORD_DOT_OFFSET + RECORD_DOT * 0.5 + 1.0;
             [px + reach > sw, py + reach > sh]
         }
-        Purpose::Text => [
-            px + OCR_TAG_OFFSET + OCR_TAG_W > sw - super::BADGE_MARGIN,
-            py + OCR_TAG_OFFSET + OCR_TAG_H > sh - super::BADGE_MARGIN,
-        ],
+        Purpose::Text => {
+            let offset = ocr_tag_offset(area);
+            let [prefer_left, prefer_up] = if area {
+                drag.map_or([false, false], |[dx, dy]| [px < dx, py < dy])
+            } else {
+                [false, false]
+            };
+            let flip = |p: f32, reach: f32, limit: f32, prefer_before: bool| {
+                if prefer_before {
+                    p - reach >= super::BADGE_MARGIN
+                } else {
+                    p + reach > limit - super::BADGE_MARGIN
+                }
+            };
+            [
+                flip(px, offset + OCR_TAG_W, sw, prefer_left),
+                flip(py, offset + OCR_TAG_H, sh, prefer_up),
+            ]
+        }
     }
 }
 
@@ -60,8 +89,10 @@ pub(super) fn flip_for_edge(
 /// span for Screenshot, 18 pt span for OCR and Recording) over an isolated
 /// translucent white halo (0.5 opacity for Screenshot and Recording, 0.75 for
 /// OCR, so the crossing never double-brightens) and a white-haloed dark
-/// behind-arms 7 pt center disc, plus bottom-right micro-cues for Recording
-/// and OCR (flipped inward at display edges via `flip = [flip_x, flip_y]`).
+/// behind-arms 7 pt center disc, plus the bottom-right Recording dot (flipped
+/// inward at display edges via `flip = [flip_x, flip_y]`). The OCR tag is
+/// drawn separately via [`ocr_tag`] so it stays visible while the crosshair
+/// fades during a drag and is shared with Window and Full screen modes.
 pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -> El {
     let k = p.k;
     // On a 1× display the cross moves half a point onto the pointer's own pixel.
@@ -156,45 +187,56 @@ pub(super) fn reticle(p: Paint, purpose: Purpose, [flip_x, flip_y]: [bool; 2]) -
                 .fill(k.c.black),
         );
 
-    // Layer 4: per-purpose micro-cues (bottom-right by default, flipped at edges).
-    match purpose {
-        Purpose::Shot => {}
-        Purpose::Record => {
-            box_el = box_el.child(
-                el().key("reticle-record-dot")
-                    .trace_name("reticle-record-dot")
-                    .absolute(dot_x, dot_y)
-                    .size(RECORD_DOT, RECORD_DOT)
-                    .radius(RECORD_DOT * 0.5)
-                    .fill(rune_theme_opencode::ember(k.dark, 10)),
-            );
-        }
-        Purpose::Text => {
-            let tag_x = if flip_x {
-                cx - OCR_TAG_OFFSET - OCR_TAG_W
-            } else {
-                cx + OCR_TAG_OFFSET
-            };
-            let tag_y = if flip_y {
-                cy - OCR_TAG_OFFSET - OCR_TAG_H
-            } else {
-                cy + OCR_TAG_OFFSET
-            };
-            box_el = box_el.child(
-                el().key("reticle-ocr-tag")
-                    .trace_name("reticle-ocr-tag")
-                    .absolute(tag_x, tag_y)
-                    .size(OCR_TAG_W, OCR_TAG_H)
-                    .radius(OCR_TAG_RADIUS)
-                    .fill(k.alpha(k.c.black, OCR_TAG_FILL_ALPHA))
-                    .border(p.hair, k.alpha(k.c.white, OCR_TAG_BORDER_ALPHA))
-                    .center()
-                    .child(text("OCR").font(OCR_TAG_FONT).color(k.c.white)),
-            );
-        }
+    // Layer 4: Recording micro-cue (bottom-right by default, flipped at edges).
+    if purpose == Purpose::Record {
+        box_el = box_el.child(
+            el().key("reticle-record-dot")
+                .trace_name("reticle-record-dot")
+                .absolute(dot_x, dot_y)
+                .size(RECORD_DOT, RECORD_DOT)
+                .radius(RECORD_DOT * 0.5)
+                .fill(rune_theme_opencode::ember(k.dark, 10)),
+        );
     }
 
     box_el
+}
+
+/// Compact dark "OCR" tag anchored to the pointer center inside the pointer's
+/// `live_offset` box (`RETICLE` in Area mode, `POINTER_DISC` in Window and
+/// Full screen modes), flipped outward when dragging backward or inward at
+/// display edges.
+pub(super) fn ocr_tag(p: Paint, area: bool, [flip_x, flip_y]: [bool; 2]) -> El {
+    let k = p.k;
+    let half = if area {
+        RETICLE * 0.5
+    } else {
+        POINTER_DISC * 0.5
+    };
+    let nudge = if area { (p.hair - 0.5).max(0.0) } else { 0.0 };
+    let cx = half + nudge;
+    let cy = half + nudge;
+    let offset = ocr_tag_offset(area);
+    let tag_x = if flip_x {
+        cx - offset - OCR_TAG_W
+    } else {
+        cx + offset
+    };
+    let tag_y = if flip_y {
+        cy - offset - OCR_TAG_H
+    } else {
+        cy + offset
+    };
+    el().key("reticle-ocr-tag")
+        .trace_name("reticle-ocr-tag")
+        .absolute(tag_x, tag_y)
+        .size(OCR_TAG_W, OCR_TAG_H)
+        .radius(OCR_TAG_RADIUS)
+        .fill(k.alpha(k.c.black, OCR_TAG_FILL_ALPHA))
+        .border(p.hair, k.alpha(k.c.white, OCR_TAG_BORDER_ALPHA))
+        .a11y_hidden()
+        .center()
+        .child(text("OCR").font(OCR_TAG_FONT).color(k.c.white))
 }
 
 /// Compact 18 pt pointer disc for Window and Full screen modes: a small camera
@@ -294,18 +336,41 @@ mod tests {
         rt
     }
 
+    fn render_ocr_tag(area: bool, flip: [bool; 2]) -> Runtime<(bool, [bool; 2])> {
+        fn view(state: &(bool, [bool; 2]), cx: &mut Cx<(bool, [bool; 2])>) -> El {
+            let p = Paint::new(cx.system_dark(), cx.env().scale);
+            el().size(96.0, 96.0).child(
+                el().absolute(32.0, 32.0)
+                    .child(ocr_tag(p, state.0, state.1)),
+            )
+        }
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            (area, flip),
+            view,
+            (96.0, 96.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+            TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
     #[test]
     fn reticle_presents_only_the_active_purpose_cue() {
-        for (purpose, expect_dot, expect_ocr) in [
-            (Purpose::Shot, false, false),
-            (Purpose::Record, true, false),
-            (Purpose::Text, false, true),
+        for (purpose, expect_dot) in [
+            (Purpose::Shot, false),
+            (Purpose::Record, true),
+            (Purpose::Text, false),
         ] {
             let rt = render_reticle(purpose, [false, false]);
             assert!(rt.presented("reticle").is_some());
             assert!(rt.presented("reticle-center").is_some());
             assert_eq!(rt.presented("reticle-record-dot").is_some(), expect_dot);
-            assert_eq!(rt.presented("reticle-ocr-tag").is_some(), expect_ocr);
+            assert!(rt.presented("reticle-ocr-tag").is_none());
         }
     }
 
@@ -313,23 +378,47 @@ mod tests {
     fn reticle_cues_flip_inward_at_display_edges() {
         let display = [960.0, 600.0];
         assert_eq!(
-            flip_for_edge(Purpose::Text, Some([480.0, 300.0]), display),
+            flip_for_edge(Purpose::Text, true, Some([480.0, 300.0]), None, display),
             [false, false]
         );
         assert_eq!(
-            flip_for_edge(Purpose::Text, Some([955.0, 595.0]), display),
+            flip_for_edge(Purpose::Text, true, Some([955.0, 595.0]), None, display),
             [true, true]
         );
         assert_eq!(
-            flip_for_edge(Purpose::Record, Some([958.0, 598.0]), display),
+            flip_for_edge(Purpose::Text, false, Some([955.0, 595.0]), None, display),
+            [true, true]
+        );
+        assert_eq!(
+            flip_for_edge(
+                Purpose::Text,
+                true,
+                Some([200.0, 150.0]),
+                Some([480.0, 300.0]),
+                display,
+            ),
+            [true, true]
+        );
+        assert_eq!(
+            flip_for_edge(
+                Purpose::Text,
+                true,
+                Some([10.0, 10.0]),
+                Some([480.0, 300.0]),
+                display,
+            ),
+            [false, false]
+        );
+        assert_eq!(
+            flip_for_edge(Purpose::Record, true, Some([958.0, 598.0]), None, display),
             [true, true]
         );
 
-        let normal = render_reticle(Purpose::Text, [false, false])
+        let normal = render_ocr_tag(true, [false, false])
             .presented("reticle-ocr-tag")
             .expect("normal OCR tag")
             .0;
-        let flipped = render_reticle(Purpose::Text, [true, true])
+        let flipped = render_ocr_tag(true, [true, true])
             .presented("reticle-ocr-tag")
             .expect("flipped OCR tag")
             .0;

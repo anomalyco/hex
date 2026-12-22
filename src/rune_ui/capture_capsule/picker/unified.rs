@@ -7,7 +7,7 @@ use std::time::Duration;
 use rune::{El, Spring, TextStyle, el};
 
 use super::super::{flow::Mode, surface};
-use super::reticle::{POINTER_DISC, RETICLE, reticle, window_pointer};
+use super::reticle::{POINTER_DISC, RETICLE, ocr_tag, reticle, window_pointer};
 use super::unified_bar::bar;
 use super::{BADGE_H, BADGE_PX, DimStyle, FADE, Kind, POINTER_GAP, PickerState, WINDOW_RADIUS};
 use crate::app_settings::{MaxResolution, RecordingCodec, RecordingQuality, ScreenshotSettings};
@@ -696,11 +696,13 @@ pub(super) fn finish_view(
     reduced: bool,
 ) -> El {
     let mode = s.aim.as_ref().map(|aim| aim.mode);
+    let area = mode == Some(Mode::Area);
     let dragging = s.aim.as_ref().is_some_and(|aim| aim.drag.is_some());
     let options = s.options_open();
     let over_bar = s.bar_visible() && (bar_state.over || s.unified_menu_open() || options);
-    let pointer = if mode == Some(Mode::Area) {
-        reticle(p, bar_state.shown_purpose(), s.reticle_flip)
+    let purpose = bar_state.shown_purpose();
+    let pointer = if area {
+        reticle(p, purpose, s.reticle_flip)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !dragging && !over_bar {
                 1.0
@@ -709,7 +711,7 @@ pub(super) fn finish_view(
             })
             .opacity_motion(FADE)
     } else {
-        window_pointer(p, bar_state.shown_purpose())
+        window_pointer(p, purpose)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
@@ -726,7 +728,15 @@ pub(super) fn finish_view(
             badge
         })
     };
-    let root = root.child(layer).child(pointer);
+    let mut root = root.child(layer).child(pointer);
+    if purpose == Purpose::Text {
+        root = root.child(
+            ocr_tag(p, area, s.reticle_flip)
+                .live_offset(&s.camera)
+                .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
+                .opacity_motion(FADE),
+        );
+    }
     if !bar_state.has_toolbar() {
         return root;
     }

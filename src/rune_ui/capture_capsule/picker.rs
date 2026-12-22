@@ -433,22 +433,19 @@ impl Scene {
                 .map_or((Kind::None, empty), |rect| (Kind::Area, rect)),
             Mode::Screen | Mode::Iphone => screen(),
         };
-        // The Area reticle draws its own "OCR" tag for a text read, so the
-        // floating pill would double it while aiming; as soon as a drag starts
-        // the reticle fades and the pill takes over, as it stays for windows
-        // and screens.
-        let reticle_ocr =
-            aim.mode == Mode::Area && aim.drag.is_none() && cursor == Some(unified::Purpose::Text);
-        let cursor = if reticle_ocr { None } else { cursor };
-        if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
-            && (kind != Kind::Area || purpose == unified::Purpose::Text)
-        {
+        // Unified Text draws its own compact "OCR" tag across all modes and
+        // drags, so skip the floating pill (and the Area size / window label).
+        let text_tag = cursor == Some(unified::Purpose::Text);
+        let cursor_pos = (!text_tag && cursor.is_some() && kind != Kind::Area)
+            .then_some(aim.pointer)
+            .flatten();
+        if text_tag || cursor_pos.is_some() {
             return Self {
                 on: true,
                 size,
                 kind,
                 target,
-                badge: Some(layout.cursor(purpose, pointer, size)),
+                badge: cursor_pos.map(|pointer| layout.cursor(pointer, size)),
             };
         }
         let label = match kind {
@@ -605,7 +602,7 @@ pub(crate) struct PickerState {
     classic_purpose: unified::Purpose,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
-    /// Whether the Area reticle's bottom-right cue is flipped inward at edges.
+    /// Whether the pointer cue (Record dot or OCR tag) is flipped left/up.
     pub(super) reticle_flip: [bool; 2],
     /// Where that bar rests on its display.
     pub(super) bar_place: bar_place::BarPlace,
@@ -780,8 +777,10 @@ impl PickerState {
                 self.badge_alpha.set(0.0);
             }
         }
-        let reticle_flip = if self.unified.is_some() && aim.mode == Mode::Area {
-            reticle::flip_for_edge(purpose, aim.pointer, aim.size())
+        let area = aim.mode == Mode::Area;
+        let reticle_flip = if self.unified.is_some() && (area || purpose == unified::Purpose::Text)
+        {
+            reticle::flip_for_edge(purpose, area, aim.pointer, aim.drag, aim.size())
         } else {
             [false, false]
         };
@@ -820,10 +819,11 @@ impl PickerState {
             return;
         }
         let purpose = self.purpose();
-        let Some(aim) = &mut self.aim else {
+        let Some(at) = self.aim.as_ref().map(|aim| clamp_point(at, aim.size())) else {
             return;
         };
-        let at = clamp_point(at, aim.size());
+        self.camera.set(self.pointer_offset(at));
+        let Some(aim) = &mut self.aim else { return };
         aim.pointer = Some(at);
         match (aim.mode, phase) {
             (Mode::Area, Phase::Down) => {
