@@ -1586,6 +1586,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             } else {
                 ui.pane.header_title(ui)
             },
+            None,
             // A pane's views switch beside its title, in every pane.
             if ui.labs_open {
                 Some(labs::tabs(ui, p))

@@ -277,6 +277,8 @@ pub(crate) struct Cards {
     focused: Option<u64>,
     menu: Option<u64>,
     file_drag: Option<u64>,
+    /// The file drag began on one of the card's buttons.
+    action_drag: bool,
     deletion: Option<stack_delete::Deletion>,
     /// The cards closed last, the newest last, at most [`RECENT`].
     closed: Vec<Entry>,
@@ -545,7 +547,9 @@ impl Cards {
             CardKey::Reveal => files::reveal(&path),
             CardKey::Trash => self.ask_delete(id, tx),
             #[cfg(target_os = "macos")]
-            CardKey::Pin if !recording => crate::rune_ui::screenshot_pin::open(path),
+            CardKey::Pin if !recording => {
+                crate::rune_ui::screenshot_pin::open(path);
+            }
             CardKey::Pin => {}
         }
     }
@@ -787,6 +791,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         // pointer off it, no note on it, and not open in the editor.
         let waiting = auto_close
             && card.lent == Lent::No
+            && (card.lease.is_none() || card.restorable_lease)
             && hovered != Some(card.id)
             && s.focused != Some(card.id)
             && deleting != Some(card.id)

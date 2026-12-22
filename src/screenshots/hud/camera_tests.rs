@@ -647,6 +647,26 @@ fn direct_open_settings_and_availability_wait_for_start_but_failed_start_recover
     );
 }
 
+#[cfg(all(target_os = "macos", hex_capture))]
+#[test]
+fn transient_camera_listing_error_keeps_existing_catalog() {
+    use scrawl_capture::capture::hud_camera::{CameraError, CameraErrorCode};
+
+    let (mut controller, _) = open_camera_setup(HudSettings::default(), camera_catalog());
+    let before = controller.snapshot().unwrap().clone();
+    assert!(before.devices.camera_available);
+    let failed =
+        super::bridge::catalog_update(Err(CameraError::new(CameraErrorCode::HelperUnavailable)));
+    assert!(failed.is_none());
+    if let Some(catalog) = failed {
+        let _ = controller.set_camera_catalog(catalog, T0);
+    }
+    let after = controller.snapshot().unwrap();
+    assert_eq!(after.devices.cameras, before.devices.cameras);
+    assert_eq!(after.devices.camera_labels, before.devices.camera_labels);
+    assert!(after.devices.camera_available);
+}
+
 #[test]
 fn recording_catalog_updates_expose_live_availability_without_switching_devices() {
     let mut controller = camera_controller(camera_settings(), HudCameraCatalog::default());

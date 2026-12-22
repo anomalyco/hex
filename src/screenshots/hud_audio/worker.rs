@@ -4,6 +4,7 @@
 //! finish flushes contiguous padded WAVs plus the owner-only sidecar.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -159,12 +160,14 @@ impl LiveAudio {
             }
         }
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<HudAckBody, HudError>>(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let command = WorkerCommand::SetInput {
             channel: meter,
             on,
             at,
             shared: shared_rx,
             reply: reply_tx,
+            cancelled: Arc::clone(&cancelled),
         };
         if let Err(error) = self.send_command(command) {
             if on && dictation_mic {
@@ -172,11 +175,29 @@ impl LiveAudio {
             }
             return Err(error);
         }
-        match wait_reply(reply_rx, ACK_TIMEOUT)? {
-            Ok(body) => Ok(body),
-            Err(error) => {
+        match wait_reply(reply_rx, ACK_TIMEOUT) {
+            Ok(Ok(body)) => Ok(body),
+            Ok(Err(error)) => {
                 if on && dictation_mic {
                     let _ = shared.close_sink(CaptureInstant::now());
+                }
+                Err(error)
+            }
+            Err(error) => {
+                cancelled.store(true, Ordering::Release);
+                if on && dictation_mic {
+                    let _ = shared.close_sink(CaptureInstant::now());
+                }
+                if on {
+                    let (revert_tx, _revert_rx) = mpsc::sync_channel(1);
+                    let _ = self.send_command(WorkerCommand::SetInput {
+                        channel: meter,
+                        on: false,
+                        at: CaptureInstant::now(),
+                        shared: None,
+                        reply: revert_tx,
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                    });
                 }
                 Err(error)
             }
@@ -355,6 +376,7 @@ enum WorkerCommand {
         at: CaptureInstant,
         shared: Option<Receiver<CaptureAudio>>,
         reply: SyncSender<Result<HudAckBody, HudError>>,
+        cancelled: Arc<AtomicBool>,
     },
     Finish {
         at: CaptureInstant,
@@ -407,9 +429,22 @@ impl LiveWorker {
                 at,
                 shared,
                 reply,
+                cancelled,
             } => {
+                if cancelled.load(Ordering::Acquire) {
+                    drop(shared);
+                    drop(reply);
+                    return false;
+                }
+                let was_enabled = self.session.enabled(channel);
                 let result = self.set_input(channel, on, at, shared);
+                if cancelled.load(Ordering::Acquire) {
+                    self.revert_cancelled_enable(channel, on, at, was_enabled, &cancelled);
+                    drop(reply);
+                    return false;
+                }
                 let _ = reply.send(result);
+                self.revert_cancelled_enable(channel, on, at, was_enabled, &cancelled);
                 false
             }
             WorkerCommand::Finish { at, reply } => {
@@ -439,6 +474,22 @@ impl LiveWorker {
             self.enable(channel, at, shared)
         } else {
             Ok(self.disable(channel, at))
+        }
+    }
+
+    /// If the caller timed out after requesting an enable, revert that
+    /// channel instead of leaving it capturing without a controller ack.
+    fn revert_cancelled_enable(
+        &mut self,
+        channel: HudMeterChannel,
+        on: bool,
+        at: CaptureInstant,
+        was_enabled: bool,
+        cancelled: &AtomicBool,
+    ) {
+        if !was_enabled && on && cancelled.load(Ordering::Acquire) && self.session.enabled(channel)
+        {
+            let _ = self.disable(channel, at);
         }
     }
 
@@ -855,5 +906,78 @@ fn run_worker(mut worker: LiveWorker, commands: Receiver<WorkerCommand>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rune_ui::capture_capsule::hud::contract::HudStatus;
+
+    fn at() -> CaptureInstant {
+        CaptureInstant::from_nanos(1_000_000_000)
+    }
+
+    fn worker(dir: &std::path::Path, flags: &Arc<LiveFlags>) -> LiveWorker {
+        let (notices, _rx) = mpsc::sync_channel::<HudStatus>(8);
+        LiveWorker::new(LiveSession::new(
+            1,
+            1,
+            dir.to_path_buf(),
+            at(),
+            MicSource::Dictation,
+            Arc::clone(flags),
+            NoticeSender::new(notices),
+        ))
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hex-hud-worker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cancelled_set_input_before_apply_is_skipped() {
+        let dir = temp_dir("cancelled-before");
+        let flags = Arc::new(LiveFlags::default());
+        let mut worker = worker(&dir, &flags);
+        let (_tx, rx) = mpsc::sync_channel::<CaptureAudio>(4);
+        let (reply, reply_rx) = mpsc::sync_channel(1);
+        assert!(!worker.handle_command(WorkerCommand::SetInput {
+            channel: HudMeterChannel::Microphone,
+            on: true,
+            at: at(),
+            shared: Some(rx),
+            reply,
+            cancelled: Arc::new(AtomicBool::new(true)),
+        }));
+        assert!(!worker.session.mic_enabled());
+        assert!(!flags.get(HudMeterChannel::Microphone));
+        assert!(matches!(
+            reply_rx.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_enable_is_reverted_instead_of_capturing() {
+        let dir = temp_dir("cancelled-after");
+        let flags = Arc::new(LiveFlags::default());
+        let mut worker = worker(&dir, &flags);
+        let (_tx, rx) = mpsc::sync_channel::<CaptureAudio>(4);
+        worker
+            .set_input(HudMeterChannel::Microphone, true, at(), Some(rx))
+            .unwrap();
+        assert!(worker.session.mic_enabled());
+        assert!(flags.get(HudMeterChannel::Microphone));
+        let cancelled = AtomicBool::new(true);
+        worker.revert_cancelled_enable(HudMeterChannel::Microphone, true, at(), false, &cancelled);
+        assert!(!worker.session.mic_enabled());
+        assert!(!flags.get(HudMeterChannel::Microphone));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

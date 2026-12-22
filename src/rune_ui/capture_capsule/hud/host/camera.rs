@@ -50,6 +50,14 @@ fn geometry(hud: &HudSnapshot) -> Option<Geometry> {
     })
 }
 
+/// The camera preview rect in display-local points while the camera is on.
+pub(in super::super) fn preview_rect(hud: &HudSnapshot) -> Option<[f32; 4]> {
+    hud.devices
+        .camera_on
+        .then(|| geometry(hud).map(|g| g.rect))
+        .flatten()
+}
+
 #[derive(Default)]
 pub(super) struct Preview {
     pixels: Pixels,

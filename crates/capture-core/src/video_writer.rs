@@ -183,9 +183,15 @@ impl VideoWriter {
         };
         let events = self.events.clone();
         let path = self.path.clone();
-        let handle = thread::Builder::new()
+        let slot = Arc::new(Mutex::new(Some(writer)));
+        let cleanup = Arc::clone(&slot);
+        let spawned = thread::Builder::new()
             .name("capture-video-finish".into())
             .spawn(move || {
+                let Some(writer) = slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+                else {
+                    return;
+                };
                 if first.is_none() {
                     writer.cancel();
                     let _ = std::fs::remove_file(&path);
@@ -202,8 +208,23 @@ impl VideoWriter {
                     Ok(()) => RecordingEvent::Finished,
                     Err(error) => RecordingEvent::Failed(error),
                 });
-            })
-            .map_err(|error| error.to_string())?;
+            });
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(error) => {
+                if let Some(writer) = cleanup
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    writer.cancel();
+                }
+                let _ = std::fs::remove_file(&self.path);
+                let message = error.to_string();
+                let _ = self.events.send(RecordingEvent::Failed(message.clone()));
+                return Err(message);
+            }
+        };
         *self
             .finish_thread
             .lock()

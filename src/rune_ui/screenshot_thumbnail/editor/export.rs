@@ -4,7 +4,7 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
-use rune::{AppHandle, Cx, El, el};
+use rune::{AppHandle, Cx, El, Tx, el};
 
 use super::effects::{self, Region};
 use super::image_layer;
@@ -87,7 +87,7 @@ fn decode_png(bytes: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>, f32)> {
         .filter(|dims| dims.unit == png::Unit::Meter)
         .map_or(1.0, |dims| dims.xppu as f32 * 0.0254 / 72.0)
         .round()
-        .max(1.0);
+        .clamp(1.0, 8.0);
     let mut buffer = vec![0; reader.output_buffer_size().unwrap_or(0)];
     let info = reader.next_frame(&mut buffer)?;
     buffer.truncate(info.buffer_size());
@@ -134,6 +134,73 @@ impl std::fmt::Display for MarksNotDrawn {
 }
 
 impl std::error::Error for MarksNotDrawn {}
+
+impl Editor {
+    /// Whether an export or save panel already has the editor busy.
+    pub(super) fn export_busy(&self) -> bool {
+        self.exporting.is_some() || self.export_in_flight
+    }
+
+    /// Clears the in-flight export bookkeeping.
+    pub(super) fn finish_export(&mut self) {
+        self.exporting = None;
+        self.export_in_flight = false;
+    }
+
+    /// Shows `note` only if the editor still shows the export's open shot.
+    pub(super) fn note_if(&mut self, generation: u64, note: String, tx: &mut Tx) {
+        if self.generation == generation {
+            self.note(note, tx);
+        }
+    }
+
+    /// Shows an export failure only if the editor still shows its shot.
+    pub(super) fn failed_if(&mut self, generation: u64, note: String, out: Out, tx: &mut Tx) {
+        if self.generation == generation {
+            self.failed(note, out, tx);
+        }
+    }
+}
+
+/// Clears a worker's export state if it unwinds before finishing.
+pub(super) struct ExportGuard {
+    app: Option<AppHandle<Editor>>,
+    generation: u64,
+    armed: bool,
+}
+
+impl ExportGuard {
+    pub(super) fn new(app: Option<AppHandle<Editor>>, generation: u64) -> Self {
+        Self {
+            app,
+            generation,
+            armed: true,
+        }
+    }
+
+    pub(super) fn done(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ExportGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(app) = self.app.take() else {
+            return;
+        };
+        let generation = self.generation;
+        app.update(move |s, tx| {
+            if s.generation != generation {
+                return;
+            }
+            s.finish_export();
+            tx.animated();
+        });
+    }
+}
 
 impl Export {
     /// Cropped pixels with marks rendered as in preview; fails with
@@ -954,6 +1021,24 @@ mod tests {
             white.iter().all(|channel| *channel > 240),
             "transparent became white: {white:?}"
         );
+    }
+
+    #[test]
+    fn an_extreme_png_density_clamps_the_shot_scale() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: u32::MAX,
+            yppu: u32::MAX,
+            unit: png::Unit::Meter,
+        }));
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255u8; 4]).unwrap();
+        writer.finish().unwrap();
+        let (_, _, scale) = decode_png(&bytes).unwrap();
+        assert_eq!(scale, 8.0);
     }
 
     #[test]

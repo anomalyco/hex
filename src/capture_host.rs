@@ -130,8 +130,6 @@ pub(crate) use handoff::with_linux_paster;
 use handoff::{HandOff, copy_bundle, spawn_hand_off};
 #[cfg(target_os = "macos")]
 pub use own_windows::DIM_WINDOWS;
-#[cfg(target_os = "macos")]
-use own_windows::OwnWindowIds;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use own_windows::is_hud_window;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};

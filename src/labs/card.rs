@@ -136,6 +136,7 @@ impl Feature {
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
             Self::LocalOcr => "Read text from screen",
             Self::KeyboardShortcuts => "Keyboard shortcuts",
+            Self::RefinedNavigation => "Refined navigation",
         }
     }
 
@@ -515,6 +516,9 @@ impl Feature {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context"
             }
             Self::KeyboardShortcuts => "List available shortcuts.",
+            Self::RefinedNavigation => {
+                "Underline rail in Labs, drill-in Settings, and anchored split dividers"
+            }
         }
     }
 }

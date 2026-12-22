@@ -161,7 +161,7 @@ pub(super) fn open_area() -> bool {
     if OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Area)) {
         return opened;
@@ -176,7 +176,7 @@ pub(super) fn open_window() -> bool {
     if OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Window)) {
         return opened;
@@ -190,7 +190,7 @@ pub(super) fn open_text() -> bool {
     if OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Text, None) {
         return opened;
@@ -214,7 +214,7 @@ fn capture_screen_with_delay(delay: Option<u32>) -> bool {
     if OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     let _ = super::cancel_active();
     let request = next_screen_request();
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
@@ -267,7 +267,7 @@ fn shoot_screen(target: CaptureTarget, delay: Option<u32>) {
 
 /// Toggles the screenshot history overlay, closing any picker first.
 pub(super) fn toggle_history() {
-    timer::cancel();
+    timer::abort();
     invalidate();
     let _ = super::cancel_active();
     crate::rune_ui::screenshot_history::toggle();

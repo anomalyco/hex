@@ -1094,6 +1094,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a read-only Shortcuts pane lists every available keyboard shortcut in one place (dev builds)",
     ),
     key(
+        "labs.refined_navigation",
+        Kind::Bool,
+        "Labs: refined navigation and view switching (dev builds)",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",

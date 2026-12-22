@@ -800,6 +800,7 @@ fn sort_filter_row(ui: &Ui, p: Paint, language: &str) -> El {
     let sort = segmented(
         p,
         "picker-sort",
+        tr("Sort and filter models"),
         &labels,
         ui.picker.sort.index(),
         |ui: &mut Ui, index| ui.picker.sort = Sort::ALL[index],

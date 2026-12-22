@@ -14,6 +14,7 @@ mod readout;
 
 #[cfg(test)]
 pub(super) use indicators::{meter_top, scales};
+pub(super) use readout::external_tag;
 #[cfg(test)]
 pub(super) use readout::{digits, dimension, position};
 
@@ -191,7 +192,7 @@ fn pointer<S: SetupHost>(host: &mut S, d: &mut rune::Drag, tx: &mut Tx) {
 
 /// Insert before the setup panel or live bar on a display-sized root.
 /// Only setup registers a drag handler.
-pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
+pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, avoid: Option<[f32; 4]>, reduced: bool) -> El {
     let hud = host.snapshot();
     let state = host.setup();
     let setup = hud.phase == HudPhase::Setup;
@@ -248,11 +249,14 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
                     .a11y_hidden(),
             );
             if !state.dragging() {
-                root = root.child(if empty {
-                    readout::prompt(width, height, hud.selection.display.scale)
+                if empty {
+                    root = root.child(readout::prompt(width, height, hud.selection.display.scale));
                 } else {
-                    readout::hint(p, width, height, state.crop)
-                });
+                    let visible = super::placement::local_visible(hud.selection.display);
+                    if let Some(hint) = readout::hint(p, visible, state.crop, avoid) {
+                        root = root.child(hint);
+                    }
+                }
             }
         }
         return root;
@@ -262,7 +266,10 @@ pub(crate) fn view<S: SetupHost>(p: Paint, host: &S, reduced: bool) -> El {
         return root;
     }
     if setup && !state.dragging() {
-        root = root.child(readout::hint(p, width, height, state.crop));
+        let visible = super::placement::local_visible(hud.selection.display);
+        if let Some(hint) = readout::hint(p, visible, state.crop, avoid) {
+            root = root.child(hint);
+        }
     }
     if setup && hud.target == RecordKind::Area {
         for (dx, dy, _) in HANDLES {

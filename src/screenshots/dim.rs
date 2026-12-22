@@ -4,8 +4,7 @@
 //! window filter does, so the hole follows it too; an area stays put.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::capture_host::{CaptureSnapshot, CaptureTarget};
@@ -13,8 +12,9 @@ use crate::rune_ui::capture_capsule::picker::Kind;
 use crate::rune_ui::capture_capsule::recording_dim::RecordingDim;
 
 static DIM: OnceLock<RecordingDim> = OnceLock::new();
-/// Bumped by each pick: an older pick's watcher stops.
-static PICKS: AtomicU64 = AtomicU64::new(0);
+/// The pick owning the dim and whether its dim is shown, guarded so a
+/// superseded watcher can neither show after the new pick nor hide its dim.
+static PICKS: Mutex<PickState> = Mutex::new(PickState::new());
 
 /// How long a pick waits for its recording to start.
 const START_WITHIN: Duration = Duration::from_secs(10);
@@ -88,16 +88,72 @@ fn seen(snapshot: &CaptureSnapshot, bundle: Option<&Path>) -> Seen {
     }
 }
 
-/// The picker picked `target` to record: the dim shows once its recording
-/// has started, on its own thread. Safe from any thread.
-/// Cancels a pending recording dim watcher when starting the recording failed.
-pub(super) fn cancel() {
-    PICKS.fetch_add(1, Ordering::AcqRel);
+/// Which pick owns the dim and whether it is on screen.
+#[derive(Debug)]
+struct PickState {
+    pick: u64,
+    visible: bool,
 }
 
+impl PickState {
+    const fn new() -> Self {
+        Self {
+            pick: 0,
+            visible: false,
+        }
+    }
+
+    /// Starts a new pick, superseding any earlier one. Returns its number and
+    /// whether the superseded pick's dim was shown and must be hidden.
+    fn begin(&mut self) -> (u64, bool) {
+        self.pick = self.pick.wrapping_add(1);
+        (self.pick, std::mem::replace(&mut self.visible, false))
+    }
+
+    fn current(&self, pick: u64) -> bool {
+        self.pick == pick
+    }
+
+    /// Marks `pick`'s dim shown; false if `pick` was superseded.
+    fn show(&mut self, pick: u64) -> bool {
+        if !self.current(pick) {
+            return false;
+        }
+        self.visible = true;
+        true
+    }
+
+    /// Marks `pick`'s dim hidden; false if superseded or already hidden.
+    fn hide(&mut self, pick: u64) -> bool {
+        if !self.current(pick) || !self.visible {
+            return false;
+        }
+        self.visible = false;
+        true
+    }
+}
+
+fn picks() -> MutexGuard<'static, PickState> {
+    PICKS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Supersedes the current pick, hiding its dim if it was shown, and returns
+/// the new pick.
+fn supersede() -> u64 {
+    let mut state = picks();
+    let (pick, visible) = state.begin();
+    if visible && let Some(dim) = DIM.get() {
+        dim.hide();
+    }
+    pick
+}
+
+/// The picker picked `target` to record: the dim shows once its recording
+/// has started, on its own thread. Safe from any thread.
 pub(super) fn expect(target: CaptureTarget) {
-    let pick = PICKS.fetch_add(1, Ordering::AcqRel) + 1;
-    let (Some(dim), Some(recorded)) = (DIM.get().cloned(), Recorded::of(target)) else {
+    let recorded = Recorded::of(target);
+    let pick = supersede();
+    let (Some(dim), Some(recorded)) = (DIM.get().cloned(), recorded) else {
         return;
     };
     let spawned = std::thread::Builder::new()
@@ -108,8 +164,13 @@ pub(super) fn expect(target: CaptureTarget) {
     }
 }
 
+/// Cancels a pending recording dim watcher when starting the recording failed.
+pub(super) fn cancel() {
+    supersede();
+}
+
 fn current(pick: u64) -> bool {
-    PICKS.load(Ordering::Acquire) == pick
+    picks().current(pick)
 }
 
 fn watch(dim: &RecordingDim, recorded: Recorded, pick: u64) {
@@ -132,44 +193,65 @@ fn watch(dim: &RecordingDim, recorded: Recorded, pick: u64) {
     let Some(mut rect) = recorded.rect() else {
         return;
     };
-    dim.show(&displays(), recorded.kind(), rect);
+    let shown = {
+        let mut state = picks();
+        if state.show(pick) {
+            dim.show(&displays(), recorded.kind(), rect);
+            true
+        } else {
+            false
+        }
+    };
+    if !shown {
+        return;
+    }
     let mut shown_in_recordings = crate::capture_host::own_windows_recorded();
     let every = match recorded {
         Recorded::Area(_) => LOOK_EVERY,
         Recorded::Window(_) => FOLLOW_EVERY,
     };
-    let mut dim_visible = true;
     loop {
         if !current(pick) {
             return;
         }
         if seen(&crate::capture_host::snapshot(), Some(&bundle)) == Seen::Over {
-            if dim_visible {
+            let mut state = picks();
+            if state.hide(pick) {
                 dim.hide();
             }
             return;
         }
         match recorded.rect() {
             Some(now) => {
-                if !dim_visible {
+                let mut state = picks();
+                if !state.current(pick) {
+                    return;
+                }
+                if !state.visible {
                     rect = now;
-                    dim.show(&displays(), recorded.kind(), rect);
-                    dim_visible = true;
+                    if state.show(pick) {
+                        dim.show(&displays(), recorded.kind(), rect);
+                    }
                 } else if now != rect {
                     rect = now;
                     dim.follow(rect);
                 }
             }
-            None if dim_visible => {
+            None => {
                 // Window closed or minimized: clear the stale cutout instead
                 // of leaving a frozen hole on screen.
-                dim.hide();
-                dim_visible = false;
+                let mut state = picks();
+                if state.hide(pick) {
+                    dim.hide();
+                }
             }
-            None => {}
         }
         let recorded_now = crate::capture_host::own_windows_recorded();
         if recorded_now != shown_in_recordings {
+            let state = picks();
+            if !state.current(pick) {
+                return;
+            }
             shown_in_recordings = recorded_now;
             dim.show_in_recordings(recorded_now);
         }
@@ -234,6 +316,44 @@ mod tests {
             Seen::Over,
             "another recording"
         );
+    }
+
+    #[test]
+    fn a_superseding_pick_hides_the_old_dim_and_retires_its_watcher() {
+        let mut state = PickState::new();
+        let (old, visible) = state.begin();
+        assert!(!visible);
+        assert!(state.show(old));
+
+        // cancel(): supersedes and reports the shown dim must be hidden.
+        let (_, visible) = state.begin();
+        assert!(visible, "cancel hides the shown dim");
+        assert!(!state.current(old));
+        assert!(!state.show(old), "a superseded watcher cannot show again");
+        assert!(!state.hide(old), "nor hide a newer pick's dim");
+
+        // expect(Area) supersedes the old watcher; the new pick shows when
+        // its recording starts and can hide normally afterwards.
+        let (first, _) = state.begin();
+        assert!(state.show(first));
+        let (second, visible) = state.begin();
+        assert!(visible);
+        assert!(!state.current(first));
+        assert!(!state.hide(first), "old watcher cannot hide the new dim");
+        assert!(state.show(second));
+        assert!(state.hide(second));
+        assert!(!state.hide(second), "hiding twice is a no-op");
+
+        // expect(Display) spawns no watcher: superseding hides the old dim
+        // and the retired watcher can never bring it back.
+        let (old, _) = state.begin();
+        assert!(state.show(old));
+        let (_, visible) = state.begin();
+        assert!(visible);
+        assert!(!state.visible, "a display pick never shows the dim");
+        assert!(!state.current(old));
+        assert!(!state.show(old));
+        assert!(!state.hide(old));
     }
 
     #[test]

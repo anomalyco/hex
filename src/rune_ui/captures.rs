@@ -1,6 +1,7 @@
 //! Capture rows shared with unified History: the shots and recordings the
 //! capture history saved in the last 30 days, and Annotate's annotations and
-//! replays from the captures folder. A row opens in the editor (macOS), carries
+//! replays from the captures folder. A row opens in the editor on macOS and,
+//! on Linux and Windows, its movie or picture in the default app; it carries
 //! its file out on a drag, and offers Copy, Reveal, and Move to Trash.
 
 use std::cell::RefCell;
@@ -272,12 +273,13 @@ pub(super) fn meta(entry: &Listed) -> String {
 
 /// Opens entry `id` in the editor: a shot with the words said over it, a
 /// recording or an annotation's movie to trim, or the picture of an
-/// annotation whose movie expired.
-#[cfg(target_os = "macos")]
+/// annotation whose movie expired. Linux and Windows open the same file in
+/// its default app.
 pub(super) fn open(ui: &mut Ui, id: u64) {
     let Some(entry) = ui.captures.entry(id) else {
         return;
     };
+    #[cfg(target_os = "macos")]
     match entry {
         Listed::Saved(entry) => {
             use super::screenshot_thumbnail::editor;
@@ -290,6 +292,31 @@ pub(super) fn open(ui: &mut Ui, id: u64) {
             }
         }
         Listed::Annotated(annotation) => open_annotation(annotation),
+    }
+    // Linux and Windows have no editor yet, so the row opens its movie or
+    // picture in the default app rather than doing nothing.
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(path) = open_target(entry)
+            && let Err(error) = rune::open_path(path)
+        {
+            tracing::warn!(%error, "could not open the capture");
+            crate::feedback::play(crate::feedback::Tone::Error);
+        }
+    }
+}
+
+/// What a click opens where there is no editor: a saved shot or recording's
+/// file, or an annotation's movie, else its picture once the movie expired.
+/// An annotation with neither opens nothing rather than its package folder.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) fn open_target(entry: &Listed) -> Option<&Path> {
+    match entry {
+        Listed::Saved(saved) => Some(saved.file.as_path()),
+        Listed::Annotated(annotation) => annotation
+            .movie
+            .as_deref()
+            .or(annotation.picture.as_deref()),
     }
 }
 
@@ -354,11 +381,17 @@ pub(super) fn copy(ui: &mut Ui, id: u64) {
     ui.captures.copied = None;
     let spawned = std::thread::Builder::new()
         .name("hex-capture-copy".into())
-        .spawn(move || match copy_entry(&entry) {
-            Ok(()) => *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
-            Err(error) => {
-                tracing::warn!(error = format!("{error:#}"), "could not copy the capture");
-                crate::feedback::play(crate::feedback::Tone::Error);
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            let outcome = objc2::rc::autoreleasepool(|_| copy_entry(&entry));
+            #[cfg(not(target_os = "macos"))]
+            let outcome = copy_entry(&entry);
+            match outcome {
+                Ok(()) => *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "could not copy the capture");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                }
             }
         });
     if let Err(error) = spawned {
@@ -510,6 +543,46 @@ mod tests {
             timed,
             "a model's own times stay"
         );
+    }
+
+    /// Without an editor, a click opens an annotation's movie, else its
+    /// picture, and never its package folder.
+    #[test]
+    fn a_click_opens_the_movie_then_the_picture_never_the_package() {
+        let pane = CapturesPane::fixture();
+        let Some(Listed::Annotated(annotation)) = pane
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, Listed::Annotated(_)))
+            .cloned()
+        else {
+            panic!("the fixture lists an annotation");
+        };
+        let movie = annotation.movie.clone().expect("fixture movie");
+        let mut entry = Listed::Annotated(annotation);
+        assert_eq!(open_target(&entry), Some(movie.as_path()));
+
+        let Listed::Annotated(annotation) = &mut entry else {
+            unreachable!()
+        };
+        annotation.movie = None;
+        annotation.expired = true;
+        let picture = annotation.bundle.join("frames/frame-01.png");
+        annotation.picture = Some(picture.clone());
+        assert_eq!(open_target(&entry), Some(picture.as_path()));
+
+        let Listed::Annotated(annotation) = &mut entry else {
+            unreachable!()
+        };
+        annotation.picture = None;
+        assert_eq!(open_target(&entry), None, "no package folder");
+
+        let saved = pane
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, Listed::Saved(_)))
+            .expect("the fixture lists a saved shot");
+        assert_eq!(open_target(saved), Some(saved.file()));
     }
 
     #[test]

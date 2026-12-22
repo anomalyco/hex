@@ -607,3 +607,73 @@ fn stop_ack_and_delivery_failure_are_distinct() {
     assert!(out.effects.is_empty());
     assert_eq!(controller.snapshot().unwrap(), &before);
 }
+
+#[test]
+fn mid_take_worker_failure_returns_to_setup_with_error_and_fresh_epoch() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let _ = start_recording(&mut controller, T0);
+    let old_epoch = controller.epoch().unwrap();
+    let toggle =
+        controller.handle_action(HudAction::Tile(HudInputChannel::SystemAudio), START_NS + 1);
+    assert!(
+        toggle
+            .commands
+            .iter()
+            .any(|command| command.kind() == HudCommandKind::SetInput(HudInputChannel::SystemAudio))
+    );
+    assert_eq!(
+        controller.pending_command().map(|command| command.kind()),
+        Some(HudCommandKind::SetInput(HudInputChannel::SystemAudio))
+    );
+    let failure = HudError::new("recording_stopped", "The recording stopped");
+    let out = controller.handle_status(
+        HudStatus::Failed {
+            session_id: old_epoch.session_id,
+            generation: old_epoch.generation,
+            error: failure.clone(),
+        },
+        START_NS + 2,
+    );
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Setup);
+    assert_eq!(snapshot.status, Some(failure.clone()));
+    assert!(snapshot.session_id > old_epoch.session_id);
+    let epoch = controller.epoch().unwrap();
+    assert_eq!(epoch.session_id, snapshot.session_id);
+    assert_ne!(epoch.generation, old_epoch.generation);
+    assert_eq!(snapshot.timer_start_host_ns, None);
+    assert_eq!(snapshot.effects, HudEffects::default());
+    assert!(!snapshot.confirming_discard);
+    assert_eq!(
+        snapshot.pending_cmd.map(|pending| pending.kind),
+        Some(HudCommandKind::Preview)
+    );
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::WorkerFailed {
+            session_id,
+            generation,
+            error,
+        } if *session_id == old_epoch.session_id
+            && *generation == old_epoch.generation
+            && *error == failure
+    )));
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::SessionReset { session_id, .. } if *session_id == snapshot.session_id
+    )));
+    let preview = command(&out, HudCommandKind::Preview);
+    assert_eq!(preview.session_id, snapshot.session_id);
+    assert!(preview.generation > old_epoch.generation);
+    assert!(
+        out.commands
+            .iter()
+            .all(|command| command.session_id == snapshot.session_id)
+    );
+}

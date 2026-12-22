@@ -258,6 +258,23 @@ mod tests {
         }
     }
 
+    #[cfg(hex_capture)]
+    #[test]
+    fn capture_settings_links_open_capture_and_annotate_panes() {
+        use crate::rune_ui::accessibility_tests::runtime;
+
+        for (name, expected) in [
+            ("capture", Pane::Capture),
+            ("annotate", Pane::Annotate),
+            #[cfg(target_os = "macos")]
+            ("screenshots", Pane::Capture),
+        ] {
+            let mut rt = runtime("mac-labs");
+            rt.update(|ui, tx| open(ui, Target::Settings(name.into()), tx));
+            assert_eq!(rt.state.pane, expected, "{name}");
+        }
+    }
+
     #[test]
     fn every_pane_name_is_distinct() {
         let mut names: Vec<_> = PANES.iter().map(|(name, _)| *name).collect();

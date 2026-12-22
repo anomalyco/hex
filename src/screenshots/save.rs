@@ -537,8 +537,9 @@ pub(crate) use scrawl_capture::handoff::copy_file_to_pasteboard as copy_file_to;
 
 /// Moves `path` to the Trash, as Finder does.
 pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {
-    use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    use objc2_foundation::{NSFileManager, NSURL};
+    let url = NSURL::from_file_path(path)
+        .ok_or_else(|| anyhow::anyhow!("{} is not a valid file path", path.display()))?;
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, None)
         .map_err(|error| {

@@ -77,6 +77,14 @@ impl Editor {
 }
 
 impl Recording {
+    pub(super) fn blocking_close(&self) -> bool {
+        self.rename.editing()
+            || self.open.is_some()
+            || self.resolution_open
+            || self.search.focused
+            || self.drag.is_some()
+    }
+
     fn new(edit: EditState, dimensions: [u32; 2], fps: u32) -> Self {
         Self {
             draft: edit.clone(),

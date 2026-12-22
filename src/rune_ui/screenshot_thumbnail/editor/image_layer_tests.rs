@@ -548,6 +548,27 @@ fn full_resolution_export_composites_stacked_and_resized_images_at_exact_coordin
 }
 
 #[test]
+fn paste_without_a_drop_point_centers_inside_a_cropped_viewport() {
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    editor.crop = Some([500.0, 400.0, 200.0, 120.0]);
+    let png = solid_png(200, 100, [20, 180, 90, 255]);
+    let content =
+        ClipboardContent::default().with_image(ClipboardImage::from_png(png.as_slice()).unwrap());
+    let mut tx = Tx::default();
+    editor.handle_clipboard(&content, &mut tx);
+    let Mark::Image(layer) = &editor.marks[0] else {
+        panic!("expected pasted image layer");
+    };
+    let [x, y, w, h] = layer.rect;
+    assert!(
+        x >= 500.0 && y >= 400.0 && x + w <= 700.0 && y + h <= 520.0,
+        "pasted image stays inside the cropped viewport: {:?}",
+        layer.rect
+    );
+    assert_eq!(layer.rect, [530.0, 425.0, 140.0, 70.0]);
+}
+
+#[test]
 fn initial_rect_clamps_huge_images_and_grows_tiny_ones_while_keeping_aspect() {
     let huge = initial_rect([1000, 800], [4000, 2000], None, &[], 1.0);
     assert!(huge[2] <= 700.0 && huge[3] <= 560.0);

@@ -708,10 +708,15 @@ impl AppSettings {
     /// cleared where that chord would start an Annotate capture instead of a
     /// recording: always on macOS, whose Annotate shortcuts aren't filtered at
     /// runtime the way the record one is, and on Windows and Linux while
-    /// Annotate is on. Runs after every repair that can reset
-    /// `capture.hotkey`, since a reset puts Annotate back on its default and
-    /// the record shortcut may be saved there. With Annotate off on Windows
-    /// and Linux, recording keeps its configured shortcut.
+    /// Annotate is on. On macOS it is also cleared when it shares the capture
+    /// toolbar or a direct-screenshot shortcut, which would otherwise leave
+    /// both shortcuts dead while Screen recording is on. The text shortcut
+    /// never reserves a key against another shortcut, so a saved record
+    /// shortcut keeps its chord and the text shortcut waits. Runs after every
+    /// repair that can reset `capture.hotkey`, since a reset puts Annotate
+    /// back on its default and the record shortcut may be saved there. With
+    /// Annotate off on Windows and Linux, recording keeps its configured
+    /// shortcut.
     #[cfg(hex_capture)]
     pub(crate) fn clear_record_shortcut_sharing_capture(&mut self) {
         let shared = self
@@ -727,10 +732,23 @@ impl AppSettings {
                         .replay_hotkey
                         .as_ref()
                         .is_some_and(|replay| record.overlaps(replay));
-                capture || replay
+                let screenshot = cfg!(target_os = "macos")
+                    && (record.overlaps(&self.screenshots.hotkey)
+                        || [
+                            &self.screenshots.area_hotkey,
+                            &self.screenshots.window_hotkey,
+                            &self.screenshots.screen_hotkey,
+                            &self.screenshots.history_hotkey,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|shortcut| record.overlaps(shortcut)));
+                capture || replay || screenshot
             });
         if shared {
-            tracing::warn!("cleared a record shortcut that shares Annotate's capture shortcut");
+            tracing::warn!(
+                "cleared a record shortcut that shares Annotate's capture or Screenshots' shortcut"
+            );
             self.screenshots.record_hotkey = None;
         }
     }
@@ -929,6 +947,16 @@ pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The formatted text (OCR) shortcut label for notices, while the shortcut
+/// takes effect.
+pub fn screenshot_text_hotkey_label() -> Option<String> {
+    SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     let record_hotkey = RecordHotkey::for_settings(settings);
     *SCREENSHOT_ANNOTATE_HOTKEY
@@ -942,12 +970,18 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .get_or_init(Default::default)
         .write()
         .unwrap_or_else(|error| error.into_inner()) = record_hotkey;
+    let text_hotkey = settings.active_screenshot_text_hotkey();
     *SCREENSHOT_TEXT_HOTKEY
         .get_or_init(Default::default)
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = settings
-        .active_screenshot_text_hotkey()
-        .map(HotkeyBinding::runtime);
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey.map(HotkeyBinding::runtime);
+    let separator = if cfg!(target_os = "macos") { "" } else { "+" };
+    *SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey
+        .map(|binding| binding.keycaps().join(separator))
+        .filter(|label| !label.is_empty());
     apply_workflow_screenshots(settings);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -973,6 +1007,7 @@ static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<RecordHotkey>> = OnceLock::new();
 static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY_LABEL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
@@ -1572,6 +1607,50 @@ mod tests {
         settings.screenshots.window_hotkey = Some(settings.dictation_hotkey.clone());
         assert!(settings.active_screenshot_window_hotkey().is_none());
         assert!(settings.hotkey_in_use(HotkeySlot::Dictation, &settings.dictation_hotkey));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn clearing_record_shortcut_shared_with_screenshots_keeps_screenshot() {
+        let mut settings = AppSettings::default();
+        let record = settings.screenshots.record_hotkey.clone().unwrap();
+        settings.screenshots.hotkey = record.clone();
+        settings.clear_record_shortcut_sharing_capture();
+        assert_eq!(settings.screenshots.record_hotkey, None);
+        assert_eq!(settings.active_screenshot_hotkey(), Some(&record));
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+
+        // A direct screenshot shortcut wins the same chord.
+        let area = settings.screenshots.area_hotkey.clone().unwrap();
+        let mut direct = AppSettings::default();
+        direct.screenshots.record_hotkey = Some(area.clone());
+        direct.clear_record_shortcut_sharing_capture();
+        assert_eq!(direct.screenshots.record_hotkey, None);
+        assert_eq!(direct.active_screenshot_area_hotkey(), Some(&area));
+
+        // The text shortcut never holds a key against a saved record shortcut.
+        let text = settings.screenshots.text_hotkey.clone().unwrap();
+        let mut with_text = AppSettings::default();
+        with_text.screenshots.record_hotkey = Some(text.clone());
+        with_text.clear_record_shortcut_sharing_capture();
+        assert_eq!(with_text.screenshots.record_hotkey, Some(text));
+
+        // A recording shortcut on its own chord stays saved.
+        let mut other = AppSettings::default();
+        let unique = HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey {
+                code: 25,
+                label: "9".into(),
+            }),
+        };
+        other.screenshots.record_hotkey = Some(unique.clone());
+        other.clear_record_shortcut_sharing_capture();
+        assert_eq!(other.screenshots.record_hotkey, Some(unique));
     }
 
     #[test]

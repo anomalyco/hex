@@ -4,8 +4,8 @@
 
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    HudAck, HudAckBody, HudCommandKind, HudError, HudInputChannel, HudMeterChannel, HudMeterLevel,
-    HudPhase, HudStatus,
+    HudAck, HudAckBody, HudCommandBody, HudCommandKind, HudError, HudInputChannel, HudMeterChannel,
+    HudMeterLevel, HudPhase, HudStatus,
 };
 
 use super::controller::HudController;
@@ -152,41 +152,7 @@ impl HudController {
             },
             HudCommandKind::Discard => match ack.result {
                 Ok(HudAckBody::Discarded) => {
-                    if !self.gate_enabled() || session.presentation_unavailable {
-                        self.close_setup_into(&session, &mut out);
-                        keep = false;
-                    } else {
-                        let next_session_id = self.allocate_session_id();
-                        let next_generation = self.allocate_generation();
-                        session.snapshot.begin_new_session(next_session_id);
-                        session.direct_ready = false;
-                        self.refresh_camera_for_setup(&mut session.snapshot.devices);
-                        let mut next_selection = session.snapshot.selection.clone();
-                        let mut target = session.snapshot.target;
-                        if !selection::selection_is_valid(
-                            &next_selection,
-                            target,
-                            &self.environment,
-                        ) && selection::reconcile_selection(
-                            &mut next_selection,
-                            &mut target,
-                            &self.environment,
-                        ) {
-                            session.snapshot.selection = next_selection;
-                            session.snapshot.target = target;
-                            session.snapshot.status = Some(ERR_SELECTION_FALLBACK);
-                        }
-                        session.epoch = Epoch {
-                            session_id: next_session_id,
-                            generation: next_generation,
-                        };
-                        session.preview_config = None;
-                        out.effects.push(HudEffect::SessionReset {
-                            session_id: next_session_id,
-                            generation: next_generation,
-                        });
-                        self.sync_preview(&mut session, now_ns, &mut out, false);
-                    }
+                    keep = self.reset_after_take(&mut session, now_ns, &mut out, None);
                 }
                 Ok(_) => {
                     session.snapshot.status = Some(ERR_INVALID_RESPONSE);
@@ -221,6 +187,51 @@ impl HudController {
         true
     }
 
+    /// Return an ended take to a fresh setup session with the same valid
+    /// selection, devices, options, and visibility, preserving an optional
+    /// status notice. Returns false when the session closed instead.
+    fn reset_after_take(
+        &mut self,
+        session: &mut Session,
+        now_ns: u64,
+        out: &mut HudOutput,
+        status: Option<HudError>,
+    ) -> bool {
+        if !self.gate_enabled() || session.presentation_unavailable {
+            self.close_setup_into(session, out);
+            return false;
+        }
+        session.clear_pending();
+        let next_session_id = self.allocate_session_id();
+        let next_generation = self.allocate_generation();
+        session.snapshot.begin_new_session(next_session_id);
+        session.direct_ready = false;
+        self.refresh_camera_for_setup(&mut session.snapshot.devices);
+        let mut next_selection = session.snapshot.selection.clone();
+        let mut target = session.snapshot.target;
+        if !selection::selection_is_valid(&next_selection, target, &self.environment)
+            && selection::reconcile_selection(&mut next_selection, &mut target, &self.environment)
+        {
+            session.snapshot.selection = next_selection;
+            session.snapshot.target = target;
+            session.snapshot.status = Some(ERR_SELECTION_FALLBACK);
+        }
+        if let Some(status) = status {
+            session.snapshot.status = Some(status);
+        }
+        session.epoch = Epoch {
+            session_id: next_session_id,
+            generation: next_generation,
+        };
+        session.preview_config = None;
+        out.effects.push(HudEffect::SessionReset {
+            session_id: next_session_id,
+            generation: next_generation,
+        });
+        self.sync_preview(session, now_ns, out, false);
+        true
+    }
+
     pub(crate) fn handle_status(&mut self, status: HudStatus, now_ns: u64) -> HudOutput {
         let mut out = HudOutput::default();
         let Some(mut session) = self.session.take() else {
@@ -232,6 +243,7 @@ impl HudController {
         }
         let session_id = session.epoch.session_id;
         let generation = session.epoch.generation;
+        let mut keep = true;
         match status {
             HudStatus::Levels(frame) => {
                 let peaks = frame.peaks;
@@ -297,7 +309,13 @@ impl HudController {
                 }
             }
             HudStatus::Failed { error, .. } => {
-                session.snapshot.status = Some(error.clone());
+                if session.snapshot.phase == HudPhase::Recording {
+                    session.clear_pending();
+                    keep =
+                        self.reset_after_take(&mut session, now_ns, &mut out, Some(error.clone()));
+                } else {
+                    session.snapshot.status = Some(error.clone());
+                }
                 out.effects.push(HudEffect::WorkerFailed {
                     session_id,
                     generation,
@@ -305,7 +323,9 @@ impl HudController {
                 });
             }
         }
-        self.session = Some(session);
+        if keep {
+            self.session = Some(session);
+        }
         out
     }
 
@@ -313,20 +333,33 @@ impl HudController {
     /// normal ack path. Call from the host tick; returns empty before the
     /// deadline or when nothing is pending.
     pub(crate) fn expire(&mut self, now_ns: u64) -> HudOutput {
-        let failed = match self
+        let timed_out = match self
             .session
             .as_ref()
             .and_then(|session| session.pending.as_ref())
         {
-            Some(pending) if pending.is_due(now_ns) => {
-                Some(HudAck::failed(&pending.command, ERR_COMMAND_TIMEOUT))
-            }
+            Some(pending) if pending.is_due(now_ns) => Some(pending.command.clone()),
             _ => None,
         };
-        match failed {
-            Some(ack) => self.handle_ack(ack, now_ns),
-            None => HudOutput::default(),
+        let Some(command) = timed_out else {
+            return HudOutput::default();
+        };
+        let cleanup_start = matches!(&command.body, HudCommandBody::Start(_));
+        let ack = HudAck::failed(&command, ERR_COMMAND_TIMEOUT);
+        let mut out = self.handle_ack(ack, now_ns);
+        if cleanup_start {
+            // The engine may still be starting this timed-out take; cancel
+            // the exact timed-out epoch so it cannot record untracked.
+            let discard = self.make_command(
+                Epoch {
+                    session_id: command.session_id,
+                    generation: command.generation,
+                },
+                HudCommandBody::Discard,
+            );
+            out.commands.insert(0, discard);
         }
+        out
     }
 
     /// A worker queue disconnected (or a send failed) for the outstanding
