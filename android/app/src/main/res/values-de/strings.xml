@@ -318,6 +318,8 @@
     <string name="volume_in_menu_detail">Fügt dem Hex-Menü „Lautstärke“ hinzu, das die Lautstärkeregler des Telefons öffnet</string>
     <string name="recent_languages_first">Zuletzt verwendete Sprachen zuerst</string>
     <string name="recent_languages_first_detail">Listet die Sprachen, die du zuletzt im Hex-Menü gewählt hast, zuerst, nach Automatisch</string>
+    <string name="silent_keys">Lautlose Tasten</string>
+    <string name="silent_keys_detail">Die Tasten klicken nicht. Haptik und Diktiertöne bleiben</string>
     <string name="key_click_volume">Lautstärke des Tastenklicks</string>
     <string name="key_click_volume_detail">Spielt den Tastenklick in der eingestellten Lautstärke statt der des Telefons. Folgt den Touch-Tönen</string>
     <string name="key_click_volume_percent">%1$d%%</string>

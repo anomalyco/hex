@@ -16,11 +16,19 @@ import kotlin.math.roundToInt
 import ly.anoma.hex.keyboard.KeyClick
 import ly.anoma.hex.typing.TypingPreferences
 
-/** Labs › Keyboard › Key click volume (#3005), inside the Keyboard group's card: the toggle and, while it is on, a
- * 5–100% slider that clicks at the level shown as it moves. Off, the keys click at the phone's own level. */
+/** Labs › Keyboard › Silent keys (#4357) and Key click volume (#3005), inside the Keyboard group's card. Silent keys
+ * mutes the key click; while it is on, the volume lab has nothing to set and is hidden (its choices are kept). Key click
+ * volume is the toggle and, while it is on, a 5–100% slider that clicks at the level shown as it moves. With both off,
+ * the keys click at the phone's own level. */
 @Composable
 internal fun KeyClickRows(typing: TypingPreferences, revision: Int) {
     val context = LocalContext.current
+    val silent = remember(revision) { typing.silentKeys }
+    Toggle(stringResource(R.string.silent_keys), stringResource(R.string.silent_keys_detail), silent) {
+        typing.silentKeys = it
+    }
+    if (silent) return
+    Rule()
     val on = remember(revision) { typing.keyClickVolume }
     // Saved when the drag ends, so the settings listener doesn't recompose the page at every step.
     var percent by remember(revision) { mutableIntStateOf(typing.keyClickPercent) }

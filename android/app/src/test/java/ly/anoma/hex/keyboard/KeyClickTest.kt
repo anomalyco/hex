@@ -2,6 +2,8 @@ package ly.anoma.hex.keyboard
 
 import kotlin.math.log10
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Labs › Keyboard › Key click volume (#3005): the slider's percent as the level the click is played at. */
@@ -20,5 +22,12 @@ class KeyClickTest {
         assertEquals(5, KeyClick.clamp(0))
         assertEquals(100, KeyClick.clamp(140))
         assertEquals(KeyClick.scalar(5), KeyClick.scalar(-20), 0f)
+    }
+
+    /** Labs › Keyboard › Silent keys (#4357): only its own value mutes; the phone's level and every slider step click. */
+    @Test fun onlySilentKeysMutesTheClick() {
+        assertFalse(KeyClick.audible(KeyClick.SILENT))
+        assertTrue(KeyClick.audible(null))
+        for (p in KeyClick.MIN..KeyClick.MAX step KeyClick.STEP) assertTrue(KeyClick.audible(p))
     }
 }
