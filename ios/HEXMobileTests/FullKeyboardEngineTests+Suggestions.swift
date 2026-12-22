@@ -427,7 +427,7 @@ extension FullKeyboardEngineTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             view.showFullAccessHint()
             view.layoutIfNeeded()
-            let hint = try XCTUnwrap(view.stripView.subviews.first { $0 is FullAccessHintView })
+            let hint = try XCTUnwrap(view.stripView.words.subviews.first { $0 is FullAccessHintView })
             hint.layoutIfNeeded()
             let open = try XCTUnwrap(hint.subviews.first { $0 is UIButton })
             let title = try XCTUnwrap(hint.subviews.first { ($0 as? UILabel)?.text == FullAccessHintView.title })

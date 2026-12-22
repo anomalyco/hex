@@ -302,7 +302,11 @@ struct KeyboardClipboardTracker {
         defaults?.set(pasteboard.changeCount, forKey: Key.usedChange)
     }
 
-    private func hasFreshCopy(pasteboard: UIPasteboard, now: Date) -> Bool {
+    /// Whether the general pasteboard holds text to paste.
+    @MainActor var holdsText: Bool { Self.holdsText() }
+
+    /// Something was copied in the last `freshness` and hasn't been pasted from the keyboard.
+    func hasFreshCopy(pasteboard: UIPasteboard = .general, now: Date = Date()) -> Bool {
         if pasteboard === UIPasteboard.general,
            let cached = Self.generalCache,
            CACurrentMediaTime() - cached.checkedAt < 0.5,

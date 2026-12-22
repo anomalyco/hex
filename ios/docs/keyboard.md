@@ -1355,6 +1355,47 @@ iPhone and iPad mini) it sizes every third-party keyboard's view taller for abou
 switches in (448 pt for a 353 pt keyboard on an iPad mini), with the same frame in a keyboard
 that is a plain grey view; iOS 27.2 doesn't.
 
+## Tools in the bar (full keyboard, Settings › Labs › Tools in the bar)
+
+Off until turned on (`experiments.barTools`, `--experiment-bar-tools`). Off, the bar is drawn
+exactly as it was.
+
+An arrow sits at the bar's end away from the Hex key, in a 52 pt cell that comes off the
+suggestions (`KeyboardLayout.stripToolsWidth`). Tapping it moves the suggestions aside and shows
+six tools; tapping it again brings them back. With the Hex key on the left everything mirrors. On
+a wide bar (a turned iPhone, an iPad) the tools stay together beside the arrow, 72 pt each.
+
+| Tool | What it does |
+| --- | --- |
+| Clipboard | Opens Clipboard history when that lab is on and the field isn't a password, else pastes. Dimmed with nothing to paste |
+| Style | The Hex key menu's styles and dictation language, under the tool |
+| Translation | The languages to translate dictation to, and Off. Opens Settings › Dictation when none is chosen |
+| Undo | Takes back one step per tap, and leaves the tools open |
+| Hide keyboard | Puts the keyboard away |
+| Settings | Opens Settings › Keyboard (`KeyboardLaunchRequest.keyboardSettings`) |
+
+- **When it closes:** typing, dictating, a new field and every tool but Undo close it. A notice or
+  the Full Access hint takes the whole bar, arrow included. Style and Translation need Full
+  Access and show that hint without it.
+- **A blue dot** on the arrow, or on Clipboard while the tools are open, says something was
+  copied in the last while and not pasted yet. Not while the bar itself offers Paste. The
+  keyboard asks iOS only as it appears and as the tools open, never on a key press.
+- **Undo** (`KeyboardUndoStack`): a keyboard can't reach the app's own undo, so it keeps its own.
+  The last dictation goes first, then what these keys did: a word at a time, an autocorrection
+  with its word, a held delete in one, a paste in one. A step applies only where the text before
+  the cursor is still what it left; elsewhere Undo is dimmed. At most 40 steps, in memory only,
+  gone with the field or the keyboard, and nothing from a password field.
+- **Motion** (`StripToolsMotion`): the suggestions leave before the tools arrive, so the two never
+  show through each other, on one spring with no bounce (0.21 s in, 0.16 s back). It is sampled
+  into keyframes the render server plays, so a busy keyboard drops no frame, and turning back
+  midway carries on from where it was at the speed it had. With Reduce Motion, or Animate
+  suggestions off, they crossfade in place.
+
+Scenes: `full-keyboard-strip-tools`, `-strip-tools-closed`, `-strip-tools-style`,
+`-strip-tools-translation` and `-tools-sequence` (opens, closes and turns back midway, for
+`--motion-trace`), each with `--experiment-bar-tools`; `full-keyboard-morph` starts dictating from
+the open tools with it on.
+
 ## Background (full keyboard and dictation bar)
 
 Hex draws nothing behind its keys, so

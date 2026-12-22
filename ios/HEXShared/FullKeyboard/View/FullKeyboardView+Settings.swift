@@ -180,6 +180,7 @@ extension FullKeyboardView {
             syncCommaPeriodKeys()
             syncNoCommaKey()
             syncRowOneNumbers()
+            syncBarTools()
             refreshEmojiKey()
             let wantsAutocorrect = kbSettings.autocorrect
             if engine.autocorrect.isEnabled != wantsAutocorrect {

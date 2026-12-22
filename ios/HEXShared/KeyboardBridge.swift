@@ -83,6 +83,8 @@ nonisolated enum KeyboardLaunchRequest: Equatable, Sendable {
     /// Jumps through Hex to iOS Settings › Apps › Hex so Paste from Other Apps can be set to
     /// Allow without hunting through Settings.
     case pasteSettings
+    /// Opens Settings › Keyboard: the bar's Settings tool.
+    case keyboardSettings
     /// Opens Hex at Home: the Hex key menu's Open Hex.
     case home
     case startSession(requestedAt: TimeInterval?)
@@ -114,6 +116,8 @@ nonisolated enum KeyboardLaunchRequest: Equatable, Sendable {
             self = .translationSettings
         case "/paste-settings":
             self = .pasteSettings
+        case "/settings":
+            self = .keyboardSettings
         case "/home":
             self = .home
         case "/start":
@@ -133,14 +137,14 @@ nonisolated enum KeyboardLaunchRequest: Equatable, Sendable {
     /// Opens a page of Hex, starting no session.
     var opensPage: Bool {
         switch self {
-        case .setup, .translationSettings, .pasteSettings, .home: true
+        case .setup, .translationSettings, .pasteSettings, .keyboardSettings, .home: true
         case .startSession, .startRecording: false
         }
     }
 
     var requestedAt: TimeInterval? {
         switch self {
-        case .setup, .translationSettings, .pasteSettings, .home:
+        case .setup, .translationSettings, .pasteSettings, .keyboardSettings, .home:
             nil
         case .startSession(let ts), .startRecording(_, let ts, _):
             ts
@@ -167,6 +171,9 @@ nonisolated enum KeyboardLaunchRequest: Equatable, Sendable {
 
         case .pasteSettings:
             components.path = "/paste-settings"
+
+        case .keyboardSettings:
+            components.path = "/settings"
 
         case .home:
             components.path = "/home"

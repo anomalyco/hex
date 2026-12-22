@@ -191,6 +191,10 @@ final class FullKeyboardEngine {
     var noCommaKey = false {
         didSet { if noCommaKey != oldValue { rebuildLayout(cause: "no_comma_key") } }
     }
+    /// Settings › Labs › Tools in the bar: the width its arrow takes from the suggestions.
+    var stripToolsWidth: CGFloat = 0 {
+        didSet { if stripToolsWidth != oldValue { rebuildLayout(cause: "bar_tools") } }
+    }
     /// Settings › Labs › Quick accents (off by default): a held letter's callout opens
     /// on its language's preferred accent (`AccentCatalog.primaryVariant`, Spanish "o" → "ó"),
     /// so letting go types it; sliding into another cell still picks that one.
@@ -1436,7 +1440,7 @@ final class FullKeyboardEngine {
             return
         }
         layoutRevision &+= 1
-        layout = KeyboardLayout(
+        var next = KeyboardLayout(
             width: width,
             orientation: orientation,
             layer: layerState.layer,
@@ -1458,6 +1462,8 @@ final class FullKeyboardEngine {
             noCommaKey: noCommaKey,
             availableHeight: availableHeight
         )
+        next.stripToolsWidth = stripToolsWidth
+        layout = next
         autocorrect.setKeys(layout.language, letters: layout.letters)
         syncDecoderKeys()
         logState(cause)

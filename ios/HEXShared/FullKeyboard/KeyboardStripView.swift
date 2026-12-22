@@ -78,6 +78,10 @@ final class KeyboardStripView: UIView {
     /// The notice's ✕ was tapped (a `dismissible` notice).
     var onDismissNotice: (() -> Void)?
 
+    /// Everything the bar shows but the tools (`StripToolsView`), which moves it aside as one.
+    let words: UIView = StripWordsView()
+    /// Settings › Labs › Tools in the bar: the arrow and its tools; nil while it's off.
+    private(set) var tools: StripToolsView?
     private let statusLabel = UILabel()
     private let undoChip = UIButton(type: .custom)
     private let slotButtons: [SlotButton] = [SlotButton(), SlotButton(), SlotButton()]
@@ -99,6 +103,7 @@ final class KeyboardStripView: UIView {
             guard hexOnLeading != oldValue else { return }
             fullAccessHintView?.chipLeads = hexOnLeading
             noticeView?.chipLeads = hexOnLeading
+            tools?.mirrored = hexOnLeading
             setNeedsLayout()
         }
     }
@@ -128,24 +133,26 @@ final class KeyboardStripView: UIView {
     }()
     private let clipboardHistoryButton = UIButton(type: .custom)
     private let nextKeyboardChip = UIButton(type: .custom)
-    /// Between slots 0 and 1, slots 1 and 2, and beside the Hex key.
-    private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer()]
+    /// Between slots 0 and 1, slots 1 and 2, beside the Hex key, and beside the tools' arrow.
+    private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer(), CALayer()]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
         contentMode = .redraw
+        addSubview(words)
 
         statusLabel.font = .systemFont(ofSize: 13.5)
         statusLabel.textAlignment = .center
         statusLabel.adjustsFontSizeToFitWidth = true
         statusLabel.minimumScaleFactor = 0.8
         statusLabel.isHidden = true
-        addSubview(statusLabel)
-        for divider in dividers {
+        words.addSubview(statusLabel)
+        for (index, divider) in dividers.enumerated() {
             divider.opacity = 0
-            layer.addSublayer(divider)
+            // The one beside the Hex key stands beside the open tools too.
+            (index == 2 ? layer : words.layer).addSublayer(divider)
         }
 
         var chip = UIButton.Configuration.plain()
@@ -179,7 +186,7 @@ final class KeyboardStripView: UIView {
         pasteControl.isHidden = true
         pasteControl.addTarget(self, action: #selector(handlePaste), for: .touchUpInside)
         pasteControl.addGestureRecognizer(pasteHoldGesture)
-        addSubview(pasteControl)
+        words.addSubview(pasteControl)
 
         var historyConfig = UIButton.Configuration.plain()
         historyConfig.image = UIImage(
@@ -193,8 +200,8 @@ final class KeyboardStripView: UIView {
         clipboardHistoryButton.accessibilityHint = String(localized: "Opens recent copies and dictations")
         clipboardHistoryButton.isHidden = true
         clipboardHistoryButton.addTarget(self, action: #selector(handleOpenClipboardHistory), for: .touchUpInside)
-        addSubview(clipboardHistoryButton)
-        addSubview(undoChip)
+        words.addSubview(clipboardHistoryButton)
+        words.addSubview(undoChip)
 
         var next = UIButton.Configuration.plain()
         next.image = UIImage(
@@ -209,13 +216,13 @@ final class KeyboardStripView: UIView {
         nextKeyboardChip.isHidden = true
         nextKeyboardChip.addTarget(self, action: #selector(handleNextKeyboard), for: .touchUpInside)
         nextKeyboardChip.addTarget(self, action: #selector(keyboardListTouch(_:with:)), for: .allTouchEvents)
-        addSubview(nextKeyboardChip)
+        words.addSubview(nextKeyboardChip)
 
         for (index, button) in slotButtons.enumerated() {
             button.tag = index
             button.addTarget(self, action: #selector(handleSlotTap(_:)), for: .touchUpInside)
             button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
-            addSubview(button)
+            words.addSubview(button)
         }
         applyPalette()
     }
@@ -268,6 +275,11 @@ final class KeyboardStripView: UIView {
         if let notice { noticeView?.show(notice) }
         if let noticeView { show(noticeView, notice != nil && !fullAccessHint) }
         let showsHint = fullAccessHint || notice != nil
+        if let tools {
+            // A hint or notice takes the whole bar.
+            if showsHint { setToolsOpen(false) }
+            show(tools, !showsHint)
+        }
         show(undoChip, showsUndo && !showsHint)
         let showsClipboard = showsClipboard
         var paste = pasteControl.configuration
@@ -386,8 +398,44 @@ final class KeyboardStripView: UIView {
     }
 
     private var showsClipboardHistoryChip: Bool {
-        showsClipboardHistory && !showsUndo && statusText == nil && !showsFullAccessHint
+        showsClipboardHistory && tools == nil && !showsUndo && statusText == nil && !showsFullAccessHint
             && notice == nil && currentSuggestions.isEmpty && clipboard?.leadsToAppleKeyboard != true
+    }
+
+    // MARK: - Tools in the bar
+
+    /// Adds or takes away the arrow and its tools. The arrow's cell comes off the words'
+    /// slots in `KeyboardLayout.stripSlotFrames`.
+    func setHasTools(_ on: Bool) {
+        guard on != (tools != nil) else { return }
+        if on {
+            let view = StripToolsView(words: words)
+            view.palette = palette
+            view.mirrored = hexOnLeading
+            addSubview(view)
+            tools = view
+            view.isHidden = showsFullAccessHint || notice != nil
+        } else {
+            tools?.setOpen(false, animated: false)
+            tools?.removeFromSuperview()
+            tools = nil
+        }
+        show(clipboardHistoryButton, showsClipboardHistoryChip)
+        setNeedsLayout()
+    }
+
+    func setToolsOpen(_ open: Bool, animated: Bool = true) {
+        guard let tools, open != tools.isOpen || !animated else { return }
+        tools.setOpen(open, animated: animated && animates)
+        setNeedsLayout()
+        updateDividers(animated: animated)
+    }
+
+    /// The room for words and chips: the bar without the arrow's cell.
+    private var wordsRange: ClosedRange<CGFloat> {
+        guard tools != nil else { return 0...max(0, bounds.width) }
+        let room = max(0, bounds.width - StripToolsView.cellWidth)
+        return hexOnLeading ? 0...room : (bounds.width - room)...bounds.width
     }
 
     @objc private func handlePaste() {
@@ -418,7 +466,7 @@ final class KeyboardStripView: UIView {
         hint.chipLeads = hexOnLeading
         hint.onOpenHex = { [weak self] in self?.onOpenHexFromHint?() }
         hint.isHidden = true
-        addSubview(hint)
+        words.addSubview(hint)
         fullAccessHintView = hint
         applyPalette()
         setNeedsLayout()
@@ -431,7 +479,7 @@ final class KeyboardStripView: UIView {
         view.onOpenHex = { [weak self] in self?.onOpenNotice?() }
         view.onDismiss = { [weak self] in self?.onDismissNotice?() }
         view.isHidden = true
-        addSubview(view)
+        words.addSubview(view)
         noticeView = view
         applyPalette()
         setNeedsLayout()
@@ -457,6 +505,7 @@ final class KeyboardStripView: UIView {
         undoChip.configuration = chip
         fullAccessHintView?.palette = palette
         noticeView?.palette = palette
+        tools?.palette = palette
         for (item, slot) in Self.slots(for: currentSuggestions).enumerated() {
             slotButtons[slot].configure(with: currentSuggestions[item], palette: palette, animated: false)
         }
@@ -470,13 +519,20 @@ final class KeyboardStripView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let midY = contentCenterY
-        place(statusLabel, CGRect(x: 16, y: max(0, midY - 12), width: max(0, bounds.width - 32), height: 24))
+        place(words, bounds)
+        if let tools {
+            place(tools, bounds)
+            tools.centerY = midY
+            tools.pillHeight = chipHeight ?? bounds.height - 2 * pillInset
+        }
+        let range = wordsRange
+        place(statusLabel, CGRect(x: range.lowerBound + 16, y: max(0, midY - 12), width: max(0, range.upperBound - range.lowerBound - 32), height: 24))
         let chipH = min(34, max(18, min(bounds.height - 2 * pillInset, chipHeight ?? .infinity)))
         // On the keyboard's middle, as Paste and Next keyboard, kept inside the strip.
         let midX = barMidX ?? bounds.width / 2
         let chipSize = undoChip.sizeThatFits(CGSize(width: bounds.width, height: chipH))
         place(undoChip, CGRect(
-            x: max(0, min(bounds.width - chipSize.width, midX - chipSize.width / 2)),
+            x: max(range.lowerBound, min(range.upperBound - chipSize.width, midX - chipSize.width / 2)),
             y: max(0, midY - chipH / 2),
             width: chipSize.width,
             height: chipH
@@ -498,8 +554,8 @@ final class KeyboardStripView: UIView {
         place(clipboardHistoryButton, historyFrame)
 
         let total = pair ? pasteW + gap + nextSize.width : (pasteShown ? pasteW : nextSize.width)
-        let minChipX: CGFloat = historyShown && !hexOnLeading ? historyFrame.maxX + 6 : 0
-        let maxChipX: CGFloat = historyShown && hexOnLeading ? historyFrame.minX - 6 : bounds.width
+        let minChipX: CGFloat = historyShown && !hexOnLeading ? historyFrame.maxX + 6 : range.lowerBound
+        let maxChipX: CGFloat = historyShown && hexOnLeading ? historyFrame.minX - 6 : range.upperBound
         // On the keyboard's middle, as the middle slot's word, kept inside the strip.
         let startX = max(minChipX, min(max(minChipX, maxChipX - total), midX - total / 2))
         place(pasteControl, CGRect(x: startX, y: chipY, width: pasteW, height: chipH))
@@ -511,6 +567,11 @@ final class KeyboardStripView: UIView {
         ))
         if pasteShown && !nextShown {
             var area = barTouchFrame ?? bounds
+            if tools != nil {
+                let minX = hexOnLeading ? area.minX : max(area.minX, range.lowerBound)
+                let maxX = hexOnLeading ? min(area.maxX, range.upperBound) : area.maxX
+                area = CGRect(x: minX, y: area.minY, width: max(0, maxX - minX), height: area.height)
+            }
             if historyShown {
                 if hexOnLeading {
                     area.size.width = max(0, min(area.maxX, historyFrame.minX - 4) - area.minX)
@@ -565,12 +626,14 @@ final class KeyboardStripView: UIView {
     /// to show, no dividers, as Apple's bar in a field it offers nothing for). Apple's bar hides
     /// both beside its bubble, and the one beside a revert. The last stands beside the Hex key.
     private var dividerFrames: [CGRect?] {
-        let none: [CGRect?] = [nil, nil, nil]
+        var none: [CGRect?] = [nil, nil, nil, nil]
+        let lineH: CGFloat = min(24, bounds.height - 2, chipHeight ?? .infinity, 2 * contentCenterY)
+        let y = contentCenterY - lineH / 2
+        let besideHexFrame = CGRect(x: hexOnLeading ? 0 : bounds.width - 1, y: y, width: 1, height: lineH)
+        if tools?.isOpen == true, dividerBesideHex { none[2] = besideHexFrame }
         guard !showsUndo, !showsClipboard, !showsFullAccessHint, notice == nil, statusText == nil || !currentSuggestions.isEmpty,
               bounds.width > 60 else { return none }
         let reverting = currentSuggestions.first?.kind == .revert
-        let lineH: CGFloat = min(24, bounds.height - 2, chipHeight ?? .infinity, 2 * contentCenterY)
-        let y = contentCenterY - lineH / 2
         let slots = Self.slots(for: currentSuggestions)
         let filled = Set(slots)
         let bubbled: Set<Int> = appleBar ? Set(zip(currentSuggestions, slots).filter { $0.0.willAutoReplace || $0.0.kind == .revert }.map(\.1)) : []
@@ -582,7 +645,12 @@ final class KeyboardStripView: UIView {
         }
         let besideHex = hexOnLeading ? 0 : 2
         if dividerBesideHex, filled.contains(besideHex), !bubbled.contains(besideHex) {
-            frames[2] = CGRect(x: hexOnLeading ? 0 : bounds.width - 1, y: y, width: 1, height: lineH)
+            frames[2] = besideHexFrame
+        }
+        let besideArrow = 2 - besideHex
+        if tools != nil, filled.contains(besideArrow), !bubbled.contains(besideArrow) {
+            let edge = hexOnLeading ? wordsRange.upperBound : wordsRange.lowerBound
+            frames[3] = CGRect(x: edge - 0.5, y: y, width: 1, height: lineH)
         }
         return frames
     }
@@ -626,6 +694,7 @@ final class KeyboardStripView: UIView {
             s["slot\(i)"] = progress
             s["slot\(i)X"] = x
         }
+        if let tools { s.merge(tools.debugMotionSample()) { a, _ in a } }
         return s
     }
 
@@ -857,6 +926,18 @@ final class KeyboardStripView: UIView {
         }
     }
 }
+
+/// Holds what the bar shows beside its tools, and takes no touch of its own: one between the
+/// words is the strip's, and a chip's may reach past these bounds (`StripChip.touchArea`).
+private final class StripWordsView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
+}
+
 /// A two-line message with a chip that replaces the strip for a few seconds, in the Full Access
 /// hint's shape: "Couldn't translate, pasted as spoken" over its fix, and Open Hex.
 struct KeyboardStripNotice: Equatable {
