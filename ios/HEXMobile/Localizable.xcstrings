@@ -1436,6 +1436,26 @@
         }
       }
     },
+    "Words fix themselves as you type" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "边输入边改正单词"
+          }
+        }
+      }
+    },
+    "Reads the whole word from your taps, so a slip corrects itself before you press space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根据你的所有触点读出整个单词，按错的字母在按空格前就会自动改正"
+          }
+        }
+      }
+    },
     "Numbers on row 1" : {
       "localizations" : {
         "zh-Hans" : {

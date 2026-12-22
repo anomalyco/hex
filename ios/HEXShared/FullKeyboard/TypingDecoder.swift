@@ -276,8 +276,25 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
         return out
     }
 
-    @inline(__always) private func follower(_ link: Int) -> Int {
+    @inline(__always) func follower(_ link: Int) -> Int {
         Int(base.loadUnaligned(fromByteOffset: pairWordsAt + 4 * link, as: UInt32.self))
+    }
+
+    /// How often the word comes up, before the list's frequencies are made to add up to 1.
+    @inline(__always) func frequency(_ i: Int) -> Double {
+        Self.frequency[Int(base.load(fromByteOffset: unigramAt + i, as: UInt8.self))]
+    }
+
+    /// The pairs that begin with word `a`: their second words (`follower`) in the list's order.
+    func pairRow(of a: Int) -> Range<Int> {
+        let start = Int(base.loadUnaligned(fromByteOffset: pairRowsAt + 4 * a, as: UInt32.self))
+        let end = Int(base.loadUnaligned(fromByteOffset: pairRowsAt + 4 * (a + 1), as: UInt32.self))
+        return start <= end && end <= bigramCount ? start..<end : 0..<0
+    }
+
+    /// P(second | first) of a pair in `pairRow`.
+    @inline(__always) func pairFrequency(_ link: Int) -> Double {
+        Self.frequency[Int(base.load(fromByteOffset: pairCostsAt + link, as: UInt8.self))]
     }
 
     /// How much of the word list's frequency continues `prefix` with each letter, by letter
