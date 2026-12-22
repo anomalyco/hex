@@ -385,7 +385,7 @@ impl History {
             .map(|entry| entry.final_text.clone())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(hex_capture)]
     pub(super) fn lock_store(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
         self.ready.wait();
         self.store.lock().unwrap_or_else(|error| error.into_inner())

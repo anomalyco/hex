@@ -16,7 +16,6 @@ pub(in crate::rune_ui) use landing::SETTING_ROW;
 use landing::landing_shade;
 pub(super) use modal::*;
 pub(crate) use paint::Paint;
-#[allow(unused_imports)] // Used in PR 4 behind RefinedNavigation
 pub(in crate::rune_ui) use paint::page_or_hang;
 pub(super) use rows_v2::{VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack};
 use rows_v2::{described_copy, label_gap};

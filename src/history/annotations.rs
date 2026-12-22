@@ -196,7 +196,7 @@ fn scan(folders: &[PathBuf], now_ms: u64, cache: &mut HashMap<PathBuf, Cached>) 
 
 /// The Captures view's bounded annotation source across `folders`, read by the
 /// mixed History reader off the window thread. Presence here never authorizes paste.
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
 pub(crate) fn in_folders(folders: &[PathBuf], now: u64) -> Vec<Annotation> {
     let mut cache = shared()
         .as_mut()
@@ -424,7 +424,7 @@ mod tests {
         fs::remove_dir_all(tmp).unwrap();
     }
 
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     #[test]
     fn in_folders_persists_its_mtime_cache_across_expired_and_live_bundles() {
         let tmp = folder("cached");

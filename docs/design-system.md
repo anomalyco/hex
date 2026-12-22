@@ -18,8 +18,8 @@ language:
 
 The window follows OpenCode Desktop's layout: a deep-background sidebar and a
 raised, rounded content panel. A pane's header reads the same in every pane:
-the title, then the pane's view switch beside it, then search, filters, and
-actions at the end. A feature that is off shows its setup screen without that
+the title (with a leading back button on a drill-in subpage), then search,
+filters, and actions at the end. A feature that is off shows its setup screen without that
 header: the setup's own icon, heading, and line name the pane, and its one
 button turns the feature on. Search settings (⌘K or Ctrl+K) lives in the
 sidebar, including during setup. A result names its destination and moves
@@ -126,31 +126,78 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   selected page a stronger label and an accent glyph. Labs participates in
   the same arrow navigation as the other panes. Select on press, cancel an
   outgoing recorder or confirmation, and give each scroll body its own key.
-  What's new follows Labs. A full-width rule separates the two 24 pt
-  footer rows from navigation. Update messages appear above the version
-  and credit so the refresh button stays put without an empty status row.
+  Labs follows What's new. Update messages appear above the version and
+  credit so the refresh button stays put without an empty status row.
+
+## Navigation
+
+### View switching & filtering
+
+These rules govern the `RefinedNavigation` (`Dev`-only) lab and all new
+panes until graduation.
+
+- **One control per job.** Never put a `SegmentedControl` in a pane header
+  to switch between content and settings (`Recordings | Settings`). Move
+  subordinate configuration behind a trailing `Settings` (or `Retention`)
+  button that drills into a subpage with a leading back button (`←`,
+  `Escape` returns). When a pane's list lives in unified `History` (such as
+  `Capture`), keep the pane settings-only with no header switch (`Capture`
+  is already settings-only on macOS; Linux and Windows join it under
+  `RefinedNavigation`).
+- **No stacked tab rows.** At most one horizontal filter or sub-view strip
+  per pane. Reuse the shared underline rail
+  (`controls::rail::underline_rail`: `28 pt` height, `2 pt` `text_accent`
+  bottom bar, `16 pt` horizontal scroll fade, `role="tablist"`) directly
+  beneath search or the pane header for fixed category/kind sets that stay
+  scannable at once, always including `All`. Show per-tab counts only when
+  volume matters (`History` kinds); omit counts on static category rails
+  (`Labs`). Keep orthogonal boolean filters (`Show enabled`) as a separate
+  toggle button in the header beside search (keeping its own count) rather
+  than a competing rail tab; in `Labs`, hide the category rail while
+  `Show enabled` is active (showing all enabled labs grouped by category and
+  restoring the selected category when toggled off). Reserve dropdowns and
+  menus for unbounded sets (such as user-created tags).
+- **Segmented controls stay local.** Reserve `SegmentedControl` for `2–5`
+  mutually exclusive inline setting values (e.g. `System | Light mode | Dark
+  mode`) and same-item lenses (`Cleaned | Raw`). Use
+  `SegmentedLook::recessed` (single-border recessed track + lifted pill, no
+  concentric double ring, never an active pill darker than its track).
+  Always supply an AccessKit `label` and build via `Paint::window_with`.
+- **Search stays uniform.** One filled search field
+  (`controls::search::FilledSearch`: `30 pt`, `r: 8`, borderless surface
+  fill, focus border, clear button when non-empty).
+- **Consistent rails and anchored split borders.** Pane title, underline
+  rail, section headings, card outer edges, `list_detail`, and `lists::split`
+  align to `page_edge` (`20 pt`). Non-empty split panes (`list_detail::body`
+  in `Normal`/`Compact` and `lists::split`) open with a full-width
+  `border_weak` top hairline (`split-top-rule`) so the vertical divider ends
+  in a crisp T-junction; omit that rule on empty states and settings views.
+- **Honest empty states.** When a list is empty because of an active filter
+  or search, name the active filter/search and offer a `Clear filters`
+  button.
 
 ## Spatial scale (4 pt base)
 
 Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 6,
 8, 10, 12, 16, 24, 32, 48**. Use 6 and 10 pt for intermediate gaps and padding.
 Reserve 14 pt for derived concentric capsule values and kit controls.
-The page has two edges on each side:
-the pane title, toolbar actions, cards and fields sit 16 pt into the
-panel. Section headings, row icons and controls sit 32 pt in. A heading
-with an action uses that same inset at both ends. A fold button or chip
-extends past its label so the words stay aligned even on hover. A sheet
-keeps its title, headings and footer on the 32 pt line too. A split list
-uses the search icon's inset (10) for the text inside its selection.
+The pane has one edge on each side: the pane title, section headings, cards,
+fields, and toolbar actions all sit `page_edge` (`20 pt`) in, with
+`heading_inset = 0` so headings stay flush with their cards. A heading with
+an action uses that same inset at both ends. A fold button or chip extends
+past its label so the words stay aligned even on hover. A sheet keeps its
+title, headings and footer on the 32 pt line too. A split list uses the
+search icon's inset (10) for the text inside its selection.
 
 | Token | Value | Use |
 |---|---:|---|
-| `METRICS.gutter` | 32 | Section headings, row marks and controls; modal titles and footers |
-| `METRICS.row_px` / `edge()` | 16 / 16 | Row inset inside cards; the page's edge = `gutter - row_px`: pane title, header actions, cards, fields |
-| `METRICS.section_gap` | 24 | Between sections on a page |
-| `METRICS.label_gap` | 8 | Section label to its card |
-| `METRICS.sidebar_w` / `nav_h` | 200 / 32 | Sidebar width and navigation item height |
-| `METRICS.header_h` | 56 | Pane header height |
+| `page_edge` / `heading_inset` | 20 / 0 | Pane title, headings, cards, fields, and toolbar actions share one edge; headings stay flush with cards |
+| `METRICS.gutter` | 32 | `page_edge + row_px`; modal titles and footers |
+| `METRICS.row_px` / `edge()` | 16 | Row inset inside cards and the legacy page edge |
+| `section_gap` (`METRICS.section_gap + 4`) | 28 | Between sections on a page |
+| `label_gap` | 12 | Section label to its card |
+| `sidebar_v2::{WIDTH, ITEM_H}` | 220 / 36 | Sidebar width and navigation item height (radius 12, edge 10, inset 6) |
+| `pane_header` (`METRICS.header_h - 8`) | 48 | Pane header height, `pt: 8` |
 | `METRICS.row_h_compact` | 28 | Menu row |
 | `METRICS.row_h` | 44 | Minimum for a one-line setting |
 | `METRICS.row_h_described` | 60 | Minimum for a title and description or an agent prompt |
@@ -183,7 +230,8 @@ the inner shape is free and takes its component's own token.
 | Small button, value button | 4 | `radius.sm` | |
 | Selected segment | 4 | `radius.sm` | Track `md` (6) − 2 pt groove on every edge |
 | Prompt hover and search result | 4 | `radius.sm` | Card or popover `lg` (8) − 4 pt inset |
-| Sidebar item, push button, select, text field, list row fill, error panel | 6 | `radius.md` | |
+| Push button, select, text field, list row fill, error panel | 6 | `radius.md` | |
+| Sidebar item, sidebar Search field | 12 | `sidebar_v2::RADIUS` | Past the theme's largest (10), matching the design |
 | Card, detail card, window content panel, empty-state badge | 8 | `radius.lg` | Sits 16 inside the panel: free |
 | Modal, picker | 10 | `radius.xl` | Cards sit 16 inside: free, stay 8 |
 | Capsule shell (island, banner, panel, list, popover, toolbar, the recording pill at rest and open) | 14 | `CAPSULE.radius` | One silhouette: a capsule that opens changes its size, never its corners |
@@ -201,17 +249,18 @@ the title wraps.
 
 ## Typography by role
 
-Six sizes: 22 (headline), 18 (display), 14, 13, 12, 11. Never place two styles of the same
+Seven sizes: 22 (headline), 18 (display), 15 (pane title), 14, 13, 12, 11. Never place two styles of the same
 size beside each other to make hierarchy; step size (13 over 12) or colour.
 Use `p.tabular(...)` (`'tnum' 1`) on any number that changes in place or
 stacks in a column; reserve `ty.mono` for code, paths, and commands only.
 
 | Role | Helper / Token | Colour |
 |---|---|---|
-| Section heading | `p.section_label()` (14/500, same 20 pt line as a row title) | `text_muted` |
+| Section heading | `p.section_label()` (`ty.ui_medium.lh(16)`, 13/530/16) | `text_muted` |
 | Kind detail title | `p.title()` (`ty.body_medium`, 14/500/21) | `text_base` |
 | Document title leading its own full-width column (meeting name) | `ld::card_heading` (`HEADLINE`, 22/600/28, tracking −0.3) | `text_base` |
-| Pane, setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; tracking −0.3 for pane titles, `p.tabular` for stats) | `text_base` |
+| Pane title | `VIEW_TITLE` (15/610/20) | `text_base` |
+| Setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; `p.tabular` for stats) | `text_base` |
 | Document body: transcript, summary | `p.k.ty.body` (14/400/21) | `text_base` |
 | Row value | `p.label()` (`ty.ui_medium` lh 16) | `text_base` |
 | Heading inside a detail, capsule title/primary row, button | `p.strong()` (`ty.ui_medium`, 13/530/20) | `text_base` |
@@ -341,7 +390,6 @@ Click the target and pick any of these gaps or a card edge.
 For example, pick the space between General and Shortcut. Picking the
 heading itself opens **Section headings** for its type, color and inset.
 
-Try Recordings / Settings in `meetings-settings` for Segmented controls.
 In `mac-voice-filter`, pick an effect tile, the waveform or the Example /
 Your voice switch. Open Adjust effect before picking a slider. These controls
 change the layout while leaving the audio settings alone.

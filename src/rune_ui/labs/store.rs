@@ -6,6 +6,8 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::super::Ui;
+use super::super::controls::rail::{RailItem, RailSpec, underline_rail};
+use super::super::controls::search::FilledSearch;
 use super::super::controls::{self, DESCRIPTION, METRICS, Paint, PushSize, segmented_tx};
 use super::super::list_detail::{FOLDED, UNFOLDED};
 use super::super::lists::{Tone, tone_tag};
@@ -27,6 +29,22 @@ pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
     } else {
         SEARCH_WIDTH
     };
+    if p.refined {
+        return FilledSearch::new(
+            "labs-search",
+            &ui.lab_store.search,
+            tr("Search labs"),
+            |ui| &mut ui.lab_store.search,
+        )
+        .width(Some(width))
+        .min_w(72.0)
+        .on_clear(|ui: &mut Ui, tx: &mut Tx| {
+            tx.settle();
+            ui.lab_store.search.clear();
+            ui.lab_store.search.focused = true;
+        })
+        .build(p);
+    }
     let mut field = TextInput::new(&ui.lab_store.search)
         .placeholder(tr("Search labs"))
         .width(Some(width))
@@ -71,7 +89,18 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
     let mut content = controls::page(p, "content");
-    let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
+    let only_on = if p.refined {
+        store.enabled_only
+    } else {
+        store.tab == Tab::On
+    };
+    let active_group = if p.refined && only_on {
+        None
+    } else {
+        store.group
+    };
+    let searching = !query.is_empty();
+    let browsing = !only_on && active_group.is_none() && !searching;
     // A featured lab only appears once.
     let mut featured_labs = Vec::new();
     if browsing {
@@ -80,44 +109,53 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         featured.truncate(2);
         featured_labs = featured.iter().map(|row| row.lab).collect();
         if !featured.is_empty() {
+            let title = heading(p, "new-heading", tr("New in Labs"));
+            let title = if p.refined {
+                title.py(4.0)
+            } else {
+                title.mx(METRICS.row_px)
+            };
             content = content.child(
-                section("new")
-                    .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
-                    .child(controls::card(
-                        p,
-                        "featured",
-                        featured
-                            .into_iter()
-                            .map(|row| lab_row(ui, p, row, true, true, layer))
-                            .collect(),
-                    )),
+                section("new").child(title).child(controls::card(
+                    p,
+                    "featured",
+                    featured
+                        .into_iter()
+                        .map(|row| lab_row(ui, p, row, true, true, layer))
+                        .collect(),
+                )),
             );
         }
     }
     let matching: Vec<&Row> = rows
         .iter()
-        .filter(|row| store.tab == Tab::Discover || row.on)
-        .filter(|row| store.group.is_none_or(|group| row.group == group))
+        .filter(|row| !only_on || row.on)
+        .filter(|row| active_group.is_none_or(|group| row.group == group))
         .filter(|row| matches(row, query, fold, ui.platform.caps.recording_options))
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
-        let empty = if store.tab == Tab::On && query.is_empty() {
-            tr("Nothing turned on yet")
+        if p.refined {
+            content =
+                content.children(refined_empty(p, only_on, active_group.is_some(), searching));
         } else {
-            tr("No labs match")
-        };
-        content = content.child(
-            col().key("empty").py(48.0).center().child(
-                text(empty)
-                    .key("empty-copy")
-                    .font(p.k.ty.ui)
-                    .color(p.muted()),
-            ),
-        );
+            let empty = if store.tab == Tab::On && !searching {
+                tr("Nothing turned on yet")
+            } else {
+                tr("No labs match")
+            };
+            content = content.child(
+                col().key("empty").py(48.0).center().child(
+                    text(empty)
+                        .key("empty-copy")
+                        .font(p.k.ty.ui)
+                        .color(p.muted()),
+                ),
+            );
+        }
     } else {
         // A search or chip shows every match, whatever its group's fold.
-        let filtering = !query.is_empty() || store.group.is_some();
+        let filtering = searching || active_group.is_some();
         for group in Group::ALL {
             let members: Vec<&Row> = matching
                 .iter()
@@ -141,25 +179,68 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         }
     }
     content = content.child(footer(p));
-    col()
-        .key("labs-store")
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .child(chips(
+    let (bar, body) = if p.refined {
+        let bar = (!store.enabled_only).then(|| category_rail(ui, p, &rows));
+        let body = if store.enabled_only {
+            super::super::settings_body(p, "scroll", content)
+        } else {
+            super::super::scroll_body(p.k, "scroll", content)
+        };
+        (bar, body)
+    } else {
+        let bar = Some(chips(
             ui,
             p,
             &rows,
             cx.layout_with("labs-store/chips", |r| r[2])
                 .unwrap_or_default(),
             layer,
-        ))
-        .child(super::super::faded_body(
-            p.k,
-            "scroll",
-            content,
-            super::super::SHEET_FADE,
-        ))
+        ));
+        let body = super::super::faded_body(p.k, "scroll", content, super::super::SHEET_FADE);
+        (bar, body)
+    };
+    col()
+        .key("labs-store")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .children(bar)
+        .child(body)
+}
+
+fn refined_empty(p: Paint, enabled_only: bool, has_group: bool, searching: bool) -> Option<El> {
+    let message = match (enabled_only, has_group, searching) {
+        (true, _, false) => tr("No labs are enabled yet."),
+        (true, _, true) => tr("No enabled labs match this search."),
+        (false, true, true) => tr("No labs match these filters."),
+        (false, true, false) => tr("No labs in this category."),
+        (false, false, true) => tr("No labs match this search."),
+        (false, false, false) => return None,
+    };
+    let clear = Button::new(tr("Clear filters"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(|ui: &mut Ui, tx: &mut Tx| {
+            tx.settle();
+            ui.lab_store.enabled_only = false;
+            ui.lab_store.group = None;
+            ui.lab_store.search.clear();
+        })
+        .build_push(p.k)
+        .key("labs-clear-filters");
+    Some(
+        col()
+            .key("empty")
+            .py(48.0)
+            .gap(12.0)
+            .center()
+            .child(
+                text(message)
+                    .key("empty-copy")
+                    .font(p.k.ty.ui)
+                    .color(p.muted()),
+            )
+            .child(clear),
+    )
 }
 
 fn search_fold() -> rune_kit::search::Fold {
@@ -207,11 +288,12 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .center_y()
         .child(heading(p, "label", name).a11y_hidden());
     if filtering {
-        return header
-            .role("heading")
-            .level(2)
-            .label(name)
-            .mx(METRICS.row_px);
+        let header = header.role("heading").level(2).label(name);
+        return if p.refined {
+            header.py(4.0)
+        } else {
+            header.mx(METRICS.row_px)
+        };
     }
     header = header
         .child(
@@ -229,6 +311,15 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .hover(c.hover)
         .press(c.pressed)
         .on_press(move |ui: &mut Ui| group::fold(ui, group));
+    if p.refined {
+        // Bleed only the hover fill into the page edge so the label sits flush
+        // with plain headings, and share their vertical padding.
+        return row()
+            .key(format!("group-{}-slot", group.id()))
+            .role("none")
+            .ml(-CHIP_PX)
+            .child(header.px(CHIP_PX).py(4.0));
+    }
     // As wide as its words, with the hover fill just past them; the fill's
     // overhang takes no room, so the label sits where a plain heading does.
     row()
@@ -237,6 +328,64 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .my(-4.0)
         .ml(METRICS.row_px - CHIP_PX)
         .child(header.px(CHIP_PX).py(4.0))
+}
+
+fn category_rail(ui: &Ui, p: Paint, rows: &[Row]) -> El {
+    let selected = ui.lab_store.group;
+    let mut tabs = vec![None];
+    for group in Group::ALL {
+        if rows.iter().any(|row| row.group == group) || selected == Some(group) {
+            tabs.push(Some(group));
+        }
+    }
+    let items: Vec<RailItem<'_>> = tabs
+        .iter()
+        .map(|&choice| {
+            let (key, label) = match choice {
+                None => ("labs-tab-all", tr("All")),
+                Some(group) => (group_tab_key(group), group::name(group)),
+            };
+            RailItem {
+                key,
+                label,
+                count: None,
+                selected: selected == choice,
+                a11y_label: label.to_owned(),
+            }
+        })
+        .collect();
+    let spec = RailSpec {
+        outer_key: "labs-rail",
+        scroll_key: "labs-rail-scroll",
+        list_key: "labs-tabs",
+        a11y_label: tr("Category"),
+        gap: 14.0,
+        items: &items,
+    };
+    col()
+        .key("labs-rail-wrap")
+        .w_full()
+        .min_w(0.0)
+        .px(controls::page_edge(p))
+        .pt(8.0)
+        .child(underline_rail(p, spec, move |ui, index, tx| {
+            if let Some(&picked) = tabs.get(index) {
+                tx.settle();
+                ui.lab_store.group = picked;
+            }
+        }))
+}
+
+fn group_tab_key(group: Group) -> &'static str {
+    match group {
+        Group::Dictation => "labs-tab-dictation",
+        Group::Output => "labs-tab-output",
+        Group::History => "labs-tab-history",
+        Group::Meetings => "labs-tab-meetings",
+        Group::Annotate => "labs-tab-annotate",
+        Group::Shortcuts => "labs-tab-shortcuts",
+        Group::Models => "labs-tab-models",
+    }
 }
 
 const CHIP_PX: f32 = 8.0;

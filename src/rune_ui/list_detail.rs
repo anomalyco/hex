@@ -25,14 +25,8 @@ const RAIL_LIST_FADE: (f32, f32) = (10.0, LIST_FADE.1);
 /// 2 pt in from the scrolling body's right edge.
 const PANE_THUMB: f32 = 4.0;
 const PANE_THUMB_HOVER: f32 = 6.0;
-/// The list column's inset on both sides, so row fills sit as far from the
-/// divider as from the panel's edge, under the title.
-const LIST_X: f32 = HANG;
 /// The detail's inset from the divider.
 const DETAIL_X: f32 = METRICS.detail_pad;
-/// The detail's inset from the panel's right edge: the page's edge, so its
-/// last action ends where the header's does.
-const DETAIL_END: f32 = HANG;
 /// Gap below the view title, shared by settings, lists and their details.
 pub(super) const TITLE_GAP: f32 = 10.0;
 /// Standard body inset for scroll fades and controls outside the title gap.
@@ -88,20 +82,24 @@ fn split_mode(p: Paint) -> SplitMode {
     }
 }
 
-/// The pane's body, a full-bleed split under the pane header's rule:
-/// `list` (a [`list_column`]), a hairline divider, and the detail filling
-/// the panel to its right and bottom edges. Stacks vertically when a zoomed
-/// viewport is too narrow for two side-by-side columns.
+/// The pane's body, a full-bleed split under the pane header: `list` (a
+/// [`list_column`]), a hairline divider, and the detail filling the panel
+/// to its right and bottom edges. Stacks vertically when a zoomed viewport
+/// is too narrow for two side-by-side columns. Under refined navigation the
+/// side-by-side split draws its own full-width `split-top-rule` so the
+/// vertical divider meets it cleanly, while empty states stay borderless.
 pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
+    let edge = super::controls::page_or_hang(p);
     let inset = tune!(p, detail_pad, DETAIL_X);
     let mode = split_mode(p);
+    let draw_top_rule = p.refined && !matches!(&mode, SplitMode::Stacked { .. });
     let detail_card = col()
         .key("detail-card")
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .pl(inset)
-        .pr(DETAIL_END)
+        .pr(edge)
         .pt(tune!(p, title_gap, TITLE_GAP))
         .clip_soft(0.0)
         .child(detail);
@@ -113,7 +111,7 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
             .min_h(0.0)
             .child(list)
             .child(hairline(p, "split-rule").w(p.hair).h_full())
-            .child(detail_card.min_w(inset + METRICS.reading_w + DETAIL_END)),
+            .child(detail_card.min_w(inset + METRICS.reading_w + edge)),
         SplitMode::Compact { .. } => row()
             .key("split")
             .grow(1.0)
@@ -131,7 +129,19 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
             .child(hairline(p, "split-rule").w_full().h(p.hair))
             .child(detail_card.w_full().min_w(0.0)),
     };
-    col().key(key).grow(1.0).shrink().min_h(0.0).child(split)
+    let pane = col().key(key).grow(1.0).shrink().min_h(0.0);
+    if draw_top_rule {
+        pane.child(
+            el().key("split-top-rule")
+                .w_full()
+                .h(p.hair)
+                .fill(p.k.c.border_weak)
+                .a11y_hidden(),
+        )
+        .child(split)
+    } else {
+        pane.child(split)
+    }
 }
 
 fn hairline(p: Paint, key: &str) -> El {
@@ -178,11 +188,12 @@ pub(super) fn list_column_with_rail(
     } else {
         LIST_FADE
     };
+    let edge = super::controls::page_or_hang(p);
     column
         .child(
             col()
                 .key("search-row")
-                .px(LIST_X)
+                .px(edge)
                 .pt(tune!(p, title_gap, TITLE_GAP))
                 .child(search),
         )
@@ -191,14 +202,14 @@ pub(super) fn list_column_with_rail(
                 .key("filter-rail")
                 .w_full()
                 .min_w(0.0)
-                .px(LIST_X)
+                .px(edge)
                 .pt(RAIL_TOP)
                 .child(rail)
         }))
         .child(super::faded_body(
             p.k,
             scroll_key,
-            super::lists::source_list(list).px(LIST_X),
+            super::lists::source_list(list).px(edge),
             fades,
         ))
 }
@@ -550,15 +561,16 @@ pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom:
     // The viewport spans the detail's whole width, so its bar runs down the
     // panel's right edge; the content keeps the detail's inset.
     let inset = tune!(p, detail_pad, DETAIL_X);
+    let edge = super::controls::page_or_hang(p);
     faded_body_sticky(
         p.k,
         key,
-        content.pl(inset).pr(DETAIL_END),
+        content.pl(inset).pr(edge),
         LIST_FADE,
         stick_bottom,
     )
     .ml(-inset)
-    .mr(-DETAIL_END)
+    .mr(-edge)
 }
 
 /// Default top and bottom fades for scrolling bodies.
