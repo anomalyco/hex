@@ -17,7 +17,9 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
     let p = glass::paint(cx.system_dark(), cx.env().scale);
-    let capsule = capsule(p, s, cx);
+    // Ahead of the search field once a click focused it, so its keys take
+    // the same path as the tap's (Linux Wayland; elsewhere never called).
+    let capsule = capsule(p, s, cx).on_key_preview(super::surface_keys::on_key);
     if s.backdrop {
         return el()
             .size(PANEL_W, PANEL_H)
