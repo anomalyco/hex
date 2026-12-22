@@ -2,12 +2,12 @@
 //! separator and its thousands separator.
 
 use super::{
-    FRENCH_COLUMN, HUNGARIAN_COLUMN, PORTUGUESE_COLUMN, RUSSIAN_COLUMN, TURKISH_COLUMN,
-    column_for_code, current,
+    FRENCH_COLUMN, HUNGARIAN_COLUMN, ITALIAN_COLUMN, PORTUGUESE_COLUMN, RUSSIAN_COLUMN,
+    TURKISH_COLUMN, column_for_code, current,
 };
 
 /// Whether the active language writes a decimal fraction with a comma:
-/// German, Spanish, French, Hungarian, Polish, Portuguese, Russian,
+/// German, Spanish, French, Hungarian, Italian, Polish, Portuguese, Russian,
 /// Turkish, and Ukrainian.
 pub(crate) fn decimal_comma() -> bool {
     let column = current();
@@ -20,10 +20,11 @@ pub(crate) fn decimal_comma() -> bool {
         || column == PORTUGUESE_COLUMN
         || column == RUSSIAN_COLUMN
         || column == TURKISH_COLUMN
+        || column == ITALIAN_COLUMN
 }
 
 /// A count with its thousands grouped for the active language: `1,284` in
-/// English and Chinese or Japanese, `1.284` in German, Spanish,
+/// English and Chinese or Japanese, `1.284` in German, Spanish, Italian,
 /// Portuguese, and Turkish, and `1 284` with a narrow no-break space in French,
 /// Hungarian, Polish, Russian, and Ukrainian.
 pub(crate) fn grouped(value: u64) -> String {
@@ -45,6 +46,7 @@ fn thousands_separator() -> &'static str {
         || column == column_for_code("es")
         || column == PORTUGUESE_COLUMN
         || column == TURKISH_COLUMN
+        || column == ITALIAN_COLUMN
     {
         "."
     } else if column == column_for_code("pl")
@@ -82,6 +84,7 @@ mod tests {
             ("pl", true),
             ("pt", true),
             ("tr", true),
+            ("it", true),
             ("ru", true),
             ("uk", true),
             ("en", false),
@@ -104,6 +107,7 @@ mod tests {
             ("es", "1.284"),
             ("pt", "1.284"),
             ("tr", "1.284"),
+            ("it", "1.284"),
             ("fr", "1\u{202f}284"),
             ("hu", "1\u{202f}284"),
             ("pl", "1\u{202f}284"),
