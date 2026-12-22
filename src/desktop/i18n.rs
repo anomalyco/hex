@@ -1188,22 +1188,19 @@ mod tests {
         }
     }
 
-    /// Screenshot OCR looks up each result message through Message::key,
+    /// Screenshot OCR looks up each result message through Message::render,
     /// which is not a literal at the call.
     #[test]
     fn every_ocr_message_has_every_language() {
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
         for english in [
             "Reading text…",
-            "Copied",
+            "Text copied",
             "No text found",
-            "Couldn't capture the selection. Try again.",
             "Couldn't read text. Try again.",
-            "Reading text took too long. Try again.",
-            "Clipboard changed. Copy text again to copy the recognized text.",
-            "Couldn't copy text. Try again.",
-            "Text recognition is busy. Try again.",
-            "Text copy cancelled.",
+            "Text not copied. Press {} to copy it.",
+            "Text not copied. Use {} in the menu bar.",
+            "Copy text (OCR)",
         ] {
             assert_every_language(&table, english);
         }

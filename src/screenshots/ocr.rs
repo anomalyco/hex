@@ -35,56 +35,53 @@ const CONFIG: Config = Config {
 
 static RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| Arc::new(Runtime::new(CONFIG)));
 
-/// One-line notices; a current request always ends in one, unless superseded.
+/// One-line notices; a current request ends in one, except when superseded,
+/// refused while busy, or stopped because the Lab turned off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Message {
     Reading,
     Copied,
     NoText,
-    CaptureUnavailable,
-    RecognitionFailed,
-    TimedOut,
-    ClipboardChanged,
-    CopyFailed,
-    Busy,
-    Cancelled,
+    ReadFailed,
+    NotCopied,
 }
 
 impl Message {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Reading => "Reading text…",
-            Self::Copied => "Copied",
-            Self::NoText => "No text found",
-            Self::CaptureUnavailable => "Couldn't capture the selection. Try again.",
-            Self::RecognitionFailed => "Couldn't read text. Try again.",
-            Self::TimedOut => "Reading text took too long. Try again.",
-            Self::ClipboardChanged => {
-                "Clipboard changed. Copy text again to copy the recognized text."
-            }
-            Self::CopyFailed => "Couldn't copy text. Try again.",
-            Self::Busy => "Text recognition is busy. Try again.",
-            Self::Cancelled => "Text copy cancelled.",
-        }
-    }
-
     const fn duration(self) -> Duration {
         match self {
             Self::Reading | Self::Copied | Self::NoText => Duration::from_secs(2),
-            Self::CaptureUnavailable
-            | Self::RecognitionFailed
-            | Self::TimedOut
-            | Self::ClipboardChanged
-            | Self::CopyFailed
-            | Self::Busy
-            | Self::Cancelled => Duration::from_secs(4),
+            Self::ReadFailed => Duration::from_secs(4),
+            Self::NotCopied => Duration::from_secs(6),
+        }
+    }
+
+    fn render(self, shortcut: Option<&str>) -> String {
+        match self {
+            Self::Reading => crate::desktop::i18n::tr("Reading text…").to_owned(),
+            Self::Copied => crate::desktop::i18n::tr("Text copied").to_owned(),
+            Self::NoText => crate::desktop::i18n::tr("No text found").to_owned(),
+            Self::ReadFailed => {
+                crate::desktop::i18n::tr("Couldn't read text. Try again.").to_owned()
+            }
+            Self::NotCopied => match shortcut.filter(|keys| !keys.is_empty()) {
+                Some(keys) => {
+                    crate::desktop::i18n::tr_fill("Text not copied. Press {} to copy it.", keys)
+                }
+                None => {
+                    let item = crate::desktop::i18n::menu_label(
+                        "Copy Text (OCR)",
+                        crate::desktop::i18n::tr("Copy text (OCR)"),
+                    );
+                    crate::desktop::i18n::tr_fill("Text not copied. Use {} in the menu bar.", &item)
+                }
+            },
         }
     }
 }
 
 fn show(message: Message) {
     crate::rune_ui::live_text::show_notice(
-        crate::desktop::i18n::tr(message.key()).to_owned(),
+        message.render(crate::app_settings::screenshot_text_hotkey_label().as_deref()),
         message.duration(),
     );
 }
@@ -348,12 +345,12 @@ enum JobFailure {
 impl JobFailure {
     const fn report(self) -> (Outcome, Message) {
         match self {
-            Self::Capture => (Outcome::CaptureUnavailable, Message::CaptureUnavailable),
-            Self::Encode => (Outcome::EncodeFailed, Message::CopyFailed),
-            Self::Stopped => (Outcome::WorkerStopped, Message::CopyFailed),
-            Self::Recognition(VisionError::TimedOut) => (Outcome::TimedOut, Message::TimedOut),
+            Self::Capture => (Outcome::CaptureUnavailable, Message::ReadFailed),
+            Self::Encode => (Outcome::EncodeFailed, Message::ReadFailed),
+            Self::Stopped => (Outcome::WorkerStopped, Message::ReadFailed),
+            Self::Recognition(VisionError::TimedOut) => (Outcome::TimedOut, Message::ReadFailed),
             Self::Recognition(VisionError::Vision) => {
-                (Outcome::RecognitionFailed, Message::RecognitionFailed)
+                (Outcome::RecognitionFailed, Message::ReadFailed)
             }
         }
     }
@@ -485,18 +482,19 @@ impl Runtime {
         &self,
         id: u64,
         ctx: &JobContext<'_>,
-        terminal: Option<(Outcome, Message)>,
+        terminal: Option<(Outcome, Option<Message>)>,
     ) -> Option<Outcome> {
         let _commit = lock_commit(self);
         if !self.is_current(id) {
             return Some(Outcome::Superseded);
         }
         if !(ctx.lab_on)() {
-            (ctx.notify)(Message::Cancelled);
             return Some(Outcome::LabDisabled);
         }
         let (outcome, message) = terminal?;
-        (ctx.notify)(message);
+        if let Some(message) = message {
+            (ctx.notify)(message);
+        }
         Some(outcome)
     }
 
@@ -505,7 +503,7 @@ impl Runtime {
         id: u64,
         started: Instant,
         ctx: &JobContext<'_>,
-        terminal: (Outcome, Message),
+        terminal: (Outcome, Option<Message>),
     ) -> Outcome {
         let outcome = self.early(id, ctx, Some(terminal)).unwrap_or(terminal.0);
         log_terminal(outcome, started, None);
@@ -538,7 +536,6 @@ impl Runtime {
             if !self.is_current(id) {
                 Outcome::Superseded
             } else if !(ctx.lab_on)() {
-                (ctx.notify)(Message::Cancelled);
                 Outcome::LabDisabled
             } else {
                 match &job.result {
@@ -560,13 +557,13 @@ impl Runtime {
                         WriteResult::Conflict => {
                             self.recovery
                                 .store(id, text, Instant::now(), self.config.recovery_ttl);
-                            (ctx.notify)(Message::ClipboardChanged);
+                            (ctx.notify)(Message::NotCopied);
                             Outcome::ClipboardConflict
                         }
                         WriteResult::Failed => {
                             self.recovery
                                 .store(id, text, Instant::now(), self.config.recovery_ttl);
-                            (ctx.notify)(Message::CopyFailed);
+                            (ctx.notify)(Message::NotCopied);
                             Outcome::WriteFailed
                         }
                     },
@@ -592,7 +589,7 @@ impl Runtime {
             notify(Message::Copied);
             RecoveryResult::Copied
         } else {
-            notify(Message::CopyFailed);
+            notify(Message::NotCopied);
             RecoveryResult::Failed
         };
         let result_name = if result == RecoveryResult::Copied {
@@ -637,7 +634,7 @@ impl Runtime {
                 id,
                 started,
                 ctx,
-                (Outcome::SpawnFailed, Message::CopyFailed),
+                (Outcome::SpawnFailed, Some(Message::ReadFailed)),
             );
         }
         let mut next_progress = started + self.config.progress_after;
@@ -647,7 +644,12 @@ impl Runtime {
             }
             let now = Instant::now();
             if now >= deadline {
-                return self.finish_early(id, started, ctx, (Outcome::TimedOut, Message::TimedOut));
+                return self.finish_early(
+                    id,
+                    started,
+                    ctx,
+                    (Outcome::TimedOut, Some(Message::ReadFailed)),
+                );
             }
             let wake = deadline.min(next_progress);
             match receive.recv_timeout(wake.saturating_duration_since(now)) {
@@ -729,7 +731,9 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
                 notify: &notify_ptr,
                 lab_on: &lab_ptr,
             };
-            runtime.finish_early(id, started, &ctx, (Outcome::Busy, Message::Busy));
+            if runtime.finish_early(id, started, &ctx, (Outcome::Busy, None)) == Outcome::Busy {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return;
         }
     };
@@ -764,7 +768,7 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
             id,
             started,
             &ctx,
-            (Outcome::SpawnFailed, Message::CopyFailed),
+            (Outcome::SpawnFailed, Some(Message::ReadFailed)),
         );
     }
 }
@@ -967,7 +971,7 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::ClipboardConflict);
         assert_eq!(board.text(), "newer");
-        assert_eq!(last_notice(&log), Some(Message::ClipboardChanged));
+        assert_eq!(last_notice(&log), Some(Message::NotCopied));
         assert!(runtime.recovery.entry_present());
         assert_eq!(runtime.recover(&*board, &notify), RecoveryResult::Copied);
         assert_eq!(board.text(), "recognized text");
@@ -1006,7 +1010,7 @@ mod tests {
         assert_eq!(outcome, Outcome::RecognitionFailed);
         assert_eq!(board.text(), "keep");
         assert_eq!(board.count(), 1);
-        assert_eq!(last_notice(&log), Some(Message::RecognitionFailed));
+        assert_eq!(last_notice(&log), Some(Message::ReadFailed));
     }
 
     #[test]
@@ -1030,7 +1034,7 @@ mod tests {
         assert_eq!(board.text(), "keep");
         assert_eq!(board.count(), 1);
         assert!(log.lock().unwrap().contains(&Message::Reading));
-        assert_eq!(last_notice(&log), Some(Message::TimedOut));
+        assert_eq!(last_notice(&log), Some(Message::ReadFailed));
     }
 
     #[test]
@@ -1044,7 +1048,7 @@ mod tests {
         assert_eq!(outcome, Outcome::WriteFailed);
         assert_eq!(board.text(), "keep");
         assert_eq!(board.count(), 1);
-        assert_eq!(last_notice(&log), Some(Message::CopyFailed));
+        assert_eq!(last_notice(&log), Some(Message::NotCopied));
         board.set_write_failure(false);
         assert_eq!(runtime.recover(&board, &notify), RecoveryResult::Copied);
         assert_eq!(board.text(), "recognized");
@@ -1073,7 +1077,7 @@ mod tests {
         assert_eq!(outcome, Outcome::CaptureUnavailable);
         assert!(!recognized.load(Ordering::Acquire));
         assert_eq!(board.text(), "keep");
-        assert_eq!(last_notice(&log), Some(Message::CaptureUnavailable));
+        assert_eq!(last_notice(&log), Some(Message::ReadFailed));
     }
 
     #[test]
@@ -1101,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn lab_turning_off_cancels_with_a_terminal_notice() {
+    fn lab_turning_off_cancels_silently() {
         let runtime = Arc::new(Runtime::new(config()));
         let board = FakeClipboard::new("keep");
         let (log, notify) = recorder();
@@ -1123,7 +1127,7 @@ mod tests {
             },
         );
         assert_eq!(outcome, Outcome::LabDisabled);
-        assert_eq!(last_notice(&log), Some(Message::Cancelled));
+        assert!(log.lock().unwrap().is_empty());
         assert_eq!(board.text(), "keep");
     }
 
@@ -1140,10 +1144,9 @@ mod tests {
             Begin::Started(_) => panic!("third worker must be refused"),
         };
         let ctx = context(&board, &notify, &lab_on);
-        let outcome =
-            runtime.finish_early(id, Instant::now(), &ctx, (Outcome::Busy, Message::Busy));
+        let outcome = runtime.finish_early(id, Instant::now(), &ctx, (Outcome::Busy, None));
         assert_eq!(outcome, Outcome::Busy);
-        assert_eq!(last_notice(&log), Some(Message::Busy));
+        assert!(log.lock().unwrap().is_empty());
         assert_eq!(board.text(), "keep");
         drop(first);
         drop(second);
@@ -1184,7 +1187,7 @@ mod tests {
         }
         assert_eq!(board.text(), "newer");
         assert_eq!(runtime.recover(&*board, &notify), RecoveryResult::None);
-        assert_eq!(last_notice(&log), Some(Message::ClipboardChanged));
+        assert_eq!(last_notice(&log), Some(Message::NotCopied));
     }
 
     #[test]
@@ -1218,5 +1221,39 @@ mod tests {
         );
         assert_eq!(board.text(), "second");
         assert_eq!(*log.lock().unwrap(), vec![Message::Copied, Message::Copied]);
+    }
+
+    #[test]
+    fn message_render_uses_shortcut_when_available() {
+        assert_eq!(Message::Copied.render(None), "Text copied");
+        assert_eq!(
+            Message::NotCopied.render(Some("⌃⌥⌘3")),
+            "Text not copied. Press ⌃⌥⌘3 to copy it."
+        );
+        assert_eq!(
+            Message::NotCopied.render(None),
+            "Text not copied. Use Copy Text (OCR) in the menu bar."
+        );
+        assert_eq!(
+            Message::NotCopied.render(Some("")),
+            "Text not copied. Use Copy Text (OCR) in the menu bar."
+        );
+    }
+
+    #[test]
+    fn not_copied_notice_lasts_longer() {
+        assert_eq!(Message::NotCopied.duration(), Duration::from_secs(6));
+    }
+
+    #[test]
+    fn encode_and_stopped_failures_use_read_failed_notice() {
+        assert_eq!(
+            JobFailure::Encode.report(),
+            (Outcome::EncodeFailed, Message::ReadFailed)
+        );
+        assert_eq!(
+            JobFailure::Stopped.report(),
+            (Outcome::WorkerStopped, Message::ReadFailed)
+        );
     }
 }
