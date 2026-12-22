@@ -49,6 +49,7 @@
     <string name="emoji_search_none">Keine Emojis</string>
     <string name="emoji_search_close">Suche schließen</string>
     <string name="keyboard_tool_paste">Einfügen</string>
+    <string name="keyboard_tool_copy">Kopieren</string>
     <string name="keyboard_tool_settings">Tastatureinstellungen</string>
     <string name="keyboard_tool_undo">Autokorrektur rückgängig machen</string>
     <string name="keyboard_tools_show">Tastaturwerkzeuge anzeigen</string>

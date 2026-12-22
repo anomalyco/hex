@@ -50,6 +50,7 @@
     <string name="emoji_search_none">Emoji yok</string>
     <string name="emoji_search_close">Aramayı kapat</string>
     <string name="keyboard_tool_paste">Yapıştır</string>
+    <string name="keyboard_tool_copy">Kopyala</string>
     <string name="keyboard_tool_settings">Klavye ayarları</string>
     <string name="keyboard_tool_undo">Otomatik düzeltmeyi geri al</string>
     <string name="keyboard_tools_show">Klavye araçlarını göster</string>

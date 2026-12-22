@@ -50,6 +50,7 @@
     <string name="emoji_search_none">没有表情符号</string>
     <string name="emoji_search_close">关闭搜索</string>
     <string name="keyboard_tool_paste">粘贴</string>
+    <string name="keyboard_tool_copy">复制</string>
     <string name="keyboard_tool_settings">键盘设置</string>
     <string name="keyboard_tool_undo">撤销自动更正</string>
     <string name="keyboard_tools_show">显示键盘工具</string>

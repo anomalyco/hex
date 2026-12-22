@@ -49,6 +49,7 @@
     <string name="emoji_search_none">Нет эмодзи</string>
     <string name="emoji_search_close">Закрыть поиск</string>
     <string name="keyboard_tool_paste">Вставить</string>
+    <string name="keyboard_tool_copy">Копировать</string>
     <string name="keyboard_tool_settings">Настройки клавиатуры</string>
     <string name="keyboard_tool_undo">Отменить автозамену</string>
     <string name="keyboard_tools_show">Показать инструменты клавиатуры</string>
