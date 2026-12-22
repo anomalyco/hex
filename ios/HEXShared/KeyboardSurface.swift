@@ -1206,7 +1206,7 @@ struct KeyboardSurfaceView: View {
                 .allowsHitTesting(false)
             }
 
-            // Recording peer controls (`✕`, starting spinner, and `Done`), always mounted so enter/exit springs stay continuous.
+            // Recording peer controls (`✕` and `Done`), always mounted so enter/exit springs stay continuous.
             HStack(spacing: 8) {
                 Button {
                     model.onKeyFeedback?()
@@ -1232,42 +1232,27 @@ struct KeyboardSurfaceView: View {
 
                 Spacer(minLength: 0)
 
-                ZStack(alignment: .trailing) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(p.textMuted)
+                Button {
+                    model.onKeyFeedback?()
+                    model.onStopTap?()
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(p.textBase)
                         .frame(width: Self.doneWidth, height: Self.controlHeight)
-                        .background(p.controlSubtleFill, in: Capsule())
-                        .accessibilityLabel("Starting microphone")
-                        .hexControlReveal(
-                            showStarting,
-                            reduceMotion: reduceMotion,
-                            scale: 0.90,
-                            blur: 2.5,
-                            anchor: .trailing
-                        )
-
-                    Button {
-                        model.onKeyFeedback?()
-                        model.onStopTap?()
-                    } label: {
-                        Text("Done")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.textBase)
-                            .frame(width: Self.doneWidth, height: Self.controlHeight)
-                            .background(p.controlProminentFill, in: Capsule())
-                            .frame(minHeight: Self.wellHeight, alignment: .trailing)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hexControlReveal(
-                        showRecordingControls,
-                        reduceMotion: reduceMotion,
-                        scale: 0.90,
-                        blur: 2.5,
-                        anchor: .trailing
-                    )
+                        .background(p.controlProminentFill, in: Capsule())
+                        .frame(minHeight: Self.wellHeight, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityValue(showStarting ? Text("Starting microphone") : Text(verbatim: ""))
+                .hexControlReveal(
+                    showCancelControl,
+                    reduceMotion: reduceMotion,
+                    scale: 0.90,
+                    blur: 2.5,
+                    anchor: .trailing
+                )
             }
             .padding(.horizontal, Self.wellInset)
 
