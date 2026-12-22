@@ -2,6 +2,17 @@ use super::tests::shot;
 use super::*;
 use crate::app_settings::ScreenshotCorner::{self, *};
 
+fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    if node["key"].as_str() == Some(key) {
+        return Some(node);
+    }
+    node["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|child| a11y_node(child, key))
+}
+
 fn stack(corner: ScreenshotCorner) -> Cards {
     let mut s = Cards::still(vec![shot([80, 50]), shot([60, 40])], (960., 720.), None);
     s.layout.corner = corner;
@@ -515,20 +526,55 @@ fn keyboard_focus_exposes_the_correct_actions_without_hover() {
         for key in ["copy", "delete", "dismiss", "edit"] {
             assert!(rt.presented(&format!("card-1-{key}")).is_some(), "{key}");
         }
-        assert_eq!(rt.presented("card-1-pin").is_none(), movie);
+        assert_eq!(rt.presented("card-1-pin").is_some(), !movie);
+        assert_eq!(rt.presented("card-1-play").is_some(), movie);
         let (bar, _) = rt.presented("actions-1").unwrap();
         let (card, _) = rt.presented("card-1").unwrap();
         assert!(bar[0] >= card[0] && bar[0] + bar[2] <= card[0] + card[2]);
+        let corner_slot = [card[0] + card[2] - 46.0, card[1] + 2.0, 44.0, 44.0];
+        if movie {
+            let (play, _) = rt.presented("card-1-play").unwrap();
+            assert_eq!(play, corner_slot, "Play takes the screenshot Pin slot");
+            let tree = rt.accessibility_json();
+            let node = a11y_node(&tree, "card-1-play")
+                .unwrap_or_else(|| panic!("missing Play button in a11y tree: {tree}"));
+            assert_eq!(node["role"].as_str(), Some("button"));
+            assert_eq!(node["name"].as_str(), Some("Play"));
+        } else {
+            let (pin, _) = rt.presented("card-1-pin").unwrap();
+            assert_eq!(pin, corner_slot);
+        }
 
-        // Center the pair as a group, for both the pencil and the scissors.
+        // Copy and Edit share one horizontal row, centered on the card.
         let (copy, _) = rt.presented("card-1-copy").unwrap();
         let (edit, _) = rt.presented("card-1-edit").unwrap();
+        assert_eq!((copy[2], copy[3]), (92.0, 44.0), "movie={movie}");
+        assert_eq!((edit[2], edit[3]), (44.0, 44.0), "movie={movie}");
         for target in [copy, edit] {
-            assert_eq!(target[0] + target[2] / 2., card[0] + card[2] / 2.);
+            assert_eq!(
+                target[1] + target[3] * 0.5,
+                card[1] + card[3] * 0.5,
+                "movie={movie}"
+            );
         }
-        assert!(copy[1] + copy[3] <= edit[1]);
-        let top = copy[1] - card[1];
-        let bottom = card[1] + card[3] - (edit[1] + edit[3]);
-        assert_eq!(top, bottom, "movie={movie}");
+        assert!(copy[0] + copy[2] <= edit[0], "movie={movie}");
+        assert_eq!((edit[0] + 6.0) - (copy[0] + copy[2]), 8.0, "movie={movie}");
+        let left = copy[0] - card[0];
+        let right = card[0] + card[2] - (edit[0] + 38.0);
+        assert_eq!(left, right, "movie={movie}");
     }
+}
+
+#[test]
+fn play_action_is_ignored_for_screenshots() {
+    let mut s = Cards::one(shot([80, 50]), false);
+    let id = s.cards[0].id;
+    let mut tx = Tx::default();
+    s.act(id, CardKey::Play, &mut tx);
+    assert_eq!(s.cards.len(), 1);
+    assert_eq!(s.cards[0].id, id);
+    assert_eq!(s.get(id).unwrap().lent, Lent::No);
+    assert!(s.closed.is_empty(), "Play must not close a screenshot");
+    assert!(s.file_drag.is_none());
+    assert!(s.deletion.is_none());
 }

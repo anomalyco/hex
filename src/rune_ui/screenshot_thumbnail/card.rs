@@ -3,6 +3,7 @@
 //! so the layout's own springs stay out of the way.
 
 mod actions;
+mod glyphs;
 mod menu;
 mod metadata;
 mod picture;
@@ -103,9 +104,16 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     let shell = if let Some(recording) = &card.shot.recording {
         let tw = card.flight.target()[2].max(1.0);
         let arrived = (2.0 - w / tw).clamp(0.0, 1.0);
+        let opacity = if active { 0.0 } else { arrived };
+        let motion = if reduced || !settled {
+            Anim::INSTANT
+        } else {
+            Anim::from(FADE)
+        };
         shell.child(
-            metadata::badge(p, recording, w)
-                .opacity(arrived)
+            metadata::badge(p, recording, w, h, id)
+                .opacity(opacity)
+                .opacity_motion(motion)
                 .a11y_hidden(),
         )
     } else {
@@ -184,7 +192,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     if let Some((text, _)) = &card.note
         && (!active || text != super::files::copied_note(recording))
     {
-        return shell.child(note(p, text, w, h, active));
+        return shell.child(note(p, text, w, h, active, recording));
     }
     shell
 }
@@ -219,13 +227,16 @@ fn delete_label(confirm_delete: bool) -> &'static str {
     }
 }
 
-/// Leave the upper-right badge in place. With actions visible, feedback
-/// fits below the badge and above Copy; otherwise it sits at the bottom.
-fn note(p: Paint, text: &str, w: f32, h: f32, active: bool) -> El {
+/// Short status feedback pill. While actions are visible it sits in the
+/// upper band; at rest it sits at the bottom on screenshots, or at the top
+/// on recordings so it clears the bottom-center facts badge.
+fn note(p: Paint, text: &str, w: f32, h: f32, active: bool, recording: bool) -> El {
     let k = p.k;
     let height = CAPSULE.row_h - 2. * CAPSULE.chip_inset;
     let y = if active {
         CAPSULE.header_h
+    } else if recording {
+        CAPSULE.icon_gap
     } else {
         h - height - CAPSULE.icon_gap
     };

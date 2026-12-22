@@ -118,6 +118,49 @@ pub(crate) fn open_in_preview(path: PathBuf) {
     });
 }
 
+/// Command that opens `path` in the default player on macOS or reuses
+/// the default viewer command elsewhere, via `desktop::background_process`.
+#[cfg(any(target_os = "macos", all(test, not(target_os = "windows"))))]
+pub(crate) fn open_in_player_command(path: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = crate::desktop::background_process::command("/usr/bin/open");
+        cmd.arg(path);
+        cmd
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        open_in_preview_command(path)
+    }
+}
+
+/// Spawns the default player on `path`, returning any launch error.
+pub(crate) fn open_in_player_sync(path: &Path) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        open_in_player_command(path).spawn().map_err(|error| {
+            anyhow::anyhow!(
+                "could not open {} in default player: {error}",
+                path.display()
+            )
+        })?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        open_in_preview_sync(path)
+    }
+}
+
+/// Opens a recording in the default player off the main thread.
+pub(crate) fn open_in_player(path: PathBuf) {
+    spawn("hex-card-play", move || {
+        if let Err(error) = open_in_player_sync(&path) {
+            tracing::warn!(%error, path = %path.display(), "could not open the recording in the default player");
+        }
+    });
+}
+
 /// Bind destructive commands to the file first handed to this card.
 /// Never follow symlinks or accept a directory, even a renamed one.
 #[derive(Clone, Copy, PartialEq, Eq)]

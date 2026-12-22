@@ -27,7 +27,9 @@ pub(super) fn full(
     tx: &mut Tx,
 ) {
     let mut menu = PopupMenu::new().item(PopupItem::new("edit", edit_label(recording)));
-    if !recording {
+    if recording {
+        menu = menu.item(PopupItem::new("play", tr("Play")));
+    } else {
         menu = menu
             .item(PopupItem::new("pin", tr("Pin to screen")))
             .item(preview());
@@ -48,6 +50,7 @@ fn show(id: u64, menu: PopupMenu, anchor: impl Into<PopupAnchor>, tx: &mut Tx) {
         let action = match picked {
             Some("pin") => CardKey::Pin,
             Some("edit") => CardKey::Edit,
+            Some("play") => CardKey::Play,
             Some("preview") => CardKey::Preview,
             Some("copy") => CardKey::Copy,
             Some("reveal") => CardKey::Reveal,

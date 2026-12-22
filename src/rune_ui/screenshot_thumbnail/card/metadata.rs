@@ -1,43 +1,47 @@
-//! Recording facts stay above the hover treatment. The card owns the
+//! Recording facts sit centred at the card's bottom edge, aligned with the
+//! corner buttons, and fade out while the card is active. The card owns the
 //! accessible name and all pointer interaction.
 
 use rune::{El, el, icon, row, text};
 
 use super::super::Recording;
 use super::super::editor::clip::{duration_label, size_label};
+use super::actions::dark_face;
+use super::glyphs::{VOLUME, VOLUME_SIZE};
 use crate::desktop::i18n::tr_fill;
 use crate::rune_ui::controls::{CAPSULE, Paint};
-use crate::rune_ui::icons::VOLUME;
 
-const TOP: f32 = CAPSULE.row_inset;
-const RIGHT: f32 = rune::tok::space::S2;
-// Leave 4 pt beyond the dismiss face even when the controls are hidden.
-const LEFT_LIMIT: f32 = super::actions::DISMISS_RIGHT + CAPSULE.chip_inset;
-const HEIGHT: f32 = 20.0;
-const GAP: f32 = 7.0;
-const DOT: f32 = 3.0;
-const SPEAKER: f32 = 13.0;
+const BOTTOM: f32 = super::actions::CORNER_INSET;
+const HEIGHT: f32 = 18.0;
+const PAD_X: f32 = CAPSULE.row_inset;
+const GAP: f32 = rune::tok::space::S1;
+const DOT: f32 = CAPSULE.row_gap;
+const MAX_W: f32 = 120.0;
 
-pub(super) fn badge(p: Paint, recording: &Recording, w: f32) -> El {
-    let available = (w - LEFT_LIMIT - RIGHT).max(0.0);
-    let k = p.k;
-    let ink = k.c.white;
+pub(super) fn badge(p: Paint, recording: &Recording, w: f32, h: f32, id: u64) -> El {
+    let dark = rune_theme_opencode::kit(true);
+    let ink = dark.c.text_base;
     let number = |value| {
         text(value)
-            .font(p.tabular(k.ty.text_xsmall_medium))
+            .font(p.tabular(dark.ty.small_medium))
             .color(ink)
             .single_line()
     };
-    let mut facts = row()
-        .max_w(available)
-        .h(HEIGHT)
-        .center_y()
-        .px(rune::tok::space::S2)
-        .gap(GAP)
-        .radius(k.radius.md)
-        .fill(k.alpha(k.c.black, 0.60));
+    let available = MAX_W.min((w - 2.0 * BOTTOM).max(0.0));
+    let mut facts = dark_face(
+        p,
+        row()
+            .key(format!("card-{id}-badge-pill"))
+            .max_w(available)
+            .h(HEIGHT)
+            .center_y()
+            .px(PAD_X)
+            .gap(GAP)
+            .radius(dark.radius.md),
+    )
+    .clip_rounded(dark.radius.md);
     if recording.has_audio {
-        facts = facts.child(icon(&VOLUME, SPEAKER).color(ink));
+        facts = facts.child(icon(&VOLUME, VOLUME_SIZE).color(ink));
     }
     facts = facts.child(number(duration_label(recording.duration_ms)));
     if let Some(bytes) = recording.bytes {
@@ -45,15 +49,15 @@ pub(super) fn badge(p: Paint, recording: &Recording, w: f32) -> El {
             .child(
                 el().size(DOT, DOT)
                     .radius(DOT / 2.0)
-                    .fill(k.alpha(ink, 0.66)),
+                    .fill(dark.alpha(ink, 0.66)),
             )
             .child(number(size_label(bytes)));
     }
     row()
-        .absolute(LEFT_LIMIT, TOP)
-        .size(available, HEIGHT)
-        .clip_rounded(0.0)
-        .justify_end()
+        .key(format!("card-{id}-badge"))
+        .absolute(0.0, (h - BOTTOM - HEIGHT).max(0.0))
+        .size(w, HEIGHT)
+        .justify_center()
         .child(facts)
         .a11y_hidden()
 }
