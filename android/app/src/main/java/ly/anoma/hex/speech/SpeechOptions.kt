@@ -54,11 +54,16 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     Swedish("sv", "Svenska", Spoken.Swedish), Turkish("tr", "Türkçe", Spoken.Turkish),
     // One entry for Mandarin in either script: Whisper has a single "zh". No layout or typing model: the text goes in as
     // the model writes it, and Polished closes it with "。" (SpokenText's ideographic ending).
-    Chinese("zh", "中文", null);
+    Chinese("zh", "中文", null),
+    // Indonesian is typed on the English keys, with no typing model of its own yet, as Polski is. Its name is the one
+    // Android gives it in its own language.
+    Indonesian("id", "Indonesia", null);
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {
             "no", "nb", "nn" -> Norwegian
+            // Android's Locale still names Indonesian by its legacy ISO 639 code, "in".
+            "in" -> Indonesian
             else -> entries.firstOrNull { it.code == code }
         }
         /** Automatic: the keyboard's layout when one is chosen there, as iPhone dictation follows the
@@ -110,7 +115,7 @@ internal fun phoneLanguage(chosen: DictationLanguage?, pinned: Spoken?, system: 
 
 /** The layout whose typing model the keyboard reads: the one pinned in Keyboard › Keyboard layout, else the
  * dictation language's own. Null when the keys are only English's stand-in for a language with no layout
- * (Nederlands, Polski, 中文): English's next words and autocorrections are not that language's. Null too for a layout
+ * (Nederlands, Polski, 中文, Indonesia): English's next words and autocorrections are not that language's. Null too for a layout
  * with no model of its own yet (Русский), whose letters type as tapped. */
 internal fun typingLayout(pinned: Spoken?, spoken: DictationLanguage): Spoken? = (pinned ?: spoken.layout)?.takeIf { it.hasModel }
 

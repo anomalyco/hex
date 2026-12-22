@@ -172,7 +172,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val translate = remember(revision) { speech.translation }
     val translatable = remember(revision, LocalConfiguration.current) { speech.translatable }
     val clean = remember(revision) { speech.clean }
-    // Cleanup repairs English, Spanish, German and Norwegian. Automatic can choose among several:
+    // Cleanup repairs English, Spanish, German, Norwegian and Indonesian. Automatic can choose among several:
     // one without rules is enough that a switch reading On would promise a cleanup nothing runs.
     val cleanAvailable = remember(revision, LocalConfiguration.current) {
         (if (selectedLanguage != null) listOf(selectedLanguage) else automaticChoices).all { SpokenCleanup.supports(it.code) }

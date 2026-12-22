@@ -101,7 +101,7 @@
     <string name="settings_translate_needs_spanish">Nur Spanisch nach Englisch. Stell die Diktiersprache auf Español, um es zu verwenden</string>
     <string name="settings_clean">Gesprochenes bereinigen</string>
     <string name="settings_clean_detail">Entfernt Ähs, Wiederholungen und korrigierte Wörter</string>
-    <string name="settings_clean_unavailable">Verfügbar für Englisch, Spanisch, Deutsch und Norwegisch</string>
+    <string name="settings_clean_unavailable">Verfügbar für Englisch, Spanisch, Deutsch, Norwegisch und Indonesisch</string>
     <string name="dictation_vocabulary">Eigenes Vokabular</string>
     <string name="dictation_vocabulary_detail">Namen und Begriffe so schreiben, wie du willst</string>
     <string name="dictation_vocabulary_hint">Ein Name oder Begriff pro Zeile</string>
