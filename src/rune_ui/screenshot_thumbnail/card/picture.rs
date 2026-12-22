@@ -6,8 +6,9 @@ use rune::{El, Spring, SurfaceFit, SurfacePlace, el};
 use super::super::{Entry, Lent, RADIUS};
 use crate::rune_ui::controls::Paint;
 
-const COVER_SCALE: f32 = 1.3;
-const COVER_BLUR: f32 = 14.0;
+pub(super) const COVER_SCALE: f32 = 1.3;
+pub(super) const COVER_BLUR: f32 = 14.0;
+pub(super) const COVER_DIM: f32 = 0.26;
 const ACTION_BLUR: f32 = 2.4;
 
 /// `reduced` is the system's Reduce Transparency preference. The shell
@@ -49,7 +50,7 @@ pub(super) fn paint(
             layer(0.0, 0.0, w, h)
                 .opacity(arrival)
                 .child(cover)
-                .child(layer(0.0, 0.0, w, h).fill(p.k.alpha(p.k.c.black, 0.26))),
+                .child(layer(0.0, 0.0, w, h).fill(p.k.alpha(p.k.c.black, COVER_DIM))),
         );
     }
 

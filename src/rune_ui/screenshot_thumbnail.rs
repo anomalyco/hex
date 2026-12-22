@@ -277,6 +277,8 @@ pub(crate) struct Cards {
     focused: Option<u64>,
     menu: Option<u64>,
     file_drag: Option<u64>,
+    /// The file drag began on one of the card's buttons.
+    action_drag: bool,
     deletion: Option<stack_delete::Deletion>,
     /// The cards closed last, the newest last, at most [`RECENT`].
     closed: Vec<Entry>,
