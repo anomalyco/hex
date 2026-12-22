@@ -433,3 +433,48 @@ fn spoken_bullets_at_the_start_do_not_leave_a_blank_line() {
         "- Ship it\n- Tag it"
     );
 }
+
+/// Closing quotes and brackets belong to the sentence whose mark they
+/// follow: Polished ends a quoted line only when nothing ends it inside,
+/// Casual and Notes see the sentence after them, and Casual drops only a
+/// real final full stop.
+#[test]
+fn closing_quotes_and_brackets_end_sentences_with_their_mark() {
+    let polished = |text| format(text, DictationStyle::Polished, "en");
+    assert_eq!(polished("She said \"hi\""), "She said \"hi\".");
+    assert_eq!(polished("Call me (tomorrow)"), "Call me (tomorrow).");
+    assert_eq!(polished("She said \"hi.\""), "She said \"hi.\"");
+    assert_eq!(polished("Really (no way!)"), "Really (no way!)");
+    assert_eq!(
+        format("他说「你好」", DictationStyle::Polished, "zh-CN"),
+        "他说「你好」。"
+    );
+
+    let casual = |text| format(text, DictationStyle::Casual, "en");
+    assert_eq!(
+        casual("He said \"Stop.\" Then he left."),
+        "he said \"Stop.\" then he left"
+    );
+    assert_eq!(casual("Wait..."), "wait...");
+    assert_eq!(casual("He said \"hi.\""), "he said \"hi\"");
+    assert_eq!(casual("Meet at 5 p.m."), "meet at 5 p.m.");
+    assert_eq!(casual("Bring snacks, etc."), "bring snacks, etc.");
+    assert_eq!(casual("It's in the U.S.)"), "it's in the U.S.)");
+
+    assert_eq!(
+        format(
+            "He said \"Stop.\" Then he left. We waited.",
+            DictationStyle::Notes,
+            "en"
+        ),
+        "- He said \"Stop\"\n- He left\n- We waited"
+    );
+    assert_eq!(
+        format(
+            "他说「你好。」 再见。 明天见。",
+            DictationStyle::Notes,
+            "zh-CN"
+        ),
+        "- 他说「你好」\n- 再见\n- 明天见"
+    );
+}

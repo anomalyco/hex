@@ -6,14 +6,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::spacing::{
-    capitalize_first_letter, collapse_horizontal_spaces, ends_sentence,
-    fix_spacing_before_punctuation,
+    ABBREVIATIONS, capitalize_first_letter, collapse_horizontal_spaces, dropping_final_full_stop,
+    ends_sentence, fix_spacing_before_punctuation, sentence_end,
 };
-
-const ABBREVIATIONS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g",
-    "i.e",
-];
 
 /// Words that open a spoken note but add nothing to a written one.
 const NOTE_CONNECTIVES: &[&str] = &[
@@ -111,9 +106,7 @@ fn concise_note(line: &str, english: bool) -> String {
     if english {
         note = dropping_connectives(&note);
     }
-    if matches!(note.chars().last(), Some('.' | '。')) && !note.ends_with("...") {
-        note.pop();
-    }
+    note = dropping_final_full_stop(&note);
     capitalize_first_letter(note.trim())
 }
 
@@ -182,7 +175,8 @@ fn note_sentences(line: &str) -> Vec<String> {
                 continue;
             }
         }
-        let sentence: String = chars[start..=index]
+        let end = sentence_end(&chars, index);
+        let sentence: String = chars[start..=end]
             .iter()
             .collect::<String>()
             .trim()
@@ -190,7 +184,7 @@ fn note_sentences(line: &str) -> Vec<String> {
         if !sentence.is_empty() {
             sentences.push(sentence);
         }
-        start = index + 1;
+        start = end + 1;
     }
     let rest: String = chars[start..].iter().collect::<String>().trim().to_owned();
     if !rest.is_empty() {

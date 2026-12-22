@@ -93,12 +93,14 @@ fn is_emoticon(chars: &[char], index: usize) -> bool {
 
 /// A full stop unless `line` already ends a sentence (or a list's colon),
 /// is empty, or is a lone address ("john@gmail.com"), which is no sentence
-/// to end.
+/// to end. Closing quotes and brackets end nothing themselves: `She said
+/// "hi"` takes a stop after them, `She said "hi."` does not.
 pub(super) fn ending_sentence(line: &str) -> String {
-    let Some(last) = line.chars().last() else {
+    let body = line.trim_end_matches(CLOSERS);
+    let Some(last) = body.chars().last() else {
         return line.to_owned();
     };
-    if sentence_closers().contains(&last)
+    if sentence_marks().contains(&last)
         || (line.contains('@') && !line.chars().any(char::is_whitespace))
     {
         return line.to_owned();
@@ -111,18 +113,27 @@ pub(super) fn ending_sentence(line: &str) -> String {
     format!("{line}{stop}")
 }
 
-/// What may end a sentence already: its mark, or a closing quote or bracket
-/// after one. A line ending in a comma or semicolon ("Hi Sarah,") is no
-/// sentence.
-fn sentence_closers() -> &'static [char] {
-    &[
-        '.', '!', '?', '…', '"', '”', ')', ']', ':', ',', ';', '。', '！', '？', '」', '』', '）',
-    ]
+/// Closing quotes and brackets, which belong to the sentence whose mark
+/// they follow.
+const CLOSERS: &[char] = &['"', '”', '’', '\'', ')', ']', '」', '』', '）', '»'];
+
+/// Marks after which a line already ends: a sentence's mark, or a list's
+/// colon. A line ending in a comma or semicolon ("Hi Sarah,") is no
+/// sentence either.
+fn sentence_marks() -> &'static [char] {
+    &['.', '!', '?', '…', ':', ',', ';', '。', '！', '？']
 }
 
+/// Short words whose full stop ends no sentence.
+pub(super) const ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g",
+    "i.e",
+];
+
 /// Marks that end a sentence. A full stop counts only before a space, a line
-/// break, or the end ("gmail.com" and "e.g." end nothing); the ideographic
-/// ones count anywhere.
+/// break, or the end ("gmail.com" and "e.g." end nothing), closing quotes or
+/// brackets between them allowed (`"Stop." Then`); the ideographic ones
+/// count anywhere.
 pub(super) fn ends_sentence(chars: &[char], index: usize) -> bool {
     let Some(&character) = chars.get(index) else {
         return false;
@@ -133,7 +144,62 @@ pub(super) fn ends_sentence(chars: &[char], index: usize) -> bool {
     if !".!?…".contains(character) {
         return false;
     }
-    chars.get(index + 1).is_none_or(|next| next.is_whitespace())
+    chars
+        .get(sentence_end(chars, index) + 1)
+        .is_none_or(|next| next.is_whitespace())
+}
+
+/// The index of the last character of the sentence whose mark is at
+/// `index`: the mark, or the closing quotes and brackets right after it.
+pub(super) fn sentence_end(chars: &[char], index: usize) -> usize {
+    let mut end = index;
+    while chars
+        .get(end + 1)
+        .is_some_and(|next| CLOSERS.contains(next))
+    {
+        end += 1;
+    }
+    end
+}
+
+/// `text` without the full stop that ends it, inside closing quotes or
+/// brackets too (`"hi."` -> `"hi"`). An ellipsis ("Wait..."), an
+/// abbreviation ("etc.") or an initialism ("p.m.", "U.S.") keeps its dot.
+pub(super) fn dropping_final_full_stop(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut stop = chars.len();
+    while stop > 0 && CLOSERS.contains(&chars[stop - 1]) {
+        stop -= 1;
+    }
+    let Some(stop) = stop.checked_sub(1) else {
+        return text.to_owned();
+    };
+    if !".。．｡".contains(chars[stop]) {
+        return text.to_owned();
+    }
+    if chars[stop] == '.' {
+        let mut start = stop;
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let word: String = chars[start..stop]
+            .iter()
+            .collect::<String>()
+            .trim_start_matches(['"', '“', '\'', '‘', '(', '[', '«', '¿', '¡'])
+            .to_lowercase();
+        let initials: Vec<&str> = word.split('.').collect();
+        let initialism = initials.len() >= 2
+            && initials.iter().all(|initial| {
+                let mut letters = initial.chars();
+                letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
+            });
+        if word.ends_with('.') || initialism || ABBREVIATIONS.contains(&word.as_str()) {
+            return text.to_owned();
+        }
+    }
+    let mut dropped = chars;
+    dropped.remove(stop);
+    dropped.into_iter().collect()
 }
 
 /// Chinese and Japanese end a sentence with "。", not ".".
