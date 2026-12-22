@@ -345,18 +345,18 @@ final class HexKeyRecordingPanel: UIView {
         let wasShowingSpinner = showsSpinner
         let firstUpdate = currentPhase == nil
         currentPhase = phase
-        showsSpinner = phase == .starting || phase == .processing
+        showsSpinner = phase == .processing
         scope.phase = phase
-        // The scope, then two round buttons, ✕ and ✓; while starting (waiting for the first
-        // audio buffer) and while transcribing, ✓'s spot shows the spinner so there's one place
-        // to look and no checkmark before the mic is live, while ✕ still cancels.
+        // The scope, then two round buttons, ✕ and ✓, both there from the tap: while starting
+        // (waiting for the first audio buffer) only the dots, still at rest, say the mic isn't
+        // live yet. While transcribing, ✓'s spot shows the spinner.
         doneButton.isPrimary = true
         doneButton.isEnabled = !showsSpinner
         doneButton.accessibilityLabel = switch phase {
-        case .starting: String(localized: "Starting microphone")
         case .processing: String(localized: "Transcribing")
         default: String(localized: "Done")
         }
+        doneButton.accessibilityValue = phase == .starting ? String(localized: "Starting microphone") : nil
         if firstUpdate {
             doneButton.symbol = showsSpinner ? nil : "checkmark"
             if showsSpinner {

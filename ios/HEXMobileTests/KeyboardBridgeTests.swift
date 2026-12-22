@@ -1296,11 +1296,11 @@ final class KeyboardBridgeTests: XCTestCase {
         show(starting, at: t0 + KeyboardSnapshot.orphanedJobTimeout + 1)
         XCTAssertEqual(model.stagePhase, .idle)
 
-        // Recording panel keeps spinner in Done's spot while starting, then shows checkmark when live.
+        // The recording panel shows the checkmark from the tap; only the dots wait for the mic.
         let panel = HexKeyRecordingPanel(loudness: { -62 })
         panel.update(phase: .starting, style: .polished)
         XCTAssertEqual(panel.scope.phase, .starting)
-        XCTAssertEqual(panel.debugMotionSample()["doneSymbol"], 0)
+        XCTAssertEqual(panel.debugMotionSample()["doneSymbol"], 1)
         panel.update(phase: .recording, style: .polished)
         XCTAssertEqual(panel.scope.phase, .recording)
         XCTAssertEqual(panel.debugMotionSample()["doneSymbol"], 1)
