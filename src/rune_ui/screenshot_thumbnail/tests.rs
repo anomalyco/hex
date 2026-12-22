@@ -615,7 +615,7 @@ fn only_the_dragged_file_is_protected_from_auto_close_until_its_drag_ends() {
 
 #[test]
 fn dragging_a_file_keeps_card_labels_and_hides_delete_until_release() {
-    fn walk<'a>(node: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    fn walk<'a>(node: &'a rune::rune_json::Value, out: &mut Vec<&'a rune::rune_json::Value>) {
         out.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
             walk(child, out);

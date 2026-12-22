@@ -119,9 +119,9 @@ fn a_deep_list_builds_only_what_it_shows_and_scrolls_under_the_wheel() {
     assert!(shown(&rt, 0) && shown(&rt, view::ROWS - 1));
     assert!(!shown(&rt, view::ROWS));
     assert!(rect(&rt, 299).is_none(), "an unseen row is never built");
-    let before = rect(&rt, 10).unwrap()[1];
+    let before = rect(&rt, view::ROWS - 1).unwrap()[1];
     wheel(&mut rt, 0.0, -400.0, Mods::default());
-    let after = rect(&rt, 10).unwrap()[1];
+    let after = rect(&rt, view::ROWS - 1).unwrap()[1];
     assert!(!shown(&rt, 0));
     assert!(
         (before - after - 400.0).abs() < 1.0,
@@ -147,9 +147,9 @@ fn the_rail_scrolls_under_a_wheel_shift_turned_sideways() {
         "a sideways delta alone doesn't move a vertical list"
     );
     let mut rt = runtime(300);
-    let before = rect(&rt, 10).unwrap()[1];
+    let before = rect(&rt, view::ROWS - 1).unwrap()[1];
     wheel(&mut rt, -400.0, 0.0, shift());
-    assert!((before - rect(&rt, 10).unwrap()[1] - 400.0).abs() < 1.0);
+    assert!((before - rect(&rt, view::ROWS - 1).unwrap()[1] - 400.0).abs() < 1.0);
     assert!(!shown(&rt, 0));
     // 400 pt down is five two-line rows down.
     assert!((5..10).any(|i| shown(&rt, i)));

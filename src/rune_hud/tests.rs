@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use super::watch::{FIRST_FRAME, FIRST_SURFACE, FirstFrame, HUD_BACKOFF, HUD_BACKOFF_MAX};
 use super::*;
 use crate::rune_hud::dot_scope::Tuning;
+use rune::wgpu;
 
 #[test]
 fn dot_uniform_layout_matches_wgsl() {
