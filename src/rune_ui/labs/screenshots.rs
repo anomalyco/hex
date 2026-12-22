@@ -144,19 +144,26 @@ pub(in crate::rune_ui) fn encoding_rows_without_1x(ui: &Ui, p: Paint) -> Vec<El>
             "frame-rate",
             tr("Frame rate"),
             None,
-            segmented(p, "frame-rate", &rates, rate, |ui, index| {
-                ui.update(|settings| {
-                    settings.screenshots.frame_rate =
-                        crate::app_settings::SCREENSHOT_FRAME_RATES[index];
-                });
-            }),
+            segmented(
+                p,
+                "frame-rate",
+                tr("Frame rate"),
+                &rates,
+                rate,
+                |ui, index| {
+                    ui.update(|settings| {
+                        settings.screenshots.frame_rate =
+                            crate::app_settings::SCREENSHOT_FRAME_RATES[index];
+                    });
+                },
+            ),
         ),
         setting_row(
             p,
             "codec",
             tr("Codec"),
             None,
-            segmented(p, "codec", &codecs, codec, |ui, index| {
+            segmented(p, "codec", tr("Codec"), &codecs, codec, |ui, index| {
                 let codec = RecordingCodec::ALL[index];
                 ui.update(|settings| settings.screenshots.record_codec = codec);
             }),
@@ -166,10 +173,17 @@ pub(in crate::rune_ui) fn encoding_rows_without_1x(ui: &Ui, p: Paint) -> Vec<El>
             "quality",
             tr("Quality"),
             None,
-            segmented(p, "quality", &qualities, quality, |ui, index| {
-                let quality = RecordingQuality::ALL[index];
-                ui.update(|settings| settings.screenshots.quality = quality);
-            }),
+            segmented(
+                p,
+                "quality",
+                tr("Quality"),
+                &qualities,
+                quality,
+                |ui, index| {
+                    let quality = RecordingQuality::ALL[index];
+                    ui.update(|settings| settings.screenshots.quality = quality);
+                },
+            ),
         ),
     ]
 }

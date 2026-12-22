@@ -712,6 +712,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
+    rows.push(row(Feature::RefinedNavigation, Some(&PANEL)));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     // Every OS's dictation can read text from the focused window screenshot
@@ -1347,10 +1348,17 @@ fn caps_lock_light(ui: &Ui, p: Paint) -> El {
         .iter()
         .position(|light| *light == ui.settings.labs.caps_lock_light)
         .unwrap_or(0);
-    controls::segmented(p, "caps-lock-light", &labels, selected, |ui, index| {
-        let light = CapsLockLight::ALL[index];
-        ui.update(|settings| settings.labs.caps_lock_light = light);
-    })
+    controls::segmented(
+        p,
+        "caps-lock-light",
+        tr("Recording light"),
+        &labels,
+        selected,
+        |ui, index| {
+            let light = CapsLockLight::ALL[index];
+            ui.update(|settings| settings.labs.caps_lock_light = light);
+        },
+    )
 }
 
 /// Which of the four styles every dictation is written as. Four labels no
@@ -1393,10 +1401,17 @@ fn appearance_theme(ui: &Ui, p: Paint) -> El {
         .iter()
         .position(|theme| *theme == ui.settings.labs.appearance_theme)
         .unwrap_or(0);
-    controls::segmented(p, "appearance-theme", &labels, selected, |ui, index| {
-        let theme = AppearanceTheme::ALL[index];
-        ui.update(|settings| settings.labs.appearance_theme = theme);
-    })
+    controls::segmented(
+        p,
+        "appearance-theme",
+        tr("Theme"),
+        &labels,
+        selected,
+        |ui, index| {
+            let theme = AppearanceTheme::ALL[index];
+            ui.update(|settings| settings.labs.appearance_theme = theme);
+        },
+    )
 }
 
 /// How long the model sits unused before it unloads.

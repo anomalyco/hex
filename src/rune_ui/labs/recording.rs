@@ -154,6 +154,7 @@ pub(super) fn card(ui: &Ui, p: Paint) -> El {
         segmented(
             p,
             "record-microphone-control",
+            tr("Microphone"),
             &[tr("None"), tr("Same as dictation")],
             mic,
             |ui, index| {

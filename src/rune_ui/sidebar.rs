@@ -1,6 +1,8 @@
 //! The sidebar: every pane in navigation order, their items, Quit on Linux,
 //! and the footer with the version and the update check.
 
+use rune_kit::{ControlSize, IconButton, IconButtonVariant};
+
 use super::*;
 
 static SETTINGS_ICON: Icon = Icon {
@@ -225,10 +227,17 @@ pub(super) fn title_bar(element: El) -> El {
     }
 }
 
-/// The title bar of the content panel: the title, a view switch that stays
-/// beside it, and the pane's actions on the right, between the edges the
-/// cards and fields under it share. The title is the pane's level 1 heading.
-pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
+/// The title bar of the content panel: an optional back button, the title, a
+/// view switch that stays beside it, and the pane's actions on the right,
+/// between the edges the cards and fields under it share. The title is the
+/// pane's level 1 heading.
+pub(super) fn pane_header(
+    p: Paint,
+    title: &str,
+    back: Option<El>,
+    switch: Option<El>,
+    actions: Vec<El>,
+) -> El {
     let (h, top) = (METRICS.header_h - 8.0, 8.0);
     let title_el = text(title)
         .key("pane-title")
@@ -238,6 +247,17 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .color(tune!(p, view_ink, heading_color, p.text()))
         .shrink()
         .truncate();
+    let heading = match back {
+        Some(back) => row()
+            .key("header-heading")
+            .gap(4.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(back)
+            .child(title_el),
+        None => title_el,
+    };
     let panel_w = if p.viewport.0 > 0.0 {
         p.viewport.0 - sidebar_width(p) - 8.0
     } else {
@@ -251,7 +271,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
             .center_y()
             .shrink()
             .min_w(0.0)
-            .child(title_el)
+            .child(heading)
             .children(switch);
         let trailing = row()
             .key("header-actions")
@@ -278,10 +298,27 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .px(controls::page_edge(p))
         .gap(8.0)
         .center_y()
-        .child(title_el)
+        .child(heading)
         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
         .children(actions)
+}
+
+/// A quiet back button for a pane opened from a list inside it.
+#[allow(dead_code)] // Used by Meetings M1 in PR 4
+pub(super) fn back_button(
+    p: Paint,
+    label: &str,
+    on_press: impl Fn(&mut Ui, &mut Tx) + 'static,
+) -> El {
+    IconButton::new(&rune_theme_opencode::icons::CHEVRON_LEFT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .build(p.k)
+        .key("pane-back")
 }
 
 /// The sidebar's width for the current viewport: full width at normal and

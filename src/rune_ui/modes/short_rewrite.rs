@@ -38,10 +38,17 @@ pub(super) fn row(ui: &Ui, p: Paint) -> Option<El> {
         Some(tr(
             "Words. Shorter dictations paste right away, without the rewrite.",
         )),
-        segmented(p, "cutoff", &labels, selected, move |ui, index| {
-            let words = cutoffs[index];
-            update_mode(ui, |mode| mode.post_processing.skip_under_words = words);
-        }),
+        segmented(
+            p,
+            "cutoff",
+            tr("Skip for short dictations"),
+            &labels,
+            selected,
+            move |ui, index| {
+                let words = cutoffs[index];
+                update_mode(ui, |mode| mode.post_processing.skip_under_words = words);
+            },
+        ),
     ))
 }
 

@@ -54,6 +54,7 @@ pub(super) fn format_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let format = segmented(
         p,
         "screenshot-format-control",
+        tr("Format"),
         &ScreenshotFormat::ALL.map(ScreenshotFormat::name),
         selected,
         |ui, index| {

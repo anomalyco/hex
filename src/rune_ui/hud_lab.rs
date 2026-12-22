@@ -153,7 +153,8 @@ fn dot_scope_choices(p: Paint, ui: &Ui, tuning: &Tuning) -> El {
             Some("How the HUD shows it is working. Done always clears from the middle out"),
             segmented(
                 p,
-                "segments",
+                "dot-processing-control",
+                "Processing",
                 &Processing::ALL.map(Processing::label),
                 processing,
                 |ui, index| tune(ui, |tuning| tuning.processing = Processing::ALL[index]),
@@ -166,7 +167,8 @@ fn dot_scope_choices(p: Paint, ui: &Ui, tuning: &Tuning) -> El {
             Some(tuning.placement.label()),
             segmented(
                 p,
-                "segments",
+                "dot-placement-control",
+                "Placement",
                 &["Below", "Menu bar", "Notch"],
                 placement,
                 |ui, index| tune(ui, |tuning| tuning.placement = Placement::ALL[index]),
@@ -237,6 +239,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
         .child(segmented(
             p,
             "hud-demo",
+            "HUD state",
             &[tr("Recording"), tr("Transcribing"), tr("Processing")],
             demo_index,
             |ui, index| {
