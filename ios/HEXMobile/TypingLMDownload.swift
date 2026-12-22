@@ -587,12 +587,12 @@ struct SmartContextStatus: View {
         installedBytes: Int64?,
         downloadBytes: Int64 = TypingLMModelStore.release.bytes
     ) -> String {
-        guard eligible else { return String(localized: "Needs an iPhone with 6 GB of memory") }
+        guard eligible else { return String(localized: "Needs an iPhone with 6 GB of memory or more") }
         switch state {
         case .downloading:
             return String(localized: "Downloading…")
         case .preparing:
-            return String(localized: "Preparing model…")
+            return String(localized: "Getting ready…")
         case .failed(let message):
             return message
         case .idle:

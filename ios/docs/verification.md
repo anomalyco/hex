@@ -42,7 +42,7 @@ What the simulator proves and what only a physical iPhone can.
   recorder can't start, so how long a real microphone takes to open
   (getUserMedia, the audio session, the recorder) shows only on an iPhone, in
   the probe log's `first audio` and `warm start` lines.
-- **Smart context autocorrect (Labs):** In the simulator the typing model runs on the CPU
+- **Use sentence context (Keyboard):** In the simulator the typing model runs on the CPU
   from a folder (`HEX_TYPING_LM_DIR`, [build and test](build-and-test.md)), and the tests
   cover the download's checks (size, digest, the zip's four entries, compiling, the marker
   written last, Remove), the tokenizer against the trainer's own (1,769 cases in nine
@@ -249,7 +249,7 @@ What the simulator proves and what only a physical iPhone can.
   had no typing model then, so nothing read the personal centres there. With them merged
   in, the as-recorded row reads 530, 531 in English, 1,062, 1,062 in Spanish and 820, 827
   in Polish.
-  Shift key targets (Labs, off by default): `FullKeyboardEngineTests` cover that it moves
+  Move key tap areas (Keyboard › Typing, on by default): `FullKeyboardEngineTests` cover that it moves
   only a touch near a border, only once a profile is in use and with Adaptive touch on,
   never the middle of a key, that such a touch teaches nothing, and the switch's default.
   With the switch off the keyboard types input for input as without the change (the noisy
@@ -305,7 +305,7 @@ What the simulator proves and what only a physical iPhone can.
   real hosted field (`--snap-state hosted-keyboard`) and Full Access off: a
   fresh install mounts the full keyboard and offers no in-keyboard dictation;
   keys typed through the engine autocorrect ("thw" became "the", "tk" "to",
-  and with Spatial autocorrect, on by default, "ofthw" "of the"); the Hex key shows the
+  and with Use tap positions, on by default, "ofthw" "of the"); the Hex key shows the
   hint. Scenes: `full-keyboard-no-access[-hint][-dark]`; `--keyboard
   full|dictation-bar` picks the keyboard. The simulator's keyboard reads the App
   Group without Full Access; whether an iPhone's does is unverified, which is

@@ -17,13 +17,13 @@ actor ParakeetUltraTranscriber: LocalTranscribing {
         var errorDescription: String? {
             switch self {
             case .notPrepared:
-                String(localized: "The multilingual model isn't ready.")
+                String(localized: "Parakeet Ultra isn't ready.")
             case .emptyTranscript:
                 String(localized: "No speech heard.")
             case .notEnoughMemory:
-                String(localized: "Not enough memory for the multilingual model.")
+                String(localized: "Not enough memory for Parakeet Ultra.")
             case .notDownloaded:
-                String(localized: "The multilingual model isn't downloaded yet.")
+                String(localized: "Parakeet Ultra isn't downloaded yet.")
             }
         }
     }
@@ -31,7 +31,7 @@ actor ParakeetUltraTranscriber: LocalTranscribing {
     static let name = DictationEngine.parakeetUltra.displayName
     /// After a load that ended Hex (`ParakeetLoadGuard`), beside Try again.
     nonisolated static var setAsideMessage: String {
-        String(localized: "Hex closed while getting the multilingual model ready, likely short of memory.")
+        String(localized: "Hex closed while getting Parakeet Ultra ready, likely short of memory.")
     }
     /// `ParakeetLoadGuard`'s and `ParakeetCompileRecord`'s keys, apart from V2's.
     static let loadGuardModel = "parakeetUltra"

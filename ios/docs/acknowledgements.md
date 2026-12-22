@@ -102,7 +102,7 @@ The app shows these under Settings › Acknowledgements (`HEXMobile/Acknowledgem
   downloaded as FluidInference's
   [Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml)
   (CC BY 4.0, encoder weights at reduced precision), used unchanged.
-- **Parakeet Ultra:** Settings › Dictation › Model: Multilingual downloads
+- **Parakeet Ultra:** Settings › Dictation › Model: Parakeet Ultra downloads
   [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) by Moondream, a
   post-training of NVIDIA's
   [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), both licensed
@@ -110,12 +110,19 @@ The app shows these under Settings › Acknowledgements (`HEXMobile/Acknowledgem
   as FluidInference's [Core ML conversion](https://huggingface.co/FluidInference/parakeet-ultra-coreml)
   (CC BY 4.0: 8-bit integer encoder weights, decoder and joint re-exported), used
   unchanged.
+- **Cohere Transcribe:** Settings › Labs › Cohere Transcribe downloads Hex's Core ML
+  conversion of [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+  by Cohere Labs (revision `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8`), licensed under the
+  [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), from
+  [`ios-cohere-nano-v1`](https://github.com/anomalyco/hex/releases/tag/ios-cohere-nano-v1)
+  (8-bit integer per-channel encoder and decoder weights with an external 8-bit integer
+  token embedding table). The release's `LICENSES.md` travels with the model.
 - **FluidAudio and fastcluster:** On-device Parakeet speech recognition runs through
   [FluidAudio](https://github.com/FluidInference/FluidAudio) by FluidInference (Apache License
   2.0, compiled with `traits: []` so TTS, G2P, diarization and `NemoTextProcessing` are omitted),
   which builds `FastClusterWrapper` from fastcluster (2-clause BSD, © 2011 Daniel Müllner,
   © Google Inc.; full notice reproduced in the app).
-- **FineWeb, OpenAssistant and Aya:** Settings › Labs › Smart context autocorrect downloads
+- **FineWeb, OpenAssistant and Aya:** Settings › Keyboard › Use sentence context downloads
   a typing model that Hex trained from scratch on text from
   [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb),
   [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) and

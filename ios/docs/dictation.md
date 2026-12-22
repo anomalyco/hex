@@ -378,7 +378,7 @@ results words came 2.7–3.5 s late, and `DictationTranscriber` rewrote 15% of t
 simulator builds only, `LiveTranscriptReplay` plays a recorded run (`live-replay.json` in
 the App Group, or the keyboard's own Library for an unsigned build) from the first audio.
 
-## Apple Intelligence cleanup (Settings › Labs › Clean up with Apple Intelligence, iOS 26+)
+## Apple Intelligence cleanup (Settings › Labs › Fix misheard words with Apple Intelligence, iOS 26+)
 
 Off by default. For every style but `Verbatim`,
 one on-device FoundationModels pass before formatting fixes clearly
@@ -386,15 +386,17 @@ misheard words and spoken self-corrections, within a 2 s budget. A
 timeout, error, empty or implausible output keeps the raw transcript, and
 the toggle is disabled with a reason when Apple Intelligence is unusable.
 
-## Multilingual model (Settings › Dictation › Model: Multilingual, iOS 18+)
+## Parakeet Ultra (Settings › Dictation › Speech model › Model: Parakeet Ultra, iOS 18+)
 
-Settings › Dictation's speech model card has **Model: English · Multilingual**
-(`SpeechModelChoice`, `SpeechModelChoiceRow`) under Speech model in keyboard, English
-until Multilingual is picked, on iPhones with 6 GB or more (under that the switch above
+Settings › Dictation's **Speech model** card has **Model: Parakeet · Parakeet Ultra**
+(`SpeechModelChoice`, `SpeechModelChoiceRow`) above Use in keyboard, Parakeet
+until Parakeet Ultra is picked, on iPhones with 6 GB or more (under that the switch below
 says it needs 6 GB, and the row doesn't show). It moved there from Experiments on
-2026-11-24. Each choice says what it means before anything downloads: English, "A 464.4 MB
-download on Wi-Fi"; Multilingual, "25 European languages, even mixed in one sentence. A
-632.2 MB download on Wi-Fi." (its languages are no longer named there, since 1.0.5); both,
+2026-11-24. Each choice says what it means before anything downloads: Parakeet, "English. 464 MB
+download on Wi-Fi."; Parakeet Ultra, "25 European languages, even mixed in one sentence. 632 MB
+download on Wi-Fi." (its languages are no longer named there, since 1.0.5); while Labs › Cohere
+Transcribe is on, a footnote notes that Cohere Transcribe is used instead once ready, on
+Automatic or its 14 languages; both,
 "Other languages use Apple's speech recognition. Switching models downloads the new one and
 removes the old." Only the
 picked one is kept, but the other goes only once the picked one is downloaded and has loaded
@@ -426,8 +428,8 @@ isn't interrupted). Picking it downloads
 FluidInference's Core ML build (`Repo.parakeetUltra`, 632 MB, each file streamed into
 `.partial` and resumed by byte range through FluidAudio `0.18.5`'s `ModelHub`) into the
 shared App Group (`SpeechModelStore.parakeetUltra`, `parakeet-ultra`), out of backups,
-beside that engine (`ParakeetUltraDownload`): home and the switch say "Downloading the
-multilingual model: 123.4 MB of 632.2 MB" with a bar. Earlier `0.15.5` installs at
+beside that engine (`ParakeetUltraDownload`): home and the switch say "Downloading Parakeet
+Ultra: 123.4 MB of 632.2 MB" with a bar. Earlier `0.15.5` installs at
 `parakeet-ultra-coreml-95eaa59` (in the App Group or the app's Application Support) are
 renamed in place at launch (`moveLegacyDownloads`), and `SpeechModelStore.availableParakeetUltra`
 lets the keyboard still load a complete `0.15.5` folder before Hex next opens. A
@@ -447,7 +449,7 @@ with per-bundle cancellation checks) load it natively as `.ultra`. It is chosen 
 (`os_proc_available_memory`), and never again after a load that ended Hex
 (`ParakeetLoadGuard`, its own keys) until Try again beside the status, or English
 picked and Multilingual again. The keyboard dictates its languages itself, as it does English: with
-it once Settings › Dictation › Speech model in keyboard has it loaded there (below), and
+it once Settings › Dictation › Speech model › Use in keyboard has it loaded there (below), and
 with Apple's speech recognition until then or wherever it can't load. Which model is picked
 never opens Hex (until 2026-11-24, once Hex had it ready, Dictate and the Hex key opened
 Hex for its languages unless the keyboard had it loaded too). Measured on macOS:
@@ -455,7 +457,7 @@ mixed Dutch-English test sentences 7.5% WER against Apple Speech nl-NL's 26.9%,
 pure Dutch 0.9% (0.4%), pure English 0% (0%). Load memory, compile time and speed
 on an iPhone are unmeasured.
 
-## Speech model in keyboard (Settings › Dictation › Speech model in keyboard, iOS 26+)
+## Use in keyboard (Settings › Dictation › Speech model › Use in keyboard, iOS 26+)
 
 On unless the person turns it off, and disabled (shown off) on iPhones under
 6 GB (`KeyboardParakeetSettings`, in the App Group; a value stored by hand wins, so a
@@ -488,11 +490,11 @@ decision for that model's download, kept in the App Group (`settings.speechModel
 until it is on the iPhone: a stop, a Try again or the next launch carries on over any
 connection. Picking the other model forgets it, so that model's download asks again. Home's
 multilingual line has the same action; Home's English card opens Settings instead.
-`--simulate-cellular` makes the simulator read as off Wi-Fi. Home shows the same status under "New: Hex's own speech model" wherever the
+`--simulate-cellular` makes the simulator read as off Wi-Fi. Home shows the same status under "New: Parakeet in the keyboard" wherever the
 keyboard would use it (`SpeechModelHomeCard`: the switch on, an iPhone that fits, English
 and no other engine); once it's ready in the keyboard the card can be dismissed, for good. The keyboard's own dictation transcribes with Parakeet in
 the keyboard's process (`HEXKeyboard/KeyboardParakeet.swift`), with the app closed:
-V2 for English, and Parakeet Ultra for a language Settings › Dictation › Model: Multilingual
+V2 for English, and Parakeet Ultra for a language Settings › Dictation › Speech model › Model: Parakeet Ultra
 dictates once its files are there. Parakeet's files moved from the app's Application Support into the App
 Group (`SpeechModelStore`), renamed in place at launch (`moveLegacyDownloads`) rather
 than downloaded again; each folder is marked complete (`.hex-complete`) once every file
@@ -602,8 +604,13 @@ English cleanup runs in the Hex app, not in the keyboard.
 
 Off by default.
 A local list of up to 100 names and phrases, applied to every engine, in the
-app and in-keyboard dictation. The full keyboard uses the same list whether or not the
-switch is on (Settings › Keyboard › Vocabulary edits it too; TestFlight build 56:
+app and in-keyboard dictation. While the switch is on, a **Vocabulary** row under it gives
+how many terms the list holds and opens the list on its own page (`CustomVocabularyPage`),
+with the field to add one on top and the newest term right under it (display order only:
+the list is stored, exported and matched oldest first). The list used to sit under the
+switch itself, where a long one pushed the rest of Dictation far down (a TestFlight report). The full
+keyboard uses the same list whether or not the
+switch is on (Settings › Keyboard › Custom vocabulary opens the same page; TestFlight build 56:
 "custom dictionary for uncommon programmer slang"): its words, and each word of a
 phrase, are never autocorrected away, a different case is put right on space ("github"
 → "GitHub"), the strip completes them before the dictionary's words ("kub" →
@@ -644,7 +651,7 @@ Parakeet's batch path gets no hint.
 
 ## Word replacements and Hex words files (Settings › Dictation › Custom vocabulary)
 
-While Custom vocabulary is on, its card adds two rows under the list (`HexWordsRows`), and
+While Custom vocabulary is on, its card adds two rows under the Vocabulary row (`HexWordsRows`), and
 **Undo last import** shows there whenever an import can still be undone. Off, nothing applies.
 The words are Android's (`words_*` strings), with "phone" as "iPhone".
 
@@ -698,7 +705,7 @@ happened, Undo and Done.
 **Undo** (`HexWordsImport`, App Group key `hexWords.undo`) keeps both lists from before the
 import and whether the sheet turned Custom vocabulary on. It is offered after Add and as
 **Undo last import** while both lists are still exactly as the import left them, so editing
-either list (Word replacements, the vocabulary list, Keyboard › Vocabulary, or the keyboard's Add
+either list (Word replacements, the vocabulary list, Keyboard › Custom vocabulary, or the keyboard's Add
 to vocabulary) or importing again ends it. It survives a restart and never holds the file.
 `HexWordsSharedCasesTests` runs the spec's shared cases from `tests/fixtures/hex-words/`.
 
@@ -797,7 +804,7 @@ and other packages' descriptions go to logs, however readable.
 The setup sheet's Speech model row names the language ("Norwegian Bokmål ·
 Apple"). Steps that only know English follow the language: Clean up what I
 say (an English tagger) uses word rules in Spanish, German and Norwegian and
-skips other languages; Clean up with Apple
+skips other languages; Fix misheard words with Apple
 Intelligence runs only when the on-device model supports the language; the
 styles trim English fillers (um, uh, er, ah) only in English, Nordic ones (eh,
 ehm, øh, hm) in Norwegian, Danish and Swedish, Spanish ones (eh, em, mmm) in
