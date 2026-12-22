@@ -759,6 +759,20 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Card `id`, open in the editor, is closed as its ✕ would close it, then
+/// handed back so a temporary file's claim is released (Labs › Close editor
+/// after copy). Safe from any thread.
+fn dismiss_lent(id: u64) {
+    if let Some(cards) = CARDS.get() {
+        cards.update(move |s, tx| {
+            s.close(id, tx);
+            s.lend(id, Lent::No, tx);
+        });
+    }
+    #[cfg(test)]
+    tests::DISMISSED.with(|dismissed| dismissed.borrow_mut().push(id));
+}
+
 /// Pushes late-arriving words to a matching recording card and the open editor.
 #[allow(dead_code)]
 pub(crate) fn update_recording_words(movie: &Path, words: Vec<editor::clip::Word>) {
