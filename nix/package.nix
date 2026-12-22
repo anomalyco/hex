@@ -86,8 +86,8 @@ let
       hash = "sha256-MJJiug3LfbKsuHcL2+LJk95+j5kk/MWzb5ihdBlHLmE=";
     };
     "rune-0.0.1" = {
-      rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6";
-      hash = "sha256-yQAW/R1XbBGGyJvkNrRzG72p87xoIQFzODiI44wGz30=";
+      rev = "e63ebe867d439027cacc81372c9931802c8ef512";
+      hash = "sha256-FYfNc7B1JPNjSvM4Ars/Hkoz1ysXtpIydR6kRg/oCEE=";
     };
     "transcribe-cpp-sys-0.6.0" = {
       rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e";

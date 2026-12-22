@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::compose::{Compositor, Frame};
+use rune::wgpu;
 use rune::{OverlayHandle, OverlayOptions, OverlaySpec, ScreenEdge};
 
 use crate::app_settings::IndicatorPosition;

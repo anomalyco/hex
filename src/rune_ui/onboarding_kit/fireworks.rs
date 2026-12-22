@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use rune::Color;
 use rune::render::EffectSite;
+use rune::wgpu;
 
 use super::super::controls::Paint;
 use super::composition::Layout;
@@ -629,6 +630,7 @@ fn floats(v: &[f32]) -> Vec<u8> {
 
 impl Painter {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        wgpu::register_wgsl_compiler();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fireworks"),
             source: wgpu::ShaderSource::Wgsl(include_str!("fireworks.wgsl").into()),

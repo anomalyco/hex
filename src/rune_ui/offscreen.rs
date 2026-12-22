@@ -7,6 +7,7 @@
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::text::TextSystem;
+use rune::wgpu;
 use rune::{Cx, El, Env, Runtime};
 
 pub(crate) fn format() -> wgpu::TextureFormat {

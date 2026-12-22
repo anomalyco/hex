@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use rune::Color;
 use rune::compose::Frame;
 use rune::render::EffectSite;
+use rune::wgpu;
 
 use super::super::gpu_stage::{OnboardingGpu, is_onboard_mark};
 use crate::rune_ui::Ui;
@@ -243,6 +244,7 @@ const DESTINATION_OUT: wgpu::BlendState = wgpu::BlendState {
 
 impl GameFx {
     pub(crate) fn new(device: &wgpu::Device) -> GameFx {
+        wgpu::register_wgsl_compiler();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("game fx"),
             source: wgpu::ShaderSource::Wgsl(include_str!("fx.wgsl").into()),

@@ -136,7 +136,7 @@ fn on_window_geometry(s: &mut Panel, geometry: WindowGeometry, _: &mut Tx) -> bo
 
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     let spec = AppSpec {
-        title: tr("Capture history"),
+        title: tr("Capture history").into(),
         size: SIZE,
         min_size: Some(window::MIN_SIZE),
         init: Panel::default,
