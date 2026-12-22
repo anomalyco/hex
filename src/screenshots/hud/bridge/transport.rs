@@ -20,6 +20,7 @@ const COMMAND_CAPACITY: usize = 64;
 const ACK_CAPACITY: usize = 64;
 const NOTICE_CAPACITY: usize = 256;
 const WAKE_CAPACITY: usize = 1;
+const DELIVERY_CAPACITY: usize = 64;
 
 pub(super) enum Command {
     Open {
@@ -42,11 +43,6 @@ pub(super) enum Command {
         stop_host_ns: u64,
         reply: SyncSender<Option<EffectsData>>,
     },
-    Delivery {
-        session_id: u64,
-        result: Result<(), HudError>,
-    },
-    Shutdown,
 }
 
 pub(super) struct Receivers {
@@ -120,8 +116,57 @@ pub(super) fn take_receivers() -> Option<Receivers> {
     })
 }
 
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static DELIVERIES: Mutex<VecDeque<(u64, Result<(), HudError>)>> = Mutex::new(VecDeque::new());
+
 pub(super) fn wake() {
     let _ = transport().wake.try_send(());
+}
+
+pub(super) fn reset_shutdown() {
+    SHUTDOWN.store(false, Ordering::Release);
+}
+
+pub(super) fn request_shutdown() {
+    SHUTDOWN.store(true, Ordering::Release);
+    wake();
+}
+
+pub(super) fn shutdown_requested() -> bool {
+    SHUTDOWN.load(Ordering::Acquire)
+}
+
+/// Queue post-stop delivery completion off the bounded command queue so a
+/// full queue or sleeping controller can never block the Rune main thread;
+/// coalesces by session ID and keeps the newest `DELIVERY_CAPACITY` entries.
+pub(super) fn send_delivery(session_id: u64, result: Result<(), HudError>) {
+    {
+        let mut deliveries = DELIVERIES.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((_, stored)) = deliveries
+            .iter_mut()
+            .find(|(stored_id, _)| *stored_id == session_id)
+        {
+            *stored = result;
+        } else {
+            while deliveries.len() >= DELIVERY_CAPACITY {
+                deliveries.pop_front();
+            }
+            deliveries.push_back((session_id, result));
+        }
+    }
+    wake();
+}
+
+pub(super) fn drain_deliveries() -> Vec<(u64, Result<(), HudError>)> {
+    let mut deliveries = DELIVERIES.lock().unwrap_or_else(|error| error.into_inner());
+    deliveries.drain(..).collect()
+}
+
+pub(super) fn has_deliveries() -> bool {
+    !DELIVERIES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_empty()
 }
 
 pub(super) fn send_command(command: Command) -> bool {
@@ -134,10 +179,15 @@ pub(super) fn send_command(command: Command) -> bool {
     sent
 }
 
-/// Sends a command that must never be dropped (post-stop delivery) even when
-/// the bounded queue is full, waiting for the controller to make room.
+/// Sends a command that must never be dropped even when the bounded queue is
+/// full, waking the controller before waiting so a sleeping loop can make room.
+#[allow(
+    dead_code,
+    reason = "kept for future critical HUD commands; delivery has its own queue"
+)]
 pub(super) fn send_command_blocking(command: Command) -> bool {
     let transport = transport();
+    wake();
     let sent = send_reliably(&transport.commands, command);
     if !sent {
         tracing::warn!(
@@ -149,6 +199,10 @@ pub(super) fn send_command_blocking(command: Command) -> bool {
     sent
 }
 
+#[allow(
+    dead_code,
+    reason = "used by send_command_blocking and transport tests"
+)]
 fn send_reliably<T>(commands: &SyncSender<T>, command: T) -> bool {
     match commands.try_send(command) {
         Ok(()) => true,
@@ -355,5 +409,50 @@ mod tests {
         let (commands, received) = mpsc::sync_channel::<u64>(1);
         drop(received);
         assert!(!send_reliably(&commands, 1));
+    }
+
+    #[test]
+    fn shutdown_and_delivery_never_wait_on_a_full_command_queue() {
+        use std::time::Instant;
+
+        reset_shutdown();
+        let transport = transport();
+        let received = transport
+            .command_rx
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .expect("test owns the command receiver");
+        for _ in 0..COMMAND_CAPACITY {
+            assert!(transport.commands.try_send(Command::Hotkey).is_ok());
+        }
+        assert!(matches!(
+            transport.commands.try_send(Command::Hotkey),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+
+        let started = Instant::now();
+        send_delivery(u64::MAX - 1, Ok(()));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let deliveries = drain_deliveries();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].0, u64::MAX - 1);
+
+        let started = Instant::now();
+        request_shutdown();
+        assert!(shutdown_requested());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        reset_shutdown();
+        assert!(!shutdown_requested());
+
+        assert!(matches!(
+            transport.commands.try_send(Command::Hotkey),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        while received.try_recv().is_ok() {}
+        *transport
+            .command_rx
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(received);
     }
 }

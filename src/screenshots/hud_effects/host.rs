@@ -20,7 +20,7 @@
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -121,33 +121,44 @@ impl SystemSnapshot {
 }
 
 struct SystemCache {
-    snapshot: RwLock<Arc<SystemSnapshot>>,
+    snapshot: Arc<RwLock<Arc<SystemSnapshot>>>,
     stop: Mutex<Option<Sender<()>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SystemCache {
     fn start() -> Arc<Self> {
-        let initial = Arc::new(sample_system_snapshot());
+        Self::start_with(HOST_REFRESH_INTERVAL, sample_system_snapshot)
+    }
+
+    fn start_with(
+        interval: Duration,
+        sampler: impl Fn() -> SystemSnapshot + Send + 'static,
+    ) -> Arc<Self> {
+        let snapshot = Arc::new(RwLock::new(Arc::new(sampler())));
         let cache = Arc::new(Self {
-            snapshot: RwLock::new(initial),
+            snapshot: Arc::clone(&snapshot),
             stop: Mutex::new(None),
             worker: Mutex::new(None),
         });
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let worker_cache = Arc::clone(&cache);
+        // Hold the snapshot shared separately from `SystemCache` so the worker
+        // never forms an `Arc` cycle that keeps `Drop` from stopping it.
+        let worker_snapshot: Weak<RwLock<Arc<SystemSnapshot>>> = Arc::downgrade(&snapshot);
+        drop(snapshot);
         let handle = thread::Builder::new()
+            .name("hex-hud-effects-host".into())
             .spawn(move || {
                 loop {
-                    match stop_rx.recv_timeout(HOST_REFRESH_INTERVAL) {
+                    match stop_rx.recv_timeout(interval) {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    let next = Arc::new(sample_system_snapshot());
-                    *worker_cache
-                        .snapshot
-                        .write()
-                        .unwrap_or_else(|error| error.into_inner()) = next;
+                    let Some(snapshot) = worker_snapshot.upgrade() else {
+                        return;
+                    };
+                    let next = Arc::new(sampler());
+                    *snapshot.write().unwrap_or_else(|error| error.into_inner()) = next;
                 }
             })
             .ok();
@@ -295,4 +306,37 @@ pub(crate) fn pointer_blocked_by_windows(
 pub(crate) fn point_in_bounds(bounds: [f64; 4], x: f64, y: f64) -> bool {
     let [bx, by, width, height] = bounds;
     width > 0.0 && height > 0.0 && x >= bx && x <= bx + width && y >= by && y <= by + height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn dropping_system_cache_stops_and_joins_its_probe_thread() {
+        let samples = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&samples);
+        let cache = SystemCache::start_with(Duration::from_millis(1), move || {
+            counter.fetch_add(1, Ordering::AcqRel);
+            SystemSnapshot {
+                sampled_at: Some(Instant::now()),
+                context: KeyHostContext::default(),
+                windows: Vec::new(),
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while samples.load(Ordering::Acquire) < 2 {
+            assert!(Instant::now() < deadline, "probe thread never sampled");
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(cache);
+        let stopped = samples.load(Ordering::Acquire);
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            samples.load(Ordering::Acquire),
+            stopped,
+            "dropping the cache stopped the probe thread"
+        );
+    }
 }

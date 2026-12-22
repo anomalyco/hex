@@ -10,7 +10,7 @@ use super::image_layer::read_macos_clipboard_image;
 use super::image_layer::{
     CASCADE_PT, Corner, DecodedImage, HANDLE_REACH_PT, IMAGE_EXTENSIONS, ImageDrag, ImageMark,
     build_image_mark_with_cache, decode_image_bytes, decode_image_file, hit_corner, initial_rect,
-    is_image_path, move_rect, resize_rect, viewport_point,
+    initial_rect_in, is_image_path, move_rect, resize_rect, viewport_point,
 };
 use super::marks::{self, Mark, Rect, Tool};
 use super::stack::{self, Hit};
@@ -129,13 +129,14 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        let rect = initial_rect(
-            canvas,
-            [decoded.width, decoded.height],
-            drop_at,
-            &existing,
-            scale,
-        );
+        let source = [decoded.width, decoded.height];
+        let rect = if drop_at.is_none()
+            && let Some(crop) = self.crop
+        {
+            initial_rect_in(crop, source, None, &existing, scale)
+        } else {
+            initial_rect(canvas, source, drop_at, &existing, scale)
+        };
         self.next_image_id += 1;
         let id = self.next_image_id;
         let mark = build_image_mark_with_cache(id, rect, decoded, self.image_cache())?;

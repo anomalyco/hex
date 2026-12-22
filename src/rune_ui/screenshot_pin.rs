@@ -56,12 +56,14 @@ fn failed() {
 
 /// Open the descriptor before returning to the caller: even if dismissal
 /// unlinks a temporary file immediately, the worker still reads that inode.
-pub(crate) fn open(path: PathBuf) {
+/// Returns whether the decode worker started.
+pub(crate) fn open(path: PathBuf) -> bool {
     if !crate::labs::screenshots() {
-        return;
+        return false;
     }
     let (Some(present), Ok(file)) = (PRESENT.get(), File::open(path)) else {
-        return failed();
+        failed();
+        return false;
     };
     if std::thread::Builder::new()
         .name("hex-screenshot-pin".into())
@@ -73,7 +75,9 @@ pub(crate) fn open(path: PathBuf) {
         .is_err()
     {
         failed();
+        return false;
     }
+    true
 }
 
 // Reserve the ID through decode and presentation. A new history worker can
@@ -780,6 +784,12 @@ mod tests {
         let (image, size) = decode(file).unwrap();
         assert_eq!(size, [2, 1]);
         assert_eq!(image.wait().unwrap(), size);
+    }
+
+    #[test]
+    fn open_reports_failure_for_a_missing_file() {
+        let path = std::env::temp_dir().join(scrawl_capture::pipeline::make_bundle_id());
+        assert!(!open(path));
     }
 
     #[test]

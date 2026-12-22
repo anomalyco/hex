@@ -182,7 +182,7 @@ objc2::define_class!(
         #[unsafe(method(recordScreen:))]
         fn record_screen(&self, _sender: &AnyObject) {
             #[cfg(hex_capture)]
-            let _ = crate::screenshots::record();
+            let _ = crate::screenshots::record_from_menu();
         }
 
         #[unsafe(method(captureArea:))]

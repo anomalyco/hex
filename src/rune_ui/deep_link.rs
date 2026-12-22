@@ -144,6 +144,10 @@ pub(crate) fn open(ui: &mut Ui, target: Target, tx: &mut Tx) {
                 Some(pane) if pane.shown(ui) => {
                     super::show(ui, super::Destination::Settings, tx);
                     ui.select_pane(pane, tx);
+                    #[cfg(hex_capture)]
+                    if pane == Pane::Capture {
+                        super::capture::select_view(ui, super::scrawl::View::Settings, tx);
+                    }
                 }
                 _ => {
                     tracing::warn!(pane = %name, "a settings link named no pane this Hex shows");
@@ -255,6 +259,25 @@ mod tests {
         for feature in Feature::ALL {
             let link = labs_link("hex", feature);
             assert_eq!(read(&link), Some(Ok(lab(feature.name()))), "{link}");
+        }
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn capture_settings_links_open_capture_settings_not_the_list() {
+        use crate::rune_ui::accessibility_tests::runtime;
+        use crate::rune_ui::platform::ScrawlView;
+        use crate::rune_ui::scrawl::View;
+
+        for name in ["capture", "annotate", "screenshots"] {
+            let mut rt = runtime("mac-labs");
+            rt.update(|ui, _| {
+                ui.platform.scrawl = Some(ScrawlView::preview());
+                ui.captures.view = View::Annotations;
+            });
+            rt.update(|ui, tx| open(ui, Target::Settings(name.into()), tx));
+            assert_eq!(rt.state.pane, Pane::Capture, "{name}");
+            assert_eq!(rt.state.captures.view, View::Settings, "{name}");
         }
     }
 

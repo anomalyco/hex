@@ -140,8 +140,27 @@ pub(super) fn initial_rect(
     existing: &[Rect],
     scale: f32,
 ) -> Rect {
-    let cw = canvas[0].max(1) as f32;
-    let ch = canvas[1].max(1) as f32;
+    initial_rect_in(
+        [0.0, 0.0, canvas[0].max(1) as f32, canvas[1].max(1) as f32],
+        source,
+        drop_at,
+        existing,
+        scale,
+    )
+}
+
+/// Initial placement for a newly inserted image layer inside `viewport` in
+/// shot pixels, so a paste without a drop point lands in the visible crop.
+pub(super) fn initial_rect_in(
+    viewport: Rect,
+    source: [u32; 2],
+    drop_at: Option<[f32; 2]>,
+    existing: &[Rect],
+    scale: f32,
+) -> Rect {
+    let [ox, oy, vw, vh] = viewport;
+    let cw = vw.max(1.0);
+    let ch = vh.max(1.0);
     let sw = source[0].max(1) as f32;
     let sh = source[1].max(1) as f32;
     let max_w = (cw * INITIAL_FIT).max(1.0);
@@ -155,9 +174,11 @@ pub(super) fn initial_rect(
         w = (w * grow).round().max(1.0);
         h = (h * grow).round().max(1.0);
     }
-    let center = drop_at.unwrap_or([cw * 0.5, ch * 0.5]);
-    let mut x = (center[0] - w * 0.5).clamp(0.0, (cw - w).max(0.0)).round();
-    let mut y = (center[1] - h * 0.5).clamp(0.0, (ch - h).max(0.0)).round();
+    let center = drop_at.unwrap_or([ox + cw * 0.5, oy + ch * 0.5]);
+    let max_x = ox + (cw - w).max(0.0);
+    let max_y = oy + (ch - h).max(0.0);
+    let mut x = (center[0] - w * 0.5).clamp(ox, max_x).round();
+    let mut y = (center[1] - h * 0.5).clamp(oy, max_y).round();
     if drop_at.is_none() {
         let step = (CASCADE_PT * scale).round().max(1.0);
         for _ in 0..8 {
@@ -165,8 +186,8 @@ pub(super) fn initial_rect(
                 .iter()
                 .any(|r| (r[0] - x).abs() < 2.0 && (r[1] - y).abs() < 2.0)
             {
-                x = (x + step).min((cw - w).max(0.0)).round();
-                y = (y + step).min((ch - h).max(0.0)).round();
+                x = (x + step).min(max_x).round();
+                y = (y + step).min(max_y).round();
             } else {
                 break;
             }

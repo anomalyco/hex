@@ -215,6 +215,7 @@ pub(super) fn finish_captures(
                     "finish_failed",
                     "Could not finish the recording",
                 );
+                staging::after_delivery(&bundle);
                 lock(&outcomes).settle(bundle, CaptureEnd::Failed(error));
             }
         }
@@ -330,5 +331,73 @@ mod tests {
             written.missing_transcript.as_deref(),
             Some("speech model unavailable")
         );
+    }
+
+    #[cfg(not(windows))]
+    struct FailingCapture;
+
+    #[cfg(not(windows))]
+    impl super::super::Sealed for FailingCapture {
+        fn cancel(self: Box<Self>) {}
+
+        fn finish(
+            self: Box<Self>,
+            _audio: Option<scrawl_capture::audio::RecordedAudio>,
+        ) -> anyhow::Result<Written> {
+            Err(anyhow::anyhow!("finish failed"))
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_finish_refreshes_its_staging_recovery_window() {
+        use std::sync::mpsc;
+        use std::time::SystemTime;
+
+        use super::super::outcomes::{Feed, Outcomes};
+
+        static TEST_FEED: Feed = Feed::new();
+        let root = std::env::temp_dir().join(format!(
+            "hex-delivery-staging-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        let staging = root.join(".clip-staging");
+        let bundle = staging.join("failed-bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let old = SystemTime::now() - crate::capture_host::staging::RECOVERY_WINDOW * 2;
+        std::fs::File::open(&bundle)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let outcomes = std::sync::Arc::new(Mutex::new(Outcomes::on(&TEST_FEED)));
+        let (look_tx, look) = mpsc::channel();
+        drop(look_tx);
+        let (jobs_tx, jobs) = mpsc::sync_channel(1);
+        jobs_tx
+            .send(super::super::FinishJob {
+                bundle: bundle.clone(),
+                capture: Box::new(FailingCapture),
+                audio: None,
+                look,
+                hud_finish: None,
+            })
+            .unwrap();
+        drop(jobs_tx);
+        let route_jobs = Mutex::new(None);
+
+        finish_captures(jobs, std::sync::Arc::clone(&outcomes), &route_jobs);
+
+        let modified = std::fs::metadata(&bundle).unwrap().modified().unwrap();
+        assert!(
+            modified > old + crate::capture_host::staging::RECOVERY_WINDOW,
+            "a failed finish must restart the staging bundle's recovery window"
+        );
+        let settled = lock(&outcomes).last.clone().expect("settled outcome");
+        assert_eq!(settled.error.as_deref(), Some("finish failed"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

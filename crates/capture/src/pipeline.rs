@@ -552,7 +552,17 @@ pub fn finalize_clip_bundle(
         && let Ok(wav_bytes) = audio.wav_bytes_16k()
         && !wav_bytes.is_empty()
     {
-        let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
+        if let Err(error) =
+            crate::routing::undo::write_private(&wav_path, &wav_bytes).with_context(|| {
+                format!(
+                    "could not write the capture's audio to {}",
+                    wav_path.display()
+                )
+            })
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
     }
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
     let has_wav = wav_path.exists();
@@ -690,8 +700,23 @@ pub fn finalize_capture_bundle_for_config(
         && !wav_bytes.is_empty()
     {
         let wav_path = bundle_dir.join("audio.wav");
-        let _ = std::fs::create_dir_all(bundle_dir);
-        let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
+        if let Err(error) = std::fs::create_dir_all(bundle_dir)
+            .with_context(|| format!("could not create {}", bundle_dir.display()))
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
+        if let Err(error) =
+            crate::routing::undo::write_private(&wav_path, &wav_bytes).with_context(|| {
+                format!(
+                    "could not write the capture's audio to {}",
+                    wav_path.display()
+                )
+            })
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
     }
     let wav_path = bundle_dir.join("audio.wav");
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
@@ -1958,5 +1983,68 @@ mod tests {
         assert_eq!((words[0].t0, words[0].t1), (300, 600));
         assert!(!bundle_dir.exists(), "a removed bundle stays removed");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn memory_backed_audio_write_failure_fails_bundle_finalization() {
+        let root = std::env::temp_dir().join(make_bundle_id());
+        let bundle_dir = root.join("clip.scrawl");
+        std::fs::create_dir_all(bundle_dir.join("audio.wav")).unwrap();
+        let movie = root.join("recording.mp4");
+        std::fs::write(&movie, b"movie").unwrap();
+        let audio = RecordedAudio::new(vec![0.25; 1_600], 16_000, 0, Vec::new());
+
+        let recording = capture::ScreenRecording {
+            frames: Vec::new(),
+            video: Some(capture::Movie::written(movie.clone(), 0)),
+            duration_ms: 1_000,
+            no_screen: None,
+        };
+        let clip = match finalize_clip_bundle(
+            &bundle_dir,
+            display(),
+            recording,
+            Some(audio.clone()),
+            None,
+            None,
+        ) {
+            Ok(_) => panic!("clip finalization must not drop memory-backed audio"),
+            Err(error) => error,
+        };
+        assert!(
+            clip.to_string()
+                .contains("could not write the capture's audio"),
+            "unexpected error: {clip:#}"
+        );
+
+        let recording = capture::ScreenRecording {
+            frames: Vec::new(),
+            video: Some(capture::Movie::written(movie, 0)),
+            duration_ms: 1_000,
+            no_screen: None,
+        };
+        let capture = match finalize_capture_bundle_for_config(
+            &bundle_dir,
+            display(),
+            recording,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some(audio),
+            None,
+            windows::ActivityLog::default(),
+            None,
+            None,
+        ) {
+            Ok(_) => panic!("capture finalization must not drop memory-backed audio"),
+            Err(error) => error,
+        };
+        assert!(
+            capture
+                .to_string()
+                .contains("could not write the capture's audio"),
+            "unexpected error: {capture:#}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

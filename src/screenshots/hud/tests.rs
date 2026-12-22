@@ -322,6 +322,66 @@ fn start_validates_selection_rejects_unavailable_camera_and_handles_failed_start
 }
 
 #[test]
+fn start_timeout_emits_discard_for_the_timed_out_epoch() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let out = controller.handle_action(HudAction::Start, T0);
+    let start = command(&out, HudCommandKind::Start).clone();
+    let out = controller.expire(T0 + COMMAND_TIMEOUT_NS);
+    let discard = out
+        .commands
+        .iter()
+        .find(|command| command.kind() == HudCommandKind::Discard)
+        .expect("Start timeout must cancel the engine take");
+    assert_eq!(discard.session_id, start.session_id);
+    assert_eq!(discard.generation, start.generation);
+    assert_ne!(discard.cmd_id, start.cmd_id);
+    let preview = command(&out, HudCommandKind::Preview);
+    assert_eq!(preview.session_id, start.session_id);
+    assert!(preview.generation > start.generation);
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Setup);
+    assert_eq!(snapshot.status, Some(ERR_COMMAND_TIMEOUT));
+    assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Preview);
+    let late = controller.handle_ack(
+        ok(
+            &start,
+            HudAckBody::Started {
+                start_host_ns: START_NS,
+            },
+        ),
+        T0 + COMMAND_TIMEOUT_NS + 1,
+    );
+    assert!(late.is_empty());
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Setup);
+
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let out = controller.handle_action(HudAction::Start, T0);
+    let start = command(&out, HudCommandKind::Start).clone();
+    let _ = controller.set_enabled(false, T0);
+    let out = controller.expire(T0 + COMMAND_TIMEOUT_NS);
+    assert!(controller.snapshot().is_none());
+    let discard = out
+        .commands
+        .iter()
+        .find(|command| command.kind() == HudCommandKind::Discard)
+        .expect("timed out Start still cancels when the HUD closes");
+    assert_eq!(discard.session_id, start.session_id);
+    assert_eq!(discard.generation, start.generation);
+}
+
+#[test]
 fn start_and_preview_timeouts_report_visible_terminal_errors() {
     let (mut controller, _) = setup(
         HudSettings::default(),

@@ -497,11 +497,17 @@ pub(super) fn copy(ui: &mut Ui, id: u64) {
     ui.captures.copied = None;
     let spawned = std::thread::Builder::new()
         .name("hex-capture-copy".into())
-        .spawn(move || match copy_entry(&entry) {
-            Ok(()) => *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
-            Err(error) => {
-                tracing::warn!(error = format!("{error:#}"), "could not copy the capture");
-                crate::feedback::play(crate::feedback::Tone::Error);
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            let outcome = objc2::rc::autoreleasepool(|_| copy_entry(&entry));
+            #[cfg(not(target_os = "macos"))]
+            let outcome = copy_entry(&entry);
+            match outcome {
+                Ok(()) => *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "could not copy the capture");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                }
             }
         });
     if let Err(error) = spawned {

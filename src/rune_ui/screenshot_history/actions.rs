@@ -71,7 +71,7 @@ impl Action {
                     return Some(tr("Screenshot history is off"));
                 }
                 crate::meeting::reveal(&live.original);
-                Some(tr("Reveal"))
+                None
             }
             Self::EditRecording => {
                 if !live.is_recording() {

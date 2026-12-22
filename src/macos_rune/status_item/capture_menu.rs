@@ -8,8 +8,9 @@
 //! Phase 2 wires these selectors on `StatusItemTarget`:
 //! - `takeScreenshot:` -> `crate::screenshots::begin()`
 //! - `copyScreenText:` -> `crate::screenshots::open_text()`
-//! - `recordScreen:` -> `crate::screenshots::record()` (starts a recording, or
-//!   stops the active one, so the hoisted Stop Screen Recording row reuses it)
+//! - `recordScreen:` -> `crate::screenshots::record_from_menu()` (starts a
+//!   recording, or stops the active one without the shortcut's debounce, so
+//!   the hoisted Stop Screen Recording row reuses it)
 //! - `captureArea:` -> `crate::screenshots::open_area()`
 //! - `captureWindow:` -> `crate::screenshots::open_window()`
 //! - `captureFullScreen:` -> `crate::screenshots::capture_screen()`

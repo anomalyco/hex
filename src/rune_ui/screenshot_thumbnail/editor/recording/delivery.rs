@@ -243,10 +243,11 @@ fn edited_movie(
 
 impl Editor {
     pub(in super::super) fn deliver_recording(&mut self, out: Out, tx: &mut Tx) {
+        let busy = self.export_busy();
         let (Some(r), Some(clip)) = (&mut self.recording, &mut self.clip) else {
             return;
         };
-        if !self.on || self.exporting.is_some() || self.saving.is_some() {
+        if !self.on || busy || self.saving.is_some() {
             return;
         }
         // A card's immediate GPU preview has no CPU pixels for a contact

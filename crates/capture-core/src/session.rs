@@ -293,7 +293,11 @@ impl SourceRun {
             loop {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 match self.events.recv_timeout(remaining) {
-                    Ok(RecordingEvent::Started | RecordingEvent::StreamStopped(_)) => {}
+                    Ok(RecordingEvent::Started) => {}
+                    Ok(RecordingEvent::StreamStopped(reason)) => {
+                        stop.stream_stopped = true;
+                        stop.recording_error = Some(Error::StreamStopped(reason));
+                    }
                     Ok(RecordingEvent::Failed(error)) => {
                         stop.recording_error = Some(Error::Recording(error));
                         break;
@@ -306,7 +310,7 @@ impl SourceRun {
                         break;
                     }
                     Err(()) => {
-                        stop.recording_error = Some(Error::FinishTimeout);
+                        stop.recording_error.get_or_insert(Error::FinishTimeout);
                         break;
                     }
                 }

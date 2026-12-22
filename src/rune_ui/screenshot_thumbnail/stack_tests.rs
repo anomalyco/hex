@@ -481,6 +481,37 @@ fn focus_menu_and_drag_each_pause_auto_close() {
 }
 
 #[test]
+fn auto_close_keeps_unsaved_temporary_lease_cards_until_dismissed() {
+    let mut s = Cards::still(Vec::new(), (800., 600.), None);
+    let temporary_lease: Lease = std::sync::Arc::new(());
+    let temporary = s.insert(shot([80, 50]), None, None, None, Some(temporary_lease));
+    let restorable_lease: Lease = std::sync::Arc::new(());
+    let durable = s.insert_with(
+        shot([60, 40]),
+        None,
+        None,
+        None,
+        Some(restorable_lease),
+        true,
+    );
+    let plain = s.push(shot([32, 24]), None, None);
+    s.land();
+    let mut tx = Tx::default();
+    step(&mut s, 0., &mut tx, true);
+    step(&mut s, AUTO_CLOSE_S, &mut tx, true);
+    assert!(s.get(temporary).is_some(), "unsaved temporary card stays");
+    assert!(s.get(durable).is_none(), "durable lease card auto-closes");
+    assert!(s.get(plain).is_none(), "durable card auto-closes");
+    assert!(s.closed.iter().all(|card| card.id != temporary));
+
+    // Manual dismiss still closes a temporary card without keeping it for
+    // Restore.
+    s.retire(temporary);
+    assert!(s.get(temporary).is_none());
+    assert!(s.closed.iter().all(|card| card.id != temporary));
+}
+
+#[test]
 fn overflow_keeps_a_temporary_editor_file_only_until_return() {
     let mut s = Cards::still(vec![], PREVIEW, None);
     let guard = std::sync::Arc::new(());

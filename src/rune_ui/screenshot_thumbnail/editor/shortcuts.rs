@@ -96,7 +96,7 @@ pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
             cancel_talking();
         } else if s.selected_image.is_some() {
             s.select_mark(None);
-        } else {
+        } else if !s.export_busy() {
             s.close(tx);
         }
         return true;
@@ -108,16 +108,25 @@ impl Editor {
     /// Whether the editor can close from a shortcut right now: no dictation,
     /// save panel, export, field or drag is still in flight.
     fn ready_to_close(&self) -> bool {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        let recording_ready = self
+            .recording
+            .as_ref()
+            .is_none_or(|rec| !rec.blocking_close() && self.send.is_none());
+        #[cfg(not(any(target_os = "macos", all(test, target_os = "linux"))))]
+        let recording_ready = true;
         self.on
             && self.listen == Listen::Idle
             && self.saving.is_none()
             && self.exporting.is_none()
+            && !self.export_in_flight
             && self.typing.is_none()
             && !self.note_open()
             && self.gesture.is_none()
             && self.cropping.is_none()
             && self.image_drag.is_none()
             && self.pending_image_click.is_none()
+            && recording_ready
     }
 
     fn command_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -857,6 +866,10 @@ mod tests {
         assert!(on_key(&mut editor, &close, &mut tx));
         assert!(editor.on, "an export blocks closing");
         editor.exporting = None;
+        editor.export_in_flight = true;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "an in-flight export blocks closing");
+        editor.export_in_flight = false;
         assert!(on_key(&mut editor, &close, &mut tx));
         assert!(!editor.on);
 
@@ -871,6 +884,65 @@ mod tests {
         );
         assert!(!on_key(&mut editor, &alt_close, &mut tx));
         assert!(editor.on, "Option+Cmd+W leaves the editor open");
+    }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    fn recording_editor() -> Editor {
+        let mut clip = super::super::Clip::new(
+            "Example.mp4".into(),
+            4_500,
+            vec![(0, super::super::tests::shot([88, 46], 1.0))],
+            Vec::new(),
+        );
+        clip.pixels = [880, 460];
+        let mut editor = Editor::default();
+        editor.load_clip(clip, [960.0, 640.0]);
+        editor.start_recording_editor();
+        editor
+    }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    #[test]
+    fn recording_close_shortcut_waits_for_rename_and_panels() {
+        let close = key(Key::Command('w'), Mods::CMD);
+        let mut tx = Tx::default();
+
+        let mut editor = recording_editor();
+        assert!(editor.recording.is_some());
+        editor.send = Some(SendList {
+            query: String::new(),
+            sessions: Sessions::Loading,
+            selected: 0,
+        });
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "a recording send panel blocks closing");
+        editor.send = None;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(!editor.on, "the shortcut closes once the panel is gone");
+
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            recording_editor(),
+            super::super::view::view,
+            (960.0, 640.0),
+            rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.click("recording-name");
+        rt.frame(0.0);
+        assert!(rt.state.recording.as_ref().unwrap().rename.editing());
+        assert!(on_key(&mut rt.state, &close, &mut tx));
+        assert!(rt.state.on, "Cmd+W does not close while renaming");
+        rt.update(|s: &mut Editor, _| {
+            s.recording.as_mut().unwrap().rename = Default::default();
+        });
+        assert!(on_key(&mut rt.state, &close, &mut tx));
+        assert!(!rt.state.on);
     }
 
     #[test]
