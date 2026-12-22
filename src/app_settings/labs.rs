@@ -496,6 +496,10 @@ pub struct LabsSettings {
     /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
     /// screenshot cards).
     pub screenshot_auto_close: bool,
+    /// With Screenshots on, a successful Copy in the still screenshot editor
+    /// closes the editor and dismisses the card it came from (macOS; Labs ›
+    /// Close editor after copy).
+    pub screenshot_copy_closes: bool,
     /// With Screenshots on, the screenshot and record shortcuts open one picker
     /// with a capture bar, a finer crosshair, Shift to annotate, and a Trash
     /// target while dragging a card (macOS; Labs › Unified capture).
@@ -801,6 +805,7 @@ impl Default for LabsSettings {
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
             screenshot_auto_close: false,
+            screenshot_copy_closes: false,
             unified_capture: false,
             api_processing: false,
             api_timestamps: false,

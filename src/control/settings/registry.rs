@@ -831,6 +831,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting 30 seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
     ),
     key(
+        "labs.screenshot_copy_closes",
+        Kind::Bool,
+        "Labs: with Screenshots on, Copy (Cmd-C) in the screenshot editor closes the editor once the edited picture is on the clipboard and dismisses the card it was opened from; a failed copy keeps the editor open, and off, the editor stays open after Copy (macOS)",
+    ),
+    key(
         "labs.unified_capture",
         Kind::Bool,
         "Labs: with Screenshots on, use one capture bar for screenshots and recordings and hold Shift to annotate. Dev builds include this with Screenshots regardless of this saved switch (macOS)",

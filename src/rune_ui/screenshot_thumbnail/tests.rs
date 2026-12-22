@@ -8,6 +8,8 @@ thread_local! {
     /// What the editor lent or gave back, for a test standing in for the
     /// stack's overlay.
     pub(super) static LENT: std::cell::RefCell<Vec<(u64, Lent)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Cards the editor dismissed after a copy (Labs › Close editor after copy).
+    pub(super) static DISMISSED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(super) fn shot(size: [u32; 2]) -> Shot {
