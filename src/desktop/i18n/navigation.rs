@@ -129,3 +129,21 @@ pub(super) const ITALIAN: &[(&str, &str)] = &[
     ("Back to Meetings", "Torna alle Riunioni"),
     ("Recordings and annotations appear in History.", "Registrazioni e annotazioni compaiono in Cronologia."),
 ];
+
+#[rustfmt::skip]
+pub(super) const DUTCH: &[(&str, &str)] = &[
+    ("Refined navigation", "Verfijnde navigatie"),
+    ("Underline rail in Labs, drill-in Settings, and anchored split dividers", "Onderstreepte balk in Labs, Instellingen met subniveaus en verankerde scheidingslijnen"),
+    ("Category", "Categorie"),
+    ("View", "Weergave"),
+    ("Show enabled", "Ingeschakelde tonen"),
+    ("Clear filters", "Filters wissen"),
+    ("No labs match these filters.", "Geen labs komen overeen met deze filters."),
+    ("No enabled labs match this search.", "Geen ingeschakelde labs komen overeen met deze zoekopdracht."),
+    ("No labs are enabled yet.", "Er zijn nog geen labs ingeschakeld."),
+    ("No labs in this category.", "Geen labs in deze categorie."),
+    ("No labs match this search.", "Geen labs komen overeen met deze zoekopdracht."),
+    ("Meeting settings", "Vergaderinstellingen"),
+    ("Back to Meetings", "Terug naar Vergaderingen"),
+    ("Recordings and annotations appear in History.", "Opnamen en aantekeningen verschijnen in Geschiedenis."),
+];

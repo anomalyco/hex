@@ -44,3 +44,9 @@ pub(super) const ITALIAN: &[(&str, &str)] = &[
     ("Close editor after copy", "Chiudi l’editor dopo la copia"),
     ("Copying an edited screenshot closes the editor and dismisses its card in the corner", "Copiare uno screenshot modificato chiude l’editor e rimuove la sua scheda nell’angolo"),
 ];
+
+#[rustfmt::skip]
+pub(super) const DUTCH: &[(&str, &str)] = &[
+    ("Close editor after copy", "Editor sluiten na kopiëren"),
+    ("Copying an edited screenshot closes the editor and dismisses its card in the corner", "Een bewerkte schermafbeelding kopiëren sluit de editor en verwijdert de kaart in de hoek"),
+];
