@@ -854,7 +854,11 @@ fn a_decoded_shot_waits_for_the_flight_to_land() {
 }
 
 /// First matching accessibility node in the editor.
-fn a11y_node(node: &serde_json::Value, field: &str, value: &str) -> Option<serde_json::Value> {
+fn a11y_node(
+    node: &rune::rune_json::Value,
+    field: &str,
+    value: &str,
+) -> Option<rune::rune_json::Value> {
     if node[field].as_str() == Some(value) {
         return Some(node.clone());
     }
@@ -883,7 +887,7 @@ fn the_toolbar_offers_undo_and_redo_once_they_can_act() {
         let tree = rt.accessibility_json();
         a11y_node(&tree, "key", key).unwrap_or_else(|| panic!("no {key}; {:?}", rt.find(key)))
     };
-    let disabled = |node: &serde_json::Value| {
+    let disabled = |node: &rune::rune_json::Value| {
         node["states"]
             .as_array()
             .is_some_and(|states| states.iter().any(|state| state == "disabled"))

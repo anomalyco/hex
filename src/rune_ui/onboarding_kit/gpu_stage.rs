@@ -10,6 +10,7 @@ use crate::rune_hud::{Painter, Target, WINDOW};
 use crate::rune_ui::Ui;
 use rune::compose::Frame;
 use rune::render::EffectSite;
+use rune::wgpu;
 
 use super::fireworks::{self, is_fireworks_mark};
 

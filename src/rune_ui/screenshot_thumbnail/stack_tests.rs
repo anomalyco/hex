@@ -2,7 +2,10 @@ use super::tests::shot;
 use super::*;
 use crate::app_settings::ScreenshotCorner::{self, *};
 
-fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+fn a11y_node<'a>(
+    node: &'a rune::rune_json::Value,
+    key: &str,
+) -> Option<&'a rune::rune_json::Value> {
     if node["key"].as_str() == Some(key) {
         return Some(node);
     }
@@ -386,7 +389,7 @@ fn default_off_delete_failure_keeps_the_card_and_shows_the_note() {
 
 #[test]
 fn delete_controls_name_when_confirmation_is_on_or_off() {
-    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(node: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if node["key"].as_str() == Some(key) {
             return Some(node);
         }

@@ -436,8 +436,8 @@ mod tests {
     use crate::paste::browse::View;
     use crate::paste::recent::Row;
     use crate::rune_ui::offscreen;
+    use rune::rune_json::Value;
     use rune::{Cx, Env, Runtime, WheelEvent, text::TextSystem};
-    use serde_json::Value;
 
     const NOW: u64 = 1_795_262_400_000;
 

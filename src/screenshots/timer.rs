@@ -484,7 +484,8 @@ fn view(state: &TimerState, cx: &mut Cx<TimerState>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::accesskit::Action;
+    use rune::a11y::Action;
+    use rune::rune_json::Value;
     use rune::text::TextSystem;
     use rune::{Env, Runtime};
 
@@ -693,13 +694,13 @@ mod tests {
         assert_eq!(spec.options.level, OverlayLevel::AboveStatus);
     }
 
-    fn node<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
-        if value.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+    fn node<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+        if value.get("key").and_then(Value::as_str) == Some(key) {
             return Some(value);
         }
         value
             .get("children")
-            .and_then(serde_json::Value::as_array)
+            .and_then(Value::as_array)
             .and_then(|children| children.iter().find_map(|child| node(child, key)))
     }
 
