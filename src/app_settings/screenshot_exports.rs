@@ -13,7 +13,7 @@ pub use super::screenshots::{
     screen_recording_on, screenshot_annotate_hotkey, screenshot_area_hotkey,
     screenshot_history_hotkey, screenshot_hotkey, screenshot_record_hotkey,
     screenshot_screen_hotkey, screenshot_settings, screenshot_text_hotkey,
-    screenshot_window_hotkey,
+    screenshot_text_hotkey_label, screenshot_window_hotkey,
 };
 #[cfg(target_os = "macos")]
 pub use super::screenshots::{

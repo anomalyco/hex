@@ -967,6 +967,16 @@ pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The formatted text (OCR) shortcut label for notices, while the shortcut
+/// takes effect.
+pub fn screenshot_text_hotkey_label() -> Option<String> {
+    SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     let record_hotkey = RecordHotkey::for_settings(settings);
     *SCREENSHOT_ANNOTATE_HOTKEY
@@ -980,12 +990,18 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .get_or_init(Default::default)
         .write()
         .unwrap_or_else(|error| error.into_inner()) = record_hotkey;
+    let text_hotkey = settings.active_screenshot_text_hotkey();
     *SCREENSHOT_TEXT_HOTKEY
         .get_or_init(Default::default)
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = settings
-        .active_screenshot_text_hotkey()
-        .map(HotkeyBinding::runtime);
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey.map(HotkeyBinding::runtime);
+    let separator = if cfg!(target_os = "macos") { "" } else { "+" };
+    *SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey
+        .map(|binding| binding.keycaps().join(separator))
+        .filter(|label| !label.is_empty());
     apply_workflow_screenshots(settings);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -1014,6 +1030,7 @@ static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<RecordHotkey>> = OnceLock::new();
 static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY_LABEL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]

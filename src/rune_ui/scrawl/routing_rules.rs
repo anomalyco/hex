@@ -1097,6 +1097,7 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
             segmented(
                 p,
                 "rule-kind-control",
+                tr("Kind"),
                 &kind_labels,
                 routing.kind,
                 |ui, index| {
@@ -1209,6 +1210,7 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
             segmented(
                 p,
                 "rule-to-kind-control",
+                tr("Send to"),
                 &[tr("Specific session"), tr("Project folder")],
                 routing.to_kind,
                 |ui, index| {

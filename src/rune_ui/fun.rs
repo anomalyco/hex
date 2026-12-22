@@ -542,6 +542,7 @@ fn try_it(ui: &Ui, p: Paint) -> El {
         controls = controls.child(segmented(
             p,
             "fun-demo-source",
+            tr("Source"),
             &[tr("Example"), tr("Your voice")],
             usize::from(demo.source == DemoSourceKind::Recording),
             |ui, index| {
