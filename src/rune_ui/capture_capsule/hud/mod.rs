@@ -25,6 +25,8 @@ pub(crate) mod menus;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod options;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
+mod placement;
+#[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod selection;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod setup;

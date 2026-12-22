@@ -201,9 +201,9 @@ fn view(host: &Fixture, cx: &mut Cx<Fixture>) -> El {
     let root = el().size(w, h).fill(p.k.c.layer_01);
     match host.scene {
         Scene::Prompt => root
-            .child(selection::view(p, host, true))
+            .child(selection::view(p, host, None, true))
             .child(setup_view::view(p, host, [0.0, 0.0], true)),
-        Scene::Selection => root.child(selection::view(p, host, true)),
+        Scene::Selection => root.child(selection::view(p, host, None, true)),
         Scene::Live | Scene::Discard | Scene::Processing => {
             root.child(live_view::view::<Fixture>(p, &host.hud, &host.live))
         }
@@ -390,9 +390,9 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
             }
         }
         Scene::Live | Scene::Discard => {
-            assert_eq!(get("hud-live").rect, [27.0, 26.0, 346.0, 44.0]);
-            assert_eq!(get("hud-finish").rect, [27.0, 26.0, 100.0, 44.0]);
-            assert_eq!(get("hud-grip").rect, [347.0, 26.0, 26.0, 44.0]);
+            assert_eq!(get("hud-live").rect, [27.0, 68.0, 346.0, 44.0]);
+            assert_eq!(get("hud-finish").rect, [27.0, 68.0, 100.0, 44.0]);
+            assert_eq!(get("hud-grip").rect, [347.0, 68.0, 26.0, 44.0]);
             assert!(elements.iter().any(|e| e.text.as_deref() == Some("1:23")));
             let discard = scene == Scene::Discard;
             if !discard {
@@ -416,7 +416,7 @@ fn check_layout(scene: Scene, elements: &[ElementInfo]) {
             let pill = get("hud-processing");
             assert_eq!(pill.role, "status");
             assert_eq!(pill.accessible_name.as_deref(), Some(tr("Processing…")));
-            assert_eq!(pill.rect[1], 26.0);
+            assert_eq!(pill.rect[1], 68.0);
             assert_eq!(pill.rect[3], 44.0);
             assert!((pill.rect[0] + pill.rect[2] * 0.5 - 200.0).abs() < 0.5);
             assert!((pill.radius - 14.0).abs() < 0.001, "radius {}", pill.radius);

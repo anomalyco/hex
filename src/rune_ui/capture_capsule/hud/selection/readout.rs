@@ -1,7 +1,8 @@
 use rune::{Align, Cursor, El, InputMode, Key, TextEdit, Tx, row, text, text_input};
 
-use super::super::contract::{HudAction, HudSelection, MIN_SELECTION_SIDE};
-use super::super::setup::{SetupHost, editable, metrics::*};
+use super::super::contract::{HudAction, HudSelection, HudSnapshot, MIN_SELECTION_SIDE};
+use super::super::placement;
+use super::super::setup::{SetupHost, SetupState, editable, metrics::*};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::surface::{ellipsize, measure};
 use crate::rune_ui::controls::Paint;
@@ -27,27 +28,60 @@ pub(super) fn prompt(w: f32, h: f32, scale: f32) -> El {
     pill
 }
 
-pub(super) fn hint(p: Paint, w: f32, h: f32, crop: bool) -> El {
+pub(super) fn hint(p: Paint, visible: [f32; 4], crop: bool, avoid: Option<[f32; 4]>) -> Option<El> {
     let copy = if crop {
         tr("Drag a new area · Esc to restore")
     } else {
         tr("Edit the size above · Drag to reposition")
     };
-    let width = (measure(copy, p.meta()).ceil() + 18.0).min(w);
+    let [vx, vy, vw, vh] = visible;
+    let width =
+        (measure(copy, p.meta()).ceil() + 18.0).min((vw - 2.0 * placement::MARGIN).max(0.0));
+    if vh < placement::HINT_H || width <= 18.0 {
+        return None;
+    }
+    let x = vx + (vw - width) * 0.5;
+    let bottom_y = (vy + vh - placement::MARGIN - placement::HINT_H).max(vy);
+    let hits = |y: f32| {
+        avoid.is_some_and(|panel| {
+            placement::overlaps_padded(
+                [x, y, width, placement::HINT_H],
+                panel,
+                placement::HINT_CLEARANCE,
+            )
+        })
+    };
+    let y = if !hits(bottom_y) {
+        bottom_y
+    } else if crop {
+        // Keep the crop instruction visible when the panel sits at the bottom.
+        let top_y = (vy + placement::MARGIN).min((vy + vh - placement::HINT_H).max(vy));
+        if hits(top_y) {
+            return None;
+        }
+        top_y
+    } else {
+        return None;
+    };
     let mut tag = row()
         .key("hud-hint")
-        .absolute((w - width) / 2.0, h - 36.0)
-        .size(width, 22.0)
+        .absolute(x, y)
+        .size(width, placement::HINT_H)
         .center()
         .radius(TAG_RADIUS)
         .fill(p.k.c.bg_base)
         .role("status")
         .label(copy)
-        .child(text(copy).font(p.meta()).color(p.text()).a11y_hidden());
+        .child(
+            text(ellipsize(copy, p.meta(), width - 18.0))
+                .font(p.meta())
+                .color(p.text())
+                .a11y_hidden(),
+        );
     for shadow in &p.k.elevation.overlay {
         tag = tag.box_shadow(*shadow);
     }
-    tag
+    Some(tag)
 }
 
 pub(in super::super) fn position(
@@ -70,6 +104,58 @@ pub(in super::super) fn position(
     ]
 }
 
+struct TagMetrics {
+    coords: String,
+    fixed: f32,
+    prefix_w: f32,
+    at: [f32; 2],
+}
+
+fn tag_metrics(p: Paint, hud: &HudSnapshot, frame: [f32; 4]) -> TagMetrics {
+    let style = p.tabular(p.meta());
+    let [x, y, ..] = frame;
+    let prefix = hud
+        .selection
+        .window
+        .as_ref()
+        .filter(|win| !win.label.is_empty())
+        .map(|win| format!("{} · ", win.label))
+        .unwrap_or_default();
+    let coords = format!("{prefix}{x:.0}, {y:.0} ·");
+    let display_width = hud.selection.display.frame[2];
+    let fixed = 9.0 + 2.0 * FIELD_W + 3.0 * FIELD_GAP + measure("×", style).ceil() + 6.0;
+    let prefix_w = measure(&coords, style)
+        .ceil()
+        .min((display_width - fixed - 12.0).max(0.0));
+    let [left, top] = position(frame, fixed + prefix_w, display_width);
+    TagMetrics {
+        coords,
+        fixed,
+        prefix_w,
+        at: [left, top],
+    }
+}
+
+/// Display-local bounds of the rendered dimension tag when it sits above `frame`.
+/// Matches `view` by honoring the frozen edit layout and returning `None` while
+/// waiting for a new crop drag.
+pub(in super::super) fn external_tag(
+    p: Paint,
+    hud: &HudSnapshot,
+    state: &SetupState,
+    frame: [f32; 4],
+) -> Option<[f32; 4]> {
+    if state.crop {
+        return None;
+    }
+    let metrics = tag_metrics(p, hud, frame);
+    let [left, top, prefix_w] = state.editing.map_or(
+        [metrics.at[0], metrics.at[1], metrics.prefix_w],
+        |(_, frozen)| frozen,
+    );
+    (top < frame[1]).then_some([left, top, metrics.fixed + prefix_w, TAG_H])
+}
+
 pub(super) fn view<S: SetupHost>(
     p: Paint,
     host: &S,
@@ -79,29 +165,18 @@ pub(super) fn view<S: SetupHost>(
     let hud = host.snapshot();
     let state = host.setup();
     let style = p.tabular(p.meta());
-    let [x, y, w, h] = frame;
-    let prefix = hud
-        .selection
-        .window
-        .as_ref()
-        .filter(|win| !win.label.is_empty())
-        .map(|win| format!("{} · ", win.label))
-        .unwrap_or_default();
-    let coords = format!("{prefix}{x:.0}, {y:.0} ·");
-    let width = hud.selection.display.frame[2];
-    let fixed = 9.0 + 2.0 * FIELD_W + 3.0 * FIELD_GAP + measure("×", style).ceil() + 6.0;
-    let prefix_w = measure(&coords, style)
-        .ceil()
-        .min((width - fixed - 12.0).max(0.0));
-    let [left, top] = position(frame, fixed + prefix_w, width);
-    let layout = state
-        .editing
-        .map_or([left, top, prefix_w], |(_, frozen)| frozen);
+    let [_, y, w, h] = frame;
+    let metrics = tag_metrics(p, hud, frame);
+    let layout = state.editing.map_or(
+        [metrics.at[0], metrics.at[1], metrics.prefix_w],
+        |(_, frozen)| frozen,
+    );
     let [left, top, prefix_w] = layout;
+    let tag_width = metrics.fixed + prefix_w;
     let mut tag = row()
         .key("hud-readout")
         .absolute(left, top)
-        .size(fixed + prefix_w, TAG_H)
+        .size(tag_width, TAG_H)
         .radius(TAG_RADIUS)
         .fill(p.k.c.bg_base)
         .center_y()
@@ -111,7 +186,7 @@ pub(super) fn view<S: SetupHost>(
         .hit()
         .on_background_press(|_: &mut S, tx: &mut Tx| tx.blur())
         .child(
-            text(ellipsize(&coords, style, prefix_w))
+            text(ellipsize(&metrics.coords, style, prefix_w))
                 .w(prefix_w)
                 .font(style)
                 .color(p.muted()),
@@ -122,7 +197,7 @@ pub(super) fn view<S: SetupHost>(
     for shadow in &p.k.elevation.overlay {
         tag = tag.box_shadow(*shadow);
     }
-    (tag, fixed + prefix_w, top < y)
+    (tag, tag_width, top < y)
 }
 
 fn field<S: SetupHost>(

@@ -1,4 +1,5 @@
 use super::super::contract::{HudDisplay, HudInputChannel, HudMeterLevel, HudSelection};
+use super::super::placement;
 use super::super::selection::{self, Gesture};
 use super::super::setup_view;
 use super::*;
@@ -223,6 +224,7 @@ struct Host {
     state: SetupState,
     menu: Option<Menu>,
     actions: Vec<HudAction>,
+    avoid: Option<[f32; 4]>,
 }
 
 impl MenuHost for Host {
@@ -268,8 +270,14 @@ impl SetupHost for Host {
 fn view(host: &Host, cx: &mut Cx<Host>) -> El {
     let p = Paint::new(cx.system_dark(), 1.0);
     el().size(960.0, 700.0)
-        .child(selection::view(p, host, true))
+        .child(selection::view(p, host, None, true))
         .child(setup_view::view(p, host, [640.0, 200.0], true))
+}
+
+fn hint_view(host: &Host, cx: &mut Cx<Host>) -> El {
+    let p = Paint::new(cx.system_dark(), 1.0);
+    el().size(960.0, 700.0)
+        .child(selection::view(p, host, host.avoid, true))
 }
 
 fn runtime(dark: bool) -> Runtime<Host> {
@@ -282,6 +290,7 @@ fn runtime(dark: bool) -> Runtime<Host> {
         state,
         menu: None,
         actions: Vec::new(),
+        avoid: None,
     };
     let mut rt = Runtime::new(host, view, (960.0, 700.0), Env::new(dark, 1.0));
     rt.frame(0.0);
@@ -289,19 +298,188 @@ fn runtime(dark: bool) -> Runtime<Host> {
 }
 
 #[test]
-fn panel_reserves_menu_room_and_keeps_its_dimensions() {
+fn panel_anchors_to_selection_and_respects_visible_frame() {
+    let display = HudDisplay {
+        id: 1,
+        frame: [0.0, 0.0, 1440.0, 900.0],
+        visible_frame: [0.0, 24.0, 1440.0, 852.0],
+        scale: 2.0,
+        safe_top: 0.0,
+    };
+    let width = metrics::WIDTH;
+    let height = metrics::HEIGHT;
+    let gap = placement::GAP;
+    let margin = placement::MARGIN;
+
+    // Top-left target: below it, centered.
+    let top = [120.0, 110.0, 320.0, 180.0];
+    let panel = setup_view::placement(display, Some(top), None, None);
     assert_eq!(
-        setup_view::placement([0.0, 0.0, 1440.0, 900.0]),
-        [874.0, 352.0, 260.0, 196.0]
+        panel,
+        [
+            top[0] + (top[2] - width) * 0.5,
+            top[1] + top[3] + gap,
+            width,
+            height,
+        ]
     );
+    assert!(!placement::overlaps_padded(panel, top, 0.0));
+
+    // Tall bottom-left target: shape-matched to the right.
+    let left = [80.0, 480.0, 220.0, 340.0];
+    let panel = setup_view::placement(display, Some(left), None, None);
+    assert_eq!(panel[0], left[0] + left[2] + gap);
+    assert_eq!(panel[2..], [width, height]);
+    assert!(!placement::overlaps_padded(panel, left, 0.0));
+
+    // Tall bottom-right target: to the left.
+    let right = [1140.0, 480.0, 220.0, 340.0];
+    let panel = setup_view::placement(display, Some(right), None, None);
+    assert_eq!(panel[0] + width, right[0] - gap);
+    assert_eq!(panel[2..], [width, height]);
+    assert!(!placement::overlaps_padded(panel, right, 0.0));
+
+    // Wide bottom target: above it, centered.
+    let wide = [200.0, 690.0, 1000.0, 160.0];
+    let panel = setup_view::placement(display, Some(wide), None, None);
+    assert_eq!(panel[0], wide[0] + (wide[2] - width) * 0.5);
+    assert_eq!(panel[1] + height, wide[1] - gap);
+    assert!(!placement::overlaps_padded(panel, wide, 0.0));
+
+    // A readout above the target pushes the panel further up past the tag top.
+    let tag = [
+        wide[0] + metrics::TAG_INSET,
+        wide[1] - metrics::TAG_INSET - metrics::TAG_H,
+        170.0,
+        metrics::TAG_H,
+    ];
+    let lifted = setup_view::placement(display, Some(wide), Some(tag), None);
+    assert_eq!(lifted[0], panel[0]);
+    assert_eq!(lifted[1], panel[1] - 38.0);
+
+    // Full screen or empty selection: bottom-center inside the visible
+    // frame, clear of the Dock and menu bar.
+    let [vx, vy, vw, vh] = [0.0, 24.0, 1440.0, 852.0];
+    let inside = setup_view::placement(display, None, None, None);
     assert_eq!(
-        setup_view::placement([0.0, 24.0, 960.0, 700.0]),
-        [652.0, 276.0, 260.0, 196.0]
+        inside,
+        [
+            vx + (vw - width) * 0.5,
+            vy + vh - margin - height,
+            width,
+            height,
+        ]
     );
-    assert_eq!(
-        setup_view::placement([0.0, 0.0, 500.0, 700.0]),
-        [120.0, 454.0, 260.0, 196.0]
+    assert!(inside[1] >= vy);
+    assert!(inside[1] + height <= vy + vh);
+
+    // A camera preview over the default spot nudges the panel clear of it.
+    let preview = [inside[0] + 20.0, inside[1] + 80.0, 66.0, 84.0];
+    let nudged = setup_view::placement(display, None, None, Some(preview));
+    assert!(!placement::overlaps_padded(nudged, preview, 0.0));
+    assert!(nudged[1] >= 24.0);
+    assert!(nudged[1] + height <= 876.0);
+}
+
+#[test]
+fn hint_sits_above_the_dock_and_hides_under_the_panel() {
+    let display = HudDisplay {
+        id: 1,
+        frame: [0.0, 0.0, 960.0, 700.0],
+        visible_frame: [0.0, 24.0, 960.0, 656.0],
+        scale: 2.0,
+        safe_top: 0.0,
+    };
+    let hud = HudSnapshot::new(
+        1,
+        RecordKind::Area,
+        HudSelection::area(display, [120.0, 120.0, 300.0, 200.0]),
     );
+    let mut state = SetupState::default();
+    state.sync(&hud);
+    let host = Host {
+        hud,
+        state,
+        menu: None,
+        actions: Vec::new(),
+        avoid: None,
+    };
+    let mut rt = Runtime::new(host, hint_view, (960.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let hint = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("hud-hint"))
+        .unwrap();
+    assert_eq!(hint.rect[3], placement::HINT_H);
+    assert_eq!(hint.rect[1] + hint.rect[3], 680.0 - placement::MARGIN);
+    assert!((hint.rect[0] + hint.rect[2] * 0.5 - 480.0).abs() < 0.001);
+
+    rt.update(|host, _| host.avoid = Some([0.0, 0.0, 120.0, 120.0]));
+    rt.frame(0.0);
+    assert!(rt.find("hud-hint").is_some());
+
+    let overlapping = hint.rect;
+    rt.update(|host, _| host.avoid = Some(overlapping));
+    rt.frame(0.0);
+    assert!(rt.find("hud-hint").is_none());
+
+    // In crop mode the hint is the only prompt, so move it to the top when the
+    // panel covers the bottom slot.
+    rt.update(|host, tx| {
+        host.state.crop = true;
+        host.avoid = Some(overlapping);
+        tx.instant();
+    });
+    rt.frame(0.0);
+    let crop_hint = rt
+        .elements()
+        .into_iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("hud-hint"))
+        .expect("crop hint moves to the top");
+    assert_eq!(crop_hint.rect[1], 24.0 + placement::MARGIN);
+    rt.update(|host, _| {
+        host.avoid = Some([0.0, 0.0, 960.0, 700.0]);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("hud-hint").is_none());
+    rt.update(|host, _| host.state.crop = false);
+
+    // Exact 8 pt clearance boundary does not suppress the hint.
+    rt.update(|host, _| {
+        host.avoid = Some([
+            hint.rect[0],
+            hint.rect[1] - placement::HINT_CLEARANCE - 10.0,
+            hint.rect[2],
+            10.0,
+        ]);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("hud-hint").is_some());
+}
+
+#[test]
+fn external_tag_tracks_frozen_edit_and_crop_waiting() {
+    let p = Paint::new(false, 1.0);
+    let mut hud = snapshot();
+    let narrow = [400.0, 500.0, 80.0, 80.0];
+    let wide = [400.0, 500.0, 500.0, 80.0];
+    let mut state = SetupState::default();
+    state.sync(&hud);
+    let tag = selection::external_tag(p, &hud, &state, narrow).expect("narrow tag sits above");
+    assert_eq!(tag[1], 500.0 - metrics::TAG_INSET - metrics::TAG_H);
+
+    // Waiting for a fresh crop drag hides the readout.
+    state.crop = true;
+    assert!(selection::external_tag(p, &hud, &state, narrow).is_none());
+    state.crop = false;
+
+    // Frozen edit layout stays authoritative across the narrow/wide threshold.
+    state.editing = Some((0, [tag[0], tag[1], 40.0]));
+    hud.selection.frame = wide;
+    assert!(selection::external_tag(p, &hud, &state, wide).is_some());
+    state.editing = Some((0, [410.0, 510.0, 40.0]));
+    assert!(selection::external_tag(p, &hud, &state, narrow).is_none());
 }
 
 #[test]

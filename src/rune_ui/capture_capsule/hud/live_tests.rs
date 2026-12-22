@@ -1,5 +1,6 @@
-use super::super::contract::{HudError, HudPending, HudSelection};
+use super::super::contract::{HudError, HudPending, HudSelection, HudWindow};
 use super::super::live_view;
+use super::super::placement::MARGIN;
 use super::*;
 use crate::app_settings::RecordKind;
 use crate::rune_ui::controls::Paint;
@@ -19,18 +20,57 @@ fn recording() -> HudSnapshot {
     s
 }
 
+fn target_recording(target: RecordKind, selection: HudSelection) -> HudSnapshot {
+    let mut s = HudSnapshot::new(1, target, selection);
+    s.phase = HudPhase::Recording;
+    s.timer_start_host_ns = Some(3_000_000_000);
+    s
+}
+
+fn area_at(local_frame: [f32; 4]) -> HudSnapshot {
+    let display = recording().selection.display;
+    let [dx, dy, ..] = display.frame;
+    let [x, y, w, h] = local_frame;
+    target_recording(
+        RecordKind::Area,
+        HudSelection::area(display, [dx + x, dy + y, w, h]),
+    )
+}
+
+fn window_at(frame: [f32; 4]) -> HudSnapshot {
+    let display = recording().selection.display;
+    target_recording(
+        RecordKind::Window,
+        HudSelection::window(
+            display,
+            HudWindow {
+                id: 11,
+                label: "Window".into(),
+                frame,
+            },
+        ),
+    )
+}
+
+fn placed_bounds(s: &HudSnapshot) -> [f32; 4] {
+    let mut state = LiveState::default();
+    state.sync(s, 0.0, 0, false);
+    state.placement(s).bounds()
+}
+
 #[test]
 fn geometry_is_local_uniformly_scaled_and_reset_for_a_new_session() {
     let mut s = recording();
     let mut state = LiveState::default();
     state.sync(&s, 0.0, 0, false);
-    assert_eq!(state.placement(&s).bounds(), [307.0, 602.0, 346.0, 44.0]);
+    assert_eq!(state.placement(&s).bounds(), [307.0, 644.0, 346.0, 44.0]);
     let display = s.selection.display;
+    let origin = state.placement(&s).origin;
     assert_eq!(
-        state.arrow(display, &Key::Up),
+        state.arrow(display, origin, &Key::Up),
         Some(HudAction::MoveBar {
             display_id: 9,
-            origin: [307.0, 592.0]
+            origin: [307.0, 634.0]
         })
     );
     state.move_to(display, [999.0, -90.0]);
@@ -39,18 +79,148 @@ fn geometry_is_local_uniformly_scaled_and_reset_for_a_new_session() {
     assert_eq!(state.placement(&s).origin, [4.0, 652.0]);
     s.session_id += 1;
     state.sync(&s, 0.1, 0, false);
-    assert_eq!(state.placement(&s).origin, [307.0, 602.0]);
+    assert_eq!(state.placement(&s).origin, [307.0, 644.0]);
     s.selection.display.frame[2] = 181.0;
-    assert_eq!(state.placement(&s).bounds(), [4.0, 624.0, 173.0, 22.0]);
+    assert_eq!(state.placement(&s).bounds(), [4.0, 666.0, 173.0, 22.0]);
     s.selection.display.frame[2] = 185.0;
     let [x, y, w, h] = state.placement(&s).bounds();
     // Fractional scaling preserves both edge insets, aspect ratio and bottom gap.
     assert!((x - 4.0).abs() < 0.001);
     assert!((x + w - 181.0).abs() < 0.001);
     assert!((h - w * 44.0 / 346.0).abs() < 0.001);
-    assert!((y + h - 646.0).abs() < 0.001);
+    assert!((y + h - 688.0).abs() < 0.001);
     s.selection.display.frame[2] = 354.0;
     assert_eq!(state.placement(&s).scale, 1.0);
+}
+
+#[test]
+fn default_bar_clears_the_dock_using_the_visible_frame() {
+    let mut s = recording();
+    let mut state = LiveState::default();
+    state.sync(&s, 0.0, 0, false);
+    let [x, y, w, h] = state.placement(&s).bounds();
+    assert_eq!([x, y, w, h], [307.0, 644.0, 346.0, 44.0]);
+    assert_eq!(y + h, 688.0);
+
+    s.selection.display.visible_frame[3] -= 56.0;
+    let mut docked = LiveState::default();
+    docked.sync(&s, 0.0, 0, false);
+    let [x, y, w, h] = docked.placement(&s).bounds();
+    let dock_top = s.selection.display.visible_frame[1] + s.selection.display.visible_frame[3]
+        - s.selection.display.frame[1];
+    assert_eq!(dock_top, 644.0);
+    assert_eq!(x + w * 0.5, 480.0);
+    assert_eq!(y + h, dock_top - 12.0);
+    assert!(y + h < dock_top);
+}
+
+#[test]
+fn bar_shape_matches_area_selection_edges() {
+    // Top-left wide area: below, centered on the area.
+    let top_left = area_at([40.0, 60.0, 500.0, 200.0]);
+    let [x, y, w, _] = placed_bounds(&top_left);
+    assert!(y > 260.0);
+    assert!((x + w * 0.5 - 290.0).abs() < 0.5);
+
+    // Bottom-left wide area: above, centered (not to the right).
+    let bottom_left = area_at([40.0, 520.0, 500.0, 160.0]);
+    let [x, y, w, h] = placed_bounds(&bottom_left);
+    assert!(y + h < 520.0);
+    assert!((x + w * 0.5 - 290.0).abs() < 0.5);
+
+    // Left-half tall area: right, vertically centered.
+    let left_half = area_at([0.0, 0.0, 480.0, 700.0]);
+    let [x, y, _, h] = placed_bounds(&left_half);
+    assert!(x > 480.0);
+    assert!((y + h * 0.5 - 350.0).abs() < 0.5);
+}
+
+#[test]
+fn partially_offscreen_window_anchors_to_the_visible_display_edge() {
+    // Window extends past the left display edge; only its visible part counts.
+    let left = window_at([-1200.0, 100.0, 420.0, 80.0]);
+    let [x, y, w, _] = placed_bounds(&left);
+    assert_eq!(x, MARGIN);
+    assert!(y > 156.0);
+    assert!(x + w <= 960.0 - MARGIN);
+
+    // Window extends past the right display edge; it clamps to the right edge.
+    let right = window_at([-200.0, 100.0, 260.0, 80.0]);
+    let [x, y, w, _] = placed_bounds(&right);
+    assert_eq!(x + w, 960.0 - MARGIN);
+    assert!(y > 156.0);
+}
+
+#[test]
+fn arrow_nudges_from_the_anchored_origin_and_move_to_lasts_until_a_new_session() {
+    let mut s = recording();
+    let display = s.selection.display;
+    let mut state = LiveState::default();
+    state.sync(&s, 0.0, 0, false);
+    let anchored = state.placement(&s).origin;
+    assert_eq!(anchored, [307.0, 644.0]);
+    assert_eq!(
+        state.arrow(display, anchored, &Key::Up),
+        Some(HudAction::MoveBar {
+            display_id: 9,
+            origin: [307.0, 634.0]
+        })
+    );
+    // A rapid second keypress accumulates on top of the first nudge.
+    assert_eq!(
+        state.arrow(display, anchored, &Key::Right),
+        Some(HudAction::MoveBar {
+            display_id: 9,
+            origin: [317.0, 634.0]
+        })
+    );
+    assert_eq!(
+        state.move_to(display, [140.0, 210.0]),
+        HudAction::MoveBar {
+            display_id: 9,
+            origin: [140.0, 210.0]
+        }
+    );
+    assert_eq!(state.placement(&s).origin, [140.0, 210.0]);
+    assert_eq!(
+        state.arrow(display, anchored, &Key::Left),
+        Some(HudAction::MoveBar {
+            display_id: 9,
+            origin: [130.0, 210.0]
+        })
+    );
+    s.session_id += 1;
+    state.sync(&s, 0.1, 0, false);
+    assert_eq!(state.placement(&s).origin, anchored);
+}
+
+#[test]
+fn processing_pill_inherits_the_anchored_bar_for_a_top_left_area() {
+    let mut snapshot = area_at([40.0, 60.0, 500.0, 200.0]);
+    snapshot.phase = HudPhase::Processing;
+    let bar = LiveState::default().placement(&snapshot).bounds();
+    assert!(bar[1] > 260.0);
+    let mut fixture = Fixture {
+        host: Host::default(),
+        snapshot,
+    };
+    poll(
+        &mut fixture.host,
+        &fixture.snapshot,
+        0,
+        true,
+        &mut Tx::default(),
+    );
+    let mut rt = Runtime::new(fixture, view, (960.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let pill = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("hud-processing"))
+        .unwrap();
+    assert_eq!(pill.rect[1], bar[1]);
+    assert_eq!(pill.rect[3], 44.0);
+    assert!((pill.rect[0] + pill.rect[2] * 0.5 - (bar[0] + bar[2] * 0.5)).abs() < 0.5);
 }
 
 #[test]
@@ -101,8 +271,8 @@ fn processing_pill_is_centered_on_the_live_bar_with_status_semantics() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some("hud-processing"))
         .unwrap();
-    // The live bar rests at [307, 602, 346, 44], centered at x = 480.
-    assert_eq!(pill.rect[1], 602.0);
+    // The live bar rests at [307, 644, 346, 44], centered at x = 480.
+    assert_eq!(pill.rect[1], 644.0);
     assert_eq!(pill.rect[3], 44.0);
     assert!((pill.rect[0] + pill.rect[2] * 0.5 - 480.0).abs() < 0.5);
     assert_eq!(pill.radius, 14.0);
@@ -558,7 +728,7 @@ fn native_buttons_keep_timer_and_grip_fixed_in_both_themes() {
             rt.state.host.actions.last(),
             Some(&HudAction::MoveBar {
                 display_id: 9,
-                origin: [317.0, 602.0],
+                origin: [317.0, 644.0],
             })
         );
     }
