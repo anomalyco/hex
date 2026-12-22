@@ -23,6 +23,7 @@ impl Feature {
                     | Self::AnnotateShortcutPastes
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
+                    | Self::AnnotateQuickClose
                     | Self::AnnotateArrowSuggestions
                     | Self::ScreenshotAutoClose
                     | Self::ScreenshotCopyCloses
@@ -143,6 +144,7 @@ mod tests {
             Feature::AnnotateShortcutPastes,
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
+            Feature::AnnotateQuickClose,
             Feature::AnnotateArrowSuggestions,
             Feature::ScreenshotAutoClose,
             Feature::ScreenshotCopyCloses,

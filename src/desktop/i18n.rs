@@ -15,6 +15,7 @@ mod agent_card;
 mod agents;
 mod airpods_direct;
 mod airpods_stereo;
+mod annotate_quick_close;
 mod backup_microphone;
 mod bluetooth_warm;
 mod calls;
@@ -428,6 +429,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         shortcut_screens::TRANSLATIONS,
         navigation::TRANSLATIONS,
         screenshot_copy_closes::TRANSLATIONS,
+        annotate_quick_close::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,

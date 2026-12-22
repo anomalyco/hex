@@ -94,6 +94,7 @@ impl Feature {
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
             Self::AnnotateLastSession => "Suggest the last session",
             Self::AnnotateRepeatSend => "Repeat the last send",
+            Self::AnnotateQuickClose => "Close the capsule sooner",
             Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
@@ -399,6 +400,9 @@ impl Feature {
             }
             Self::AnnotateRepeatSend => {
                 "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes"
+            }
+            Self::AnnotateQuickClose => {
+                "A finished capture's capsule closes after 5 seconds instead of 25"
             }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {

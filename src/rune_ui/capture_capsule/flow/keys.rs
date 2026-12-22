@@ -25,6 +25,12 @@ impl Flow {
         self.arrow_suggestions = on;
     }
 
+    /// Whether a finished capsule leaves after a few seconds instead of the
+    /// full hold; read from Labs › Close the capsule sooner on every poll.
+    pub(crate) fn set_quick_close(&mut self, on: bool) {
+        self.quick_close = on;
+    }
+
     /// The suggestions a newly answered `route` opens with under Labs ›
     /// Arrow keys pick a session: a guess or recent sessions with rows to
     /// arrow through. Rules, failures and an empty list open nothing.

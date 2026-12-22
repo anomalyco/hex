@@ -1105,6 +1105,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             Feature::AnnotateRepeatSend,
             Some(&super::sidebar::SCRAWL_ICON),
         ));
+        rows.push(row(
+            Feature::AnnotateQuickClose,
+            Some(&super::sidebar::SCRAWL_ICON),
+        ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,

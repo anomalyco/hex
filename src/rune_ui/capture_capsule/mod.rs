@@ -746,6 +746,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         .set_shortcut_pastes(crate::labs::annotate_shortcut_pastes());
     s.flow
         .set_arrow_suggestions(crate::labs::annotate_arrow_suggestions());
+    s.flow.set_quick_close(crate::labs::annotate_quick_close());
     let mut changed = false;
     let mut replaced = false;
     let mut caret_activity = false;

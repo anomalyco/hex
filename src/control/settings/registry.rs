@@ -826,6 +826,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
     ),
     key(
+        "labs.annotate_quick_close",
+        Kind::Bool,
+        "Labs: a finished capture's capsule that only copied it, or that offers sessions with its list folded, closes after 5 seconds instead of 25; the pointer on it still holds it, an open list keeps it up, and off, it stays 25 seconds (macOS, Linux, Windows)",
+    ),
+    key(
         "labs.screenshot_auto_close",
         Kind::Bool,
         "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting 30 seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
