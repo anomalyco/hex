@@ -965,6 +965,8 @@ fn capture(ui: &Ui, c: &mut Catalog) {
                 tr_both("Quick access corner"),
             )
             .keywords("screenshot thumbnail stack left right bottom top");
+            c.add(a, "screenshot-stack-order", section, tr_both("Stack order"))
+                .keywords("screenshot thumbnail stack newest oldest order top bottom");
             c.add(
                 a,
                 "screenshot-auto-close",

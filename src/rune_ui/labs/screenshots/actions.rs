@@ -1,7 +1,8 @@
 //! Direct shortcuts, picker preferences and independent still and movie outputs.
 use super::*;
 use crate::app_settings::{
-    ScreenshotCorner, ScreenshotDestination, ScreenshotSettings, ScreenshotToolbar,
+    ScreenshotCorner, ScreenshotDestination, ScreenshotSettings, ScreenshotStackOrder,
+    ScreenshotToolbar,
 };
 use crate::rune_ui::{settings, shortcut_rule};
 
@@ -109,6 +110,20 @@ pub(super) fn corner(ui: &Ui, p: Paint) -> El {
         ScreenshotCorner::ALL.map(|v| (v, v.id(), tr(v.name()))),
         |ui, v| {
             ui.update(|settings| settings.screenshots.stack_corner = v);
+        },
+    )
+}
+
+pub(super) fn stack_order(ui: &Ui, p: Paint) -> El {
+    let s = &ui.settings.screenshots;
+    choice(
+        p,
+        "screenshot-stack-order",
+        tr("Stack order"),
+        s.stack_order,
+        ScreenshotStackOrder::ALL.map(|v| (v, v.id(), tr(v.label_for_corner(s.stack_corner)))),
+        |ui, v| {
+            ui.update(|settings| settings.screenshots.stack_order = v);
         },
     )
 }

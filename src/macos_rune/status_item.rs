@@ -796,10 +796,18 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     let mut upcoming_slots = Vec::with_capacity(UPCOMING_ROWS);
     for row in ROWS {
         if row == Row::Separator {
-            capture_section = Some(capture_menu::build_section(&menu, &target, mtm));
+            let section = capture_menu::build_section(&menu, &target, mtm);
+            // Recent Captures sits above the hoisted plain-text folder row, so
+            // View History is immediately followed by Open Screenshots Folder
+            // (or Open Recordings Folder), and the folder row still shows when
+            // the strip is hidden because no captures exist.
             recent_captures = Some(recent_captures::RecentCaptures::install(
-                &menu, None, &target, mtm,
+                &menu,
+                Some(&section.open_folder),
+                &target,
+                mtm,
             ));
+            capture_section = Some(section);
         }
         let item = match (row, row.title()) {
             (_, None) => NSMenuItem::separatorItem(mtm),

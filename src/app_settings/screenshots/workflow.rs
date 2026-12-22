@@ -86,6 +86,42 @@ impl ScreenshotCorner {
     }
 }
 
+/// Which end of the quick-access stack the newest capture rests at.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotStackOrder {
+    #[default]
+    NewestFirst,
+    OldestFirst,
+}
+
+impl ScreenshotStackOrder {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::NewestFirst, Self::OldestFirst];
+
+    /// The `hex settings` value, and the serde name saved in
+    /// `settings.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::NewestFirst => "newest_first",
+            Self::OldestFirst => "oldest_first",
+        }
+    }
+
+    /// The label the Stack order row shows for the chosen corner: it
+    /// always names where the newest capture sits.
+    pub const fn label_for_corner(self, corner: ScreenshotCorner) -> &'static str {
+        let top = matches!(
+            corner,
+            ScreenshotCorner::TopLeft | ScreenshotCorner::TopRight
+        );
+        match (top, self) {
+            (true, Self::NewestFirst) | (false, Self::OldestFirst) => "Newest at top",
+            (true, Self::OldestFirst) | (false, Self::NewestFirst) => "Newest at bottom",
+        }
+    }
+}
+
 /// Where a capture opens automatically after it is handled.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +198,8 @@ impl super::ScreenshotSettings {
         settings.hide_desktop_icons = defaults.hide_desktop_icons;
         settings.toolbar_position = defaults.toolbar_position;
         settings.stack_corner = defaults.stack_corner;
+        settings.stack_order = defaults.stack_order;
+        settings.dismiss_hint_shown = defaults.dismiss_hint_shown;
         settings.save_file = defaults.save_file;
         settings.copy_file = defaults.copy_file;
         settings.quick_access = defaults.quick_access;

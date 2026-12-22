@@ -117,7 +117,7 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
     let offset = (width - KNOB) * r.fraction();
     let track = row()
         .key(TRACK)
-        .size(width, super::ITEM_HEIGHT)
+        .size(width, super::PILL_HEIGHT)
         .center_y()
         .role("slider")
         .label(label)
@@ -169,7 +169,7 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
                 .a11y_hidden(),
         )
         .child(
-            el().absolute(offset, (super::ITEM_HEIGHT - KNOB) * 0.5)
+            el().absolute(offset, (super::PILL_HEIGHT - KNOB) * 0.5)
                 .size(KNOB, KNOB)
                 .radius(KNOB / 2.0)
                 .fill(p.k.c.knob)
@@ -178,7 +178,7 @@ pub(super) fn control(p: Paint, s: &Editor, dim: bool, available: f32) -> El {
         );
     row()
         .key("annotation-effect")
-        .size(fixed + width, super::ITEM_HEIGHT)
+        .size(fixed + width, super::PILL_HEIGHT)
         .center_y()
         .gap(super::GAP)
         .child(track)

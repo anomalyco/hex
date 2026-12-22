@@ -20,8 +20,8 @@ pub(super) const SCREEN_RECORDING_LAB_MIGRATION: &str = "screen-recording-lab";
 #[cfg(test)]
 pub use workflow::SCREENSHOT_HISTORY_DAYS;
 pub use workflow::{
-    DEFAULT_SCREENSHOT_HISTORY_DAYS, ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar,
-    screen_recording_on, screenshot_area_hotkey, screenshot_history_hotkey,
+    DEFAULT_SCREENSHOT_HISTORY_DAYS, ScreenshotCorner, ScreenshotDestination, ScreenshotStackOrder,
+    ScreenshotToolbar, screen_recording_on, screenshot_area_hotkey, screenshot_history_hotkey,
     screenshot_screen_hotkey, screenshot_window_hotkey,
 };
 use workflow::{apply_workflow_screenshots, deserialize_history_days};
@@ -136,6 +136,10 @@ pub struct ScreenshotSettings {
     pub toolbar_position: ScreenshotToolbar,
     /// Which corner the quick-access stack rests in (bottom left by default).
     pub stack_corner: ScreenshotCorner,
+    /// Which end of the quick-access stack the newest capture rests at
+    /// (newest near the corner by default).
+    #[serde(default)]
+    pub stack_order: ScreenshotStackOrder,
     /// Saves a still screenshot as a file in `folder`.
     pub save_file: bool,
     /// Copies a still screenshot to the clipboard when captured.
@@ -148,6 +152,10 @@ pub struct ScreenshotSettings {
     pub auto_close: bool,
     /// Asks before moving a quick-access card's file to Trash (off by default).
     pub confirm_delete: bool,
+    /// Shows the one-time notice when a saved quick-access card is first
+    /// dismissed (off until it has been shown).
+    #[serde(default)]
+    pub dismiss_hint_shown: bool,
     /// Where a still screenshot opens automatically (none by default).
     pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
@@ -270,11 +278,13 @@ impl ScreenshotSettings {
             hide_desktop_icons: false,
             toolbar_position: ScreenshotToolbar::Top,
             stack_corner: ScreenshotCorner::BottomLeft,
+            stack_order: ScreenshotStackOrder::NewestFirst,
             save_file: true,
             copy_file: true,
             quick_access: true,
             auto_close: true,
             confirm_delete: false,
+            dismiss_hint_shown: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
@@ -2170,5 +2180,65 @@ mod tests {
                 .iter()
                 .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION)
         );
+    }
+
+    #[test]
+    fn stack_order_defaults_newest_near_corner_and_labels_name_where_newest_sits() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!defaults.dismiss_hint_shown);
+        assert_eq!(
+            ScreenshotStackOrder::ALL,
+            [
+                ScreenshotStackOrder::NewestFirst,
+                ScreenshotStackOrder::OldestFirst,
+            ]
+        );
+        assert_eq!(
+            ScreenshotStackOrder::ALL.map(ScreenshotStackOrder::id),
+            ["newest_first", "oldest_first"]
+        );
+        assert_eq!(
+            ScreenshotStackOrder::ALL.map(|order| serde_json::to_value(order).unwrap()),
+            ["newest_first", "oldest_first"]
+        );
+        for corner in [
+            ScreenshotCorner::BottomLeft,
+            ScreenshotCorner::BottomRight,
+            ScreenshotCorner::TopLeft,
+            ScreenshotCorner::TopRight,
+        ] {
+            let top = matches!(
+                corner,
+                ScreenshotCorner::TopLeft | ScreenshotCorner::TopRight
+            );
+            assert_eq!(
+                ScreenshotStackOrder::NewestFirst.label_for_corner(corner),
+                if top {
+                    "Newest at top"
+                } else {
+                    "Newest at bottom"
+                }
+            );
+            assert_eq!(
+                ScreenshotStackOrder::OldestFirst.label_for_corner(corner),
+                if top {
+                    "Newest at bottom"
+                } else {
+                    "Newest at top"
+                }
+            );
+        }
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"stack_order":"oldest_first","dismiss_hint_shown":true}"#)
+                .unwrap();
+        assert_eq!(saved.stack_order, ScreenshotStackOrder::OldestFirst);
+        assert!(saved.dismiss_hint_shown);
+        let legacy: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!legacy.dismiss_hint_shown);
+        let stable = effective_screenshot_settings(saved, false);
+        assert_eq!(stable.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!stable.dismiss_hint_shown);
     }
 }

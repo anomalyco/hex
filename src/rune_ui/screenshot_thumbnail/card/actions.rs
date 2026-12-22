@@ -14,7 +14,7 @@ const COPY_W: f32 = 92.0;
 const PAIR_GAP: f32 = rune::tok::space::S2;
 const CORNER: f32 = CAPSULE.row_gap;
 pub(super) const CORNER_INSET: f32 = CORNER + (TARGET - CAPSULE.close) * 0.5;
-const HELP_DELAY: f64 = 0.8;
+const HELP_DELAY: f64 = 0.4;
 
 enum Face {
     Corner(&'static Icon, f32),
@@ -31,6 +31,7 @@ pub(super) fn view(
     h: f32,
     confirm_delete: bool,
     reduced: bool,
+    save_folder: &str,
 ) -> El {
     let id = card.id;
     let recording = card.shot.recording.is_some();
@@ -72,6 +73,7 @@ pub(super) fn view(
                 Face::Corner(&glyphs::DISMISS, glyphs::DISMISS_SIZE),
                 CardKey::Close,
             )
+            .help(card.dismiss_help(save_folder))
             .help_above()
             .absolute(CORNER, CORNER),
         )

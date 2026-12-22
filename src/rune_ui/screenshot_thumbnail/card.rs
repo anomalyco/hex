@@ -12,6 +12,7 @@ mod picture;
 use rune::{Anim, Cursor, Cx, El, Spring, SpringPair, Transition, Tx, el};
 
 use super::flight::{lifted, mix};
+use super::swipe::HIDE_ACTIONS_EPS;
 use super::{CardKey, Cards, Entry, FADE, LEAVE, Lent, RADIUS, REDUCED, TRAVEL_SCALE};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, Paint};
@@ -33,8 +34,12 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
                 tx.wake_after(std::time::Duration::ZERO);
             }
         })
+        .on_wheel(|s: &mut Cards, ev, _| s.wheel_root(ev))
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     for card in &s.cards {
+        if s.swipe_active(card.id) && card.lent != Lent::Away {
+            root = root.child(swipe_guard(card.id, card.flight.rect()));
+        }
         root = root.child(entry(p, card, s, reduced, reduced_transparency));
     }
     // Above everything, over exactly what was shot.
@@ -54,23 +59,33 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
 fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency: bool) -> El {
     let k = p.k;
     let id = card.id;
+    let swiping = s.swipe_active(id);
+    let swipe_offset = s.swipe_offset(id);
     let settled = card.flight.resting() && card.lent == Lent::No;
     let active = settled
+        && !swiping
+        && swipe_offset.abs() <= HIDE_ACTIONS_EPS
         && (s.hovered == Some(id) || s.focused == Some(id) || s.menu == Some(id))
         && s.file_drag.is_none()
         && s.deletion.is_none();
     card.drawn.set(true);
     let rect = card.flight.rect();
     let [x, y, w, h] = rect;
+    let shifted = [x + swipe_offset, y, w, h];
     let lift = card.flight.lift();
     let away = card.lent == Lent::Away;
+    let opacity = if away {
+        0.0
+    } else {
+        s.swipe_opacity(swipe_offset, w)
+    };
     let mut shell = el()
         .key(format!("card-{id}"))
-        .absolute(x, y)
+        .absolute(shifted[0], shifted[1])
         .size(w, h)
         .radius(mix(0.0, RADIUS, lift))
         .fill(k.c.bg_base)
-        .opacity(if away { 0.0 } else { 1.0 })
+        .opacity(opacity)
         .opacity_motion(if reduced {
             Anim::from(REDUCED)
         } else {
@@ -98,7 +113,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     let shell = picture::paint(shell, p, card, w, h, lift, active, reduced_transparency)
         .child(edge.opacity(lift))
         .motion(Spring::NONE)
-        .transition(travel(rect, reduced, s));
+        .transition(travel(shifted, reduced, s));
     if away {
         return shell.a11y_hidden();
     }
@@ -124,9 +139,17 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     // button's drag keeps the buttons mounted, unseen, until then.
     let dragged = s.file_drag == Some(id) && s.action_drag;
     let shell = if active || dragged {
-        let actions = actions::view(p, card, w, h, s.confirm_delete, reduced_transparency)
-            .opacity(if dragged { 0.0 } else { 1.0 })
-            .opacity_motion(Anim::INSTANT);
+        let actions = actions::view(
+            p,
+            card,
+            w,
+            h,
+            s.confirm_delete,
+            reduced_transparency,
+            &s.save_folder,
+        )
+        .opacity(if dragged { 0.0 } else { 1.0 })
+        .opacity_motion(Anim::INSTANT);
         shell.child(if dragged {
             actions.inert().a11y_hidden()
         } else {
@@ -136,8 +159,16 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
         shell
     };
     if !settled {
-        // A new capture can move the source card while its OS drag is live.
-        return drag::ended(shell, id).a11y_hidden();
+        // A new capture can move the source card while its OS drag or swipe is live.
+        let shell = drag::ended(shell, id);
+        let shell = if swiping {
+            shell
+                .hit()
+                .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
+        } else {
+            shell
+        };
+        return shell.a11y_hidden();
     }
     let a11y_name = match &card.shot.recording {
         Some(recording) => metadata::label(recording),
@@ -179,6 +210,7 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
             menu::full(id, recording, s.confirm_delete, press, tx)
         })
         .hit()
+        .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
         .on_hover_change(move |s: &mut Cards, on, tx| {
             if on {
                 s.hover(Some(id));
@@ -195,6 +227,19 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
         return shell.child(note(p, text, w, h, active, recording));
     }
     shell
+}
+
+/// Transparent sibling emitted behind a card while a swipe is actively held so
+/// macOS keeps `ignoresMouseEvents == false` over the resting slot even after
+/// the card slides out from under the stationary pointer.
+fn swipe_guard(id: u64, [x, y, w, h]: [f32; 4]) -> El {
+    el().key(format!("card-{id}-swipe-guard"))
+        .absolute(x, y)
+        .size(w, h)
+        .hit()
+        .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
+        .transition(Transition::none())
+        .a11y_hidden()
 }
 
 /// How a card comes and goes. It comes as its flight brings it, so it

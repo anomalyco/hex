@@ -242,7 +242,7 @@ fn styles_fixture_is_deterministic_and_covers_every_new_style() {
     let button =
         |label: &str| button_rect(&rt, label).unwrap_or_else(|| panic!("no button {label}"));
     let panel = rect("panel");
-    let toolbar_center = panel[1] + PAD + TOOLS_H * 0.5;
+    let toolbar_center = panel[1] + TOOLS_H * 0.5;
     let last_tool = rect("tool-C");
     let options = rect("annotation-options");
     assert!(
@@ -614,7 +614,7 @@ fn switching_tools_keeps_single_row_and_same_right_side_at_every_width() {
                 flags,
                 "{width} {tool:?} right-side visibility"
             );
-            assert_eq!(layout.actions[1], PAD);
+            assert_eq!(layout.actions[1], 0.0);
             assert_eq!(layout.actions[3], TOOLS_H);
             assert_eq!(layout.actions[0], layout.options[0] + layout.options[2]);
         }

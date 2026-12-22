@@ -170,7 +170,7 @@ impl Editor {
         {
             let mut insets = rune::ChromeInsets::default();
             insets.leading = 74.0;
-            insets.height = 48.0;
+            insets.height = super::TOOLS_H;
             insets
         }
         #[cfg(not(target_os = "macos"))]
