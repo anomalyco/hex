@@ -305,7 +305,6 @@ pub(super) fn pane_header(
 }
 
 /// A quiet back button for a pane opened from a list inside it.
-#[allow(dead_code)] // Used by Meetings M1 in PR 4
 pub(super) fn back_button(
     p: Paint,
     label: &str,
@@ -319,6 +318,32 @@ pub(super) fn back_button(
         .on_press(on_press)
         .build(p.k)
         .key("pane-back")
+}
+
+/// Builds the active pane's header (title, optional drill-in back button,
+/// optional legacy view switch, and trailing actions).
+pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
+    let title = if ui.labs_open {
+        tr("Labs")
+    } else if ui.pane == Pane::Meetings {
+        super::meetings::header_title(ui, p)
+    } else {
+        ui.pane.header_title(ui)
+    };
+    let back = (!ui.labs_open && ui.pane == Pane::Meetings)
+        .then(|| super::meetings::header_back(ui, p))
+        .flatten();
+    let switch = if ui.labs_open {
+        super::labs::view_switch(ui, p)
+    } else {
+        match ui.pane {
+            Pane::Meetings => super::meetings::view_switch(ui, p),
+            #[cfg(hex_capture)]
+            Pane::Capture => super::capture::view_switch(ui, p),
+            _ => None,
+        }
+    };
+    pane_header(p, title, back, switch, actions)
 }
 
 /// The sidebar's width for the current viewport: full width at normal and

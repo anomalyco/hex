@@ -9,6 +9,7 @@
 mod backup_microphone;
 mod clipboard_phrase;
 mod group;
+mod header;
 #[cfg(target_os = "macos")]
 mod hud_height;
 mod keys;
@@ -27,7 +28,8 @@ use std::borrow::Cow;
 
 use rune::{El, Icon, TextEdit, Tx, row, text};
 
-pub(super) use self::store::{page, search_field, tabs};
+pub(in crate::rune_ui) use self::header::{header_actions, view_switch};
+pub(super) use self::store::page;
 use super::controls::{self, Paint};
 use super::icons::{
     BOOK, CAMERA, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, LANGUAGES, MIC, MOUSE, PANEL, SPARKLES,
@@ -133,6 +135,7 @@ pub(super) struct Store {
     recording: recording::State,
     pub(super) search: TextEdit,
     pub(super) tab: Tab,
+    pub(super) enabled_only: bool,
     /// The chip selected: only this group's labs show.
     pub(super) group: Option<Group>,
     /// Labs › Rewrite by voice's phrase while it's on: a draft, so invalid words
@@ -447,6 +450,7 @@ pub(super) fn reveal(ui: &mut Ui, link: &LabsLink, tx: &mut Tx) {
     super::show(ui, super::Destination::Settings, tx);
     open(ui, tx);
     let store = &mut ui.lab_store;
+    store.enabled_only = link.turned_on;
     store.tab = if link.turned_on {
         Tab::On
     } else {

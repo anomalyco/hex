@@ -2,7 +2,7 @@ use super::{Ui, entries, matches, row};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::{
     Pane,
-    controls::{self, ButtonKind, METRICS, Paint},
+    controls::{self, ButtonKind, METRICS, Paint, search::FilledSearch},
     list_detail, settings, sidebar_v2,
 };
 use rune::{El, Key, KeyEvent, LiveRegion, Tx, col, text};
@@ -63,6 +63,16 @@ fn clear(ui: &mut Ui, tx: &mut Tx) {
 }
 
 fn filter(ui: &Ui, p: Paint) -> El {
+    if p.refined {
+        return FilledSearch::new(FILTER, &ui.shortcuts, tr("Search shortcuts"), |ui| {
+            &mut ui.shortcuts
+        })
+        .label(tr("Search shortcuts by action or key"))
+        .width(Some(FILTER_WIDTH))
+        .min_w(METRICS.fact_label_w)
+        .on_change(changed)
+        .build(p);
+    }
     let state = &ui.shortcuts;
     let mut input = TextInput::new(state)
         .plain()

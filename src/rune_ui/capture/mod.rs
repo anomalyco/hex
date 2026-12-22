@@ -17,6 +17,8 @@ use super::Ui;
 #[cfg(all(target_os = "macos", hex_capture))]
 use super::controls::card;
 #[cfg(not(target_os = "macos"))]
+use super::controls::note;
+#[cfg(not(target_os = "macos"))]
 use super::controls::segmented_tx;
 use super::controls::{METRICS, Paint, page};
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -41,8 +43,8 @@ pub(in crate::rune_ui) struct Folds {
     pub(in crate::rune_ui) how_it_works: bool,
 }
 
-/// Whether any capture capability is active (and on non-macOS, its list tab is
-/// reachable beside Settings).
+/// Whether any capture capability is active (and, off macOS without refined
+/// navigation, its list tab is reachable beside Settings).
 pub(in crate::rune_ui) fn has_list(ui: &Ui) -> bool {
     ui.settings.capture.enabled || ui.settings.labs.screenshots || ui.settings.screen_recording_on()
 }
@@ -59,10 +61,10 @@ pub(in crate::rune_ui) fn view_switch(_ui: &Ui, _p: Paint) -> Option<El> {
 }
 
 /// The pane header's `Annotations | Settings` (or `Captures | Settings`) switch
-/// on Linux and Windows.
+/// on Linux and Windows, while refined navigation does not own captures.
 #[cfg(not(target_os = "macos"))]
 pub(in crate::rune_ui) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
-    if !has_list(ui) {
+    if p.refined || !has_list(ui) {
         return None;
     }
     let list_label = if ui.settings.labs.screenshots || ui.settings.screen_recording_on() {
@@ -99,8 +101,13 @@ pub(in crate::rune_ui) fn header_actions(_ui: &Ui, _p: Paint) -> Vec<El> {
 }
 
 /// Header actions beside the view switch: list search while viewing captures.
+/// Refined navigation moves captures into History, so the settings pane has
+/// none.
 #[cfg(not(target_os = "macos"))]
 pub(in crate::rune_ui) fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
+    if p.refined {
+        return Vec::new();
+    }
     if has_list(ui) && ui.captures.view == View::Annotations {
         super::captures::search_field(ui, p).into_iter().collect()
     } else {
@@ -116,14 +123,18 @@ pub(in crate::rune_ui) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
     }
 }
 
-/// Polls the captures list (while visible off macOS), the portable folder
-/// chooser, and active screen-recording state.
+/// Polls the captures list (while visible off macOS, without refined
+/// navigation), the portable folder chooser, and active screen-recording
+/// state.
 pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    let refined = crate::labs::refined_navigation(&ui.settings.labs);
     #[cfg(not(target_os = "macos"))]
     let visible = ui.pane == Pane::Capture
         && ui.captures.view == View::Annotations
         && has_list(ui)
-        && !ui.labs_open;
+        && !ui.labs_open
+        && !refined;
     #[cfg(target_os = "macos")]
     let visible = false;
     #[cfg(not(target_os = "macos"))]
@@ -163,7 +174,7 @@ pub(in crate::rune_ui) fn open_fold_for_key(ui: &mut Ui, key: &str) {
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     #[cfg(not(target_os = "macos"))]
-    if has_list(ui) && ui.captures.view == View::Annotations {
+    if !p.refined && has_list(ui) && ui.captures.view == View::Annotations {
         return super::captures::pane(ui, p);
     }
     let view = ui.platform.scrawl.clone().unwrap_or_default();
@@ -196,6 +207,14 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     content = content.child(annotate::section(ui, p, &view, layer));
     if ui.settings.capture.enabled && ui.settings.labs.annotate_agent_install {
         content = content.child(scrawl::agents_section(ui, p));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if p.refined && has_list(ui) {
+        content = content.child(note(
+            "capture-history-note",
+            tr("Recordings and annotations appear in History."),
+            p.faint(),
+        ));
     }
     super::settings_body(p, "capture-settings-scroll", content)
 }

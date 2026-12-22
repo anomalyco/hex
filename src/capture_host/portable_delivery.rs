@@ -75,6 +75,7 @@ pub(super) struct DeliveryReport {
     pub(super) audio_embedded: bool,
     pub(super) copied: bool,
     pub(super) staging_removed: bool,
+    pub(super) duration_ms: u64,
     pub(super) failures: Vec<&'static str>,
     pub(super) notes: Vec<&'static str>,
 }
@@ -98,6 +99,26 @@ pub(super) fn written(bundle: PathBuf) {
                 let settings = crate::app_settings::screenshot_settings();
                 deliver(&bundle, &settings, SystemTime::now(), platform_copy_file)
             };
+            if report.saved
+                && let Some(movie) = report.movie.as_ref()
+                && crate::labs::refined_navigation(&crate::app_settings::AppSettings::saved_labs())
+            {
+                let draft = crate::history::captures::CaptureDraft {
+                    kind: crate::history::captures::CaptureKind::Recording,
+                    file: movie.clone(),
+                    size: [0, 0],
+                    duration_ms: report.duration_ms,
+                    words: String::new(),
+                    timed: Vec::new(),
+                    thumbnail_png: Vec::new(),
+                };
+                if let Err(error) = crate::history::captures::record_durable(draft) {
+                    tracing::warn!(
+                        %error,
+                        "could not record the saved recording in capture history"
+                    );
+                }
+            }
             for code in &report.failures {
                 tracing::warn!(code = *code, "portable recording delivery failed");
             }
@@ -429,6 +450,7 @@ fn deliver_with_mux(
     report.movie = Some(movie_final);
     report.audio = audio_final;
     report.saved = true;
+    report.duration_ms = manifest.duration_ms;
     report.audio_embedded = audio_embedded;
     if report.audio.is_some() {
         report.notes.push(NOTE_AUDIO_SIDECAR_ONLY);

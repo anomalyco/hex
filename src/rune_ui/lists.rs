@@ -344,27 +344,52 @@ pub(super) fn dismissible_error_panel(
         )
 }
 
-/// The list column and the detail beside it, split by a hairline.
+/// The list column and the detail beside it, split by a hairline. Under
+/// refined navigation a full-width top rule caps both columns so the
+/// vertical divider meets it in a T-junction.
 pub(super) fn split(p: Paint, key: &str, width: f32, list: El, detail: El) -> El {
+    let column = col()
+        .key("list-column")
+        .w(width)
+        .h_full()
+        .px(super::controls::page_or_hang(p))
+        .child(list);
+    let rule = el()
+        .key("rule")
+        .w(p.hair)
+        .h_full()
+        .fill(p.k.c.border_weak)
+        .a11y_hidden();
+    if p.refined {
+        return col()
+            .key(key)
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(
+                el().key("split-top-rule")
+                    .w_full()
+                    .h(p.hair)
+                    .fill(p.k.c.border_weak)
+                    .a11y_hidden(),
+            )
+            .child(
+                row()
+                    .key("split")
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .child(column)
+                    .child(rule)
+                    .child(detail),
+            );
+    }
     row()
         .key(key)
         .grow(1.0)
         .shrink()
-        .child(
-            col()
-                .key("list-column")
-                .w(width)
-                .h_full()
-                .px(METRICS.edge())
-                .child(list),
-        )
-        .child(
-            el().key("rule")
-                .w(p.hair)
-                .h_full()
-                .fill(p.k.c.border_weak)
-                .a11y_hidden(),
-        )
+        .child(column)
+        .child(rule)
         .child(detail)
 }
 

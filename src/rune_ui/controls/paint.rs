@@ -20,7 +20,6 @@ pub(crate) struct Paint {
     /// The zoomed window viewport in view points, or `(0.0, 0.0)` off-window.
     pub(in crate::rune_ui) viewport: (f32, f32),
     /// Whether the refined navigation chrome variant is active.
-    #[allow(dead_code)] // Used in PR 4 behind RefinedNavigation.
     pub(in crate::rune_ui) refined: bool,
 }
 
@@ -32,7 +31,7 @@ fn window_kit(dark: bool, refined: bool) -> Kit {
         ..rune_kit::SegmentedMetrics::kit(&kit)
     });
     if refined {
-        // TODO(PR 4): kit.metrics.segmented_look = Some(rune_kit::SegmentedLook::recessed(&kit));
+        kit.metrics.segmented_look = Some(rune_kit::SegmentedLook::recessed(&kit));
     }
     kit
 }
@@ -52,13 +51,13 @@ impl Paint {
 
     /// The window gives each segment a groove, so a 6 pt track encloses a
     /// 4 pt indicator.
+    #[cfg(test)]
     pub(in crate::rune_ui) fn window(dark: bool, scale: f32) -> Self {
         Self::window_with(dark, scale, false)
     }
 
     /// Like [`Self::window`], selecting the refined navigation kit variant when
     /// `refined` is `true`.
-    #[allow(dead_code)] // Called with `true` in PR 4 behind RefinedNavigation.
     pub(in crate::rune_ui) fn window_with(dark: bool, scale: f32, refined: bool) -> Self {
         static DARK: LazyLock<Kit> = LazyLock::new(|| window_kit(true, false));
         static LIGHT: LazyLock<Kit> = LazyLock::new(|| window_kit(false, false));
@@ -171,7 +170,6 @@ impl Paint {
 
 /// Returns `page_edge(p)` when refined navigation is active, else the legacy
 /// `METRICS.edge()` horizontal inset.
-#[allow(dead_code)] // Used in PR 4 behind RefinedNavigation.
 pub(in crate::rune_ui) fn page_or_hang(p: Paint) -> f32 {
     if p.refined {
         super::page_edge(p)

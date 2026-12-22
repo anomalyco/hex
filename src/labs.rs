@@ -407,7 +407,6 @@ pub fn window_dark(labs: &LabsSettings, system_dark: bool) -> bool {
 /// Labs, drill-in Settings, and anchored split dividers. Read by the views it
 /// restyles, so a stable build ignores a saved switch (and keeps it in
 /// settings.json).
-#[allow(dead_code)] // Used in PR 4 behind RefinedNavigation
 pub(crate) fn refined_navigation(labs: &LabsSettings) -> bool {
     Feature::RefinedNavigation.shipped() && labs.refined_navigation
 }
