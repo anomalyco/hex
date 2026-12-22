@@ -4,6 +4,7 @@
 
 mod bridge;
 mod camera;
+pub(super) use camera::preview_rect as camera_rect;
 mod drawing;
 #[cfg(target_os = "macos")]
 mod effects;
@@ -24,6 +25,7 @@ use rune::{
 use super::contract::{HudAction, HudError, HudPhase, HudSnapshot, HudWindow};
 use super::live::{self, LiveHost, LiveState};
 use super::menus::{Menu, MenuHost};
+use super::placement;
 use super::selection;
 use super::setup::{self, SetupHost, SetupState};
 use super::{live_view, setup_view};
@@ -572,7 +574,7 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
     };
     let hud = host.snapshot();
     let display = hud.selection.display;
-    let [x, y, w, h] = display.frame;
+    let [dx, dy, w, h] = display.frame;
     let root = el()
         .key("recording-hud")
         .size(w, h)
@@ -580,18 +582,25 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
     match hud.phase {
         HudPhase::Processing => root.child(live_view::view::<Host>(p, hud, &host.live)),
         HudPhase::Setup => {
-            let root = root.child(selection::view(p, host, reduced));
             if hud.selection.is_empty_area() {
-                return root;
+                return root.child(selection::view(p, host, None, reduced));
             }
+            // Anchor to the committed frame so the panel stays steady mid-drag.
+            let target = (hud.target != crate::app_settings::RecordKind::Screen)
+                .then(|| placement::local_target(display, hud.selection.frame))
+                .flatten();
+            let [fx, fy, fw, fh] = hud.selection.frame;
+            let local_frame = [fx - dx, fy - dy, fw, fh];
+            let top_tag =
+                target.and_then(|_| selection::external_tag(p, hud, &host.setup, local_frame));
+            let panel = setup_view::placement(display, target, top_tag, camera::preview_rect(hud));
+            let root = root.child(selection::view(p, host, Some(panel), reduced));
             let root = if host.setup.crop || host.setup.dragging() {
                 root
             } else {
                 host.camera.view(root, p, hud)
             };
-            let [vx, vy, vw, vh] = display.visible_frame;
-            let bounds = [vx - x, vy - y, vw, vh];
-            let panel = setup_view::placement(bounds);
+            let bounds = placement::local_visible(display);
             let mut root = root.child(setup_view::view(p, host, [panel[0], panel[1]], reduced));
             if let Some(menu) = &host.menu {
                 root = root.child(menu.view::<Host>(
@@ -605,7 +614,7 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
             root
         }
         HudPhase::Recording => {
-            let root = root.child(selection::view(p, host, reduced));
+            let root = root.child(selection::view(p, host, None, reduced));
             host.camera
                 .view(root.child(drawing::view(p, host, scene)), p, hud)
                 .child(live_view::view::<Host>(p, hud, &host.live))

@@ -379,7 +379,7 @@ fn grip<H: LiveHost>(p: Paint, s: &HudSnapshot, origin: [f32; 2]) -> El {
         .cursor(Cursor::Grab)
         .child(dots)
         .on_key(move |host: &mut H, event, tx| {
-            let Some(action) = host.live_state().arrow(display, &event.key) else {
+            let Some(action) = host.live_state().arrow(display, origin, &event.key) else {
                 return false;
             };
             tx.instant();

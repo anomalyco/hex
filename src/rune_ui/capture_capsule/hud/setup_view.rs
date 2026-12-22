@@ -3,9 +3,10 @@
 
 use rune::{Align, Anim, Cursor, Curve, Easing, El, Icon, Side, Tx, el, icon, row, text};
 
-use super::contract::{HudAction, HudInputChannel, HudSnapshot};
+use super::contract::{HudAction, HudDisplay, HudInputChannel, HudSnapshot};
 use super::icons;
 use super::menus::Menu;
+use super::placement;
 use super::setup::metrics::*;
 use super::setup::{Anchor, SetupHost, SetupMenu, editable};
 use super::tooltip::Tooltip;
@@ -13,16 +14,22 @@ use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, Rec
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::controls::Paint;
 
-/// Display-local bounds for both the panel and `Menu::view`. Leave room
-/// for Options on the right where possible, as in the wide layout.
-pub(crate) fn placement([x, y, w, h]: [f32; 4]) -> [f32; 4] {
-    let [left, top] = if w <= 760.0 {
-        [(w - WIDTH) * 0.5, h - HEIGHT - 50.0]
-    } else {
-        let right = if w >= 1050.0 { 306.0 } else { w * 0.05 };
-        [w - WIDTH - right, (h - HEIGHT) * 0.5]
-    };
-    [x + left.max(0.0), y + top.max(0.0), WIDTH, HEIGHT]
+/// Display-local bounds for both the panel and `Menu::view`, anchored to
+/// the committed target rectangle (`None` for full screen or empty).
+pub(crate) fn placement(
+    display: HudDisplay,
+    target: Option<[f32; 4]>,
+    top_tag: Option<[f32; 4]>,
+    camera: Option<[f32; 4]>,
+) -> [f32; 4] {
+    placement::anchor(
+        display,
+        [WIDTH, HEIGHT],
+        target,
+        top_tag,
+        camera,
+        placement::Preference::Setup,
+    )
 }
 
 // Rune's Color::mix interpolates in linear light. The approved gradient
