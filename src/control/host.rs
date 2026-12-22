@@ -222,6 +222,7 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
         ControlCommand::ModelSwitch => reply(switch_model(host)),
         ControlCommand::MeetingRecord { title } => meeting(false, title, None),
         ControlCommand::MeetingStop { id } => meeting(true, None, id.as_deref()),
+        ControlCommand::MeetingMicrophone { muted, id } => meeting_microphone(muted, id.as_deref()),
         ControlCommand::MeetingCopyLast => match crate::meeting::runtime::copy_last_transcript() {
             Ok(()) => ControlReply::done("Copied the last meeting transcript"),
             Err(error) => ControlReply::error("failed", format!("couldn't copy it: {error}")),
@@ -343,6 +344,24 @@ fn dictation_message(action: CaptureAction) -> &'static str {
 /// What the meeting recorder is doing (`meeting_runtime`).
 fn meeting_report() -> MeetingReport {
     super::meetings::report(&crate::meeting::runtime::state())
+}
+
+/// `hex meetings mute|unmute`: Labs › Mute the microphone while recording is
+/// macOS only, so this answers `disabled` here; the shared plan keeps the
+/// refusals the same everywhere.
+fn meeting_microphone(muted: bool, expected_id: Option<&str>) -> ControlReply {
+    match super::meetings::plan_mute(
+        &crate::meeting::runtime::state(),
+        super::meetings::MuteGates::current(),
+        muted,
+        expected_id,
+    ) {
+        Ok((request, answer)) => match crate::meeting::runtime::request(request) {
+            Ok(()) => answer,
+            Err(error) => ControlReply::error("unavailable", error),
+        },
+        Err(reply) => reply,
+    }
 }
 
 /// `hex meetings record|stop`, as the tray's items do; waits a moment for

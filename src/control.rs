@@ -129,6 +129,16 @@ pub enum ControlCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// Labs › Mute the microphone while recording (macOS): leave the
+    /// recording meeting's microphone out (`muted`) or bring it back; the
+    /// call's audio keeps recording. With `id`, only that meeting: another
+    /// one recording answers `meeting-mismatch`. Nothing recording answers
+    /// `not-recording`.
+    MeetingMicrophone {
+        muted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     MeetingCopyLast,
     /// Move a finished meeting to the Trash, as the Meetings pane's Delete
     /// does: its exported Markdown and notes file, then its recording folder.
@@ -865,6 +875,10 @@ pub struct MeetingReport {
     /// much of the recording the final transcript has covered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcription: Option<TranscriptionProgress>,
+    /// While recording or stopping with Labs › Mute the microphone while
+    /// recording on (macOS): whether the meeting's microphone is muted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_muted: Option<bool>,
 }
 
 /// The audio a meeting's final transcript has covered, out of what it reads
@@ -1797,6 +1811,14 @@ mod tests {
             },
             ControlCommand::MeetingStop { id: None },
             ControlCommand::MeetingStop {
+                id: Some("1790000500000-1002".into()),
+            },
+            ControlCommand::MeetingMicrophone {
+                muted: true,
+                id: None,
+            },
+            ControlCommand::MeetingMicrophone {
+                muted: false,
                 id: Some("1790000500000-1002".into()),
             },
             ControlCommand::MeetingCopyLast,

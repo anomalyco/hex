@@ -798,6 +798,14 @@ fn meetings(command: crate::control::transcript_cli::MeetingsCommand) -> u8 {
             send(ControlCommand::MeetingRecord { title }, output)
         }
         MeetingsCommand::Stop { id, output } => send(ControlCommand::MeetingStop { id }, output),
+        MeetingsCommand::Mute { id, output } => send(
+            ControlCommand::MeetingMicrophone { muted: true, id },
+            output,
+        ),
+        MeetingsCommand::Unmute { id, output } => send(
+            ControlCommand::MeetingMicrophone { muted: false, id },
+            output,
+        ),
         MeetingsCommand::CopyLast { output } => send(ControlCommand::MeetingCopyLast, output),
         MeetingsCommand::Delete { id, output } => {
             send(ControlCommand::MeetingDelete { id }, output)

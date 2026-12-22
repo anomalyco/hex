@@ -8,9 +8,11 @@ use crate::meeting::MeetingRequest;
 use crate::meeting::watcher::MeetingMenuState;
 
 mod import;
+mod microphone;
 // Only the macOS host imports audio.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use import::{ImportGates, meeting_exists, plan_import};
+pub(crate) use microphone::{MuteGates, plan_mute};
 
 /// What `record` or `stop` asks the recorder for `state`, or the reply when
 /// there is nothing to ask. Commands are idempotent: one the state already
@@ -102,11 +104,18 @@ fn stopping_busy() -> ControlReply {
 /// `transcribing` or `idle` once the recorder finishes with it; only then
 /// can a new recording start.
 pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
-    report_with(
-        state,
-        crate::labs::meeting_lifecycle_events(),
-        crate::labs::meeting_api_status(),
-    )
+    MeetingReport {
+        microphone_muted: microphone::muted_report(
+            state,
+            crate::labs::meeting_microphone_mute(),
+            crate::meeting::microphone_muted(),
+        ),
+        ..report_with(
+            state,
+            crate::labs::meeting_lifecycle_events(),
+            crate::labs::meeting_api_status(),
+        )
+    }
 }
 
 /// [`report`], naming a transcribing meeting too when `transcribing_id`
@@ -138,7 +147,7 @@ fn report_with(state: &MeetingMenuState, transcribing_id: bool, api_status: bool
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
             started_at_ms: api_status.then_some(*started_at_ms),
-            transcription: None,
+            ..Default::default()
         },
         MeetingMenuState::Transcribing { id } => MeetingReport {
             id: id.clone().filter(|_| transcribing_id),
