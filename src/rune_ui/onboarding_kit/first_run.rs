@@ -198,9 +198,19 @@ fn back(p: Paint, s: &Onboard) -> Option<El> {
             .on_press(live::back_to_models)
             .build_push(p.k)
             .key("back")
-            .absolute(20.0, 8.0)
+            .absolute(back_x(cfg!(target_os = "macos")), 8.0)
             .transition(arrives())
     })
+}
+
+/// Back's left edge: the top bar's own 20 pt, or on macOS past the close,
+/// minimize and zoom buttons the window draws over the page's top left.
+const fn back_x(macos: bool) -> f32 {
+    if macos {
+        super::super::sidebar::TRAFFIC_LIGHTS_END + 12.0
+    } else {
+        20.0
+    }
 }
 
 /// The model step: the models found on this computer, Hex's recommended
@@ -1040,5 +1050,17 @@ mod tests {
         const { assert!(HOT > 0.42) };
         let [x, y] = try_text_origin();
         assert!(x > TRY_FIELD_X && y > TRY_HUD[1] + 24.0);
+    }
+
+    /// On macOS, Back starts clear of the window's close, minimize and
+    /// zoom buttons (#4306); elsewhere it keeps the top bar's edge.
+    #[test]
+    fn back_clears_the_macos_window_buttons() {
+        let chrome = rune::Chrome {
+            traffic_lights: Some(super::super::super::sidebar::TRAFFIC_LIGHTS),
+            ..rune::Chrome::DEFAULT
+        };
+        assert!(back_x(true) >= chrome.titlebar_inset() + 8.0);
+        assert_eq!(back_x(false), 20.0);
     }
 }

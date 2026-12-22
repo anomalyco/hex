@@ -207,6 +207,11 @@ const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
 /// top-left (macOS). AppKit's own (9, 9) crowds the window's corner.
 pub(super) const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 14.0);
 
+/// Where the zoom button, the last of the three, ends: in points from the
+/// window's left edge (macOS). Anything at the top left starts after it.
+pub(super) const TRAFFIC_LIGHTS_END: f32 =
+    TRAFFIC_LIGHTS.0 + 2.0 * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT;
+
 /// From the sidebar edge to a row, and again from the row to its contents.
 pub(super) const SIDEBAR_PAD: f32 = 8.0;
 
