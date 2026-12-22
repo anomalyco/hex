@@ -697,6 +697,25 @@ pub(super) fn add_ticks(mut target: El, p: Paint, tw: f32, th: f32) -> El {
     target
 }
 
+/// The selected area's outer shadow behind `dim`; `shadow_outside` keeps the
+/// unfilled selection cutout clear.
+pub(super) fn area_shadow(p: Paint, [sx, sy, sw, sh]: [f32; 4]) -> El {
+    el().key("area-shadow")
+        .trace_name("area-shadow")
+        .absolute(sx - AREA_RING, sy - AREA_RING)
+        .size(sw + 2.0 * AREA_RING, sh + 2.0 * AREA_RING)
+        .shadow_outside()
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: AREA_SHADOW_OFFSET_Y,
+            blur: AREA_SHADOW_BLUR,
+            spread: 0.0,
+            color: p.k.alpha(p.k.c.black, AREA_SHADOW_ALPHA),
+            inset: false,
+        })
+        .a11y_hidden()
+}
+
 /// Completes the unified picker view: badge, reticle or compact pointer, and bar.
 pub(super) fn finish_view(
     root: El,
@@ -713,30 +732,6 @@ pub(super) fn finish_view(
     let options = s.options_open();
     let over_bar = s.bar_visible() && (bar_state.over || s.unified_menu_open() || options);
     let purpose = bar_state.shown_purpose();
-    let [sx, sy, sw, sh] = s.scene.target;
-    let layer = if s.scene.kind == Kind::Area && sw > 0.0 && sh > 0.0 {
-        // Match `canvas::dim`'s outer `edge` frame behind `dim` so ticks stay
-        // above it; `shadow_outside` keeps the unfilled selection cutout clear.
-        layer.child(
-            el().key("area-shadow")
-                .trace_name("area-shadow")
-                .absolute(sx - AREA_RING, sy - AREA_RING)
-                .size(sw + 2.0 * AREA_RING, sh + 2.0 * AREA_RING)
-                .paint_order(-1)
-                .shadow_outside()
-                .box_shadow(Shadow {
-                    x: 0.0,
-                    y: AREA_SHADOW_OFFSET_Y,
-                    blur: AREA_SHADOW_BLUR,
-                    spread: 0.0,
-                    color: p.k.alpha(p.k.c.black, AREA_SHADOW_ALPHA),
-                    inset: false,
-                })
-                .a11y_hidden(),
-        )
-    } else {
-        layer
-    };
     let pointer = if area {
         reticle(p, purpose, s.reticle_flip)
             .live_offset(&s.camera)
@@ -847,6 +842,20 @@ mod tests {
         assert_eq!(
             rt.presented("area-shadow").map(|(r, _)| r),
             Some([99.0, 119.0, 202.0, 102.0])
+        );
+        let order: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let shadow_at = order
+            .iter()
+            .position(|k| k == "area-shadow")
+            .expect("area-shadow element");
+        let dim_at = order.iter().position(|k| k == "dim").expect("dim element");
+        assert!(
+            shadow_at < dim_at,
+            "area-shadow must paint before dim: {order:?}"
+        );
+        assert!(
+            !rt.core().tree.has_paint_order,
+            "area-shadow must keep Rune's tree-order paint fast path"
         );
         let shadow = rt.instances.iter().find(|i| {
             i.params[1] == rune::render::KIND_SHADOW

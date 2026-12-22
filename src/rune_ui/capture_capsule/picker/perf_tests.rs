@@ -54,6 +54,90 @@ fn overlay_profile_first_layout_and_pointer_frames() {
     report("overlay.pointer_frame", frames);
 }
 
+#[test]
+fn overlay_profile_area_drag_frames() {
+    use rune::text::TextSystem;
+    let mut frames = Vec::new();
+    let mut measurements = 0;
+    for run in 0..10 {
+        let mut aim = tests::aim(Mode::Area, [200.0, 200.0]);
+        aim.display = [0.0, 0.0, 2560.0, 1440.0];
+        let mut state = unified_state(aim, sample_bar(Purpose::Shot, true));
+        state.backdrop = false;
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            state,
+            super::view,
+            (2560.0, 1440.0),
+            rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+            text,
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.update(|s, tx| s.dragged(rune::Phase::Down, [200.0, 200.0], false, tx));
+        rt.frame(1.0 / 120.0);
+        surface::take_measurements();
+        let start = Instant::now();
+        for i in 0..120 {
+            let at = [200.0 + i as f32, 200.0 + i as f32];
+            rt.update(|s, tx| {
+                s.moved(at, tx);
+                s.dragged(rune::Phase::Move, at, false, tx);
+            });
+            rt.frame(1.0 / 120.0);
+            if run == 0 {
+                measurements += surface::take_measurements();
+            }
+        }
+        if run != 0 {
+            frames.push(start.elapsed().as_secs_f64() * 1e6 / 120.0);
+        } else {
+            surface::take_measurements();
+        }
+    }
+    report("overlay.area_drag_frame", frames);
+    assert!(
+        measurements <= 4,
+        "area drag must reuse tabular measurements: {measurements}"
+    );
+
+    let mut aim = tests::aim(Mode::Area, [5.0, 5.0]);
+    aim.display = [0.0, 0.0, 2560.0, 1440.0];
+    let mut bar = sample_bar(Purpose::Shot, true);
+    bar.controls.cursor_info = true;
+    let mut state = unified_state(aim, bar);
+    state.backdrop = false;
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        state,
+        super::view,
+        (2560.0, 1440.0),
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.frame(0.0);
+    rt.settle_all();
+    surface::take_measurements();
+    let mut cursor_measurements = 0;
+    for i in 0..120 {
+        let at = [5.0 + i as f32, 5.0];
+        rt.update(|s, tx| s.moved(at, tx));
+        rt.frame(1.0 / 120.0);
+        cursor_measurements += surface::take_measurements();
+    }
+    eprintln!("METRIC overlay.cursor_info_measurements={cursor_measurements}");
+    assert!(
+        cursor_measurements <= 4,
+        "cursor readout must reuse tabular measurements: {cursor_measurements}"
+    );
+}
+
 /// Deliberate, metadata-only OS probes. Never opens a device or captures pixels.
 #[test]
 #[ignore = "on-demand native API timing; needs a macOS desktop session"]

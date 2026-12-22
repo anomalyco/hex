@@ -67,8 +67,6 @@ const AREA_RING: f32 = 1.0;
 /// The dark hairline just outside the area's white ring, so the area reads
 /// over white content as well as dark (Scrawl's vanishes over white).
 const AREA_EDGE: f32 = 0.5;
-/// How far the dim reaches past the target: past any display's far corner.
-const REACH: f32 = 8192.0;
 /// The target moving to the next window, growing, or closing.
 const MOVE: Spring = Spring::new(0.24, 0.0);
 pub(super) const FADE: Spring = Spring::new(0.20, 0.0);
@@ -462,7 +460,10 @@ impl Scene {
         };
         let badge = label.map(|label| {
             let max = (size[0] - 2.0 * (BADGE_MARGIN + px) - 2.0).min(BADGE_MAX);
-            let (text, width) = layout.get(&label, style, max);
+            let (text, width) = match kind {
+                Kind::Area => layout.get_tabular(&label, style, max),
+                _ => layout.get(&label, style, max),
+            };
             let w = width + 2.0 * px;
             // An area is drawn only while a drag has a pointer.
             let anchor = match aim.pointer {
@@ -736,7 +737,10 @@ impl PickerState {
                     aim.scale,
                 ),
             });
-            if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
+            if aim.drag.is_none()
+                && self.unified.as_ref().is_some_and(|b| !b.over)
+                && aim.windows.is_some()
+            {
                 shared.annotate = match aim.hovered_allowing(false) {
                     Some(w) => unified::AnnotateAim::Window(w.id),
                     None => unified::AnnotateAim::Desktop,
@@ -800,10 +804,16 @@ impl PickerState {
             tx.live_only();
             return;
         };
-        aim.pointer = Some(clamp_point(at, aim.size()));
+        let clamped = clamp_point(at, aim.size());
+        if aim.pointer.replace(clamped) == Some(clamped) {
+            tx.live_only();
+            return;
+        }
+        let was_none = self.scene.kind == Kind::None;
         if self.restage() {
             // A new window springs to it; a drag follows the pointer.
-            if self.aim.as_ref().is_some_and(|aim| aim.drag.is_some()) {
+            let drag = self.aim.as_ref().is_some_and(|aim| aim.drag.is_some());
+            if drag || (was_none && self.scene.kind == Kind::None) {
                 tx.instant();
             } else {
                 tx.animated();
@@ -824,7 +834,7 @@ impl PickerState {
         };
         self.camera.set(self.pointer_offset(at));
         let Some(aim) = &mut self.aim else { return };
-        aim.pointer = Some(at);
+        let same = aim.pointer.replace(at) == Some(at) && aim.drag.is_some();
         match (aim.mode, phase) {
             (Mode::Area, Phase::Down) => {
                 aim.drag = Some(at);
@@ -838,6 +848,7 @@ impl PickerState {
                 tx.instant();
                 self.restage();
             }
+            (Mode::Area, Phase::Move) if same => tx.live_only(),
             (Mode::Area, Phase::Move) => {
                 tx.instant();
                 self.restage();

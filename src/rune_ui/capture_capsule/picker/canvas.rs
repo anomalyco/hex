@@ -7,7 +7,7 @@ use rune::{Cursor, Cx, El, Live, Transition, el, row, text};
 use super::super::flow::Mode;
 use super::{
     AREA_EDGE, AREA_RING, BADGE_PX, BADGE_TEXT, Badge, CAMERA, DIM, FADE, Kind, MOVE, PickerState,
-    REACH, TINT, WINDOW_RADIUS, WINDOW_RING, Window, unified,
+    TINT, WINDOW_RADIUS, WINDOW_RING, Window, unified,
 };
 use crate::rune_ui::controls::Paint;
 
@@ -46,19 +46,27 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
     }
     let reduced = cx.is_reduced_motion();
     let look = s.look();
-    let layer = el()
+    let mut layer = el()
         .key("layer")
         .trace_name("picker")
         .absolute(0.0, 0.0)
         .size(w, h)
+        .clip_soft(0.0)
         .opacity(if scene.on { 1.0 } else { 0.0 })
         .opacity_motion(FADE)
         .motion(if s.unified.is_some() {
             unified::MOVE
         } else {
             MOVE
-        })
-        .child(dim(p, scene.kind, scene.target, true, look));
+        });
+    if look == unified::Look::Unified
+        && scene.kind == Kind::Area
+        && scene.target[2] > 0.0
+        && scene.target[3] > 0.0
+    {
+        layer = layer.child(unified::area_shadow(p, scene.target));
+    }
+    layer = layer.child(dim(p, scene.kind, scene.target, true, look, [w, h]));
     if let Some(bar) = &s.unified {
         let gp = super::super::glass::paint(cx.system_dark(), cx.env().scale);
         return unified::finish_view(root, layer, p, gp, s, bar, reduced);
@@ -159,8 +167,8 @@ pub(in crate::rune_ui::capture_capsule) struct DimStyle {
 
 /// The dim around `target` (`[x, y, w, h]` in the overlay's points) and
 /// the outline `kind` gives it: one border reaching past every edge of the
-/// display, so it moves with the target in one piece. A window is tinted
-/// only while `tinted`, as the picker aims; the recording dim
+/// display `screen`, so it moves with the target in one piece. A window is
+/// tinted only while `tinted`, as the picker aims; the recording dim
 /// ([`super::super::recording_dim`]) draws the same hole and outline untinted.
 pub(in crate::rune_ui::capture_capsule) fn dim(
     p: Paint,
@@ -168,6 +176,7 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
     [x, y, tw, th]: [f32; 4],
     tinted: bool,
     look: unified::Look,
+    screen: [f32; 2],
 ) -> El {
     let k = p.k;
     let style = match look {
@@ -208,10 +217,11 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
             }
         }
     };
+    let reach = dim_reach([x, y, tw, th], screen, style.radius);
     let mut target = el()
         .key("target")
         .trace_name("target")
-        .absolute(REACH, REACH)
+        .absolute(reach, reach)
         .size(tw, th)
         .radius(style.radius)
         .fill(style.tint)
@@ -236,13 +246,16 @@ pub(in crate::rune_ui::capture_capsule) fn dim(
     {
         target = unified::add_ticks(target, p, tw, th);
     }
-    el().key("dim")
+    let mut dim = el()
+        .key("dim")
         .trace_name("dim")
-        .absolute(x - REACH, y - REACH)
-        .size(tw + 2.0 * REACH, th + 2.0 * REACH)
-        .radius(style.radius + REACH)
-        .border(REACH, k.alpha(k.c.black, style.veil))
-        .child(target)
+        .absolute(x - reach, y - reach)
+        .size(tw + 2.0 * reach, th + 2.0 * reach)
+        .radius(style.radius + reach);
+    if style.veil > 0.0 {
+        dim = dim.border(reach, k.alpha(k.c.black, style.veil));
+    }
+    dim.child(target)
 }
 
 /// Scrawl's camera cursor: a dark disc with a camera on it.
@@ -339,4 +352,76 @@ pub(in crate::rune_ui::capture_capsule) fn desk(
         );
     }
     desk
+}
+
+/// Border width that keeps every corner of `screen` inside the rounded dim
+/// (`radius + reach`) around `target`. Floored at `screen`'s diagonal so every
+/// on-screen drag or window-to-window spring uses one constant width instead of
+/// snapping `border(reach)` mid-flight; off-screen multi-monitor targets widen
+/// `reach` automatically.
+fn dim_reach([x, y, tw, th]: [f32; 4], [sw, sh]: [f32; 2], radius: f32) -> f32 {
+    let r = radius
+        .max(0.0)
+        .min(tw.max(0.0) * 0.5)
+        .min(th.max(0.0) * 0.5);
+    let lx = (x + r).max(0.0);
+    let rx = (sw - (x + tw - r)).max(0.0);
+    let ty = (y + r).max(0.0);
+    let by = (sh - (y + th - r)).max(0.0);
+    let corners = lx.max(rx).hypot(ty.max(by));
+    (corners - r).max(sw.hypot(sh)).ceil().max(1.0) + 1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dim_reach;
+
+    fn inside_rounded_rect([px, py]: [f32; 2], [rx, ry, rw, rh]: [f32; 4], r: f32) -> bool {
+        let hx = rw * 0.5;
+        let hy = rh * 0.5;
+        let r = r.min(hx).min(hy);
+        let qx = (px - (rx + hx)).abs() - (hx - r);
+        let qy = (py - (ry + hy)).abs() - (hy - r);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) <= r
+    }
+
+    #[test]
+    fn dim_reach_covers_all_four_screen_corners_and_stays_constant_on_screen() {
+        let cases = [
+            ([2560.0, 1440.0], [0.0, 0.0, 200.0, 200.0], 0.0),
+            ([2560.0, 1440.0], [2360.0, 1240.0, 200.0, 200.0], 0.0),
+            ([1440.0, 900.0], [0.0, 0.0, 100.0, 100.0], 10.0),
+            ([1440.0, 900.0], [0.0, 0.0, 0.0, 0.0], 0.0),
+            // Multi-monitor: target completely off-screen in every direction.
+            ([1440.0, 900.0], [3500.0, 0.0, 200.0, 200.0], 0.0),
+            ([1440.0, 900.0], [-2000.0, 400.0, 200.0, 200.0], 0.0),
+            ([1440.0, 900.0], [500.0, -1500.0, 200.0, 200.0], 0.0),
+            ([1440.0, 900.0], [500.0, 2500.0, 200.0, 200.0], 10.0),
+        ];
+        for (screen, target, radius) in cases {
+            let [x, y, tw, th] = target;
+            let reach = dim_reach(target, screen, radius);
+            let outer = [x - reach, y - reach, tw + 2.0 * reach, th + 2.0 * reach];
+            let outer_r = radius + reach;
+            for corner in [
+                [0.0, 0.0],
+                [screen[0], 0.0],
+                [0.0, screen[1]],
+                [screen[0], screen[1]],
+            ] {
+                assert!(
+                    inside_rounded_rect(corner, outer, outer_r),
+                    "corner {corner:?} outside dim for screen={screen:?} target={target:?} reach={reach}"
+                );
+            }
+        }
+        // Any on-screen target keeps the exact same reach during springs/drags.
+        let screen = [2560.0, 1440.0];
+        let a = dim_reach([0.0, 0.0, 200.0, 200.0], screen, 0.0);
+        let b = dim_reach([1200.0, 600.0, 200.0, 200.0], screen, 10.0);
+        let c = dim_reach([2560.0, 1440.0, 0.0, 0.0], screen, 0.0);
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+        assert!(a < 3000.0);
+    }
 }
