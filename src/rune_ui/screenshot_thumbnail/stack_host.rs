@@ -21,6 +21,7 @@ impl Thumbnail {
                 keys: KeyPolicy::OnDemand,
                 ..Default::default()
             })
+            .frame_latency(1)
             .release_gpu_when_hidden()
             .poll(poll);
         let overlay = app.overlay(spec, Cards::default());
