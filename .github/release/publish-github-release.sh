@@ -42,11 +42,16 @@ assets=$(cd "$dist" && { ls hex-*.zip hex-*.dmg hex-*.exe hex-*.com hex-*-linux-
   exit 1
 }
 
-notes="$source/docs/releases/$version.md"
-test -f "$notes" || {
-  echo "Add release notes at docs/releases/$version.md." >&2
+# docs/releases/ is outside the release boundary: read the note from the
+# commit's Git objects, never through the checkout, so a symlink can't point
+# it at another file (like /proc/self/environ) in this credentialed job.
+mode=$(git -C "$source" ls-tree --format='%(objectmode) %(objecttype)' "$commit" -- "docs/releases/$version.md")
+[ "$mode" = "100644 blob" ] || {
+  echo "Add release notes at docs/releases/$version.md (a regular file)." >&2
   exit 1
 }
+notes="$temporary/notes.md"
+git -C "$source" cat-file blob "$commit:docs/releases/$version.md" > "$notes"
 tagged=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)
 if [ "$tagged" != "$commit" ]; then
   echo "Tag $tag names $tagged, not $commit." >&2
