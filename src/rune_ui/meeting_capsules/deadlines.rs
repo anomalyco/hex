@@ -57,6 +57,10 @@ impl Capsule {
         .flatten()
         {
             fire(self);
+            // The frame hook stepped the stage before this fired: a panel
+            // that closed here needs another frame to play its exit, and
+            // nothing else may ask for one (Wayland draws only on request).
+            tx.wake_after(Duration::ZERO);
             changed = true;
         }
         let interval = match self.state {
@@ -170,5 +174,40 @@ mod tests {
         current.store(2, Ordering::SeqCst);
         assert!(Pending::ready(&mut pending, now + Duration::from_secs(21), &mut tx).is_none());
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn a_timed_out_notice_asks_for_the_frame_that_plays_its_exit() {
+        let kind = Kind::AutoStarted {
+            title: "Call".into(),
+            app: "Slack".into(),
+            application: None,
+        };
+        let size = (MEETING_PANEL_WIDTH, MEETING_PANEL_HEIGHT);
+        let (mut rt, _, _) = super::super::tests::runtime(kind, false, true, size);
+        rt.poll = Some(poll);
+        rt.update(|c, tx| {
+            let now = tx.clock();
+            c.settle_stage(now);
+        });
+        rt.settle_all();
+        rt.frame(0.);
+        assert!(rt.state.is_shown());
+        rt.update(|c, _| {
+            let current = Arc::new(AtomicU64::new(1));
+            c.deadlines.panel = Some(Pending::new(
+                Duration::ZERO,
+                current,
+                1,
+                Capsule::expire_panel,
+            ));
+        });
+        rt.frame(1.);
+        assert!(!rt.state.is_shown());
+        assert!(
+            rt.wake_deadline().is_some_and(|due| due <= 1. + 1. / 30.),
+            "the exit must not wait for an unrelated wake: {:?}",
+            rt.wake_deadline()
+        );
     }
 }
