@@ -16,6 +16,7 @@ impl Feature {
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
+            Self::ModelSwitchNotice => "Show model after switching",
             Self::MouseShortcuts => "Mouse shortcuts",
             Self::CancelAnyMode => "Cancel in any mode",
             Self::PauseBrowser => "Also pause the browser",
@@ -167,6 +168,9 @@ impl Feature {
             }
             Self::ModelSwitchShortcut => {
                 "One shortcut swaps dictation to another model and language, and pressing it again swaps back"
+            }
+            Self::ModelSwitchNotice => {
+                "After the model switch shortcut swaps models, briefly show the new language and model beside the HUD"
             }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
             Self::CancelAnyMode => {

@@ -75,6 +75,19 @@
       "title": "Model switch shortcut"
     },
     {
+      "added": "2026-12-23",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "model-switch-notice",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "After the model switch shortcut swaps models, briefly show the new language and model beside the HUD",
+      "title": "Show model after switching"
+    },
+    {
       "added": "2026-10-30",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",

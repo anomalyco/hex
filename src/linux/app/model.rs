@@ -1,14 +1,19 @@
 //! The Linux host's model preparation and readiness: Enable checks a model
-//! file another app downloaded before its listener starts, as Windows does.
+//! file another app downloaded before its listener starts, as Windows does,
+//! and the keyboard layout switcher prepares its mapped model here too.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use color_eyre::Result;
 
 use crate::desktop::host::ListenerStatus;
 
 use super::{LinuxDesktopHost, PreparationResult, PreparedTranscription};
+
+/// How often the host asks X11 for the active keyboard group.
+const INPUT_SOURCE_POLL: Duration = Duration::from_millis(250);
 
 pub(super) struct TranscriptionPreparation {
     pub(super) canceled: Arc<AtomicBool>,
@@ -277,6 +282,58 @@ impl LinuxDesktopHost {
     pub(super) fn note_model_check_failure(&mut self) {
         if self.listen_when_ready && !self.is_running() && self.status == ListenerStatus::Enabling {
             self.status = ListenerStatus::CouldNotEnable;
+        }
+    }
+
+    /// Follows the XKB group while switching is on, and prepares a
+    /// mapping's installed model once it is due.
+    pub(super) fn switch_with_keyboard(&mut self) {
+        let enabled = self.settings.keyboard_model_switching.enabled;
+        if !enabled {
+            self.input_sources = None;
+        } else if self.input_sources_polled_at.elapsed() >= INPUT_SOURCE_POLL {
+            self.input_sources_polled_at = Instant::now();
+            if self.input_sources.is_none() {
+                self.input_sources = crate::keyboard_input_sources::Watcher::connect();
+            }
+            if let Some(source) = self
+                .input_sources
+                .as_mut()
+                .and_then(|watcher| watcher.poll())
+                && self
+                    .keyboard_switcher
+                    .source_changed(source, Instant::now())
+            {
+                self.supersede_automatic();
+            }
+        }
+        if let Some(choice) = self.keyboard_switcher.take_due_when_idle(Instant::now()) {
+            let selection = crate::transcription::models::TranscriptionSelection {
+                language: choice.language,
+                ..self.settings.transcription_for_model(choice.model)
+            };
+            if selection.model != self.settings.transcription.model
+                || selection.language != self.settings.transcription.language
+            {
+                let request = PendingPreparation {
+                    selection,
+                    installed_only: true,
+                    automatic: true,
+                    swap_other: None,
+                };
+                if let Err(error) = self.request_transcription(request) {
+                    self.keyboard_switcher.fail(Instant::now());
+                    self.transcription_error = Some(format!("{error:#}"));
+                }
+            } else {
+                // The current model stays, but an older preparation must not
+                // replace it once its debounced choice is due.
+                self.keyboard_switcher.commit();
+                if let Some(preparation) = &self.transcription_preparation {
+                    preparation.canceled.store(true, Ordering::Relaxed);
+                }
+                self.pending_preparation = None;
+            }
         }
     }
 }

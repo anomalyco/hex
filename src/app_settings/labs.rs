@@ -519,6 +519,9 @@ pub struct LabsSettings {
     /// `model_switch_hotkey` swaps the dictation selection with the saved
     /// other model and language, and back.
     pub model_switch_shortcut: bool,
+    /// A model switch shortcut press that finishes switching shows the new
+    /// language and model beside the HUD for a moment (issue 4378).
+    pub model_switch_notice: bool,
     /// The menu bar lists the next calendar meetings, each a local start and
     /// end time and title; choosing one with a call link opens it (macOS,
     /// with Meetings on and a calendar connected).
@@ -812,6 +815,7 @@ impl Default for LabsSettings {
             speakers_only: false,
             app_model_switching: false,
             model_switch_shortcut: false,
+            model_switch_notice: false,
             calendar_menu: false,
             hide_unanswered_invites: false,
             pause_menu: false,

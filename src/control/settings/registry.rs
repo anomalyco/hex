@@ -558,6 +558,12 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: model_switch_hotkey swaps the dictation model with model_switch_other, and back",
     ),
     key(
+        "labs.model_switch_notice",
+        Kind::Bool,
+        "Labs: after model_switch_hotkey finishes a swap, show the new language and model beside \
+         the HUD",
+    ),
+    key(
         "labs.more_dictation_shortcuts",
         Kind::Bool,
         "Labs: up to four more dictation shortcuts, each with its own binding and activation \

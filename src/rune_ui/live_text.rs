@@ -40,6 +40,9 @@ pub(crate) struct Plate {
     /// Why the last dictation failed, shown instead of the live words while
     /// it lasts.
     failure: Option<String>,
+    /// Whether `failure` is a neutral confirmation ([`show_info`]) rather
+    /// than a problem, so it is drawn in the text colour.
+    info: bool,
     /// Whether live words are being published (a recording is showing text).
     live: bool,
     /// Whether the overlay is on screen. Every change happens in an overlay
@@ -62,9 +65,16 @@ impl Plate {
 
     fn show_failure(&mut self, message: String) {
         self.failure = Some(message);
+        self.info = false;
+    }
+
+    fn show_info(&mut self, message: String) {
+        self.failure = Some(message);
+        self.info = true;
     }
 
     fn take_failure(&mut self) -> bool {
+        self.info = false;
         self.failure.take().is_some()
     }
 
@@ -270,16 +280,23 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
 /// capture starts.
 pub(crate) fn show_failure(message: &str) {
     let message = crate::desktop::activity::failure_explanation(message);
-    show_for(&message, FAILURE_VISIBLE);
+    show_for(&message, FAILURE_VISIBLE, false);
 }
 
 /// Shows `message` on the same plate for `visible`, so a first cancel press
 /// says the next one discards the dictation.
 pub(crate) fn show_notice(message: String, visible: Duration) {
-    show_for(&message, visible);
+    show_for(&message, visible, false);
 }
 
-fn show_for(message: &str, visible: Duration) {
+/// Shows `message` on the same plate for `visible` as a neutral
+/// confirmation in the text colour, not the failure colour, such as Labs ›
+/// Show model after switching's new model.
+pub(crate) fn show_info(message: String, visible: Duration) {
+    show_for(&message, visible, true);
+}
+
+fn show_for(message: &str, visible: Duration, info: bool) {
     let (Some(overlay), Some(place)) = (LIVE.get(), PLACE.get().copied()) else {
         return;
     };
@@ -288,7 +305,11 @@ fn show_for(message: &str, visible: Duration) {
     schedule(deadline);
     let handle = overlay.clone();
     overlay.update(move |plate, tx| {
-        plate.show_failure(message);
+        if info {
+            plate.show_info(message);
+        } else {
+            plate.show_failure(message);
+        }
         tx.instant();
         if !plate.shown {
             place().apply(&handle);
@@ -443,11 +464,17 @@ fn view(plate_state: &Plate, cx: &mut Cx<Plate>) -> El {
         .px(4.0)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if let Some(failure) = &plate_state.failure {
+        // A confirmation reads as information, not as a problem.
+        let (key, color) = if plate_state.info {
+            ("notice", p.text())
+        } else {
+            ("failure", p.danger())
+        };
         let line = text(failure.clone())
-            .key("failure")
+            .key(key)
             .truncate()
             .font(p.k.ty.ui)
-            .color(p.danger());
+            .color(color);
         return root.child(plate(&p, line));
     }
     if plate_state.stable.trim().is_empty() && plate_state.tentative.trim().is_empty() {
@@ -695,6 +722,27 @@ mod tests {
         assert!(rect(&rt, "failure").is_some());
         assert!(rect(&rt, "stable").is_none());
         assert!(rect(&rt, "tentative").is_none());
+    }
+
+    #[test]
+    fn an_info_notice_is_not_drawn_as_a_failure() {
+        let mut state = Plate {
+            stable: SHORT.into(),
+            ..Plate::default()
+        };
+        state.show_info("Czech · Parakeet v3".into());
+        let rt = runtime_plate(state, false);
+        assert!(rect(&rt, "notice").is_some());
+        assert!(rect(&rt, "failure").is_none());
+        assert!(rect(&rt, "stable").is_none());
+
+        // A failure after it takes the failure style back.
+        let mut state = Plate::default();
+        state.show_info("Czech · Parakeet v3".into());
+        state.show_failure("No microphone is available.".into());
+        let rt = runtime_plate(state, false);
+        assert!(rect(&rt, "failure").is_some());
+        assert!(rect(&rt, "notice").is_none());
     }
 
     #[test]

@@ -561,7 +561,10 @@ impl Runtime {
                     match automatic {
                         Some(AutomaticSwitch::Keyboard) => self.keyboard_switcher.commit(),
                         Some(AutomaticSwitch::App) => self.app_switcher.commit(),
-                        Some(AutomaticSwitch::Swap) | None => {}
+                        Some(AutomaticSwitch::Swap) => {
+                            crate::transcription::other_model::announce_switch(&self.settings);
+                        }
+                        None => {}
                     }
                     self.preparation.set_error(None);
                 }
