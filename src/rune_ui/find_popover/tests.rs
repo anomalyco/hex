@@ -338,7 +338,7 @@ fn find_restores_focus_and_respects_local_search() {
     send(&mut rt, Key::Tab);
     let initial = focus(&rt);
     assert!(initial.is_some());
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     assert!(rt.state.find.open);
     send(&mut rt, Key::Escape);
     assert_eq!(focus(&rt), initial);

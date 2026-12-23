@@ -8,7 +8,7 @@
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Keyboard shortcuts", ["Skróty klawiszowe", "键盘快捷键", "キーボードショートカット", "Tastaturkurzbefehle", "Atajos de teclado", "Комбінації клавіш"]),
-    ("List available shortcuts.", ["Lista dostępnych skrótów.", "列出可用的快捷键。", "使用できるショートカットを一覧表示します。", "Verfügbare Tastenkürzel anzeigen.", "Muestra los atajos disponibles.", "Список доступних скорочень."]),
+    ("List available shortcuts. Requires New settings window.", ["Lista dostępnych skrótów. Wymaga opcji „Nowe okno ustawień”.", "列出可用的快捷键。需要启用“新的设置窗口”。", "使用できるショートカットを一覧表示します。「新しい設定ウィンドウ」が必要です。", "Verfügbare Tastenkürzel anzeigen. Erfordert „Neues Einstellungsfenster“.","Muestra los atajos disponibles. Requiere «Nueva ventana de ajustes».", "Список доступних скорочень. Потрібна опція «Нове вікно налаштувань»."]),
     ("Search shortcuts", ["Szukaj skrótów", "搜索快捷键", "ショートカットを検索", "Kürzel suchen", "Buscar atajos", "Пошук комбінацій"]),
     ("Search shortcuts by action or key", ["Szukaj skrótów według akcji lub klawisza", "按操作或按键搜索快捷键", "操作またはキーでショートカットを検索", "Kürzel nach Aktion oder Taste suchen", "Buscar atajos por acción o tecla", "Пошук комбінацій за дією або клавішею"]),
     ("No shortcuts found", ["Nie znaleziono skrótów", "未找到快捷键", "ショートカットが見つかりません", "Keine Kürzel gefunden", "No se encontraron atajos", "Комбінацій не знайдено"]),
@@ -95,7 +95,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Raccourcis clavier"),
-    ("List available shortcuts.", "Affiche les raccourcis disponibles."),
+    ("List available shortcuts. Requires New settings window.", "Affiche les raccourcis disponibles. Nécessite « Nouvelle fenêtre des réglages »."),
     ("Search shortcuts", "Rechercher des raccourcis"),
     ("Search shortcuts by action or key", "Rechercher des raccourcis par action ou touche"),
     ("No shortcuts found", "Aucun raccourci trouvé"),
@@ -182,7 +182,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Atalhos de teclado"),
-    ("List available shortcuts.", "Lista os atalhos disponíveis."),
+    ("List available shortcuts. Requires New settings window.", "Lista os atalhos disponíveis. Requer “Nova janela de ajustes”."),
     ("Search shortcuts", "Pesquisar atalhos"),
     ("Search shortcuts by action or key", "Pesquisar atalhos por ação ou tecla"),
     ("No shortcuts found", "Nenhum atalho encontrado"),
@@ -269,7 +269,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Сочетания клавиш"),
-    ("List available shortcuts.", "Список доступных сочетаний клавиш."),
+    ("List available shortcuts. Requires New settings window.", "Список доступных сочетаний клавиш. Нужна опция «Новое окно настроек»."),
     ("Search shortcuts", "Поиск сочетаний клавиш"),
     ("Search shortcuts by action or key", "Поиск сочетаний по действию или клавише"),
     ("No shortcuts found", "Сочетания не найдены"),
@@ -356,7 +356,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Billentyűparancsok"),
-    ("List available shortcuts.", "Elérhető gyorsbillentyűk."),
+    ("List available shortcuts. Requires New settings window.", "Elérhető gyorsbillentyűk. Az „Új beállítási ablak” szükséges hozzá."),
     ("Search shortcuts", "Billentyűparancsok keresése"),
     ("Search shortcuts by action or key", "Billentyűparancsok keresése művelet vagy billentyű szerint"),
     ("No shortcuts found", "Nem található billentyűparancs"),
@@ -443,7 +443,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Klavye kısayolları"),
-    ("List available shortcuts.", "Kullanılabilir kısayolları listeler."),
+    ("List available shortcuts. Requires New settings window.", "Kullanılabilir kısayolları listeler. “Yeni ayarlar penceresi” gerekir."),
     ("Search shortcuts", "Kısayollarda ara"),
     ("Search shortcuts by action or key", "Kısayolları işleme veya tuşa göre ara"),
     ("No shortcuts found", "Kısayol bulunamadı"),

@@ -1,10 +1,12 @@
-//! The new settings window's group titles and row copy.
+//! Labs › New settings window: its Labs card, group titles and row copy.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("New settings window", ["Nowe okno ustawień", "新的设置窗口", "新しい設定ウィンドウ", "Neues Einstellungsfenster", "Nueva ventana de ajustes", "Нове вікно налаштувань"]),
+    ("Flat groups, plainer names and one-click controls in every settings view", ["Płaskie grupy, prostsze nazwy i sterowanie jednym kliknięciem w każdym widoku ustawień", "每个设置页面都使用扁平分组、更直白的名称和一键操作", "すべての設定画面で、フラットなグループ、わかりやすい名前、ワンクリックの操作", "Flache Gruppen, klarere Namen und Steuerungen per Klick in allen Einstellungen", "Grupos planos, nombres más claros y controles de un clic en todos los ajustes", "Пласкі групи, простіші назви й керування в один клік у всіх налаштуваннях"]),
     ("Names and terms Hex should spell your way", ["Nazwy i terminy, które Hex ma pisać po twojemu", "希望 Hex 按你的方式拼写的名称和术语", "Hex にあなたの書き方で綴ってほしい名前や用語", "Namen und Begriffe, die Hex so schreiben soll wie du", "Nombres y términos que Hex debe escribir a tu manera", "Назви й терміни, які Hex має писати по-вашому"]),
     ("Dictation language", ["Język dyktowania", "听写语言", "音声入力の言語", "Diktiersprache", "Idioma de dictado", "Мова диктування"]),
     ("Open Hex at login", ["Otwieraj Hex po zalogowaniu", "登录时打开 Hex", "ログイン時に Hex を開く", "Hex beim Anmelden öffnen", "Abrir Hex al iniciar sesión", "Відкривати Hex після входу"]),
@@ -39,9 +41,11 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Set up…", ["Skonfiguruj…", "设置…", "設定…", "Einrichten…", "Configurar…", "Налаштувати…"]),
     ("Teach me about Hex and help me set it up", ["Naucz mnie Hex i pomóż mi go skonfigurować", "教我了解 Hex 并帮我设置", "Hex について教えて、設定を手伝って", "Erklär mir Hex und hilf mir beim Einrichten", "Enséñame Hex y ayúdame a configurarlo", "Розкажи мені про Hex і допоможи налаштувати"]),
     ("Find misheard words and add them to Vocabulary", ["Znajdź źle usłyszane słowa i dodaj je do Słownika", "找出听错的词并加入词汇表", "聞き間違えた単語を見つけて語彙に追加", "Falsch verstandene Wörter finden und ins Vokabular aufnehmen", "Busca palabras mal oídas y añádelas al Vocabulario", "Знайди неправильно почуті слова й додай їх до Словника"]),
+    ("Icons", ["Ikony", "图标", "アイコン", "Symbole", "Iconos", "Значки"]),
     ("Shortcut behavior", ["Działanie skrótu", "快捷键行为", "ショートカットの動作", "Verhalten des Kurzbefehls", "Comportamiento del atajo", "Поведінка сполучення"]),
     ("Which {} key", ["Który klawisz {}", "哪个 {} 键", "どちらの {} キー", "Welche {}-Taste", "Qué tecla {}", "Яка клавіша {}"]),
     ("Turn off shortcut", ["Wyłącz skrót", "关闭快捷键", "ショートカットをオフにする", "Kurzbefehl ausschalten", "Desactivar atajo", "Вимкнути сполучення"]),
+    ("Limited", ["Ograniczone", "部分", "一部", "Einige", "Algunos", "Деякі"]),
     ("Use Hex from your coding agent", ["Używaj Hex ze swojego agenta programistycznego", "在你的编程助手中使用 Hex", "コーディングエージェントから Hex を使う", "Hex aus deinem Coding-Agenten nutzen", "Usa Hex desde tu agente de programación", "Використовуйте Hex зі свого агента для програмування"]),
     ("hex command and skill installed", ["Polecenie hex i umiejętność zainstalowane", "hex 命令和技能已安装", "hex コマンドとスキルをインストール済み", "hex-Befehl und Skill installiert", "Comando hex y skill instalados", "Команду hex і навичку встановлено"]),
     ("Install the hex command and skill", ["Zainstaluj polecenie hex i umiejętność", "安装 hex 命令和技能", "hex コマンドとスキルをインストール", "hex-Befehl und Skill installieren", "Instala el comando hex y el skill", "Встановіть команду hex і навичку"]),
@@ -61,6 +65,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("New settings window", "Nouvelle fenêtre des réglages"),
+    ("Flat groups, plainer names and one-click controls in every settings view", "Groupes à plat, noms plus clairs et réglages en un clic dans tous les réglages"),
     ("Names and terms Hex should spell your way", "Noms et termes que Hex doit écrire à votre façon"),
     ("Dictation language", "Langue de dictée"),
     ("Open Hex at login", "Ouvrir Hex à la connexion"),
@@ -95,9 +101,11 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Set up…", "Configurer…"),
     ("Teach me about Hex and help me set it up", "Présente-moi Hex et aide-moi à le configurer"),
     ("Find misheard words and add them to Vocabulary", "Trouve les mots mal entendus et ajoute-les au Vocabulaire"),
+    ("Icons", "Icônes"),
     ("Shortcut behavior", "Comportement du raccourci"),
     ("Which {} key", "Quelle touche {}"),
     ("Turn off shortcut", "Désactiver le raccourci"),
+    ("Limited", "Certaines"),
     ("Use Hex from your coding agent", "Utiliser Hex depuis votre agent de code"),
     ("hex command and skill installed", "Commande hex et skill installés"),
     ("Install the hex command and skill", "Installer la commande hex et le skill"),
@@ -117,6 +125,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("New settings window", "Nova janela de ajustes"),
+    ("Flat groups, plainer names and one-click controls in every settings view", "Grupos planos, nomes mais claros e controles de um clique em todos os ajustes"),
     ("Names and terms Hex should spell your way", "Nomes e termos que o Hex deve escrever do seu jeito"),
     ("Dictation language", "Idioma do ditado"),
     ("Open Hex at login", "Abrir o Hex ao iniciar sessão"),
@@ -151,9 +161,11 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Set up…", "Configurar…"),
     ("Teach me about Hex and help me set it up", "Me ensine o Hex e me ajude a configurá-lo"),
     ("Find misheard words and add them to Vocabulary", "Encontre palavras mal ouvidas e adicione ao Vocabulário"),
+    ("Icons", "Ícones"),
     ("Shortcut behavior", "Comportamento do atalho"),
     ("Which {} key", "Qual tecla {}"),
     ("Turn off shortcut", "Desativar atalho"),
+    ("Limited", "Algumas"),
     ("Use Hex from your coding agent", "Use o Hex pelo seu agente de programação"),
     ("hex command and skill installed", "Comando hex e skill instalados"),
     ("Install the hex command and skill", "Instale o comando hex e a skill"),
@@ -173,6 +185,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("New settings window", "Новое окно настроек"),
+    ("Flat groups, plainer names and one-click controls in every settings view", "Плоские группы, понятные названия и управление в один клик во всех настройках"),
     ("Names and terms Hex should spell your way", "Имена и термины, которые Hex должен писать по-вашему"),
     ("Dictation language", "Язык диктовки"),
     ("Open Hex at login", "Открывать Hex при входе"),
@@ -207,9 +221,11 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Set up…", "Настроить…"),
     ("Teach me about Hex and help me set it up", "Расскажи мне о Hex и помоги настроить"),
     ("Find misheard words and add them to Vocabulary", "Найди неверно услышанные слова и добавь их в Словарь"),
+    ("Icons", "Значки"),
     ("Shortcut behavior", "Поведение сочетания"),
     ("Which {} key", "Какая клавиша {}"),
     ("Turn off shortcut", "Отключить сочетание"),
+    ("Limited", "Некоторые"),
     ("Use Hex from your coding agent", "Используйте Hex из своего агента для программирования"),
     ("hex command and skill installed", "Команда hex и навык установлены"),
     ("Install the hex command and skill", "Установите команду hex и навык"),
@@ -229,6 +245,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("New settings window", "Új beállítási ablak"),
+    ("Flat groups, plainer names and one-click controls in every settings view", "Lapos csoportok, egyszerűbb nevek és egykattintásos vezérlők minden beállításban"),
     ("Names and terms Hex should spell your way", "Nevek és kifejezések, amelyeket a Hex a te írásmódod szerint írjon"),
     ("Dictation language", "Diktálás nyelve"),
     ("Open Hex at login", "Hex megnyitása bejelentkezéskor"),
@@ -263,9 +281,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Set up…", "Beállítás…"),
     ("Teach me about Hex and help me set it up", "Mutasd be a Hexet, és segíts beállítani"),
     ("Find misheard words and add them to Vocabulary", "Keresd meg a félrehallott szavakat, és add hozzá őket a Szókincshez"),
+    ("Icons", "Ikonok"),
     ("Shortcut behavior", "Billentyűparancs működése"),
     ("Which {} key", "Melyik {} billentyű"),
     ("Turn off shortcut", "Billentyűparancs kikapcsolása"),
+    ("Limited", "Néhány"),
     ("Use Hex from your coding agent", "A Hex használata a kódoló ügynöködből"),
     ("hex command and skill installed", "A hex parancs és a skill telepítve"),
     ("Install the hex command and skill", "Telepítsd a hex parancsot és a skillt"),
@@ -285,6 +305,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("New settings window", "Yeni ayarlar penceresi"),
+    ("Flat groups, plainer names and one-click controls in every settings view", "Tüm ayarlarda düz gruplar, daha sade adlar ve tek tıkla denetimler"),
     ("Names and terms Hex should spell your way", "Hex'in sizin yazdığınız gibi yazması gereken adlar ve terimler"),
     ("Dictation language", "Dikte dili"),
     ("Open Hex at login", "Oturum açılınca Hex'i aç"),
@@ -319,9 +341,11 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Set up…", "Kur…"),
     ("Teach me about Hex and help me set it up", "Bana Hex'i öğret ve kurmama yardım et"),
     ("Find misheard words and add them to Vocabulary", "Yanlış duyulan sözcükleri bul ve Sözcük Dağarcığı'na ekle"),
+    ("Icons", "Simgeler"),
     ("Shortcut behavior", "Kısayol davranışı"),
     ("Which {} key", "Hangi {} tuşu"),
     ("Turn off shortcut", "Kısayolu kapat"),
+    ("Limited", "Bazıları"),
     ("Use Hex from your coding agent", "Hex'i kodlama ajanınızdan kullanın"),
     ("hex command and skill installed", "hex komutu ve beceri yüklendi"),
     ("Install the hex command and skill", "hex komutunu ve beceriyi yükleyin"),

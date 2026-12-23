@@ -264,18 +264,18 @@ fn history_lists_its_entries_with_their_place() {
 #[test]
 fn settings_switches_say_whether_they_are_on() {
     let mut rt = runtime("portal");
-    let ready = !rt.state.settings.release_microphone_while_idle;
+    let release = rt.state.settings.release_microphone_while_idle;
     let row = node(&rt, "microphone-mode");
     assert_eq!(row["role"], "switch");
-    assert_eq!(name(&row), "Keep the mic ready");
+    assert_eq!(name(&row), "Turn off the mic when not dictating");
     assert!(row["description"].as_str().is_some_and(|d| !d.is_empty()));
     let on = |row: &Value| states(row).contains(&"checked");
-    assert_eq!(on(&row), ready);
+    assert_eq!(on(&row), release);
 
     assert!(rt.accessibility_action("microphone-mode", Action::Click, None));
     settle(&mut rt);
-    assert_eq!(rt.state.settings.release_microphone_while_idle, ready);
-    assert_eq!(on(&node(&rt, "microphone-mode")), !ready);
+    assert_eq!(rt.state.settings.release_microphone_while_idle, !release);
+    assert_eq!(on(&node(&rt, "microphone-mode")), !release);
 }
 
 /// A choice reads as what it chooses, with the current choice as its value.

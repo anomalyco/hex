@@ -13,6 +13,7 @@ mod header;
 #[cfg(target_os = "macos")]
 mod hud_height;
 mod keys;
+mod new_settings;
 #[cfg(hex_capture)]
 pub(super) mod recording;
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -780,8 +781,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
+    // Every OS's settings views can draw their rows in the new groups.
+    rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
     // Dev builds list every shortcut the current settings and desktop have in
-    // one read-only pane.
+    // one read-only pane while New settings window is on.
     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
@@ -1313,6 +1316,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 )
                 .child(appearance_theme(ui, p)),
         ),
+        Lab::Feature(Feature::NewSettingsWindow) => Some(new_settings::body(ui, p)),
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),
         Lab::Feature(Feature::Signature) => Some(signature::body(ui, p)),

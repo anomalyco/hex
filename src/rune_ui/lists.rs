@@ -79,9 +79,12 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
         )
 }
 
-/// The Lab tag on a row a lab adds: 16 pt tall, 4 pt in, layer-04 fill,
-/// base text, no border.
+/// The Lab tag on a row a lab adds. Under Labs › New settings window it is
+/// the Figma Badge: 16 pt tall, 4 pt in, layer-04 fill, base text, no border.
 pub(super) fn lab_tag(p: Paint) -> El {
+    if !p.rows_v2 {
+        return tone_tag(p, "lab", tr("Lab"), Tone::Accent);
+    }
     let label = tr("Lab");
     row()
         .key("lab")

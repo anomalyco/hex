@@ -159,7 +159,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 43] = [
+const GRADUATED: [(&str, &str); 42] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -321,16 +321,12 @@ const GRADUATED: [(&str, &str); 43] = [
         "paste-last-picker graduated: on macOS, tap Paste Last for the newest dictation or annotation, or hold it to pick another",
     ),
     (
-        "new-settings-window",
-        "new-settings-window graduated: flat groups, plainer names and one-click controls are in every settings view now",
-    ),
-    (
         "sidebar-search",
-        "sidebar-search graduated: the sidebar's search field is always available now",
+        "sidebar-search moved into new-settings-window: turn on New settings window, or hex labs on new-settings-window",
     ),
     (
         "settings-rows",
-        "settings-rows graduated: flat groups, plainer names and one-click controls are in every settings view now",
+        "settings-rows is called new-settings-window now: hex labs on new-settings-window",
     ),
 ];
 

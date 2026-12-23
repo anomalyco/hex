@@ -41,6 +41,7 @@ fn tap(rt: &mut Runtime<Ui>, key: &str) {
 #[test]
 fn preview_scene_exposes_capture_screenshots_and_annotate_with_fixture_state() {
     let mut rt = runtime("mac-settings-rows-knobs");
+    assert!(rt.state.settings.labs.new_settings_window);
     assert!(rt.state.settings.capture.enabled);
     assert!(rt.state.settings.labs.screenshots);
     assert!(

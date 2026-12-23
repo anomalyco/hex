@@ -76,7 +76,7 @@ fn search_has_a_visible_anchor_even_during_setup() {
         key(&mut rt, Key::Escape, Mods::default());
         settle(&mut rt);
         assert_eq!(focused(&rt), pane);
-        tap(&mut rt, "sidebar-search");
+        tap(&mut rt, "find-settings");
         key(
             &mut rt,
             Key::Text("History retention".into()),
@@ -117,31 +117,69 @@ fn the_selected_tab_sits_inside_the_track_at_either_end() {
 }
 
 #[test]
-fn a_shortcut_and_a_select_take_one_line_each_and_the_rules_inset_on_the_text_rail() {
+fn a_shortcut_and_a_select_take_one_line_each_and_the_rules_span_their_cards() {
     let rt = runtime("mac-settings", true, MIN_WINDOW_SIZE);
-    let shortcut = element(&rt, "shortcut/card/dictation-shortcut").rect;
-    let paste = element(&rt, "shortcut/card/paste-last").rect;
-    let mode = element(&rt, "shortcut/card/shortcut-mode").rect;
-    assert_eq!(shortcut[3], paste[3]);
-    assert!(mode[3] <= shortcut[3]);
-    for key in ["shortcut/card", "agent-card/card"] {
+    let shortcut = element(&rt, "basics/dictation-shortcut").rect;
+    let mode = element(&rt, "basics/shortcut-mode").rect;
+    assert_eq!(shortcut[3], mode[3]);
+    for key in ["basics", "agent-card/card"] {
         let card = element(&rt, key).rect;
         let line = element(&rt, &format!("{key}/sep0")).rect;
-        assert_eq!(
-            (line[0], line[2]),
-            (card[0] + METRICS.row_px, card[2] - 2.0 * METRICS.row_px),
+        assert_eq!((line[0], line[2]), (card[0], card[2]), "{key}");
+    }
+}
+
+#[test]
+fn hovered_prompts_keep_the_same_icon_and_text_columns_as_settings() {
+    let mut rt = runtime("mac-settings", true, MIN_WINDOW_SIZE);
+    let icon = element(&rt, "dictation-shortcut/lead/icon").rect;
+    let label = element(&rt, "dictation-shortcut/lead/copy/label").rect;
+    let card = element(&rt, "agent-card/card");
+    let heading = element(&rt, "agent-card/header-row/header").rect;
+    let [x, _, w, _] = element(&rt, "agent-install").rect;
+    assert_eq!(heading[0], icon[0]);
+    for key in [
+        "agent-prompt-teach",
+        "agent-prompt-vocabulary",
+        "agent-prompt-meeting",
+    ] {
+        let (u, v) = rt.find(key).unwrap();
+        rt.pointer_move(u, v);
+        rt.frame(1.0 / 60.0);
+        let row = element(&rt, key);
+        assert!(row.hover > 0.0);
+        let [left, top, width, height] = row.rect;
+        let mark = element(&rt, &format!("{key}/icon")).rect;
+        let copy = element(&rt, &format!("{key}/copy")).rect;
+        let words = element(&rt, &format!("{key}/copy-lines")).rect;
+        assert_eq!(mark[0], icon[0], "{key}");
+        assert_eq!(words[0], label[0], "{key}");
+        for glyph in [mark, copy] {
+            assert_eq!(glyph[2..], icon[2..], "{key}");
+            let above = glyph[1] - top;
+            let below = top + height - glyph[1] - glyph[3];
+            assert!((above - below).abs() < 0.5, "{key}: {above} vs {below}");
+        }
+        let inset = left - card.rect[0];
+        assert!((inset + row.radius - card.radius).abs() < 0.5, "{key}");
+        let right = copy[0] + copy[2];
+        assert!((x + w - right).abs() < 0.5, "{key}: install and copy");
+        assert!(
+            (mark[0] - left - (left + width - right)).abs() < 0.5,
             "{key}"
         );
     }
 }
 
 #[test]
-fn labs_follows_whats_new_and_the_idle_footer_has_no_empty_status_line() {
+fn whats_new_follows_labs_and_the_idle_footer_has_no_empty_status_line() {
     let rt = runtime("mac-settings", false, MIN_WINDOW_SIZE);
     let rect = |key| element(&rt, key).rect;
     let pitch = rect("nav-output")[1] - rect("nav-general")[1];
-    assert_eq!(rect("nav-labs")[1] - rect("nav-whats-new")[1], pitch);
-    assert!(rt.find("footer-rule").is_none());
+    assert_eq!(rect("nav-whats-new")[1] - rect("nav-labs")[1], pitch);
+    let sidebar = rect("sidebar");
+    let rule = rect("footer-rule");
+    assert_eq!((rule[0], rule[2]), (sidebar[0], sidebar[2]));
     let check = rect("update-check");
     let credit = rect("built-with-opencode");
     assert_eq!(check[1] + check[3], credit[1]);

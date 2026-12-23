@@ -1,6 +1,6 @@
 //! The settings window's in-memory inspector. Only the window owns Knobs;
 //! Paint carries a Copy snapshot for the current render, never a global theme.
-use super::{El, METRICS, Paint, Ui, sidebar_v2};
+use super::{El, METRICS, Paint, Ui, sidebar, sidebar_v2};
 use rune_knobs::{Group, Knob, Knobs, Style};
 
 #[cfg(all(target_os = "macos", hex_capture))]
@@ -29,75 +29,87 @@ const fn corner(name: &'static str) -> Knob {
     Knob::choice(name, &["Default", "xs", "sm", "md", "lg", "xl"], 0)
 }
 
-// Declare each control once. Only resolve explicit edits:
+// Declare each control once. Rune needs static group slices; the two layouts
+// have different defaults and hit targets. Only resolve explicit edits:
 // individual controls can have different defaults within the same layout.
 macro_rules! catalog {
-    ($($group:literal, $region:expr => { $($field:ident: $def:expr),+ $(,)? }),+ $(,)?) => {
+    ($v2:ident; $($group:literal, $region:expr => { $($field:ident: $def:expr),+ $(,)? }),+ $(,)?) => {
         #[derive(Clone, Copy)]
         pub(super) struct Values {
             $($(pub(super) $field: Option<f32>,)+)+
         }
 
         impl Values {
-            fn read(k: &Knobs) -> Self {
+            fn read(k: &Knobs, $v2: bool) -> Self {
                 Self { $($($field: k.values.get(($def).name).map(|_| k.get(&$def)),)+)+ }
             }
         }
 
-        fn groups(_ui: &Ui) -> &'static [Group] {
-            const ALL: &[Group] = &[
-                $({
+        fn groups(_ui: &Ui, new_layout: bool) -> &'static [Group] {
+            const CLASSIC: &[Group] = {
+                #[allow(non_upper_case_globals)] const $v2: bool = false;
+                &[$({
                     const KNOBS: &[Knob] = &[$($def),+];
                     Group::new($group, $region, KNOBS)
                 },)+
                 #[cfg(all(target_os = "macos", hex_capture))]
-                recording::GROUP
-            ];
+                recording::GROUP]
+            };
+            const NEW: &[Group] = {
+                #[allow(non_upper_case_globals)] const $v2: bool = true;
+                &[$({
+                    const KNOBS: &[Knob] = &[$($def),+];
+                    Group::new($group, $region, KNOBS)
+                },)+
+                #[cfg(all(target_os = "macos", hex_capture))]
+                recording::GROUP]
+            };
+            let groups = if new_layout { NEW } else { CLASSIC };
             // Keep existing picker indices stable. The overlay group is panel-only.
             #[cfg(all(target_os = "macos", hex_capture))]
             if !recording::enabled(_ui) {
-                return &ALL[..ALL.len() - 1];
+                return &groups[..groups.len() - 1];
             }
-            ALL
+            groups
         }
     };
 }
 
-catalog! {
+catalog! { v2;
     "Sidebar", "sidebar" => {
-        sidebar_w: points("Sidebar width", sidebar_v2::WIDTH, 176.0, 320.0),
-        sidebar_pad: points("Sidebar padding", sidebar_v2::EDGE, 4.0, 16.0),
-        nav_h: points("Item height", sidebar_v2::ITEM_H, 28.0, 48.0),
-        nav_pad: points("Item padding", sidebar_v2::INSET, 2.0, 16.0),
+        sidebar_w: points("Sidebar width", if v2 { sidebar_v2::WIDTH } else { METRICS.sidebar_w }, 176.0, 320.0),
+        sidebar_pad: points("Sidebar padding", if v2 { sidebar_v2::EDGE } else { sidebar::SIDEBAR_PAD }, 4.0, 16.0),
+        nav_h: points("Item height", if v2 { sidebar_v2::ITEM_H } else { METRICS.nav_h }, 28.0, 48.0),
+        nav_pad: points("Item padding", if v2 { sidebar_v2::INSET } else { sidebar::SIDEBAR_PAD }, 2.0, 16.0),
         nav_gap: points("Item label gap", sidebar_v2::LABEL_GAP, 2.0, 16.0),
         nav_radius: corner("Item radius"),
     },
     "Settings rows", "dictation-shortcut" => {
         row_px: points("Row inset", METRICS.row_px, 4.0, 32.0),
-        row_h: points("Minimum height", 0.0, 0.0, 80.0),
-        described_h: points("Described minimum", 0.0, 0.0, 96.0),
+        row_h: points("Minimum height", if v2 { 0.0 } else { METRICS.row_h }, 0.0, 80.0),
+        described_h: points("Described minimum", if v2 { 0.0 } else { METRICS.row_h_described }, 0.0, 96.0),
         row_icon: points("Row icon size", METRICS.icon, 12.0, 20.0),
         row_ink: Knob::choice("Title color", &["Base", "Muted", "Faint", "Accent"], 0),
         icon_lead: points("Icon column", METRICS.icon_lead, METRICS.icon, 48.0),
         row_font: Knob::choice("Title type", &["Default", "UI medium", "Body", "Body medium"], 0),
     },
     "Section headings", "header" => {
-        heading_pad: points("Heading inset", 0.0, 0.0, 32.0),
+        heading_pad: points("Heading inset", if v2 { 0.0 } else { METRICS.row_px }, 0.0, 32.0),
         heading_font: Knob::choice("Heading type", &["Default", "UI", "UI medium", "Body medium"], 0),
         heading_ink: Knob::choice("Heading color", &["Muted", "Base", "Faint", "Accent"], 0),
     },
-    "Groups", "shortcut" => {
-        section_gap: points("Gap between groups", METRICS.section_gap + 4.0, 4.0, 48.0),
-        label_gap: points("Heading to group gap", 12.0, 0.0, 24.0),
+    "Groups", if v2 { "shortcut" } else { "basics" } => {
+        section_gap: points("Gap between groups", METRICS.section_gap + if v2 { 4.0 } else { 0.0 }, 4.0, 48.0),
+        label_gap: points("Heading to group gap", if v2 { 12.0 } else { METRICS.label_gap }, 0.0, 24.0),
         title_gap: points("Gap below view title", super::list_detail::TITLE_GAP, 0.0, 48.0),
         group_radius: corner("Group radius"),
         group_fill: Knob::choice("Group fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         divider_ink: Knob::choice("Divider color", &["Muted", "Weak", "Base", "Hidden"], 0),
-        divider: points("Divider inset", METRICS.row_px, 0.0, 40.0),
+        divider: points("Divider inset", if v2 { METRICS.row_px } else { 0.0 }, 0.0, 40.0),
     },
-    "Search", "sidebar-search" => {
-        search_h: points("Search height", sidebar_v2::ITEM_H, 28.0, 48.0),
-        search_gap: points("Search bottom gap", sidebar_v2::SEARCH_GAP, 0.0, 24.0),
+    "Search", if v2 { "sidebar-search" } else { "find-settings" } => {
+        search_h: points("Search height", if v2 { sidebar_v2::ITEM_H } else { METRICS.nav_h }, 28.0, 48.0),
+        search_gap: points("Search bottom gap", if v2 { sidebar_v2::SEARCH_GAP } else { sidebar::SIDEBAR_PAD }, 0.0, 24.0),
         search_radius: corner("Search radius"),
         search_fill: Knob::choice("Search fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         palette_h: points("Palette input height", METRICS.row_h_compact, 24.0, 48.0),
@@ -108,14 +120,14 @@ catalog! {
         window_fill: Knob::choice("Window fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
     },
     "View container", "panel" => {
-        edge: points("Page edge", 20.0, 4.0, 40.0),
+        edge: points("Page edge", if v2 { 20.0 } else { METRICS.edge() }, 4.0, 40.0),
         panel_inset: points("Inner padding", 0.0, 0.0, 24.0),
         panel_fill: Knob::choice("View fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         panel_radius: corner("Panel radius"),
     },
     "View heading", "pane-title" => {
-        header_h: points("Header height", METRICS.header_h - 8.0, 44.0, 80.0),
-        header_top: points("Header top", 8.0, 0.0, 16.0),
+        header_h: points("Header height", METRICS.header_h - if v2 { 8.0 } else { 0.0 }, 44.0, 80.0),
+        header_top: points("Header top", if v2 { 8.0 } else { 0.0 }, 0.0, 16.0),
         header_gap: points("Title to switch", 16.0, 8.0, 32.0),
         view_font: title_type("View type"),
         view_ink: Knob::choice("View color", &["Base", "Muted", "Faint", "Accent"], 0),
@@ -128,7 +140,7 @@ catalog! {
         segment_radius: corner("Track radius"),
     },
     "Descriptions", "description" => {
-        row_gap: points("Description gap", 4.0, 0.0, 12.0),
+        row_gap: points("Description gap", if v2 { 4.0 } else { 2.0 }, 0.0, 12.0),
         desc_font: Knob::choice("Description type", &["Default", "Small", "Description", "UI", "Body"], 0),
         desc_ink: Knob::choice("Description color", &["Muted", "Base", "Faint", "Accent"], 0),
     },
@@ -322,7 +334,7 @@ pub(super) fn paint(mut p: Paint, ui: &Ui) -> Paint {
     #[cfg(all(target_os = "macos", hex_capture))]
     recording::publish(ui);
     if !ui.knobs.values.is_empty() && crate::dev_build::is_local_build() {
-        p.tuning = Some(Values::read(&ui.knobs));
+        p.tuning = Some(Values::read(&ui.knobs, p.rows_v2));
     }
     p
 }
@@ -396,7 +408,7 @@ fn target(hits: &[rune::Picked]) -> Option<Target> {
     let mut edge = false;
     for hit in hits {
         let name = match hit.key() {
-            Some("sidebar-search") => "Search",
+            Some("sidebar-search" | "find-settings") => "Search",
             Some("sidebar") => "Sidebar",
             Some("list-column" | "detail-card" | "split-rule") => "Reading panes",
             Some("pane-title") => "View heading",
@@ -454,7 +466,13 @@ fn hover(ui: &mut Ui, hits: Vec<rune::Picked>, tx: &mut rune::Tx) {
         && matches!(
             hit.key(),
             Some(
-                "pane-header" | "header-spacer" | "inset" | "chips" | "search-row" | "detail-card"
+                "pane-header"
+                    | "header-spacer"
+                    | "header-rule"
+                    | "inset"
+                    | "chips"
+                    | "search-row"
+                    | "detail-card"
             )
         )
         && let Some(panel) = hits.iter().find(|h| h.key() == Some("panel"))
@@ -592,7 +610,7 @@ fn picker(ui: &Ui, p: Paint, width: f32) -> El {
             if let Some(t) = ui.knob_target.take() {
                 tx.instant();
                 ui.knobs.pick(t.name);
-                if let Some(i) = groups(ui).iter().position(|g| g.name == t.name) {
+                if let Some(i) = groups(ui, p.rows_v2).iter().position(|g| g.name == t.name) {
                     tx.scroll_into_view(format!("knobs-sec-{i}"));
                 }
             }
@@ -632,7 +650,7 @@ pub(super) fn root(ui: &Ui, p: Paint, width: f32, window: El, layers: Vec<El>) -
     if !k.open || !crate::dev_build::is_local_build() {
         return rune_kit::root(window, layers);
     }
-    let groups = groups(ui);
+    let groups = groups(ui, p.rows_v2);
     // A settings sheet traps input in Hex, leaving the inspector interactive.
     let page = rune_kit::root(window, layers).key("knobs-content");
     // Dock only when Hex still fits at its minimum width. Keep the threshold
@@ -652,6 +670,7 @@ pub(super) fn root(ui: &Ui, p: Paint, width: f32, window: El, layers: Vec<El>) -
 }
 
 pub(super) fn key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    let groups = groups(ui);
+    let v2 = crate::labs::Feature::NewSettingsWindow.on(&ui.settings);
+    let groups = groups(ui, v2);
     crate::dev_build::is_local_build() && rune_knobs::key_groups(&mut ui.knobs, groups, event, tx)
 }

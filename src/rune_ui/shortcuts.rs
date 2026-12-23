@@ -42,7 +42,8 @@ impl Entry {
 }
 
 pub(super) fn available(ui: &Ui) -> bool {
-    Feature::KeyboardShortcuts.saved_on(&ui.settings)
+    Feature::NewSettingsWindow.saved_on(&ui.settings)
+        && Feature::KeyboardShortcuts.saved_on(&ui.settings)
 }
 
 const GROUPS: &[&str] = &[

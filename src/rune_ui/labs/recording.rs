@@ -317,9 +317,12 @@ fn clear_record_shortcut(p: Paint) -> El {
 }
 
 pub(super) fn options(p: Paint, rows: Vec<El>) -> El {
+    let group = col().key("rows");
+    if !p.rows_v2 {
+        return group.gap(12.0).children(rows);
+    }
     // The Lab already insets its options. Align the shared rows to that rail.
-    col()
-        .key("rows")
+    group
         .mx(-METRICS.row_px)
         .children(stack(p, rows.into_iter().map(Into::into).collect()))
 }
