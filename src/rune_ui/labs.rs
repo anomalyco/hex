@@ -1005,6 +1005,11 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModesEditor, Some(Pane::Modes.icon())));
     rows.push(row(Feature::SkipShortRewrites, Some(&TIMER)));
     rows.push(row(Feature::VoicePrompt, None));
+    // Only the Windows and Linux listeners fail on empty output; macOS
+    // already discards it quietly.
+    if caps.os != super::platform::Os::Macos {
+        rows.push(row(Feature::QuietEmptyTransforms, None));
+    }
     // macOS's Accessibility reads the text element's caret and nearby text.
     if caps.os == super::platform::Os::Macos {
         rows.push(Row {

@@ -1029,6 +1029,12 @@ pub(super) const KEYS: &[Key] = &[
          instruction for that dictation",
     ),
     key(
+        "labs.quiet_empty_transforms",
+        Kind::Bool,
+        "Labs: a custom transformation that returns empty text for a nonempty dictation ends it \
+         quietly, with no paste and no error (Windows and Linux)",
+    ),
+    key(
         "labs.voice_prompt_phrase",
         Kind::Text,
         "Labs: the words that start a voice prompt, at least two words and six letters; \

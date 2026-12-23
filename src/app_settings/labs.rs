@@ -580,6 +580,10 @@ pub struct LabsSettings {
     /// returns to its default.
     #[serde(deserialize_with = "deserialize_phrase")]
     pub voice_prompt_phrase: String,
+    /// A custom transformation that turns a nonempty dictation into empty
+    /// text ends it quietly, as a voice prompt with nothing to ask does: no
+    /// paste and no error (Labs › Transforms can paste nothing, issue 4218).
+    pub quiet_empty_transforms: bool,
     /// Every normal dictation is written in `dictation_style_choice`'s
     /// style, after corrections and any rewrite and before transformations.
     pub dictation_style: bool,
@@ -881,6 +885,7 @@ impl Default for LabsSettings {
             dictation_menu: false,
             voice_prompt: false,
             voice_prompt_phrase: crate::dictation::voice_prompt::DEFAULT_PHRASE.to_owned(),
+            quiet_empty_transforms: false,
             dictation_style: false,
             dictation_style_choice: DictationStyle::Polished,
             stop_phrase: false,

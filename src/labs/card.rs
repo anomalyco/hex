@@ -77,6 +77,7 @@ impl Feature {
             Self::CalendarMenu => "Upcoming meetings in menu bar",
             Self::HideUnansweredInvites => "Hide unanswered invitations",
             Self::VoicePrompt => "Rewrite by voice",
+            Self::QuietEmptyTransforms => "Transforms can paste nothing",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
             Self::YoloMode => "YOLO mode",
@@ -344,6 +345,9 @@ impl Feature {
             }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
+            }
+            Self::QuietEmptyTransforms => {
+                "When a transformation returns empty text, the dictation ends quietly: nothing is pasted and no error shows."
             }
             Self::CursorContext => {
                 "Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes."

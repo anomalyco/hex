@@ -66,6 +66,7 @@ mod only_my_languages;
 mod paste_dictation_audio;
 mod paste_inspector;
 mod portuguese;
+mod quiet_empty_transforms;
 mod recording_editor;
 mod recording_hud;
 mod recording_shift_ink;
@@ -441,6 +442,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         sound_server::TRANSLATIONS,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
+        quiet_empty_transforms::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
         recording_hud::TRANSLATIONS,

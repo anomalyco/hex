@@ -745,6 +745,18 @@
       "title": "Rewrite by voice"
     },
     {
+      "added": "2026-12-19",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "quiet-empty-transforms",
+      "oses": [
+        "windows",
+        "linux"
+      ],
+      "summary": "When a transformation returns empty text, the dictation ends quietly: nothing is pasted and no error shows.",
+      "title": "Transforms can paste nothing"
+    },
+    {
       "added": "2026-11-13",
       "group": "output",
       "groupTitle": "Output",
