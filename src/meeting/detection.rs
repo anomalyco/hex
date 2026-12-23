@@ -727,9 +727,8 @@ fn opaque_key(source: MeetingSource, identity: &str) -> String {
 /// The page that names the call a browser shows, from every page its windows
 /// expose: the first address that names a call, else the first address, and a
 /// title that names a call outranks another window's address. Windows makes
-/// this choice over its browsers' UI Automation pages; macOS makes the same
-/// one over its Accessibility pages.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+/// this choice over its browsers' UI Automation pages, macOS over its
+/// Accessibility pages, and Linux over its AT-SPI pages.
 pub fn call_page(pages: &BrowserPages) -> (Option<Url>, Option<String>) {
     let (url, title) = crate::dictation::browser_page::choose(
         pages,
@@ -767,7 +766,6 @@ pub fn front_tab_or_call_page(
 }
 
 /// An http(s) page address.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn web_url(url: &str) -> Option<Url> {
     Url::parse(url)
         .ok()
@@ -776,13 +774,11 @@ fn web_url(url: &str) -> Option<Url> {
 
 /// Whether a page address is a call this detection knows: a Google Meet
 /// call or another known call site.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn names_call(url: &Url) -> bool {
     is_google_meet_call(url) || site_call(url).is_some()
 }
 
 /// Whether a browser tab's title names a call (a Google Meet call's).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn title_names_call(title: &str) -> bool {
     is_google_meet_call_title(title)
 }
@@ -802,6 +798,7 @@ pub(crate) const BROWSER_TITLE_SUFFIXES: &[&str] = &[
     " - Brave",
     " - Brave Browser",
     " - Google Chrome",
+    " - Chromium",
     " — Mozilla Firefox",
     " - Microsoft Edge",
     " - Safari",

@@ -5,7 +5,8 @@
 //! document. Firefox exposes pages whenever the accessibility bus is up;
 //! Chromium browsers only with `--force-renderer-accessibility` or a
 //! running screen reader. Every call is bounded, so a hung application
-//! costs at most the deadline.
+//! costs at most the deadline. Meeting detection reads every window of the
+//! browser holding the microphone the same way (`application_windows`).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,6 +24,10 @@ const ROLE_DOCUMENT_WEB: u32 = 95;
 const MATCH_ALL: i32 = 1;
 const MATCH_ANY: i32 = 2;
 const SORT_CANONICAL: u32 = 1;
+const TREE_INORDER: u32 = 2;
+/// How many browser-internal documents a page search steps past.
+const MAX_DOCUMENT_STEPS: usize = 8;
+const COLLECTION: &str = "org.a11y.atspi.Collection";
 const CALL_TIMEOUT: Duration = Duration::from_millis(150);
 const DEADLINE: Duration = Duration::from_millis(400);
 
@@ -74,7 +79,8 @@ pub(crate) fn focused_window(hint: &WindowHint) -> Option<AccessibleWindow> {
     })
 }
 
-async fn read_window(hint: &WindowHint) -> Option<AccessibleWindow> {
+/// The desktop accessibility bus, when one is running.
+async fn accessibility_bus() -> Option<Connection> {
     let session = Connection::session().await.ok()?;
     let address: String = call(
         &session,
@@ -85,10 +91,14 @@ async fn read_window(hint: &WindowHint) -> Option<AccessibleWindow> {
         &(),
     )
     .await?;
-    let bus = zbus::connection::Builder::address(address.as_str())
+    zbus::connection::Builder::address(address.as_str())
         .build()
         .await
-        .ok()?;
+        .ok()
+}
+
+async fn read_window(hint: &WindowHint) -> Option<AccessibleWindow> {
+    let bus = accessibility_bus().await?;
     let applications: Vec<Reference> =
         call(&bus, REGISTRY, ROOT, ACCESSIBLE, "GetChildren", &()).await?;
     let candidates = futures_util::future::join_all(
@@ -189,32 +199,163 @@ async fn accessible_name(bus: &Connection, name: &str, path: &OwnedObjectPath) -
 }
 
 /// The first showing web document's http(s) address.
-async fn page_url(bus: &Connection, (name, window): &Reference) -> Option<Url> {
-    let documents: Vec<Reference> = call(
+async fn page_url(bus: &Connection, window: &Reference) -> Option<Url> {
+    first_web_page(bus, window).await.map(|(_, url)| url)
+}
+
+/// The window's first showing web document with an http(s) address, and
+/// that address. Each search asks for one document, so the bridge stops at
+/// the first match and never walks a page's own content; a browser-internal
+/// document before the page (a `chrome://` panel, `about:blank`) is stepped
+/// past, at most [`MAX_DOCUMENT_STEPS`] times. macOS and Windows likewise stop
+/// at the first web area.
+async fn first_web_page(bus: &Connection, window: &Reference) -> Option<(Reference, Url)> {
+    let (name, path) = window;
+    let mut found: Vec<Reference> = call(
         bus,
         name,
-        window.as_str(),
-        "org.a11y.atspi.Collection",
+        path.as_str(),
+        COLLECTION,
         "GetMatches",
-        &(document_rule(), SORT_CANONICAL, 8_i32, true),
+        &(document_rule(), SORT_CANONICAL, 1_i32, true),
     )
     .await?;
-    for (document_name, document) in documents {
-        let attributes: HashMap<String, String> = call(
-            bus,
-            &document_name,
-            document.as_str(),
-            "org.a11y.atspi.Document",
-            "GetAttributes",
-            &(),
-        )
-        .await
-        .unwrap_or_default();
-        if let Some(url) = web_url(&attributes) {
-            return Some(url);
+    for _ in 0..MAX_DOCUMENT_STEPS {
+        let document = found.into_iter().next()?;
+        if let Some(url) = document_url(bus, &document).await {
+            return Some((document, url));
         }
+        found = call(
+            bus,
+            name,
+            path.as_str(),
+            COLLECTION,
+            "GetMatchesFrom",
+            &(
+                &document.1,
+                document_rule(),
+                SORT_CANONICAL,
+                TREE_INORDER,
+                1_i32,
+                true,
+            ),
+        )
+        .await?;
     }
     None
+}
+
+async fn document_url(bus: &Connection, (name, document): &Reference) -> Option<Url> {
+    let attributes: HashMap<String, String> = call(
+        bus,
+        name,
+        document.as_str(),
+        "org.a11y.atspi.Document",
+        "GetAttributes",
+        &(),
+    )
+    .await?;
+    web_url(&attributes)
+}
+
+/// One window an application shows: its title, and its first web page's
+/// address and title.
+#[derive(Debug, Default)]
+pub(crate) struct WindowPages {
+    pub(crate) title: Option<String>,
+    pub(crate) page: Option<(Url, Option<String>)>,
+}
+
+/// How long one meeting read waits for the accessibility bus in all.
+const MEETING_DEADLINE: Duration = Duration::from_secs(2);
+/// How many windows one meeting read searches: a browser with more open
+/// windows rarely has its call in the rest.
+const MAX_MEETING_WINDOWS: usize = 6;
+
+/// The windows of every application on the accessibility bus whose process
+/// `owns` accepts, active then showing windows first, for meeting detection:
+/// a call often runs in a window behind another app, and GNOME and KDE name
+/// no focused window, so windows are found by process rather than by focus.
+/// The windows are read one at a time, since the browser answers its bus
+/// requests one at a time; those read before the deadline are kept. Empty
+/// without an accessibility bus.
+pub(crate) fn application_windows(owns: impl Fn(u32) -> bool) -> Vec<WindowPages> {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut windows = Vec::new();
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(
+            MEETING_DEADLINE,
+            read_application_windows(&owns, &mut windows),
+        )
+        .await;
+    });
+    windows
+}
+
+async fn read_application_windows(owns: &dyn Fn(u32) -> bool, read: &mut Vec<WindowPages>) {
+    let Some(bus) = accessibility_bus().await else {
+        return;
+    };
+    let Some(applications) =
+        call::<_, Vec<Reference>>(&bus, REGISTRY, ROOT, ACCESSIBLE, "GetChildren", &()).await
+    else {
+        return;
+    };
+    let pids =
+        futures_util::future::join_all(applications.iter().map(|(name, _)| process_id(&bus, name)))
+            .await;
+    let mut windows: Vec<(bool, bool, Reference)> = Vec::new();
+    for ((name, root), pid) in applications.iter().zip(pids) {
+        if !pid.is_some_and(owns) {
+            continue;
+        }
+        let children: Vec<Reference> =
+            call(&bus, name, root.as_str(), ACCESSIBLE, "GetChildren", &())
+                .await
+                .unwrap_or_default();
+        for (window_name, window) in children {
+            if window.as_str() == NULL {
+                continue;
+            }
+            let states: Vec<u32> = call(
+                &bus,
+                &window_name,
+                window.as_str(),
+                ACCESSIBLE,
+                "GetState",
+                &(),
+            )
+            .await
+            .unwrap_or_default();
+            windows.push((
+                has_state(&states, STATE_ACTIVE),
+                has_state(&states, STATE_SHOWING),
+                (window_name, window),
+            ));
+        }
+    }
+    windows.sort_by_key(|(active, showing, _)| (!*active, !*showing));
+    windows.truncate(MAX_MEETING_WINDOWS);
+    for (_, _, window) in &windows {
+        read.push(window_pages(&bus, window).await);
+    }
+}
+
+async fn window_pages(bus: &Connection, window: &Reference) -> WindowPages {
+    let title = accessible_name(bus, &window.0, &window.1).await;
+    let page = match first_web_page(bus, window).await {
+        Some((document, url)) => {
+            let title = accessible_name(bus, &document.0, &document.1).await;
+            Some((url, title))
+        }
+        None => None,
+    };
+    WindowPages { title, page }
 }
 
 fn document_rule() -> MatchRule {
