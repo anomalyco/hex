@@ -36,6 +36,8 @@ pub(super) struct Scene {
     pub generation: u64,
     pub windows: Arc<[HudWindow]>,
     pub shift: bool,
+    /// Labs › Draw with Shift alone, read as each snapshot is published.
+    pub hover_ink: bool,
 }
 
 impl Scene {
@@ -45,6 +47,7 @@ impl Scene {
             generation,
             windows,
             shift: false,
+            hover_ink: crate::labs::recording_shift_ink(),
         }
     }
 

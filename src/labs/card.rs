@@ -108,6 +108,7 @@ impl Feature {
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::ScreenshotCopyCloses => "Close editor after copy",
+            Self::RecordingShiftInk => "Draw with Shift alone",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
@@ -448,6 +449,9 @@ impl Feature {
             }
             Self::ScreenshotCopyCloses => {
                 "Copying an edited screenshot closes the editor and dismisses its card in the corner"
+            }
+            Self::RecordingShiftInk => {
+                "While recording the screen, hold Shift and move the pointer to draw quick ink, without clicking"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"

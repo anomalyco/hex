@@ -836,6 +836,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: with Screenshots on, Copy (Cmd-C) in the screenshot editor closes the editor once the edited picture is on the clipboard and dismisses the card it was opened from; a failed copy keeps the editor open, and off, the editor stays open after Copy (macOS)",
     ),
     key(
+        "labs.recording_shift_ink",
+        Kind::Bool,
+        "Labs: with Screenshots on, holding Shift alone during a screen recording draws short-lived ink as the pointer moves over the recorded area, without clicking; the ink ends when Shift is released, and off, Shift ink needs a click and drag (macOS)",
+    ),
+    key(
         "labs.unified_capture",
         Kind::Bool,
         "Labs: with Screenshots on, use one capture bar for screenshots and recordings and hold Shift to annotate. Dev builds include this with Screenshots regardless of this saved switch (macOS)",
