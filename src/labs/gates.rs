@@ -99,6 +99,13 @@ pub fn meeting_retranscribe() -> bool {
     feature_on(Feature::MeetingRetranscribe)
 }
 
+/// Labs › Meeting notes in English: meeting titles, summaries, and chapters
+/// are asked for in English whatever language was spoken (every OS; read as
+/// each notes or chapter prompt is built).
+pub fn meeting_notes_in_english() -> bool {
+    feature_on(Feature::MeetingNotesInEnglish)
+}
+
 /// Labs › Speaker diarization: cluster remote voices on `system.wav` into
 /// ephemeral per-meeting `Speaker 1`, `Speaker 2`, … turns when no
 /// higher-priority call-app adapter already named them (every OS; read at

@@ -20,6 +20,7 @@ const PARTS: &[&[(&str, &str)]] = &[
     super::navigation::DUTCH,
     super::screenshot_copy_closes::DUTCH,
     super::recording_shift_ink::DUTCH,
+    super::meeting_notes_in_english::DUTCH,
 ];
 
 /// The Dutch strings by their English source.

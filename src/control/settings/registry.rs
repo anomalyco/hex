@@ -1102,6 +1102,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a finished meeting's saved audio can be transcribed again in another language, keeping the old transcript to restore (hex meetings retranscribe)",
     ),
     key(
+        "labs.meeting_notes_in_english",
+        Kind::Bool,
+        "Labs: meeting titles, summaries, and chapter names are written in English whatever language was spoken; transcripts stay in the spoken language, and off, notes follow the transcript's language",
+    ),
+    key(
         "labs.meeting_lifecycle_events",
         Kind::Bool,
         "Labs: hex status and /control also name a transcribing meeting's id, and GET /meetings/events?events=lifecycle also streams meeting.starting, started, stopping, transcribing, discarded, and failed (ids only)",
