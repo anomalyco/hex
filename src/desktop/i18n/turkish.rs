@@ -187,7 +187,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Spoken symbols", "Sesli simgeler"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Simgeyi kelimelerine bitişik eklemek için “comma”, “colon”, “hashtag”, “underscore” veya “slash” deyin"),
     ("Tech terms", "Teknik terimler"),
-    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "İngilizce dikte edilen metinlerde yaygın teknik terimleri standart biçimde yazar: a p i gibi tek tek söylenen harfler API, github ise GitHub olur"),
+    ("Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub", "İngilizce, Fransızca ve İtalyanca dikte edilen metinlerde yaygın teknik terimleri standart biçimde yazar: a p i gibi tek tek söylenen harfler API, github ise GitHub olur"),
     ("Remove filler words", "Dolgu kelimelerini kaldır"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Diktelerden um ve uh gibi dolgu kelimelerini yapay zekâ modeli olmadan kaldırır"),
     ("Clean up Italian", "İtalyancayı temizle"),

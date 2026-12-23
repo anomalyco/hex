@@ -1,6 +1,6 @@
 //! Labs › Tech terms: common developer acronyms and brand spellings come out
-//! written the standard way in English dictations, with no vocabulary and no
-//! model involved.
+//! written the standard way in English, French, and Italian dictations, with
+//! no vocabulary and no model involved.
 //!
 //! Two deterministic passes run over the finished text:
 //! - letters spoken one at a time join into a listed term or a saved
@@ -10,6 +10,13 @@
 //! - a whole word whose lowercase form is never an English word takes the
 //!   listed spelling: "api" -> "API", "apis" -> "APIs", "api's" -> "API's",
 //!   "github" -> "GitHub", "NPM" -> "npm", and "CI CD" -> "CI/CD".
+//!
+//! Each other language is checked on its own (#4396): its words that are
+//! also listed terms stay as heard ("ci" in French and Italian, "api" in
+//! Italian), its one-letter words never join on their own, and an elided
+//! article or preposition ("l'api", "d'url", "qu'ios", "l'a p i") keeps its
+//! spelling while the term after it is respelled. A language that has not
+//! been checked, and Auto, stay as heard.
 //!
 //! Terms whose lowercase form is also a word or a command ("ram", "cd", "id",
 //! "os") only join from spoken letters. Code, paths, addresses, and words
@@ -107,21 +114,71 @@ const CLOSERS: &[char] = &[
     ',', '.', '?', '!', ';', ':', ')', ']', '}', '"', '\'', '\u{201d}', '\u{2019}', '\u{2026}',
 ];
 
-/// Whether a dictation in `language` gets the pass: English only, since the
-/// list's lowercase words are checked against English.
-pub(crate) fn applies_to(language: &str) -> bool {
+/// What one checked language needs from the pass.
+struct Language {
+    /// Primary language code.
+    code: &'static str,
+    /// Lowercase words of the language that are also listed terms: they only
+    /// join from spoken letters or a listed pair, never on their own.
+    kept: &'static [&'static str],
+    /// One-letter words of the language: a run made only of them never joins.
+    single: &'static [&'static str],
+    /// Lowercase elided words written before an apostrophe ("l'", "qu'").
+    elisions: &'static [&'static str],
+}
+
+const LANGUAGES: &[Language] = &[
+    Language {
+        code: "en",
+        kept: &[],
+        single: &["a", "i"],
+        elisions: &[],
+    },
+    Language {
+        code: "fr",
+        // "celui-ci", "ceux ci".
+        kept: &["ci"],
+        single: &["a", "y"],
+        elisions: &[
+            "c", "d", "j", "jusqu", "l", "lorsqu", "m", "n", "puisqu", "qu", "s", "t",
+        ],
+    },
+    Language {
+        code: "it",
+        // "ci vediamo"; "le api" are bees.
+        kept: &["api", "ci"],
+        single: &["a", "e", "i", "o"],
+        elisions: &[
+            "all", "dall", "d", "dell", "l", "nell", "quell", "sull", "un",
+        ],
+    },
+];
+
+/// The checked language a dictation in `language` is written in, if any.
+fn language_of(language: &str) -> Option<&'static Language> {
     let primary = language.trim().split(['-', '_']).next().unwrap_or_default();
-    primary.eq_ignore_ascii_case("en")
+    LANGUAGES
+        .iter()
+        .find(|checked| primary.eq_ignore_ascii_case(checked.code))
+}
+
+/// Whether a dictation in `language` gets the pass: only languages whose
+/// words were checked against the list.
+pub(crate) fn applies_to(language: &str) -> bool {
+    language_of(language).is_some()
 }
 
 /// `text` with tech terms written the standard way when the Lab is
-/// `enabled` and the dictation is English; saved vocabulary `terms` join from
-/// spoken letters too and win over the list.
+/// `enabled` and the dictation's language was checked; saved vocabulary
+/// `terms` join from spoken letters too and win over the list.
 pub(crate) fn apply_if(text: &str, language: &str, enabled: bool, terms: &[String]) -> String {
-    if !enabled || !applies_to(language) || text.trim().is_empty() {
+    let Some(language) = language_of(language) else {
+        return text.to_owned();
+    };
+    if !enabled || text.trim().is_empty() {
         return text.to_owned();
     }
-    Lexicon::new(terms).apply(text)
+    Lexicon::new(terms, language).apply(text)
 }
 
 /// The list plus the saved vocabulary, keyed by lowercase letters.
@@ -132,10 +189,11 @@ struct Lexicon {
     recased: HashMap<String, String>,
     /// Lowercase plural -> written plural.
     plurals: HashMap<String, String>,
+    language: &'static Language,
 }
 
 impl Lexicon {
-    fn new(saved: &[String]) -> Self {
+    fn new(saved: &[String], language: &'static Language) -> Self {
         let mut own: HashMap<String, String> = HashMap::new();
         for term in saved {
             let term = term.trim();
@@ -181,6 +239,7 @@ impl Lexicon {
             joined,
             recased,
             plurals,
+            language,
         }
     }
 
@@ -237,7 +296,7 @@ impl Lexicon {
     /// term, written with the first token's opener and the last's closers,
     /// and how many tokens it used.
     fn letters_at(&self, tokens: &[&str], code: &[bool], start: usize) -> Option<(String, usize)> {
-        let first = Letter::parse(tokens[start], true)?;
+        let first = Letter::parse(tokens[start], Some(self.language))?;
         // One token of dotted letters: "a.p.i." or "A.P.I".
         if first.letters.len() >= 2 {
             let written = self.lookup(&first.letters)?;
@@ -253,14 +312,17 @@ impl Lexicon {
             && !code[start + letters.len()]
             && letters.last().is_some_and(Letter::continues)
         {
-            match Letter::parse(tokens[start + letters.len()], false) {
+            match Letter::parse(tokens[start + letters.len()], None) {
                 Some(next) if next.letters.len() == 1 => letters.push(next),
                 _ => break,
             }
         }
         for len in (2..=letters.len()).rev() {
             let run = &letters[..len];
-            if run.iter().all(|l| matches!(l.letters.as_str(), "a" | "i")) {
+            if run
+                .iter()
+                .all(|l| self.language.single.contains(&l.letters.as_str()))
+            {
                 continue;
             }
             let spelled: String = run.iter().map(|l| l.letters.as_str()).collect();
@@ -296,6 +358,7 @@ impl Lexicon {
             return None;
         }
         let (lead, left, left_trail) = split_token(tokens[start]);
+        let (elided, left) = split_elision(left, self.language);
         let (_, right, trail) = split_token(second);
         if !left_trail.is_empty() {
             return None;
@@ -306,24 +369,29 @@ impl Lexicon {
             .recased
             .get(&written.to_ascii_lowercase())
             .map_or(*written, String::as_str);
-        Some(format!("{lead}{written}{trail}"))
+        Some(format!("{lead}{elided}{written}{trail}"))
     }
 
     /// One whole word recased to the listed spelling, if it is listed.
     fn word(&self, token: &str) -> Option<String> {
         let (lead, core, trail) = split_token(token);
+        let (elided, core) = split_elision(core, self.language);
         let (body, possessive) = split_possessive(core);
         if body.is_empty() || !body.chars().all(|c| c.is_ascii_alphanumeric() || c == '/') {
             return None;
         }
         let lower = body.to_ascii_lowercase();
+        let kept = |word: &str| self.language.kept.contains(&word);
+        if kept(&lower) || lower.strip_suffix('s').is_some_and(kept) {
+            return None;
+        }
         let written = self
             .recased
             .get(&lower)
             .cloned()
             .or_else(|| self.recase_plural(&lower))?;
         let word = format!("{written}{possessive}");
-        (word != core).then(|| format!("{lead}{word}{trail}"))
+        (word != core).then(|| format!("{lead}{elided}{word}{trail}"))
     }
 
     fn recase_plural(&self, lower: &str) -> Option<String> {
@@ -333,7 +401,8 @@ impl Lexicon {
     }
 }
 
-/// One token read as spoken letters: "p", "P.", "(a", "i,", "I's", "a.p.i.".
+/// One token read as spoken letters: "p", "P.", "(a", "i,", "I's", "a.p.i.",
+/// and, first in a run, "l'a" in a language that elides.
 struct Letter {
     lead: String,
     /// Lowercase letters.
@@ -347,11 +416,15 @@ struct Letter {
 }
 
 impl Letter {
-    fn parse(token: &str, first: bool) -> Option<Self> {
-        let body = if first {
-            token.trim_start_matches(OPENERS)
-        } else {
-            token
+    /// `first` carries the dictation's language for the token that starts a
+    /// run, which may open with a bracket, a quote, or an elided word.
+    fn parse(token: &str, first: Option<&Language>) -> Option<Self> {
+        let body = match first {
+            Some(language) => {
+                let opened = token.trim_start_matches(OPENERS);
+                split_elision(opened, language).1
+            }
+            None => token,
         };
         let lead = &token[..token.len() - body.len()];
         let (core, possessive) = split_possessive(body);
@@ -437,6 +510,24 @@ fn split_token(token: &str) -> (&str, &str, &str) {
     let lead = &token[..token.len() - body.len()];
     let core = body.trim_end_matches(CLOSERS);
     (lead, core, &body[core.len()..])
+}
+
+/// `"l'api"` -> `("l'", "api")` when `language` elides "l"; any other word
+/// comes back whole.
+fn split_elision<'a>(word: &'a str, language: &Language) -> (&'a str, &'a str) {
+    let Some(at) = word.find(['\'', '\u{2019}']) else {
+        return ("", word);
+    };
+    let apostrophe = word[at..].chars().next().map_or(1, char::len_utf8);
+    let (elided, rest) = word.split_at(at + apostrophe);
+    if rest.is_empty()
+        || !language
+            .elisions
+            .contains(&word[..at].to_lowercase().as_str())
+    {
+        return ("", word);
+    }
+    (elided, rest)
 }
 
 /// `"api's"` -> `("api", "'s")`; a possessive a model wrote in capitals

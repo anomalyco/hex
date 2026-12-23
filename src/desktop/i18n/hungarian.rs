@@ -187,7 +187,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Spoken symbols", "Kimondott szimbólumok"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Mondja azt, hogy \"comma\", \"colon\", \"hashtag\", \"underscore\" vagy \"slash\" a szimbólum szavaihoz kapcsolva történő beszúrásához"),
     ("Tech terms", "Műszaki kifejezések"),
-    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "A gyakori műszaki kifejezéseket a szokásos formában írja az angol diktálásokban: az egyenként kimondott betűkből, például a p i, API lesz, a githubból pedig GitHub"),
+    ("Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub", "A gyakori műszaki kifejezéseket a szokásos formában írja az angol, francia és olasz diktálásokban: az egyenként kimondott betűkből, például a p i, API lesz, a githubból pedig GitHub"),
     ("Remove filler words", "Töltelékszavak eltávolítása"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Eltávolítja a töltelékszavakat, például az „um”-ot és az „uh”-t a diktálásokból, AI-modell nélkül"),
     ("Clean up Italian", "Olasz szöveg tisztítása"),
