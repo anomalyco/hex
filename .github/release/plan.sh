@@ -34,7 +34,10 @@ case "$CHANNEL" in
         die "Hex $version is already tagged $existing; raise the version in Cargo.toml on dev first."
       fi
     done
-    [ -f "docs/releases/$version.md" ] || die "Add release notes at docs/releases/$version.md first."
+    # docs/releases/ is outside the release boundary: check the commit's Git
+    # entry, not the checkout, so a symlink never passes as notes.
+    [ "$(git ls-tree --format='%(objectmode) %(objecttype)' "$SHA" -- "docs/releases/$version.md")" = "100644 blob" ] ||
+      die "Add release notes at docs/releases/$version.md (a regular file) first."
     release_channel=stable release_version=$version
     notes="https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
     ;;
