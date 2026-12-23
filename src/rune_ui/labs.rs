@@ -759,6 +759,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingLifecycleEvents, None));
         rows.push(row(Feature::MeetingTags, None));
         rows.push(row(Feature::MeetingRetranscribe, None));
+        // Every OS's notes writer (Apple Intelligence or OpenCode) gets the prompt.
+        rows.push(row(Feature::MeetingNotesInEnglish, None));
         rows.push(row(Feature::SpeakerDiarization, None));
         // Only macOS decodes imported audio.
         if caps.meeting_import {

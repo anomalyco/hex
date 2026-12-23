@@ -335,11 +335,8 @@ pub(super) fn summarize_with_calendar(
         super::chapters::vocabulary_line(terms),
         calendar_preamble(calendar)
     );
-    let instructions = super::language::naming(
-        NOTES_INSTRUCTIONS,
-        super::language::spoken_language(entries),
-        "the title and summary",
-    );
+    let instructions =
+        super::language::notes_instructions(NOTES_INSTRUCTIONS, entries, "the title and summary");
     let mut max_chars = max_chars.saturating_sub(preamble.len()).max(1);
     let mut calls = 0;
     loop {
@@ -688,11 +685,8 @@ pub(super) fn provisional_title(
         return Err(eyre!("the transcript has no speech yet"));
     }
     let prompt = format!("Meeting transcript so far:\n\n{}", excerpt.text);
-    let instructions = super::language::naming(
-        TITLE_INSTRUCTIONS,
-        super::language::spoken_language(entries),
-        "the title",
-    );
+    let instructions =
+        super::language::notes_instructions(TITLE_INSTRUCTIONS, entries, "the title");
     let title = generate(instructions.as_str(), &prompt, timeout).map_err(|e| eyre!("{e}"))?;
     let title = clean_title(&title);
     if title.is_empty() {
@@ -1262,6 +1256,9 @@ mod tests {
                 "{instructions}"
             );
             assert!(!instructions.contains("never translate"), "{instructions}");
+            // Labs › Meeting notes in English swaps that ask for English.
+            let english = super::super::language::in_english(instructions, "the title");
+            assert!(!english.contains("same language"), "{english}");
         }
     }
 

@@ -4,6 +4,8 @@
 //! meeting in Spanish (#3248). When no language clearly leads, nothing is
 //! named and the prompts keep their general rule.
 
+use std::borrow::Cow;
+
 use super::TranscriptEntry;
 
 /// Short, frequent words that belong to one language only: no word appears
@@ -132,6 +134,44 @@ whatever language the calendar details or the names and terms are in."
     }
 }
 
+/// The ask every notes and chapter prompt ends with, which Labs › Meeting
+/// notes in English swaps for English.
+const SAME_LANGUAGE: &str = "in the same language as the transcript";
+
+/// `instructions` asking for `what` in English whatever language was spoken
+/// (Labs › Meeting notes in English). The transcript itself is untouched.
+pub(super) fn in_english(instructions: &str, what: &str) -> String {
+    format!(
+        "{} Use English for {what} even when the transcript, the calendar details, or the names \
+and terms are in another language.",
+        instructions.replace(SAME_LANGUAGE, "in English")
+    )
+}
+
+/// The title and summary prompts for `entries`: English with Labs › Meeting
+/// notes in English on, otherwise the spoken language, named when known.
+pub(super) fn notes_instructions(
+    instructions: &str,
+    entries: &[TranscriptEntry],
+    what: &str,
+) -> String {
+    if crate::labs::meeting_notes_in_english() {
+        in_english(instructions, what)
+    } else {
+        naming(instructions, spoken_language(entries), what)
+    }
+}
+
+/// The chapter prompt: English with Labs › Meeting notes in English on,
+/// otherwise unchanged.
+pub(super) fn chapter_instructions(instructions: &'static str, what: &str) -> Cow<'static, str> {
+    if crate::labs::meeting_notes_in_english() {
+        Cow::Owned(in_english(instructions, what))
+    } else {
+        Cow::Borrowed(instructions)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -250,5 +290,18 @@ with me. I'm sure we're close and I know the team really wants it."
         let named = naming("Base.", Some("English"), "the title");
         assert!(named.starts_with("Base. "));
         assert!(named.contains("This transcript is in English, so write the title in English"));
+    }
+
+    #[test]
+    fn english_notes_replace_the_same_language_ask() {
+        let english = in_english(
+            "Name it. Write the title in the same language as the transcript.",
+            "the title",
+        );
+        assert_eq!(
+            english,
+            "Name it. Write the title in English. Use English for the title even when the \
+transcript, the calendar details, or the names and terms are in another language."
+        );
     }
 }

@@ -1241,6 +1241,19 @@
       "title": "Transcribe meetings again"
     },
     {
+      "added": "2026-12-23",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-notes-in-english",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Write meeting titles, summaries, and chapters in English, whatever language was spoken. Transcripts stay as spoken",
+      "title": "Meeting notes in English"
+    },
+    {
       "added": "2026-12-10",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",

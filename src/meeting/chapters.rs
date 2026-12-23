@@ -449,7 +449,9 @@ pub(super) fn run_pass(
     generate: impl FnOnce(&str, &str, Duration) -> Result<GeneratedChapter, GenerationError>,
 ) -> Result<PassOutcome, GenerationError> {
     let prompt = prompt(window, state.current(), terms);
-    match generate(INSTRUCTIONS, &prompt, PASS_TIMEOUT) {
+    let instructions =
+        super::language::chapter_instructions(INSTRUCTIONS, "the chapter title and summary");
+    match generate(&instructions, &prompt, PASS_TIMEOUT) {
         Ok(generated) => Ok(if state.merge(generated, window) {
             PassOutcome::Changed
         } else {

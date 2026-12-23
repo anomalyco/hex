@@ -127,6 +127,7 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
+            Self::MeetingNotesInEnglish => "Meeting notes in English",
             Self::SpeakerDiarization => "Speaker diarization",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
@@ -501,6 +502,9 @@ impl Feature {
             }
             Self::MeetingTags => {
                 "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown"
+            }
+            Self::MeetingNotesInEnglish => {
+                "Write meeting titles, summaries, and chapters in English, whatever language was spoken. Transcripts stay as spoken"
             }
             Self::MeetingRetranscribe => {
                 "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"

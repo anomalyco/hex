@@ -207,6 +207,8 @@ fn chapter_prompts_keep_the_transcripts_language() {
     assert!(!INSTRUCTIONS.contains("never translate"));
     assert!(INSTRUCTIONS.contains("State the topic directly"));
     assert!(INSTRUCTIONS.contains("never describe the transcript"));
+    let english = crate::meeting::language::in_english(INSTRUCTIONS, "the chapter title");
+    assert!(!english.contains("same language"), "{english}");
     assert!(
         REFINE_INSTRUCTIONS
             .contains("The transcript may be in a language other than English; that never changes")
