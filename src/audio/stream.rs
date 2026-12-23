@@ -18,6 +18,7 @@ use cpal::traits::DeviceTrait;
 use cpal::traits::HostTrait;
 use cpal::{Device, SizedSample, Stream, StreamConfig};
 
+use super::downmix::Downmix;
 #[cfg(target_os = "windows")]
 use super::instant::CaptureClock;
 use super::instant::CaptureInstant;
@@ -528,13 +529,6 @@ impl Drop for AudioInput {
     }
 }
 
-pub(super) fn mono<T>(samples: &[T], channels: usize, convert: impl Fn(&T) -> f32) -> Vec<f32> {
-    samples
-        .chunks(channels)
-        .map(|frame| frame.iter().map(&convert).sum::<f32>() / channels as f32)
-        .collect()
-}
-
 /// Where a stream reports errors to the audio owner.
 #[derive(Clone)]
 pub(super) struct StreamErrorReporter {
@@ -604,6 +598,7 @@ pub(super) fn build_stream<T: SizedSample>(
     // timeline stays on the real clock instead of reading lost audio.
     #[cfg(target_os = "macos")]
     let mut clock = StreamClock::default();
+    let mut downmix = Downmix::new(channels, sample_rate);
     device
         .build_input_stream(
             *config,
@@ -616,7 +611,7 @@ pub(super) fn build_stream<T: SizedSample>(
                 );
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 let captured_through = captured_through(info, data.len() / channels, sample_rate);
-                let mono_samples = mono(data, channels, |sample| convert(*sample));
+                let mono_samples = downmix.mono(data, |sample| convert(*sample));
                 feed.push(&mono_samples);
                 let _ = sender.send((mono_samples, captured_through));
             },

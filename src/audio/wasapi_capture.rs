@@ -34,6 +34,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement};
 
 use super::CaptureInstant;
+use super::downmix::Downmix;
 use super::hex_microphone::{CaptureFeed, CaptureFeedSwitch, capture_feed};
 use super::input_format::{InputStream, StartedStream};
 use super::instant::CaptureClock;
@@ -623,6 +624,7 @@ fn capture(
     let block = usize::from(opened.format.block_align);
     let rate = opened.format.sample_rate;
     let mut clock = CaptureClock::default();
+    let mut downmix = Downmix::new(usize::from(opened.format.channels), rate);
     while !stop.load(Ordering::Acquire) {
         match &opened.event {
             Some(event) => {
@@ -656,7 +658,7 @@ fn capture(
             } else {
                 // SAFETY: GetBuffer returned `frames` frames of `block` bytes.
                 let bytes = unsafe { std::slice::from_raw_parts(data, frame_count * block) };
-                opened.format.decode_mono(bytes)
+                opened.format.decode_mono(bytes, &mut downmix)
             };
             unsafe { opened.capture.ReleaseBuffer(frames) }
                 .map_err(|error| format!("microphone stream failed: {}", hresult(&error)))?;

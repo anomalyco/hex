@@ -66,7 +66,13 @@ fn read(path: &Path) -> Result<(Vec<f32>, u32)> {
         }
     };
     let channels = usize::from(spec.channels.max(1));
-    let mono = super::stream::mono(&samples, channels, |sample| *sample);
+    // Mixed in stream-sized blocks, as a live callback would deliver them.
+    let mut downmix = super::downmix::Downmix::new(channels, spec.sample_rate);
+    let block = channels * (spec.sample_rate / CHUNKS_PER_SECOND).max(1) as usize;
+    let mono: Vec<f32> = samples
+        .chunks(block)
+        .flat_map(|block| downmix.mono(block, |sample| *sample))
+        .collect();
     if mono.len() < (spec.sample_rate / CHUNKS_PER_SECOND) as usize {
         return Err(eyre!("the audio fixture {} holds no audio", path.display()));
     }
