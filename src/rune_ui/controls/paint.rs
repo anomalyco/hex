@@ -3,10 +3,10 @@
 
 use std::sync::LazyLock;
 
-use rune::{Color, TextStyle};
+use rune::{Color, El, TextStyle};
 use rune_kit::Kit;
 
-use super::{DESCRIPTION, DISPLAY};
+use super::{DESCRIPTION, DISPLAY, METRICS};
 
 /// Everything a control needs to paint itself.
 #[derive(Clone, Copy)]
@@ -15,6 +15,15 @@ pub(crate) struct Paint {
     pub(in crate::rune_ui) tuning: Option<crate::rune_ui::knobs::Values>,
     pub(in crate::rune_ui) k: &'static Kit,
     pub(in crate::rune_ui) hair: f32,
+    /// Labs › New settings window: rows on the Figma rows-v2 rhythm (14 pt
+    /// above and below, 4 pt between title and subtitle) on flat groups.
+    pub(in crate::rune_ui) rows_v2: bool,
+    /// Whether rows lead with their icon (Labs › New settings window can hide
+    /// them).
+    pub(in crate::rune_ui) icons: bool,
+    /// Which rows keep their icon, by row key, when only some do (Labs › New
+    /// settings layout's Limited icons, on General).
+    pub(in crate::rune_ui) icon_rows: Option<fn(&str) -> bool>,
     /// The row settings search just opened, shaded while it lands.
     pub(in crate::rune_ui) landing: Option<&'static str>,
     /// The zoomed window viewport in view points, or `(0.0, 0.0)` off-window.
@@ -43,6 +52,9 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
             refined: false,
@@ -73,6 +85,9 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
             refined,
@@ -85,6 +100,16 @@ impl Paint {
             landing: key,
             ..self
         }
+    }
+
+    /// The icon sits on the title's first line even when the explanation wraps.
+    pub(in crate::rune_ui) fn row_icon(self, glyph: &'static rune::Icon) -> El {
+        let size = tune!(self, row_icon, METRICS.icon);
+        rune::icon(glyph, size)
+            .key("icon")
+            .mt((self.row_title().line_px() - size) / 2.0)
+            .color(self.k.c.icon_muted)
+            .a11y_hidden()
     }
 
     /// Section and kind detail titles.

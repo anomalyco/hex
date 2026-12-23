@@ -17,7 +17,9 @@ use landing::landing_shade;
 pub(super) use modal::*;
 pub(crate) use paint::Paint;
 pub(in crate::rune_ui) use paint::page_or_hang;
-pub(super) use rows_v2::{VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack};
+pub(super) use rows_v2::{
+    VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack, settings_paint,
+};
 use rows_v2::{described_copy, label_gap};
 
 use rune::{
@@ -295,7 +297,15 @@ pub(super) fn card(p: Paint, key: &str, rows: Vec<impl Into<CardRow>>) -> El {
 
 /// Group related settings by tone. Elevation belongs to controls and overlays.
 pub(super) fn card_surface(p: Paint, key: &str) -> El {
-    let surface = rows_v2::group_surface(p, key);
+    let surface = if p.rows_v2 {
+        rows_v2::group_surface(p, key)
+    } else {
+        col()
+            .key(key)
+            .fill(tune!(p, group_fill, surface, p.k.c.surface_base))
+            .radius(tune!(p, group_radius, corner, p.k.radius.lg))
+            .border(p.hair, p.k.c.border_muted)
+    };
     #[cfg(hex_live_knobs)]
     let surface = surface.data(super::knobs::Part::Group);
     surface
@@ -346,10 +356,11 @@ pub(super) fn folds() -> Transition {
 }
 
 fn separator(p: Paint, key: String) -> El {
-    // Dividers stop on the rows' text rail.
+    // Labs › New settings window: dividers stop on the rows' text rail.
+    let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
     el().key(key)
         .h(p.hair)
-        .mx(tune!(p, divider, METRICS.row_px))
+        .mx(tune!(p, divider, inset))
         .fill(tune!(p, divider_ink, divider_color, p.k.c.border_muted))
         .a11y_hidden()
 }
@@ -603,15 +614,22 @@ pub(super) fn copy_row_tagged(
 ) -> El {
     let m = METRICS;
     let described = description.is_some() && !compact;
+    let glyph = glyph.filter(|_| p.icons && p.icon_rows.is_none_or(|keeps| keeps(key)));
     let height = if described {
-        tune!(p, described_h, 0.0)
+        tune!(
+            p,
+            described_h,
+            if p.rows_v2 { 0.0 } else { m.row_h_described }
+        )
     } else {
-        tune!(p, row_h, 0.0)
+        tune!(p, row_h, if p.rows_v2 { 0.0 } else { m.row_h })
     };
-    let (py, copy_py, copy_gap, tail) = if compact {
-        (4.0, 0.0, 0.0, 0.0)
-    } else {
-        rows_v2::ROW_SPACING
+    let (py, copy_py, copy_gap, tail) = match (p.rows_v2, compact) {
+        (_, true) => (4.0, 0.0, 0.0, 0.0),
+        (true, false) => rows_v2::ROW_SPACING,
+        // The shortcut's 32 pt hit target fits the same 44 pt line as a select.
+        (false, false) if described => (8.0, 0.0, 2.0, m.copy_tail),
+        (false, false) => (4.0, 0.0, 2.0, 0.0),
     };
     // The row is named by its title, so the title's text stays out of the
     // accessibility tree.
@@ -672,9 +690,13 @@ pub(super) fn copy_row_tagged(
                     .min_w(COPY_MIN_WIDTH + icon_lead)
                     .grow(1.0)
                     .gap(icon_lead - size);
-                lead.items_start()
-                    .child(rows_v2::row_icon(p, glyph))
-                    .child(copy)
+                if p.rows_v2 {
+                    lead.items_start()
+                        .child(rows_v2::row_icon(p, glyph))
+                        .child(copy)
+                } else {
+                    lead.items_start().child(p.row_icon(glyph)).child(copy)
+                }
             }
         })
         .child(control)
@@ -1063,6 +1085,24 @@ pub(super) fn icon_button(
         .label(label)
         .on_press(press)
         .build(p.k)
+        .key(key)
+}
+
+/// A quiet text action beside a row's control, such as a shortcut's Reset.
+/// Assistive technology reads `label`, which says more than the short `text`.
+pub(super) fn quiet_button(
+    p: Paint,
+    key: &str,
+    text: &str,
+    label: &str,
+    press: impl Fn(&mut Ui) + 'static,
+) -> El {
+    Button::new(text)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(press)
+        .build(p.k)
+        .label(label)
         .key(key)
 }
 

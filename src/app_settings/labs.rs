@@ -28,6 +28,34 @@ impl CapsLockLight {
     }
 }
 
+/// Which rows lead with an icon under Labs › New settings window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRowsIcons {
+    /// Every row that has an icon shows it.
+    #[default]
+    All,
+    /// Only General's groups of unlike rows (Transcription, App, Agents) keep
+    /// theirs; the rest read by their heading.
+    Limited,
+    /// No row shows an icon.
+    None,
+}
+
+impl SettingsRowsIcons {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 3] = [Self::All, Self::Limited, Self::None];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Limited => "Limited",
+            Self::None => "None",
+        }
+    }
+}
+
 /// How a normal dictation's text is written (Labs › Dictation style): the
 /// iPhone app's four styles. Every choice is punctuation and case rules
 /// only, with no model.
@@ -100,7 +128,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.new_settings_window`, `labs.new_settings_window_icons`, `labs.settings_rows`, `labs.settings_rows_icons`, `labs.sidebar_search`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -448,8 +476,16 @@ pub struct LabsSettings {
     /// Auto picks only among `auto_languages` on a model that can be
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
-    /// The agent setup on General is finished (a prompt was copied), so its
-    /// steps fold away.
+    /// Every settings view in flat groups, with General grouped by job, plainer
+    /// names and one-click controls (Labs › New settings window).
+    /// Also read from the key this lab first shipped under.
+    #[serde(alias = "settings_rows")]
+    pub new_settings_window: bool,
+    /// Labs › New settings window: which rows lead with an icon.
+    #[serde(alias = "settings_rows_icons")]
+    pub new_settings_window_icons: SettingsRowsIcons,
+    /// Labs › New settings window: the agent setup on General is finished
+    /// (a prompt was copied), so its steps fold away.
     #[serde(alias = "settings_rows_agents_done")]
     pub new_settings_window_agents_done: bool,
     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
@@ -605,6 +641,11 @@ pub struct LabsSettings {
     /// heatmap are part of Dictation stats now. Never written.
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
+    /// Retired: `labs.sidebar_search`, read into `new_settings_window` once by the
+    /// `sidebar-search-merge` migration, since the inline sidebar search is
+    /// part of New settings window now. Never written.
+    #[serde(skip_serializing)]
+    pub sidebar_search: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
@@ -626,7 +667,22 @@ pub const KEEP_MICROPHONE_OPEN_SECONDS: [u32; 5] = [30, 60, 180, 300, 1_800];
 /// rollup and year heatmap are part of the one lab now.
 pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 
+/// The retired Inline settings search lab merged into New settings window:
+/// its sidebar field is part of the one lab now.
+pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
+
 impl AppSettings {
+    /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
+    /// someone who had the inline search on keeps it without a second
+    /// switch. A later choice sticks.
+    pub(super) fn migrate_sidebar_search_lab(&mut self) {
+        if !self.has_migration(SIDEBAR_SEARCH_MERGE_MIGRATION) {
+            self.labs.new_settings_window |= self.labs.sidebar_search == Some(true);
+            self.migrations.push(SIDEBAR_SEARCH_MERGE_MIGRATION.into());
+        }
+        self.labs.sidebar_search = None;
+    }
+
     /// A saved `labs.yearly_stats` reads into `labs.history_stats` once, so
     /// someone who had Yearly stats on keeps their heatmap and all-time
     /// totals without a second switch. A later choice sticks.
@@ -796,6 +852,8 @@ impl Default for LabsSettings {
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
             only_my_languages: false,
+            new_settings_window: false,
+            new_settings_window_icons: SettingsRowsIcons::All,
             new_settings_window_agents_done: false,
             translate: false,
             local_ocr: false,
@@ -863,6 +921,7 @@ impl Default for LabsSettings {
             meeting_notes_file: None,
             expire_meeting_audio: None,
             yearly_stats: None,
+            sidebar_search: None,
         }
     }
 }

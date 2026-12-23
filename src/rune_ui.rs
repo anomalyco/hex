@@ -147,7 +147,7 @@ pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
-use sidebar::{BuildKind, Pane, sidebar};
+use sidebar::{BuildKind, Pane, pane_header_rule, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
@@ -1522,9 +1522,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
     let refined = crate::labs::refined_navigation(&ui.settings.labs);
-    let p = Paint::window_with(dark, cx.env().scale, refined)
-        .viewport(cx.window_size())
-        .landing(find_popover::landing(ui));
+    let p = controls::settings_paint(
+        Paint::window_with(dark, cx.env().scale, refined).viewport(cx.window_size()),
+        ui,
+    )
+    .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
@@ -1582,7 +1584,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
-        panel = panel.child(sidebar::pane_header_for(ui, p, actions));
+        panel = panel
+            .child(sidebar::pane_header_for(ui, p, actions))
+            .children((!p.rows_v2).then(|| pane_header_rule(p)));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {

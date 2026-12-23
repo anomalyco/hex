@@ -336,7 +336,11 @@ fn live_knobs_edit_copy_reset_undo_and_pick() {
         tap(&mut rt, "knobs-undo");
         assert_eq!(rect(&rt, "sidebar")[2], edited);
         tap(&mut rt, "knobs-repick");
-        let search = "sidebar-search";
+        let search = if scene == "mac-settings" {
+            "find-settings"
+        } else {
+            "sidebar-search"
+        };
         let (x, y) = rt.find(search).unwrap();
         rt.pointer_move(x, y);
         settle(&mut rt);
@@ -435,7 +439,7 @@ fn live_knobs_dock_beside_the_window_and_keep_edits_on_resize() {
     tap(&mut rt, "knobs-sec-0/head");
     tap(&mut rt, "knobs-knob-0");
     let width = rect(&rt, "sidebar")[2];
-    assert!(width > sidebar_v2::WIDTH);
+    assert!(width > METRICS.sidebar_w);
     rt.set_viewport(PANE, 2.0);
     settle(&mut rt);
     assert!(rt.find("knobs-layer").is_some());
@@ -495,28 +499,32 @@ fn live_knobs_pick_title_gap_above_tagged_meetings_search() {
 #[cfg(hex_live_knobs)]
 #[test]
 fn live_knobs_meetings_heading_segments_gaps_and_view() {
-    let mut rt = runtime("meetings-settings", PANE);
-    let initial = rt.state.settings.clone();
-    knobs_chord(&mut rt);
-    pick_part(&mut rt, "pane-title", "View heading");
-    let height = rect(&rt, "pane-header")[3];
-    tap(&mut rt, "knobs-knob-0");
-    assert_ne!(rect(&rt, "pane-header")[3], height);
-    pick_part(&mut rt, "meetings-view", "Segmented controls");
-    tap(&mut rt, "knobs-knob-0");
-    assert_eq!(rect(&rt, "meetings-view")[3], 32.0);
-    let [x, y, w, h] = rect(&rt, "call-start/card");
-    let next = rect(&rt, "recording/header")[1];
-    let band = pick_at(&mut rt, x + w / 2.0, y + h + 3.0, "Groups");
-    assert_eq!(band, [x, y + h, w, next - y - h]);
-    tap(&mut rt, "knobs-knob-0");
-    assert_ne!(rect(&rt, "recording/header")[1], next);
-    tap(&mut rt, "knobs-reset");
-    assert_eq!(rect(&rt, "recording/header")[1], next);
-    pick_at(&mut rt, x - 4.0, y + h / 2.0, "View container");
-    tap(&mut rt, "knobs-knob-0");
-    assert_ne!(rect(&rt, "call-start/card")[0], x);
-    assert!(initial == rt.state.settings);
+    for v2 in [false, true] {
+        let mut rt = runtime("meetings-settings", PANE);
+        rt.update(|ui, _| ui.settings.labs.new_settings_window = v2);
+        settle(&mut rt);
+        let initial = rt.state.settings.clone();
+        knobs_chord(&mut rt);
+        pick_part(&mut rt, "pane-title", "View heading");
+        let height = rect(&rt, "pane-header")[3];
+        tap(&mut rt, "knobs-knob-0");
+        assert_ne!(rect(&rt, "pane-header")[3], height);
+        pick_part(&mut rt, "meetings-view", "Segmented controls");
+        tap(&mut rt, "knobs-knob-0");
+        assert_eq!(rect(&rt, "meetings-view")[3], 32.0);
+        let [x, y, w, h] = rect(&rt, "call-start/card");
+        let next = rect(&rt, "recording/header")[1];
+        let band = pick_at(&mut rt, x + w / 2.0, y + h + 3.0, "Groups");
+        assert_eq!(band, [x, y + h, w, next - y - h]);
+        tap(&mut rt, "knobs-knob-0");
+        assert_ne!(rect(&rt, "recording/header")[1], next);
+        tap(&mut rt, "knobs-reset");
+        assert_eq!(rect(&rt, "recording/header")[1], next);
+        pick_at(&mut rt, x - 4.0, y + h / 2.0, "View container");
+        tap(&mut rt, "knobs-knob-0");
+        assert_ne!(rect(&rt, "call-start/card")[0], x);
+        assert!(initial == rt.state.settings);
+    }
 }
 
 #[cfg(hex_live_knobs)]
@@ -549,6 +557,47 @@ fn live_knobs_voice_filter_targets_and_layout() {
     assert_ne!(rect(&rt, "fun-slider-wall")[2], fun::SLIDER_WIDTH);
     assert_eq!(rt.state.platform.tuning.mode, mode);
     assert!(initial == rt.state.settings);
+}
+
+#[cfg(hex_live_knobs)]
+#[test]
+fn live_knobs_unedited_agent_heading_keeps_its_own_gap() {
+    // The original section keeps 8 pt under the new theme. The separate
+    // rows-v2 tutorial uses the ordinary 12 pt section gap.
+    let mut ui = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
+    ui.settings.labs.new_settings_window = true;
+    let mut rt = offscreen::runtime(
+        ui,
+        |ui, _| {
+            let p = controls::settings_paint(Paint::window(false, 2.0), ui);
+            assert!(p.rows_v2);
+            agent_card::section(ui, knobs::paint(p, ui))
+        },
+        PANE,
+        Env::new(false, 2.0),
+        TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    let gap = |rt: &Runtime<Ui>| {
+        let [_, y, _, h] = rect(rt, "header-row");
+        rect(rt, "card")[1] - y - h
+    };
+    settle(&mut rt);
+    assert_eq!(gap(&rt), 8.0);
+    for (name, value, expected) in [
+        ("Sidebar width", 240.0, 8.0),
+        ("Heading to group gap", 16.0, 16.0),
+    ] {
+        rt.update(|ui, _| {
+            ui.knobs.values.insert(name.into(), value);
+        });
+        settle(&mut rt);
+        assert_eq!(gap(&rt), expected);
+    }
+    rt.update(|ui, _| {
+        ui.knobs.values.remove("Heading to group gap");
+    });
+    settle(&mut rt);
+    assert_eq!(gap(&rt), 8.0);
 }
 
 #[cfg(hex_live_knobs)]
@@ -641,21 +690,25 @@ fn live_knobs_shared_controls_pick_edit_and_reset() {
 #[cfg(hex_live_knobs)]
 #[test]
 fn live_knobs_pick_heading_gap_edit_and_reset() {
-    for (scene, group, heading) in [
-        ("mac-settings", "shortcut", "header"),
-        ("mac-settings", "agent-card", "header"),
-        ("mac-settings-rows-knobs", "shortcut", "header"),
-        ("mac-settings-rows-knobs", "agent-card", "header"),
-        ("meetings-settings", "call-start", "header"),
-        ("mac-voice-filter", "effect", "header"),
+    for (scene, v2, group, heading) in [
+        ("mac-settings", false, "audio", "header"),
+        ("mac-settings", false, "agent-card", "header-row"),
+        ("mac-settings-rows-knobs", true, "shortcut", "header"),
+        ("mac-settings-rows-knobs", true, "agent-card", "header"),
+        ("meetings-settings", false, "call-start", "header"),
+        ("meetings-settings", true, "call-start", "header"),
+        ("mac-voice-filter", false, "effect", "header"),
+        ("mac-voice-filter", true, "effect", "header"),
     ] {
         let mut rt = runtime(scene, (1100.0, 880.0));
+        rt.update(|ui, _| ui.settings.labs.new_settings_window = v2);
+        settle(&mut rt);
         let settings = rt.state.settings.clone();
         knobs_chord(&mut rt);
         let key = format!("{group}/card");
         let [x, y, w, _] = rect(&rt, &key);
         let [_, top, _, h] = rect(&rt, &format!("{group}/{heading}"));
-        let gap = 12.0;
+        let gap = if v2 { 12.0 } else { 8.0 };
         assert_eq!(y - top - h, gap, "{scene} {group}");
         // Near the edge, away from the heading's text and any accessories.
         let band = pick_at(&mut rt, x + 2.0, y - 2.0, "Groups");
@@ -677,17 +730,32 @@ fn live_knobs_pick_heading_gap_edit_and_reset() {
 #[cfg(hex_live_knobs)]
 #[test]
 fn live_knobs_pick_view_title_gap_edit_and_reset() {
-    for (scene, first, next) in [
-        ("mac-settings", "shortcut/header", "agent-card/header"),
+    for (scene, v2, first, next) in [
+        ("mac-settings", false, "basics", "agent-card/header-row"),
         (
             "mac-settings-rows-knobs",
+            true,
             "shortcut/header",
             "agent-card/header",
         ),
-        ("meetings-settings", "meetings", "call-start/header"),
-        ("mac-voice-filter", "fun-hex-microphone", "effect/header"),
+        ("meetings-settings", false, "meetings", "call-start/header"),
+        ("meetings-settings", true, "meetings", "call-start/header"),
+        (
+            "mac-voice-filter",
+            false,
+            "fun-hex-microphone",
+            "effect/header",
+        ),
+        (
+            "mac-voice-filter",
+            true,
+            "fun-hex-microphone",
+            "effect/header",
+        ),
     ] {
         let mut rt = runtime(scene, (1100.0, 880.0));
+        rt.update(|ui, _| ui.settings.labs.new_settings_window = v2);
+        settle(&mut rt);
         knobs_chord(&mut rt);
         let title = rect(&rt, "pane-title");
         let bottom = title[1] + title[3];
@@ -696,11 +764,11 @@ fn live_knobs_pick_view_title_gap_edit_and_reset() {
         let settings = rt.state.settings.clone();
         for py in [bottom + 2.0, y - 2.0] {
             let band = pick_at(&mut rt, x + 4.0, py, "Groups");
-            assert_eq!(band, [x, bottom, w, y - bottom], "{scene}");
+            assert_eq!(band, [x, bottom, w, y - bottom], "{scene} {v2}");
         }
         tap(&mut rt, "knobs-knob-2");
         let moved = rect(&rt, first)[1];
-        assert_ne!(moved - bottom, y - bottom, "{scene}");
+        assert_ne!(moved - bottom, y - bottom, "{scene} {v2}");
         assert_eq!(rect(&rt, first), [x, moved, w, h]);
         assert_eq!(rect(&rt, next)[1] - moved, following);
         assert_eq!(rect(&rt, "pane-title"), title);
@@ -735,6 +803,7 @@ fn live_knobs_preview_title_gap_drag_in_groups_and_filtered_results() {
         ("labs", "labs-tab/segment1", "chip-all", "scroll"),
     ] {
         let mut rt = runtime("mac-settings-rows-knobs", (1320.0, 760.0));
+        assert!(rt.state.settings.labs.new_settings_window);
         tap(&mut rt, &format!("nav-{pane}"));
         if !tab.is_empty() {
             tap(&mut rt, tab);

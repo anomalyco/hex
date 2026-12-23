@@ -1,5 +1,6 @@
-//! Settings search: the sidebar field and its results. Not yet reviewed by
-//! native speakers, like their neighbouring tables.
+//! Settings search: the sidebar field (Labs › New settings window) and its
+//! results. Not yet reviewed by native speakers, like
+//! their neighbouring tables.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]

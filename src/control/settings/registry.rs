@@ -390,9 +390,22 @@ pub(super) const KEYS: &[Key] = &[
          that sounds the same take their Vocabulary spelling",
     ),
     key(
+        "labs.new_settings_window",
+        Kind::Bool,
+        "Labs: every settings view in flat groups, with General grouped by job, plainer names \
+         and one-click controls",
+    ),
+    key(
+        "labs.new_settings_window_icons",
+        Kind::Choice(&["all", "limited", "none"]),
+        "Labs: which rows lead with an icon in New settings window: all, limited (only General's \
+         Transcription, App and Agents) or none",
+    ),
+    key(
         "labs.new_settings_window_agents_done",
         Kind::Bool,
-        "The agent setup on General is finished, so its steps fold away",
+        "Labs: New settings window's agent setup on General is finished, so its steps fold \
+         away",
     ),
     key(
         "labs.only_my_languages",

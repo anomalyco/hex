@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) fn settings_window(ui: &mut Ui) {
     *ui = mac_fixture();
+    ui.settings.labs.new_settings_window = true;
     crate::labs::apply(&ui.settings.labs);
 }
 
@@ -14,6 +15,7 @@ pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
     *ui = mac_fixture();
     let settings = &mut ui.settings;
     settings.experimental.hex_microphone = false;
+    settings.labs.new_settings_window = true;
     settings.labs.keyboard_shortcuts = true;
     settings.labs.caps_lock_dictation = true;
     settings.labs.cancel_any_mode = true;

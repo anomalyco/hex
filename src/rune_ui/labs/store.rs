@@ -562,7 +562,7 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
         group = group.child(
             col()
                 .key("options")
-                .pl(METRICS.row_px + METRICS.icon_lead)
+                .pl(METRICS.row_px + if p.icons { METRICS.icon_lead } else { 0.0 })
                 .pr(METRICS.row_px)
                 .pb(12.0)
                 .gap(8.0)

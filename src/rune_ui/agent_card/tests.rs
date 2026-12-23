@@ -123,47 +123,47 @@ fn rect(rt: &Runtime<Ui>, key: &str) -> [f32; 4] {
 #[test]
 fn the_card_is_second_on_general_and_on_screen_when_the_window_opens() {
     let mut rt = runtime("mac-settings");
-    let [_, shortcut_y, _, shortcut_h] = rect(&rt, "shortcut/card");
+    let [_, basics_y, _, basics_h] = rect(&rt, "basics");
     let [_, card_y, _, _] = rect(&rt, "agent-card");
-    let [_, mic_y, _, _] = rect(&rt, "microphone");
+    let [_, dictation_y, _, _] = rect(&rt, "more-dictation");
     assert!(
-        shortcut_y + shortcut_h <= card_y && card_y < mic_y,
-        "under Shortcut, above Microphone"
+        basics_y + basics_h <= card_y && card_y < dictation_y,
+        "under the basics, above Dictation"
     );
-    assert!(shows(&rt, "Use Hex from your coding agent"));
+    assert!(shows(&rt, "Control with an agent"));
     for size in [SIZE, (860.0, 560.0)] {
         rt.set_viewport(size, 2.0);
         rt.settle_all();
         rt.frame(0.0);
-        for step in ["agent-step-install", "agent-step-open", "agent-step-ask"] {
-            let [_, y, _, h] = rect(&rt, step);
+        for prompt in Prompt::ALL {
+            let [_, y, _, h] = rect(&rt, prompt.key());
             assert!(
                 y + h <= size.1,
-                "{step} ends at {} in a {} pt window",
+                "{} ends at {} in a {} pt window",
+                prompt.key(),
                 y + h,
                 size.1
             );
         }
     }
-    for copy in [
-        "Install the hex command and skill",
-        "Open one of your agents",
-        "Ask it something",
+    for title in [
+        "Teach me about Hex and help me configure it",
+        "Find misheard words in my history and add them to Vocabulary",
+        "Summarize my last meeting",
+        "Copies agent instructions with anoma.ly/hex/skill.md",
+        "hex history --since 7d · hex vocabulary add",
+        "hex meetings show latest",
     ] {
-        assert!(shows(&rt, copy), "{copy}");
+        assert!(shows(&rt, title), "{title}");
     }
 }
 
 #[test]
 fn a_prompt_copies_its_words_and_says_copied() {
-    let mut rt = runtime("mac-settings-rows-agents-done");
-    rt.set_viewport((980.0, 2800.0), 2.0);
-    rt.settle_all();
-    rt.frame(0.0);
+    let mut rt = runtime("mac-settings");
     assert!(!shows(&rt, "Copied"));
     for prompt in Prompt::ALL {
-        tap(&mut rt, &format!("{}-pill", prompt.key()));
-        tap(&mut rt, "agent-copy");
+        tap(&mut rt, prompt.key());
         assert_eq!(rt.copy_request.as_deref(), Some(prompt.text()));
         assert_eq!(rt.state.agent_card.copied, Some(Copied::Prompt(prompt)));
         assert_eq!(
@@ -172,8 +172,8 @@ fn a_prompt_copies_its_words_and_says_copied() {
             "one Copied at a time"
         );
         assert!(
-            rt.find("agent-copy").is_none(),
-            "Copied stands where Copy was"
+            rt.find(&format!("{}/copy", prompt.key())).is_none(),
+            "Copied stands where the copy glyph was"
         );
     }
     assert_eq!(
@@ -342,7 +342,7 @@ fn one_press_links_hex_and_writes_the_skill_for_every_agent_found() {
     let mut rt = window("mac-settings", &home, Some(env));
     assert!(shows(&rt, "Install CLI & skill"));
     assert!(rt.find("agent-manage").is_some());
-    assert!(rt.find("agent-copy-first").is_none());
+    assert!(rt.find("agent-status").is_none());
 
     tap(&mut rt, "agent-install");
     assert_eq!(std::fs::read_link(homebrew.join("hex")).unwrap(), exe);
@@ -362,15 +362,13 @@ fn one_press_links_hex_and_writes_the_skill_for_every_agent_found() {
             "{absent}: nothing is written for an agent that isn't here"
         );
     }
-    // The press is done: step 1 marks itself done and step 3 offers the first prompt.
+    // The press is done: the line shows the status instead.
     assert!(rt.find("agent-install").is_none());
-    assert!(rt.find("agent-manage").is_some());
+    assert!(rt.find("agent-manage").is_none());
     assert_eq!(
-        a11y_value(&rt, "agent-step-install").as_deref(),
-        Some("Done")
+        a11y_value(&rt, "agent-status").as_deref(),
+        Some("Ready · 2 agents")
     );
-    assert!(shows(&rt, "OpenCode, Claude Code"));
-    assert!(rt.find("agent-copy-first").is_some());
     assert!(rt.state.agent_card.error.is_none() && rt.state.agent_card.cli_error.is_none());
 }
 
@@ -394,10 +392,10 @@ fn one_press_leaves_another_program_s_hex_and_still_writes_the_skill() {
     );
     assert!(home.join(".claude/skills/hex/SKILL.md").is_file());
     assert!(!home.join(".local/bin/hex").exists());
-    // Not ready, and nothing left to press: step 1 offers the sheet, which
+    // Not ready, and nothing left to press: the line offers the sheet, which
     // says why.
-    assert!(rt.find("agent-manage").is_none());
-    tap(&mut rt, "agent-setup-open");
+    assert!(rt.find("agent-status").is_none());
+    tap(&mut rt, "agent-manage");
     assert!(rt.state.is_modal(Modal::AgentSetup));
     assert!(shows(&rt, "Owned by another program"));
     assert!(rt.find("agent-cli-install").is_none());
@@ -407,11 +405,12 @@ fn one_press_leaves_another_program_s_hex_and_still_writes_the_skill() {
 fn the_status_opens_agent_setup_and_escape_closes_it() {
     let mut rt = runtime("mac-settings-agents-ready");
     assert!(rt.find("agent-install").is_none());
-    let manage = node(&rt, "agent-manage");
-    assert_eq!(manage["role"], "button");
-    assert_eq!(manage["name"], "Agent setup");
+    let status = node(&rt, "agent-status");
+    assert_eq!(status["role"], "button");
+    assert_eq!(status["name"], "Agent setup");
+    assert_eq!(status["value"], "Ready · 3 agents");
 
-    tap(&mut rt, "agent-manage");
+    tap(&mut rt, "agent-status");
     assert!(rt.state.is_modal(Modal::AgentSetup));
     for row in SHEET_ROWS {
         assert!(rt.find(row).is_some(), "{row}");
@@ -493,10 +492,10 @@ fn where_hex_is_on_path_already_the_card_offers_only_the_skill() {
     tap(&mut rt, "agent-install");
     assert!(home.join(".agents/skills/hex/SKILL.md").is_file());
     assert_eq!(
-        a11y_value(&rt, "agent-step-install").as_deref(),
-        Some("Done")
+        a11y_value(&rt, "agent-status").as_deref(),
+        Some("Ready · 1 agent")
     );
-    tap(&mut rt, "agent-manage");
+    tap(&mut rt, "agent-status");
     assert!(rt.find("agent-cli").is_none());
     assert!(rt.find("agent-skill-codex").is_some() && rt.find("agent-mcp").is_some());
 
@@ -504,10 +503,9 @@ fn where_hex_is_on_path_already_the_card_offers_only_the_skill() {
     let bare = runtime("windows-settings");
     assert!(bare.find("agent-install").is_none());
     assert_eq!(
-        a11y_value(&bare, "agent-step-install").as_deref(),
-        Some("Done")
+        a11y_value(&bare, "agent-status").as_deref(),
+        Some("CLI ready")
     );
-    assert!(bare.find("agent-manage").is_some());
 }
 
 /// A scene's card is a fixture: it names folders and never reads this
@@ -529,17 +527,13 @@ fn a_scene_never_reads_this_computer_s_agents() {
 
 #[test]
 fn a_prompt_reads_as_a_button_that_copies() {
-    let mut rt = runtime("mac-settings-rows-agents-done");
-    rt.set_viewport((980.0, 2800.0), 2.0);
-    rt.settle_all();
-    rt.frame(0.0);
+    let rt = runtime("mac-settings");
     for prompt in Prompt::ALL {
-        let pill = node(&rt, &format!("{}-pill", prompt.key()));
-        assert_eq!(pill["role"], "radio-button");
+        let row = node(&rt, prompt.key());
+        assert_eq!(row["role"], "button");
+        assert_eq!(row["name"], prompt.title());
+        assert_eq!(row["description"], "Copies a prompt for your agent");
     }
-    let copy = node(&rt, "agent-copy");
-    assert_eq!(copy["role"], "button");
-    assert_eq!(copy["name"], "Copy");
 }
 
 /// The sheet over General with `card` as its state, in a window of `size`.
@@ -767,7 +761,7 @@ fn each_row_of_the_sheet_is_named_and_says_its_state() {
 /// and it fits the smallest window with its title and Done in view.
 #[test]
 fn the_sheet_keeps_its_height_and_fits_the_smallest_window() {
-    use crate::rune_ui::controls::{METRICS, MODAL};
+    use crate::rune_ui::controls::MODAL;
     let small = crate::rune_ui::MIN_WINDOW_SIZE;
     let plain = rect(
         &sheet(AgentCard::fixture(Fixture::Ready), small),

@@ -517,9 +517,6 @@ mod tests {
             "meeting-indicator-display",
             "calendar-select-all",
             "paste-last-picker",
-            "new-settings-window",
-            "sidebar-search",
-            "settings-rows",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");

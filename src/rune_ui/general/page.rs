@@ -1,8 +1,39 @@
-//! General's history and cancel rows, plus the pane entry point.
+//! General's basics, then every other setting under its own section.
 use super::*;
+use crate::rune_ui::controls::section;
+use crate::rune_ui::{platform_settings as os, settings_body};
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    super::page_v2::pane(ui, p, layer)
+    if rows_v2(ui) {
+        return super::page_v2::pane(ui, p, layer);
+    }
+    let mut content = controls::page(p, "content")
+        .children(os::permissions_section(ui, p))
+        .children(os::error_section(ui, p));
+    if ui.platform.caps.listener_control {
+        content = content.child(s::listener_card(ui, p).1);
+    }
+    if !ui.records_shortcuts() {
+        content = content.child(s::desktop_commands(ui, p));
+    }
+    content = content
+        .child(basics(ui, p, layer))
+        .child(crate::rune_ui::agent_card::section(ui, p));
+    for (key, title, rows) in [
+        ("audio", tr("Audio"), audio(ui, p, layer)),
+        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
+        ("output", tr("Pasting"), pasting(ui, p)),
+    ] {
+        if !rows.is_empty() {
+            content = content.child(section(p, key, title, rows));
+        }
+    }
+    content = content.child(history_section(ui, p, layer));
+    let application = application(ui, p, layer);
+    if !application.is_empty() {
+        content = content.child(section(p, "application", tr("Application"), application));
+    }
+    settings_body(p, "general-scroll", content)
 }
 
 pub(in crate::rune_ui) fn shows_keep_audio() -> bool {
@@ -11,10 +42,16 @@ pub(in crate::rune_ui) fn shows_keep_audio() -> bool {
 }
 
 /// History's settings: how long dictations are kept, Labs › Keep recordings
-/// where that lab shows, and Delete all history, which asks before it clears.
+/// where that lab shows, and Clear all, which asks before it clears.
+fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    section(p, "history", tr("History"), history_rows(ui, p, layer))
+}
+
+/// [`history_section`]'s rows, which Labs › New settings window places itself.
 pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use crate::history::HistoryRetention;
     use crate::rune_ui::history;
+    let v2 = rows_v2(ui);
     let saved = ui.settings.history_retention;
     let selected = HistoryRetention::ALL
         .iter()
@@ -25,7 +62,7 @@ pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRo
             p,
             "history-retention-row",
             &CLOCK,
-            tr("Keep history for"),
+            v2_copy(v2, tr("Keep history for"), tr("Retention")),
             Some(if saved.is_off() {
                 tr("Keeps no new dictations")
             } else {
@@ -58,8 +95,10 @@ pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRo
                     &crate::rune_ui::icons::SPEAKER,
                     tr("Keep recordings"),
                     Some(crate::rune_ui::lists::lab_tag(p)),
-                    Some(tr(
-                        "Saves the audio so you can transcribe a dictation again",
+                    Some(v2_copy(
+                        v2,
+                        tr("Saves the audio so you can transcribe a dictation again"),
+                        tr("Lets you transcribe a dictation again"),
                     )),
                     controls::row_switch(p, on),
                 ),
@@ -72,7 +111,7 @@ pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRo
         );
     }
     let (title, confirm) = history::clear_labels(ui);
-    let title = if !ui.history.clear_armed {
+    let title = if v2 && !ui.history.clear_armed {
         tr("Delete all history")
     } else {
         title
@@ -102,7 +141,7 @@ pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRo
         row_button(
             p,
             "history-clear",
-            tr("Delete…"),
+            v2_copy(v2, tr("Delete…"), tr("Clear…")),
             ButtonKind::Secondary,
             |ui: &mut Ui, tx| {
                 history::clear(ui);

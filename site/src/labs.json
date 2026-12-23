@@ -1305,6 +1305,19 @@
       "added": "2026-12-14",
       "group": "dictation",
       "groupTitle": "Dictation",
+      "id": "new-settings-window",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Flat groups, plainer names and one-click controls in every settings view",
+      "title": "New settings window"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "dictation",
+      "groupTitle": "Dictation",
       "id": "toggle-stop-immediately",
       "oses": [
         "macos"

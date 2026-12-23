@@ -172,7 +172,15 @@ fn result_row(p: Paint, hit: &Entry, typed: &str, lit: bool, at: usize) -> El {
         Link::Lab(_) => (&labs::LABS_ICON, "nav-labs"),
         Link::Setting(pane, ..) | Link::Pane(pane) => (pane.icon(), pane.key()),
     };
-    let lead = sidebar_v2::tile(p, key, glyph);
+    // Labs › New settings window: each result leads with its pane's tile,
+    // as the sidebar's items do.
+    let lead = if p.rows_v2 {
+        sidebar_v2::tile(p, key, glyph)
+    } else {
+        icon(glyph, METRICS.icon)
+            .color(if lit { c.icon_accent } else { c.icon_muted })
+            .a11y_hidden()
+    };
     let detail = hit.detail();
     let spans = rank::highlights(hit.title, typed)
         .into_iter()

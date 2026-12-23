@@ -31,8 +31,9 @@ its title in the interface language, its English source, English keywords
 (former titles included), and the heading the row sits under.
 `scripts/check find_popover` renders every scene and fails when a row has no
 entry or its title or section drifts; a row of a feature that is off says so
-("Meetings is off") and leads to where it turns on. The sidebar's search
-field is a filled field as tall as the sidebar's items: typing replaces the
+("Meetings is off") and leads to where it turns on. Labs › New settings
+layout (off by default, `labs.new_settings_window`) turns the button into a
+filled field as tall as the sidebar's items: typing replaces the
 navigation with results grouped by sidebar item, and labs stop at three before
 "Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
 its own search; ⌘K still opens the popover. Results stay after a pick, the first
@@ -359,7 +360,7 @@ missing capability omits the row instead of imitating it.
 
 To try the panel without starting the service or reading your settings,
 run `cargo run --features live-knobs -- app -- --scene mac-settings`.
-`mac-settings-rows` renders the settings layout; on macOS,
+Use `mac-settings-rows` for the new layout; on macOS,
 `mac-settings-rows-knobs` is the same fixture with Capture (Screenshots
 and Annotate) available in the sidebar. To run the full app with a
 separate data folder on macOS:
@@ -399,7 +400,7 @@ or document for Reading panes. Pick an empty state’s badge to adjust its
 size and spacing. Pick a settings description for its type, color and gap,
 a row for its title and icon, or a push button for its size and corners.
 Controls labeled “Extra” add to each component’s own measurements.
-The same controls work in every settings view.
+The same controls work with Labs › New settings layout on or off.
 
 Drag a slider or choose a token. Copy puts the current group’s values on
 the clipboard. Reset restores the group and Undo steps back through edits.
