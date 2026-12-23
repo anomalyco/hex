@@ -280,6 +280,7 @@ define_features! {
     AnnotateLastSession => labs(annotate_last_session), "annotate-last-session", Annotate, Everyone, EVERY, 20261128;
     AnnotateRepeatSend => labs(annotate_repeat_send), "annotate-repeat-send", Annotate, Everyone, EVERY, 20261128;
     AnnotateArrowSuggestions => labs(annotate_arrow_suggestions), "annotate-arrow-suggestions", Annotate, Everyone, MACOS, 20261128;
+    AnnotateQuickClose => labs(annotate_quick_close), "annotate-quick-close", Annotate, Everyone, EVERY, 20261222;
     Signature => labs(signature), "signature", Output, Everyone, EVERY, 20261121, extra: ["labs.signature_text"];
     DictationStyle => labs(dictation_style), "dictation-style", Output, Everyone, EVERY, 20261122, extra: ["labs.dictation_style_choice"];
     HudHeight => labs(hud_height), "hud-height", Dictation, Everyone, MACOS, 20261122, extra: ["labs.hud_bottom_gap"];

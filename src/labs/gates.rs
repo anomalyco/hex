@@ -195,6 +195,14 @@ pub fn annotate_repeat_send() -> bool {
     feature_on(Feature::AnnotateRepeatSend)
 }
 
+/// Labs › Close the capsule sooner: a finished capture's capsule that only
+/// copied it, or offers sessions with its list folded, closes after 5 s
+/// instead of 25 s (read when the capsule judges its hold).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_quick_close() -> bool {
+    feature_on(Feature::AnnotateQuickClose)
+}
+
 /// Labs › Arrow keys pick a session: a finished capture opens its top
 /// sessions and takes the arrow keys, Return and Escape for them (macOS;
 /// read on every poll of the capsule).

@@ -923,6 +923,9 @@ pub(crate) struct Flow {
     /// A finished capture opens its top sessions for the arrow keys (Labs ›
     /// Arrow keys pick a session).
     arrow_suggestions: bool,
+    /// A finished capsule leaves after a few seconds, not the full hold
+    /// (Labs › Close the capsule sooner).
+    quick_close: bool,
     /// Annotate draws now.
     drawing: bool,
     /// The active recording is a Screenshots video clip.
@@ -960,6 +963,7 @@ impl Flow {
             suggest_on_route: true,
             shortcut_pastes: false,
             arrow_suggestions: false,
+            quick_close: false,
             drawing: false,
             clip: false,
             helper_next: None,
@@ -1205,7 +1209,8 @@ impl Flow {
             phase => {
                 let was_permission = matches!(phase, Phase::Permission { .. });
                 let due = !self.hovered
-                    && hold_until(phase).is_some_and(|at| now >= at.max(self.hold_floor));
+                    && hold_until(phase, self.quick_close)
+                        .is_some_and(|at| now >= at.max(self.hold_floor));
                 if due {
                     self.undo = Undo::Idle;
                     self.phase = if let Some((need, asked_by)) = self.helper_next.take() {
@@ -1275,7 +1280,7 @@ impl Flow {
             Phase::Sent(sent) if sent.undoable => undo_at(sent.at),
             _ => None,
         };
-        let hold = hold_until(&self.phase)
+        let hold = hold_until(&self.phase, self.quick_close)
             .map(|at| at.max(self.hold_floor))
             .filter(|_| !self.hovered);
         let undo_reply = self.undo.deadline().filter(|&at| at > now);

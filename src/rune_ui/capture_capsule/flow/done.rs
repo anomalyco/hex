@@ -44,7 +44,24 @@ pub(super) fn permission_lines(need: CaptureNeed, grant: Grant) -> Done {
     }
 }
 
-pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
+/// How long Labs › Close the capsule sooner keeps a finished capsule up.
+const QUICK_CLOSE_S: f64 = 5.0;
+
+/// The finished capsule's hold: [`tuning::Tuning::done_hold_s`], or
+/// [`QUICK_CLOSE_S`] with `quick` (Labs › Close the capsule sooner) when no
+/// list is open (an open list keeps the full hold either way).
+fn done_hold_s(quick: bool, list_open: bool) -> f64 {
+    let hold = tuning::get().done_hold_s;
+    if quick && !list_open {
+        hold.min(QUICK_CLOSE_S)
+    } else {
+        hold
+    }
+}
+
+/// When a finished `phase` leaves by itself; `quick` is Labs › Close the
+/// capsule sooner.
+pub(super) fn hold_until(phase: &Phase, quick: bool) -> Option<f64> {
     match phase {
         // The `Always…` configurator keeps the capsule up while Kit picks
         // its rule's scope, whether or not the pointer is on it.
@@ -56,7 +73,7 @@ pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
         {
             None
         }
-        Phase::Saved { at } => Some(at + tuning::get().done_hold_s),
+        Phase::Saved { at } => Some(at + done_hold_s(quick, false)),
         Phase::Queued { at, .. } | Phase::TooLate { at, .. } => {
             Some(at + tuning::get().brief_hold_s)
         }
@@ -90,7 +107,7 @@ pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
             taken_back,
             ..
         }) if open.as_ref().is_none_or(|open| !open.typing && !taken_back) => {
-            Some(at + tuning::get().done_hold_s)
+            Some(at + done_hold_s(quick, open.is_some()))
         }
         Phase::Kept { at } | Phase::TakenBack { at } | Phase::Failed { at, .. } => {
             Some(at + tuning::get().brief_hold_s)
@@ -648,5 +665,39 @@ pub(super) fn offered(base: Done, list: List) -> Done {
         open: Some((TextEdit::default(), list)),
         inspect: false,
         ..base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(quick: bool) -> Flow {
+        let mut flow = Flow::new();
+        flow.set_quick_close(quick);
+        flow.input(Input::Stage(Stage::Done), 0.0);
+        flow
+    }
+
+    #[test]
+    fn close_the_capsule_sooner_shortens_only_the_finished_hold() {
+        let hold = tuning::get().done_hold_s;
+        // Off, a copied capture stays the full hold.
+        let mut off = saved(false);
+        assert_eq!(off.next_due(0.0), Some(hold));
+        assert!(!off.tick(QUICK_CLOSE_S));
+        assert!(off.tick(hold));
+
+        // On, it leaves after a few seconds.
+        let mut on = saved(true);
+        assert_eq!(on.next_due(0.0), Some(QUICK_CLOSE_S));
+        assert!(!on.tick(QUICK_CLOSE_S - 0.1));
+        assert!(on.tick(QUICK_CLOSE_S));
+        assert_eq!(on.pres(QUICK_CLOSE_S), Pres::Hidden);
+
+        // The pointer on it still holds it.
+        let mut hovered = saved(true);
+        hovered.hovered = true;
+        assert!(!hovered.tick(QUICK_CLOSE_S + 1.0));
     }
 }
