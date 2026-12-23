@@ -396,6 +396,11 @@ mod macos {
             dialect: Dialect::Chromium,
         },
         BrowserSpec {
+            bundle_id: "dev.serafim.fast",
+            name: "Yab",
+            dialect: Dialect::Chromium,
+        },
+        BrowserSpec {
             bundle_id: "net.imput.helium",
             name: "Helium",
             dialect: Dialect::Chromium,

@@ -704,6 +704,7 @@ const SCRIPTABLE_BROWSERS: &[ScriptableBrowser] = browsers![
     ("com.vivaldi.Vivaldi", "Vivaldi", Chromium),
     ("company.thebrowser.Browser", "Arc", Chromium),
     ("company.thebrowser.dia", "Dia", Chromium),
+    ("dev.serafim.fast", "Yab", Chromium),
     ("net.imput.helium", "Helium", Chromium),
     ("org.chromium.Chromium", "Chromium", Chromium),
 ];

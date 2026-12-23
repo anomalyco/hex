@@ -653,12 +653,13 @@ impl BrowserPageMemory {
 }
 
 fn is_browser_application(application_lower: &str) -> bool {
-    // Arc's, Aside's, Dia's, and Zen's names are too short or too common to
-    // match as a substring: `Citizen`, `Seaside`, `Media`, and `Zendesk` are
-    // not browsers.
+    // Arc's, Aside's, Dia's, Yab's, and Zen's names are too short or too
+    // common to match as a substring: `Citizen`, `Seaside`, `Media`, and
+    // `Zendesk` are not browsers.
     application_lower == "arc"
         || application_lower == "aside"
         || application_lower == "dia"
+        || application_lower == "yab"
         || application_lower == "zen"
         || application_lower.starts_with("zen ")
         || [
@@ -689,6 +690,7 @@ fn context_matches_browser(
         "company.thebrowser.Browser" => lower == "arc",
         "at.studio.AsideBrowser" => lower == "aside",
         "company.thebrowser.dia" => lower == "dia",
+        "dev.serafim.fast" => lower == "yab",
         "com.vivaldi.Vivaldi" => lower.contains("vivaldi"),
         "net.imput.helium" => lower.contains("helium"),
         "com.ardia.browser" => lower.contains("ardia"),
@@ -3323,6 +3325,30 @@ mod tests {
             watch.run(Some(&meet), &always, 500),
             [(2_000, Detection::Record(meet))]
         );
+    }
+
+    #[test]
+    fn a_google_meet_call_in_yab_is_read_from_the_main_app() {
+        // YabCore, Yab's embedded Chromium app, holds the microphone, but
+        // the windows and tabs belong to the main app, `dev.serafim.fast`.
+        let core = ActiveMicrophoneApplication {
+            pid: 5430,
+            bundle_id: "dev.serafim.fast.core".into(),
+            name: "YabCore".into(),
+        };
+        assert!(core.is_browser());
+        let meet = candidate_from_microphone(
+            &core,
+            &context(
+                "Yab",
+                Some("https://meet.google.com/abc-defg-hij"),
+                "Meet - Design sync",
+            ),
+        )
+        .unwrap();
+        assert_eq!(meet.source, MeetingSource::GoogleMeet);
+        assert_eq!(meet.application.as_deref(), Some("dev.serafim.fast"));
+        assert_eq!(meet.application_name.as_deref(), Some("Yab"));
     }
 
     #[test]

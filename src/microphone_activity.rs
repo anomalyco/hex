@@ -1506,6 +1506,8 @@ mod tests {
         assert!(browser_bundle("com.ardia.browser.helper", None));
         assert!(browser_bundle("at.studio.AsideBrowser.helper", None));
         assert!(browser_bundle("company.thebrowser.dia.helper", None));
+        assert!(browser_bundle("dev.serafim.fast.core", None));
+        assert!(!browser_bundle("dev.serafim.faster", None));
         assert!(browser_bundle("app.zen-browser.zen", None));
         assert!(browser_bundle("app.zen-browser.plugincontainer", None));
         assert!(browser_bundle(
