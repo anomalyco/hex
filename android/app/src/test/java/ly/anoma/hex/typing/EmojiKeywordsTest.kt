@@ -20,6 +20,32 @@ class EmojiKeywordsTest {
         assertEquals("😂", match("joy"))
         assertEquals("😂", match("haha"))
         assertEquals("❤️", match("heart"))
+        assertEquals("😭", match("sob"))
+        assertEquals("😏", match("smirk"))
+        assertEquals("😏", match("smirking"))
+    }
+
+    // The asset is generated from the iPhone keyboard's index; an index update that adds a strong
+    // chat word (#2740's "sob" -> 😭) must regenerate it (#4382). Mirrors the generator's EXCLUDE.
+    @Test fun assetFollowsTheIphoneIndex() {
+        val excluded = setOf("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve", "thirty", "bat", "button", "cancer", "circled", "fly", "match", "mate",
+            "pick", "present", "pretty", "ray", "registered", "ring", "rip", "room", "sake", "seal",
+            "ship", "shipped", "show", "turkey", "watch")
+        val emoji = ArrayList<String>()
+        val stale = ArrayList<String>()
+        for (line in File("../../ios/HEXShared/FullKeyboard/Emoji/emoji-index-en.txt").readLines(Charsets.UTF_8)) {
+            val parts = line.split('\t')
+            when (parts[0]) {
+                "E" -> emoji.add(parts[1])
+                "W" -> {
+                    val (entry, weight) = parts[2].substringBefore(',').split(':')
+                    val word = parts[1]
+                    if (weight.toDouble() >= 0.85 && word !in excluded && match(word) != emoji[entry.toInt()]) stale.add(word)
+                }
+            }
+        }
+        assertEquals("regenerate with android/scripts/build-emoji-suggestions.py", emptyList<String>(), stale)
     }
 
     @Test fun lookupIgnoresCase() {
