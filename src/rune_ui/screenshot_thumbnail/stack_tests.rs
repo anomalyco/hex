@@ -459,6 +459,30 @@ fn replaced_files_and_symlinks_never_reach_trash() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn metadata_only_changes_still_reach_trash() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "hex-stack-meta-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("shot.png");
+    std::fs::write(&path, b"image").unwrap();
+    let identity = files::Identity::read(&path);
+    // Bumps ctime without touching contents, like macOS tagging xattrs.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(files::checked_trash(&path, identity, |_| true));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn focus_menu_and_drag_each_pause_auto_close() {
     for interaction in 0..3 {
