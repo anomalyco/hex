@@ -953,6 +953,12 @@ fn default_root(root: &Path, data: Option<&Path>) -> bool {
     data.is_some_and(|data| root == data.join("hex"))
 }
 
+/// `systemctl --user disable` for Hex's unit: removes the links that start
+/// it at login (Labs › Turn off Hex's login service).
+pub(crate) fn disable() -> Result<()> {
+    systemctl(&["disable"])
+}
+
 fn systemctl(arguments: &[&str]) -> Result<()> {
     let unit = unit();
     let mut child = Command::new("systemctl")

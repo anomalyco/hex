@@ -156,11 +156,16 @@ pub fn set_enabled(enabled: bool) -> Result<()> {
         if enabled {
             return Ok(());
         }
-        bail!(
-            "Hex starts at login through its systemd user service (hex.service); \
-             turn it off where it was enabled, such as programs.hex.autostart in \
-             Home Manager or `systemctl --user disable hex.service`"
-        );
+        // Labs › Turn off Hex's login service: a unit the user enabled by
+        // hand is systemctl's to disable; a declared one would come back at
+        // the next rebuild (#4231).
+        if !crate::labs::launch_at_login_service() || service_declared() {
+            bail!(SERVICE_REFUSAL);
+        }
+        crate::linux::service::disable()?;
+        if service_enabled() {
+            bail!(SERVICE_REFUSAL);
+        }
     }
     let path = entry_path()?;
     let existing = read(&path)?;
@@ -214,6 +219,40 @@ pub fn announce_background() {
     if let Err(error) = ask() {
         tracing::warn!(error = format!("{error:#}"), "the Background portal failed");
     }
+}
+
+const SERVICE_REFUSAL: &str = "Hex starts at login through its systemd user service (hex.service); \
+     turn it off where it was enabled, such as programs.hex.autostart in \
+     Home Manager or `systemctl --user disable hex.service`";
+
+/// Whether Home Manager or Nix declares `hex.service`: the unit or a target's
+/// link to it resolves into the Nix store, so a rebuild restores whatever
+/// `systemctl` changes.
+fn service_declared() -> bool {
+    dirs::config_dir().is_some_and(|config| {
+        service_declared_in(
+            &config.join("systemd").join("user"),
+            Path::new("/nix/store"),
+        )
+    })
+}
+
+fn service_declared_in(units: &Path, store: &Path) -> bool {
+    let in_store =
+        |path: &Path| fs::canonicalize(path).is_ok_and(|target| target.starts_with(store));
+    if in_store(&units.join("hex.service")) {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(units) else {
+        return false;
+    };
+    entries.filter_map(|entry| entry.ok()).any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".wants"))
+            && in_store(&entry.path().join("hex.service"))
+    })
 }
 
 /// Whether a user target in `~/.config/systemd/user` wants `hex.service`:
@@ -563,6 +602,39 @@ mod tests {
         std::os::unix::fs::symlink(units.join("hex.service"), wants.join("hex.service")).unwrap();
         assert!(service_enabled_in(&units));
         fs::remove_dir_all(units).unwrap();
+    }
+
+    #[test]
+    fn only_a_unit_from_the_nix_store_is_declared() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hex-login-declared-{unique}"));
+        let store = root.join("nix/store");
+        let system = root.join("usr/lib/systemd/user");
+        let units = root.join("config/systemd/user");
+        let wants = units.join("graphical-session.target.wants");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        fs::create_dir_all(&wants).unwrap();
+        let store = fs::canonicalize(&store).unwrap();
+        // `systemctl --user enable` of a packaged unit.
+        fs::write(system.join("hex.service"), "[Unit]\n").unwrap();
+        std::os::unix::fs::symlink(system.join("hex.service"), wants.join("hex.service")).unwrap();
+        assert!(service_enabled_in(&units));
+        assert!(!service_declared_in(&units, &store));
+        // Home Manager: the unit and its target's link resolve into the store.
+        fs::remove_file(wants.join("hex.service")).unwrap();
+        fs::write(store.join("abc-hex.service"), "[Unit]\n").unwrap();
+        std::os::unix::fs::symlink(store.join("abc-hex.service"), wants.join("hex.service"))
+            .unwrap();
+        assert!(service_declared_in(&units, &store));
+        fs::remove_file(wants.join("hex.service")).unwrap();
+        std::os::unix::fs::symlink(store.join("abc-hex.service"), units.join("hex.service"))
+            .unwrap();
+        assert!(service_declared_in(&units, &store));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

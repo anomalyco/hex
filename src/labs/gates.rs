@@ -926,6 +926,13 @@ pub fn local_ocr() -> bool {
     feature_on(Feature::LocalOcr)
 }
 
+/// Turning Launch at login off also disables a `hex.service` the user
+/// enabled by hand, never a declarative one (Linux; read at each change).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn launch_at_login_service() -> bool {
+    feature_on(Feature::LaunchAtLoginService)
+}
+
 /// A proxy that answers 407 with Negotiate or NTLM gets the signed-in
 /// Windows user's sign-in (Windows; read as each proxy connection opens).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

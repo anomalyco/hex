@@ -769,6 +769,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: while a dictation records and processes, the recording indicator sits just below the mouse pointer, or above it near the screen's bottom, and stays inside the screen; Hidden still hides it, and turning it off restores the Top or Bottom position (macOS)",
     ),
     key(
+        "labs.launch_at_login_service",
+        Kind::Bool,
+        "Labs: turning Launch at login off also runs systemctl --user disable hex.service when you enabled the service yourself; a Home Manager or Nix service is left alone (Linux)",
+    ),
+    key(
         "labs.liquid_glass_hud",
         Kind::Bool,
         "Labs: give the dictation HUD and Hex's other floating panels one smoked Liquid Glass shell with a hairline edge, show the HUD at once when recording starts, and add a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",

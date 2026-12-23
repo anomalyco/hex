@@ -141,6 +141,7 @@ impl Feature {
             Self::MeetingImportCli => "Import audio from the command line",
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
+            Self::LaunchAtLoginService => "Turn off Hex's login service",
             Self::LocalOcr => "Read text from screen",
             Self::KeyboardShortcuts => "Keyboard shortcuts",
             Self::RefinedNavigation => "Refined navigation",
@@ -539,6 +540,9 @@ impl Feature {
             Self::Translate => "Translate your speech into another language.",
             Self::WindowsProxySignIn => {
                 "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through."
+            }
+            Self::LaunchAtLoginService => {
+                "Turning off Launch at login also turns off Hex's systemd service if you turned it on yourself. A Home Manager setup is left alone."
             }
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context"

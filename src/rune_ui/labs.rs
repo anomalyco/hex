@@ -942,6 +942,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // Wayland's ScreenCast keeps one remembered screen; this one asks for
         // the monitor under the pointer at each screen capture.
         rows.push(row(Feature::AnnotatePointerScreen, None));
+        // Linux's Launch at login can also disable a hand-enabled hex.service.
+        rows.push(row(Feature::LaunchAtLoginService, None));
     }
     // Linux's and Windows' engines transcribe a whole clip on the CPU.
     if caps.os != super::platform::Os::Macos {
