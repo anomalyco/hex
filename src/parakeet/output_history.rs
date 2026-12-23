@@ -120,7 +120,7 @@ impl<F: FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>> OutputAdapter
         }
         // Labs › Return to app: the app the capture started in comes back
         // first. When it can't, nothing is pasted; the shared delivery policy
-        // keeps the text for Paste last dictation and skips History.
+        // records the text in History for Paste last dictation.
         if !matches!(mode, PasteMode::CopyOnly)
             && let Err(error) = crate::paste::return_to_app::bring_to_front(self.return_to)
         {
