@@ -165,10 +165,13 @@ pub(crate) fn open_in_player(path: PathBuf) {
 
 /// Bind destructive commands to the file first handed to this card.
 /// Never follow symlinks or accept a directory, even a renamed one.
+/// Leaves out ctime: macOS bumps it when it tags new files with xattrs
+/// (provenance, Spotlight) shortly after they are written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Identity {
     #[cfg(unix)]
-    inode: (u64, u64, i64, i64),
+    inode: (u64, u64),
+    created: Option<std::time::SystemTime>,
     modified: std::time::SystemTime,
     len: u64,
 }
@@ -183,7 +186,8 @@ impl Identity {
         }
         Some(Self {
             #[cfg(unix)]
-            inode: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            inode: (m.dev(), m.ino()),
+            created: m.created().ok(),
             modified: m.modified().ok()?,
             len: m.len(),
         })
@@ -195,7 +199,15 @@ pub(super) fn checked_trash(
     expected: Option<Identity>,
     trash: impl FnOnce(&Path) -> bool,
 ) -> bool {
-    expected.is_some() && Identity::read(path) == expected && trash(path)
+    if expected.is_none() || Identity::read(path) != expected {
+        tracing::warn!(path = %path.display(), "card file changed or is gone; not moving it to the Trash");
+        return false;
+    }
+    let ok = trash(path);
+    if !ok {
+        tracing::warn!(path = %path.display(), "could not move the card file to the Trash");
+    }
+    ok
 }
 
 pub(super) fn delete(

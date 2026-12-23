@@ -74,14 +74,15 @@ impl std::fmt::Display for ArtifactId {
 }
 
 /// Identity of a specific file, not merely a path. Replacing the path with a
-/// directory, symlink or another file never matches.
+/// directory, symlink or another file never matches. Leaves out ctime: macOS
+/// bumps it when it tags files with xattrs after they are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
     dev: u64,
     ino: u64,
     len: u64,
-    ctime: i64,
-    ctime_nsec: i64,
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
 }
 
 impl FileIdentity {
@@ -95,8 +96,8 @@ impl FileIdentity {
             dev: meta.dev(),
             ino: meta.ino(),
             len: meta.len(),
-            ctime: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
+            created: meta.created().ok(),
+            modified: meta.modified().ok(),
         })
     }
 
