@@ -59,6 +59,7 @@ mod meetings;
 mod menu;
 mod middle_mouse;
 mod model_switch;
+mod model_switch_notice;
 mod navigation;
 pub(crate) mod numbers;
 mod onboarding;
@@ -439,6 +440,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         sound_server::TRANSLATIONS,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
+        model_switch_notice::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
         recording_hud::TRANSLATIONS,

@@ -778,6 +778,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // One key swaps the dictation model with the other saved one, and back.
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
+    // Each OS's runtime shows a finished swap on the HUD's notice plate.
+    rows.push(row(Feature::ModelSwitchNotice, None));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Dev builds list every shortcut the current settings and desktop have in

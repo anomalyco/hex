@@ -73,6 +73,9 @@ impl Feature {
             Self::ModelSwitchShortcut => {
                 "One shortcut that swaps dictation to another model and language (model_switch_other), and back"
             }
+            Self::ModelSwitchNotice => {
+                "After model_switch_hotkey finishes a swap, show the new language and model beside the HUD for two seconds"
+            }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one (second_dictation_hotkey), such as a key on an external keyboard"
             }

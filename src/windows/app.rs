@@ -903,7 +903,10 @@ impl WindowsDesktopHost {
                     match automatic {
                         Some(AutomaticSwitch::Keyboard) => self.keyboard_switcher.commit(),
                         Some(AutomaticSwitch::App) => self.app_switcher.commit(),
-                        Some(AutomaticSwitch::Swap) | None => {}
+                        Some(AutomaticSwitch::Swap) => {
+                            crate::transcription::other_model::announce_switch(&self.settings);
+                        }
+                        None => {}
                     }
                     checked = true;
                     if self.status == ListenerStatus::Enabling && !self.model_ready() {

@@ -19,6 +19,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::TerminalPaste => "lab-terminal-paste",
         Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
         Feature::ModelSwitchShortcut => "lab-model-switch-shortcut",
+        Feature::ModelSwitchNotice => "lab-model-switch-notice",
         Feature::MouseShortcuts => "lab-mouse-shortcuts",
         Feature::CancelAnyMode => "lab-cancel-any-mode",
         Feature::PauseBrowser => "lab-pause-browser",

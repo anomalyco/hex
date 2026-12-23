@@ -924,7 +924,10 @@ support this lab.
   (`hex labs on model-switch-shortcut`) and `model_switch_other` names an
   installed model and language, and shares no key with another shortcut.
   Every OS needs a key in it. Hex never downloads the other model for it:
-  while it is missing, the key does nothing and says so.
+  while it is missing, the key does nothing and says so. With
+  `labs.model_switch_notice` on (`hex labs on model-switch-notice`), a swap
+  that finishes shows the new language and model, such as
+  `Czech · Parakeet v3`, beside the HUD for two seconds.
 - `extra_dictation_hotkeys` (macOS, an empty array by default) holds up to
   four more dictation shortcuts, each `{"binding": ..., "mode": ...}`. A row
   acts only while `labs.more_dictation_shortcuts` is on (`hex labs on

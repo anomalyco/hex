@@ -167,6 +167,31 @@ pub(crate) fn installed(plan: &Plan) -> Result<(), SwitchError> {
     Ok(())
 }
 
+/// How long Labs › Show model after switching keeps its notice up.
+const NOTICE_VISIBLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The one line Labs › Show model after switching shows for `selection`:
+/// its language, then its model, as Settings names them. Auto is in the
+/// interface language, like the language menus' Auto.
+pub(crate) fn switched_notice(selection: &TranscriptionSelection) -> String {
+    let language = if selection.language == models::AUTO_LANGUAGE {
+        crate::desktop::i18n::tr("Auto")
+    } else {
+        models::language_name(&selection.language)
+    };
+    format!("{language} · {}", models::definition(selection.model).name)
+}
+
+/// Labs › Show model after switching: once a shortcut swap has loaded and
+/// been saved in `settings`, shows what dictation now runs beside the HUD
+/// for a moment. Nothing happens while the lab is off.
+pub(crate) fn announce_switch(settings: &AppSettings) {
+    if !crate::labs::Feature::ModelSwitchNotice.on(settings) {
+        return;
+    }
+    crate::rune_ui::live_text::show_info(switched_notice(&settings.transcription), NOTICE_VISIBLE);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +297,25 @@ mod tests {
             planned(&settings),
             Err(SwitchError::CurrentUnavailable(_))
         ));
+    }
+
+    /// The notice after a switch names the language first, then the model,
+    /// as Settings does.
+    #[test]
+    fn the_switch_notice_names_the_language_then_the_model() {
+        let selection = TranscriptionSelection {
+            model: TranscriptionModelId::ParakeetV3,
+            language: "cs".into(),
+        };
+        assert_eq!(switched_notice(&selection), "Czech · Parakeet v3");
+        let auto = TranscriptionSelection {
+            model: TranscriptionModelId::ParakeetV3,
+            language: models::AUTO_LANGUAGE.into(),
+        };
+        assert_eq!(
+            switched_notice(&auto),
+            format!("{} · Parakeet v3", crate::desktop::i18n::tr("Auto"))
+        );
     }
 
     /// The binding is inactive while its lab is off or no other model is

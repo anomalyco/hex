@@ -3454,7 +3454,8 @@ fn unload_after_fits_its_card_in_a_small_translated_window() {
         control[0] >= card[0] && control[0] + control[2] <= card[0] + card[2],
         "the minutes' control stays inside its card: {control:?} in {card:?}"
     );
-    tap(&mut rt, "unload-idle-minutes-trigger");
+    // The Models group's earlier cards can push it under a small window.
+    tap_lab(&mut rt, "unload-idle-minutes-trigger");
     let last = crate::app_settings::UNLOAD_IDLE_MINUTES.len() - 1;
     tap(&mut rt, &format!("option{last}"));
     assert_eq!(
