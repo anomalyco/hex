@@ -1044,6 +1044,11 @@ support this lab.
   transcript, notes, summary, and Markdown stay; a meeting whose final
   transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
+- With Labs › Longer meeting retention on (`labs.longer_meeting_retention`),
+  both also accept `quarter` (90 days), `half_year` (180 days), and `year`
+  (365 days), and Keep meetings and Keep audio offer them. Off, setting one is
+  refused; a longer window already chosen stays listed and keeps applying
+  until you pick another.
 - `transcription.model` and `transcription.language` are read-only here: use
   `hex model use`. `transcription_recents` and `meetings.calendar.connected`
   are read-only (connecting a calendar asks macOS for access from Settings).

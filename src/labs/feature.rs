@@ -329,6 +329,7 @@ define_features! {
     LocalOcr => labs(local_ocr), "local-ocr", Dictation, Everyone, EVERY, 20261218;
     MeetingPause => labs(meeting_pause), "meeting-pause", Meetings, Everyone, MACOS, 20261218;
     MeetingImportCli => labs(meeting_import_cli), "meeting-import-cli", Meetings, Everyone, MACOS, 20261218;
+    LongerMeetingRetention => labs(longer_meeting_retention), "longer-meeting-retention", Meetings, Everyone, EVERY, 20261218;
     KeyboardShortcuts => labs(keyboard_shortcuts), "keyboard-shortcuts", Shortcuts, Dev, EVERY, 20261218;
     RefinedNavigation => labs(refined_navigation), "refined-navigation", Dictation, Dev, EVERY, 20261222;
 }

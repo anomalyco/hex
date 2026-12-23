@@ -68,7 +68,9 @@ fn assert_same_set(key: &str, declared: &[&str], expected: Vec<String>) {
 /// through `get` with the exact same string.
 #[test]
 fn every_choice_key_round_trips_through_apply_and_get() {
-    let defaults = AppSettings::default();
+    let mut defaults = AppSettings::default();
+    // meetings.retention's longer windows need their lab.
+    defaults.labs.longer_meeting_retention = true;
     let rules = test_rules();
     for key in keys() {
         let choices = match key.kind {

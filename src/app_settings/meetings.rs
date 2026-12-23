@@ -181,23 +181,54 @@ impl Default for MeetingSummaries {
 }
 
 /// How long a finished meeting is kept, counted from when it ended.
+/// `Quarter`, `HalfYear`, and `Year` are offered only with Labs › Longer
+/// meeting retention on; a saved one keeps applying if the lab turns off.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeetingRetention {
     Day,
     Week,
     Month,
+    Quarter,
+    HalfYear,
+    Year,
     Forever,
 }
 
 impl MeetingRetention {
-    pub const ALL: [Self; 4] = [Self::Day, Self::Week, Self::Month, Self::Forever];
+    /// Every retention, shortest first.
+    pub const ALL: [Self; 7] = [
+        Self::Day,
+        Self::Week,
+        Self::Month,
+        Self::Quarter,
+        Self::HalfYear,
+        Self::Year,
+        Self::Forever,
+    ];
+
+    /// Whether only Labs › Longer meeting retention offers it.
+    pub const fn longer(self) -> bool {
+        matches!(self, Self::Quarter | Self::HalfYear | Self::Year)
+    }
+
+    /// The retentions a picker offers: the longer ones only with `longer`
+    /// on, plus `chosen` so a saved choice never silently vanishes.
+    pub fn choices(longer: bool, chosen: Option<Self>) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|choice| longer || !choice.longer() || Some(*choice) == chosen)
+            .collect()
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Day => "24 hours",
             Self::Week => "7 days",
             Self::Month => "30 days",
+            Self::Quarter => "90 days",
+            Self::HalfYear => "180 days",
+            Self::Year => "1 year",
             Self::Forever => "Forever",
         }
     }
@@ -208,6 +239,9 @@ impl MeetingRetention {
             Self::Day => Some(DAY_MS),
             Self::Week => Some(7 * DAY_MS),
             Self::Month => Some(30 * DAY_MS),
+            Self::Quarter => Some(90 * DAY_MS),
+            Self::HalfYear => Some(180 * DAY_MS),
+            Self::Year => Some(365 * DAY_MS),
             Self::Forever => None,
         }
     }
@@ -222,6 +256,9 @@ impl MeetingRetention {
             Some(Self::Month) => 2,
             Some(Self::Forever) => 3,
             None => 4,
+            Some(Self::Quarter) => 5,
+            Some(Self::HalfYear) => 6,
+            Some(Self::Year) => 7,
         }
     }
 
@@ -231,6 +268,9 @@ impl MeetingRetention {
             1 => Some(Self::Week),
             2 => Some(Self::Month),
             3 => Some(Self::Forever),
+            5 => Some(Self::Quarter),
+            6 => Some(Self::HalfYear),
+            7 => Some(Self::Year),
             _ => None,
         }
     }
@@ -717,6 +757,34 @@ pub fn meeting_output_folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 4171: the longer windows are offered with their lab, or while
+    /// chosen, and survive the running controller's encoding.
+    #[test]
+    fn longer_retentions_are_offered_with_their_lab_or_while_chosen() {
+        use MeetingRetention::*;
+        assert_eq!(
+            MeetingRetention::choices(false, None),
+            [Day, Week, Month, Forever]
+        );
+        assert_eq!(
+            MeetingRetention::choices(false, Some(HalfYear)),
+            [Day, Week, Month, HalfYear, Forever]
+        );
+        assert_eq!(MeetingRetention::choices(true, None), MeetingRetention::ALL);
+        for retention in MeetingRetention::ALL {
+            let encoded = MeetingRetention::encode(Some(retention));
+            assert_eq!(MeetingRetention::decode(encoded), Some(retention));
+        }
+        assert_eq!(
+            MeetingRetention::decode(MeetingRetention::encode(None)),
+            None
+        );
+        assert_eq!(
+            serde_json::to_value(HalfYear).unwrap(),
+            serde_json::json!("half_year")
+        );
+    }
 
     #[test]
     fn an_unmigrated_file_keeps_audio_retention_only_with_its_lab() {

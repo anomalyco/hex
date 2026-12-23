@@ -709,21 +709,26 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
 fn retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let chosen = ui.settings.meetings.retention;
     let retention = chosen.unwrap_or(MeetingRetention::DEFAULT);
+    let choices = retention_choices(ui, chosen);
+    let selected = choices
+        .iter()
+        .position(|choice| *choice == retention)
+        .unwrap_or_default();
+    let labels = choices
+        .iter()
+        .map(|retention| tr(retention.label()))
+        .collect();
     let control = super::general::pick_select(
         ui,
         p,
         "meeting-retention",
         tr("Keep meetings"),
-        MeetingRetention::ALL
-            .iter()
-            .map(|retention| tr(retention.label()))
-            .collect(),
-        MeetingRetention::ALL
-            .iter()
-            .position(|choice| *choice == retention)
-            .unwrap_or_default(),
-        |ui, index| {
-            ui.update(|settings| settings.meetings.retention = Some(MeetingRetention::ALL[index]));
+        labels,
+        selected,
+        move |ui, index| {
+            if let Some(choice) = choices.get(index).copied() {
+                ui.update(|settings| settings.meetings.retention = Some(choice));
+            }
         },
         layer,
     );
@@ -742,6 +747,15 @@ fn retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             )),
         },
         control,
+    )
+}
+
+/// The windows Keep meetings and Keep audio offer: 90 days, 180 days, and
+/// 1 year only with Labs › Longer meeting retention on, or while chosen.
+fn retention_choices(ui: &Ui, chosen: Option<MeetingRetention>) -> Vec<MeetingRetention> {
+    MeetingRetention::choices(
+        crate::labs::Feature::LongerMeetingRetention.on(&ui.settings),
+        chosen,
     )
 }
 
@@ -802,18 +816,15 @@ fn meeting_audio_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 /// Unchosen follows Keep meetings.
 fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let chosen = ui.settings.meetings.audio_retention;
+    let choices = retention_choices(ui, chosen);
     let mut labels = vec![tr("Same as meetings").to_owned()];
     labels.extend(
-        MeetingRetention::ALL
+        choices
             .iter()
             .map(|retention| tr(retention.label()).to_owned()),
     );
     let selected = chosen
-        .and_then(|chosen| {
-            MeetingRetention::ALL
-                .iter()
-                .position(|choice| *choice == chosen)
-        })
+        .and_then(|chosen| choices.iter().position(|choice| *choice == chosen))
         .map(|index| index + 1)
         .unwrap_or_default();
     let control = super::general::quiet_select(
@@ -824,11 +835,11 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("Keep audio"),
         labels,
         selected,
-        |ui, index| {
+        move |ui, index| {
             ui.update(|settings| {
                 settings.meetings.audio_retention = index
                     .checked_sub(1)
-                    .map(|index| MeetingRetention::ALL[index]);
+                    .and_then(|index| choices.get(index).copied());
             });
         },
         layer,
