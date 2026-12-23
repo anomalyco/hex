@@ -23,3 +23,5 @@ mod types;
 pub(crate) use adapters::{deliver_still_to_board, system_runtime};
 pub(crate) use runner::deliver_movie_presenting;
 pub(crate) use types::{DeliveryAction, MoviePlan, MoviePoster, MovieWrite, StillPlacement};
+#[cfg(test)]
+pub(crate) use types::{DestinationChoice, StillPlan};

@@ -23,6 +23,7 @@ mod history;
 pub(crate) mod hud;
 pub(crate) mod hud_audio;
 pub(crate) mod hud_effects;
+mod import;
 pub(crate) mod narration;
 mod ocr;
 mod permission;
@@ -39,6 +40,8 @@ mod toolbar;
 mod toolbar_level;
 pub(crate) mod unified;
 mod window;
+
+pub(crate) use import::annotate_file;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};

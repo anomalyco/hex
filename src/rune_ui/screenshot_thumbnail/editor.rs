@@ -14,7 +14,7 @@
 pub(crate) mod clip;
 mod copy_close;
 mod effects;
-mod export;
+pub(crate) mod export;
 pub(super) mod image_layer;
 mod input;
 mod layers;

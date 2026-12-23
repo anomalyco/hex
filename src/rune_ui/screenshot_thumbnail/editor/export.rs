@@ -49,16 +49,7 @@ pub(super) fn decode_bytes_with_cache(
     bytes: &[u8],
     cache: Option<&rune::ImageCache>,
 ) -> anyhow::Result<Shot> {
-    let (size, rgba, scale) = if super::image_layer::is_jpeg(bytes) {
-        let decoded = super::image_layer::decode_jpeg_bytes(bytes)?;
-        (
-            [decoded.width, decoded.height],
-            decoded.rgba,
-            super::image_layer::jpeg_scale(bytes),
-        )
-    } else {
-        decode_png(bytes)?
-    };
+    let (size, rgba, scale) = decode_pixels(bytes)?;
     let rgba = Arc::new(rgba);
     let image = match cache {
         Some(cache) => cache.rgba(size[0], size[1], (*rgba).clone()),
@@ -74,6 +65,22 @@ pub(super) fn decode_bytes_with_cache(
         size,
         scale,
     })
+}
+
+/// The PNG or JPEG in `bytes`, as its size, straight-alpha RGBA pixels, and
+/// pixels per point; also how a still from a file enters the screenshot path.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn decode_pixels(bytes: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>, f32)> {
+    if super::image_layer::is_jpeg(bytes) {
+        let decoded = super::image_layer::decode_jpeg_bytes(bytes)?;
+        Ok((
+            [decoded.width, decoded.height],
+            decoded.rgba,
+            super::image_layer::jpeg_scale(bytes),
+        ))
+    } else {
+        decode_png(bytes)
+    }
 }
 
 /// The PNG in `bytes`, as its pixels and its pixels per point.

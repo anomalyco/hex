@@ -128,7 +128,10 @@ pub enum ControlCli {
     },
     /// Take a screenshot of the display under the pointer and print its
     /// path (Labs › Screenshots, macOS).
+    #[command(args_conflicts_with_subcommands = true)]
     Screenshot {
+        #[command(subcommand)]
+        command: Option<ScreenshotCommand>,
         /// Open the area and window picker instead, as its shortcut does.
         #[arg(long)]
         pick: bool,
@@ -364,6 +367,17 @@ pub enum ModelCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ScreenshotCommand {
+    /// Open a PNG or JPEG in the screenshot editor as a new shot, with a
+    /// history entry as After capture sets it. The file is only read.
+    Annotate {
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum OnboardingCommand {
     /// Open the first-run onboarding in the window now, as on a new install.
     ///
@@ -493,9 +507,18 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
             language,
             output,
         } => transcribe::run(file, model, language, output),
-        ControlCli::Screenshot { pick, output } => {
-            send(ControlCommand::Screenshot { pick }, output)
-        }
+        ControlCli::Screenshot {
+            command: Some(ScreenshotCommand::Annotate { file, output }),
+            ..
+        } => match screenshot_annotate(&file) {
+            Ok(command) => send(command, output),
+            Err(reply) => print(reply, output),
+        },
+        ControlCli::Screenshot {
+            command: None,
+            pick,
+            output,
+        } => send(ControlCommand::Screenshot { pick }, output),
         ControlCli::Settings { command } => settings(command),
         ControlCli::Model { command } => match command {
             ModelCommand::List { output } => send(ControlCommand::ModelList, output),
@@ -779,6 +802,25 @@ fn offline_model(_: ModelCommand) -> u8 {
         ),
         Output::default(),
     )
+}
+
+/// `hex screenshot annotate <file>`: the file's full path, resolved here
+/// where a relative path means something, for the running Hex to read.
+fn screenshot_annotate(file: &std::path::Path) -> Result<ControlCommand, ControlReply> {
+    let not_found = |error: std::io::Error| {
+        ControlReply::error(
+            "not-found",
+            format!("couldn't read {}: {error}", file.display()),
+        )
+    };
+    if !std::fs::metadata(file).map_err(not_found)?.is_file() {
+        return Err(ControlReply::error(
+            "invalid-value",
+            format!("{} isn't a file", file.display()),
+        ));
+    }
+    let path = std::path::absolute(file).map_err(not_found)?;
+    Ok(ControlCommand::ScreenshotAnnotate { path })
 }
 
 /// The exit code of a command that runs here rather than in Hex.
@@ -1432,6 +1474,55 @@ mod tests {
             &reply,
             ControlReply::Error { code, message } if code == "outdated" && message.contains("hex restart")
         ));
+    }
+
+    #[test]
+    fn screenshot_annotate_parses_beside_the_pick_flag_and_resolves_its_file() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: ControlCli,
+        }
+        let parse =
+            |args: &[&str]| Cli::try_parse_from(["hex"].iter().chain(args)).map(|cli| cli.command);
+        assert!(matches!(
+            parse(&["screenshot", "--pick"]),
+            Ok(ControlCli::Screenshot {
+                command: None,
+                pick: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["screenshot", "annotate", "clip.png", "--json"]),
+            Ok(ControlCli::Screenshot {
+                command: Some(ScreenshotCommand::Annotate { file, .. }),
+                pick: false,
+                ..
+            }) if file == std::path::Path::new("clip.png")
+        ));
+        assert!(parse(&["screenshot", "annotate"]).is_err());
+        assert!(parse(&["screenshot", "--pick", "annotate", "clip.png"]).is_err());
+
+        let dir = std::env::temp_dir().join(format!("hex-cli-annotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.png");
+        std::fs::write(&file, b"png").unwrap();
+        assert_eq!(
+            screenshot_annotate(&file).unwrap(),
+            ControlCommand::ScreenshotAnnotate { path: file.clone() }
+        );
+        let code = |result: Result<ControlCommand, ControlReply>| match result {
+            Err(ControlReply::Error { code, .. }) => code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            code(screenshot_annotate(&dir.join("missing.png"))),
+            "not-found"
+        );
+        assert_eq!(code(screenshot_annotate(&dir)), "invalid-value");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
