@@ -91,6 +91,13 @@ pub fn meeting_tags() -> bool {
     feature_on(Feature::MeetingTags)
 }
 
+/// Labs › Meeting details in Markdown: exports write the meeting's id,
+/// start, duration, participants, and attendees as YAML frontmatter (every
+/// OS; read as each export is written).
+pub fn meeting_export_details() -> bool {
+    feature_on(Feature::MeetingExportDetails)
+}
+
 /// Labs › Transcribe meetings again: a finished meeting's saved audio runs
 /// through the final pass again in a chosen language, keeping the old
 /// transcript (every OS; read as each run or restore starts and where the

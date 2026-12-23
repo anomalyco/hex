@@ -1178,6 +1178,19 @@
       "title": "Meeting tags"
     },
     {
+      "added": "2026-12-22",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-export-details",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add each meeting's id, start, length, and who was in it to the exported Markdown, so other tools can find meetings without reading every transcript",
+      "title": "Meeting details in Markdown"
+    },
+    {
       "added": "2026-12-08",
       "group": "output",
       "groupTitle": "Output",

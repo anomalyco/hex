@@ -47,6 +47,7 @@ mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
 mod meeting_exclude_dictation;
+mod meeting_export_details;
 mod meeting_import_cli;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
@@ -414,6 +415,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         airpods_stereo::TRANSLATIONS,
         meeting_events::TRANSLATIONS,
         meeting_tags::TRANSLATIONS,
+        meeting_export_details::TRANSLATIONS,
         meeting_retranscribe::TRANSLATIONS,
         rise_and_fall::TRANSLATIONS,
         voice_remote::TRANSLATIONS,

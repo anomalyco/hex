@@ -44,6 +44,7 @@ pub const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_shortcut", "meetings"),
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.meeting_tags", "meetings"),
+    ("labs.meeting_export_details", "meetings"),
     ("labs.meeting_retranscribe", "meetings"),
     ("labs.speaker_diarization", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),

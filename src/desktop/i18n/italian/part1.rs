@@ -225,6 +225,8 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Start or stop recording a meeting", "Avvia o interrompi la registrazione di una riunione"),
     ("Meeting tags", "Tag delle riunioni"),
     ("Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown", "Assegna alle registrazioni i tuoi tag, filtra l'elenco per tag e mantieni i tag nel Markdown esportato"),
+    ("Meeting details in Markdown", "Dettagli della riunione nel Markdown"),
+    ("Add each meeting's id, start, length, and who was in it to the exported Markdown, so other tools can find meetings without reading every transcript", "Aggiunge al Markdown esportato l'id, l'inizio, la durata e i partecipanti di ogni riunione, così altri strumenti trovano le riunioni senza leggere ogni trascrizione"),
     ("Tags", "Tag"),
     ("Add tag", "Aggiungi tag"),
     ("Edit tags", "Modifica tag"),
