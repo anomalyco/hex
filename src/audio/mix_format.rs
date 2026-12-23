@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use super::downmix::Downmix;
+
 const WAVE_FORMAT_PCM: u16 = 0x0001;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
@@ -104,8 +106,9 @@ impl MixFormat {
         self.sample_bytes().is_some()
     }
 
-    /// Averages each whole frame in `bytes` to one mono sample.
-    pub fn decode_mono(&self, bytes: &[u8]) -> Vec<f32> {
+    /// Mixes each whole frame in `bytes` to one mono sample through the
+    /// stream's `downmix`.
+    pub fn decode_mono(&self, bytes: &[u8], downmix: &mut Downmix) -> Vec<f32> {
         let Some(width) = self.sample_bytes() else {
             return Vec::new();
         };
@@ -129,10 +132,14 @@ impl MixFormat {
                 }
             }
         };
-        bytes
-            .chunks_exact(width * channels)
-            .map(|frame| frame.chunks_exact(width).map(decode).sum::<f32>() / channels as f32)
-            .collect()
+        if downmix.channels() != channels {
+            *downmix = Downmix::new(channels, self.sample_rate);
+        }
+        let block = width * channels;
+        downmix.mix(bytes.len() / block, |frame, channel| {
+            let at = frame * block + channel * width;
+            decode(&bytes[at..at + width])
+        })
     }
 }
 
@@ -160,6 +167,11 @@ impl fmt::Display for MixFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(format: &MixFormat, bytes: &[u8]) -> Vec<f32> {
+        let mut downmix = Downmix::new(usize::from(format.channels), format.sample_rate);
+        format.decode_mono(bytes, &mut downmix)
+    }
 
     /// The mix format the Intel Smart Sound microphone reported in #988.
     fn intel_smart_sound() -> Vec<u8> {
@@ -222,13 +234,14 @@ mod tests {
     }
 
     #[test]
-    fn averages_float_frames_to_mono() {
+    fn mixes_float_frames_to_mono() {
         let format = MixFormat::parse(&intel_smart_sound()).unwrap();
-        let bytes: Vec<u8> = [0.5_f32, 0.25, -1.0, 1.0]
+        // Both channels carry the same power, so the mix is their average.
+        let bytes: Vec<u8> = [0.5_f32, 0.25, 0.25, 0.5]
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect();
-        assert_eq!(format.decode_mono(&bytes), vec![0.375, 0.0]);
+        assert_eq!(decode(&format, &bytes), vec![0.375, 0.375]);
     }
 
     #[test]
@@ -247,13 +260,13 @@ mod tests {
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect();
-        assert_eq!(pcm(16, 1).decode_mono(&sixteen), vec![0.5, -1.0]);
+        assert_eq!(decode(&pcm(16, 1), &sixteen), vec![0.5, -1.0]);
         // 0x400000 is half of 24-bit full scale.
-        assert_eq!(pcm(24, 1).decode_mono(&[0x00, 0x00, 0x40]), vec![0.5]);
+        assert_eq!(decode(&pcm(24, 1), &[0x00, 0x00, 0x40]), vec![0.5]);
         let thirty_two = (i32::MIN / 2).to_le_bytes();
-        assert_eq!(pcm(32, 1).decode_mono(&thirty_two), vec![-0.5]);
+        assert_eq!(decode(&pcm(32, 1), &thirty_two), vec![-0.5]);
         // A partial trailing frame is dropped, not misread.
-        assert_eq!(pcm(16, 2).decode_mono(&sixteen[..3]), Vec::<f32>::new());
+        assert_eq!(decode(&pcm(16, 2), &sixteen[..3]), Vec::<f32>::new());
     }
 
     #[test]
@@ -261,6 +274,6 @@ mod tests {
         let mut format = MixFormat::parse(&intel_smart_sound()).unwrap();
         format.block_align = 6;
         assert!(!format.is_decodable());
-        assert!(format.decode_mono(&[0; 12]).is_empty());
+        assert!(decode(&format, &[0; 12]).is_empty());
     }
 }
