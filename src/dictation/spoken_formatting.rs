@@ -5,7 +5,9 @@
 //! línea", "abre comillas", …), and in Italian and "auto" dictations also
 //! Italian ("a capo", "nuovo paragrafo", "apri virgolette", …; #4059), and
 //! in Russian and "auto" dictations also Russian ("новая строка", "новый
-//! абзац", "открыть кавычки", …; #4190).
+//! абзац", "открыть кавычки", …; #4190), and in French and "auto"
+//! dictations also French ("à la ligne", "nouveau paragraphe", "point à la
+//! ligne", "ouvrez les guillemets", …; #4408), which give « and ».
 //! Matching ignores case and accents and needs word boundaries, so
 //! "newline" or "new liner" stay as they are. The commas, periods, and
 //! spaces a model puts around a command go with it.
@@ -13,23 +15,32 @@
 #[derive(Clone, Copy)]
 enum Command {
     Break(&'static str),
-    OpenQuote,
-    CloseQuote,
+    /// A full stop, unless a sentence mark is already there, then a line
+    /// break: French "point à la ligne".
+    StopBreak,
+    OpenQuote(&'static str),
+    CloseQuote(&'static str),
 }
+
+const OPEN_QUOTE: Command = Command::OpenQuote("\"");
+const CLOSE_QUOTE: Command = Command::CloseQuote("\"");
+/// French quotation marks, written plain like Hex on iOS writes them.
+const OPEN_GUILLEMET: Command = Command::OpenQuote("«");
+const CLOSE_GUILLEMET: Command = Command::CloseQuote("»");
 
 const COMMANDS: &[(&[&str], Command)] = &[
     (&["new", "paragraph"], Command::Break("\n\n")),
     (&["new", "line"], Command::Break("\n")),
     (&["line", "break"], Command::Break("\n")),
-    (&["open", "quote"], Command::OpenQuote),
-    (&["close", "quote"], Command::CloseQuote),
+    (&["open", "quote"], OPEN_QUOTE),
+    (&["close", "quote"], CLOSE_QUOTE),
     (&["nuevo", "parrafo"], Command::Break("\n\n")),
     (&["nueva", "linea"], Command::Break("\n")),
     (&["salto", "de", "linea"], Command::Break("\n")),
-    (&["abrir", "comillas"], Command::OpenQuote),
-    (&["abre", "comillas"], Command::OpenQuote),
-    (&["cerrar", "comillas"], Command::CloseQuote),
-    (&["cierra", "comillas"], Command::CloseQuote),
+    (&["abrir", "comillas"], OPEN_QUOTE),
+    (&["abre", "comillas"], OPEN_QUOTE),
+    (&["cerrar", "comillas"], CLOSE_QUOTE),
+    (&["cierra", "comillas"], CLOSE_QUOTE),
 ];
 
 /// The Italian phrases, read only in Italian and "auto" dictations. "a capo"
@@ -40,10 +51,10 @@ const ITALIAN: &[(&[&str], Command)] = &[
     (&["nuova", "linea"], Command::Break("\n")),
     (&["vai", "a", "capo"], Command::Break("\n")),
     (&["a", "capo"], Command::Break("\n")),
-    (&["apri", "virgolette"], Command::OpenQuote),
-    (&["aperte", "virgolette"], Command::OpenQuote),
-    (&["chiudi", "virgolette"], Command::CloseQuote),
-    (&["chiuse", "virgolette"], Command::CloseQuote),
+    (&["apri", "virgolette"], OPEN_QUOTE),
+    (&["aperte", "virgolette"], OPEN_QUOTE),
+    (&["chiudi", "virgolette"], CLOSE_QUOTE),
+    (&["chiuse", "virgolette"], CLOSE_QUOTE),
 ];
 
 /// The Russian phrases, read only in Russian and "auto" dictations. "ё" is
@@ -52,13 +63,55 @@ const RUSSIAN: &[(&[&str], Command)] = &[
     (&["новыи", "абзац"], Command::Break("\n\n")),
     (&["новая", "строка"], Command::Break("\n")),
     (&["перенос", "строки"], Command::Break("\n")),
-    (&["открыть", "кавычки"], Command::OpenQuote),
-    (&["открои", "кавычки"], Command::OpenQuote),
-    (&["открываю", "кавычки"], Command::OpenQuote),
-    (&["закрыть", "кавычки"], Command::CloseQuote),
-    (&["закрои", "кавычки"], Command::CloseQuote),
-    (&["закрываю", "кавычки"], Command::CloseQuote),
+    (&["открыть", "кавычки"], OPEN_QUOTE),
+    (&["открои", "кавычки"], OPEN_QUOTE),
+    (&["открываю", "кавычки"], OPEN_QUOTE),
+    (&["закрыть", "кавычки"], CLOSE_QUOTE),
+    (&["закрои", "кавычки"], CLOSE_QUOTE),
+    (&["закрываю", "кавычки"], CLOSE_QUOTE),
 ];
+
+/// The French phrases, read only in French and "auto" dictations. A noun
+/// phrase after a determiner ("une nouvelle ligne", "le nouveau paragraphe") or
+/// "pêche" ("la pêche à la ligne"), or before a number or "de" ("à la ligne
+/// 12", "nouvelle ligne de métro"), names a line and stays as it is.
+const FRENCH: &[(&[&str], Command)] = &[
+    (&["point", "a", "la", "ligne"], Command::StopBreak),
+    (&["nouveau", "paragraphe"], Command::Break("\n\n")),
+    (&["retour", "a", "la", "ligne"], Command::Break("\n")),
+    (&["saut", "de", "ligne"], Command::Break("\n")),
+    (&["nouvelle", "ligne"], Command::Break("\n")),
+    (&["a", "la", "ligne"], Command::Break("\n")),
+    (&["ouvrir", "les", "guillemets"], OPEN_GUILLEMET),
+    (&["ouvrez", "les", "guillemets"], OPEN_GUILLEMET),
+    (&["ouvre", "les", "guillemets"], OPEN_GUILLEMET),
+    (&["ouvrir", "guillemets"], OPEN_GUILLEMET),
+    (&["ouvrez", "guillemets"], OPEN_GUILLEMET),
+    (&["fermer", "les", "guillemets"], CLOSE_GUILLEMET),
+    (&["fermez", "les", "guillemets"], CLOSE_GUILLEMET),
+    (&["ferme", "les", "guillemets"], CLOSE_GUILLEMET),
+    (&["fermer", "guillemets"], CLOSE_GUILLEMET),
+    (&["fermez", "guillemets"], CLOSE_GUILLEMET),
+];
+
+/// French words that make the phrase after them a noun: "une nouvelle
+/// ligne", "le point-virgule".
+pub(super) const FRENCH_DETERMINERS: &[&str] = &[
+    "le", "la", "les", "l", "un", "une", "des", "du", "au", "aux", "ce", "cet", "cette", "ces",
+    "mon", "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "notre", "votre", "nos", "vos",
+    "leur", "leurs", "chaque", "quel", "quelle",
+];
+
+/// Words before "à la ligne" that make it part of something else: fishing
+/// ("la pêche à la ligne"), or a phrase a determiner made a noun ("un retour
+/// à la ligne").
+const FRENCH_NOT_A_BREAK: &[&str] = &[
+    "peche", "pecher", "pecheur", "pecheurs", "pecheuse", "retour", "point",
+];
+
+/// Words after a French phrase that make it name something: "nouvelle
+/// ligne de métro", "deux points d'écart".
+pub(super) const FRENCH_OF: &[&str] = &["de", "d", "du", "des"];
 
 /// Words after "a capo" that make it "at the head of" rather than a break.
 const HEAD_OF: &[&str] = &[
@@ -74,9 +127,9 @@ pub(super) fn reads(language: &str, code: &str) -> bool {
     language.is_empty() || language == "auto" || primary.eq_ignore_ascii_case(code)
 }
 
-/// `c` lowercased with Spanish and Italian accents dropped, and Russian "ё"
-/// and "й" read as "е" and "и", as the phrase lists are written: "Párrafo"
-/// reads as "parrafo" and "Новый" as "новыи".
+/// `c` lowercased with Spanish, Italian, and French accents dropped, "’"
+/// read as "'", and Russian "ё" and "й" read as "е" and "и", as the phrase
+/// lists are written: "Párrafo" reads as "parrafo" and "Новый" as "новыи".
 pub(super) fn fold(c: char) -> char {
     let mut lower = c.to_lowercase();
     let lower = match (lower.next(), lower.next()) {
@@ -84,11 +137,12 @@ pub(super) fn fold(c: char) -> char {
         _ => c,
     };
     match lower {
-        'á' | 'à' => 'a',
-        'é' | 'è' => 'e',
-        'í' | 'ì' => 'i',
-        'ó' | 'ò' => 'o',
-        'ú' | 'ù' | 'ü' => 'u',
+        'á' | 'à' | 'â' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' => 'u',
+        '’' => '\'',
         'ё' => 'е',
         'й' => 'и',
         other => other,
@@ -101,6 +155,7 @@ pub fn apply(transcript: &str, language: &str) -> String {
     let languages = Languages {
         italian: reads(language, "it"),
         russian: reads(language, "ru"),
+        french: reads(language, "fr"),
     };
     apply_commands(transcript, true, languages)
 }
@@ -111,6 +166,7 @@ pub fn apply(transcript: &str, language: &str) -> String {
 struct Languages {
     italian: bool,
     russian: bool,
+    french: bool,
 }
 
 /// Only an explicit, nonempty quote/end-quote pair; other commands stay literal.
@@ -141,7 +197,7 @@ fn apply_commands(transcript: &str, all_commands: bool, languages: Languages) ->
             } else {
                 end
             };
-            index = emit(&mut out, Command::CloseQuote, &chars, end);
+            index = emit(&mut out, CLOSE_QUOTE, &chars, end);
             continue;
         }
         if all_commands
@@ -157,7 +213,7 @@ fn apply_commands(transcript: &str, all_commands: bool, languages: Languages) ->
             && let Some(close) = unquote_after(&chars, end)
         {
             pending_unquote = Some(close);
-            index = emit(&mut out, Command::OpenQuote, &chars, end);
+            index = emit(&mut out, OPEN_QUOTE, &chars, end);
             continue;
         }
         out.push(chars[index]);
@@ -170,47 +226,141 @@ fn apply_commands(transcript: &str, all_commands: bool, languages: Languages) ->
 fn command_at(chars: &[char], start: usize, languages: Languages) -> Option<(Command, usize)> {
     let italian = if languages.italian { ITALIAN } else { &[] };
     let russian = if languages.russian { RUSSIAN } else { &[] };
-    COMMANDS
+    let found = COMMANDS
         .iter()
         .chain(italian)
         .chain(russian)
         .find_map(|(words, command)| {
-            let mut position = start;
-            for (number, word) in words.iter().enumerate() {
-                if number > 0 {
-                    let spaces = chars[position..]
-                        .iter()
-                        .take_while(|c| c.is_whitespace())
-                        .count();
-                    if spaces == 0 {
-                        return None;
-                    }
-                    position += spaces;
-                }
-                for expected in word.chars() {
-                    match chars.get(position) {
-                        Some(&c) if fold(c) == expected => position += 1,
-                        _ => return None,
-                    }
-                }
+            let end = words_at(chars, start, words)?;
+            let head_of = words.ends_with(&["a", "capo"]) && head_of_follows(chars, end);
+            (!head_of).then_some((*command, end))
+        });
+    if found.is_some() || !languages.french {
+        return found;
+    }
+    let before = word_before(chars, start);
+    let after_determiner = FRENCH_DETERMINERS.contains(&before.as_str());
+    FRENCH.iter().find_map(|(words, command)| {
+        let end = words_at(chars, start, words)?;
+        // Only the phrases that start with a noun or adjective can be one.
+        let noun = !matches!(words.first(), Some(&"a")) && !words.ends_with(&["guillemets"]);
+        if noun && after_determiner {
+            return None;
+        }
+        let part_of =
+            words.ends_with(&["a", "la", "ligne"]) && FRENCH_NOT_A_BREAK.contains(&before.as_str());
+        (!part_of && !names_a_line(chars, end)).then_some((*command, end))
+    })
+}
+
+/// Where `words`, starting at `start` and apart by whitespace, end as a
+/// whole phrase.
+pub(super) fn words_at(chars: &[char], start: usize, words: &[&str]) -> Option<usize> {
+    let mut position = start;
+    for (number, word) in words.iter().enumerate() {
+        if number > 0 {
+            let spaces = chars[position..]
+                .iter()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            if spaces == 0 {
+                return None;
             }
-            let word_end = chars
-                .get(position)
-                .is_none_or(|next| !next.is_alphanumeric());
-            let head_of = words.ends_with(&["a", "capo"]) && head_of_follows(chars, position);
-            (word_end && !head_of).then_some((*command, position))
-        })
+            position += spaces;
+        }
+        for expected in word.chars() {
+            match chars.get(position) {
+                Some(&c) if fold(c) == expected => position += 1,
+                _ => return None,
+            }
+        }
+    }
+    chars
+        .get(position)
+        .is_none_or(|next| !next.is_alphanumeric())
+        .then_some(position)
+}
+
+/// The folded word just before `start` on the same line: "peche" in "la
+/// pêche à la ligne", "l" in "l'arobase". Punctuation in between gives "".
+pub(super) fn word_before(chars: &[char], start: usize) -> String {
+    let mut end = start;
+    while end > 0 && (is_space(chars[end - 1]) || matches!(chars[end - 1], '\'' | '’')) {
+        end -= 1;
+    }
+    let mut begin = end;
+    while begin > 0 && chars[begin - 1].is_alphanumeric() {
+        begin -= 1;
+    }
+    chars[begin..end].iter().map(|&c| fold(c)).collect()
+}
+
+/// The folded word just after `from` on the same line.
+pub(super) fn word_after(chars: &[char], from: usize) -> String {
+    let start = skip(chars, from, &[]);
+    chars[start..]
+        .iter()
+        .take_while(|c| c.is_alphanumeric())
+        .map(|&c| fold(c))
+        .collect()
+}
+
+/// Words after a French line phrase that make it name a line: "à la ligne
+/// trois", "à la ligne suivante", "le paragraphe précédent".
+const FRENCH_LINE_NAMES: &[&str] = &[
+    "un",
+    "une",
+    "deux",
+    "trois",
+    "quatre",
+    "cinq",
+    "six",
+    "sept",
+    "huit",
+    "neuf",
+    "dix",
+    "onze",
+    "douze",
+    "treize",
+    "quatorze",
+    "quinze",
+    "seize",
+    "vingt",
+    "trente",
+    "quarante",
+    "cinquante",
+    "soixante",
+    "cent",
+    "mille",
+    "premier",
+    "premiere",
+    "dernier",
+    "derniere",
+    "suivant",
+    "suivante",
+    "precedent",
+    "precedente",
+];
+
+/// Whether the French phrase ending at `from` names a line: a number, an
+/// ordinal ("deuxième"), "suivante", "précédente", or "de" follows it.
+fn names_a_line(chars: &[char], from: usize) -> bool {
+    let word = word_after(chars, from);
+    names_something(chars, from)
+        || FRENCH_LINE_NAMES.contains(&word.as_str())
+        || word.ends_with("ieme")
+}
+
+/// Whether a number or "de", "du", "d'", … follows `from` on the same line,
+/// so the French phrase before it names something: "à la ligne 12".
+pub(super) fn names_something(chars: &[char], from: usize) -> bool {
+    let word = word_after(chars, from);
+    word.starts_with(|c: char| c.is_ascii_digit()) || FRENCH_OF.contains(&word.as_str())
 }
 
 /// Whether "di", "del", "dell'", … follows `from` on the same line.
 fn head_of_follows(chars: &[char], from: usize) -> bool {
-    let start = skip(chars, from, &[]);
-    let word: String = chars[start..]
-        .iter()
-        .take_while(|c| c.is_alphanumeric())
-        .map(|&c| fold(c))
-        .collect();
-    HEAD_OF.contains(&word.as_str())
+    HEAD_OF.contains(&word_after(chars, from).as_str())
 }
 
 /// Where the whole word `word` starting at `start` ends, if it is there.
@@ -318,21 +468,33 @@ fn emit(out: &mut String, command: Command, chars: &[char], end: usize) -> usize
             out.push_str(breaks);
             skip(chars, end, &[',', '.', ';', ':'])
         }
-        Command::OpenQuote => {
+        Command::StopBreak => {
+            trim_end(out, &[',', ';', ':']);
+            if out
+                .chars()
+                .next_back()
+                .is_some_and(|last| !matches!(last, '\n' | '.' | '?' | '!' | '…'))
+            {
+                out.push('.');
+            }
+            out.push('\n');
+            skip(chars, end, &[',', '.', ';', ':'])
+        }
+        Command::OpenQuote(mark) => {
             trim_end(out, &[]);
             if out
                 .chars()
                 .next_back()
-                .is_some_and(|last| !matches!(last, '\n' | '(' | '[' | '"'))
+                .is_some_and(|last| !matches!(last, '\n' | '(' | '[' | '"' | '«'))
             {
                 out.push(' ');
             }
-            out.push('"');
+            out.push_str(mark);
             skip(chars, end, &[',', '.', ':'])
         }
-        Command::CloseQuote => {
+        Command::CloseQuote(mark) => {
             trim_end(out, &[',']);
-            out.push('"');
+            out.push_str(mark);
             let next = skip(chars, end, &[]);
             if chars.get(next).is_some_and(|c| c.is_alphanumeric()) {
                 out.push(' ');
@@ -454,6 +616,59 @@ mod tests {
             assert_eq!(
                 super::apply("раз новая строка два", language),
                 "раз новая строка два"
+            );
+        }
+    }
+
+    #[test]
+    fn french_phrases_work_in_french_and_auto_dictations() {
+        for language in ["fr", "fr-FR", "auto", ""] {
+            let apply = |text| super::apply(text, language);
+            assert_eq!(
+                apply("Bonjour à tous, à la ligne, la réunion est à 15 h."),
+                "Bonjour à tous\nla réunion est à 15 h."
+            );
+            assert_eq!(apply("oui À LA LIGNE non"), "oui\nnon");
+            assert_eq!(apply("oui, nouvelle ligne, non"), "oui\nnon");
+            assert_eq!(apply("oui retour à la ligne non"), "oui\nnon");
+            assert_eq!(apply("oui saut de ligne non"), "oui\nnon");
+            assert_eq!(apply("Un. Nouveau paragraphe. Deux."), "Un.\n\nDeux.");
+            assert_eq!(apply("Bonjour point à la ligne Merci"), "Bonjour.\nMerci");
+            assert_eq!(apply("Bonjour. Point à la ligne. Merci"), "Bonjour.\nMerci");
+            assert_eq!(apply("Bonjour, point à la ligne, merci"), "Bonjour.\nmerci");
+            assert_eq!(
+                apply("il a dit ouvrez les guillemets oui fermez les guillemets et puis"),
+                "il a dit «oui» et puis"
+            );
+            assert_eq!(
+                apply("Ouvrir guillemets bonjour, fermer les guillemets."),
+                "«bonjour»."
+            );
+            assert_eq!(apply("Bonjour. New line. Merci"), "Bonjour.\nMerci");
+            for text in [
+                "la pêche à la ligne",
+                "regarde à la ligne 12",
+                "une nouvelle ligne de métro",
+                "le nouveau paragraphe est plus clair",
+                "on est à la ligne de départ",
+                "jusqu'à la ligne",
+                "un retour à la ligne",
+                "un point à la ligne",
+                "Entre à la ligne trois",
+                "regarde à la ligne douze",
+                "va à la ligne deuxième",
+                "regarde à la première ligne",
+                "Écrivez à la ligne suivante",
+                "revenez à la ligne précédente",
+                "lisez à la ligne dernière",
+            ] {
+                assert_eq!(apply(text), text, "{language}: {text}");
+            }
+        }
+        for language in ["en", "es", "it"] {
+            assert_eq!(
+                super::apply("oui à la ligne non", language),
+                "oui à la ligne non"
             );
         }
     }
