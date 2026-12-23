@@ -26,6 +26,7 @@ impl Feature {
                     | Self::AnnotateArrowSuggestions
                     | Self::ScreenshotAutoClose
                     | Self::ScreenshotCopyCloses
+                    | Self::RecordingShiftInk
                     | Self::UnifiedCapture
             )
     }
@@ -146,6 +147,7 @@ mod tests {
             Feature::AnnotateArrowSuggestions,
             Feature::ScreenshotAutoClose,
             Feature::ScreenshotCopyCloses,
+            Feature::RecordingShiftInk,
             Feature::UnifiedCapture,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());

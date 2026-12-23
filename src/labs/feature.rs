@@ -293,6 +293,7 @@ define_features! {
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
     ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     ScreenshotCopyCloses => labs(screenshot_copy_closes), "screenshot-copy-closes", Annotate, Everyone, MACOS, 20261222;
+    RecordingShiftInk => labs(recording_shift_ink), "recording-shift-ink", Annotate, Everyone, MACOS, 20261223;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
