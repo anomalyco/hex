@@ -159,7 +159,8 @@ fn movie_save_writes_directly_into_export_folder_without_private_temp() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .ends_with(".partial")
+            .ends_with(".partial.mp4"),
+        "the mux needs the partial to keep its .mp4 extension"
     );
     assert_ne!(written, export);
     assert!(!written.exists());
