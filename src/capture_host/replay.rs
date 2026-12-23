@@ -1165,7 +1165,8 @@ impl SealedReplay {
         };
 
         let engine_cfg = hex_engine_config();
-        let transcriber = ChosenTranscriber;
+        let transcriber =
+            ChosenTranscriber::default().with_annotate(true, Arc::new(AtomicBool::new(false)));
         let (dir, bundle, summary) = scrawl_capture::pipeline::finalize_capture_bundle_for_config(
             &self.bundle,
             target,

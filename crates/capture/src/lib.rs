@@ -6,6 +6,7 @@ pub use scrawl_router::{
 };
 
 pub mod agent_context;
+pub mod annotated_context;
 pub mod audio;
 pub mod autocrop;
 pub mod ax;

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { decodeCapabilities, decodeEndpoint, decodeEndpointValue, decodeTranscription } from "../src/protocol.js"
+import {
+  decodeCapabilities,
+  decodeDictationStart,
+  decodeEndpoint,
+  decodeEndpointValue,
+  decodeTranscription,
+} from "../src/protocol.js"
 
 const endpoint = {
   type: "ready",
@@ -34,6 +40,19 @@ describe("capabilities decoding", () => {
     expect(decodeCapabilities({ ...capabilities, [key]: true })).toEqual({ ...capabilities, [key]: true })
     expect(decodeCapabilities({ ...capabilities, [key]: false })).toEqual({ ...capabilities, [key]: false })
     expect(() => decodeCapabilities({ ...capabilities, [key]: 1 }))
+      .toThrowError(expect.objectContaining({ code: "invalid-response" }))
+  })
+})
+
+describe("dictation start decoding", () => {
+  const start = { id: 1, ownerToken: "x".repeat(32), sampleRate: 48_000 }
+
+  it("decodes an absent backend as an old host's local pin", () => {
+    expect(decodeDictationStart(start)).toEqual({ ...start, backend: "local" })
+  })
+
+  it("rejects a backend it does not know", () => {
+    expect(() => decodeDictationStart({ ...start, backend: "remote" }))
       .toThrowError(expect.objectContaining({ code: "invalid-response" }))
   })
 })

@@ -116,6 +116,23 @@ pub fn begin_capture(read_page: bool) -> PendingContext {
     PendingContext { application, url }
 }
 
+/// The focused application for choosing a capture's active mode vocabulary
+/// at the shortcut press, without the UIA browser-page read or any Words on
+/// screen reader. Windows has no Words on screen support, so screen terms stay
+/// empty.
+pub fn hotword_context() -> ContextSnapshot {
+    // SAFETY: a plain Win32 query; a null foreground window owns nothing.
+    let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let application = crate::windows::input::window_process_path(window).and_then(|path| {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())
+    });
+    ContextSnapshot {
+        application,
+        ..Default::default()
+    }
+}
+
 impl PendingContext {
     pub fn finish(self) -> ContextSnapshot {
         let browser_url = self
@@ -615,7 +632,7 @@ mod tests {
     }
 
     /// A capture that produced no JPEG is never `Captured`: each reason keeps
-    /// its own attachment status.
+    /// the attachment status the Console request refuses on.
     #[test]
     fn a_capture_failure_keeps_its_attachment_status() {
         use crate::dictation::attachment::ContextStatus;

@@ -22,8 +22,8 @@ Hex reads them at launch; a changed policy applies after Hex relaunches.
 | Key | Effect |
 | --- | --- |
 | `DisableMeetings` | No meeting detection, recording, transcription, or notes. Meetings recorded before stay readable with `hex meetings` and `hex mcp`. |
-| `DisableAnnotate` | Annotate (captures) is off. |
-| `DisableOpenCodeProcessing` | No OpenCode requests: mode rewrites, meeting notes and titles, and sending captures to OpenCode sessions. |
+| `DisableAnnotate` | Annotate (captures) is off; the remote Annotate route (`remote_transcription.use_for.annotate`) is also unavailable while Remote Dictation stays available for dictation. |
+| `DisableOpenCodeProcessing` | No OpenCode requests: mode rewrites, meeting notes and titles, Remote Dictation's OpenCode Console, local OpenCode, and Remote OpenCode backends (Custom API and local speech stay available), and sending captures to OpenCode sessions. |
 | `DisableTransforms` | No transforms at all, built in or from `hex.config.ts`; the config is never loaded. |
 | `RestrictTransformsToLoopback` | Transforms stay on, but `fetch` reaches only this computer and `node:child_process` (`exec`, `execFile`) is refused. Every host name, redirects included, must resolve to loopback addresses only (`127.0.0.0/8`, `::1`); the check runs on the resolved addresses Hex connects to, and the system proxy is bypassed. Use it with a local, authenticated model proxy. |
 | `DisableLabs` | Every Labs feature is off. |

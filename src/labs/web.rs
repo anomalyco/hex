@@ -79,10 +79,37 @@ fn catalog_json() -> String {
             })
         })
         .collect();
-    let mut json = serde_json::to_string_pretty(&serde_json::json!({ "labs": labs }))
-        .expect("the catalog serializes");
+    let mut value = serde_json::json!({ "labs": labs });
+    sort_keys(&mut value);
+    let mut json = serde_json::to_string_pretty(&value).expect("the catalog serializes");
     json.push('\n');
     json
+}
+
+/// Keep the catalog sorted at every level even with serde_json's
+/// `preserve_order` feature enabled elsewhere in the binary.
+fn sort_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> = map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            let mut sorted = serde_json::Map::new();
+            for (key, mut value) in entries {
+                sort_keys(&mut value);
+                sorted.insert(key, value);
+            }
+            *map = sorted;
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                sort_keys(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

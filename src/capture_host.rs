@@ -705,7 +705,7 @@ fn shared_engine(
     thread::Builder::new()
         .name("capture-events".into())
         .spawn(move || log_events(received))?;
-    let made = Arc::new(scrawl_engine(events, Arc::new(ChosenTranscriber)));
+    let made = Arc::new(scrawl_engine(events, ChosenTranscriber::arc()));
     *engine = Some(made.clone());
     Ok(made)
 }

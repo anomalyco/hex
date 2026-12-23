@@ -1451,6 +1451,15 @@ impl ModelSwap {
             }
         }
     }
+
+    /// Cancels any active load or in-place reload, drops a ready or waiting
+    /// model, and returns to the currently loaded model.
+    pub(crate) fn cancel(&mut self) {
+        if let SwapState::Loading { cancel, .. } = &self.state {
+            cancel.store(true, Ordering::Release);
+        }
+        self.state = SwapState::Idle;
+    }
 }
 
 /// A model change that failed to load; the listener still runs `kept`.

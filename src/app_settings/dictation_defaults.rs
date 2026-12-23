@@ -73,11 +73,13 @@ fn any_auto_reporting_language(settings: &AppSettings) -> bool {
 }
 
 pub(crate) fn apply_dictation_defaults(settings: &AppSettings) {
-    CLEAN_UP_MAY_RUN.store(clean_up_may_run(settings), Ordering::Release);
-    CLEAN_UP_WHAT_I_SAY.store(settings.clean_up_what_i_say, Ordering::Release);
+    let remote = crate::app_settings::remote_transcription_enabled(settings);
+    let clean_up = settings.clean_up_what_i_say && !remote;
+    CLEAN_UP_MAY_RUN.store(clean_up_may_run(settings) && !remote, Ordering::Release);
+    CLEAN_UP_WHAT_I_SAY.store(clean_up, Ordering::Release);
     SCREEN_VOCABULARY.store(settings.screen_vocabulary, Ordering::Release);
     LEARN_FROM_CORRECTIONS.store(settings.learn_from_corrections, Ordering::Release);
-    crate::dictation::cleanup::reconcile(settings.clean_up_what_i_say);
+    crate::dictation::cleanup::reconcile(clean_up);
 }
 
 pub fn clean_up_what_i_say() -> bool {
@@ -123,6 +125,17 @@ mod tests {
         settings.transcription.language = "zh".into();
         apply_dictation_defaults(&settings);
         assert!(!crate::app_settings::clean_up_may_run_now());
+
+        // Remote dictation turns local cleanup off while it is active.
+        settings.transcription.language = "en".into();
+        settings.labs.remote_dictation = true;
+        settings.remote_transcription.use_for.dictation = true;
+        apply_dictation_defaults(&settings);
+        assert!(!clean_up_what_i_say());
+        assert!(!crate::app_settings::clean_up_may_run_now());
+        settings.labs.remote_dictation = false;
+        apply_dictation_defaults(&settings);
+        assert!(clean_up_what_i_say());
     }
 
     /// The cleanup model is prepared for Auto only when the Auto choice's

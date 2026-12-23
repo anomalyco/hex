@@ -60,6 +60,7 @@ pub(super) fn programmatic_microphone_lost(
         source: active.source,
         lease_deadline: active.lease_deadline,
         clip,
+        remote: active.remote,
     });
     if let Some(previous) = previous {
         tracing::warn!(

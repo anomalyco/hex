@@ -91,6 +91,9 @@ pub(crate) fn stage(
     text: &str,
     dictation: &Dictation<'_>,
 ) -> (String, Option<ProcessingObservation>) {
+    if crate::app_settings::runtime_enabled() {
+        return (text.to_owned(), None);
+    }
     if !wanted(enabled, text, dictation) {
         return (text.to_owned(), skipped_on_detect(enabled, text, dictation));
     }
@@ -151,6 +154,10 @@ fn skipped_on_detect(
 /// worker thread behind the person talking.
 pub(crate) fn prepare() {
     #[cfg(not(test))]
+    if crate::app_settings::runtime_enabled() {
+        return;
+    }
+    #[cfg(not(test))]
     if crate::app_settings::clean_up_what_i_say() && crate::app_settings::clean_up_may_run_now() {
         super::v2::warm();
     }
@@ -159,6 +166,9 @@ pub(crate) fn prepare() {
 /// Whether the loaded cleanup tagger will run and punctuate a dictation with
 /// `processes` (not raw paste or service) in `language`.
 pub(crate) fn will_punctuate(processes: bool, language: &str) -> bool {
+    if crate::app_settings::runtime_enabled() {
+        return false;
+    }
     will_punctuate_when(
         processes,
         crate::app_settings::clean_up_what_i_say(),
@@ -184,7 +194,7 @@ fn will_punctuate_when(
 
 /// Turning Clean up what I say off frees its loaded model.
 pub(crate) fn reconcile(enabled: bool) {
-    if !enabled {
+    if !enabled || crate::app_settings::runtime_enabled() {
         super::v2::release();
     }
 }

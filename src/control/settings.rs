@@ -18,10 +18,12 @@ mod hotkeys;
 mod outputs;
 mod registry;
 mod tones;
+mod unknown;
 
 use hotkeys::check_shortcut;
 pub use hotkeys::{format_hotkey, parse_hotkey};
 use registry::{CAPTURE_KEYS, KEYS, Key, Kind, RETIRED, SCREENSHOT_KEYS};
+use unknown::unknown;
 
 /// One setting as `hex settings get` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -66,6 +68,20 @@ fn managed(name: &str, lock: crate::policy::Lock) -> ControlError {
     )
 }
 
+/// The managed lock refusing this speech source, if any: Remote dictation
+/// lives in Labs, and Console and both OpenCode backends need OpenCode
+/// processing too. Custom API stays choosable under DisableOpenCodeProcessing.
+fn remote_backend_locked(
+    backend: crate::app_settings::RemoteTranscriptionBackend,
+    policy: crate::policy::Policy,
+) -> Option<crate::policy::Lock> {
+    if let Some(lock) = policy.labs_lock(crate::labs::Feature::RemoteDictation) {
+        return Some(lock);
+    }
+    (!crate::app_settings::backend_allowed_under(backend, policy))
+        .then_some(crate::policy::Lock::OpenCodeProcessing)
+}
+
 /// Every key, in registry order.
 fn keys() -> impl Iterator<Item = &'static Key> {
     KEYS.iter().chain(CAPTURE_KEYS).chain(SCREENSHOT_KEYS)
@@ -73,7 +89,14 @@ fn keys() -> impl Iterator<Item = &'static Key> {
 
 /// Settings `hex settings` never shows: Hex's own bookkeeping.
 #[cfg(test)]
-const INTERNAL: &[&str] = &["migrations", "mouse_shortcut_notice", "labs.groups"];
+const INTERNAL: &[&str] = &[
+    "migrations",
+    "mouse_shortcut_notice",
+    "labs.groups",
+    "remote_transcription.console.image_input",
+    "remote_transcription.opencode.image_input",
+    "remote_transcription.opencode_remote.image_input",
+];
 
 /// Settings another `hex` command edits instead (`hex vocabulary`).
 #[cfg(test)]
@@ -154,76 +177,6 @@ pub fn get(settings: &AppSettings, name: &str) -> Result<Vec<SettingValue>, Cont
         return Err(unknown(name));
     }
     Ok(found)
-}
-
-fn unknown(name: &str) -> ControlError {
-    if name == "labs.settings_search" {
-        return ControlError::new(
-            "unknown-setting",
-            "Settings search no longer needs a lab. Use Cmd+K (Ctrl+K off macOS) in the Hex window.",
-        );
-    }
-    if name == "labs.transcript_edits" {
-        return ControlError::new(
-            "unknown-setting",
-            "Select lines on finished meeting transcripts no longer needs a lab.",
-        );
-    }
-    if name == "labs.meeting_import" {
-        return ControlError::new(
-            "unknown-setting",
-            "Import audio… in Meetings on macOS no longer needs a lab.",
-        );
-    }
-    if name == "labs.failure_notices" {
-        return ControlError::new(
-            "unknown-setting",
-            "Failure notices are always on now: a failed dictation says why beside the HUD.",
-        );
-    }
-    if name == "labs.confirm_long_cancels" {
-        return ControlError::new(
-            "unknown-setting",
-            "Confirm long cancels is always on now: after 5 seconds, cancelling a dictation takes two presses.",
-        );
-    }
-    if name == "labs.meeting_indicator_display" {
-        return ControlError::new(
-            "unknown-setting",
-            "Indicator on any display no longer needs a lab: a meeting capsule can be thrown to any display on macOS and Windows.",
-        );
-    }
-    if name == "labs.calendar_bulk_select" {
-        return ControlError::new(
-            "unknown-setting",
-            "Select all no longer needs a lab: it is in the Calendars menu in Meetings settings on macOS.",
-        );
-    }
-    if name == "labs.paste_last_picker" {
-        return ControlError::new(
-            "unknown-setting",
-            "The Paste Last picker is always on now on macOS: tap Paste Last for the newest item, or hold it to pick another.",
-        );
-    }
-    if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
-        return ControlError::new(
-            "unknown-setting",
-            format!("`{name}` was replaced: use `hex settings set {replacement}`"),
-        );
-    }
-    let near = keys()
-        .map(|key| key.key)
-        .find(|key| {
-            key.ends_with(name)
-                || name.ends_with(key)
-                || key.replace('_', "") == name.replace(['_', '-'], "")
-        })
-        .map(|key| format!(" Did you mean `{key}`?"))
-        .unwrap_or_default();
-    ControlError::new(
-        "unknown-setting",
-        format!("unknown setting `{name}`.{near} Run `hex settings list` for every key."),
-    )
 }
 
 fn value_of(key: &Key, json: &Value) -> SettingValue {
@@ -331,6 +284,16 @@ pub fn apply(
                     .locks(crate::policy::Lock::OpenCodeProcessing) =>
         {
             return Err(managed(name, crate::policy::Lock::OpenCodeProcessing));
+        }
+        // Remote dictation lives in Labs; Console and local OpenCode also need
+        // OpenCode processing, while Custom API stays choosable under that lock.
+        "remote_transcription.backend" => {
+            if let Some(lock) = remote_backend_locked(
+                candidate.remote_transcription.backend,
+                crate::policy::Policy::current(),
+            ) {
+                return Err(managed(name, lock));
+            }
         }
         "double_tap_lock" if !candidate.double_tap_lock => candidate.double_tap_only = false,
         "double_tap_only" if candidate.double_tap_only => {
@@ -749,6 +712,53 @@ mod tests {
             Some("managed")
         );
         assert!(unavailable_under("labs.live_text", Policy::default()).is_none());
+    }
+
+    #[test]
+    fn remote_use_for_keys_are_editable_and_round_trip() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            get(&settings, "remote_transcription.use_for.dictation").unwrap()[0].value,
+            Value::Bool(false)
+        );
+        assert_eq!(
+            get(&settings, "remote_transcription.use_for.annotate").unwrap()[0].value,
+            Value::Bool(false)
+        );
+        let change = apply(
+            &settings,
+            "remote_transcription.use_for.dictation",
+            "true",
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.remote_transcription.use_for.dictation);
+        assert!(!change.settings.remote_transcription.use_for.annotate);
+        let change = apply(
+            &change.settings,
+            "remote_transcription.use_for.annotate",
+            "true",
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.remote_transcription.use_for.annotate);
+        let change = apply(
+            &change.settings,
+            "remote_transcription.backend",
+            "opencode_remote",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.remote_transcription.backend,
+            crate::app_settings::RemoteTranscriptionBackend::OpencodeRemote
+        );
+        assert_eq!(
+            apply(&settings, "remote_transcription.backend", "local", &rules())
+                .unwrap_err()
+                .code,
+            "invalid-value"
+        );
     }
 
     #[test]
@@ -1988,6 +1998,8 @@ mod tests {
         let retention = get(&settings, "history_retention").unwrap();
         assert_eq!(retention[0].value, Value::String("week".into()));
         assert_eq!(retention[0].choices.len(), 5);
+        let variant = get(&settings, "remote_transcription.console.variant").unwrap();
+        assert_eq!(variant[0].value, Value::String(String::new()));
     }
 
     #[test]

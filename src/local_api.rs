@@ -26,6 +26,7 @@ mod streams;
 mod text_processing;
 pub(crate) mod timestamps;
 mod transcriptions;
+mod validation;
 
 #[cfg(target_os = "macos")]
 pub use developer::accessibility_probe;
@@ -42,6 +43,7 @@ use model_prepare::*;
 pub use processing::Processing;
 pub use timestamps::Timestamps;
 use transcriptions::transcribe_audio;
+use validation::{constant_time_eq, loopback_host};
 const API_VERSION: &str = "2";
 const LIVE_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 /// The longest the accept loop sleeps without a connection on Unix. Shutdown
@@ -66,6 +68,9 @@ const MAX_PATH_BYTES: usize = 2 * 1024;
 pub(crate) const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEVELOPER_CONTROL_BYTES: usize = 16 * 1024;
 const DEVELOPER_CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a control command with no deadline wakes to notice shutdown. It
+/// never ends the command.
+const CONTROL_POLL: Duration = Duration::from_millis(100);
 const MAX_CONTROL_BYTES: usize = 64 * 1024;
 const MAX_DICTATION_SOURCE_BYTES: usize = 128;
 
@@ -127,13 +132,14 @@ struct HttpContext {
 }
 
 /// What an admitted long-lived response (server-sent events, audio, model
-/// preparation) does with its connection.
+/// preparation, an unbounded Console finish, or a printing stop) does with its
+/// connection.
 type Streaming = Box<dyn FnOnce(&mut TcpStream, &HttpContext) + Send>;
 
-/// Runs an admitted long-lived response on its own thread, so open streams
-/// never hold the [`HTTP_WORKERS`] that answer short requests such as
-/// `/health`, `/heartbeat` and `/finish`. Whether the thread started; when
-/// it did not, the connection closes unanswered.
+/// Runs an admitted long-lived response on its own thread, so open streams and
+/// unbounded waits never hold the [`HTTP_WORKERS`] that answer short requests
+/// such as `/health` and `/heartbeat`. Whether the thread started; when it
+/// did not, the connection closes unanswered.
 fn spawn_streaming(
     context: &Arc<HttpContext>,
     mut stream: TcpStream,
@@ -892,15 +898,14 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                 content_length,
                 body_prefix,
             } => {
-                let response = control(
+                if let Some(streaming) = control(
                     &mut stream,
                     content_length,
                     body_prefix,
                     context.control.as_ref(),
                     &context.shutdown,
-                );
-                if let Err(error) = write_response(&mut stream, response) {
-                    tracing::debug!(%error, "control client disconnected");
+                ) {
+                    spawn_streaming(&context, stream, streaming);
                 }
             }
             RequestAction::DictationStart {
@@ -940,44 +945,6 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
         }
     }
 }
-
-/// A `Host` this machine's loopback API answers to: `127.0.0.1`, `localhost`, or `[::1]`,
-/// with any port.
-fn loopback_host(host: &str) -> bool {
-    let host = host.trim();
-    let valid_port = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
-    let name = match host.strip_prefix('[') {
-        Some(rest) => match rest.split_once(']') {
-            Some((name, "")) => name,
-            Some((name, after)) => match after.strip_prefix(':') {
-                Some(port) if valid_port(port) => name,
-                _ => return false,
-            },
-            None => return false,
-        },
-        None => match host.rsplit_once(':') {
-            Some((name, port)) if valid_port(port) => name,
-            Some(_) => return false,
-            None => host,
-        },
-    };
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
-}
-
-/// Compares two bearers without returning early on the first different byte.
-fn constant_time_eq(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
-}
-
 fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction {
     let path = request.path.split('?').next().unwrap_or("/");
     // A browser's DNS-rebinding host (`evil.example` resolving to 127.0.0.1) is refused
@@ -1218,17 +1185,25 @@ fn dictation_path(path: &str) -> Option<(u64, &str)> {
     (parts.next().is_none()).then_some((id, action))
 }
 
-/// Hands one `hex` control request to the app and waits for its reply.
-/// Refusals travel as a 200 `ControlReply::Error`; an HTTP error means the
-/// request never reached the app.
+/// Hands one `hex` control request to the app and answers it. Refusals travel
+/// as a 200 `ControlReply::Error`; an HTTP error means the request never
+/// reached the app. A printing stop has no deadline, so it is answered on its
+/// own admitted thread instead of holding an HTTP worker.
 fn control(
     stream: &mut TcpStream,
     content_length: usize,
     mut body: Vec<u8>,
     controls: Option<&SyncSender<crate::control::ControlCall>>,
     shutdown: &AtomicBool,
-) -> HttpResponse {
+) -> Option<Streaming> {
     use crate::control::{ControlCall, ControlReply, ControlRequest, ControlResponse};
+
+    let respond = |stream: &mut TcpStream, response: HttpResponse| -> Option<Streaming> {
+        if let Err(error) = write_response(stream, response) {
+            tracing::debug!(%error, "control client disconnected");
+        }
+        None
+    };
 
     if let Err(error) = read_body_bounded(
         stream,
@@ -1238,7 +1213,7 @@ fn control(
         MAX_CONTROL_BYTES,
         DEVELOPER_CONTROL_TIMEOUT,
     ) {
-        return body_read_response(error);
+        return respond(stream, body_read_response(error));
     }
     let request = match serde_json::from_slice::<ControlRequest>(&body) {
         Ok(request) => request,
@@ -1249,30 +1224,85 @@ fn control(
         {
             Some(version) if version != u64::from(crate::control::CONTROL_VERSION) => {
                 let error = crate::control::version_mismatch(version);
-                return HttpResponse::json(200, &ControlResponse::from(ControlReply::from(error)));
+                let response =
+                    HttpResponse::json(200, &ControlResponse::from(ControlReply::from(error)));
+                return respond(stream, response);
             }
-            _ => return HttpResponse::code(400, "invalid-control-command"),
+            _ => return respond(stream, HttpResponse::code(400, "invalid-control-command")),
         },
     };
     if let Err(error) = crate::control::check_version(&request) {
-        return HttpResponse::json(200, &ControlResponse::from(ControlReply::from(error)));
+        let response = HttpResponse::json(200, &ControlResponse::from(ControlReply::from(error)));
+        return respond(stream, response);
     }
     let Some(controls) = controls else {
-        return HttpResponse::code(404, "control-unavailable");
+        return respond(stream, HttpResponse::code(404, "control-unavailable"));
     };
     let deadline = request.command.deadline();
     let (reply, response) = mpsc::sync_channel(1);
-    match controls.try_send(ControlCall { request, reply }) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_)) => return HttpResponse::code(503, "control-busy"),
-        Err(TrySendError::Disconnected(_)) => {
-            return HttpResponse::code(503, "control-unavailable");
+    match deadline {
+        Some(deadline) => {
+            match controls.try_send(ControlCall { request, reply }) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    return respond(stream, HttpResponse::code(503, "control-busy"));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    return respond(stream, HttpResponse::code(503, "control-unavailable"));
+                }
+            }
+            respond(
+                stream,
+                match response.recv_timeout(deadline) {
+                    Ok(reply) => HttpResponse::json(200, &reply),
+                    Err(RecvTimeoutError::Timeout) => HttpResponse::code(504, "control-timeout"),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        HttpResponse::code(503, "control-unavailable")
+                    }
+                },
+            )
         }
-    }
-    match response.recv_timeout(deadline) {
-        Ok(reply) => HttpResponse::json(200, &reply),
-        Err(RecvTimeoutError::Timeout) => HttpResponse::code(504, "control-timeout"),
-        Err(RecvTimeoutError::Disconnected) => HttpResponse::code(503, "control-unavailable"),
+        // A printing stop waits for its transcript. Only shutdown ends it
+        // early; the poll never fails the command. Its own thread keeps the
+        // shared workers answering /health and /heartbeat. Dispatch happens
+        // there too, so a thread-spawn failure cannot run the stop with no
+        // response.
+        None => {
+            let controls = (*controls).clone();
+            Some(Box::new(
+                move |stream: &mut TcpStream, context: &HttpContext| {
+                    let write = |stream: &mut TcpStream, response: HttpResponse| {
+                        if let Err(error) = write_response(stream, response) {
+                            tracing::debug!(%error, "control client disconnected");
+                        }
+                    };
+                    match controls.try_send(ControlCall { request, reply }) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            write(stream, HttpResponse::code(503, "control-busy"));
+                            return;
+                        }
+                        Err(TrySendError::Disconnected(_)) => {
+                            write(stream, HttpResponse::code(503, "control-unavailable"));
+                            return;
+                        }
+                    }
+                    let response = loop {
+                        if context.shutdown.load(Ordering::Acquire) {
+                            break HttpResponse::code(503, "shutting-down");
+                        }
+                        match response.recv_timeout(CONTROL_POLL) {
+                            Ok(reply) => break HttpResponse::json(200, &reply),
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => {
+                                break HttpResponse::code(503, "control-unavailable");
+                            }
+                        }
+                    };
+                    write(stream, response);
+                },
+            ))
+        }
     }
 }
 
@@ -1792,6 +1822,7 @@ mod tests {
                 .send(Ok(crate::dictation::service::ProgrammaticDictationStart {
                     id: 7,
                     sample_rate: 48_000,
+                    backend: crate::dictation::service::PinnedBackend::Console,
                 }))
                 .unwrap();
             levels
@@ -1864,6 +1895,7 @@ mod tests {
         let started = serde_json::from_str::<serde_json::Value>(response_body(&start)).unwrap();
         assert_eq!(started["id"], 7);
         assert_eq!(started["sampleRate"], 48_000);
+        assert_eq!(started["backend"], "console");
         let owner_token = started["ownerToken"].as_str().unwrap().to_owned();
         assert!(owner_token.starts_with("hex_"));
 
@@ -2415,6 +2447,7 @@ mod tests {
                             .send(Ok(crate::dictation::service::ProgrammaticDictationStart {
                                 id: next_id,
                                 sample_rate: 16_000,
+                                backend: crate::dictation::service::PinnedBackend::Local,
                             }))
                             .unwrap();
                         levels
@@ -2556,6 +2589,102 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// Four Console finishes for one capture have no deadline. They must wait
+    /// on their own admitted threads, not on the four shared HTTP workers, so
+    /// a short request still answers while every finish is pending.
+    #[test]
+    fn unbounded_console_finishes_do_not_hold_the_http_workers() {
+        let directory = temp_directory();
+        let events = EventLog::create(&directory.join("events.ndjson")).unwrap();
+        let (sender, controls) = mpsc::sync_channel(8);
+        let mut api = start_unpublished(
+            events,
+            LocalApiOptions {
+                dictation_control: Some(sender),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = api.document.port;
+        let token = api.document.token.clone();
+
+        let (finish_seen, finishes_pending) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let controller = thread::spawn(move || {
+            let DictationControl::Start { reply, .. } = next_dictation_control(&controls) else {
+                panic!("expected a dictation start");
+            };
+            reply
+                .send(Ok(crate::dictation::service::ProgrammaticDictationStart {
+                    id: 7,
+                    sample_rate: 16_000,
+                    backend: crate::dictation::service::PinnedBackend::Console,
+                }))
+                .unwrap();
+            let mut held = Vec::new();
+            for _ in 0..4 {
+                let DictationControl::Finish { reply, .. } = next_dictation_control(&controls)
+                else {
+                    panic!("expected a dictation finish");
+                };
+                held.push(reply);
+                finish_seen.send(()).unwrap();
+            }
+            released.recv().unwrap();
+            for reply in held {
+                reply
+                    .send(Ok(crate::dictation::service::ProgrammaticDictationResult {
+                        transcript: "words".into(),
+                        duration_ms: 1,
+                    }))
+                    .unwrap();
+            }
+        });
+
+        let body = r#"{"source":"test"}"#;
+        let start = raw_request(
+            port,
+            &format!(
+                "POST /dictations HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(start.starts_with("HTTP/1.1 201"), "{start}");
+        let started = serde_json::from_str::<serde_json::Value>(response_body(&start)).unwrap();
+        assert_eq!(started["backend"], "console");
+        let owner_token = started["ownerToken"].as_str().unwrap().to_owned();
+
+        let mut finishers = Vec::new();
+        for _ in 0..4 {
+            let (token, owner_token) = (token.clone(), owner_token.clone());
+            finishers.push(thread::spawn(move || {
+                request_with_dictation_token_waiting(
+                    port,
+                    &token,
+                    &owner_token,
+                    "POST",
+                    "/dictations/7/finish",
+                )
+            }));
+        }
+        for _ in 0..4 {
+            finishes_pending.recv_timeout(TEST_WAIT).unwrap();
+        }
+
+        // Every finish is waiting; the shared workers still answer /health.
+        let health = request(port, Some(&token), "/health");
+        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+
+        release.send(()).unwrap();
+        for finisher in finishers {
+            let finish = finisher.join().unwrap();
+            assert!(finish.starts_with("HTTP/1.1 200"), "{finish}");
+        }
+        controller.join().unwrap();
+        api.shutdown();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     fn start_published(discovery_path: PathBuf, events: EventLog) -> Result<LocalApi> {
         LocalApi::start_bound(
             Some(discovery_path),
@@ -2647,6 +2776,30 @@ mod tests {
                 "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Dictation-Token: {owner_token}\r\nConnection: close\r\n\r\n"
             ),
         )
+    }
+
+    /// Like `request_with_dictation_token`, but waits [`TEST_WAIT`] for a
+    /// response that may be held behind a no-deadline route.
+    fn request_with_dictation_token_waiting(
+        port: u16,
+        token: &str,
+        owner_token: &str,
+        method: &str,
+        path: &str,
+    ) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+        stream
+            .write_all(
+                format!(
+                    "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Dictation-Token: {owner_token}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        String::from_utf8(response).unwrap()
     }
 
     fn request_bytes(port: u16, token: &str, owner_token: &str, path: &str) -> Vec<u8> {

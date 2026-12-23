@@ -439,7 +439,8 @@ impl AppSettings {
         if let Some(original) = original.as_deref() {
             let mut original: Value = serde_json::from_slice(original)?;
             let known = json(&decode_value(&mut original).0)?;
-            // These are understood migration inputs, not unknown settings.
+            // These are understood migration inputs or retired keys, not
+            // unknown settings.
             for (parent, keys) in [
                 ("", &["text_replacements"][..]),
                 ("/transcription", &["recognition_hints"][..]),
@@ -475,6 +476,7 @@ impl AppSettings {
             }
             keep_unknown(&mut value, &original, &known);
         }
+        sort_keys(&mut value);
         let bytes = serde_json::to_vec_pretty(&value)?;
         crate::durable::write(path, &bytes)?;
         Ok(())
@@ -500,6 +502,32 @@ impl AppSettings {
 
 fn json(settings: &AppSettings) -> Result<Value> {
     Ok(serde_json::from_slice(&serde_json::to_vec(settings)?)?)
+}
+
+/// `serde_json`'s `preserve_order` feature keeps struct field order in `Value`;
+/// settings.json stays sorted at every level regardless.
+fn sort_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            let mut sorted = serde_json::Map::new();
+            for (key, mut value) in entries {
+                sort_keys(&mut value);
+                sorted.insert(key, value);
+            }
+            *map = sorted;
+        }
+        Value::Array(values) => {
+            for value in values {
+                sort_keys(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Retain fields this build doesn't understand, including nested fields.

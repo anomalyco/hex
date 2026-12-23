@@ -27,6 +27,7 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod remote_transcription;
 mod screenshot_exports;
 mod screenshots;
 #[cfg(target_os = "linux")]
@@ -53,6 +54,8 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
+pub(crate) use remote_transcription::valid_http_base_url;
+pub use remote_transcription::*;
 pub use screenshot_exports::*;
 pub use slots::{HotkeySlot, ShortcutRefusal, ShortcutValidationError, validate_shortcut};
 pub use typing_speed::{
@@ -378,6 +381,8 @@ pub struct AppSettings {
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
+    /// General's Local/OpenCode Console card, Console model, and context choices.
+    pub remote_transcription: RemoteTranscriptionSettings,
     pub keyboard_model_switching: KeyboardModelSwitching,
     pub dictation_processing: DictationProcessingSettings,
     /// Retired Voice Action settings, kept untouched in `settings.json`.
@@ -476,12 +481,10 @@ const MIGRATIONS: &[&str] = &[
     screenshots::SCREEN_RECORDING_LAB_MIGRATION,
     labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
 ];
-/// Scrawl's settings were read into `capture` once. Left out of
-/// `MIGRATIONS` so new settings import them too.
+/// Scrawl's settings were read into `capture` once; left out of `MIGRATIONS` so new settings import them too.
 #[cfg(hex_capture)]
 const SCRAWL_IMPORT_MIGRATION: &str = "scrawl-capture-settings";
-/// Scrawl's router settings were read into `capture.routing` once: its own
-/// migration, as it came after the first import.
+/// Scrawl's router settings were read into `capture.routing` once: its own migration, as it came after the first import.
 #[cfg(hex_capture)]
 const SCRAWL_ROUTING_IMPORT_MIGRATION: &str = "scrawl-routing-settings";
 /// Meeting retention first saved `forever` as its default; that default is
@@ -544,6 +547,7 @@ impl Default for AppSettings {
             learn_from_corrections: dictation_defaults::default_learn_from_corrections(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
+            remote_transcription: RemoteTranscriptionSettings::default(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
             dictation_processing: DictationProcessingSettings::default(),
             retired_voice_action: None,
@@ -901,6 +905,7 @@ impl AppSettings {
         crate::labs::apply(&self.labs);
         #[cfg(target_os = "macos")]
         crate::translate::configure(self);
+        remote_transcription::apply_runtime(self);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
         {
@@ -1322,17 +1327,8 @@ pub fn pause_browser_media() -> bool {
     PAUSE_BROWSER_MEDIA.load(Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MicrophonePolicy {
-    pub release_while_idle: bool,
-}
-
-pub fn microphone_policy() -> MicrophonePolicy {
-    let policy = MICROPHONE_POLICY.load(Ordering::Acquire);
-    MicrophonePolicy {
-        release_while_idle: policy != 0,
-    }
-}
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use microphone_key::microphone_policy;
 
 /// Where the recording HUD appears, as last saved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

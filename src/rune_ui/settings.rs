@@ -627,8 +627,18 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
         }) => trigger.clone(),
         _ => ui.settings.dictation_hotkey.keycaps().join("+"),
     };
-    let no_model = super::general::missing_model(ui).is_some();
+    let remote = crate::app_settings::remote_transcription_enabled(&ui.settings);
+    let readiness = remote.then(|| super::picker::remote::readiness(ui));
+    let no_model = match &readiness {
+        Some(readiness) => !readiness.is_ready(),
+        None => super::general::missing_model(ui).is_some(),
+    };
+    let remote_hint = readiness
+        .as_ref()
+        .filter(|readiness| !readiness.is_ready())
+        .map(|readiness| tr(readiness.summary()).to_owned());
     let hint = match (running, ui.settings.shortcut_mode) {
+        _ if remote_hint.is_some() => remote_hint.unwrap_or_default(),
         _ if no_model => tr("Hex can't dictate until a speech model is installed").to_string(),
         _ if !ui.records_shortcuts() => {
             tr("Ready anywhere · Use your desktop's shortcuts to dictate").to_string()

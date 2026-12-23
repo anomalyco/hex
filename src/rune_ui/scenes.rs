@@ -14,6 +14,9 @@ use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
 use lab_fixtures::{settings_current, settings_ready, settings_window};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
+mod calls_scene;
+use calls_scene::{CALLS_NOW_MS, calls_fixture};
+
 /// A named starting state for `--scene`.
 pub(super) type Scene = (&'static str, fn(&mut Ui));
 
@@ -1150,6 +1153,36 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-capture", |ui| capture_fixture(ui, false)),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-capture-expanded", |ui| capture_fixture(ui, true)),
+    ("mac-picker-console", |ui| {
+        *ui = mac_fixture();
+        picker::remote::fixture(ui);
+        ui.open_modal(Modal::RemoteDictation);
+    }),
+    ("mac-picker-console-device", |ui| {
+        *ui = mac_fixture();
+        picker::remote::fixture_device(ui);
+        ui.open_modal(Modal::RemoteDictation);
+    }),
+    ("mac-general-console", |ui| {
+        *ui = mac_fixture();
+        picker::remote::fixture(ui);
+    }),
+    ("linux-picker-console", |ui| {
+        *ui = portal_fixture();
+        picker::remote::fixture(ui);
+        ui.open_modal(Modal::RemoteDictation);
+    }),
+    ("mac-picker-remote-custom", |ui| {
+        *ui = mac_fixture();
+        picker::remote::fixture_custom(ui);
+        ui.open_modal(Modal::RemoteDictation);
+    }),
+    (
+        "mac-picker-remote-opencode-remote",
+        picker::remote::fixture_opencode_remote_scene,
+    ),
+    // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
+    // no row).
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
         ui.settings.labs.screenshots = true;
@@ -1383,39 +1416,6 @@ fn unified_history(ui: &mut Ui) {
     ui.history.reload(ui.settings.labs.history_stats);
     ui.captures = captures::CapturesPane::fixture();
     ui.pane = Pane::History;
-}
-
-/// Saturday, 21 November 2026, 12:00 UTC: the Calls fixtures' now.
-const CALLS_NOW_MS: i64 = 1_795_262_400_000;
-
-/// Calls Hex saw: Slack and Zoom with their catalog icons, Google Meet's
-/// website, and one other website.
-fn calls_fixture(ui: &mut Ui, open: bool) {
-    use crate::meeting::seen_calls::SeenCall;
-    let hour = 60 * 60 * 1000;
-    let seen = |key: &str, label: &str, application: Option<&str>, ago: i64| SeenCall {
-        key: key.into(),
-        label: label.into(),
-        application: application.map(Into::into),
-        last_seen_ms: CALLS_NOW_MS - ago * hour,
-    };
-    modes::fixture_call_catalog(ui);
-    calls::fixture(
-        ui,
-        vec![
-            seen(
-                "com.tinyspeck.slackmacgap",
-                "Slack huddles",
-                Some("com.tinyspeck.slackmacgap"),
-                2,
-            ),
-            seen("us.zoom.xos", "Zoom", Some("us.zoom.xos"), 26),
-            seen("meet.google.com", "Google Meet", None, 50),
-            seen("calls.example.org", "calls.example.org", None, 24 * 9),
-        ],
-        CALLS_NOW_MS,
-        open,
-    );
 }
 
 pub(super) fn staged_update(hold: Option<sidebar_update::MeetingHold>) -> Ui {

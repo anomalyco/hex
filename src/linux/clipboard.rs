@@ -197,6 +197,16 @@ fn preferred(mime: &str) -> Option<usize> {
         .or_else(|| (mime == "image/png").then_some(TEXT_TARGETS.len()))
 }
 
+/// The text MIME to request from an offer, in preference order. `None` when
+/// the offer carries no text at all (image-only or other binary clipboards),
+/// so such an offer is never read or decoded as text.
+fn offered_text_mime(mimes: &[String]) -> Option<&'static str> {
+    TEXT_TARGETS
+        .iter()
+        .copied()
+        .find(|wanted| mimes.iter().any(|mime| mime == wanted))
+}
+
 /// The first few skipped formats, so a long offer cannot flood one log line.
 fn names(skipped: &[&str]) -> String {
     const SHOWN: usize = 8;
@@ -520,14 +530,11 @@ macro_rules! data_control {
                 .get(&offer.id())
                 .cloned()
                 .unwrap_or_default();
-            let Some(mime) = TEXT_TARGETS
-                .iter()
-                .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
-            else {
+            let Some(mime) = offered_text_mime(&mimes) else {
                 return Ok(None);
             };
             let (read, write) = pipe()?;
-            offer.receive((*mime).to_owned(), write.as_fd());
+            offer.receive(mime.to_owned(), write.as_fd());
             drop(write);
             session.connection.flush()?;
             let data = read_bounded(read, TEXT_CAP, deadline)
@@ -986,13 +993,25 @@ mod x11 {
     }
 
     /// Clipboard bytes as text: UTF-8, or Latin-1 for the legacy `STRING`
-    /// target.
-    fn decode_text(data: Vec<u8>, latin1: bool) -> Option<String> {
-        match String::from_utf8(data) {
-            Ok(text) => Some(text),
-            Err(error) if latin1 => Some(error.into_bytes().into_iter().map(char::from).collect()),
-            Err(_) => None,
-        }
+    /// target. Bytes that decode but hold NUL or a control character other
+    /// than tab, line feed, and carriage return are not text: a raw image
+    /// served for `STRING` must not become a Latin-1 transcript.
+    pub(super) fn decode_text(data: Vec<u8>, latin1: bool) -> Option<String> {
+        let text = match String::from_utf8(data) {
+            Ok(text) => text,
+            Err(error) if latin1 => error.into_bytes().into_iter().map(char::from).collect(),
+            Err(_) => return None,
+        };
+        is_plain_text(&text).then_some(text)
+    }
+
+    /// Whether `text` is clipboard text: no NUL or control character (C0,
+    /// DEL, C1) except the whitespace text legitimately carries. Latin-1's
+    /// printable range is untouched, so accented text survives.
+    fn is_plain_text(text: &str) -> bool {
+        !text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
     }
 
     /// One target of the clipboard, following INCR transfers.
@@ -1480,5 +1499,26 @@ mod tests {
         let start = Instant::now();
         assert!(read_bounded(read, 1024, Instant::now() + Duration::from_millis(100)).is_err());
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    /// The X11 text targets must not turn binary served as the legacy
+    /// `STRING` target into a Latin-1 transcript, while real text keeps its
+    /// Latin-1 accents and ordinary whitespace.
+    #[test]
+    fn x11_text_rejects_binary_but_keeps_plain_and_latin1_text() {
+        assert_eq!(
+            x11::decode_text(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(), true),
+            None
+        );
+        assert_eq!(x11::decode_text(b"text\0with\0nul".to_vec(), false), None);
+        assert_eq!(x11::decode_text(b"\x01\x02\x7f".to_vec(), false), None);
+        assert_eq!(
+            x11::decode_text(b"caf\xe9 \xfcber\r\n\tend".to_vec(), true),
+            Some("café über\r\n\tend".into())
+        );
+        assert_eq!(
+            x11::decode_text("café über — 中文\r\n".as_bytes().to_vec(), false),
+            Some("café über — 中文\r\n".into())
+        );
     }
 }

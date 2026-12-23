@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(inspect(path, true, false).unwrap(), "No marks\n");
         let manifest = inspect(path, false, true).unwrap();
         assert!(
-            manifest.contains("\n  \"note\": \"hello\",\n"),
+            manifest.contains("\n  \"note\": \"hello\"\n}"),
             "{manifest}"
         );
         let hex_dir = root.join("1792933491955.hexannotation");

@@ -18,10 +18,12 @@ use crate::suppression::PendingInputEvents;
 use crate::transcription::engine::TranscriptionEngine;
 
 mod bluetooth_policy;
+mod events;
 mod first_audio;
 mod recognition_queue;
 mod tail;
 use bluetooth_policy::BluetoothPolicy;
+pub use events::{DictationAudioEvent, LostCapture};
 use first_audio::FirstAudio;
 pub use recognition_queue::RecognitionAudio;
 use recognition_queue::{RECOGNITION_QUEUE_CAPACITY, RingOnDrop};
@@ -45,54 +47,6 @@ const CLOSED_INPUT_SAMPLE_RATE: u32 = 16_000;
 
 #[cfg(hex_capture)]
 use crate::capture_host::{CaptureAudio, CaptureSink, CaptureSinkClosed};
-
-pub enum DictationAudioEvent {
-    OpenFailed {
-        capture_generation: u64,
-        error: String,
-    },
-    ReadyIntentional {
-        capture_generation: u64,
-    },
-    Interrupted {
-        was_recording: bool,
-        capture_generation: u64,
-        /// A capture's audio delivered before the loss.
-        kept: Option<DictationClip>,
-        /// The kept clip is a recording shortcut's: transcribe and copy it
-        /// instead of dropping it. A programmatic clip belongs to its owner's
-        /// `/finish`. Still true with `kept` empty once the shortcut's finish
-        /// took the clip ([`DictationAudio::take_kept_hotkey`]).
-        keep_hotkey: bool,
-    },
-    Reopened,
-    CaptureDiscontinuity {
-        was_recording: bool,
-        capture_generation: u64,
-        gap_ms: u64,
-        /// A programmatic capture's audio delivered before the gap.
-        kept: Option<DictationClip>,
-    },
-    /// Labs › Stop phrase: the capture's live text ended with the phrase
-    /// (committed, or read twice in a row), so its listener finishes it as the
-    /// shortcut's press would. The words are the ones that matched, and the
-    /// generation keeps a request from outliving its capture.
-    StopPhrase {
-        capture_generation: u64,
-        phrase: String,
-    },
-    MaxDuration {
-        capture_generation: u64,
-    },
-}
-
-/// A capture the microphone ended before its finish reached the owner.
-pub enum LostCapture {
-    /// The audio delivered before the loss.
-    Kept(DictationClip),
-    /// No usable audio.
-    Empty,
-}
 
 pub struct DictationAudio {
     commands: Sender<Command>,
@@ -168,6 +122,8 @@ enum Command {
         reply: SyncSender<Option<bool>>,
     },
     SetReleaseWhileIdle(bool),
+    /// The next hotkey capture uses Console, so it must not open a local stream.
+    SetHotkeyRemote(bool),
     /// The person demonstrably cannot dictate (the display asleep, the
     /// session locked, or the Mac asleep): a warm microphone released for
     /// that reason closes at once instead of waiting out Labs › Keep mic
@@ -222,6 +178,7 @@ struct Owner {
     pending_input: PendingInputEvents,
     last_captured_through: Option<CaptureInstant>,
     engine: Option<Arc<TranscriptionEngine>>,
+    hotkey_remote: bool,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
     /// The capture pressed while the microphone was released, before its
@@ -411,6 +368,10 @@ impl DictationAudio {
         let _ = self.commands.send(Command::ReconcilePolicy);
     }
 
+    pub fn set_hotkey_remote(&self, remote: bool) {
+        let _ = self.commands.send(Command::SetHotkeyRemote(remote));
+    }
+
     pub fn recognition_generation(&self) -> u64 {
         self.state.recognition_generation.load(Ordering::Acquire)
     }
@@ -540,8 +501,17 @@ impl DictationAudio {
     /// nothing to finish takes it here, with its own target and context,
     /// before any later start makes that notification stale. The event stays
     /// queued, still reporting the loss, with `keep_hotkey` and no clip.
-    /// Near-silent audio stays in the event, which reports the failure.
+    /// Near-silent audio stays in the event for local captures, which reports
+    /// the failure.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take_kept_hotkey(&self) -> Option<DictationClip> {
+        self.take_kept_hotkey_for(false)
+    }
+
+    /// Like [`Self::take_kept_hotkey`], keeping a near-silent clip for a
+    /// Console-pinned shortcut the same way [`DictationClip::is_near_silent_for`]
+    /// does: its model transcribes the whole clip. Local captures stay local.
+    pub fn take_kept_hotkey_for(&self, remote_pinned: bool) -> Option<DictationClip> {
         let generation = self.capture_generation();
         let mut deferred = self
             .deferred
@@ -555,7 +525,9 @@ impl DictationAudio {
                 kept,
                 keep_hotkey: true,
             } if *capture_generation == generation
-                && kept.as_ref().is_some_and(|clip| !clip.is_near_silent()) =>
+                && kept
+                    .as_ref()
+                    .is_some_and(|clip| !clip.is_near_silent_for(remote_pinned)) =>
             {
                 kept.take()
             }
@@ -695,6 +667,7 @@ impl Owner {
             pending_input,
             last_captured_through: None,
             engine,
+            hotkey_remote: false,
             stream_opened_at,
             first_audio: FirstAudio::default(),
             discontinuity_at: None,
@@ -749,6 +722,7 @@ impl Owner {
 
     fn handle(&mut self, command: Command) -> bool {
         match command {
+            Command::SetHotkeyRemote(remote) => self.hotkey_remote = remote,
             Command::Start { at, kind, reply } => {
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
@@ -1114,6 +1088,7 @@ impl Owner {
                     }
                 ) && self.capture.is_intentional()
                     && !crate::dictation::screen_vocabulary::awaiting_read()
+                    && !self.hotkey_remote
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);

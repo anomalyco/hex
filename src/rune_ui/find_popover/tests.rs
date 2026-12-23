@@ -52,7 +52,11 @@ fn not_a_setting(key: &str) -> bool {
     numbered("upcoming")
         || numbered("input-source")
         || (key.starts_with("agent-") && !key.starts_with("agent-prompt"))
-        || matches!(key, "opencode-unavailable" | "scrawl-running-row")
+        || matches!(
+            key,
+            // Inside the Remote dictation sheet rather than on a pane.
+            "opencode-unavailable" | "scrawl-running-row" | "custom-image-input"
+        )
 }
 
 /// The heading of the section a row at `path` sits in, if any.
