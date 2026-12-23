@@ -339,7 +339,9 @@ where
 }
 
 /// An exclusive hidden partial file in `folder`, owner-only while it holds a
-/// recording in progress. Removing it on failure is the caller's job.
+/// recording in progress. Removing it on failure is the caller's job. The
+/// name keeps an `.mp4` extension because AVAssetWriter refuses an `.mp4`
+/// output whose extension does not match, which would drop the audio mix.
 fn recording_partial(folder: &Path) -> anyhow::Result<(PathBuf, std::fs::File)> {
     use std::io::ErrorKind;
     use std::os::unix::fs::OpenOptionsExt;
@@ -347,7 +349,7 @@ fn recording_partial(folder: &Path) -> anyhow::Result<(PathBuf, std::fs::File)> 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = folder.join(format!(".hex-rec-{}-{n}.partial", std::process::id()));
+        let path = folder.join(format!(".hex-rec-{}-{n}.partial.mp4", std::process::id()));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -728,7 +730,8 @@ mod tests {
                 path.file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .ends_with(".partial")
+                    .ends_with(".partial.mp4"),
+                "the partial keeps the .mp4 extension AVAssetWriter needs"
             );
             assert_eq!(
                 std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
