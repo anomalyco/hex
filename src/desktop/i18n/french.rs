@@ -195,7 +195,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Spoken symbols", "Symboles vocaux"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Dites « comma », « colon », « hashtag », « underscore » ou « slash » pour insérer le symbole collé aux mots voisins"),
     ("Tech terms", "Termes techniques"),
-    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "Écrire les termes techniques courants sous leur forme habituelle dans les dictées en anglais : des lettres dites une à une comme a p i deviennent API, et github devient GitHub"),
+    ("Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub", "Écrire les termes techniques courants sous leur forme habituelle dans les dictées en anglais, en français et en italien : des lettres dites une à une comme a p i deviennent API, et github devient GitHub"),
     ("Remove filler words", "Supprimer les mots de remplissage"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Supprime des dictées les mots de remplissage comme « um » et « uh », sans modèle d'IA"),
     ("Clean up Italian", "Nettoyer l’italien"),

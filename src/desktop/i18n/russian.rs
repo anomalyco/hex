@@ -192,7 +192,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Spoken symbols", "Голосовые символы"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Скажите «comma», «colon», «hashtag», «underscore» или «slash», чтобы вставить символ, присоединённый к соседним словам"),
     ("Tech terms", "Технические термины"),
-    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "Записывает распространённые технические термины в стандартном виде в английских диктовках: буквы, произнесённые по одной, например a p i, становятся API, а github — GitHub"),
+    ("Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub", "Записывает распространённые технические термины в стандартном виде в английских, французских и итальянских диктовках: буквы, произнесённые по одной, например a p i, становятся API, а github — GitHub"),
     ("Remove filler words", "Убирать слова-паразиты"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Убирает из диктовок слова-паразиты вроде «um» и «uh» без модели ИИ"),
     ("Clean up Italian", "Приводить в порядок итальянский"),

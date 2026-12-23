@@ -526,7 +526,7 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Spoken symbols", "Gesproken symbolen"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Zeg \"comma\", \"colon\", \"hashtag\", \"underscore\" of \"slash\" om het symbool vast aan de woorden in te voegen"),
     ("Tech terms", "Technische termen"),
-    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "Schrijf veelgebruikte technische termen op de standaardmanier in Engelse dictaties: gesproken letters zoals a p i worden API, en github wordt GitHub"),
+    ("Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub", "Schrijf veelgebruikte technische termen op de standaardmanier in Engelse, Franse en Italiaanse dictaties: gesproken letters zoals a p i worden API, en github wordt GitHub"),
     ("Remove filler words", "Stopwoorden verwijderen"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Verwijder stopwoorden zoals um en uh uit dictaties, zonder AI-model"),
     ("Clean up Italian", "Italiaans opschonen"),
