@@ -411,7 +411,8 @@ unmanaged development Hex instead; without one it forwards to the installed Hex.
 ## Dictate
 
 Hold **Alt-Space**, speak, then release. Double-tap the shortcut to keep
-recording, and press the same chord again to finish. **Shortcut mode** picks how the shortcut
+recording (a first press held 300 ms or longer is a hold, never the first
+tap), and press the same chord again to finish. **Shortcut mode** picks how the shortcut
 triggers: **Hold or double-tap** (the default), **Hold**, **Tap** (starts and
 stops with single presses), or **Double-tap** (waits for two complete taps,
 and needs a shortcut with a key).

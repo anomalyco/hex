@@ -905,10 +905,12 @@ impl ShortcutState {
                         None
                     }
                     Capture::Held {
-                        second_tap: false, ..
+                        second_tap: false,
+                        since,
                     } => {
                         self.capture = Capture::Idle;
-                        self.last_release = self.double_tap.then_some(now);
+                        let tapped = now.saturating_duration_since(since) < TAP_OR_HOLD_THRESHOLD;
+                        self.last_release = (self.double_tap && tapped).then_some(now);
                         Some(HotkeyEvent::Finish)
                     }
                     Capture::Idle | Capture::Locked => None,
@@ -2302,6 +2304,26 @@ mod tests {
             test.tap();
             assert_eq!(test.events, expected);
         }
+    }
+
+    /// A finished hold ends the gesture: a quick press after it records as
+    /// a hold and never locks (#4404).
+    #[test]
+    fn a_long_hold_is_never_the_first_tap_of_a_double_tap() {
+        let mut test = Test::new(true);
+        test.press(Shortcut::Dictation);
+        test.now += Duration::from_millis(4551);
+        test.release(Shortcut::Dictation);
+        test.now += Duration::from_millis(249);
+        test.press(Shortcut::Dictation);
+        test.now += Duration::from_secs(1);
+        test.release(Shortcut::Dictation);
+        assert_eq!(test.events, [START, Finish, START, Finish]);
+        assert_eq!(test.state.capture, Capture::Idle);
+        // Two quick taps still lock.
+        test.now += Duration::from_secs(1);
+        test.events.clear();
+        test.lock();
     }
 
     #[test]
