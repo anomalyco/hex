@@ -1,6 +1,6 @@
-//! The page a Windows browser window's title names, before meeting detection
-//! reads it: a window title carries the browser's own name and Edge's profile
-//! and other-tab count, while macOS and Linux report a tab's title.
+//! The page a Windows or Linux browser window's title names, before meeting
+//! detection reads it: a window title carries the browser's own name and
+//! Edge's profile and other-tab count, while macOS reports a tab's title.
 
 use super::detection::{BROWSER_TITLE_SUFFIXES, clean_title};
 
@@ -14,12 +14,13 @@ const ZERO_WIDTH: [char; 7] = [
 /// tab's: the browser appends its name (Edge after its profile name and a
 /// zero-width space), and Edge counts the window's other tabs ("and 2 more
 /// pages", English only). Both are removed here, before detection reads the
-/// title; macOS and Linux titles are tab titles and need no cleaning.
+/// title. A Linux window title, read through AT-SPI, carries the browser's
+/// name the same way; macOS titles are tab titles and need no cleaning.
 ///
 /// Without a profile segment, an Edge title cannot be told apart from a page
 /// title that contains " - ", so a profile is dropped only when a page title
 /// is still left.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn normalize_window_title(title: &str) -> String {
     let title: String = title
         .chars()
