@@ -1452,11 +1452,14 @@ impl ModelSwap {
         }
     }
 
-    /// Cancels any active load or in-place reload, drops a ready or waiting
-    /// model, and returns to the currently loaded model.
+    /// Cancels any active load, drops a ready or waiting model, and returns to
+    /// the currently loaded model. A loading swap stays tracked until its
+    /// worker thread is drained by poll so a later load never overlaps it.
     pub(crate) fn cancel(&mut self) {
-        if let SwapState::Loading { cancel, .. } = &self.state {
+        if let SwapState::Loading { cancel, queued, .. } = &mut self.state {
             cancel.store(true, Ordering::Release);
+            *queued = None;
+            return;
         }
         self.state = SwapState::Idle;
     }

@@ -60,7 +60,7 @@ impl RemoteModel {
     }
 }
 
-pub fn wire_model(provider_key: &str, model_id: &str) -> String {
+fn wire_model(provider_key: &str, model_id: &str) -> String {
     if provider_key == "opencode" {
         model_id.to_owned()
     } else {
@@ -239,10 +239,6 @@ pub(crate) fn format_usd_rate(value: f64) -> Option<String> {
         }
     }
     Some(format!("${text}"))
-}
-
-pub(crate) fn is_zero_rate(value: f64) -> bool {
-    value == 0.0
 }
 
 fn rate(value: Option<&Value>) -> Option<String> {

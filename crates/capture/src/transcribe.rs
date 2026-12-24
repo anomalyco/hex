@@ -306,35 +306,7 @@ pub fn transcribe_with(
     audio: Option<&RecordedAudio>,
     transcriber: &dyn Transcriber,
 ) -> TranscriptData {
-    if let Some(audio) = audio.filter(|a| has_audio_samples(a) && !a.is_on_disk()) {
-        let missing = match transcriber.transcribe(audio) {
-            Ok(Some(transcript)) => return normalize_transcript(transcript, audio.start_offset_ms),
-            Ok(None) => transcriber_unavailable(),
-            Err(error) => transcriber_failed(&error),
-        };
-        return TranscriptData {
-            source: "offline".into(),
-            missing: Some(missing),
-            ..Default::default()
-        };
-    }
-    if let Some(wav) = wav {
-        let duration_ms = audio.map_or(0, RecordedAudio::duration_ms);
-        let missing = match transcriber.transcribe_wav(wav, duration_ms) {
-            Ok(Some(transcript)) => return normalize_transcript(transcript, 0),
-            Ok(None) => transcriber_unavailable(),
-            Err(error) => transcriber_failed(&error),
-        };
-        return TranscriptData {
-            source: "offline".into(),
-            missing: Some(missing),
-            ..Default::default()
-        };
-    }
-    TranscriptData {
-        source: "none".into(),
-        ..Default::default()
-    }
+    transcribe_with_context(wav, audio, transcriber, None)
 }
 
 /// Like [`transcribe_with`], with annotated frames prepared before

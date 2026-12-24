@@ -224,9 +224,7 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
                 .map(|_| receiver)
         })
         .flatten();
-    let application = desktop_name
-        .or_else(|| window.pid.and_then(process_name))
-        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+    let application = desktop_name.or_else(|| fallback_application(&window));
     PendingContext {
         snapshot: ContextSnapshot {
             application,
@@ -252,17 +250,23 @@ pub(crate) fn hotword_context() -> ContextSnapshot {
     let Some(window) = window else {
         return ContextSnapshot::default();
     };
-    let application = window
+    let desktop_name = window
         .app_id
         .as_deref()
-        .and_then(crate::application_catalog::desktop_application_name)
-        .or_else(|| window.pid.and_then(process_name))
-        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+        .and_then(crate::application_catalog::desktop_application_name);
+    let application = desktop_name.or_else(|| fallback_application(&window));
     ContextSnapshot {
         application,
         window_title: window.title,
         ..Default::default()
     }
+}
+
+fn fallback_application(window: &FocusedWindow) -> Option<String> {
+    window
+        .pid
+        .and_then(process_name)
+        .or_else(|| window.app_id.as_deref().map(str::to_lowercase))
 }
 
 fn x11_focused_window() -> Option<FocusedWindow> {

@@ -10,7 +10,7 @@ pub(crate) mod http;
 mod session;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub use auth::DeviceAuthorization;
@@ -34,10 +34,16 @@ const CATALOG_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The process-wide session owner. UI operations and every dictation worker
 /// clone this value, so refresh-token rotation has one single-flight owner.
-static SHARED: OnceLock<Result<Console, String>> = OnceLock::new();
+static SHARED: Mutex<Option<Console>> = Mutex::new(None);
 
 pub fn shared() -> Result<Console, String> {
-    SHARED.get_or_init(Console::new).clone()
+    let mut slot = SHARED.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(console) = slot.as_ref() {
+        return Ok(console.clone());
+    }
+    let console = Console::new()?;
+    *slot = Some(console.clone());
+    Ok(console)
 }
 
 /// Whether the process-wide Console session is signed in. Checks only the
@@ -58,7 +64,7 @@ impl Console {
         Self::with_session_store(SessionStore::new()?)
     }
 
-    pub fn with_session_store(store: SessionStore) -> Result<Self, String> {
+    fn with_session_store(store: SessionStore) -> Result<Self, String> {
         Self::with_base(CONSOLE_BASE, store)
     }
 

@@ -78,6 +78,7 @@ fn provider_picker(
             label: tr("Provider").to_owned(),
             trigger_text: trigger.0,
             trigger_muted: trigger.1,
+            trigger_detail: None,
             search_placeholder: tr("Search providers").to_owned(),
             empty_copy: tr("No providers match").to_owned(),
             show_group_headers: true,
@@ -150,7 +151,7 @@ fn json_fields_rows(state: &State, protocol: CustomProtocol, p: Paint) -> Vec<El
             &state.headers,
             state.headers_invalid,
             "custom-headers-error",
-            "Custom headers must be valid JSON with string values",
+            tr("Custom headers must be valid JSON with string values").to_owned(),
             None,
             |ui: &mut Ui| &mut ui.picker.remote.custom.headers,
         ),
@@ -162,7 +163,7 @@ fn json_fields_rows(state: &State, protocol: CustomProtocol, p: Paint) -> Vec<El
             &state.body,
             state.body_invalid,
             "custom-body-error",
-            "Custom body must be a valid JSON object",
+            tr("Custom body must be a valid JSON object").to_owned(),
             deepgram_note,
             |ui: &mut Ui| &mut ui.picker.remote.custom.body,
         ),
@@ -192,6 +193,29 @@ fn unpicked_rows(
         Vec::new(),
         picker,
     )]
+}
+
+fn variant_effort_row(
+    ui: &Ui,
+    p: Paint,
+    choices: Vec<(String, String)>,
+    trigger_label: Option<String>,
+    selected: usize,
+    max_menu: f32,
+    layer: &mut Vec<El>,
+) -> El {
+    custom_fields::variant_row(
+        ui,
+        p,
+        choices,
+        trigger_label,
+        selected,
+        max_menu,
+        layer,
+        |ui: &mut Ui, raw: String| {
+            ui.update(|settings| settings.remote_transcription.custom.variant = raw);
+        },
+    )
 }
 
 fn known_rows(
@@ -302,6 +326,7 @@ fn known_rows(
                 label: tr("Model").to_owned(),
                 trigger_text,
                 trigger_muted,
+                trigger_detail: None,
                 search_placeholder: tr("Search available models").to_owned(),
                 empty_copy: tr("No models match").to_owned(),
                 show_group_headers: has_chat && has_asr,
@@ -356,17 +381,16 @@ fn known_rows(
         && !ep.variants.is_empty()
         && let Some(remote) = matched.map(|m| m.to_remote_model(prov, Some(custom.protocol)))
     {
-        let (choices, selected) = selection::variant_choices(&remote, &custom.variant);
-        rows.push(custom_fields::variant_row(
+        let (choices, clean_labels, selected) =
+            selection::variant_choices(&remote, &custom.variant);
+        rows.push(variant_effort_row(
             ui,
             p,
             choices,
+            clean_labels.get(selected).cloned(),
             selected,
             max_menu,
             layer,
-            |ui: &mut Ui, raw: String| {
-                ui.update(|settings| settings.remote_transcription.custom.variant = raw);
-            },
         ));
     }
 
@@ -466,16 +490,8 @@ fn known_rows(
         }
         if custom.protocol.is_chat() && matched.is_none() && !custom.model_id.trim().is_empty() {
             let (choices, selected) = selection::effort_choices(&custom.variant);
-            rows.push(custom_fields::variant_row(
-                ui,
-                p,
-                choices,
-                selected,
-                max_menu,
-                layer,
-                |ui: &mut Ui, raw: String| {
-                    ui.update(|settings| settings.remote_transcription.custom.variant = raw);
-                },
+            rows.push(variant_effort_row(
+                ui, p, choices, None, selected, max_menu, layer,
             ));
         }
         rows.extend(json_fields_rows(st, custom.protocol, p));
@@ -568,16 +584,8 @@ fn manual_rows(ui: &Ui, p: Paint, max_trigger: f32, max_menu: f32, layer: &mut V
     if protocol.is_chat() {
         rows.push(image_toggle(ui, p));
         let (choices, selected) = selection::effort_choices(&custom.variant);
-        rows.push(custom_fields::variant_row(
-            ui,
-            p,
-            choices,
-            selected,
-            max_menu,
-            layer,
-            |ui: &mut Ui, raw: String| {
-                ui.update(|settings| settings.remote_transcription.custom.variant = raw);
-            },
+        rows.push(variant_effort_row(
+            ui, p, choices, None, selected, max_menu, layer,
         ));
     }
     rows.push(custom_fields::advanced_toggle(p, st.advanced_open));
@@ -590,11 +598,10 @@ fn manual_rows(ui: &Ui, p: Paint, max_trigger: f32, max_menu: f32, layer: &mut V
 pub(in crate::rune_ui::picker::remote) fn rows(
     ui: &Ui,
     p: Paint,
-    card_inner: f32,
+    max_trigger: f32,
     max_menu: f32,
     layer: &mut Vec<El>,
 ) -> Vec<El> {
-    let max_trigger = (card_inner - 120.0).max(160.0);
     match provider_mode(ui) {
         ProviderMode::Unpicked => unpicked_rows(ui, p, max_trigger, max_menu, layer),
         ProviderMode::Known(prov) => known_rows(ui, p, prov, max_trigger, max_menu, layer),

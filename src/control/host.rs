@@ -203,7 +203,7 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             super::check_flags(action, true, raw, false).and_then(|action| {
                 let (print, printed) = PrintReply::channel();
                 host.dictation(action, Some(print), false)?;
-                // A printing stop has no fixed deadline: a Console request may
+                // A printing stop has no fixed deadline: a remote request may
                 // take as long as the provider needs.
                 Ok(super::await_printed(&printed, None))
             }),

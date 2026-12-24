@@ -127,6 +127,7 @@ pub(super) fn protocol_row(
         layer,
         width,
         None,
+        None,
     )
     .max_w((max_menu - 120.0).max(160.0))
     .shrink()
@@ -134,10 +135,12 @@ pub(super) fn protocol_row(
     remote_row(p, "custom-protocol-row", tr("Protocol"), None, select)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn variant_row(
     ui: &Ui,
     p: Paint,
     choices: Vec<(String, String)>,
+    trigger_label: Option<String>,
     selected: usize,
     max_menu: f32,
     layer: &mut Vec<El>,
@@ -161,6 +164,7 @@ pub(super) fn variant_row(
         layer,
         width,
         None,
+        trigger_label,
     )
     .max_w((max_menu - 120.0).max(160.0))
     .shrink()
@@ -225,7 +229,7 @@ pub(super) fn json_field(
     edit: &TextEdit,
     invalid: bool,
     error_key: &'static str,
-    error: &'static str,
+    error: String,
     note: Option<String>,
     on_edit: impl Fn(&mut Ui) -> &mut TextEdit + 'static,
 ) -> El {
@@ -263,7 +267,7 @@ pub(super) fn json_field(
     }
     if invalid {
         col = col.child(
-            text(tr(error))
+            text(error)
                 .key(error_key)
                 .font(DESCRIPTION)
                 .color(p.danger())

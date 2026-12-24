@@ -33,6 +33,8 @@ mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
 pub(crate) use persistence::LaunchNote;
+#[cfg(test)]
+pub(crate) use persistence::sort_keys;
 mod shortcut_repair;
 mod slots;
 mod typing_speed;
@@ -381,7 +383,7 @@ pub struct AppSettings {
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
-    /// General's Local/OpenCode Console card, Console model, and context choices.
+    /// General's Remote Dictation settings: backend, use_for, model choices, and context.
     pub remote_transcription: RemoteTranscriptionSettings,
     pub keyboard_model_switching: KeyboardModelSwitching,
     pub dictation_processing: DictationProcessingSettings,
@@ -1327,8 +1329,17 @@ pub fn pause_browser_media() -> bool {
     PAUSE_BROWSER_MEDIA.load(Ordering::Relaxed)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-pub use microphone_key::microphone_policy;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MicrophonePolicy {
+    pub release_while_idle: bool,
+}
+
+pub fn microphone_policy() -> MicrophonePolicy {
+    let policy = MICROPHONE_POLICY.load(Ordering::Acquire);
+    MicrophonePolicy {
+        release_while_idle: policy != 0,
+    }
+}
 
 /// Where the recording HUD appears, as last saved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

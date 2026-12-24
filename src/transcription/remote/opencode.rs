@@ -13,12 +13,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::RemoteImage;
 use super::opencode_http::{
-    self as http, TRANSCRIPTION_PATH, base64, clean_version, http_error, http_error_with_version,
+    self as http, TRANSCRIPTION_PATH, clean_version, http_error, http_error_with_version,
     redact_password,
 };
-use crate::console::catalog::{format_usd_rate, is_zero_rate};
+use super::{RemoteImage, base64, clean_variant};
+use crate::console::catalog::format_usd_rate;
 use crate::console::{RemoteModel, RemoteModelApi, RemoteModelCost};
 use crate::desktop::opencode_service::{self, Missing, Service};
 use crate::policy::{Lock, Policy};
@@ -164,24 +164,14 @@ fn catalog_get(
         .request("GET", path, None, None, CATALOG_DEADLINE, cancelled)
         .map_err(|error| CatalogError::Failed(format!("{error:#}")))?;
     if response.status != 200 {
-        return Err(CatalogError::Failed(status_error(
-            service,
+        return Err(CatalogError::Failed(remote_status_error(
             path,
             response.status,
+            service.version(),
+            "",
         )));
     }
     Ok(response.body)
-}
-
-fn status_error(service: &Service, path: &str, status: u16) -> String {
-    let version = service
-        .version()
-        .map(str::trim)
-        .filter(|version| !version.is_empty() && !version.chars().any(char::is_control));
-    match version {
-        Some(version) => format!("OpenCode {version} {path} answered HTTP {status}"),
-        None => format!("OpenCode {path} answered HTTP {status}"),
-    }
 }
 
 /// Fetches the catalog from a user-supplied remote OpenCode server. Reads
@@ -194,7 +184,7 @@ pub(crate) fn fetch_catalog_remote(
     if Policy::current().locks(Lock::OpenCodeProcessing) {
         return Err(CatalogError::Locked);
     }
-    let base = http::normalize_base_url(base_url)
+    let base = crate::app_settings::normalize_remote_base_url(base_url)
         .map_err(|error| CatalogError::Failed(redact_password(&error, password)))?;
     let info = http::request(
         &base,
@@ -290,6 +280,7 @@ fn remote_catalog_failure(error: &str, password: &str, status: u16) -> CatalogEr
 }
 
 fn remote_status_error(path: &str, status: u16, version: Option<&str>, password: &str) -> String {
+    let version = version.and_then(clean_version);
     let message = match version {
         Some(version) => format!("OpenCode {version} {path} answered HTTP {status}"),
         None => format!("OpenCode {path} answered HTTP {status}"),
@@ -423,7 +414,7 @@ fn parse_cost(costs: Option<&[WireCost]>, api: RemoteModelApi) -> Option<RemoteM
     if api == RemoteModelApi::Transcription {
         let present = [chosen.input, chosen.output, cache_read_raw, cache_write_raw];
         let any_present = present.iter().any(Option::is_some);
-        let all_zero = present.into_iter().flatten().all(is_zero_rate);
+        let all_zero = present.into_iter().flatten().all(|value| value == 0.0);
         if any_present && all_zero {
             return None;
         }
@@ -454,10 +445,9 @@ fn parse_cost(costs: Option<&[WireCost]>, api: RemoteModelApi) -> Option<RemoteM
 fn parse_variants(variants: &[VariantWire]) -> Vec<String> {
     let mut parsed: Vec<String> = Vec::new();
     for variant in variants {
-        let id = variant.id.trim();
-        if id.is_empty() || id.eq_ignore_ascii_case("default") {
+        let Some(id) = clean_variant(&variant.id) else {
             continue;
-        }
+        };
         if !parsed.iter().any(|known| known == id) {
             parsed.push(id.to_owned());
         }
@@ -595,10 +585,7 @@ fn transcription_body(
         "providerID": &model.provider_key,
         "id": &model.model_id,
     });
-    if let Some(variant) = variant
-        .map(str::trim)
-        .filter(|variant| !variant.is_empty() && !variant.eq_ignore_ascii_case("default"))
-    {
+    if let Some(variant) = variant.and_then(clean_variant) {
         model_ref["variant"] = serde_json::Value::String(variant.to_owned());
     }
     let mut body = serde_json::json!({

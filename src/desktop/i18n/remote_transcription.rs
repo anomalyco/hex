@@ -1,4 +1,4 @@
-//! General's OpenCode Console card strings.
+//! Remote Dictation card, General row, and readiness strings.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
@@ -57,7 +57,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Password", ["Hasło", "密码", "パスワード", "Passwort", "Contraseña", "Пароль"]),
     ("Optional password or token", ["Opcjonalne hasło lub token", "可选密码或令牌", "パスワードまたはトークン（任意）", "Optionales Passwort oder Token", "Contraseña o token opcionales", "Необов’язковий пароль або токен"]),
     ("Enter a server URL", ["Wpisz adres URL serwera", "输入服务器 URL", "サーバー URL を入力してください", "Gib eine Server-URL ein", "Introduce una URL del servidor", "Введіть URL-адресу сервера"]),
-    ("Copy error", ["Kopiuj błąd", "复制错误", "エラーをコピー", "Fehler kopieren", "Copiar error", "Копіювати помилку"]),
     ("{price} in", ["{price} wejście", "{price} 输入", "{price} 入力", "{price} Eingabe", "{price} entrada", "{price} вхід"]),
     ("{price} out", ["{price} wyjście", "{price} 输出", "{price} 出力", "{price} Ausgabe", "{price} salida", "{price} вихід"]),
     ("{price} cached", ["{price} z cache", "{price} 缓存", "{price} キャッシュ", "{price} Cache", "{price} caché", "{price} кеш"]),
@@ -147,7 +146,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Password", "Mot de passe"),
     ("Optional password or token", "Mot de passe ou jeton facultatif"),
     ("Enter a server URL", "Saisissez l’URL du serveur"),
-    ("Copy error", "Copier l’erreur"),
     ("{price} in", "{price} entrée"),
     ("{price} out", "{price} sortie"),
     ("{price} cached", "{price} cache"),
@@ -237,7 +235,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Password", "Senha"),
     ("Optional password or token", "Senha ou token opcional"),
     ("Enter a server URL", "Insira a URL do servidor"),
-    ("Copy error", "Copiar erro"),
     ("{price} in", "{price} entrada"),
     ("{price} out", "{price} saída"),
     ("{price} cached", "{price} cache"),
@@ -327,7 +324,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Password", "Пароль"),
     ("Optional password or token", "Необязательный пароль или токен"),
     ("Enter a server URL", "Введите URL сервера"),
-    ("Copy error", "Скопировать ошибку"),
     ("{price} in", "{price} вход"),
     ("{price} out", "{price} выход"),
     ("{price} cached", "{price} кэш"),
@@ -417,7 +413,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Password", "Jelszó"),
     ("Optional password or token", "Választható jelszó vagy token"),
     ("Enter a server URL", "Adjon meg egy kiszolgáló URL-t"),
-    ("Copy error", "Hiba másolása"),
     ("{price} in", "{price} bemenet"),
     ("{price} out", "{price} kimenet"),
     ("{price} cached", "{price} gyorsítótár"),
@@ -507,7 +502,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Password", "Parola"),
     ("Optional password or token", "İsteğe bağlı parola veya belirteç"),
     ("Enter a server URL", "Bir sunucu URL'si girin"),
-    ("Copy error", "Hatayı kopyala"),
     ("{price} in", "{price} giriş"),
     ("{price} out", "{price} çıkış"),
     ("{price} cached", "{price} önbellek"),
@@ -597,7 +591,6 @@ pub(super) const ITALIAN: &[(&str, &str)] = &[
     ("Password", "Password"),
     ("Optional password or token", "Password o token facoltativo"),
     ("Enter a server URL", "Inserisci un URL del server"),
-    ("Copy error", "Copia errore"),
     ("{price} in", "{price} entrata"),
     ("{price} out", "{price} uscita"),
     ("{price} cached", "{price} in cache"),
@@ -687,7 +680,6 @@ pub(super) const DUTCH: &[(&str, &str)] = &[
     ("Password", "Wachtwoord"),
     ("Optional password or token", "Optioneel wachtwoord of token"),
     ("Enter a server URL", "Voer een server-URL in"),
-    ("Copy error", "Fout kopiëren"),
     ("{price} in", "{price} invoer"),
     ("{price} out", "{price} uitvoer"),
     ("{price} cached", "{price} in cache"),

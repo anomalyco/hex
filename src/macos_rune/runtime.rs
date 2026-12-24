@@ -172,7 +172,7 @@ pub(super) fn same_model_and_language(
     left.model == right.model && left.language == right.language
 }
 
-/// Whether setup can carry on without the user. Console runs no local model,
+/// Whether setup can carry on without the user. Remote dictation runs no local model,
 /// so it exempts only the model condition: the microphone and Accessibility
 /// still gate the shortcut and paste. A local selection also needs its model
 /// file. The launch window and the listener both decide with this.
@@ -397,8 +397,8 @@ impl Runtime {
         self.preparation.start(selection, installed_only);
     }
 
-    /// Starts an automatic (keyboard or app) preparation unless Console is
-    /// selected: Console runs no local model, so those switches neither load
+    /// Starts an automatic (keyboard or app) preparation unless remote dictation is
+    /// selected: remote dictation runs no local model, so those switches neither load
     /// one nor change the saved Local pair. Returns whether it started.
     fn start_automatic_preparation(
         &mut self,
@@ -481,7 +481,7 @@ impl Runtime {
             if self.start_automatic_preparation(selection, true) {
                 self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
             } else {
-                // Console runs no local model: settle the layout switch
+                // Remote dictation runs no local model: settle the layout switch
                 // without loading one or replacing the saved pair.
                 self.keyboard_switcher.cancel_applying();
                 self.pending_swap = None;

@@ -17,10 +17,6 @@ pub(super) struct Prepared {
     pub parts: usize,
 }
 
-pub(super) struct PromptText {
-    pub text: Option<String>,
-}
-
 pub(super) fn prepare(
     model: &RemoteModel,
     samples: &[f32],
@@ -29,10 +25,10 @@ pub(super) fn prepare(
     let wav = wav_bytes(samples)?;
     let model = model.wire_model();
     let prompt = prompt_text(hotwords);
-    let parts = if prompt.text.is_some() { 4 } else { 3 };
+    let parts = if prompt.is_some() { 4 } else { 3 };
     loop {
         let boundary = random_hex_id()?;
-        let body = encode(&boundary, &model, prompt.text.as_deref(), &wav);
+        let body = encode(&boundary, &model, prompt.as_deref(), &wav);
         // Each part delimiter plus the closing delimiter is the expected
         // count; any further occurrence came from the body bytes.
         if occurrences(&body, boundary.as_bytes()) > parts + 1 {
@@ -59,10 +55,8 @@ fn join_hotwords(hotwords: &str) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-pub(super) fn prompt_text(hotwords: Option<&str>) -> PromptText {
-    PromptText {
-        text: hotwords.and_then(join_hotwords),
-    }
+pub(super) fn prompt_text(hotwords: Option<&str>) -> Option<String> {
+    hotwords.and_then(join_hotwords)
 }
 
 pub(super) fn check_upload_size(len: usize) -> Result<(), String> {

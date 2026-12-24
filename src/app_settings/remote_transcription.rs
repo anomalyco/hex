@@ -80,6 +80,7 @@ pub enum RemoteSetupReason {
     SignInRequired,
     ModelMissing,
     InvalidServerUrl,
+    InvalidBaseUrl,
 }
 
 /// Why a selected remote backend is blocked by managed policy.
@@ -115,6 +116,9 @@ impl RemoteReadiness {
             Self::NeedsSetup {
                 reason: RemoteSetupReason::InvalidServerUrl,
             } => "Enter a valid OpenCode server URL",
+            Self::NeedsSetup {
+                reason: RemoteSetupReason::InvalidBaseUrl,
+            } => "Enter a valid http:// or https:// URL",
             Self::Blocked {
                 reason: RemoteBlockedReason::OpenCodeProcessingDisabled,
             } => "OpenCode processing is turned off by policy",
@@ -199,7 +203,13 @@ pub(crate) fn remote_readiness_under(
             }
         }
         RemoteTranscriptionBackend::Custom => {
-            if remote.custom.model_id.trim().is_empty() {
+            if !remote.custom.base_url.trim().is_empty()
+                && !valid_http_base_url(&remote.custom.base_url)
+            {
+                RemoteReadiness::NeedsSetup {
+                    reason: RemoteSetupReason::InvalidBaseUrl,
+                }
+            } else if remote.custom.model_id.trim().is_empty() {
                 missing()
             } else {
                 RemoteReadiness::Ready
@@ -337,11 +347,6 @@ impl ConsoleTranscriptionSettings {
     pub fn effective_image_input(&self) -> bool {
         self.api == RemoteModelApi::Chat && self.image_input.unwrap_or(true)
     }
-
-    pub fn model_label(&self) -> Option<String> {
-        let model = self.model_id.trim();
-        (!model.is_empty()).then(|| model.to_owned())
-    }
 }
 
 /// The local OpenCode backend shares the same saved model selection shape.
@@ -369,11 +374,6 @@ impl OpencodeRemoteTranscriptionSettings {
     /// known capability assumes the chat behavior until the catalog syncs it.
     pub fn effective_image_input(&self) -> bool {
         self.api == RemoteModelApi::Chat && self.image_input.unwrap_or(true)
-    }
-
-    pub fn model_label(&self) -> Option<String> {
-        let model = self.model_id.trim();
-        (!model.is_empty()).then(|| model.to_owned())
     }
 }
 
@@ -424,11 +424,6 @@ impl CustomTranscriptionSettings {
             trimmed.to_owned()
         }
     }
-
-    pub fn model_label(&self) -> Option<String> {
-        let model = self.model_id.trim();
-        (!model.is_empty()).then(|| model.to_owned())
-    }
 }
 
 /// Remote Dictation choices. `use_for` assigns the selected remote backend to
@@ -474,12 +469,13 @@ impl RemoteTranscriptionSettings {
     }
 
     pub fn model_label(&self) -> Option<String> {
-        match self.backend {
-            RemoteTranscriptionBackend::Console => self.console.model_label(),
-            RemoteTranscriptionBackend::Custom => self.custom.model_label(),
-            RemoteTranscriptionBackend::Opencode => self.opencode.model_label(),
-            RemoteTranscriptionBackend::OpencodeRemote => self.opencode_remote.model_label(),
-        }
+        let model = match self.backend {
+            RemoteTranscriptionBackend::Console => self.console.model_id.trim(),
+            RemoteTranscriptionBackend::Custom => self.custom.model_id.trim(),
+            RemoteTranscriptionBackend::Opencode => self.opencode.model_id.trim(),
+            RemoteTranscriptionBackend::OpencodeRemote => self.opencode_remote.model_id.trim(),
+        };
+        (!model.is_empty()).then(|| model.to_owned())
     }
 }
 

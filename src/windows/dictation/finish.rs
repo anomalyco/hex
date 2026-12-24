@@ -21,7 +21,7 @@ pub(super) fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
     Ok(())
 }
 
-/// The Console transcriber's serial worker. The output stage starts it with
+/// The serial remote worker. The output stage starts it with
 /// the first remote job, and the listener stops it before joining that stage,
 /// so a shutdown never waits on a network call. Starting and stopping share
 /// one lock, so a job still building its request when the listener stops
@@ -112,7 +112,7 @@ pub(super) fn end_service_capture(
     }
 }
 
-/// A Console capture pinned at the press: the output stage builds its request,
+/// A remote capture pinned at the press: the output stage builds its request,
 /// which collects the capture's screenshot context, encodes the clip, and
 /// submits it to the remote worker, and then waits for its text.
 pub(super) struct RemoteSubmission {
@@ -133,23 +133,8 @@ impl PendingTranscription for RemoteSubmission {
     }
 }
 
-/// A client's Console dictation: the request the shortcut path queues, built
-/// here and waited on by the listener's own detached thread so a whole-clip
-/// request never holds the listener tick. The pin is moved, never cloned.
-pub(super) fn remote_submission(
-    capture: RemoteCapture,
-    samples: Vec<f32>,
-    remote: &RemoteSlot,
-) -> Box<dyn PendingTranscription> {
-    Box::new(RemoteSubmission {
-        capture,
-        samples,
-        remote: remote.clone(),
-    })
-}
-
 /// Finishes a client's `/dictations` capture: its exact end, with no release
-/// tail. The clip goes to the backend its start pinned — the one serial Console
+/// tail. The clip goes to the backend its start pinned — the one serial remote
 /// worker the shortcut path uses, or the local engine — and its text answers
 /// through the listener's service reply channel from a detached thread, so no
 /// network wait holds the loop. A refused local clip answers at once.
@@ -168,10 +153,14 @@ pub(super) fn finish_service(
             service.transcribing(id, clip.duration_ms());
             let transcript: Box<dyn PendingTranscription> = match service.take_finish_remote(id) {
                 Some(remote) => {
-                    // Console keeps no local stream: its one request is built
+                    // Remote keeps no local stream: its one request is built
                     // and queued on the serial worker a hotkey capture uses.
                     let _ = clip.take_stream();
-                    remote_submission(remote, clip.into_transcription_samples(), remote_worker)
+                    Box::new(RemoteSubmission {
+                        capture: remote,
+                        samples: clip.into_transcription_samples(),
+                        remote: remote_worker.clone(),
+                    })
                 }
                 None => match engine.finish(
                     clip.take_stream(),
@@ -195,7 +184,7 @@ pub(super) fn finish_service(
 }
 
 /// Streams a recording client's dictation on the local model unless its start
-/// pinned Console. A Console capture is whole-clip, so it never loads, warms, or
+/// pinned to remote. A remote capture is whole-clip, so it never loads, warms, or
 /// decodes the local model, and it publishes no live words.
 pub(super) fn stream_service_locally(
     capture: &mut DictationCapture,
@@ -294,8 +283,9 @@ pub(super) enum Salvaged {
 
 /// A shortcut dictation whose microphone stopped delivering keeps the audio
 /// it heard before the loss (#3629), as on macOS: it is transcribed like any
-/// dictation, kept in History, and copied instead of pasted, because whatever
-/// disrupted the microphone may have taken focus.
+/// dictation on the backend its start pinned (never falling back to local for
+/// a remote pin), kept in History, and copied instead of pasted, because
+/// whatever disrupted the microphone may have taken focus.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn salvage_capture(
     capture: &mut DictationCapture,
@@ -309,9 +299,11 @@ pub(super) fn salvage_capture(
     reads_page: bool,
     return_to: Option<crate::windows::paste::CaptureWindow>,
     remote_worker: &RemoteSlot,
+    remote: Option<RemoteCapture>,
 ) -> Result<Salvaged> {
+    let remote_pinned = remote.is_some();
     let clip = match capture.finish_with_tail(through, Duration::ZERO) {
-        Finish::Transcribe(clip) if !clip.is_near_silent_for(false) => clip,
+        Finish::Transcribe(clip) if !clip.is_near_silent_for(remote_pinned) => clip,
         _ => return Ok(Salvaged::Nothing),
     };
     let job = ClipJob {
@@ -323,7 +315,7 @@ pub(super) fn salvage_capture(
         stop_phrase: None,
         return_to,
         salvaged: true,
-        remote: None,
+        remote,
     };
     match queue_clip(clip, job, engine, jobs, pending, remote_worker)? {
         Queued::Job => {

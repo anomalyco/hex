@@ -9,15 +9,11 @@ use rune_kit::ComboboxState;
 use super::super::super::Ui;
 use super::selection::lowest_variant;
 use crate::app_settings::{
-    CustomProtocol, CustomTranscriptionSettings, RemoteTranscriptionBackend,
+    CustomProtocol, CustomTranscriptionSettings, RemoteTranscriptionBackend, valid_http_base_url,
 };
 use crate::models_dev;
 use crate::transcription::remote::custom::{parse_extra_json_object, parse_headers_json};
 use crate::transcription::remote::secrets::{self, CustomSecrets};
-
-fn valid_base_url(value: &str) -> bool {
-    crate::app_settings::valid_http_base_url(value)
-}
 
 fn headers_to_text(headers: &BTreeMap<String, String>) -> String {
     if headers.is_empty() {
@@ -72,7 +68,6 @@ pub(in crate::rune_ui) struct State {
     model_combo_was_open: bool,
     mirror: Mirror,
     secrets: CustomSecrets,
-    active_headers: BTreeMap<String, String>,
     secrets_loaded: bool,
     secrets_error: Option<String>,
     base_url_invalid: bool,
@@ -108,7 +103,6 @@ impl State {
         self.mirror.api_key = sec.api_key;
         self.headers = TextEdit::new(h_text.clone());
         self.mirror.headers = h_text;
-        self.active_headers = sec.headers;
         self.headers_invalid = false;
         self.loaded_slot = Some(slot.to_owned());
         changed
@@ -117,7 +111,7 @@ impl State {
     fn sync(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         let persisted = ui.settings.remote_transcription.custom.clone();
-        let slot = persisted.provider_id.clone();
+        let slot = canonical_slot(&persisted.provider_id).to_owned();
         if !self.initialized {
             self.base_url = TextEdit::new(persisted.base_url.clone());
             self.model = TextEdit::new(persisted.model_id.clone());
@@ -159,34 +153,20 @@ impl State {
             changed |= self.load_slot_buffers(&slot);
         }
 
-        if self.base_url.text != self.mirror.base_url {
-            let trimmed = self.base_url.text.trim().to_owned();
-            let invalid = !trimmed.is_empty() && !valid_base_url(&trimmed);
-            if invalid {
-                if !self.base_url_invalid {
-                    self.base_url_invalid = true;
-                    changed = true;
-                }
-            } else {
-                if self.base_url_invalid {
-                    self.base_url_invalid = false;
-                    changed = true;
-                }
-                if persisted.base_url != trimmed {
-                    ui.update(|settings| {
-                        settings.remote_transcription.custom.base_url = trimmed.clone();
-                    });
-                    self.mirror.base_url = trimmed;
-                    changed = true;
-                }
+        let trimmed = self.base_url.text.trim().to_owned();
+        let invalid = !trimmed.is_empty() && !valid_http_base_url(&trimmed);
+        if self.base_url_invalid != invalid {
+            self.base_url_invalid = invalid;
+            changed = true;
+        }
+        if self.base_url.text != self.mirror.base_url && !invalid {
+            if persisted.base_url != trimmed {
+                ui.update(|settings| {
+                    settings.remote_transcription.custom.base_url = trimmed.clone();
+                });
             }
-        } else {
-            let trimmed = self.base_url.text.trim();
-            let invalid = !trimmed.is_empty() && !valid_base_url(trimmed);
-            if self.base_url_invalid != invalid {
-                self.base_url_invalid = invalid;
-                changed = true;
-            }
+            self.mirror.base_url = trimmed;
+            changed = true;
         }
 
         if self.model.text != self.mirror.model {
@@ -228,7 +208,6 @@ impl State {
                 Ok(parsed) => {
                     self.headers_invalid = false;
                     self.mirror.headers = self.headers.text.clone();
-                    self.active_headers = parsed.clone();
                     let live = ui.live();
                     let key_now = self.api_key.text.clone();
                     write_slot_secrets(
@@ -295,11 +274,11 @@ fn write_slot_secrets(
     }
 }
 
-fn draft_key(id: &str) -> String {
+fn canonical_slot(id: &str) -> &str {
     if id.is_empty() {
-        models_dev::CUSTOM_PROVIDER_ID.to_owned()
+        models_dev::CUSTOM_PROVIDER_ID
     } else {
-        id.to_owned()
+        id
     }
 }
 
@@ -485,7 +464,7 @@ fn switch_provider(ui: &mut Ui, new_id: &str) {
             .remote
             .custom
             .drafts
-            .insert(draft_key(&old_slot), draft);
+            .insert(canonical_slot(&old_slot).to_owned(), draft);
     }
     let live = ui.live();
     let (old_key, old_headers) = {
@@ -505,7 +484,7 @@ fn switch_provider(ui: &mut Ui, new_id: &str) {
 
     let new_draft = {
         let st = &ui.picker.remote.custom;
-        if let Some(saved) = st.drafts.get(&draft_key(new_id)).cloned() {
+        if let Some(saved) = st.drafts.get(canonical_slot(new_id)).cloned() {
             saved
         } else if new_id == models_dev::CUSTOM_PROVIDER_ID {
             ProviderDraft {
@@ -544,7 +523,6 @@ fn switch_provider(ui: &mut Ui, new_id: &str) {
         st.mirror.api_key = sec.api_key;
         st.headers.text = h_text.clone();
         st.mirror.headers = h_text;
-        st.active_headers = sec.headers;
         st.headers_invalid = false;
         st.base_url.text = new_draft.base_url.clone();
         st.mirror.base_url = new_draft.base_url;
@@ -636,13 +614,13 @@ pub(in crate::rune_ui) fn fixture_custom(ui: &mut Ui) {
         base_url: TextEdit::new("https://api.openai.com/v1"),
         model: TextEdit::new("gemini-helium"),
         mirror,
-        loaded_slot: Some(String::new()),
+        loaded_slot: Some(models_dev::CUSTOM_PROVIDER_ID.to_owned()),
         ..State::default()
     };
 }
 
 /// Syncs the detached Custom API state with `ui` and puts it back.
-pub(super) fn sync(ui: &mut Ui) -> bool {
+pub(in crate::rune_ui) fn sync(ui: &mut Ui) -> bool {
     let mut state = std::mem::take(&mut ui.picker.remote.custom);
     let changed = state.sync(ui);
     ui.picker.remote.custom = state;

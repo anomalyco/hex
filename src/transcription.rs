@@ -65,11 +65,11 @@ impl PendingTranscription for engine::PendingTranscript {
 
 /// A submission that failed before a backend could accept it. It still
 /// travels through the ordered output pipeline instead of killing capture.
-/// Only Linux builds one; Windows waits on a Console capture's own request.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Only Linux builds one; Windows uses its remote capture's pending request.
+#[cfg(target_os = "linux")]
 pub(crate) struct FailedTranscription(pub String);
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 impl PendingTranscription for FailedTranscription {
     fn wait(self: Box<Self>) -> Result<engine::Transcribed, String> {
         Err(self.0)

@@ -3,10 +3,8 @@
 
 use rune::{El, row, text};
 
-use crate::app_settings::{RemoteTranscriptionBackend, backend_allowed_under};
 use crate::console::{DeviceAuthorization, RemoteModelApi};
 use crate::desktop::i18n::tr;
-use crate::policy::Policy;
 
 use super::super::super::Ui;
 use super::super::super::controls::{self, Paint};
@@ -140,9 +138,6 @@ pub(super) fn rows(
     max_menu: f32,
     layer: &mut Vec<El>,
 ) -> Vec<El> {
-    if !backend_allowed_under(RemoteTranscriptionBackend::Console, Policy::current()) {
-        return vec![card::locked_note(p, "console-locked")];
-    }
     let state = &ui.picker.remote.console;
     let signed_in = matches!(state.auth, AuthState::SignedIn);
     let busy_ok = state.busy.is_none() && ui.live();

@@ -271,15 +271,9 @@ fn backend_tabs(p: Paint, active: RemoteTranscriptionBackend, body_fill: Color) 
     bar
 }
 
-pub(in crate::rune_ui::picker) fn card(
-    ui: &Ui,
-    p: Paint,
-    panel_width: f32,
-    inset: f32,
-    layer: &mut Vec<El>,
-) -> El {
+pub(super) fn card(ui: &Ui, p: Paint, panel_width: f32, layer: &mut Vec<El>) -> El {
     let backend = ui.settings.remote_transcription.backend;
-    let card_inner = (panel_width - 2.0 * inset - 2.0 * controls::METRICS.row_px).max(160.0);
+    let card_inner = (panel_width - 2.0 * controls::METRICS.row_px).max(160.0);
     let max_trigger = (card_inner - 120.0).max(160.0);
     let max_menu = card_inner;
     let mut body_rows: Vec<El> = Vec::new();
@@ -289,7 +283,7 @@ pub(in crate::rune_ui::picker) fn card(
                 body_rows.extend(console_rows::rows(ui, p, max_trigger, max_menu, layer));
             }
             RemoteTranscriptionBackend::Custom => {
-                body_rows.extend(custom::rows(ui, p, card_inner, max_menu, layer));
+                body_rows.extend(custom::rows(ui, p, max_trigger, max_menu, layer));
             }
             RemoteTranscriptionBackend::Opencode | RemoteTranscriptionBackend::OpencodeRemote => {
                 body_rows.extend(opencode::tab_rows(ui, p, max_trigger, max_menu, layer));
@@ -298,10 +292,7 @@ pub(in crate::rune_ui::picker) fn card(
     } else {
         let key = match backend {
             RemoteTranscriptionBackend::Console => "console-locked",
-            RemoteTranscriptionBackend::Custom => "custom-locked",
-            RemoteTranscriptionBackend::Opencode | RemoteTranscriptionBackend::OpencodeRemote => {
-                "opencode-locked"
-            }
+            _ => "opencode-locked",
         };
         body_rows.push(locked_note(p, key));
     }
@@ -320,8 +311,6 @@ pub(in crate::rune_ui::picker) fn card(
         .key("remote-card")
         .role("group")
         .label(tr("Remote dictation"))
-        .mx(inset)
-        .mb(if inset == 0.0 { 0.0 } else { 12.0 })
         .min_w(0.0)
         .radius(radius)
         .clip_rounded(radius)

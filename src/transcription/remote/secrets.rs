@@ -1,6 +1,6 @@
-//! Owner-only secrets for Remote Dictation's Custom API backend.
+//! Owner-only secrets for Remote Dictation's Custom API and Remote OpenCode backends.
 //!
-//! The API key and custom headers live beside the Console session, in
+//! The API key, custom headers, and remote password live beside the Console session, in
 //! `support_dir()/remote-secrets.json`, never in AppSettings. Like the Console
 //! session, this file is atomic, owner-only, refuses a final symbolic link,
 //! and preserves malformed bytes instead of locking the client out.
@@ -14,25 +14,24 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The Custom API credential pair. No Debug implementation: header values
-/// and the API key must not accidentally enter logs.
+/// Custom API credentials plus the Remote OpenCode password. No Debug
+/// implementation: header values and keys must not accidentally enter logs.
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct CustomSecrets {
     pub api_key: String,
     pub headers: BTreeMap<String, String>,
     /// Password for a user-supplied remote OpenCode server.
-    #[serde(default)]
     pub opencode_remote_password: String,
     /// Per-provider API keys keyed by non-secret provider ID ("custom"/"" uses api_key).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub provider_api_keys: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    provider_api_keys: BTreeMap<String, String>,
     /// Per-provider custom headers keyed by non-secret provider ID.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub provider_headers: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    provider_headers: BTreeMap<String, BTreeMap<String, String>>,
     /// Unknown fields from newer builds, preserved verbatim across saves.
     #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
+    extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl CustomSecrets {
@@ -40,21 +39,25 @@ impl CustomSecrets {
     /// "custom") use the legacy `api_key`/`headers` pair; a named provider uses
     /// only its own stored slot so keys never leak between providers.
     pub fn for_provider(&self, provider_id: &str) -> CustomSecrets {
-        let mut resolved = self.clone();
-        if provider_id.is_empty() || provider_id == "custom" {
-            return resolved;
+        let (api_key, headers) = if provider_id.is_empty() || provider_id == "custom" {
+            (self.api_key.clone(), self.headers.clone())
+        } else {
+            (
+                self.provider_api_keys
+                    .get(provider_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                self.provider_headers
+                    .get(provider_id)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
+        CustomSecrets {
+            api_key,
+            headers,
+            ..CustomSecrets::default()
         }
-        resolved.api_key = self
-            .provider_api_keys
-            .get(provider_id)
-            .cloned()
-            .unwrap_or_default();
-        resolved.headers = self
-            .provider_headers
-            .get(provider_id)
-            .cloned()
-            .unwrap_or_default();
-        resolved
     }
 
     pub fn set_provider(
@@ -86,12 +89,12 @@ impl CustomSecrets {
 static SECRETS_UPDATE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
-pub struct CustomSecretStore {
+struct CustomSecretStore {
     path: PathBuf,
 }
 
 impl CustomSecretStore {
-    pub fn new() -> Result<Self, String> {
+    fn new() -> Result<Self, String> {
         Ok(Self {
             path: crate::app_paths::support_dir()
                 .map_err(|error| format!("Custom API secrets directory is unavailable: {error}"))?
@@ -100,11 +103,11 @@ impl CustomSecretStore {
     }
 
     #[cfg(test)]
-    pub fn with_path(path: PathBuf) -> Self {
+    fn with_path(path: PathBuf) -> Self {
         Self { path }
     }
 
-    pub fn load(&self) -> Result<CustomSecrets, String> {
+    fn load(&self) -> Result<CustomSecrets, String> {
         self.refuse_symlink()?;
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -131,7 +134,7 @@ impl CustomSecretStore {
         }
     }
 
-    pub fn save(&self, secrets: &CustomSecrets) -> Result<(), String> {
+    fn save(&self, secrets: &CustomSecrets) -> Result<(), String> {
         self.refuse_symlink()?;
         let parent = self
             .path
@@ -151,7 +154,7 @@ impl CustomSecretStore {
 
     /// Serialized load-modify-save under a process-wide lock so two tabs or
     /// workers never overwrite each other's secret fields.
-    pub fn update(&self, update: impl FnOnce(&mut CustomSecrets)) -> Result<CustomSecrets, String> {
+    fn update(&self, update: impl FnOnce(&mut CustomSecrets)) -> Result<CustomSecrets, String> {
         let _guard = SECRETS_UPDATE
             .lock()
             .unwrap_or_else(|error| error.into_inner());

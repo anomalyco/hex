@@ -49,7 +49,7 @@ impl LinuxDesktopHost {
         })
     }
 
-    /// Whether listening can start: Console needs no local model, while
+    /// Whether listening can start: remote dictation needs no local model, while
     /// Local needs its saved model ready (or checked, below).
     pub(super) fn transcription_ready(&self) -> bool {
         crate::app_settings::remote_transcription_enabled(&self.settings)
@@ -304,7 +304,7 @@ impl LinuxDesktopHost {
     }
 
     /// Reconciles the listener after `adopt_settings` updates `self.settings`.
-    /// Turning Labs › OpenCode Console dictation on starts a listener that was
+    /// Turning Labs › Remote dictation on starts a listener that was
     /// waiting on a local model; turning it off without a ready local model
     /// stops the running listener so `finish_stopped_listener` checks any
     /// local file or marks `ModelRequired`.
@@ -326,7 +326,7 @@ impl LinuxDesktopHost {
     }
 
     /// Finalizes a finished listener worker; if `listen_when_ready` is still
-    /// set after a clean stop (such as leaving Console with no local model),
+    /// set after a clean stop (such as leaving remote dictation with no local model),
     /// re-enters `start()` to check the local model or mark `ModelRequired`.
     pub(super) fn finish_stopped_listener(&mut self, listener: super::Listener) {
         let recheck = self.status == ListenerStatus::Disabling && self.listen_when_ready;

@@ -126,12 +126,32 @@ def extract_variants(model: dict, entry: dict, protocol: str) -> list:
 
 
 def filter_cost(cost):
+    """Project only the cost fields Hex's parse_cost reads (text/audio rates)."""
     if not isinstance(cost, dict):
         return None
     kept = {}
-    for key in ("text", "audio"):
-        if key in cost and cost[key] is not None:
-            kept[key] = cost[key]
+    text = cost.get("text")
+    if isinstance(text, dict):
+        text_kept = {}
+        for key in ("input", "output"):
+            node = text.get(key)
+            if not isinstance(node, dict) or node.get("price") is None:
+                continue
+            item = {"price": node["price"]}
+            cache = node.get("cache") if key == "input" else None
+            if isinstance(cache, dict):
+                cache = {k: cache[k] for k in ("read", "write") if cache.get(k) is not None}
+                if cache:
+                    item["cache"] = cache
+            text_kept[key] = item
+        if text_kept:
+            kept["text"] = text_kept
+    audio = cost.get("audio")
+    if isinstance(audio, dict) and isinstance(audio.get("input"), dict):
+        node = audio["input"]
+        audio_in = {k: node[k] for k in ("price", "unit") if node.get(k) is not None}
+        if audio_in:
+            kept["audio"] = {"input": audio_in}
     return kept or None
 
 
@@ -261,9 +281,6 @@ def load_input(path: Path | None) -> tuple[bytes, dict]:
         )
         with urllib.request.urlopen(request, timeout=60) as response:
             raw = response.read()
-            encoding = (response.headers.get("Content-Encoding") or "").lower()
-            if "gzip" in encoding:
-                raw = gzip.decompress(raw)
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
     document = json.loads(raw.decode("utf-8"))

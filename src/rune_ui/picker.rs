@@ -1,5 +1,4 @@
-//! The speech source picker: OpenCode Console plus the local transcription
-//! picker, a modal that compares
+//! The local speech model picker: a modal that compares
 //! the saved language's first three models side by side
 //! ([`compare`]) and lists every model a step away
 //! ([`list`]), and the Language select below the model in
@@ -147,25 +146,7 @@ impl Picker {
             // Remote backends dictate only with a saved selection. Catalog and
             // session state stay on each card, so this check stays local: no
             // network and no catalog read.
-            use crate::app_settings::RemoteTranscriptionBackend;
-            let remote = &settings.remote_transcription;
-            return match remote.backend {
-                RemoteTranscriptionBackend::Console => {
-                    !remote.console.provider_key.trim().is_empty()
-                        && !remote.console.model_id.trim().is_empty()
-                }
-                RemoteTranscriptionBackend::Custom => !remote.custom.model_id.trim().is_empty(),
-                RemoteTranscriptionBackend::Opencode => {
-                    !remote.opencode.provider_key.trim().is_empty()
-                        && !remote.opencode.model_id.trim().is_empty()
-                }
-                RemoteTranscriptionBackend::OpencodeRemote => {
-                    crate::app_settings::normalize_remote_base_url(&remote.opencode_remote.base_url)
-                        .is_ok()
-                        && !remote.opencode_remote.provider_key.trim().is_empty()
-                        && !remote.opencode_remote.model_id.trim().is_empty()
-                }
-            };
+            return remote::selection_missing_reason(&settings.remote_transcription).is_none();
         }
         transcription_models::validate(&settings.transcription)
             .is_ok_and(|model| self.ready(&model, &settings.transcription.language))
@@ -636,7 +617,7 @@ fn compare_heading(ui: &Ui, p: Paint, language: &str, menus: &mut Vec<El>) -> El
 }
 
 /// The picker's scrim and panel over the window ([`modal_sheet`]), then any
-/// open Console overlay or menu above the sheet.
+/// open menu above the sheet.
 pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
     let c = &p.k.c;
     let language = language(ui).to_owned();
@@ -711,13 +692,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
             header = header
                 .pl(inset)
                 .child(compare_heading(ui, p, &language, &mut menus));
-            col().key("compare-with-console").child(compare::body(
-                ui,
-                p,
-                &entries,
-                &language,
-                panel_width,
-            ))
+            compare::body(ui, p, &entries, &language, panel_width)
         }
         View::All => {
             let shown = shown_models(ui, &language);
@@ -766,7 +741,6 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
         }
         content = content.child(panels);
     }
-    let mut content = content;
     if crate::app_settings::remote_dictation_available(&ui.settings) {
         content = content.child(remote_scope_row(ui, p, inset));
     }

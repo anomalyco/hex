@@ -69,6 +69,15 @@ impl Default for ChosenTranscriber {
 }
 
 impl ChosenTranscriber {
+    /// Annotate transcriber with its own default cancel flag (replay path).
+    #[cfg(target_os = "macos")]
+    pub(super) fn for_annotate() -> Self {
+        Self {
+            annotate: true,
+            ..Self::default()
+        }
+    }
+
     /// Shared default transcriber for capture events.
     pub(super) fn arc() -> Arc<Self> {
         Arc::new(Self::default())

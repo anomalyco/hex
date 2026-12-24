@@ -91,7 +91,7 @@ pub(super) struct Capabilities {
     pub(super) cli_link: bool,
     /// ScreenCaptureKit encoding, independent audio sources and movie delivery actions.
     pub(super) recording_options: bool,
-    /// Console dictation can capture the frontmost window without a picker.
+    /// Remote dictation can capture the frontmost window without a picker.
     pub(super) remote_screenshot: bool,
 }
 

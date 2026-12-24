@@ -240,7 +240,9 @@ for that capture. A `503 shutting-down` or `service-capture-unavailable` is
 terminal until the service or capture returns. Hex adds no automatic retry or
 resubmission after a failure. The app remembers each start's backend, so an
 older remote finish retried after a newer start still waits without a
-deadline; the result itself is unchanged.
+deadline (for the 16 most recent remote-pinned starts; older starts' records
+are evicted and fall back to the 120-second local wait); the result itself is
+unchanged.
 `cancel()` cannot withdraw a finish already submitted: it rejects with remote
 code `dictation-finishing`, and the request still completes. If your client
 disconnects or times out, Hex can leave that finish waiter until the capture
@@ -253,7 +255,7 @@ Start with `partials: true` to also read the text so far from
 supports it when `capabilities().dictationPartials` is `true`; otherwise, and
 without `partials: true`, the iterable ends without a value (macOS never
 provides client partials, so it ends at once). Where the host does stream
-partials, a capture pinned to Console still publishes none: the start is
+partials, a capture pinned to a remote backend still publishes none: the start is
 accepted and the recording proceeds, but the iterable ends when the dictation
 finishes.
 

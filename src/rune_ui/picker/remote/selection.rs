@@ -126,8 +126,12 @@ pub(super) fn select_width(p: Paint, labels: &[String], min_width: f32, max_widt
     quiet_select_width(p, labels).clamp(min_width.min(max_width), max_width)
 }
 
-/// Variant choices (raw, label) with Default first and any saved stale ID appended.
-pub(super) fn variant_choices(model: &RemoteModel, saved: &str) -> (Vec<(String, String)>, usize) {
+/// Variant choices (raw, label) with Default first and any saved stale ID
+/// appended, plus clean trigger labels without the recommended suffix.
+pub(super) fn variant_choices(
+    model: &RemoteModel,
+    saved: &str,
+) -> (Vec<(String, String)>, Vec<String>, usize) {
     let saved = saved.trim();
     let default_label = tr("Default");
     let default = saved.is_empty() || saved.eq_ignore_ascii_case("default");
@@ -150,7 +154,9 @@ pub(super) fn variant_choices(model: &RemoteModel, saved: &str) -> (Vec<(String,
     let recommended = lowest_variant(model);
     let labels = disambiguate_labels(&items, &[default_label]);
     let mut choices = vec![(String::new(), default_label.to_owned())];
+    let mut trigger_labels = vec![default_label.to_owned()];
     choices.extend(items.into_iter().zip(labels).map(|((raw, _), label)| {
+        trigger_labels.push(label.clone());
         let label = if !recommended.is_empty() && raw == recommended {
             tr_fill("{} (recommended)", &label)
         } else {
@@ -166,7 +172,7 @@ pub(super) fn variant_choices(model: &RemoteModel, saved: &str) -> (Vec<(String,
             .position(|(raw, _)| raw == saved)
             .unwrap_or(0)
     };
-    (choices, selected)
+    (choices, trigger_labels, selected)
 }
 
 /// The fixed effort list for Custom API chat protocols, keeping a saved
@@ -220,11 +226,10 @@ pub(super) fn provider_labels(models: &[RemoteModel], providers: &[String]) -> V
     disambiguate_labels(&items, &[])
 }
 
-pub(super) fn models_for(models: &[RemoteModel], provider: &str) -> Vec<RemoteModel> {
-    let mut models: Vec<RemoteModel> = models
+pub(super) fn models_for<'a>(models: &'a [RemoteModel], provider: &str) -> Vec<&'a RemoteModel> {
+    let mut models: Vec<&'a RemoteModel> = models
         .iter()
         .filter(|model| model.provider_key == provider)
-        .cloned()
         .collect();
     models.sort_by(|left, right| left.model_id.cmp(&right.model_id));
     models
@@ -358,15 +363,10 @@ impl ModelSlot {
         }
     }
 
-    fn select_fields(
-        self,
-        settings: &mut RemoteTranscriptionSettings,
-        provider: String,
-        model: &RemoteModel,
-    ) -> bool {
+    fn select_fields(self, settings: &mut RemoteTranscriptionSettings, model: &RemoteModel) {
         let (provider_key, model_id, variant, api, image_input) = self.fields_mut(settings);
-        let changed = *provider_key != provider || *model_id != model.model_id;
-        *provider_key = provider;
+        let changed = provider_key.as_str() != model.provider_key || model_id != &model.model_id;
+        *provider_key = model.provider_key.clone();
         *model_id = model.model_id.clone();
         *api = model.api;
         *image_input = Some(model.image_input);
@@ -375,7 +375,6 @@ impl ModelSlot {
         } else if model.api == RemoteModelApi::Transcription {
             variant.clear();
         }
-        changed
     }
 
     pub(super) fn set_variant(self, settings: &mut RemoteTranscriptionSettings, value: String) {
@@ -412,15 +411,16 @@ impl ModelSlot {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn store(
         self,
         settings: &mut RemoteTranscriptionSettings,
-        provider_key: String,
-        model_id: String,
-        variant: String,
-        api: RemoteModelApi,
-        image_input: Option<bool>,
+        (provider_key, model_id, variant, api, image_input): (
+            String,
+            String,
+            String,
+            RemoteModelApi,
+            Option<bool>,
+        ),
     ) {
         let (pk, mid, var, a, img) = self.fields_mut(settings);
         *pk = provider_key;
@@ -443,7 +443,12 @@ impl ModelSlot {
 /// sync capability fields, keep a stale provider/model when the catalog dropped
 /// it, or choose the preferred model when the slot is empty or the provider is
 /// unknown.
-pub(super) fn reconcile_catalog(ui: &mut Ui, slot: ModelSlot, models: &[RemoteModel]) {
+pub(super) fn reconcile_catalog(
+    ui: &mut Ui,
+    slot: ModelSlot,
+    models: &[RemoteModel],
+    force_default: bool,
+) {
     let saved = slot.saved(&ui.settings.remote_transcription);
     let (saved_provider, saved_model, saved_variant, saved_api, saved_image) = saved.clone();
     let suppress = *slot.suppress_default(ui);
@@ -471,16 +476,8 @@ pub(super) fn reconcile_catalog(ui: &mut Ui, slot: ModelSlot, models: &[RemoteMo
             saved_image,
         ) != next;
         if differs {
-            let (provider, model_id, variant, api, image_input) = next;
-            ui.update(|settings| {
-                slot.store(
-                    &mut settings.remote_transcription,
-                    provider,
-                    model_id,
-                    variant,
-                    api,
-                    image_input,
-                );
+            ui.update(move |settings| {
+                slot.store(&mut settings.remote_transcription, next);
             });
         }
         return;
@@ -489,7 +486,7 @@ pub(super) fn reconcile_catalog(ui: &mut Ui, slot: ModelSlot, models: &[RemoteMo
         .iter()
         .any(|model| model.provider_key == saved_provider);
     let empty_needs_default = saved_model.trim().is_empty() && !suppress;
-    let use_preferred = empty_needs_default || !provider_is_known;
+    let use_preferred = force_default || empty_needs_default || !provider_is_known;
     let next = if use_preferred {
         default_model(models).map_or_else(
             || {
@@ -529,16 +526,8 @@ pub(super) fn reconcile_catalog(ui: &mut Ui, slot: ModelSlot, models: &[RemoteMo
         saved_image,
     ) != next;
     if differs {
-        let (provider, model_id, variant, api, image_input) = next;
-        if ui.update(|settings| {
-            slot.store(
-                &mut settings.remote_transcription,
-                provider,
-                model_id,
-                variant,
-                api,
-                image_input,
-            );
+        if ui.update(move |settings| {
+            slot.store(&mut settings.remote_transcription, next);
         }) {
             *slot.suppress_default(ui) = next_suppress;
         }
@@ -550,23 +539,9 @@ pub(super) fn reconcile_catalog(ui: &mut Ui, slot: ModelSlot, models: &[RemoteMo
 /// Saves a concrete provider/model pair with its API capability. A changed
 /// model starts at its lowest reasoning effort; choosing the same model again
 /// keeps its variant.
-pub(super) fn select_model_choice(
-    ui: &mut Ui,
-    slot: ModelSlot,
-    provider: String,
-    model: RemoteModel,
-) -> bool {
-    let changed = ui.update(|settings| {
-        slot.select_fields(&mut settings.remote_transcription, provider, &model);
-    });
-    if changed {
-        match slot {
-            ModelSlot::Console => ui.picker.remote.console.suppress_default = false,
-            ModelSlot::Opencode => ui.picker.remote.opencode.suppress_default = false,
-            ModelSlot::OpencodeRemote => ui.picker.remote.opencode_remote.suppress_default = false,
-        }
-    }
-    changed
+pub(super) fn select_model_choice(ui: &mut Ui, slot: ModelSlot, model: &RemoteModel) {
+    ui.update(|settings| slot.select_fields(&mut settings.remote_transcription, model));
+    *slot.suppress_default(ui) = false;
 }
 
 /// The account catalog fixture shared by the Console scenes and tests.
@@ -721,7 +696,7 @@ mod tests {
     fn the_variant_choices_show_default_then_efforts_and_keep_a_stale_id() {
         let mut model = model("opencode", "audio-vision", true);
         model.variants = vec!["low".into(), "high".into()];
-        let (choices, selected) = variant_choices(&model, "");
+        let (choices, trigger_labels, selected) = variant_choices(&model, "");
         assert_eq!(
             choices,
             [
@@ -730,17 +705,18 @@ mod tests {
                 ("high".to_owned(), "High".to_owned()),
             ]
         );
+        assert_eq!(trigger_labels, ["Default", "Low", "High"]);
         assert_eq!(selected, 0);
 
-        let (choices, selected) = variant_choices(&model, "high");
+        let (choices, _, selected) = variant_choices(&model, "high");
         assert_eq!(selected, 2);
         assert_eq!(choices[selected].0, "high");
         assert_eq!(choices[selected].1, "High");
 
-        let (_choices, selected) = variant_choices(&model, "default");
+        let (_, _, selected) = variant_choices(&model, "default");
         assert_eq!(selected, 0);
 
-        let (choices, selected) = variant_choices(&model, "ultra");
+        let (choices, _, selected) = variant_choices(&model, "ultra");
         assert_eq!(
             choices
                 .last()

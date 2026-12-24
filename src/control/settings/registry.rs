@@ -330,12 +330,12 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "remote_transcription.console.provider_key",
         Kind::Text,
-        "The Console provider key selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The Console provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.console.model_id",
         Kind::Text,
-        "The Console model ID selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The Console model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.console.variant",
@@ -389,17 +389,17 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "remote_transcription.custom.extra_body",
         Kind::Text,
-        "Optional JSON object merged into the Custom API request body",
+        "Optional JSON object merged into the Custom API request body (not accepted by Deepgram)",
     ),
     key(
         "remote_transcription.opencode.provider_key",
         Kind::Text,
-        "The local OpenCode provider key selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The local OpenCode provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.opencode.model_id",
         Kind::Text,
-        "The local OpenCode model ID selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The local OpenCode model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.opencode.variant",
@@ -419,12 +419,12 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "remote_transcription.opencode_remote.provider_key",
         Kind::Text,
-        "The remote OpenCode provider key selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The remote OpenCode provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.opencode_remote.model_id",
         Kind::Text,
-        "The remote OpenCode model ID selected in General's speech model picker (with labs.remote_dictation); empty means no model is selected",
+        "The remote OpenCode model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
     ),
     key(
         "remote_transcription.opencode_remote.variant",
@@ -551,8 +551,8 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.remote_dictation",
         Kind::Bool,
-        "Labs: OpenCode Console, Custom API, and local OpenCode as speech sources for dictation and \
-         annotated screen recordings; shows the Remote dictation card in General's speech model picker",
+        "Labs: OpenCode Console, Custom API, local OpenCode, and Remote OpenCode as speech sources \
+         for dictation and annotated screen recordings; adds the Remote dictation row in General",
     ),
     key(
         "labs.vocabulary_menu",

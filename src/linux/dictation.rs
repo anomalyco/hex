@@ -101,7 +101,7 @@ struct Job {
     salvaged: bool,
 }
 
-/// A Console capture becomes a request only in the output worker, so
+/// A remote capture becomes a request only in the output worker, so
 /// attachments and the remote queue never hold the hotkey thread.
 enum JobTranscript {
     Local(PendingTranscript),
@@ -413,7 +413,9 @@ pub(crate) fn run(
                 ListenerUpdate::SuspendShortcuts(suspended) => next_suspended = Some(suspended),
             }
         }
-        if !remote_enabled && let Some(failed) = model.poll() {
+        if let Some(failed) = model.poll()
+            && !remote_enabled
+        {
             fail(&events, failed.error)?;
         }
         if !capture.is_recording() && !start_pending && finishing.is_none() && !service.is_active()
@@ -681,7 +683,7 @@ pub(crate) fn run(
                         Finish::Transcribe(mut clip) => {
                             service.transcribing(id, clip.duration_ms());
                             if let Some(remote) = service.take_finish_remote(id) {
-                                // Console keeps no local stream: its one request
+                                // A remote capture keeps no local stream: its one request
                                 // is built and queued on the serial worker a
                                 // hotkey capture uses, and waited on here.
                                 let _ = clip.take_stream();
@@ -1232,7 +1234,7 @@ pub(crate) fn run(
                         typing.session.preedit(&partial.stable, &partial.tentative);
                     }
                     // A client's dictation is the only capture while it records.
-                    // A Console-pinned one is whole-clip: it publishes no words
+                    // A remote-pinned one is whole-clip: it publishes no words
                     // from a local stream it never opened.
                     if !service.console_pinned() {
                         service.partial(&partial);
@@ -1326,7 +1328,7 @@ pub(crate) fn run(
                             )?,
                             None => {
                                 // No audio worth keeping: drop the pinned
-                                // Console choice with the capture.
+                                // remote choice with the capture.
                                 recording_remote = None;
                                 recording_ocr = None;
                                 Salvaged::Nothing

@@ -138,7 +138,7 @@ pub(super) fn salvage_capture(
     remote: &mut Option<crate::transcription::remote::RemoteCapture>,
 ) -> Result<Salvaged> {
     // The capture's pinned backend is consumed by this salvage exactly once:
-    // a Console capture keeps its remote request and never falls back to local
+    // a remote capture keeps its request and never falls back to local
     // inference; local captures have no pin.
     let remote = remote.take();
     let remote_requested = remote.is_some();
@@ -193,7 +193,7 @@ fn queue_clip(
     let recording = crate::history::Recording::keep(&samples);
     let remote_model =
         crate::transcription::remote::RemoteCapture::model_label_of(job.remote.as_ref());
-    // Local finishes on submission, as before. Console's request is built
+    // Local finishes on submission, as before. A remote request is built
     // and queued by the output worker; this thread only pinned what the
     // capture started with.
     let transcript = match job.remote {

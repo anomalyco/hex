@@ -428,11 +428,11 @@ impl AppSettings {
             _ => {}
         }
         // Bytes first: a `Value` stores floats as f64, so building one from the
-        // struct prints an f32 such as 0.37 as 0.3700000047683716. A `Value`
-        // object is a `BTreeMap` (serde_json's `preserve_order` feature is
-        // off), so writing one sorts every object's keys alphabetically and
-        // leaves array order alone. A settings file kept in version control
-        // then changes only where a setting does.
+        // struct prints an f32 such as 0.37 as 0.3700000047683716. A dependency
+        // enables serde_json's `preserve_order` feature, so sort_keys sorts
+        // every object's keys alphabetically here and leaves array order alone.
+        // A settings file kept in version control then changes only where a
+        // setting does.
         let saved = self.as_saved(policy, original.as_deref());
         let compact = serde_json::to_vec(&*saved)?;
         let mut value: Value = serde_json::from_slice(&compact)?;
@@ -506,13 +506,10 @@ fn json(settings: &AppSettings) -> Result<Value> {
 
 /// `serde_json`'s `preserve_order` feature keeps struct field order in `Value`;
 /// settings.json stays sorted at every level regardless.
-fn sort_keys(value: &mut Value) {
+pub(crate) fn sort_keys(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> = map
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
+            let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
             let mut sorted = serde_json::Map::new();
             for (key, mut value) in entries {

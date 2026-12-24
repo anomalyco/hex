@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use super::super::super::Ui;
 use super::console_rows::{Due, due};
-use super::selection::{default_model, lowest_variant};
+use super::selection::{ModelSlot, reconcile_catalog};
 use crate::app_settings::{RemoteTranscriptionBackend, remote_dictation_available};
-use crate::console::{
-    ConsoleBalance, DeviceAuthorization, RemoteModel, RemoteModelApi, SessionInfo,
-};
+#[cfg(test)]
+use crate::console::RemoteModelApi;
+use crate::console::{ConsoleBalance, DeviceAuthorization, RemoteModel, SessionInfo};
 use rune::Tx;
 #[derive(Default)]
 pub(in crate::rune_ui) struct State {
@@ -337,100 +337,9 @@ pub(super) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
                 };
                 match result {
                     Ok(models) => {
-                        let saved = ui.settings.remote_transcription.console.clone();
                         let login_default =
                             std::mem::take(&mut ui.picker.remote.console.default_on_login);
-                        let suppress_default = ui.picker.remote.console.suppress_default;
-                        let empty_needs_default = saved.model_id.is_empty() && !suppress_default;
-                        if let Some(model) = models
-                            .iter()
-                            .find(|model| model.matches(&saved.provider_key, &saved.model_id))
-                        {
-                            let mut next = saved.clone();
-                            let mut changed = false;
-                            if next.api != model.api {
-                                next.api = model.api;
-                                changed = true;
-                            }
-                            if next.image_input != Some(model.image_input) {
-                                next.image_input = Some(model.image_input);
-                                changed = true;
-                            }
-                            if model.api == RemoteModelApi::Transcription
-                                && !next.variant.is_empty()
-                            {
-                                next.variant.clear();
-                                changed = true;
-                            }
-                            if changed {
-                                let _ = ui.update(|settings| {
-                                    settings.remote_transcription.console = next;
-                                });
-                            }
-                        } else {
-                            let provider_is_known = models
-                                .iter()
-                                .any(|model| model.provider_key == saved.provider_key);
-                            let use_preferred = login_default || empty_needs_default;
-                            let next = if use_preferred || !provider_is_known {
-                                default_model(&models).map_or_else(
-                                    || {
-                                        (
-                                            String::new(),
-                                            String::new(),
-                                            String::new(),
-                                            RemoteModelApi::Chat,
-                                            None,
-                                        )
-                                    },
-                                    |model| {
-                                        (
-                                            model.provider_key.clone(),
-                                            model.model_id.clone(),
-                                            lowest_variant(model),
-                                            model.api,
-                                            Some(model.image_input),
-                                        )
-                                    },
-                                )
-                            } else {
-                                (
-                                    saved.provider_key.clone(),
-                                    String::new(),
-                                    String::new(),
-                                    RemoteModelApi::Chat,
-                                    None,
-                                )
-                            };
-                            let next_suppress =
-                                !use_preferred && provider_is_known && next.1.is_empty();
-                            if (
-                                saved.provider_key.as_str(),
-                                saved.model_id.as_str(),
-                                saved.variant.as_str(),
-                                saved.api,
-                                saved.image_input,
-                            ) != (
-                                next.0.as_str(),
-                                next.1.as_str(),
-                                next.2.as_str(),
-                                next.3,
-                                next.4,
-                            ) {
-                                if ui.update(|settings| {
-                                    let console = &mut settings.remote_transcription.console;
-                                    console.provider_key = next.0;
-                                    console.model_id = next.1;
-                                    console.variant = next.2;
-                                    console.api = next.3;
-                                    console.image_input = next.4;
-                                }) {
-                                    ui.picker.remote.console.suppress_default = next_suppress;
-                                }
-                            } else {
-                                ui.picker.remote.console.suppress_default = next_suppress;
-                            }
-                        }
+                        reconcile_catalog(ui, ModelSlot::Console, &models, login_default);
                         ui.picker.remote.console.models = models;
                         ui.picker.remote.console.models_loaded = true;
                     }

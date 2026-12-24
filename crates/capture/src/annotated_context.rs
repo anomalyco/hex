@@ -14,18 +14,18 @@ use crate::pipeline::{merge_full_keyframes, movie_frames_at};
 use crate::sketch::marks_of;
 use crate::windows;
 
-/// Frames for a Console request plus any full-quality source frames
-/// decoded while preparing them, so the final bundle can reuse the cache.
-pub struct RenderedContext {
-    pub frames: Vec<(Keyframe, RgbaFrame)>,
-    pub predecoded: Vec<RgbaFrame>,
+/// Frames for a remote transcription request plus any full-quality source
+/// frames decoded while preparing them, so the final bundle can reuse the cache.
+pub(crate) struct RenderedContext {
+    pub(crate) frames: Vec<(Keyframe, RgbaFrame)>,
+    pub(crate) predecoded: Vec<RgbaFrame>,
 }
 
 /// Renders the annotated preview frames (ink, pins, laser, clicks and
-/// background screen) that a Console transcription sends with its audio.
+/// background screen) that a remote transcription sends with its audio.
 /// Returns empty when the capture has no screen frames.
 #[allow(clippy::too_many_arguments)]
-pub fn render(
+pub(crate) fn render(
     frames: &[RgbaFrame],
     strokes: &[Stroke],
     events: &[InteractionEvent],

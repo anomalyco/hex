@@ -176,6 +176,11 @@ pub(crate) fn transcribe(
     if base_url.is_empty() {
         return Err("custom API base URL is empty".into());
     }
+    if !crate::app_settings::valid_http_base_url(&base_url) {
+        return Err(
+            "custom API base URL must use http:// or https:// without a query or fragment".into(),
+        );
+    }
     if call.model_id.trim().is_empty() {
         return Err("custom API model is empty".into());
     }
@@ -183,6 +188,9 @@ pub(crate) fn transcribe(
         validate_header(name, value)?;
     }
     let extra = parse_extra_json_object(&call.extra_body)?;
+    if call.protocol == CustomProtocol::Deepgram && !extra.is_empty() {
+        return Err("Deepgram sends audio directly and does not accept a JSON body".into());
+    }
     if call.protocol == CustomProtocol::OpenaiTranscriptions && call.wav.len() > MAX_UPLOAD_BYTES {
         return Err("the recording is too large to upload (limit 25 MiB)".into());
     }
@@ -241,7 +249,20 @@ pub(crate) fn transcribe(
             }
             CustomProtocol::Assemblyai => {
                 let model = assemblyai(&base_url, secrets).transcription(call.model_id.as_str());
-                let request = audio_request(model, &call, secrets, &extra, true);
+                let mut body_extra = extra.clone();
+                if let Some(prompt) = asr_prompt(&call)
+                    && !body_extra.contains_key("keyterms_prompt")
+                {
+                    let terms: Vec<&str> = prompt
+                        .split(", ")
+                        .map(str::trim)
+                        .filter(|term| !term.is_empty())
+                        .collect();
+                    if !terms.is_empty() {
+                        body_extra.insert("keyterms_prompt".to_owned(), json!(terms));
+                    }
+                }
+                let request = audio_request(model, &call, secrets, &body_extra, false);
                 transcribe_request(&client, request, secrets, &cancel).await
             }
         }
@@ -334,17 +355,9 @@ fn chat_text(response: TextResponse) -> Result<String, String> {
     Ok(response.message.text().trim().to_owned())
 }
 fn with_variant(request: Request, variant: Option<&str>) -> Request {
-    match chosen_variant(variant) {
+    match variant.and_then(super::clean_variant) {
         Some(effort) => request.reasoning_effort(effort.to_owned()),
         None => request,
-    }
-}
-fn chosen_variant(variant: Option<&str>) -> Option<&str> {
-    let trimmed = variant?.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-        None
-    } else {
-        Some(trimmed)
     }
 }
 fn asr_prompt(call: &CustomCall) -> Option<&str> {
@@ -514,6 +527,13 @@ mod tests {
         body: Vec<u8>,
     }
 
+    fn test_secrets(api_key: &str, headers: BTreeMap<String, String>) -> CustomSecrets {
+        let mut secrets = CustomSecrets::default();
+        secrets.api_key = api_key.to_owned();
+        secrets.headers = headers;
+        secrets
+    }
+
     fn serve(content_type: &str, body: &[u8]) -> (String, Receiver<Captured>, JoinHandle<()>) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -614,11 +634,10 @@ mod tests {
         call.image_mime = Some("image/jpeg".into());
         call.image_bytes = vec![1, 2, 3];
         call.hotwords_context = Some("<TRANSCRIPTION_CONTEXT>terms</TRANSCRIPTION_CONTEXT>".into());
-        let secrets = CustomSecrets {
-            api_key: "custom-secret".into(),
-            headers: BTreeMap::from([("x-custom".into(), "custom-value".into())]),
-            ..Default::default()
-        };
+        let secrets = test_secrets(
+            "custom-secret",
+            BTreeMap::from([("x-custom".into(), "custom-value".into())]),
+        );
         let text = transcribe(call, &secrets, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(text, "hello");
         let captured = rx.recv().unwrap();
@@ -698,11 +717,7 @@ mod tests {
         call.model_id = "gpt-4o-transcribe".into();
         call.asr_prompt = Some("hint words".into());
         call.extra_body = r#"{"custom_field":"custom-value"}"#.into();
-        let secrets = CustomSecrets {
-            api_key: "transcribe-secret".into(),
-            headers: BTreeMap::new(),
-            ..Default::default()
-        };
+        let secrets = test_secrets("transcribe-secret", BTreeMap::new());
         let text = transcribe(call, &secrets, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(text, "transcribed");
         let captured = rx.recv().unwrap();
@@ -754,17 +769,16 @@ mod tests {
 
     #[test]
     fn redacted_keeps_short_non_sensitive_values_and_hides_secrets() {
-        let secrets = CustomSecrets {
-            api_key: "sk-e2e-dummy-secret-999".into(),
-            headers: BTreeMap::from([
+        let secrets = test_secrets(
+            "sk-e2e-dummy-secret-999",
+            BTreeMap::from([
                 ("X-Flag".into(), "1".into()),
                 ("X-Api-Key".into(), "short-key".into()),
                 ("Authorization".into(), "Bearer auth-secret".into()),
                 ("X-Custom".into(), "long-custom-value".into()),
                 ("X-Cookie".into(), "tiny".into()),
             ]),
-            ..Default::default()
-        };
+        );
         assert_eq!(
             redacted("custom API request failed with HTTP 401".into(), &secrets),
             "custom API request failed with HTTP 401"
@@ -793,11 +807,7 @@ mod tests {
             ),
             "api-key sk-e2e-dummy-secret-999"
         );
-        let short_key = CustomSecrets {
-            api_key: "abc".into(),
-            headers: BTreeMap::new(),
-            ..Default::default()
-        };
+        let short_key = test_secrets("abc", BTreeMap::new());
         assert_eq!(
             redacted("value abc stays".into(), &short_key),
             "value abc stays"
@@ -823,11 +833,7 @@ mod tests {
         call.image_bytes = vec![4, 5, 6];
         let wav_b64 = super::super::base64(&call.wav);
         let image_b64 = super::super::base64(&call.image_bytes);
-        let secrets = CustomSecrets {
-            api_key: "gemini-secret".into(),
-            headers: BTreeMap::new(),
-            ..Default::default()
-        };
+        let secrets = test_secrets("gemini-secret", BTreeMap::new());
         let text = transcribe(call, &secrets, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(text, "hello gemini");
         let captured = rx.recv().unwrap();

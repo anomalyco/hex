@@ -146,7 +146,7 @@ hex settings set sound_effects off   # every control command (docs/cli.md)
 journalctl --user -u hex.service # diagnostics of the supervised process
 ```
 
-When Labs › Remote dictation is available, `hex status` adds `Local model`,
+When Labs › Remote dictation is on, `hex status` adds `Local model`,
 `Remote model`, and `Use remote` lines alongside the existing listener and
 meeting fields ([docs/cli.md](cli.md)). `hex app` is the same as `hex`,
 `hex start` runs `hex app --hidden` in the
@@ -826,7 +826,7 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   remote dictation requests, which carry only canonical hotwords and optional
   Screenshot context. OCR failures fail open without blocking dictation. The
   pinned OCR weights download on first use.
-- General's Remote Dictation card has a separate, default-off **Screenshot**
+- The Remote dictation dialog (from General's Remote dictation row) has a separate, default-off **Screenshot**
   opt-in for one dictation, applied only when the selected remote model accepts
   images (otherwise the request is audio-only). It captures only the focused window into
   memory as a JPEG of at most 2 MiB, with a 1280-pixel long edge and the
@@ -870,21 +870,17 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   need it.
 
   Automated coverage uses synthetic frames, pure dispatch/error-mapping tests,
-  and headless UI scenes. Real checks on 2026-11-29 covered headless Sway 1.12
-  on wlroots 0.20.2 (native xdg_toplevel pixels, long-edge scaling, focus
-  changes, and clipboard text/image/mixed/empty), Xvfb + i3 X11 (window pixels,
-  the i3 frame, and clipboard text/image; the xclip binary-served-as-`STRING`
-  guard was fixed and passed 156/156 checks), and KWin 6.7.5 on a virtual output
-  (ScreenShot2 `NoAuthorized` without the desktop entry, capture with it,
-  alpha unpremultiply, scaling, and ext-data-control clipboard snapshot and
-  restore). A physical Sway session also captured an XWayland window's BGR888
-  shm frame and reached OpenCode Console with HTTP 200, covering the packed
-  24-bit BGR888 decode path. Limits: KWin 6.8, other wlroots compositors,
-  HiDPI and multi-output, GNOME on Wayland (still Unsupported), and macOS screenshots
-  remain unverified; see [windows.md](windows.md) for the 2026-11-30 Windows
-  10 LTSC 21H2 WARP verification and its limits. Two windows with the same
-  `(app_id, title)` still fail closed without a request; GNOME Wayland returns
-  Unsupported without a request or portal prompt.
+  and headless UI scenes. In one physical Sway live session, Remote Dictation
+  Screenshot captured an XWayland window's BGR888 shm frame and reached OpenCode
+  Console with HTTP 200, covering the packed 24-bit BGR888 decode path. The X11,
+  Sway, and KWin capture backends themselves predate Remote Dictation (from local
+  OCR); signed-in Remote Screenshot has not been re-verified end-to-end on KWin or
+  X11 on this branch, and macOS and Windows Remote Screenshot remain live-unverified
+  on this branch (see [windows.md](windows.md) for the earlier WGC-only Windows
+  frame check and its limits). Limits: KWin 6.8, other wlroots compositors,
+  HiDPI and multi-output, and GNOME on Wayland (Unsupported). Two windows with
+  the same `(app_id, title)` still fail closed without a request; GNOME Wayland
+  returns Unsupported without a request or portal prompt.
 - The overlay uses layer-shell. Without it (GNOME), only the HUD opens on
   XWayland as an override-redirect, click-through window that never takes
   focus. The meeting capsules take clicks, so there a call offer opens the

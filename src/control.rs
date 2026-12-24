@@ -31,28 +31,19 @@ use crate::dictation::vocabulary::{self, VocabularyEntry};
 pub const CONTROL_VERSION: u32 = 6;
 
 /// What a capture command does. Commands are idempotent: starting while
-/// recording or stopping while idle changes nothing and succeeds. A start
-/// while an earlier user dictation is only finishing or transcribing replaces
-/// that dictation instead of queueing behind it.
+/// recording or stopping while idle changes nothing and succeeds.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaptureAction {
     /// Start recording, locked as after a double tap: the shortcut or
-    /// `stop` finishes it. A previous user dictation that is still finishing
-    /// or transcribing is cancelled first (one whose delivery began is left
-    /// alone), and a programmatic Service capture is never replaced.
+    /// `stop` finishes it.
     Start,
     /// Finish the recording and transcribe it.
     Stop,
-    /// Start when idle (replacing an unfinished previous user dictation),
-    /// otherwise stop.
+    /// Start when idle, otherwise stop.
     Toggle,
-    /// Discard a dictation before delivery: an active listener recording
-    /// first, else the newest finishing or submitted non-Service one. An
-    /// accepted cancel suppresses its output, success History entry, and done
-    /// tone, and never resubmits; once delivery began, the result stands. It
-    /// never starts a recording; starting is what replaces an unfinished
-    /// previous dictation.
+    /// Discard the recording: nothing is transcribed, pasted, or saved.
+    /// Dictations already transcribing finish.
     Cancel,
 }
 
@@ -626,7 +617,7 @@ impl PartialEq for PrintReply {
 impl Eq for PrintReply {}
 
 /// Waits up to `wait` for a printing stop's transcript, or until the reply
-/// arrives when there is no deadline (a Console request may take as long as
+/// arrives when there is no deadline (a remote request may take as long as
 /// its provider needs). A dropped reply means the dictation was cancelled or
 /// failed before it had text.
 pub fn await_printed(
@@ -654,10 +645,13 @@ pub fn await_printed(
         }
         Err(RecvTimeoutError::Timeout) => ControlReply::error(
             "failed",
-            format!(
-                "no transcript within {} s; nothing was printed or pasted",
-                wait.unwrap_or_default().as_secs()
-            ),
+            match wait {
+                Some(wait) => format!(
+                    "no transcript within {} s; nothing was printed or pasted",
+                    wait.as_secs()
+                ),
+                None => "no transcript arrived; nothing was printed or pasted".to_owned(),
+            },
         ),
         Err(RecvTimeoutError::Disconnected) => ControlReply::error(
             "failed",
@@ -1686,7 +1680,7 @@ mod tests {
         assert!(check_flags(CaptureAction::Toggle, false, true, false).is_ok());
         assert!(check_flags(CaptureAction::Stop, false, true, false).is_err());
         // A printing start waits for the dictation, not for a paste. A
-        // printing stop has no deadline: a Console request may take as long
+        // printing stop has no deadline: a remote request may take as long
         // as the provider needs.
         assert_eq!(
             ControlCommand::Dictation {

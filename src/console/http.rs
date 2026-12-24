@@ -49,19 +49,8 @@ pub(crate) fn post_json_unbounded(
     post_json_with_timeout(url, body, headers, None, max_response)
 }
 
-/// An unbounded raw-body POST with an explicit content type, used for the
-/// OpenAI-compatible audio transcription multipart upload.
-pub(crate) fn post_bytes_unbounded(
-    url: &str,
-    body: &[u8],
-    content_type: &str,
-    headers: &[(&str, &str)],
-    max_response: usize,
-) -> Result<Response, String> {
-    post_with_timeout(url, body, content_type, headers, None, max_response)
-}
-
-/// An unbounded multipart/form-data POST.
+/// An unbounded multipart/form-data POST, used for the OpenAI-compatible
+/// audio transcription upload.
 pub(crate) fn post_multipart_unbounded(
     url: &str,
     body: &[u8],
@@ -70,7 +59,7 @@ pub(crate) fn post_multipart_unbounded(
     max_response: usize,
 ) -> Result<Response, String> {
     let content_type = format!("multipart/form-data; boundary={boundary}");
-    post_bytes_unbounded(url, body, &content_type, headers, max_response)
+    post_with_timeout(url, body, &content_type, headers, None, max_response)
 }
 
 fn post_json_with_timeout(

@@ -1,4 +1,4 @@
-//! The serial Console worker and the clip it waits on.
+//! The serial remote transcription worker and the clip it waits on.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,7 @@ use crate::transcription::remote::RemoteCapture;
 
 use super::{DictationJobId, DictationWorker, TranscriptionTarget};
 
-/// The serial Console worker and whether shutdown has stopped it. Both
+/// The serial remote worker and whether shutdown has stopped it. Both
 /// live under one mutex so a submission racing shutdown can neither start a
 /// fresh worker nor miss the stopped one.
 #[derive(Default)]
@@ -19,7 +19,7 @@ pub(super) struct RemoteOwner {
 }
 
 impl RemoteOwner {
-    /// Fails once shutdown has stopped Console work, before any submission
+    /// Fails once shutdown has stopped remote work, before any submission
     /// may start a new worker.
     pub(super) fn running(&self) -> std::result::Result<(), String> {
         if self.stopping {
@@ -59,7 +59,7 @@ impl RemoteOwner {
 }
 
 impl DictationWorker {
-    /// A programmatic capture's final clip. remote is the Console choice
+    /// A programmatic capture's final clip. remote is the remote backend
     /// pinned by its start, or None for the local model.
     pub fn transcribe_service(
         &self,
@@ -79,7 +79,7 @@ impl DictationWorker {
 }
 
 /// One remote clip whose context wait and submission happen on the dictation
-/// inference worker. The shortcut path pins the Console choice and starts the
+/// inference worker. The shortcut path pins the remote choice and starts the
 /// attachment reads, but never waits for them.
 pub(super) struct PendingRemote {
     pub(super) capture: Option<crate::transcription::remote::RemoteCapture>,
@@ -91,7 +91,7 @@ impl PendingTranscription for PendingRemote {
     fn wait(
         mut self: Box<Self>,
     ) -> std::result::Result<crate::transcription::engine::Transcribed, String> {
-        // Quit stops Console work before it drains inference: fail before
+        // Quit stops remote work before it drains inference: fail before
         // waiting on attachments or starting a worker after that.
         {
             let remote = self

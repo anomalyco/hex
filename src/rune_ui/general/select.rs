@@ -43,7 +43,7 @@ pub(in crate::rune_ui) fn quiet_select(
     layer: &mut Vec<El>,
 ) -> El {
     quiet_select_inner(
-        ui, p, menu, key, name, labels, selected, pick, layer, None, None,
+        ui, p, menu, key, name, labels, selected, pick, layer, None, None, None,
     )
 }
 
@@ -64,6 +64,7 @@ pub(in crate::rune_ui) fn quiet_select_sized(
     layer: &mut Vec<El>,
     menu_width: f32,
     max_height: Option<f32>,
+    trigger_label: Option<String>,
 ) -> El {
     quiet_select_inner(
         ui,
@@ -77,6 +78,7 @@ pub(in crate::rune_ui) fn quiet_select_sized(
         layer,
         Some(menu_width),
         max_height,
+        trigger_label,
     )
 }
 
@@ -93,16 +95,22 @@ fn quiet_select_inner(
     layer: &mut Vec<El>,
     menu_width: Option<f32>,
     max_height: Option<f32>,
+    trigger_label: Option<String>,
 ) -> El {
     let choices = labels.clone();
     let pick = std::rc::Rc::new(pick);
-    let current = labels.get(selected).cloned().unwrap_or_default();
+    let current = trigger_label
+        .clone()
+        .unwrap_or_else(|| labels.get(selected).cloned().unwrap_or_default());
     let open = ui.open == Some(menu);
     let mut select = Select::new(key.clone(), &labels)
         .appearance(SelectAppearance::Inline)
         .current(labels.get(selected).map(String::as_str))
         .open(open)
         .placement(Placement::BottomEnd);
+    if trigger_label.is_some() {
+        select = select.current_label(trigger_label);
+    }
     if let Some(width) = menu_width {
         select = select.menu_width(width);
     }

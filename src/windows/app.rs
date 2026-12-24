@@ -466,7 +466,7 @@ impl WindowsDesktopHost {
         self.start_preparation(selection, false);
     }
 
-    /// Whether this settings snapshot sends hotkey dictations to Console.
+    /// Whether this settings snapshot sends hotkey dictations to a remote backend.
     fn remote_enabled(&self) -> bool {
         crate::app_settings::remote_transcription_enabled(&self.settings)
     }
@@ -661,7 +661,7 @@ impl WindowsDesktopHost {
             return;
         }
         let selection = self.runtime_selection();
-        // Console needs no local model: Hex starts and asks it for the text.
+        // Remote dictation needs no local model: Hex asks it for the text.
         if !self.remote_enabled() && !self.model_ready() {
             // Only a preparation for the selected model (its check, or a
             // download of it) is worth waiting for. Anything else keeps the
@@ -843,7 +843,7 @@ impl WindowsDesktopHost {
             }
         } else if (model_changed || remote_changed) && self.listen_when_ready {
             // A listener waiting for a model starts once one is chosen or
-            // Console becomes available.
+            // remote dictation becomes available.
             self.start();
         }
     }

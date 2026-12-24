@@ -632,7 +632,7 @@ mod tests {
     }
 
     /// A capture that produced no JPEG is never `Captured`: each reason keeps
-    /// the attachment status the Console request refuses on.
+    /// the attachment status the remote request refuses on.
     #[test]
     fn a_capture_failure_keeps_its_attachment_status() {
         use crate::dictation::attachment::ContextStatus;

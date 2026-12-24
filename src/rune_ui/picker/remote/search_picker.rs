@@ -1,6 +1,6 @@
-//! Generalized searchable popover picker shared by Custom provider and model
-//! rows, with provider/group sections, compact right-aligned trailing text,
-//! and an optional free-text option.
+//! Generalized searchable popover picker shared by the Model picker and
+//! Custom provider/model rows, with provider/group sections, compact
+//! right-aligned trailing text, and an optional free-text option.
 
 use std::rc::Rc;
 
@@ -8,13 +8,13 @@ use rune::{Align, Color, Cursor, El, Transition, Tx, col, el, row, text};
 use rune_kit::headless::{
     ComboboxEvent, ComboboxFilter, ComboboxOption, ComboboxSearchKeyConfig,
     ComboboxSearchKeyOutcome, anchor_trigger, combobox_option_key, combobox_search_label,
-    handle_combobox_search_key_with, on_combobox_search_change, toggle_combobox, trigger_key,
+    filter_combobox_options, handle_combobox_search_key_with, on_combobox_search_change,
+    toggle_combobox, trigger_key,
 };
-use rune_kit::{ComboboxState, Placement, Popover, TextInput};
+use rune_kit::{ComboboxState, Placement, Popover, PopupRowMetrics, TextInput};
 
 use super::super::super::Ui;
 use super::super::super::controls::Paint;
-use super::model_rows::{grouped_filter, popup_row_metrics};
 use crate::desktop::i18n::tr_named;
 
 const MAX_LIST_HEIGHT: f32 = 360.0;
@@ -39,6 +39,7 @@ pub(super) struct PickerSpec {
     pub(super) label: String,
     pub(super) trigger_text: String,
     pub(super) trigger_muted: bool,
+    pub(super) trigger_detail: Option<String>,
     pub(super) search_placeholder: String,
     pub(super) empty_copy: String,
     pub(super) show_group_headers: bool,
@@ -49,6 +50,50 @@ pub(super) struct PickerSpec {
 
 type Access = fn(&mut Ui) -> &mut ComboboxState;
 type ChooseFn = dyn Fn(&mut Ui, PickerChoice, &mut Tx);
+
+fn popup_row_metrics(k: &rune_kit::Kit) -> PopupRowMetrics {
+    let m = k
+        .metrics
+        .popup_row
+        .unwrap_or_else(|| PopupRowMetrics::kit(k));
+    PopupRowMetrics {
+        height: m.height.max(0.0),
+        radius: m.radius.max(0.0),
+        selected_fill: m.selected_fill,
+    }
+}
+
+/// Filters like the built-in fuzzy matcher, then groups matches into provider
+/// sections ordered by the provider's first appearance in the model list.
+fn grouped_filter(providers: &[String]) -> ComboboxFilter {
+    let mut names: Vec<&str> = Vec::new();
+    let mut group_of = Vec::with_capacity(providers.len());
+    for provider in providers {
+        let group = names
+            .iter()
+            .position(|name| *name == provider.as_str())
+            .unwrap_or_else(|| {
+                names.push(provider.as_str());
+                names.len() - 1
+            });
+        group_of.push(group);
+    }
+    let group_count = names.len();
+    let group_of = Rc::new(group_of);
+    ComboboxFilter::custom(move |options, query| {
+        let matches = filter_combobox_options(options, query);
+        let mut grouped = Vec::with_capacity(matches.len());
+        for group in 0..group_count {
+            grouped.extend(
+                matches
+                    .iter()
+                    .copied()
+                    .filter(|&index| group_of.get(index) == Some(&group)),
+            );
+        }
+        grouped
+    })
+}
 
 pub(super) fn picker(
     spec: PickerSpec,
@@ -64,6 +109,7 @@ pub(super) fn picker(
         label,
         trigger_text,
         trigger_muted,
+        trigger_detail,
         search_placeholder,
         empty_copy,
         show_group_headers,
@@ -122,11 +168,16 @@ pub(super) fn picker(
     let groups = Rc::new(groups);
     let meta = Rc::new(meta);
 
-    let trigger = row()
+    let detail = trigger_detail.filter(|detail| !detail.is_empty());
+    let accessible_value = match &detail {
+        Some(detail) => format!("{trigger_text}, {detail}"),
+        None => trigger_text.clone(),
+    };
+    let mut trigger = row()
         .key(format!("{key_prefix}-value"))
         .role("combobox")
         .label(label.clone())
-        .a11y_value(trigger_text.clone())
+        .a11y_value(accessible_value)
         .expanded(open)
         .focusable(true)
         .cursor(Cursor::Pointer)
@@ -146,23 +197,41 @@ pub(super) fn picker(
         .on_press(move |ui: &mut Ui, tx: &mut Tx| {
             ui.open = None;
             toggle_combobox(access(ui), selected_opt_id.as_deref(), key_prefix, tx);
-        })
-        .child(
-            text(trigger_text)
-                .key("value")
-                .font(p.label())
-                .color(if trigger_muted { p.muted() } else { p.text() })
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .child(
-            rune::icon(p.k.glyph.chevron_down, 16.0)
-                .key("chevron")
-                .color(p.k.c.icon_muted)
-                .a11y_hidden(),
-        );
+        });
+    let value_text = text(trigger_text)
+        .key("value")
+        .font(p.label())
+        .color(if trigger_muted { p.muted() } else { p.text() })
+        .shrink()
+        .min_w(0.0)
+        .truncate()
+        .a11y_hidden();
+    let value = match detail {
+        Some(detail) => row()
+            .key("value-group")
+            .gap(6.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(
+                text(detail)
+                    .key("provider")
+                    .font(p.k.ty.small)
+                    .color(p.muted())
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate()
+                    .a11y_hidden(),
+            )
+            .child(value_text),
+        None => value_text,
+    };
+    trigger = trigger.child(value).child(
+        rune::icon(p.k.glyph.chevron_down, 16.0)
+            .key("chevron")
+            .color(p.k.c.icon_muted)
+            .a11y_hidden(),
+    );
 
     if !open {
         return anchor_trigger(trigger_key(key_prefix), Some(trigger.expanded(false)));
@@ -247,7 +316,7 @@ pub(super) fn picker(
             let pt = if drawn_headers == 0 { 4.0 } else { 12.0 };
             grouped_rows.push(
                 row()
-                    .key(format!("{key_prefix}-group-{drawn_headers}"))
+                    .key(format!("group-{drawn_headers}"))
                     .w_full()
                     .px(8.0)
                     .pt(pt)
@@ -312,7 +381,7 @@ pub(super) fn picker(
         if let Some(trailing) = trailing {
             item = item.child(
                 text(trailing)
-                    .key("trailing")
+                    .key("pricing")
                     .font(p.tabular(p.k.ty.small))
                     .color(p.muted())
                     .align(Align::End)
@@ -335,10 +404,14 @@ pub(super) fn picker(
             st.search_mut().clear();
             choose_row(ui, choice.clone(), tx);
         });
-        let accessible = rune_kit::headless::ListboxItem::new(opt.id.clone(), opt.label.clone())
-            .selected(is_selected)
-            .visual(item)
-            .build_virtual_option(visible_pos, total, is_active);
+        let mut accessible =
+            rune_kit::headless::ListboxItem::new(opt.id.clone(), opt.label.clone())
+                .selected(is_selected)
+                .visual(item);
+        if !opt.detail.is_empty() {
+            accessible = accessible.description(opt.detail.clone());
+        }
+        let accessible = accessible.build_virtual_option(visible_pos, total, is_active);
         grouped_rows.push(accessible.key(combobox_option_key(key_prefix, &opt.id)));
         content_height += row_h;
     }

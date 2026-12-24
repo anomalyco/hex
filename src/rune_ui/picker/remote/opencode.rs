@@ -13,12 +13,9 @@ use super::super::super::controls::{self, Paint};
 use super::card::{self, remote_row_lines};
 use super::model_rows;
 use super::selection::ModelSlot;
-use crate::app_settings::{
-    RemoteTranscriptionBackend, backend_allowed_under, remote_dictation_available,
-};
+use crate::app_settings::{RemoteTranscriptionBackend, remote_dictation_available};
 use crate::console::{RemoteModel, RemoteModelApi};
 use crate::desktop::i18n::tr;
-use crate::policy::Policy;
 use crate::transcription::remote::opencode::{CatalogError, fetch_catalog};
 
 #[derive(Default)]
@@ -159,7 +156,7 @@ pub(super) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
         state.cancel = None;
         match result {
             Ok(models) => {
-                super::selection::reconcile_catalog(ui, ModelSlot::Opencode, &models);
+                super::selection::reconcile_catalog(ui, ModelSlot::Opencode, &models, false);
                 ui.picker.remote.opencode.catalog = Catalog::Ready(models);
             }
             Err(error) => {
@@ -196,9 +193,6 @@ pub(super) fn tab_rows(
     max_menu: f32,
     layer: &mut Vec<El>,
 ) -> Vec<El> {
-    if !backend_allowed_under(RemoteTranscriptionBackend::Opencode, Policy::current()) {
-        return vec![card::locked_note(p, "opencode-locked")];
-    }
     let remote =
         ui.settings.remote_transcription.backend == RemoteTranscriptionBackend::OpencodeRemote;
     let server = controls::segmented_tx(
@@ -257,7 +251,7 @@ pub(super) fn rows(
             tr("Update OpenCode to use remote dictation").to_owned(),
             p.muted(),
         )),
-        Catalog::Failed(error) => lines.push(("status", error.clone(), p.muted())),
+        Catalog::Failed(error) => lines.push(("status", error.clone(), p.danger())),
     }
     let refresh_button = card::row_button_enabled(
         p,

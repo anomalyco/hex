@@ -4,13 +4,13 @@ Remote Dictation lives behind **Labs › Remote dictation**
 (`labs.remote_dictation`, CLI name `remote-dictation`, Models group, every OS,
 off by default). Local speech (`transcription`) and remote speech
 (`remote_transcription`) coexist: General always shows the local Speech model
-and language rows, and when the lab is available also shows a separate Remote
+and language rows, and when the lab is on also shows a separate Remote
 dictation row. Choosing a local model never turns `use_for.dictation` off.
 Turning the lab off returns all dictation and Annotate routing to local while
 preserving the saved remote backend, model selections, sign-in, and
 `use_for` flags; turning it back on restores them.
 
-The merged Lab covers General's remote card, OpenCode Console sign-in and
+The merged Lab covers General's Remote dictation row and dialog, OpenCode Console sign-in and
 catalog choices, Custom API settings, local and Remote OpenCode backends, and
 full Annotate screen recordings. `remote_transcription.backend` takes
 `console` (default), `custom`, `opencode`, or `opencode_remote`, and
@@ -100,9 +100,9 @@ Balance reads `GET /api/billing/drawer/status` against Console
 (`https://opencode.ai/console` in the official build), with `?fresh=true` on a
 manual refresh so the read uses the writer. Amounts are USD micro-cents
 decimal strings (1 USD = 100,000,000): owners and admins see
-`balanceMicroCents` and `availableMicroCents`, while non-admin members get
-`billing: null` and only the `funded` flag; `overdue` and
-`autoRecharge.enabled` are also parsed. Parsing is allowlist-only and errors
+`balanceMicroCents` and `billingMode` inside `billing` (non-admin members get
+`billing: null`); everyone gets top-level `funded` and `overdue` flags plus
+`autoRecharge.enabled`. Parsing is allowlist-only and errors
 never echo the response body.
 
 Inference sends Chat Completions (`/chat/completions`, non-streaming, optional
@@ -119,7 +119,7 @@ to remote requests.
 
 ### Custom API (`custom`)
 
-Custom API is configured on Card 1 of the Remote Dictation card (backend
+Custom API is configured on Card 1 of the Remote dictation dialog (backend
 `custom`), powered by the `opencode-ai` crate over Hex's `src/net` stack
 (platform roots and system proxy behavior are preserved). Its provider and
 model picker uses Hex's static, bundled models.dev v2 snapshot
@@ -152,7 +152,7 @@ protocols, always false for ASR), `variant` (manual model reasoning effort
 for chat protocols; empty or `default` is omitted), and JSON `headers` and
 `body`. `headers` is an object of string values; `body` is a JSON object
 merged into the provider request body (stored as
-`remote_transcription.custom.extra_body`).
+`remote_transcription.custom.extra_body`; not accepted by Deepgram).
 `remote_transcription.custom.provider_id` records the chosen provider
 (`"custom"` for the manual Custom provider, a models.dev provider ID for a
 catalog provider, or `""` from an older manual config). **Screenshot** is
@@ -256,8 +256,11 @@ response bodies.
 ## Settings, Control, and Policy
 
 General always shows the local Speech model and language rows; when Labs ›
-Remote dictation is available it adds the Remote dictation row. The card
-persists `labs.remote_dictation` and these ordinary settings keys:
+Remote dictation is on it adds a Remote dictation row that opens the compact
+Remote dictation dialog (header with title and close `x` button, settings
+body, and no footer or lab toggle inside the dialog). The lab switch is Labs ›
+Remote dictation (`labs.remote_dictation`), which the Labs pane or CLI sets;
+the dialog edits these ordinary settings keys:
 
 - `remote_transcription.backend` (`console` (default), `custom`,
   `opencode`, or `opencode_remote`).
@@ -294,11 +297,10 @@ persists `labs.remote_dictation` and these ordinary settings keys:
 
 `hex status` shows `Local model`, `Remote model` (model, backend, and
 readiness state or summary), and `Use remote` (active `dictation` /
-`annotate` routes, or `none`) when Labs › Remote dictation is available; the
-upstream single `Model` line is unchanged when it is not. `StatusReport`
+`annotate` routes, or `none`) when Labs › Remote dictation is on; the
+upstream single `Model` line is unchanged when the lab is off. `StatusReport`
 keeps `CONTROL_VERSION = 6` and adds an optional `remote` object
-(`backend`, `model`, `readiness`, `use_for`) when remote dictation is
-available. `permissions.transcription_model` reflects remote readiness while
+(`backend`, `model`, `readiness`, `use_for`) when the lab is on. `permissions.transcription_model` reflects remote readiness while
 remote dictation is active, and `hex model list` does not mark a local model
 selected while remote dictation handles dictation.
 

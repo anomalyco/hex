@@ -454,10 +454,11 @@ impl Service {
             }
             if let Some(remaining) = remaining
                 && remaining.is_zero()
+                && let Some(deadline) = deadline
             {
                 return Err(eyre!(
                     "OpenCode {path} exceeded {} seconds",
-                    deadline.unwrap_or_default().as_secs()
+                    deadline.as_secs()
                 ));
             }
             Ok(())

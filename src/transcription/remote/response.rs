@@ -1,6 +1,9 @@
 //! Response parsing for one remote transcription exchange.
 
 use serde::Deserialize;
+use serde_json::Value;
+
+use super::opencode_http::clean_field;
 
 #[derive(Deserialize)]
 struct ChatResponse {
@@ -41,38 +44,36 @@ struct TranscriptionResponse {
     text: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ErrorEnvelope {
-    error: ErrorBody,
-}
-
-#[derive(Deserialize)]
-struct ErrorBody {
-    #[serde(default, rename = "type")]
-    kind: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-/// Extracts `{ "error": { "type", "message" } }` for a person-facing HTTP
-/// failure; malformed or empty errors add nothing.
+/// Extracts a bounded, person-facing HTTP failure reason from common error
+/// envelopes (nested error type/code/message, string error, or top-level
+/// message/code/_tag/detail). Malformed or empty errors add nothing.
 pub(super) fn parse_http_error(body: &[u8]) -> Option<String> {
-    let envelope: ErrorEnvelope = serde_json::from_slice(body).ok()?;
-    let kind = envelope
-        .error
-        .kind
-        .map(|kind| kind.trim().to_owned())
-        .filter(|kind| !kind.is_empty());
-    let message = envelope
-        .error
-        .message
-        .map(|message| message.trim().to_owned())
-        .filter(|message| !message.is_empty());
+    let value: Value = serde_json::from_slice(body).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    let nested = value.get("error").filter(|error| error.is_object());
+    let field = |name: &str| clean_field(value.get(name).and_then(Value::as_str));
+    let nested_field = |name: &str| {
+        clean_field(
+            nested
+                .and_then(|error| error.get(name))
+                .and_then(Value::as_str),
+        )
+    };
+    let kind = nested_field("type")
+        .or_else(|| field("type"))
+        .or_else(|| field("_tag"))
+        .or_else(|| nested_field("code"))
+        .or_else(|| field("code"));
+    let message = nested_field("message")
+        .or_else(|| clean_field(value.get("error").and_then(Value::as_str)))
+        .or_else(|| field("message"))
+        .or_else(|| field("detail"));
     match (kind, message) {
-        (Some(kind), Some(message)) => Some(format!("{kind}: {message}")),
-        (None, Some(message)) => Some(message),
-        (Some(kind), None) => Some(kind),
-        (None, None) => None,
+        (Some(kind), Some(message)) if kind != message => Some(format!("{kind}: {message}")),
+        (Some(kind), _) => Some(kind),
+        (None, message) => message,
     }
 }
 

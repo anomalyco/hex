@@ -3,7 +3,6 @@
 //! annotated screen frames for that time window (alongside the 16 kHz WAV);
 //! otherwise the same backend receives audio only.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -30,7 +29,6 @@ struct Session<'a> {
     image_input: bool,
     cancel: &'a Arc<AtomicBool>,
     context: Option<&'a AnnotationContext>,
-    encoded: HashMap<Vec<u64>, Vec<u8>>,
 }
 
 impl<'a> Session<'a> {
@@ -44,7 +42,6 @@ impl<'a> Session<'a> {
             image_input,
             cancel,
             context,
-            encoded: HashMap::new(),
         })
     }
 
@@ -85,26 +82,16 @@ impl<'a> Session<'a> {
         let Some(&first) = indices.first() else {
             return Ok(None);
         };
-        let key: Vec<u64> = indices
-            .iter()
-            .map(|&index| context.frames[index].0.t)
-            .collect();
-        let jpeg = if let Some(bytes) = self.encoded.get(&key) {
-            bytes.clone()
+        let frame = if indices.len() == 1 {
+            context.frames[first].1.clone()
         } else {
-            let frame = if indices.len() == 1 {
-                context.frames[first].1.clone()
-            } else {
-                let subset: Vec<(Keyframe, RgbaFrame)> = indices
-                    .iter()
-                    .map(|&index| context.frames[index].clone())
-                    .collect();
-                render::render_contact_sheet_for_duration(context.duration_ms, &subset)
-            };
-            let bytes = encode_frame(&frame)?;
-            self.encoded.insert(key, bytes.clone());
-            bytes
+            let subset: Vec<(Keyframe, RgbaFrame)> = indices
+                .iter()
+                .map(|&index| context.frames[index].clone())
+                .collect();
+            render::render_contact_sheet_for_duration(context.duration_ms, &subset)
         };
+        let jpeg = encode_frame(&frame)?;
         Ok(Some(RemoteImage::new("image/jpeg", jpeg)))
     }
 }

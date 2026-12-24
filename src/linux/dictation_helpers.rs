@@ -25,7 +25,7 @@ pub(super) const PENDING_RELEASE_TIMEOUT: Duration = Duration::from_millis(1_200
 pub(super) struct OutputWorker {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) worker: Option<thread::JoinHandle<()>>,
-    /// The Console worker it starts on first use. Shutting it down before
+    /// The remote transcription worker it starts on first use. Shutting it down before
     /// joining output keeps exit bounded: an HTTP exchange can outlast the
     /// listener otherwise.
     pub(super) remote: Arc<Mutex<Option<crate::transcription::remote_worker::RemoteWorker>>>,
@@ -205,9 +205,6 @@ pub(super) fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
     feedback::play(Tone::Error);
     let error = error.into();
     tracing::warn!(error = %error, "dictation failed");
-    if error.starts_with("Remote transcription") {
-        crate::rune_ui::live_text::show_failure(&error);
-    }
     events.dictation(DictationPhase::Failed(error), "")?;
     Ok(())
 }

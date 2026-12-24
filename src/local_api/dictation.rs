@@ -5,10 +5,10 @@
 //! `/capabilities` reports `serviceCapture: false`. A start with
 //! `"partials": true` also streams the text so far (`/partials`) where the
 //! listener streams the recording (`dictationPartials`); a capture pinned to
-//! OpenCode Console is whole-clip, so its start is accepted but publishes no
+//! a remote backend is whole-clip, so its start is accepted but publishes no
 //! partials. The 201 reply echoes the pin the capture loop resolved
 //! (`backend`); this layer uses that pin to choose whether `/finish` waits on
-//! the local control or without a deadline for Console.
+//! the local control or without a deadline for a remote pin.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -30,16 +30,16 @@ use crate::dictation::service::{
 };
 use crate::transcription::engine::Partial;
 
-/// A local capture's `/finish` control wait. A Console capture has no
-/// deadline.
+/// A local capture's `/finish` control wait. A remote-pinned capture has no
+/// deadline while its start is still recorded.
 const DICTATION_CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often an unbounded `/finish` wakes to notice shutdown. It never ends
 /// the wait.
 const FINISH_POLL: Duration = Duration::from_millis(100);
-/// How many remote-pinned starts keep their finish unbounded, in insertion
-/// order. One dictation records at a time; this only keeps a retry after a
-/// newer start from falling back to the local wait.
-const CONSOLE_FINISHES: usize = 16;
+/// How many recent remote-pinned starts keep their finish unbounded, in
+/// insertion order. One dictation records at a time; a retry after at most
+/// this many newer remote starts still waits without a deadline.
+const REMOTE_FINISHES: usize = 16;
 /// How many levels or partials each dictation's channel queues before its
 /// owner subscribes.
 const OBSERVATION_QUEUE: usize = 8;
@@ -59,7 +59,7 @@ pub(in crate::local_api) struct Dictations {
     /// order. A remote `/finish` waits without a deadline; a local pin keeps
     /// the local control wait. The capture loop owns the pin; this is the
     /// echoed value, not a second decision.
-    console_finishes: Mutex<VecDeque<u64>>,
+    remote_finishes: Mutex<VecDeque<u64>>,
 }
 
 impl Dictations {
@@ -68,7 +68,7 @@ impl Dictations {
             control,
             levels: Subscriptions::default(),
             partials: Subscriptions::default(),
-            console_finishes: Mutex::default(),
+            remote_finishes: Mutex::default(),
         }
     }
 
@@ -87,39 +87,39 @@ impl Dictations {
     /// recorded: it keeps the local control wait. The oldest inserted id is
     /// forgotten once the small record is full.
     fn set_resolved(&self, id: u64, backend: PinnedBackend) {
-        let mut console_finishes = self.lock_console_finishes();
+        let mut remote_finishes = self.lock_remote_finishes();
         match backend {
             PinnedBackend::Console
             | PinnedBackend::Custom
             | PinnedBackend::Opencode
             | PinnedBackend::OpencodeRemote => {
-                if !console_finishes.contains(&id) {
-                    console_finishes.push_back(id);
+                if !remote_finishes.contains(&id) {
+                    remote_finishes.push_back(id);
                 }
-                while console_finishes.len() > CONSOLE_FINISHES {
-                    console_finishes.pop_front();
+                while remote_finishes.len() > REMOTE_FINISHES {
+                    remote_finishes.pop_front();
                 }
             }
             PinnedBackend::Local => {
-                console_finishes.retain(|existing| *existing != id);
+                remote_finishes.retain(|existing| *existing != id);
             }
         }
     }
 
     /// How long this capture's `/finish` waits. None is no deadline: a
-    /// Console exchange may legitimately take as long as the provider needs.
+    /// remote exchange may legitimately take as long as the provider needs.
     /// A retry after a failed finish finds the record still here.
     fn finish_wait(&self, id: u64) -> Option<Duration> {
-        if self.lock_console_finishes().contains(&id) {
+        if self.lock_remote_finishes().contains(&id) {
             None
         } else {
             Some(DICTATION_CONTROL_TIMEOUT)
         }
     }
 
-    /// Only a successful transcript releases the record. Every error (a busy
-    /// `503`, a nonterminal `409`, a local `504`) keeps it, because the
-    /// capture may still finish and its retry must wait the same way.
+    /// Only a successful transcript releases the record. Every non-200 reply
+    /// (a busy `503`, a `409`, a local `504`) keeps it, because the capture may
+    /// still finish and its retry must wait the same way.
     fn finish_answered(&self, id: u64, status: u16) {
         if status == 200 {
             self.clear_resolved(id);
@@ -138,12 +138,12 @@ impl Dictations {
     /// Forgets `id` only: a newer start's record is never cleared by an older
     /// capture's late answer.
     fn clear_resolved(&self, id: u64) {
-        self.lock_console_finishes()
+        self.lock_remote_finishes()
             .retain(|existing| *existing != id);
     }
 
-    fn lock_console_finishes(&self) -> std::sync::MutexGuard<'_, VecDeque<u64>> {
-        self.console_finishes
+    fn lock_remote_finishes(&self) -> std::sync::MutexGuard<'_, VecDeque<u64>> {
+        self.remote_finishes
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
@@ -330,7 +330,7 @@ fn call_recognition<T, M: From<DictationControl>>(
     }
 }
 
-/// Sends one Console finish and waits until the capture loop answers, the
+/// Sends one remote finish and waits until the capture loop answers, the
 /// loop stops, or Hex shuts down. There is no deadline: a slow upload or a
 /// provider that reasons for minutes is allowed to finish. The poll only
 /// observes shutdown; it never ends the wait.
@@ -361,7 +361,7 @@ fn call_recognition_until_answered<T, M: From<DictationControl>>(
 }
 
 /// Answers a `/dictations/{id}` request, or admits a levels, partials,
-/// audio stream, or an unbounded Console finish and returns its streaming for
+/// audio stream, or an unbounded remote finish and returns its streaming for
 /// its own thread.
 pub(in crate::local_api) fn handle(
     stream: &mut TcpStream,
@@ -411,7 +411,7 @@ pub(in crate::local_api) fn handle(
         DictationAction::Finish => {
             let wait = context.dictations.finish_wait(id);
             if wait.is_none() {
-                // A Console finish has no deadline. Answer it on its own
+                // A remote finish has no deadline. Answer it on its own
                 // admitted thread so the shared HTTP workers keep serving
                 // /health and /heartbeat while the provider works.
                 return Some(Box::new(
@@ -614,7 +614,7 @@ mod tests {
     fn unbounded_finish_records_evict_oldest_inserted_not_smallest_id() {
         let dictations = Dictations::new(None);
         dictations.set_resolved(100, PinnedBackend::OpencodeRemote);
-        for id in 1..=(CONSOLE_FINISHES as u64) {
+        for id in 1..=(REMOTE_FINISHES as u64) {
             dictations.set_resolved(id, PinnedBackend::Console);
         }
         assert_eq!(

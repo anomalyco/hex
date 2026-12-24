@@ -17,7 +17,6 @@ mod partials;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
-mod shutdown;
 mod slot;
 mod streaming;
 mod yielding;
@@ -254,7 +253,7 @@ pub enum Source {
     /// with the final tail chunk at release.
     Chunked,
     Offline,
-    /// A whole clip transcribed by OpenCode Console, never a local stream.
+    /// A whole clip transcribed by a remote backend, never a local stream.
     Remote,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
@@ -810,8 +809,8 @@ impl TranscriptionEngine {
         let _ = self.commands.send(Command::Park);
     }
 
-    /// Updates the remembered selection only while the engine is parked,
-    /// without loading the model now. A loaded engine is left untouched.
+    /// Updates the remembered selection for a parked engine without loading
+    /// now; on a loaded engine, remembers `selection` for the next park.
     pub fn set_parked_selection(
         &self,
         selection: crate::transcription::models::TranscriptionSelection,
@@ -1044,6 +1043,25 @@ fn padded_whole_clip(
     let mut clip = whole_clip(clip, skip_pauses);
     crate::transcription::pad_gguf_samples(&mut clip, model);
     clip
+}
+
+impl Drop for TranscriptionEngine {
+    fn drop(&mut self) {
+        self.running.stop();
+        let _ = self.commands.send(Command::Shutdown);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let deadline = Instant::now() + self.deadlines.shutdown;
+        while !thread.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            tracing::error!("transcription engine did not stop in time; leaving it running");
+        }
+    }
 }
 
 struct Worker {

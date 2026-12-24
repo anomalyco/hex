@@ -98,7 +98,7 @@ impl ContextWatch {
     }
 
     /// The foreground context to use for this press's active mode vocabulary
-    /// when a Console capture pins its hotwords. Screen terms and caret text
+    /// when a remote capture pins its hotwords. Screen terms and caret text
     /// are not part of this start-time context.
     pub(super) fn hotword_context(&self, mode: Option<String>) -> ContextSnapshot {
         let mut context = self.snapshot.clone();

@@ -8,6 +8,7 @@ use crate::app_settings::{
     AppSettings, RemoteReadiness, RemoteTranscriptionBackend, remote_dictation_available,
     remote_readiness, remote_transcription_enabled,
 };
+use crate::desktop::i18n::tr;
 use crate::transcription::models::{
     ModelDefinition, TranscriptionModelId, all_models, language_name,
 };
@@ -32,25 +33,30 @@ pub(crate) struct RemoteMenuEntry {
 }
 
 /// The Remote dictation row for `settings` and its current readiness. Checked
-/// while remote dictation is active; clicking opens Settings/Models without
-/// switching the backend.
+/// while remote dictation is active; clicking opens the Remote dictation
+/// dialog without switching the backend.
 pub(crate) fn remote_menu_entry(
     settings: &AppSettings,
     readiness: RemoteReadiness,
 ) -> RemoteMenuEntry {
     let remote = &settings.remote_transcription;
     let backend = match remote.backend {
-        RemoteTranscriptionBackend::Console => "Console",
-        RemoteTranscriptionBackend::Custom => "Custom API",
-        RemoteTranscriptionBackend::Opencode => "OpenCode",
-        RemoteTranscriptionBackend::OpencodeRemote => "Remote OpenCode",
+        RemoteTranscriptionBackend::Console => tr("Console"),
+        RemoteTranscriptionBackend::Custom => tr("Custom API"),
+        RemoteTranscriptionBackend::Opencode => tr("OpenCode"),
+        RemoteTranscriptionBackend::OpencodeRemote => tr("Remote OpenCode"),
     };
     let title = match remote.model_label() {
         Some(model) => format!(
-            "Remote dictation · {model} ({backend}, {})",
-            readiness.summary()
+            "{} · {model} ({backend}, {})",
+            tr("Remote dictation"),
+            tr(readiness.summary())
         ),
-        None => format!("Remote dictation · {backend} ({})", readiness.summary()),
+        None => format!(
+            "{} · {backend} ({})",
+            tr("Remote dictation"),
+            tr(readiness.summary())
+        ),
     };
     RemoteMenuEntry {
         title,
@@ -59,23 +65,11 @@ pub(crate) fn remote_menu_entry(
     }
 }
 
-/// The Remote dictation row when Labs › Remote dictation is available,
-/// reading the saved session without network work for Console.
+/// The Remote dictation row when Labs › Remote dictation is enabled,
+/// reading the saved session without network work.
 pub(crate) fn remote_menu_entry_for(settings: &AppSettings) -> Option<RemoteMenuEntry> {
     remote_dictation_available(settings)
         .then(|| remote_menu_entry(settings, remote_readiness(settings)))
-}
-
-/// A local model row while remote dictation runs: no local checkmark, but the
-/// retained local model stays clickable. Preparing still disables every local
-/// row.
-pub(crate) fn local_menu_state(
-    saved: bool,
-    enabled: bool,
-    remote: bool,
-    preparing: bool,
-) -> (bool, bool) {
-    (saved && !remote, enabled || (remote && saved && !preparing))
 }
 
 /// The available models `installed` reports downloaded, each with its
@@ -94,8 +88,8 @@ pub(crate) fn model_menu_entries(
             let selection = settings.transcription_for_model(model.id);
             installed(&model, &selection.language).then(|| {
                 let saved = model.id == settings.transcription.model;
-                let (selected, enabled) =
-                    local_menu_state(saved, !preparing && !saved, remote, preparing);
+                let selected = saved && !remote;
+                let enabled = !preparing && (!saved || remote);
                 ModelMenuEntry {
                     model: model.id,
                     title: format!("{} · {}", model.name, language_name(&selection.language)),
@@ -127,8 +121,8 @@ mod tray {
         /// on the clipboard.
         CopyLastDictationAudio,
         UseModel(TranscriptionModelId),
-        /// The Remote dictation row: opens Settings/Models, never switches the
-        /// backend on its own.
+        /// The Remote dictation row: opens the Remote dictation dialog, never
+        /// switches the backend on its own.
         OpenRemoteDictation,
         /// The update item: restart into it, download it, or switch channel.
         Update,

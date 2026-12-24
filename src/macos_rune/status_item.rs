@@ -26,6 +26,7 @@ mod model_menu;
 mod recent_captures;
 mod vocabulary_menu;
 
+pub(super) use console::update_console;
 use icons::MenuIcon;
 #[cfg(test)]
 use meeting_menu::button_timer;
@@ -51,7 +52,7 @@ pub enum StatusItemAction {
     /// Labs › Dictate from menu bar: start a dictation, or stop the one recording.
     ToggleDictation,
     SelectModel(TranscriptionModelId),
-    /// The Speech Model menu's OpenCode Console row.
+    /// The Speech Model menu's Remote dictation row.
     SelectConsoleModel,
     CancelModelPreparation,
     PasteLast,
@@ -773,7 +774,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
-    // General's Console card has no TranscriptionModelId: one row above them.
+    // General's Remote dictation card has no TranscriptionModelId: one row above them.
     let model_console = console::install(&models, &target, mtm);
     let model_empty = add_item(&models, &target, &no_models(), sel!(openModels:), mtm);
     model_empty.setEnabled(false);
@@ -1004,7 +1005,6 @@ pub fn installed() -> bool {
     STATUS_ITEM.with(|controller| controller.borrow().is_some())
 }
 
-pub(super) use console::update_console;
 /// Whether the menu-bar icon shows: always, unless Labs › Hide menu bar
 /// icon is on and no meeting is under way.
 fn icon_shown(hide: bool, meeting_active: bool) -> bool {

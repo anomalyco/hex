@@ -281,39 +281,10 @@ fn general(ui: &Ui, c: &mut Catalog) {
     c.add(g, "transcription", None, tr_both("Speech model"))
         .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
     if crate::app_settings::remote_dictation_available(&ui.settings) {
-        let remote = &ui.settings.remote_transcription;
         c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
             .keywords(
-                "remote speech backend console custom api opencode remote opencode readiness",
+                "remote dictation speech backend console custom api opencode readiness use route annotate screenshot context window image",
             );
-        let use_section = Some(tr("Use remote for"));
-        let ready = crate::rune_ui::picker::remote::readiness(ui).is_ready();
-        let any_on = remote.use_for.dictation || remote.use_for.annotate;
-        if ready || any_on {
-            c.add(g, "remote-use-dictation", use_section, tr_both("Dictation"))
-                .about(tr(
-                    "Use this remote model for dictation. Turn off to use your local model.",
-                ))
-                .keywords("remote dictation use route");
-            if crate::rune_ui::picker::remote::show_annotate_toggle(ui) {
-                c.add(g, "remote-use-annotate", use_section, tr_both("Annotate"))
-                    .about(tr(
-                        "Use this remote model for Annotate voice notes. Turn off to use your local model.",
-                    ))
-                    .keywords("remote annotate use route");
-            }
-            if remote.use_for.dictation
-                && matches!(
-                    crate::rune_ui::picker::remote::effective_caps(ui),
-                    Some((_, true))
-                )
-                && ui.platform.caps.remote_screenshot
-            {
-                c.add(g, "remote-include-screenshot", use_section, tr_both("Screenshot"))
-                    .about(tr("Use a window screenshot as context for better accuracy"))
-                    .keywords("remote console custom api opencode opencode remote remote opencode context screenshot window image");
-            }
-        }
     }
     c.add(
         g,

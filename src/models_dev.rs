@@ -32,9 +32,9 @@ pub struct Provider {
     pub name: String,
     #[serde(default)]
     pub env: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub default_protocol: CustomProtocol,
-    #[serde(default)]
+    #[serde(skip)]
     pub default_base_url: String,
     #[serde(default)]
     pub models: Vec<Model>,

@@ -132,7 +132,7 @@ struct HttpContext {
 }
 
 /// What an admitted long-lived response (server-sent events, audio, model
-/// preparation, an unbounded Console finish, or a printing stop) does with its
+/// preparation, an unbounded remote finish, or a printing stop) does with its
 /// connection.
 type Streaming = Box<dyn FnOnce(&mut TcpStream, &HttpContext) + Send>;
 

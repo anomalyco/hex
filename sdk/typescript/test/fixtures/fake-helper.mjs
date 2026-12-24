@@ -134,7 +134,7 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
         id,
         ownerToken,
         sampleRate: 48_000,
-        // Echoes a pinned backend ("local", "console", "custom", "opencode");
+        // Echoes a pinned backend ("local", "console", "custom", "opencode", "opencode_remote");
         // absent reproduces a host older than the field.
         ...(process.env.HEX_FAKE_DICTATION_BACKEND === undefined
           ? {}

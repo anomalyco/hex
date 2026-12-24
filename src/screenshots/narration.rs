@@ -14,7 +14,7 @@ use crate::rune_ui::screenshot_thumbnail::editor;
 use editor::Listen;
 
 /// Screenshot narration is local-only, so its words arrive from Hex's own
-/// engine within this wait; a Console capture never reaches this path.
+/// engine within this wait; a remote capture never reaches this path.
 const NARRATION_WAIT: Duration = Duration::from_secs(60);
 
 /// Whether the dictation now recording talks over the open shot.

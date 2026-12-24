@@ -129,7 +129,7 @@ impl RemoteCapture {
 
     /// Pins a hotkey capture from an explicit settings snapshot, hotword
     /// sources, and start context. Programmatic captures never call this.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn start_hotkey_with_context(
         enabled: bool,
         settings: &RemoteTranscriptionSettings,

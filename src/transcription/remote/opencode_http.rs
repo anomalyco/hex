@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::is_loopback;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 pub(super) const TRANSCRIPTION_PATH: &str = "/api/experimental/generate/transcription";
@@ -17,26 +19,6 @@ pub(super) const MAX_ERROR_CHARS: usize = 512;
 pub(super) struct HttpResponse {
     pub(super) status: u16,
     pub(super) body: Vec<u8>,
-}
-
-/// Normalizes a user-supplied base URL and rejects anything but http/https.
-pub(super) fn normalize_base_url(base_url: &str) -> Result<String, String> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() {
-        return Err("the OpenCode remote server URL is empty".to_owned());
-    }
-    if !crate::app_settings::valid_http_base_url(trimmed) {
-        return Err(match url::Url::parse(trimmed) {
-            Ok(parsed) if !matches!(parsed.scheme(), "http" | "https") => {
-                "the OpenCode remote server URL must use http:// or https://".to_owned()
-            }
-            Ok(parsed) if parsed.query().is_some() || parsed.fragment().is_some() => {
-                "the OpenCode remote server URL must not include a query or fragment".to_owned()
-            }
-            _ => "the OpenCode remote server URL is invalid".to_owned(),
-        });
-    }
-    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 /// Sends one request to a remote OpenCode endpoint with optional Basic auth.
@@ -52,7 +34,7 @@ pub(super) fn request(
     if cancelled.load(Ordering::Acquire) {
         return Err("remote transcription was cancelled".to_owned());
     }
-    let base = normalize_base_url(base_url)?;
+    let base = crate::app_settings::normalize_remote_base_url(base_url)?;
     let auth = authorization(password)?;
     let url = format!("{base}{path}");
     let parsed = url::Url::parse(&url)
@@ -92,7 +74,7 @@ pub(super) fn request(
             agent.run(request)
         }
     }
-    .map_err(|error| format!("{error:#}"))?;
+    .map_err(|error| crate::net::unreachable(&url, &error))?;
     let mut response = response;
     let status = response.status().as_u16();
     let body = response
@@ -102,7 +84,7 @@ pub(super) fn request(
         .read_to_vec()
         .map_err(|error| match error {
             ureq::Error::BodyExceedsLimit(_) => "OpenCode response is too large".to_owned(),
-            error => format!("{error:#}"),
+            error => crate::net::unreachable(&url, &error),
         })?;
     Ok(HttpResponse { status, body })
 }
@@ -116,37 +98,10 @@ fn authorization(password: &str) -> Result<Option<String>, String> {
     }
     let mut credentials = String::from("opencode:");
     credentials.push_str(password);
-    Ok(Some(format!("Basic {}", base64(credentials.as_bytes()))))
-}
-
-fn is_loopback(url: &url::Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    }
-}
-
-pub(super) fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = u32::from_be_bytes([
-            0,
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ]);
-        let ch = |shift: u32| char::from(TABLE[((n >> shift) & 63) as usize]);
-        out.extend([
-            ch(18),
-            ch(12),
-            if chunk.len() > 1 { ch(6) } else { '=' },
-            if chunk.len() > 2 { ch(0) } else { '=' },
-        ]);
-    }
-    out
+    Ok(Some(format!(
+        "Basic {}",
+        super::base64(credentials.as_bytes())
+    )))
 }
 
 pub(super) fn clean_version(value: &str) -> Option<String> {
@@ -274,7 +229,7 @@ fn error_fields(body: &[u8]) -> ErrorFields {
     }
 }
 
-fn clean_field(value: Option<&str>) -> Option<String> {
+pub(super) fn clean_field(value: Option<&str>) -> Option<String> {
     let value = value?;
     let mut cleaned = String::new();
     let mut count = 0_usize;

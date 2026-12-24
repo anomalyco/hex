@@ -27,7 +27,6 @@ use crate::windows::input::{HotkeyAction, WindowsHotkeyMonitor};
 use crate::windows::paste::WindowsPaster;
 
 mod finish;
-mod guard;
 mod output;
 mod phase;
 mod shortcuts;
@@ -36,7 +35,6 @@ use finish::{
     RemoteSlot, Salvaged, end_service_capture, fail, salvage_capture, start_service_capture,
     submit_capture,
 };
-use guard::{IndicatorGuard, Woken};
 use output::{emit_state, process_dictation_job, process_paste_last, submit_paste_last};
 use phase::{CapturePhase, Finishing};
 use shortcuts::{Shortcuts, next_action};
@@ -73,7 +71,7 @@ struct Job {
     remote_model: Option<String>,
     context: crate::windows::context::PendingContext,
     /// The clip's wait, taken where the job is processed: the local engine's
-    /// inference, or the Console capture whose one request that stage builds.
+    /// inference, or the remote capture whose one request that stage builds.
     transcript: Box<dyn PendingTranscription>,
     audio_ms: u64,
     /// The language the model was asked for at submission.
@@ -388,7 +386,7 @@ pub fn run(
             }
         })?;
 
-    // The Console transcriber's worker: the output stage starts it, and the
+    // The remote transcriber's worker: the output stage starts it, and the
     // listener stops it below before it joins that stage.
     let remote_worker = RemoteSlot::default();
     let mut pending = 0_usize;
@@ -443,7 +441,9 @@ pub fn run(
             foreground_window = window;
             hotkey.activity.invalidate();
         }
-        if !remote_enabled && let Some(failed) = model.poll() {
+        if let Some(failed) = model.poll()
+            && !remote_enabled
+        {
             fail(&events, failed.error.clone())?;
             if let Some(swap_failures) = &swap_failures {
                 let _ = swap_failures.send(failed);
@@ -970,9 +970,14 @@ pub fn run(
                 indicator.send(if nothing {
                     crate::rune_hud::HudEvent::JobCancelled { job_id }
                 } else if let Some(message) = failure {
+                    // Remote failures are shown once by fail() below; local ones by HudSender.
                     crate::rune_hud::HudEvent::JobFailed {
                         job_id,
-                        message: Some(message),
+                        message: if message.starts_with("Remote transcription") {
+                            None
+                        } else {
+                            Some(message)
+                        },
                     }
                 } else {
                     crate::rune_hud::HudEvent::JobCompleted { job_id }
@@ -1119,7 +1124,7 @@ pub fn run(
                     }
                     service.audio(&samples, Instant::now());
                     // A client's dictation counts at once, so a local one
-                    // streams at once; a Console-pinned one is whole-clip.
+                    // streams at once; a remote-pinned one is whole-clip.
                     finish::stream_service_locally(&mut capture, &engine, &mut service);
                 }
                 if let Some(active) = phase.recording_mut() {
@@ -1207,49 +1212,45 @@ pub fn run(
                         // pasted. Only a capture with nothing worth keeping
                         // fails.
                         recording_ocr = None;
-                        if active.remote.is_some() {
-                            // Console never falls back to a local salvage when
-                            // the microphone is lost; the capture fails.
-                            capture.cancel();
-                            recording_lost = true;
-                        } else {
-                            let reads_page = capture_modes
-                                .read()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .reads_page();
-                            match salvage_capture(
-                                &mut capture,
-                                captured_through,
-                                &engine,
-                                &jobs,
-                                &mut events,
-                                &mut pending,
-                                active.flavour,
-                                active.by_shortcut,
-                                reads_page,
-                                active.return_to,
-                                &remote_worker,
-                            )? {
-                                Salvaged::Job => {
-                                    next_job_id += 1;
-                                    job_ids.push_back(next_job_id);
-                                    if let Some(indicator) = &indicator {
-                                        indicator.send(crate::rune_hud::HudEvent::Submitted {
-                                            job_id: next_job_id,
-                                        });
-                                    }
+                        let reads_page = capture_modes
+                            .read()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .reads_page();
+                        // Salvages to active.remote's pinned remote backend when set,
+                        // or the local engine when None; never local fallback for remote.
+                        match salvage_capture(
+                            &mut capture,
+                            captured_through,
+                            &engine,
+                            &jobs,
+                            &mut events,
+                            &mut pending,
+                            active.flavour,
+                            active.by_shortcut,
+                            reads_page,
+                            active.return_to,
+                            &remote_worker,
+                            active.remote,
+                        )? {
+                            Salvaged::Job => {
+                                next_job_id += 1;
+                                job_ids.push_back(next_job_id);
+                                if let Some(indicator) = &indicator {
+                                    indicator.send(crate::rune_hud::HudEvent::Submitted {
+                                        job_id: next_job_id,
+                                    });
                                 }
-                                Salvaged::Rejected => {
-                                    if let Some(indicator) = &indicator {
-                                        indicator.send(crate::rune_hud::HudEvent::Failed {
-                                            message: Some("dictation queue is full".into()),
-                                        });
-                                    }
+                            }
+                            Salvaged::Rejected => {
+                                if let Some(indicator) = &indicator {
+                                    indicator.send(crate::rune_hud::HudEvent::Failed {
+                                        message: Some("dictation queue is full".into()),
+                                    });
                                 }
-                                Salvaged::Nothing => {
-                                    capture.cancel();
-                                    recording_lost = true;
-                                }
+                            }
+                            Salvaged::Nothing => {
+                                capture.cancel();
+                                recording_lost = true;
                             }
                         }
                     }
@@ -1338,7 +1339,7 @@ pub fn run(
     drop(hotkey);
     drop(input);
     drop(jobs);
-    // A Console request the output stage still waits on fails at once, so
+    // A remote request the output stage still waits on fails at once, so
     // stopping it first keeps the join below off a network call.
     remote_worker.stop();
     if worker.join().is_err() {
@@ -1417,4 +1418,38 @@ fn emit_current_state(
         VoiceState::Listening
     };
     emit_state(events, state, device)
+}
+
+/// This thread as the one [`wake`] unparks, until the listener returns.
+struct Woken(thread::ThreadId);
+
+impl Woken {
+    fn register() -> Self {
+        let current = thread::current();
+        let id = current.id();
+        *LISTENER.lock().unwrap_or_else(|error| error.into_inner()) = Some(current);
+        Self(id)
+    }
+}
+
+impl Drop for Woken {
+    fn drop(&mut self) {
+        let mut listener = LISTENER.lock().unwrap_or_else(|error| error.into_inner());
+        if listener
+            .as_ref()
+            .is_some_and(|thread| thread.id() == self.0)
+        {
+            *listener = None;
+        }
+    }
+}
+
+struct IndicatorGuard(Option<crate::rune_hud::HudSender>);
+
+impl Drop for IndicatorGuard {
+    fn drop(&mut self) {
+        if let Some(indicator) = &self.0 {
+            indicator.send(crate::rune_hud::HudEvent::Reset);
+        }
+    }
 }

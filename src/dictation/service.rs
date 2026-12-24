@@ -70,9 +70,9 @@ pub struct ProgrammaticDictationResult {
 }
 
 /// The backend a capture resolved when it started. Local is Hex's own speech
-/// model; Console is the signed-in OpenCode Console model. Deliberately
-/// independent of the platform's pinned capture type, so the API reply and
-/// SDK can name it without one.
+/// model; Console, Custom, Opencode, and OpencodeRemote are the four remote
+/// backends. Deliberately independent of the platform's pinned capture type,
+/// so the API reply and SDK can name it without one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PinnedBackend {
     Local,
@@ -297,7 +297,7 @@ mod owner {
         _live_text: Option<crate::dictation::live_text::ClientDemand>,
         last_level: Option<Instant>,
         lease_deadline: Instant,
-        /// The Console choice pinned before this capture's audio began; None
+        /// The remote backend pinned before this capture's audio began; None
         /// is the local backend. Only the listener sets it, right after
         /// accepting the start.
         remote: Option<crate::transcription::remote::RemoteCapture>,
@@ -367,7 +367,7 @@ mod owner {
         }
 
         /// Pins the backend a just-accepted start resolved, before its audio
-        /// begins. A capture without a Console pin stays local.
+        /// begins. A capture without a remote pin stays local.
         pub(crate) fn pin(&mut self, remote: Option<crate::transcription::remote::RemoteCapture>) {
             let Some(active) = self.active.as_mut() else {
                 tracing::warn!("a dictation pin arrived without an active start");
@@ -376,7 +376,7 @@ mod owner {
             active.remote = remote;
         }
 
-        /// The Console pin of the finishing capture `id`, taken once. A
+        /// The remote pin of the finishing capture `id`, taken once. A
         /// different capture's finish takes nothing.
         pub(crate) fn take_finish_remote(
             &mut self,
@@ -388,8 +388,8 @@ mod owner {
                 .and_then(|finishing| finishing.remote.take())
         }
 
-        /// Whether the recording capture is pinned to Console, so the
-        /// listener must not open a local stream or prewarm a local model.
+        /// Whether the recording capture is pinned to a remote backend, so
+        /// the listener must not open a local stream or prewarm a local model.
         #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
         pub(crate) fn console_pinned(&self) -> bool {
             self.active

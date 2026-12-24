@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Once;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::Instant;
@@ -281,7 +281,7 @@ struct WorkerState {
     /// Whether the dictation shortcut, rather than `hex dictation`, started
     /// the capture now recording (Labs › YOLO mode).
     started_by_shortcut: bool,
-    /// The hotkey capture's Console choice and its own optional attachments.
+    /// The hotkey capture's remote choice and its own optional attachments.
     remote: Option<crate::transcription::remote::RemoteCapture>,
     /// The hotkey capture's local OCR context, owned by this capture alone.
     ocr: Option<crate::dictation::ocr_capture::OcrCapture>,
@@ -395,7 +395,7 @@ impl DictationWorker {
         }
     }
 
-    /// Whether this recording is pinned to Console.
+    /// Whether this recording is pinned to a remote backend.
     pub(crate) fn remote_pinned(&self) -> bool {
         self.state
             .lock()
@@ -438,15 +438,7 @@ impl DictationWorker {
         context: ContextSnapshot,
         stop_phrase: Option<String>,
     ) -> Result<DictationJobId, &'static str> {
-        self.submit(
-            clip,
-            target,
-            context,
-            None,
-            stop_phrase,
-            None,
-            self.take_hotkey_remote(),
-        )
+        self.submit(clip, target, context, None, stop_phrase, None, None)
     }
 
     /// Like [`Self::transcribe`], for a shortcut capture released at
@@ -467,7 +459,7 @@ impl DictationWorker {
             None,
             stop_phrase,
             Some(released_at),
-            self.take_hotkey_remote(),
+            None,
         )
     }
 
@@ -495,15 +487,7 @@ impl DictationWorker {
         } else {
             TranscriptionTarget::Print
         };
-        match self.submit(
-            clip,
-            target,
-            context,
-            Some(print),
-            stop_phrase,
-            None,
-            self.take_hotkey_remote(),
-        ) {
+        match self.submit(clip, target, context, Some(print), stop_phrase, None, None) {
             Ok(job) => Ok(job),
             Err(error) => {
                 if let Some(id) = translation {
@@ -514,8 +498,10 @@ impl DictationWorker {
         }
     }
 
-    /// remote is this capture's pinned Console choice, supplied by the
-    /// caller that started it. The output target never selects a backend.
+    /// service_remote is a programmatic capture's pinned remote choice;
+    /// hotkey captures pass None and take `state.remote` pinned at Start
+    /// under this lock, just like `state.ocr`. The output target never
+    /// selects a backend.
     #[allow(clippy::too_many_arguments)]
     fn submit(
         &self,
@@ -525,9 +511,14 @@ impl DictationWorker {
         print: Option<crate::control::PrintReply>,
         stop_phrase: Option<String>,
         released_at: Option<Instant>,
-        remote: Option<crate::transcription::remote::RemoteCapture>,
+        service_remote: Option<crate::transcription::remote::RemoteCapture>,
     ) -> Result<DictationJobId, &'static str> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let remote = if matches!(target, TranscriptionTarget::Service) {
+            service_remote
+        } else {
+            state.remote.take()
+        };
         let job_id = DictationJobId(state.next_output_sequence()?);
         // Labs › Return to app: only a paste returns to an app; a printing
         // stop and the service never paste.
@@ -849,7 +840,7 @@ impl DictationWorker {
     }
 
     fn shutdown(&mut self) {
-        // Stop Console work before draining inference: a wait on an HTTP
+        // Stop remote work before draining inference: a wait on an HTTP
         // exchange can otherwise keep the inference worker, and Quit,
         // blocked. Marking the owner stopped first makes a submission
         // racing this shutdown fail instead of starting a new worker; the
@@ -863,7 +854,7 @@ impl DictationWorker {
             remote.shutdown();
         }
         // Accepted local jobs still finish: the inference worker drains its
-        // queue. Console work was stopped above, so a remote wait fails now
+        // queue. Remote work was stopped above, so a remote wait fails now
         // instead of holding this join.
         self.inference_jobs.take();
         join_worker(self.inference_worker.take(), "dictation inference");
@@ -981,11 +972,13 @@ fn run_processor_worker(
             .recv();
         let Ok(job) = job else { break };
         let mut processed =
-            process_job_text(&job, crate::dictation::config::dictation_profiles, || {
-                let _ = events.send(WorkerEvent::Stage {
-                    job_id: job.job_id,
-                    stage: DictationJobStage::Processing,
-                });
+            crate::dictation::cleanup::for_capture(job.remote_model.is_some(), || {
+                process_job_text(&job, crate::dictation::config::dictation_profiles, || {
+                    let _ = events.send(WorkerEvent::Stage {
+                        job_id: job.job_id,
+                        stage: DictationJobStage::Processing,
+                    });
+                })
             });
         processed.apply_transformations(
             transformations,
@@ -1046,12 +1039,79 @@ pub use words::transcribe_with_words;
 #[cfg(all(test, hex_capture))]
 use words::{WORD_CHUNK_SAMPLES, transcribe_in_chunks};
 
-mod priority;
-use priority::DictationInference;
-pub(crate) use priority::{
-    at_background_priority, deprioritize_background_thread, dictation_busy,
-    prioritize_inference_thread,
-};
+pub(crate) fn prioritize_inference_thread() {
+    // ggml worker pthreads start at default QoS instead of inheriting this
+    // class; GGUF sessions use one decoder thread so decoding stays here.
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY: This configures only the calling worker thread using the public
+    // macOS pthread QoS API. Relative priority zero is valid for this class.
+    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    if status == 0 {
+        tracing::info!("dictation inference worker uses user-interactive QoS");
+    } else {
+        tracing::warn!(status, "could not raise dictation inference worker QoS");
+    }
+}
+
+static DICTATION_INFERENCE: AtomicUsize = AtomicUsize::new(0);
+
+struct DictationInference;
+
+impl DictationInference {
+    fn begin() -> Self {
+        DICTATION_INFERENCE.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for DictationInference {
+    fn drop(&mut self) {
+        DICTATION_INFERENCE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether dictation is capturing or running inference. Meeting
+/// transcription starts no chunk while this holds. A capture counts from its
+/// press: a chunk already running then finishes during the hold threshold
+/// and release tail, before the clip needs the model.
+pub(crate) fn dictation_busy() -> bool {
+    DICTATION_INFERENCE.load(Ordering::Acquire) > 0
+        || crate::audio::recording_environment::capture_active()
+        || crate::audio::recording_environment::intentional_recording_active()
+}
+
+/// Runs `work` at utility QoS on the dictation inference thread, then
+/// restores its user-interactive class.
+pub(crate) fn at_background_priority<R>(work: impl FnOnce() -> R) -> R {
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY: These configure only the calling thread using the public macOS
+    // pthread QoS API. Relative priority zero is valid for both classes.
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+    let result = work();
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    result
+}
+
+/// Runs the calling thread at utility QoS for background transcription.
+pub(crate) fn deprioritize_background_thread() {
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY: This configures only the calling thread using the public macOS
+    // pthread QoS API. Relative priority zero is valid for this class.
+    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+    if status != 0 {
+        tracing::warn!(status, "could not lower background transcription QoS");
+    }
+}
 
 mod finish_output;
 use finish_output::finish_output;

@@ -3,15 +3,8 @@
 use super::DictationWorker;
 
 impl DictationWorker {
-    pub(super) fn take_hotkey_remote(&self) -> Option<crate::transcription::remote::RemoteCapture> {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remote
-            .take()
-    }
-
-    /// Pins one hotkey capture's remote backend and local OCR context.
+    /// Pins one hotkey capture's remote backend and, only for a local capture
+    /// (`remote` is None), its local OCR context. A remote capture pins no local OCR.
     pub fn begin_hotkey(
         &self,
         remote: Option<crate::transcription::remote::RemoteCapture>,

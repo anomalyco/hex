@@ -29,6 +29,7 @@ impl Drop for RestoreLanguage {
 /// Shows `pane` as a result would, its settings view included.
 fn show(rt: &mut Runtime<Ui>, pane: Pane) {
     rt.update(move |ui, tx| {
+        ui.close_modal();
         ui.select_pane(pane, tx);
         match pane {
             Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
@@ -52,11 +53,7 @@ fn not_a_setting(key: &str) -> bool {
     numbered("upcoming")
         || numbered("input-source")
         || (key.starts_with("agent-") && !key.starts_with("agent-prompt"))
-        || matches!(
-            key,
-            // Inside the Remote dictation sheet rather than on a pane.
-            "opencode-unavailable" | "scrawl-running-row" | "custom-image-input"
-        )
+        || matches!(key, "opencode-unavailable" | "scrawl-running-row")
 }
 
 /// The heading of the section a row at `path` sits in, if any.

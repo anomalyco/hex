@@ -3779,7 +3779,7 @@ fn remote_dialog_progressive_disclosure_stages_and_header_close() {
         "switching off returns to Stage 1"
     );
 
-    // Stage 2a: ready but off everywhere — Card 2 renders with Dictation unchecked and no CTA footer.
+    // Stage 2a: ready but off everywhere — Card 2 renders with Dictation unchecked.
     let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
     rt.state.settings.remote_transcription.use_for = RemoteUseFor::default();
     rt.invalidate();
@@ -3802,7 +3802,7 @@ fn remote_dialog_progressive_disclosure_stages_and_header_close() {
         "ready but unselected remote shows no In use badge"
     );
 
-    // Flipping remote-use-dictation turns dictation on and reveals Screenshot, without In use badge or footer.
+    // Flipping remote-use-dictation turns dictation on and reveals Screenshot.
     scroll_into_view(&mut rt, "remote-use-dictation", "remote-dictation-body");
     tap(&mut rt, "remote-use-dictation");
     assert!(rt.state.is_modal(Modal::RemoteDictation));
@@ -3964,7 +3964,7 @@ fn custom_protocol_switch_autofills_or_keeps_the_base_url_and_hides_chat_rows() 
     rt.update(|ui, _| {
         ui.picker.remote.custom.base_url = rune::TextEdit::new("http://localhost:1234/v1");
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     assert_eq!(
         rt.state.settings.remote_transcription.custom.base_url,
         "http://localhost:1234/v1"
@@ -3983,7 +3983,7 @@ fn custom_protocol_switch_autofills_or_keeps_the_base_url_and_hides_chat_rows() 
     rt.update(|ui, _| {
         ui.picker.remote.custom.base_url = rune::TextEdit::new("  not a url  ");
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     assert_eq!(
         rt.state.settings.remote_transcription.custom.base_url, "http://localhost:1234/v1",
         "invalid Base URL drafts are not persisted to settings"
@@ -3994,7 +3994,7 @@ fn custom_protocol_switch_autofills_or_keeps_the_base_url_and_hides_chat_rows() 
     rt.update(|ui, _| {
         ui.picker.remote.custom.base_url = rune::TextEdit::new("https://example.com/v1");
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
     assert!(rt.find("custom-base-url-error").is_none());
@@ -4015,7 +4015,7 @@ fn custom_unpicked_shows_only_provider_until_chosen_or_legacy_fills_fields() {
         ui.settings.remote_transcription.custom = CustomTranscriptionSettings::default();
         ui.picker.remote.custom = Default::default();
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
     assert_eq!(
@@ -4033,7 +4033,7 @@ fn custom_unpicked_shows_only_provider_until_chosen_or_legacy_fills_fields() {
         ui.settings.remote_transcription.custom.model_id = "llama3.2".into();
         ui.settings.remote_transcription.custom.base_url = "http://localhost:11434/v1".into();
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
     assert!(rt.find("custom-base-url").is_some());
@@ -4046,7 +4046,7 @@ fn custom_unpicked_shows_only_provider_until_chosen_or_legacy_fills_fields() {
     rt.update(|ui, _| {
         ui.settings.remote_transcription.custom.provider_id = "my-internal-gateway".into();
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
     assert_eq!(
@@ -4067,7 +4067,7 @@ fn custom_provider_switch_isolates_api_keys_and_restores_session_draft() {
         ui.settings.remote_transcription.custom = CustomTranscriptionSettings::default();
         ui.picker.remote.custom = Default::default();
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
 
@@ -4087,7 +4087,7 @@ fn custom_provider_switch_isolates_api_keys_and_restores_session_draft() {
     rt.update(|ui, _| {
         ui.picker.remote.custom.api_key = rune::TextEdit::new("sk-openai-test".to_owned());
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     assert_eq!(
         rt.state
             .picker
@@ -4112,7 +4112,7 @@ fn custom_provider_switch_isolates_api_keys_and_restores_session_draft() {
         ui.picker.remote.custom.base_url =
             rune::TextEdit::new("https://openai-proxy.example/v1".to_owned());
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     assert_eq!(
         rt.state.settings.remote_transcription.custom.base_url,
         "https://openai-proxy.example/v1"
@@ -4139,7 +4139,7 @@ fn custom_provider_switch_isolates_api_keys_and_restores_session_draft() {
     rt.update(|ui, _| {
         ui.picker.remote.custom.api_key = rune::TextEdit::new("gsk-groq-test".to_owned());
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     assert_eq!(
         rt.state.picker.remote.custom.api_key_for_slot_test("groq"),
         "gsk-groq-test"
@@ -4174,7 +4174,7 @@ fn custom_model_free_text_option_is_first_and_keeps_exact_id() {
         ui.settings.remote_transcription.custom.provider_id = "openai".into();
         ui.settings.remote_transcription.custom.model_id = "gpt-6.3-astra".into();
     });
-    picker::remote::sync_custom(&mut rt.state);
+    picker::remote::custom::sync(&mut rt.state);
     rt.invalidate();
     settle(&mut rt);
 

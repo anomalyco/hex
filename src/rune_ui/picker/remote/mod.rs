@@ -25,15 +25,9 @@ pub(in crate::rune_ui) mod opencode_remote;
 mod search_picker;
 pub(super) mod selection;
 
-pub(super) use card::card;
+use card::card;
 pub(in crate::rune_ui) use custom::fixture_custom;
 pub(in crate::rune_ui) use selection::{fixture, fixture_device, fixture_opencode_remote_scene};
-
-/// Syncs the Custom API editor buffers with saved settings and secrets.
-#[cfg(all(test, target_os = "linux"))]
-pub(in crate::rune_ui) fn sync_custom(ui: &mut Ui) -> bool {
-    custom::sync(ui)
-}
 
 /// Opens the Remote dictation settings dialog when its lab is available.
 pub(in crate::rune_ui) fn open(ui: &mut Ui) {
@@ -125,7 +119,7 @@ pub(in crate::rune_ui) fn modal(ui: &Ui, p: controls::Paint) -> Vec<El> {
     };
     let card_edge = controls::METRICS.gutter - controls::METRICS.row_px;
     let card_width = (panel_width - 2.0 * (card_edge + p.hair)).max(0.0);
-    let mut items = vec![card(ui, p, card_width, 0.0, &mut overlays)];
+    let mut items = vec![card(ui, p, card_width, &mut overlays)];
     if !ready && !any_on {
         items.push(local_note(
             "remote-local-only-note",
@@ -161,7 +155,10 @@ pub(in crate::rune_ui) fn modal(ui: &Ui, p: controls::Paint) -> Vec<El> {
                 .level(2)
                 .font(p.k.ty.body_medium)
                 .color(p.text())
-                .grow(1.0),
+                .grow(1.0)
+                .shrink()
+                .truncate()
+                .min_w(0.0),
         )
         .child(close_button);
     const SHADOW_ROOM: f32 = 4.0;
@@ -313,13 +310,63 @@ fn opencode_model_display(ui: &Ui) -> String {
     }
 }
 
+/// Why the saved per-backend selection fields are incomplete or invalid,
+/// independent of Console sign-in (which live and fixture UI read differently).
+pub(in crate::rune_ui) fn selection_missing_reason(
+    remote: &crate::app_settings::RemoteTranscriptionSettings,
+) -> Option<crate::app_settings::RemoteSetupReason> {
+    use crate::app_settings::{RemoteSetupReason, valid_http_base_url};
+    let missing = || Some(RemoteSetupReason::ModelMissing);
+    match remote.backend {
+        RemoteTranscriptionBackend::Console => {
+            if remote.console.provider_key.trim().is_empty()
+                || remote.console.model_id.trim().is_empty()
+            {
+                missing()
+            } else {
+                None
+            }
+        }
+        RemoteTranscriptionBackend::Custom => {
+            if !remote.custom.base_url.trim().is_empty()
+                && !valid_http_base_url(&remote.custom.base_url)
+            {
+                Some(RemoteSetupReason::InvalidBaseUrl)
+            } else if remote.custom.model_id.trim().is_empty() {
+                missing()
+            } else {
+                None
+            }
+        }
+        RemoteTranscriptionBackend::Opencode => {
+            if remote.opencode.provider_key.trim().is_empty()
+                || remote.opencode.model_id.trim().is_empty()
+            {
+                missing()
+            } else {
+                None
+            }
+        }
+        RemoteTranscriptionBackend::OpencodeRemote => {
+            if !valid_http_base_url(&remote.opencode_remote.base_url) {
+                Some(RemoteSetupReason::InvalidServerUrl)
+            } else if remote.opencode_remote.provider_key.trim().is_empty()
+                || remote.opencode_remote.model_id.trim().is_empty()
+            {
+                missing()
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Whether the selected remote backend can transcribe right now. Live UI
 /// reads the real Console session; fixtures use the picker's auth state so
 /// scenes and tests never touch host files.
 pub(in crate::rune_ui) fn readiness(ui: &Ui) -> crate::app_settings::RemoteReadiness {
     use crate::app_settings::{
         RemoteBlockedReason, RemoteReadiness, RemoteSetupReason, backend_allowed_under,
-        normalize_remote_base_url,
     };
     if ui.live() {
         return crate::app_settings::remote_readiness(&ui.settings);
@@ -330,54 +377,16 @@ pub(in crate::rune_ui) fn readiness(ui: &Ui) -> crate::app_settings::RemoteReadi
             reason: RemoteBlockedReason::OpenCodeProcessingDisabled,
         };
     }
-    let missing = || RemoteReadiness::NeedsSetup {
-        reason: RemoteSetupReason::ModelMissing,
-    };
-    match remote.backend {
-        RemoteTranscriptionBackend::Console => {
-            if !matches!(ui.picker.remote.console.auth, console::AuthState::SignedIn) {
-                return RemoteReadiness::NeedsSetup {
-                    reason: RemoteSetupReason::SignInRequired,
-                };
-            }
-            if remote.console.provider_key.trim().is_empty()
-                || remote.console.model_id.trim().is_empty()
-            {
-                missing()
-            } else {
-                RemoteReadiness::Ready
-            }
-        }
-        RemoteTranscriptionBackend::Custom => {
-            if remote.custom.model_id.trim().is_empty() {
-                missing()
-            } else {
-                RemoteReadiness::Ready
-            }
-        }
-        RemoteTranscriptionBackend::Opencode => {
-            if remote.opencode.provider_key.trim().is_empty()
-                || remote.opencode.model_id.trim().is_empty()
-            {
-                missing()
-            } else {
-                RemoteReadiness::Ready
-            }
-        }
-        RemoteTranscriptionBackend::OpencodeRemote => {
-            if normalize_remote_base_url(&remote.opencode_remote.base_url).is_err() {
-                return RemoteReadiness::NeedsSetup {
-                    reason: RemoteSetupReason::InvalidServerUrl,
-                };
-            }
-            if remote.opencode_remote.provider_key.trim().is_empty()
-                || remote.opencode_remote.model_id.trim().is_empty()
-            {
-                missing()
-            } else {
-                RemoteReadiness::Ready
-            }
-        }
+    if remote.backend == RemoteTranscriptionBackend::Console
+        && !matches!(ui.picker.remote.console.auth, console::AuthState::SignedIn)
+    {
+        return RemoteReadiness::NeedsSetup {
+            reason: RemoteSetupReason::SignInRequired,
+        };
+    }
+    match selection_missing_reason(remote) {
+        Some(reason) => RemoteReadiness::NeedsSetup { reason },
+        None => RemoteReadiness::Ready,
     }
 }
 

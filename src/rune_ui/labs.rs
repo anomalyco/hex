@@ -1220,14 +1220,6 @@ fn flip(ui: &mut Ui, lab: Lab) {
             ui.close_modal_if(super::Modal::RemoteDictation);
             super::picker::remote::close_overlay(ui);
             super::picker::remote::deactivate(ui);
-            if matches!(
-                ui.open,
-                Some(super::Menu::Pick(
-                    "console-provider" | "console-model" | "console-variant"
-                ))
-            ) {
-                ui.open = None;
-            }
         }
         _ => {}
     }
@@ -1489,7 +1481,6 @@ mod tests {
 
     /// Typing in a lab's field saves after a short pause; the save leaves the
     /// field focused with what was typed, trailing space and all.
-    #[allow(clippy::type_complexity)]
     #[test]
     fn a_lab_field_keeps_focus_through_its_draft_saves() {
         type Field = fn(&mut Store) -> &mut TextEdit;

@@ -356,7 +356,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .flatten();
     // A file that only awaits its pinned check is here, and macOS runs it as
     // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is. Console runs no local model, so its setup is ready
+    // permission still is. Remote dictation runs no local model, so setup is ready
     // without one; the microphone and Accessibility still gate it.
     let setup_ready = runtime::launch_ready(&settings);
     crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
@@ -997,7 +997,7 @@ impl Pump {
             if let Some(published) = &self.last_published {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
                 crate::macos_rune::status_item::update_capture_menu(&published.settings);
-                // Signing in or out and the Console card's model change the
+                // Signing in or out and the Remote dictation card's model change
                 // saved settings without the local model menu, so the row
                 // follows the file while the menu is open.
                 crate::macos_rune::status_item::update_console(&published.settings);

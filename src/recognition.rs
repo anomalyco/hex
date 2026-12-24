@@ -142,7 +142,7 @@ struct ProgrammaticDictation {
     source: String,
     levels: SyncSender<DictationLevel>,
     audio: Option<SyncSender<DictationAudioChunk>>,
-    /// The Console choice pinned before this capture's audio began; None is
+    /// The remote choice pinned before this capture's audio began; None is
     /// the local backend. Programmatic captures are audio-only.
     remote: Option<crate::transcription::remote::RemoteCapture>,
     /// Whether this capture was pressed while the warm microphone was
@@ -805,13 +805,14 @@ pub fn listen(
             microphone_revision = next_microphone_revision;
         }
         let remote_enabled = crate::app_settings::runtime_enabled();
+        let remote_turned_off = prev_remote_enabled && !remote_enabled;
         if remote_enabled && !prev_remote_enabled {
             dictation_worker.park();
         }
         prev_remote_enabled = remote_enabled;
         let (next_revision, selection) = crate::app_settings::transcription_selection();
         // While remote dictates, keep the local engine parked and remember new selections.
-        if next_revision != transcription_revision {
+        if next_revision != transcription_revision || remote_turned_off {
             if remote_enabled {
                 dictation_worker.set_parked_selection(selection);
                 transcription_revision = next_revision;
@@ -2181,7 +2182,7 @@ mod tests {
         assert_eq!(kept.clip.duration_ms(), 1_000);
         assert!(
             kept.remote.is_some(),
-            "the Console pin survives a lost microphone"
+            "the remote pin survives a lost microphone"
         );
         assert!(completions.is_empty());
 

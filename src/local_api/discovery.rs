@@ -73,16 +73,13 @@ pub fn call_control(
 ) -> Result<crate::control::ControlResponse> {
     let body = serde_json::to_vec(request)?;
     // A command with a deadline answers through the app's control timeout or
-    // its transport. `dictation stop --print` has none: a Console request may
-    // take as long as the provider needs.
+    // its transport. `dictation stop --print` has none: a remote request may
+    // take as long as its provider needs.
     let read_timeout = request
         .command
         .deadline()
         .map(|deadline| deadline + Duration::from_secs(5));
-    let (status, body) = match read_timeout {
-        Some(read_timeout) => post_json("/control", &body, read_timeout, 1024 * 1024)?,
-        None => post_json_unbounded("/control", &body, 1024 * 1024)?,
-    };
+    let (status, body) = post("/control", &body, read_timeout, 1024 * 1024)?;
     if status != 200 {
         let code = error_code(status, &body);
         bail!(match code.as_str() {
@@ -109,43 +106,32 @@ pub fn running_pid() -> Option<u32> {
     }
 }
 
+#[cfg(any(debug_assertions, target_os = "macos"))]
 pub(super) fn post_json(
     path: &str,
     body: &[u8],
     read_timeout: Duration,
     max_response: usize,
 ) -> Result<(u16, Vec<u8>)> {
-    post(
-        path,
-        "application/json",
-        body,
-        Some(read_timeout),
-        max_response,
-    )
-}
-
-/// One control POST with no read deadline. A printing stop waits for its
-/// transcript, which may take as long as Console needs.
-pub(super) fn post_json_unbounded(
-    path: &str,
-    body: &[u8],
-    max_response: usize,
-) -> Result<(u16, Vec<u8>)> {
-    post(path, "application/json", body, None, max_response)
+    post(path, body, Some(read_timeout), max_response)
 }
 
 fn post(
     path: &str,
-    content_type: &str,
     body: &[u8],
     read_timeout: Option<Duration>,
     max_response: usize,
 ) -> Result<(u16, Vec<u8>)> {
     let endpoint = control_endpoint(read_discovery()?)?;
-    match read_timeout {
-        Some(read_timeout) => endpoint.post(path, content_type, body, read_timeout, max_response),
-        None => endpoint.post_unbounded(path, content_type, body, max_response),
-    }
+    send(
+        endpoint.address,
+        &endpoint.token,
+        path,
+        "application/json",
+        body,
+        read_timeout,
+        max_response,
+    )
 }
 
 /// Where one local API answers, and the token it takes: the running Hex's,
@@ -348,25 +334,6 @@ impl Endpoint {
             content_type,
             body,
             Some(read_timeout),
-            max_response,
-        )
-    }
-
-    /// One authenticated request with no read deadline.
-    fn post_unbounded(
-        &self,
-        path: &str,
-        content_type: &str,
-        body: &[u8],
-        max_response: usize,
-    ) -> Result<(u16, Vec<u8>)> {
-        send(
-            self.address,
-            &self.token,
-            path,
-            content_type,
-            body,
-            None,
             max_response,
         )
     }

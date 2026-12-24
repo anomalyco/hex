@@ -23,7 +23,7 @@ fn remote_for_hotkey(
     narration: bool,
     remote: impl FnOnce() -> Option<crate::transcription::remote::RemoteCapture>,
 ) -> Option<crate::transcription::remote::RemoteCapture> {
-    // Screenshot narration is an Annotate path, never a Console path. Decide
+    // Screenshot narration stays on local speech, never remote dictation. Decide
     // before opening the audio stream or any attachment worker.
     if narration {
         return None;
@@ -51,7 +51,7 @@ pub(super) fn handle_hotkey_action(
     match action {
         HotkeyAction::Start => {
             // One editor snapshot chooses both narration and the backend. Do
-            // not let a later editor change route this capture to Console.
+            // not let a later editor change route this capture to a remote backend.
             let narration = crate::screenshots::narration::started();
             let hotword_mode = picked_mode.clone();
             let remote = remote_for_hotkey(narration, || {
@@ -153,6 +153,7 @@ pub(super) fn handle_hotkey_action(
         // withdrawn as Paste Last's is. A capture already under way keeps its
         // model: the shortcut is ignored until it ends.
         HotkeyAction::ModelSwitch => {
+            worker.cancel_hotkey();
             if crate::audio::recording_environment::intentional_recording_active() {
                 tracing::info!("the model switch shortcut was ignored while a capture records");
             } else {
@@ -166,6 +167,7 @@ pub(super) fn handle_hotkey_action(
             emit_engine_state(events, false, worker, device)
         }
         HotkeyAction::Meeting => {
+            worker.cancel_hotkey();
             // The meeting chord's modifier press may have started a provisional
             // capture, withdrawn as Paste Last's is.
             context.cancel();
@@ -175,6 +177,7 @@ pub(super) fn handle_hotkey_action(
             emit_engine_state(events, false, worker, device)
         }
         HotkeyAction::PasteLast => {
+            worker.cancel_hotkey();
             // The paste chord's modifier press started a provisional capture.
             context.cancel();
             feedback::retract_start();
@@ -250,6 +253,10 @@ pub(super) fn finish_hotkey_dictation(
             )?
         }
     };
+    if !matches!(finished, FinishResult::Submitted) {
+        // No job took this capture's remote/OCR pins: drop them now.
+        worker.cancel_hotkey();
+    }
     if matches!(finished, FinishResult::Discarded) {
         feedback::retract_start();
     }

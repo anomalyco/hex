@@ -1,4 +1,4 @@
-//! Bounded, canonical hotword context for Console dictation requests.
+//! Bounded, canonical hotword context for remote dictation requests.
 //!
 //! Only saved vocabulary `term` strings and the current capture's own
 //! Words-on-screen terms are considered. Never include "sounds like"
@@ -7,11 +7,12 @@
 //! when a capture starts, and an already-running Words-on-screen read for
 //! that capture may add its terms at submission.
 
+#[cfg(any(not(target_os = "macos"), test))]
 use crate::app_settings::{AppSettings, DictationProcessingSettings};
 use crate::dictation::context::ContextSnapshot;
 use crate::dictation::vocabulary::{self, VocabularyEntry};
 
-/// Most canonical terms one Console request carries.
+/// Most canonical terms one remote request carries.
 pub(crate) const MAX_HOTWORD_TERMS: usize = 128;
 /// Most UTF-8 bytes of joined hotword-list text (newline-separated terms).
 pub(crate) const MAX_HOTWORD_LIST_BYTES: usize = 4 * 1024;
@@ -100,13 +101,14 @@ impl Hotwords {
 /// The active mode and shared vocabulary from the listener's settings
 /// snapshot at capture start. Cloning this pins later settings edits away
 /// from a capture that already started.
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HotwordSources {
     processing: DictationProcessingSettings,
     shared: Vec<VocabularyEntry>,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(not(target_os = "macos"), test))]
 impl HotwordSources {
     pub(crate) fn from_settings(settings: &AppSettings) -> Self {
         Self {

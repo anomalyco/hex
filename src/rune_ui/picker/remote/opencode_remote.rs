@@ -15,7 +15,9 @@ use super::card::{self, remote_row_lines};
 use super::custom_fields::field_row;
 use super::model_rows;
 use super::selection::ModelSlot;
-use crate::app_settings::{RemoteTranscriptionBackend, remote_dictation_available};
+use crate::app_settings::{
+    RemoteTranscriptionBackend, remote_dictation_available, valid_http_base_url,
+};
 use crate::console::{RemoteModel, RemoteModelApi};
 use crate::desktop::i18n::tr;
 use crate::transcription::remote::opencode::{CatalogError, CatalogResult, fetch_catalog_remote};
@@ -66,10 +68,6 @@ enum Event {
     },
 }
 
-pub(in crate::rune_ui) fn valid_base_url(value: &str) -> bool {
-    crate::app_settings::valid_http_base_url(value)
-}
-
 /// The selected OpenCode remote model's API and image capability from the
 /// loaded catalog or the persisted selection.
 pub(super) fn effective_caps(ui: &Ui) -> Option<(RemoteModelApi, bool)> {
@@ -112,7 +110,7 @@ pub(super) fn due(state: &State, base_url: &str) -> bool {
         && state.auto_pending
         && state.events.is_none()
         && matches!(state.catalog, Catalog::Unknown)
-        && valid_base_url(base_url.trim())
+        && valid_http_base_url(base_url.trim())
 }
 
 fn refresh(ui: &mut Ui) {
@@ -121,7 +119,7 @@ fn refresh(ui: &mut Ui) {
     }
     let state = &mut ui.picker.remote.opencode_remote;
     let base_url = state.base_url.text.trim().to_owned();
-    if base_url.is_empty() || !valid_base_url(&base_url) {
+    if base_url.is_empty() || !valid_http_base_url(&base_url) {
         return;
     }
     let password = state.password.text.clone();
@@ -199,7 +197,7 @@ fn sync_state(state: &mut State, ui: &mut Ui) -> bool {
         }
     }
     let trimmed = state.base_url.text.trim();
-    let invalid = !trimmed.is_empty() && !valid_base_url(trimmed);
+    let invalid = !trimmed.is_empty() && !valid_http_base_url(trimmed);
     if state.base_url_invalid != invalid {
         state.base_url_invalid = invalid;
         changed = true;
@@ -311,7 +309,12 @@ pub(super) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
         state.cancel = None;
         match result {
             Ok(result) => {
-                super::selection::reconcile_catalog(ui, ModelSlot::OpencodeRemote, &result.models);
+                super::selection::reconcile_catalog(
+                    ui,
+                    ModelSlot::OpencodeRemote,
+                    &result.models,
+                    false,
+                );
                 ui.picker.remote.opencode_remote.catalog = Catalog::Ready {
                     models: result.models,
                     version: result.version,
@@ -353,7 +356,7 @@ pub(super) fn rows(
 ) -> Vec<El> {
     let state = &ui.picker.remote.opencode_remote;
     let base_url = state.base_url.text.trim();
-    let valid = !base_url.is_empty() && valid_base_url(base_url);
+    let valid = !base_url.is_empty() && valid_http_base_url(base_url);
     let url_input = rune_kit::TextInput::new(&state.base_url)
         .label(tr("Server URL"))
         .placeholder(PLACEHOLDER_URL)
@@ -393,7 +396,7 @@ pub(super) fn rows(
             .map(|error| ("opencode-remote-secrets-error", error.clone())),
     ));
 
-    let (status, color) = if base_url.is_empty() || !valid {
+    let (status, color) = if !valid {
         (tr("Enter a server URL").to_owned(), p.muted())
     } else {
         match &state.catalog {

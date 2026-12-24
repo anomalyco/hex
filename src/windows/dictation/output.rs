@@ -181,13 +181,15 @@ pub(super) fn process_dictation_job(
                 .read()
                 .unwrap_or_else(|error| error.into_inner())
                 .clone();
-            mode_runtime.process(
-                &raw_text,
-                &job.language,
-                &context,
-                transformations,
-                crate::dictation::processor::Source::Dictation,
-            )
+            crate::dictation::cleanup::for_capture(job.remote_model.is_some(), || {
+                mode_runtime.process(
+                    &raw_text,
+                    &job.language,
+                    &context,
+                    transformations,
+                    crate::dictation::processor::Source::Dictation,
+                )
+            })
         } else {
             crate::dictation::processor::Processed::unchanged(&raw_text)
         };

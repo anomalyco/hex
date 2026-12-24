@@ -200,7 +200,6 @@ impl Spot {
         // lands under the HUD (#797).
         #[cfg(not(target_os = "macos"))]
         if let Self::Edge(edge, margin) = self {
-            let _ = height;
             overlay.place(edge, margin - PAD);
             return;
         }
@@ -323,21 +322,25 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
 pub(crate) fn show_failure(message: &str) {
     let message = crate::desktop::activity::failure_explanation(message);
     let layout = failure_layout(&message);
-    show_for(&message, failure_visible(layout.lines));
+    show_for(
+        &message,
+        failure_visible(layout.lines),
+        layout.window_height,
+    );
 }
 
 /// Shows `message` on the same plate for `visible`, so a first cancel press
 /// says the next one discards the dictation.
 pub(crate) fn show_notice(message: String, visible: Duration) {
-    show_for(&message, visible);
+    let height = failure_layout(&message).window_height;
+    show_for(&message, visible, height);
 }
 
-fn show_for(message: &str, visible: Duration) {
+fn show_for(message: &str, visible: Duration, height: f32) {
     let (Some(overlay), Some(place)) = (LIVE.get(), PLACE.get().copied()) else {
         return;
     };
     let message = message.to_owned();
-    let height = failure_layout(&message).window_height;
     let deadline = notice().show(message.clone(), Instant::now(), visible);
     schedule(deadline);
     let handle = overlay.clone();

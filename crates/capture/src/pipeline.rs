@@ -760,16 +760,11 @@ pub fn finalize_capture_bundle_for_config(
         let transcribe_handle = scope.spawn(|| {
             let t0 = std::time::Instant::now();
             let tr = match transcriber {
-                Some(transcriber) if wants_context => transcribe::transcribe_with_context(
+                Some(transcriber) => transcribe::transcribe_with_context(
                     has_wav.then_some(wav_path.as_path()),
                     recorded_audio.as_ref(),
                     transcriber,
                     annotation_context.as_ref(),
-                ),
-                Some(transcriber) => transcribe::transcribe_with(
-                    has_wav.then_some(wav_path.as_path()),
-                    recorded_audio.as_ref(),
-                    transcriber,
                 ),
                 None => transcribe::transcribe(
                     has_wav.then_some(wav_path.as_path()),

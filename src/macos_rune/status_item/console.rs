@@ -13,16 +13,16 @@ use super::add_item;
 use crate::app_settings::AppSettings;
 use crate::desktop::tray_menu::remote_menu_entry_for;
 
-/// The Speech Model menu's OpenCode Console row and the separator below it,
-/// hidden together while Labs › OpenCode Console dictation is off so no
+/// The Speech Model menu's Remote dictation row and the separator below it,
+/// hidden together while Labs › Remote dictation is off so no
 /// dangling separator sits at the top of the menu.
 pub(super) struct ConsoleMenuItem {
     item: Retained<NSMenuItem>,
     separator: Retained<NSMenuItem>,
 }
 
-/// Adds the Console row and its separator above the local models, hidden until
-/// an update sees Labs › OpenCode Console dictation on.
+/// Adds the Remote dictation row and its separator above the local models, hidden until
+/// an update sees Labs › Remote dictation on.
 pub(super) fn install(
     menu: &NSMenu,
     target: &StatusItemTarget,
@@ -43,7 +43,7 @@ pub(super) fn install(
 }
 
 /// Names, checks, or hides the Remote dictation row and its separator for
-/// `settings`. Checks the Lab before reading Console's session file.
+/// `settings`, hiding row and separator together while the Lab is off.
 pub(super) fn update(console_item: &ConsoleMenuItem, settings: &AppSettings) {
     let Some(remote) = remote_menu_entry_for(settings) else {
         console_item.item.setHidden(true);

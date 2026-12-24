@@ -74,7 +74,7 @@ pub(super) fn paste_last(
         .paste_dictation(last.text(), false, last.standalone())
 }
 
-/// Builds and queues one Console request on the output worker. A requested
+/// Builds and queues one remote request on the output worker. A requested
 /// attachment that failed is a failed transcription, so nothing is sent
 /// without it.
 pub(super) fn submit_remote(
@@ -365,13 +365,15 @@ impl DictationOutput {
                 .read()
                 .unwrap_or_else(|error| error.into_inner())
                 .clone();
-            modes.process(
-                &raw_text,
-                language,
-                &context,
-                &self.transformations,
-                crate::dictation::processor::Source::Dictation,
-            )
+            crate::dictation::cleanup::for_capture(remote_model.is_some(), || {
+                modes.process(
+                    &raw_text,
+                    language,
+                    &context,
+                    &self.transformations,
+                    crate::dictation::processor::Source::Dictation,
+                )
+            })
         } else {
             crate::dictation::processor::Processed::unchanged(raw_text.trim())
         };
