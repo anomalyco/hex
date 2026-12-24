@@ -43,12 +43,17 @@ internal class SteadyStrip {
 
         /** An unknown word: what was typed on the left and the likeliest completion on the right, where a fix
          * won't take it; the next one waits in the middle a fix comes to. With an emoji in the last slot, the
-         * likeliest completion has only the middle. */
+         * likeliest completion has only the middle, and with two (Custom emoji shortcuts) what was typed stands
+         * beside them alone. */
         fun withTyped(typed: Suggestion, slots: List<Suggestion>): List<Suggestion?> {
-            val emoji = slots.firstOrNull { it.kind == Suggestion.Kind.Emoji }
+            val emoji = slots.filter { it.kind == Suggestion.Kind.Emoji }.take(Suggestion.SLOTS - 1)
             val words = slots.filter { it.kind != Suggestion.Kind.Emoji }
-            return if (emoji != null) listOf(typed, words.getOrNull(0), emoji)
-            else listOf(typed, words.getOrNull(1), words.getOrNull(0))
+            return when (emoji.size) {
+                0 -> listOf(typed, words.getOrNull(1), words.getOrNull(0))
+                1 -> listOf(typed, words.getOrNull(0), emoji[0])
+                // A fix keeps its slot over what was typed, so space never puts in what isn't shown.
+                else -> listOf(words.firstOrNull { it.kind == Suggestion.Kind.Fix } ?: typed) + emoji
+            }
         }
 
         /** [next] with each word that [last] showed back in its slot, unless what was typed, the fix or the

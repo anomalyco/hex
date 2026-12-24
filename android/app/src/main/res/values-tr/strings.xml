@@ -173,6 +173,14 @@
     <string name="labs_keyboard">Klavye</string>
     <string name="emoji_suggestions">Emoji önerileri</string>
     <string name="emoji_suggestions_detail">Yazdığınız İngilizce kelime için bir emoji gösterir; örneğin “smile” için 😊</string>
+    <string name="custom_emoji">Özel emoji kısayolları</string>
+    <string name="custom_emoji_detail">Bir kelime için kendi emojilerinizi seçin; örneğin “evet” için ✅. Kelimenin tamamını yazınca önce onlar görünür; birine dokunmadıkça kelime yazdığınız gibi kalır</string>
+    <string name="custom_emoji_add">Kısayol ekle</string>
+    <string name="custom_emoji_word">Kelime</string>
+    <string name="custom_emoji_emoji">Sırayla emojiler (en fazla 3)</string>
+    <string name="custom_emoji_save">Kaydet</string>
+    <string name="custom_emoji_remove">Kaldır</string>
+    <string name="custom_emoji_problem">Bir kelime ve en az bir emoji yazın</string>
     <string name="signature">İmza</string>
     <string name="signature_detail">Her diktenin sonuna “Sent from Hex” gibi bir satır ekler</string>
     <string name="signature_one_line">Tek satır kullanın</string>

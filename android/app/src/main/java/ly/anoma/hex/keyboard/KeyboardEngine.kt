@@ -596,23 +596,14 @@ internal class KeyboardEngine(
         steady.forget()
         surface?.suggestions(slots)
     }
-    /** The current word's emoji when Labs › Keyboard › Emoji suggestions is on and the word names
-     * one. The bundled list is read off the main thread the first time; once it is in memory this
-     * word's strip is shown again. */
-    private fun emojiFor(w: TypingWord): String? {
-        if (w.standIn || !feedback.emojiSuggestions) return null
-        val list = emoji ?: return null
-        val hit = list.match(w.token, w.decoder.model.language)
-        if (hit == null && !list.requested) list.load {
-            // A pending autocorrect runnable draws this word again with the emoji when it fires.
-            // Re-rendering now would cancel and restart its delay, flickering the Fix chip.
-            val refresh = Runnable {
-                if (pendingChip == null && word === w && w.token.isNotEmpty() && feedback.emojiSuggestions)
-                    showSuggestions(w)
-            }
-            main?.post(refresh) ?: refresh.run()
+    private val stripEmoji = StripEmoji(feedback, emoji)
+    /** The current word's emoji ([StripEmoji]). Once the bundled list is first in memory this word's strip is shown
+     * again, unless a pending autocorrect runnable will: re-rendering now would restart its delay, flickering the Fix chip. */
+    private fun emojiFor(w: TypingWord): List<String> = stripEmoji.of(w) {
+        val refresh = Runnable {
+            if (pendingChip == null && word === w && w.token.isNotEmpty() && feedback.emojiSuggestions) showSuggestions(w)
         }
-        return hit
+        main?.post(refresh) ?: refresh.run()
     }
 
     /** Next words for the text before the cursor, capitalised as shift would be. An empty field with

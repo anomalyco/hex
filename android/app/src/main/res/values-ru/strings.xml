@@ -177,6 +177,14 @@
     <string name="labs_keyboard">Клавиатура</string>
     <string name="emoji_suggestions">Подсказки эмодзи</string>
     <string name="emoji_suggestions_detail">Показывает эмодзи для набираемого английского слова, например 😊 для «smile»</string>
+    <string name="custom_emoji">Свои эмодзи для слов</string>
+    <string name="custom_emoji_detail">Выберите свои эмодзи для слова, например ✅ для «да». Когда слово набрано целиком, они первыми появляются в строке подсказок; слово остаётся как есть, пока вы не нажмёте на эмодзи</string>
+    <string name="custom_emoji_add">Добавить</string>
+    <string name="custom_emoji_word">Слово</string>
+    <string name="custom_emoji_emoji">Эмодзи по порядку (до 3)</string>
+    <string name="custom_emoji_save">Сохранить</string>
+    <string name="custom_emoji_remove">Удалить</string>
+    <string name="custom_emoji_problem">Введите одно слово и хотя бы один эмодзи</string>
     <string name="signature">Подпись</string>
     <string name="signature_detail">Добавляет строку в конец каждой диктовки, например «Sent from Hex»</string>
     <string name="signature_one_line">Используйте одну строку</string>
