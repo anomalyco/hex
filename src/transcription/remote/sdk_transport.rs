@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::is_loopback;
 
-const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+const RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
 const CHANNEL_CAPACITY: usize = 4;
 const CHUNK_BYTES: usize = 64 * 1024;
 /// How often an idle header/body wait re-checks cancellation.

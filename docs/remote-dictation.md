@@ -131,7 +131,7 @@ A manual **Custom provider** mode covers custom endpoints. Both `http://` and
 (`localhost`,
 `127.0.0.0/8`, `::1`) bypass the proxy. Redirects are not followed, the
 connect timeout stays 15 seconds, and the exchange itself has no Hex-imposed
-deadline (responses are capped at 4 MiB).
+deadline (responses are capped at 64 MiB).
 
 Eight protocols are supported:
 

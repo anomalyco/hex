@@ -384,6 +384,10 @@ impl Service {
         self.version.as_deref()
     }
 
+    pub(crate) fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     /// One request. `directory` scopes it to an OpenCode workspace (created
     /// when first used). HTTP error statuses return normally; transport
     /// failures, cancellation and the deadline are errors. A scoped request

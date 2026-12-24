@@ -93,19 +93,23 @@ pub(super) fn submit_capture(
             match queue_clip(clip, job, engine, jobs, pending)? {
                 Queued::Job => events.dictation(DictationPhase::Transcribing, "")?,
                 // The dropped job's session guard cancels its preedit.
-                Queued::Full => fail(events, full_queue_error(remote_pinned))?,
+                Queued::Full => fail_full_queue(events, remote_pinned)?,
             }
         }
     }
     Ok(false)
 }
 
-fn full_queue_error(remote_pinned: bool) -> String {
-    if remote_pinned {
+fn fail_full_queue(events: &EventLog, remote_pinned: bool) -> Result<()> {
+    let error = if remote_pinned {
         crate::transcription::remote::failure("dictation queue is full")
     } else {
         "dictation queue is full".into()
+    };
+    if remote_pinned {
+        crate::rune_ui::live_text::show_failure(&error);
     }
+    fail(events, error)
 }
 
 /// What a recording whose microphone stopped mid-dictation became.
@@ -163,7 +167,7 @@ pub(super) fn salvage_capture(
             Ok(Salvaged::Job)
         }
         Queued::Full => {
-            fail(events, full_queue_error(remote_requested))?;
+            fail_full_queue(events, remote_requested)?;
             Ok(Salvaged::Rejected)
         }
     }

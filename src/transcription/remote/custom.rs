@@ -486,14 +486,17 @@ fn failed(error: &opencode_ai::AiError, secrets: &CustomSecrets, cancel: &Atomic
     if cancel.load(Ordering::Acquire) || error.message() == CANCELLED {
         return CANCELLED.into();
     }
-    let text = match error.status() {
-        Some(status) => format!(
-            "custom API request failed with HTTP {status}: {}",
-            error.message()
-        ),
-        None => format!("custom API request failed: {}", error.message()),
-    };
-    redacted(text, secrets)
+    // Redact before truncating so a secret straddling the cap cannot leak in part.
+    let detail = redacted(error.message().to_owned(), secrets);
+    let detail = super::opencode_http::clean_field(Some(&detail));
+    match (error.status(), detail) {
+        (Some(status), Some(detail)) => {
+            format!("custom API request failed with HTTP {status}: {detail}")
+        }
+        (Some(status), None) => format!("custom API request failed with HTTP {status}"),
+        (None, Some(detail)) => format!("custom API request failed: {detail}"),
+        (None, None) => "custom API request failed".into(),
+    }
 }
 fn is_sensitive_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();

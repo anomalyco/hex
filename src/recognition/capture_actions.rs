@@ -153,10 +153,10 @@ pub(super) fn handle_hotkey_action(
         // withdrawn as Paste Last's is. A capture already under way keeps its
         // model: the shortcut is ignored until it ends.
         HotkeyAction::ModelSwitch => {
-            worker.cancel_hotkey();
             if crate::audio::recording_environment::intentional_recording_active() {
                 tracing::info!("the model switch shortcut was ignored while a capture records");
             } else {
+                worker.cancel_hotkey();
                 context.cancel();
                 feedback::retract_start();
                 dictation.cancel()?;

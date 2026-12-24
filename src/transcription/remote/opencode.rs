@@ -25,6 +25,7 @@ use crate::policy::{Lock, Policy};
 
 const CATALOG_DEADLINE: Duration = Duration::from_secs(10);
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(10);
+const OPENCODE_BACKEND: &str = "opencode";
 const OPENCODE_REMOTE_BACKEND: &str = "opencode_remote";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -160,15 +161,17 @@ fn catalog_get(
     path: &str,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, CatalogError> {
+    let password = service.password().unwrap_or("");
     let response = service
         .request("GET", path, None, None, CATALOG_DEADLINE, cancelled)
-        .map_err(|error| CatalogError::Failed(format!("{error:#}")))?;
+        .map_err(|error| CatalogError::Failed(redact_password(&format!("{error:#}"), password)))?;
     if response.status != 200 {
-        return Err(CatalogError::Failed(remote_status_error(
+        return Err(CatalogError::Failed(catalog_status_error(
+            OPENCODE_BACKEND,
             path,
             response.status,
             service.version(),
-            "",
+            password,
         )));
     }
     Ok(response.body)
@@ -206,7 +209,8 @@ pub(crate) fn fetch_catalog_remote(
         }
         404 => return Err(CatalogError::Outdated),
         status => {
-            return Err(CatalogError::Failed(remote_status_error(
+            return Err(CatalogError::Failed(catalog_status_error(
+                OPENCODE_REMOTE_BACKEND,
                 "/api/info",
                 status,
                 None,
@@ -262,8 +266,12 @@ fn remote_catalog_get(
         401 => Err(CatalogError::Failed(
             "OpenCode rejected the password or token (HTTP 401)".into(),
         )),
-        status => Err(CatalogError::Failed(remote_status_error(
-            path, status, version, password,
+        status => Err(CatalogError::Failed(catalog_status_error(
+            OPENCODE_REMOTE_BACKEND,
+            path,
+            status,
+            version,
+            password,
         ))),
     }
 }
@@ -279,7 +287,13 @@ fn remote_catalog_failure(error: &str, password: &str, status: u16) -> CatalogEr
     CatalogError::Failed(error)
 }
 
-fn remote_status_error(path: &str, status: u16, version: Option<&str>, password: &str) -> String {
+fn catalog_status_error(
+    backend: &str,
+    path: &str,
+    status: u16,
+    version: Option<&str>,
+    password: &str,
+) -> String {
     let version = version.and_then(clean_version);
     let message = match version {
         Some(version) => format!("OpenCode {version} {path} answered HTTP {status}"),
@@ -287,7 +301,7 @@ fn remote_status_error(path: &str, status: u16, version: Option<&str>, password:
     };
     let message = redact_password(&message, password);
     tracing::warn!(
-        backend = OPENCODE_REMOTE_BACKEND,
+        backend,
         status,
         error = %message,
         "OpenCode catalog request failed"
@@ -497,11 +511,12 @@ pub(crate) fn transcribe_with_service(
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
     ensure_unlocked()?;
+    let password = service.password().unwrap_or("");
     let data = transcription_body(model, variant, wav, image, prompt)?;
     let response = service
         .request_unbounded("POST", TRANSCRIPTION_PATH, Some(&data), None, cancelled)
         .map_err(|error| {
-            let error = format!("{error:#}");
+            let error = redact_password(&format!("{error:#}"), password);
             tracing::warn!(
                 backend = "opencode",
                 status = 0_u16,
@@ -513,7 +528,10 @@ pub(crate) fn transcribe_with_service(
     if response.status == 200 {
         parse_transcription(&response.body)
     } else {
-        let error = http_error_with_version(response.status, &response.body, service.version());
+        let error = redact_password(
+            &http_error_with_version(response.status, &response.body, service.version()),
+            password,
+        );
         tracing::warn!(
             backend = "opencode",
             status = response.status,
