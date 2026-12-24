@@ -207,6 +207,9 @@ impl Feature {
             Self::HideUnansweredInvites => {
                 "Calendar invitations you were sent but haven't accepted, declined, or marked maybe no longer count as meetings: they leave the upcoming list, the menu bar, reminders, and call matching. Meetings you organize, ones you accepted or marked maybe, and ones whose calendar doesn't report an answer either way are unchanged (macOS, with Meetings on and a calendar connected)"
             }
+            Self::MeetCalendarAccount => {
+                "Join and Join & record on a reminder, and the menu bar's upcoming meetings, open a Google Meet call in the Google account of the event's calendar, so a browser signed in to several accounts picks the right one. It only chooses among accounts signed in to the same browser profile. When Hex can't tell the account's address, or for other call services, the link opens unchanged (macOS, with Meetings on and a calendar connected)"
+            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }

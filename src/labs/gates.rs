@@ -751,6 +751,13 @@ pub fn hide_unanswered_invites() -> bool {
     feature_on(Feature::HideUnansweredInvites)
 }
 
+/// Google Meet calls joined from Hex name the calendar's Google account
+/// (macOS; read each time a call is opened).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn meet_calendar_account() -> bool {
+    feature_on(Feature::MeetCalendarAccount)
+}
+
 /// A physical Caps Lock press starts and stops dictation, and its light
 /// follows Hex's recording and processing (macOS; read by the listener on
 /// every pass and by the event tap and HID tracker through their own flag).

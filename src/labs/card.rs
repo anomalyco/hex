@@ -76,6 +76,7 @@ impl Feature {
             Self::PauseMenu => "Pause from menu bar",
             Self::CalendarMenu => "Upcoming meetings in menu bar",
             Self::HideUnansweredInvites => "Hide unanswered invitations",
+            Self::MeetCalendarAccount => "Join Meet with calendar account",
             Self::VoicePrompt => "Rewrite by voice",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
@@ -341,6 +342,9 @@ impl Feature {
             }
             Self::HideUnansweredInvites => {
                 "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching."
+            }
+            Self::MeetCalendarAccount => {
+                "Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one."
             }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."

@@ -62,3 +62,12 @@ pub(super) fn snooze_calendar_call(detector: &mut MeetingDetector, meeting: &Cal
     let (keys, until_ms) = calendar_snooze(meeting);
     detector.snooze_calendar_call(keys, until_ms);
 }
+
+/// Opens a meeting's call link, in the calendar's Google account for a Meet
+/// call when Labs › Join Meet with calendar account is on.
+pub(super) fn open_call(meeting: &CalendarMeeting) {
+    let with_account = crate::labs::meet_calendar_account();
+    if let Some(url) = crate::calendar::join_url(meeting, with_account) {
+        crate::calendar::open_link(&url);
+    }
+}

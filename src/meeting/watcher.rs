@@ -46,7 +46,7 @@ use browser_probe::{
 
 #[cfg(test)]
 use calendar_sync::calendar_snooze;
-use calendar_sync::{calendar_context, calendar_start, snooze_calendar_call};
+use calendar_sync::{calendar_context, calendar_start, open_call, snooze_calendar_call};
 
 pub(crate) enum ControllerCommand {
     Record(MeetingCandidate, Option<OfferId>),
@@ -603,8 +603,8 @@ fn handle_command(
         }
         ControllerCommand::RecordMeeting { meeting, join } => {
             reminders.scheduler.answered(&meeting.occurrence());
-            if join && let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
+            if join {
+                open_call(&meeting);
             }
             snooze_calendar_call(detector, &meeting);
             if recording.is_some() {
@@ -627,17 +627,13 @@ fn handle_command(
         }
         ControllerCommand::JoinMeeting(meeting) => {
             reminders.scheduler.answered(&meeting.occurrence());
-            if let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
-            }
+            open_call(&meeting);
         }
         ControllerCommand::JoinFromMenu(meeting) => {
             if let Some(occurrence) = reminders.scheduler.joined_elsewhere(&meeting) {
                 let _ = events.send(ControllerEvent::ReminderWithdrawn { occurrence });
             }
-            if let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
-            }
+            open_call(&meeting);
         }
         ControllerCommand::DismissReminder(meeting) => {
             reminders.scheduler.answered(&meeting.occurrence());
@@ -2480,6 +2476,7 @@ mod tests {
             end_ms: (start_minute + minutes) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            account: None,
         }
     }
 
@@ -2537,6 +2534,7 @@ mod tests {
             end_ms: now + 25 * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            account: None,
         }
     }
 

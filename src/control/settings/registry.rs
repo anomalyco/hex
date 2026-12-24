@@ -1005,6 +1005,13 @@ pub(super) const KEYS: &[Key] = &[
          connected)",
     ),
     key(
+        "labs.meet_calendar_account",
+        Kind::Bool,
+        "Labs: Google Meet calls joined from a reminder or the menu bar open in the Google \
+         account of the event's calendar, when the account names an address; otherwise the link \
+         opens unchanged (macOS, with Meetings on and a calendar connected)",
+    ),
+    key(
         "labs.pause_menu",
         Kind::Bool,
         "Labs: the menu bar offers Pause Hex, which makes every capture shortcut inert until \

@@ -146,6 +146,8 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays.", "hex dictation start --mic <name> neemt die dictatie op met de genoemde microfoon. Je opgeslagen microfoon blijft behouden."),
     ("Hide unanswered invitations", "Onbeantwoorde uitnodigingen verbergen"),
     ("Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.", "Laat agenda-uitnodigingen waarop je niet hebt gereageerd weg uit komende vergaderingen, herinneringen en het koppelen van gesprekken."),
+    ("Join Meet with calendar account", "Meet deelnemen met agenda-account"),
+    ("Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one.", "Neem deel aan Google Meet-gesprekken met het Google-account van de agenda van de vergadering, voor browsers die bij meer dan één account zijn ingelogd."),
     ("History actions", "Geschiedenisacties"),
     ("Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes", "Vergelijk een dictatie met het transcript waarvan het uitging, en kopieer een oude dictatie herschreven door een van je modi"),
     ("Compare", "Vergelijken"),

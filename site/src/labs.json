@@ -710,6 +710,17 @@
       "title": "Hide unanswered invitations"
     },
     {
+      "added": "2026-12-24",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meet-calendar-account",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one.",
+      "title": "Join Meet with calendar account"
+    },
+    {
       "added": "2026-11-09",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
