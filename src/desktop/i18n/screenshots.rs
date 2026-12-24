@@ -102,6 +102,8 @@ pub(super) fn entries(
             super::local_ocr::FRENCH,
             super::recording_hud::FRENCH,
             v11::FRENCH,
+            super::remote_transcription::FRENCH,
+            super::models_dev::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -180,6 +182,8 @@ pub(super) fn entries(
             super::local_ocr::PORTUGUESE,
             super::recording_hud::PORTUGUESE,
             v11::PORTUGUESE,
+            super::remote_transcription::PORTUGUESE,
+            super::models_dev::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -258,6 +262,8 @@ pub(super) fn entries(
             super::local_ocr::RUSSIAN,
             super::recording_hud::RUSSIAN,
             v11::RUSSIAN,
+            super::remote_transcription::RUSSIAN,
+            super::models_dev::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -336,6 +342,8 @@ pub(super) fn entries(
             super::local_ocr::HUNGARIAN,
             super::recording_hud::HUNGARIAN,
             v11::HUNGARIAN,
+            super::remote_transcription::HUNGARIAN,
+            super::models_dev::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -370,6 +378,8 @@ pub(super) fn entries(
             super::speaker_names::TURKISH,
             super::model_switch::TURKISH,
             super::confirm_cancel::TURKISH,
+            super::remote_transcription::TURKISH,
+            super::models_dev::TURKISH,
             super::chinese_output::TURKISH,
             super::cohere_v2::TURKISH,
             super::unified_capture::TURKISH,

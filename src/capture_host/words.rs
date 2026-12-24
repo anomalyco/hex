@@ -2,10 +2,13 @@
 //! in-memory samples for a short capture, or `audio.wav` read in pieces for a
 //! streamed one.
 
+mod remote;
 pub(super) mod rolling;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
 #[cfg(not(target_os = "macos"))]
 use std::sync::mpsc;
 
@@ -51,9 +54,47 @@ struct HeardPiece {
 }
 
 /// The transcriber `capture.transcriber` names when a capture is written.
-pub(super) struct ChosenTranscriber;
+pub(super) struct ChosenTranscriber {
+    annotate: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for ChosenTranscriber {
+    fn default() -> Self {
+        Self {
+            annotate: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
 
 impl ChosenTranscriber {
+    /// Annotate transcriber with its own default cancel flag (replay path).
+    #[cfg(target_os = "macos")]
+    pub(super) fn for_annotate() -> Self {
+        Self {
+            annotate: true,
+            ..Self::default()
+        }
+    }
+
+    /// Shared default transcriber for capture events.
+    pub(super) fn arc() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Routes an Annotate capture through Annotate's remote backend when
+    /// `use_for.annotate` is enabled; other captures stay local.
+    pub(super) fn with_annotate(mut self, annotate: bool, cancel: Arc<AtomicBool>) -> Self {
+        self.annotate = annotate;
+        self.cancel = cancel;
+        self
+    }
+
+    fn use_remote(&self) -> bool {
+        self.annotate && crate::app_settings::runtime_annotate_enabled()
+    }
+
     fn hex(&self) -> HexTranscriber {
         HexTranscriber {
             engine: DICTATION_ENGINE
@@ -62,10 +103,22 @@ impl ChosenTranscriber {
                 .clone(),
         }
     }
+
+    fn outcome(
+        result: anyhow::Result<Option<TranscriptData>>,
+    ) -> anyhow::Result<Option<TranscriptData>> {
+        match result {
+            Ok(transcript) => Ok(transcript),
+            Err(error) => Ok(Some(remote::failed_transcript(error))),
+        }
+    }
 }
 
 impl Transcriber for ChosenTranscriber {
     fn transcribe(&self, audio: &RecordedAudio) -> anyhow::Result<Option<TranscriptData>> {
+        if self.use_remote() {
+            return Self::outcome(remote::transcribe_audio(audio, None, &self.cancel));
+        }
         match crate::app_settings::capture_settings().transcriber {
             crate::app_settings::CaptureTranscriber::Parakeet => self.hex().transcribe(audio),
             #[cfg(target_os = "macos")]
@@ -83,6 +136,9 @@ impl Transcriber for ChosenTranscriber {
         wav_path: &Path,
         duration_ms: u64,
     ) -> anyhow::Result<Option<TranscriptData>> {
+        if self.use_remote() {
+            return Self::outcome(remote::transcribe_wav(wav_path, None, &self.cancel));
+        }
         match crate::app_settings::capture_settings().transcriber {
             crate::app_settings::CaptureTranscriber::Parakeet => {
                 self.hex().transcribe_wav(wav_path, duration_ms)
@@ -95,6 +151,35 @@ impl Transcriber for ChosenTranscriber {
             crate::app_settings::CaptureTranscriber::Apple => {
                 self.hex().transcribe_wav(wav_path, duration_ms)
             }
+        }
+    }
+
+    fn wants_annotation_context(&self) -> bool {
+        self.use_remote() && crate::app_settings::runtime().1.effective_image_input()
+    }
+
+    fn transcribe_with_context(
+        &self,
+        audio: &RecordedAudio,
+        context: Option<&scrawl_capture::transcribe::AnnotationContext>,
+    ) -> anyhow::Result<Option<TranscriptData>> {
+        if self.use_remote() {
+            Self::outcome(remote::transcribe_audio(audio, context, &self.cancel))
+        } else {
+            self.transcribe(audio)
+        }
+    }
+
+    fn transcribe_wav_with_context(
+        &self,
+        wav_path: &Path,
+        duration_ms: u64,
+        context: Option<&scrawl_capture::transcribe::AnnotationContext>,
+    ) -> anyhow::Result<Option<TranscriptData>> {
+        if self.use_remote() {
+            Self::outcome(remote::transcribe_wav(wav_path, context, &self.cancel))
+        } else {
+            self.transcribe_wav(wav_path, duration_ms)
         }
     }
 }
@@ -215,7 +300,37 @@ fn heard_words(
     samples: Vec<f32>,
     transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
 ) -> Result<HeardPiece> {
-    if crate::transcription::speech_detector::holds_no_speech(&samples) {
+    heard_words_with(samples, true, transcribe)
+}
+
+/// Remote transcription never loads Silero VAD: it skips pieces whose every
+/// 20 ms frame is below -60 dBFS.
+fn heard_words_remote(
+    samples: Vec<f32>,
+    transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
+) -> Result<HeardPiece> {
+    heard_words_with(samples, false, transcribe)
+}
+
+fn heard_words_with(
+    samples: Vec<f32>,
+    speech_detector: bool,
+    transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
+) -> Result<HeardPiece> {
+    let silent = if speech_detector {
+        crate::transcription::speech_detector::holds_no_speech(&samples)
+    } else {
+        const SILENCE_POWER: f64 = 1e-6;
+        samples.chunks(320).all(|frame| {
+            frame
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / (frame.len() as f64)
+                < SILENCE_POWER
+        })
+    };
+    if silent {
         let audio_ms = samples.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
         tracing::info!(audio_ms, "skipped capture audio with no speech");
         return Ok(HeardPiece::default());

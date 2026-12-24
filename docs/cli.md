@@ -108,15 +108,17 @@ was still opening) or a silent one is dropped with `discarded`, and nothing
 shows as transcribing.
 
 `dictation stop --print` stops the recording at once, exactly as `stop`
-does, so a following `start` isn't blocked; only this command then waits, up
-to 60 s, for the transcript and writes it to stdout instead of pasting it. The
-text gets the same processing as a paste (global replacements, the mode's
-corrections, OpenCode rewriting, and transformations). History keeps it as
-`printed`, and Paste Last skips it. No speech (nothing recorded yet, a silent
-clip, or an empty transcript) exits 4 with code `no-speech` and prints
-nothing; with nothing recording it refuses with `not-recording`. A failure,
-or the 60 s timeout prints nothing, exits 1, and never
-falls back to pasting. `--print` with `toggle` or `cancel` is a usage error
+does, so a following `start` isn't blocked; only this command then waits,
+however long the backend takes, for the transcript and writes it to stdout
+instead of pasting it. Hex sets no fixed deadline for that wait, so a remote
+request may take as long as the provider needs, and a caller's own client or
+runtime may give up first. The text gets the same processing as a paste
+(global replacements, the mode's corrections, OpenCode rewriting, and
+transformations). History keeps it as `printed`, and Paste Last skips it. No
+speech (nothing recorded yet, a silent clip, or an empty transcript) exits 4
+with code `no-speech` and prints nothing; with nothing recording it refuses
+with `not-recording`. A failure prints nothing, exits 1, and never falls back
+to pasting. `--print` with `toggle` or `cancel` is a usage error
 (exit 2). The command is the same on Linux and Windows, where `hex dictation`
 and `hex paste-last` reach the listener's own queue as its shortcut would;
 Linux's `hex typed-text` does too.
@@ -128,19 +130,20 @@ or copying it. It starts exactly as `start` does and locks the recording; the
 shortcut press that finishes it, `dictation stop`, `dictation toggle`, and a
 microphone loss that keeps the audio all hand the text to that command, never
 to whatever app has focus. A discarded or silent clip answers `no-speech`
-(exit 4), a cancel (`dictation cancel` or Toggle's cancel shortcut) answers
+(exit 4), a cancel (`dictation cancel` or the Cancel binding) answers
 `failed` (exit 1), and any other end, such as a microphone loss with no kept
 audio or suspended shortcuts, answers `failed` too, so the command never
-hangs. A printing `start` while anything already records is refused with
-`busy`: it never takes over the person's own dictation or a programmatic one.
+hangs. A printing `start` while the listener already records is refused with
+`busy`: it never takes over an active recording or a programmatic capture.
 A plain `dictation stop` of a print-only recording answers as any plain stop
 does (`done`, or `discarded` for no audio or silence) and the transcript still
 goes to the start; `stop --print` of it answers `done` too, and both commands
 wait for the one transcript. On Linux and Windows it answers `unsupported`.
 The text gets the same
 processing as a paste and History keeps it as `printed`, as `stop --print`
-does; Paste Last skips it. A printing start waits at most 31 minutes; if it
-gives up, the recording stays print-only and is never pasted. `--raw` is
+does; Paste Last skips it. A printing start waits at most 31 minutes, its
+recording cap; if it gives up, the recording stays print-only and is never
+pasted. `--raw` is
 allowed: the transcript comes back as heard. `--print` with `toggle` or
 `cancel` is a usage error (exit 2).
 
@@ -232,7 +235,8 @@ so Hex holds about one piece rather than the whole file; the pieces' text is
 joined with one space.
 
 Each piece goes to the local API's `POST /transcriptions` with that model
-named. With Hex running, that is the app's own API: a piece that short runs
+named. File transcription and this route always stay local, even while Remote
+Dictation is active. With Hex running, that is the app's own API: a piece that short runs
 on Hex's dictation engine when it already holds that model, so no second copy
 loads and dictation can run between pieces. With Hex stopped, the command
 starts its own `hex service --embedded` (the TypeScript SDK's direct child),
@@ -286,7 +290,8 @@ hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
 in full and uses it where it is. `remove` deletes a downloaded catalog model
 (or Hex's copy of an import) as the picker's Delete does, and refuses the
 selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
-`model list --json` also gives each model `supports_language_detection`
+While remote dictation is active, `model list` clears `selected` on the local
+entries so it does not star a local model. `model list --json` also gives each model `supports_language_detection`
 (it offers `auto`), `accepts_language_hint` (whether the selected language
 reaches transcription; `false` for models that transcribe every language they
 know whatever is selected), `realtime` (seconds of speech per second of
@@ -298,7 +303,10 @@ header declares. All four are optional, so a reply from an older Hex reads
 without them.
 
 `model use` switches only to a downloaded model and checks it on disk; it never
-downloads or repairs one (`model install` does). It keeps that model's own
+downloads or repairs one (`model install` does). It changes only the local
+`transcription` selection: choosing a local model never turns
+`remote_transcription.use_for.dictation` off, and local speech and Remote
+Dictation coexist. It keeps that model's own
 remembered language, as the menu bar does; `--language`
 overrides only the language, and must be one the model supports.
 With Labs › Only my languages on, `--language` also takes a comma list such
@@ -618,16 +626,24 @@ The CLI reads the owner-only discovery file
 `~/Library/Application Support/hex/local-api.json` (`HEX_APPLICATION_SUPPORT_DIR`
 overrides the folder), checks that its pid is alive, and sends one
 `POST /control` to `127.0.0.1:<port>` with `Authorization: Bearer <token>`.
-The route is always on in the macOS desktop app; the headless `hex service`
-doesn't offer it. Linux and Windows Hex publish the same local API (the
-discovery file lives in `~/.local/share/hex` and `%APPDATA%\hex`) for
-transcription and `/streams`, but answer `/control` with
-`404 control-unavailable` until their hosts carry the commands.
+The route is on in the desktop apps on macOS, Linux, and Windows, and in
+Linux's headless `hex service` (which runs the same app without a window); the
+transcription-only `hex service` on macOS and Windows, and `service --embedded`
+everywhere, doesn't offer it (`404 control-unavailable`). Linux and Windows
+Hex publish the same local API (the discovery file lives in
+`~/.local/share/hex` and `%APPDATA%\hex`) and answer `/control` through the
+shared `control::host` adapter.
 
 - Request bodies are JSON up to 64 KiB; replies are at most 1 MiB.
-- The app answers within 10 s (`504 control-timeout` otherwise); the CLI waits
-  15 s. `dictation stop --print` gets 65 s, and the CLI waits 70 s;
-  `dictation start --print` gets 31 min 5 s, and the CLI waits 31 min 10 s.
+- Every command with a fixed wait answers within 10 s (`504
+  control-timeout` otherwise); the CLI waits 15 s. `dictation start --print`
+  gets 31 min 5 s, its recording cap, and the CLI waits 31 min 10 s.
+  `dictation stop --print` has no fixed deadline: the CLI waits until the
+  transcript, a failure, or a cancel answers it, so a remote request may take
+  as long as the provider needs. A caller's own runtime may impose a limit.
+- A waiting `dictation stop --print` runs on its own local API thread rather
+  than one of the four connection workers, so `/health` and other routes keep
+  answering; a CLI that goes away is answered harmlessly.
 - A waiting `dictation start --print` holds one of the local API's four
   connection workers until its recording ends or it hits that cap, even if
   the CLI that asked is killed: it answers a dropped receiver harmlessly,
@@ -736,6 +752,9 @@ recording", "The window isn't open"). Setting `kind` is one of `bool`,
             "backend": {"kind": "vulkan", "device": "AMD Radeon RX 9060 XT",
                         "crash_fallback": false},
             "fallback": null},
+  "remote": {"backend": "console", "model": "gemini-helium",
+             "readiness": {"state": "ready"},
+             "use_for": {"dictation": true, "annotate": false}},
   "features": {"meetings": true, "release_microphone_while_idle": false,
                "history_retention": "week"},
   "permissions": {"ready": true, "microphone": "ready", "accessibility": "ready",
@@ -775,15 +794,29 @@ model.backend       {"kind", "device", "crash_fallback"} for the model actually 
                     the CPU. macOS omits it (null)
 model.fallback      {"id", "name", "language", "reason": "missing" | "changed" | "labs-off"}, the
                     model Hex runs while the saved one can't, or null
+remote              optional object when the Remote dictation lab is on: backend
+                    (console | custom | opencode | opencode_remote), model (selected label or null),
+                    readiness ({state:"ready"} | {state:"needs_setup", reason: "sign_in_required" |
+                    "model_missing" | "invalid_server_url" | "invalid_base_url"} | {state:"blocked",
+                    reason: "open_code_processing_disabled"}), and use_for ({dictation, annotate});
+                    absent when the lab is off
 permissions.*       ready | needs-request | needs-settings | needs-restart
 window.pane         settings | modes | history | meetings | …
 update              current | checking | available | unavailable
 ```
 
 `memory_footprint_bytes` is the physical footprint Activity Monitor shows.
-`permissions.transcription_model` is about the model Hex runs, the fallback
-included, so a missing import with a downloaded fallback is ready.
-`labs` lists the Labs features turned on; older Hex omits it.
+When `remote` is present, human `hex status` labels the local line
+`Local model` (appending `, unloaded` when the installed local model has no
+backend loaded), adds `Remote model` with the model, backend, and readiness
+summary, and adds `Use remote` with the active routes (`dictation`,
+`annotate`, `dictation, annotate`, or `none`); without `remote`, the upstream `Model` line is
+unchanged. `permissions.transcription_model` is about the model Hex runs, the
+fallback included, so a missing import with a downloaded fallback is ready;
+while remote dictation is active (lab on, backend allowed,
+`use_for.dictation` true), it instead reflects `remote_readiness(&settings).is_ready()`
+(Console sign-in and selected model, model fields, or a valid `http(s)`
+Remote OpenCode URL). `labs` lists the Labs features turned on; older Hex omits it.
 
 ### Error codes
 
@@ -946,6 +979,90 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
+- **Labs › Remote dictation** (`labs.remote_dictation`, CLI
+  `remote-dictation`) gates the Remote dictation row and remote routing
+  (`remote_transcription.*` keys remain ordinary settings that can be read
+  and written with the lab off). Local speech (`transcription`) and remote
+  dictation coexist: General always shows the local Speech model and language
+  rows, and choosing a local model never turns `use_for.dictation` off.
+  Turning the lab off returns all dictation and Annotate routing to local while
+  preserving the saved remote backend, model selections, sign-in, and
+  `use_for` flags; turning it back on restores them.
+  - `remote_transcription.backend` takes `console` (default), `custom`,
+    `opencode`, or `opencode_remote`.
+  - `remote_transcription.use_for.dictation` and
+    `remote_transcription.use_for.annotate` (booleans, default false) choose
+    the routes explicitly. Listener dictation uses the selected remote backend
+    only when the lab is on, the backend is allowed by policy, and
+    `use_for.dictation` is true; full Annotate captures (including replay) use
+    it only when those conditions hold for `use_for.annotate` and
+    `DisableAnnotate` is not set. An unconfigured or signed-out active remote
+    route fails explicitly, never falling back to local.
+  - Annotate image input is optional: if the selected backend/model does not
+    accept images, Annotate sends audio-only to the remote model (no error and
+    no silent local fallback). Meetings, `/transcriptions`, `/streams`,
+    drop-transcribe, `hex transcribe`, Screenshots/standalone clips, phone
+    captures, and History's local Transcribe again always stay local.
+  - Remote dictation skips Silero VAD (keeping the pure-math LevelGate) and
+    CleanupTagger; switching dictation to remote parks the local engine to free
+    VRAM and cancels in-flight local preparation, while Meetings and
+    `/streams` lazily reload it when needed. `labs.local_ocr` is strictly
+    local-only and never adds OCR context to remote requests.
+  - OpenCode Console: `remote_transcription.console.provider_key`,
+    `remote_transcription.console.model_id`,
+    `remote_transcription.console.variant`, and
+    `remote_transcription.console.api` (`chat` or `transcription`).
+  - Custom API: `remote_transcription.custom.provider_id` (a bundled
+    models.dev v2 provider ID, `"custom"` for the manual Custom provider, or
+    `""` for the legacy manual slot), `remote_transcription.custom.protocol`
+    (`openai-chat`, `openai-responses`, `google-gemini`,
+    `openai-transcriptions`, `google-transcriptions`, `deepgram`,
+    `elevenlabs`, or `assemblyai`), `remote_transcription.custom.base_url`,
+    `remote_transcription.custom.model_id`,
+    `remote_transcription.custom.image_input` (default true),
+    `remote_transcription.custom.variant`, and
+    `remote_transcription.custom.extra_body` (Advanced JSON body, not accepted by
+    Deepgram). The dialog's provider/model picker uses Hex's static bundled models.dev v2 snapshot
+    (`src/models_dev/snapshot.json.gz`, offline only, regenerated by
+    maintainers with `scripts/update-models-dev.py`), and Advanced sits on
+    Card 1 above Card 2's Screenshot switch (Screenshot itself appears under
+    **Use remote for › Dictation** when `use_for.dictation` is on and the
+    model accepts images). API keys and custom headers are not settings or
+    control fields: they stay in the owner-only `remote-secrets.json` file,
+    isolated per provider (`api_key`/`headers` for the manual slot; per-provider
+    `provider_api_keys`/`provider_headers` entries for catalog provider IDs).
+  - OpenCode (local): `remote_transcription.opencode.provider_key`,
+    `remote_transcription.opencode.model_id`,
+    `remote_transcription.opencode.variant`, and
+    `remote_transcription.opencode.api`.
+  - Remote OpenCode: `remote_transcription.opencode_remote.base_url`
+    (`http://` or `https://`; loopback bypasses the proxy),
+    `remote_transcription.opencode_remote.provider_key`,
+    `remote_transcription.opencode_remote.model_id`,
+    `remote_transcription.opencode_remote.variant`, and
+    `remote_transcription.opencode_remote.api`;
+    `opencode_remote.image_input` is internal `settings.json` bookkeeping,
+    not a CLI key. Its
+    optional password is sent as Basic auth (`opencode:<password>`) and stays
+    as `opencode_remote_password` in the owner-only `remote-secrets.json`,
+    never in `settings.json` or `history.json`. Choosing Local or Remote in
+    the dialog's OpenCode Server row persists `backend` as `opencode` or
+    `opencode_remote`, and each slot keeps its own saved selection.
+  - `remote_transcription.include_screenshot` is the context switch (drawn
+    under **Use remote for › Dictation** on Card 2 when `use_for.dictation` is
+    on and the model accepts images); hotkey remote dictation always includes
+    canonical Vocabulary hotwords.
+  - Full dictation failure messages appear in the in-app multi-line failure
+    notice and the Settings status banner. `hex logs` tails `live.ndjson`, `hex logs --process`
+    tails `process.log`, and Linux services also log to `journalctl`;
+    passwords, tokens, and raw response bodies are never logged.
+  - `use_for.dictation` and `use_for.annotate` both default to false when
+    absent, keeping local speech active until explicitly enabled.
+    `DisableOpenCodeProcessing` locks the OpenCode Console, local OpenCode, and
+    Remote OpenCode backends (refusing those `backend` values as `managed`)
+    but leaves Custom API and local speech available; `DisableLabs` closes the
+    whole Lab and returns all routing to local; `DisableAnnotate` keeps Remote
+    Dictation available for dictation and turns the remote Annotate route off.
 - Annotate exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),

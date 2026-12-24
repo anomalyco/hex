@@ -97,6 +97,20 @@ impl ContextWatch {
         self.mode = None;
     }
 
+    /// The foreground context to use for this press's active mode vocabulary
+    /// when a remote capture pins its hotwords. Screen terms and caret text
+    /// are not part of this start-time context.
+    pub(super) fn hotword_context(&self, mode: Option<String>) -> ContextSnapshot {
+        let mut context = self.snapshot.clone();
+        context.mode = mode;
+        context.screen_terms.clear();
+        context.caret_text = None;
+        context.transcription_model = None;
+        context.heard_language = None;
+        context.input_revision = None;
+        context
+    }
+
     /// The context to hand a finished capture: drains any published update and
     /// returns the cached context immediately (`0 ms` block on key-up) so a
     /// slow browser AppleScript lookup never stalls pasting.

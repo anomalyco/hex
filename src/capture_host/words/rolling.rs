@@ -241,7 +241,7 @@ impl Transcriber for Finished {
         // Rolling uses WAV-clock times including leading silence. This entry
         // point expects sample-relative times, so keep its existing behavior.
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-        ChosenTranscriber.transcribe(audio)
+        ChosenTranscriber::default().transcribe(audio)
     }
 
     fn transcribe_wav(
@@ -253,7 +253,7 @@ impl Transcriber for Finished {
             |rolling| {
                 uses_hex() && crate::app_settings::transcription_selection().1 == rolling.selection
             },
-            || ChosenTranscriber.transcribe_wav(path, duration_ms),
+            || ChosenTranscriber::default().transcribe_wav(path, duration_ms),
         )
     }
 }

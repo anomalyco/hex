@@ -1,4 +1,4 @@
-//! The speech model: the local transcription picker, a modal that compares
+//! The local speech model picker: a modal that compares
 //! the saved language's first three models side by side
 //! ([`compare`]) and lists every model a step away
 //! ([`list`]), and the Language select below the model in
@@ -13,12 +13,14 @@
 mod compare;
 mod facts;
 mod list;
+pub(super) mod remote;
 
 use rune::{El, col, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Placement, Select, SelectAppearance};
 
 use super::controls::{
-    ButtonKind, MODAL, Paint, button, modal_sheet, pressable_row, row_switch, segmented,
+    ButtonKind, DESCRIPTION, MODAL, Paint, button, modal_sheet, pressable_row, row_switch,
+    segmented,
 };
 use super::lists::{Tone, error_panel};
 use super::{Modal, Request, Ui};
@@ -85,6 +87,8 @@ pub(super) enum View {
 
 #[derive(Default)]
 pub(super) struct Picker {
+    /// Remote Dictation's Console, Custom API, and OpenCode state.
+    pub(super) remote: remote::State,
     pub(super) view: View,
     /// The language shown in the picker when browsing another language; `None`
     /// follows `settings.transcription.language`.
@@ -138,6 +142,12 @@ impl Picker {
     }
 
     pub(super) fn selected_ready(&self, settings: &AppSettings) -> bool {
+        if crate::app_settings::remote_transcription_enabled(settings) {
+            // Remote backends dictate only with a saved selection. Catalog and
+            // session state stay on each card, so this check stays local: no
+            // network and no catalog read.
+            return remote::selection_missing_reason(&settings.remote_transcription).is_none();
+        }
         transcription_models::validate(&settings.transcription)
             .is_ok_and(|model| self.ready(&model, &settings.transcription.language))
     }
@@ -731,6 +741,9 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
         }
         content = content.child(panels);
     }
+    if crate::app_settings::remote_dictation_available(&ui.settings) {
+        content = content.child(remote_scope_row(ui, p, inset));
+    }
     let content = content.child(body);
     let mut panel = col()
         .key("transcription-picker")
@@ -765,6 +778,67 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
     let mut layers = Vec::from(modal_sheet(p, "picker", panel, close));
     layers.extend(menus);
     layers
+}
+
+/// Quiet line above the local model cards when Remote dictation's lab is on:
+/// what local speech is still used for and where to change remote routing.
+fn remote_scope_row(ui: &Ui, p: Paint, inset: f32) -> El {
+    let c = &p.k.c;
+    let used = remote::local_usage_summary(ui);
+    let model = remote::model_display_for(ui);
+    let dictation = crate::app_settings::remote_transcription_enabled(&ui.settings);
+    let annotate = crate::app_settings::remote_annotate_enabled(&ui.settings)
+        && remote::show_annotate_toggle(ui);
+    let scope = match (dictation, annotate) {
+        (true, true) => format!(
+            "{} · {}",
+            used,
+            tr_fill("Dictation and Annotate use {}", &model)
+        ),
+        (true, false) => format!("{} · {}", used, tr_fill("Dictation uses {}", &model)),
+        (false, true) => format!("{} · {}", used, tr_fill("Annotate uses {}", &model)),
+        (false, false) => format!("{} · {}", used, tr("Remote dictation is off")),
+    };
+    let label = tr("Remote dictation settings");
+    row()
+        .key("picker-remote-scope")
+        .px(inset)
+        .pb(8.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text(scope)
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(
+            row()
+                .key("picker-remote-settings")
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .focus_ring(2.0, 0.0, c.border_focus)
+                .h(24.0)
+                .px(8.0)
+                .gap(4.0)
+                .center_y()
+                .radius(p.k.radius.sm)
+                .hover(c.hover)
+                .press(c.pressed)
+                .shrink()
+                .on_press(|ui: &mut Ui| remote::open(ui))
+                .child(text(label).font(p.k.ty.small).color(p.text()).a11y_hidden())
+                .child(
+                    rune::icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, 14.0)
+                        .color(c.icon_muted)
+                        .a11y_hidden(),
+                ),
+        )
 }
 
 /// `model`'s preparation label and progress while the service prepares it.
@@ -1018,6 +1092,39 @@ mod tests {
 
     fn ids(models: &[PickerModel]) -> Vec<TranscriptionModelId> {
         models.iter().map(|(model, _)| model.id).collect()
+    }
+
+    #[test]
+    fn console_selection_needs_a_saved_model_not_local_readiness() {
+        let mut settings = AppSettings::default();
+        settings.labs.remote_dictation = true;
+        settings.remote_transcription.use_for.dictation = true;
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Console;
+        let picker = Picker {
+            installed: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(
+            !picker.selected_ready(&settings),
+            "Console without a saved model cannot dictate"
+        );
+        settings.remote_transcription.console.provider_key = "opencode".into();
+        assert!(
+            !picker.selected_ready(&settings),
+            "a provider without a model cannot dictate"
+        );
+        settings.remote_transcription.console.model_id = "audio-general".into();
+        assert!(
+            picker.selected_ready(&settings),
+            "Console does not need the local model"
+        );
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::OpencodeRemote;
+        settings.remote_transcription.opencode_remote.provider_key = "opencode".into();
+        settings.remote_transcription.opencode_remote.model_id = "audio-general".into();
+        settings.remote_transcription.opencode_remote.base_url = "not a url".into();
+        assert!(!picker.selected_ready(&settings));
     }
 
     #[test]

@@ -49,11 +49,27 @@ impl LinuxDesktopHost {
         })
     }
 
+    /// Whether listening can start: remote dictation needs no local model, while
+    /// Local needs its saved model ready (or checked, below).
+    pub(super) fn transcription_ready(&self) -> bool {
+        crate::app_settings::remote_transcription_enabled(&self.settings)
+            || crate::desktop::onboarding::model_ready(&self.settings.transcription)
+    }
+
     /// Starts a preparation, or queues it behind the worker it supersedes so
     /// two models never load at once. A newer choice cancels a running swap
     /// and starts only once that load exits; a switch never cancels a
     /// download or check someone else started and is refused instead.
     pub(super) fn request_transcription(&mut self, request: PendingPreparation) -> Result<()> {
+        if crate::app_settings::remote_transcription_enabled(&self.settings) && request.automatic {
+            // Remote dictation handles dictation: an automatic keyboard or
+            // app switch would only load a local model nothing uses. Settle
+            // the layout switch without loading a model or replacing the
+            // saved pair. Explicit local choices still prepare the local
+            // model for meetings and other local work.
+            self.keyboard_switcher.cancel_applying();
+            return Ok(());
+        }
         let definition = match crate::transcription::models::validate(&request.selection) {
             Ok(definition) => definition,
             // The row and the page say why instead of waiting on a download
@@ -186,6 +202,13 @@ impl LinuxDesktopHost {
         let Some(pending) = self.pending_preparation.take() else {
             return;
         };
+        // Remote dictation became enabled while an automatic switch waited;
+        // never load a local model behind its back. Explicit local choices
+        // still prepare the local model for meetings and other local work.
+        if pending.automatic && crate::app_settings::remote_transcription_enabled(&self.settings) {
+            self.keyboard_switcher.cancel_applying();
+            return;
+        }
         match crate::transcription::models::validate(&pending.selection) {
             Ok(definition) => self.start_transcription(pending, definition),
             Err(error) => self.transcription_error = Some(format!("{error:#}")),
@@ -277,6 +300,47 @@ impl LinuxDesktopHost {
     pub(super) fn note_model_check_failure(&mut self) {
         if self.listen_when_ready && !self.is_running() && self.status == ListenerStatus::Enabling {
             self.status = ListenerStatus::CouldNotEnable;
+        }
+    }
+
+    /// Reconciles the listener after `adopt_settings` updates `self.settings`.
+    /// Turning Labs › Remote dictation on starts a listener that was
+    /// waiting on a local model; turning it off without a ready local model
+    /// stops the running listener so `finish_stopped_listener` checks any
+    /// local file or marks `ModelRequired`.
+    pub(super) fn reconcile_adopted_listener(&mut self, was_valid: bool, was_remote: bool) {
+        let is_remote = crate::app_settings::remote_transcription_enabled(&self.settings);
+        let remote_changed = was_remote != is_remote;
+        if let Some(listener) = &self.listener {
+            if remote_changed && !is_remote && !self.transcription_ready() {
+                listener.stop();
+                self.status = ListenerStatus::Disabling;
+            } else {
+                listener.update(super::ListenerUpdate::Settings(Box::new(
+                    self.settings.clone(),
+                )));
+            }
+        } else if self.listen_when_ready && (!was_valid || remote_changed) {
+            self.start();
+        }
+    }
+
+    /// Finalizes a finished listener worker; if `listen_when_ready` is still
+    /// set after a clean stop (such as leaving remote dictation with no local model),
+    /// re-enters `start()` to check the local model or mark `ModelRequired`.
+    pub(super) fn finish_stopped_listener(&mut self, listener: super::Listener) {
+        let recheck = self.status == ListenerStatus::Disabling && self.listen_when_ready;
+        match listener.finish() {
+            Ok(()) => {
+                self.status = ListenerStatus::Disabled;
+                if recheck {
+                    self.start();
+                }
+            }
+            Err(error) => {
+                self.status = ListenerStatus::CouldNotEnable;
+                self.error = Some(error);
+            }
         }
     }
 }

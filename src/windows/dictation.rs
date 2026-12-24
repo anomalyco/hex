@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,10 +16,12 @@ use crate::desktop::events::{
     DictationPhase, EventLog, TranscriptPhase, VoiceEvent, VoiceState, now_ms,
 };
 use crate::dictation::service::{DictationQueue, Effect, MICROPHONE_LOST, ServiceDictations};
-use crate::dictation::{DictationCapture, Finish, POST_RELEASE_TAIL, ReleaseWait};
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::dictation::{DictationCapture, POST_RELEASE_TAIL, ReleaseWait};
+use crate::transcription::PendingTranscription;
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::local_transcriber::LocalTranscriber;
 use crate::transcription::models::TranscriptionSelection;
+use crate::transcription::remote::{CaptureOrigin, RemoteCapture};
 use crate::windows::input::WindowsHotkey;
 use crate::windows::input::{HotkeyAction, WindowsHotkeyMonitor};
 use crate::windows::paste::WindowsPaster;
@@ -29,8 +31,11 @@ mod output;
 mod phase;
 mod shortcuts;
 
-use finish::{Salvaged, salvage_capture, submit_capture};
-use output::{process_dictation_job, process_paste_last};
+use finish::{
+    RemoteSlot, Salvaged, end_service_capture, fail, salvage_capture, start_service_capture,
+    submit_capture,
+};
+use output::{emit_state, process_dictation_job, process_paste_last, submit_paste_last};
 use phase::{CapturePhase, Finishing};
 use shortcuts::{Shortcuts, next_action};
 
@@ -62,8 +67,12 @@ pub fn wake() {
 }
 
 struct Job {
+    /// The remote model ID for History on a remote job; None for local.
+    remote_model: Option<String>,
     context: crate::windows::context::PendingContext,
-    transcript: PendingTranscript,
+    /// The clip's wait, taken where the job is processed: the local engine's
+    /// inference, or the remote capture whose one request that stage builds.
+    transcript: Box<dyn PendingTranscription>,
     audio_ms: u64,
     /// The language the model was asked for at submission.
     language: String,
@@ -97,19 +106,6 @@ enum OutputKind {
     Dictation,
     Repaste,
     Printed,
-}
-
-struct JobResult {
-    kind: OutputKind,
-    text: Option<String>,
-    latency_ms: u32,
-    result: Result<(), String>,
-    /// Labs › Stop phrase took every word the capture heard: an empty result
-    /// reads as a plain discard, not a voice prompt that asked for nothing.
-    stop_phrase_only: bool,
-    /// The text went to the clipboard instead of into a window: the shell was
-    /// in front, or Labs › Copy dictation only is on.
-    copied: bool,
 }
 
 pub struct WindowsDictationConfig {
@@ -160,6 +156,9 @@ pub struct WindowsDictationConfig {
     /// The local API's `/dictations`: a client's dictation recorded beside
     /// the shortcut, one capture at a time.
     pub dictations: DictationQueue,
+    pub remote_enabled: bool,
+    pub remote_transcription: crate::app_settings::RemoteTranscriptionSettings,
+    pub hotword_sources: crate::transcription::hotwords::HotwordSources,
 }
 
 /// A request from outside the keyboard hook, from the tray or a `hex`
@@ -234,6 +233,11 @@ impl WindowsDictationConfig {
             swap_failures: None,
             commands: None,
             dictations: DictationQueue::default(),
+            remote_enabled: crate::app_settings::remote_transcription_enabled(settings),
+            remote_transcription: settings.remote_transcription.clone(),
+            hotword_sources: crate::transcription::hotwords::HotwordSources::from_settings(
+                settings,
+            ),
         }
     }
 }
@@ -249,7 +253,7 @@ pub fn run(
 ) -> Result<()> {
     // Labs › Free memory when idle: a launch stays parked until the first
     // dictation, as after an idle unload.
-    let transcriber = if crate::labs::unload_idle().is_some() {
+    let transcriber = if config.remote_enabled || crate::labs::unload_idle().is_some() {
         None
     } else {
         Some(LocalTranscriber::load(selection)?)
@@ -274,8 +278,15 @@ pub fn run(
         swap_failures,
         commands,
         dictations,
+        remote_enabled,
+        remote_transcription,
+        hotword_sources,
         ..
     } = config;
+    let mut remote_enabled = remote_enabled;
+    let mut remote_transcription = remote_transcription;
+    let mut hotword_sources = hotword_sources;
+    let mut local_selection = crate::transcription::custom_models::runnable(selection);
     // Read by the output worker at each paste, so a change applies in place.
     let paste_with_shift = Arc::new(AtomicBool::new(paste_with_shift));
     let _indicator_guard = IndicatorGuard(indicator.clone());
@@ -375,12 +386,16 @@ pub fn run(
             }
         })?;
 
+    // The remote transcriber's worker: the output stage starts it, and the
+    // listener stops it below before it joins that stage.
+    let remote_worker = RemoteSlot::default();
     let mut pending = 0_usize;
     // The worker drains its queue in order, so a FIFO of ids pairs each
     // result with the HUD job it belongs to. Repaste jobs get ids too (to
     // keep the queue aligned) but are never announced to the HUD.
     let mut next_job_id = 0_u64;
     let mut job_ids = std::collections::VecDeque::new();
+
     // A local API client's dictation, and its transcripts as they finish.
     let mut service = ServiceDictations::default();
     // The client's dictation while it records, shown on the HUD; its marker
@@ -426,7 +441,9 @@ pub fn run(
             foreground_window = window;
             hotkey.activity.invalidate();
         }
-        if let Some(failed) = model.poll() {
+        if let Some(failed) = model.poll()
+            && !remote_enabled
+        {
             fail(&events, failed.error.clone())?;
             if let Some(swap_failures) = &swap_failures {
                 let _ = swap_failures.send(failed);
@@ -439,6 +456,10 @@ pub fn run(
             && let Some(next) = updates.try_iter().last()
         {
             let next_config = WindowsDictationConfig::from_settings(&next);
+            let was_remote = remote_enabled;
+            remote_enabled = next_config.remote_enabled;
+            remote_transcription = next_config.remote_transcription.clone();
+            hotword_sources = next_config.hotword_sources.clone();
             paste_with_shift.store(next_config.paste_with_shift, Ordering::Relaxed);
             let next_shortcuts = Shortcuts::from_config(&next_config);
             if next_shortcuts != shortcuts {
@@ -484,15 +505,29 @@ pub fn run(
                 };
                 emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
             }
-            model.want(&next.transcription);
+            let next_local_selection =
+                crate::transcription::custom_models::runnable(&next.transcription);
+            if remote_enabled {
+                if !was_remote {
+                    engine.park();
+                }
+                model.cancel();
+                if next_local_selection != local_selection {
+                    engine.set_parked_selection(next_local_selection.clone());
+                }
+            } else {
+                model.want(&next.transcription);
+            }
+            local_selection = next_local_selection;
         }
         // A GPU without room for two copies: the engine swaps in place.
-        if phase.is_idle() && !service.is_active() && pending == 0 {
+        if phase.is_idle() && !service.is_active() && pending == 0 && !remote_enabled {
             model.start_reload(|selection| engine.reload(selection));
         }
         if phase.is_idle()
             && !service.is_active()
             && pending == 0
+            && !remote_enabled
             && let Some(next) = model.take_ready()
         {
             let old = std::mem::replace(&mut engine, Arc::new(TranscriptionEngine::start(next)?));
@@ -542,6 +577,7 @@ pub fn run(
         if let Ok(error) = hotkey.errors.try_recv() {
             return Err(eyre!("Windows hotkey monitor stopped: {error}"));
         }
+
         // A release keeps recording through its tail; shortcut events wait,
         // so a press inside the tail starts after this clip is submitted.
         if let Some(finish) = phase.finishing()
@@ -557,6 +593,7 @@ pub fn run(
                 stop_phrase,
                 return_to,
                 marker: _marker,
+                remote,
             }) = phase.take_finishing()
             else {
                 unreachable!("checked above");
@@ -576,6 +613,8 @@ pub fn run(
                 ocr,
                 stop_phrase,
                 return_to,
+                remote,
+                &remote_worker,
             )?;
             if submitted.digital_silence
                 && reopen_silent_stream(
@@ -618,7 +657,19 @@ pub fn run(
                 || capture_host
                     .as_mut()
                     .is_some_and(|host| host.recording_since(&timeline).is_some());
-            match service.control(control, busy, now) {
+            let effect = service.control(control, busy, now);
+            // The client's start pins the backend it will finish on, from this
+            // listener's settings, before any audio: the same choice a press
+            // makes, without the attachment context a person at a window
+            // would collect.
+            if effect == Effect::Start {
+                service.pin(RemoteCapture::start_for(
+                    CaptureOrigin::Programmatic,
+                    remote_enabled,
+                    &remote_transcription,
+                ));
+            }
+            match effect {
                 Effect::None => {}
                 Effect::Start if audio_ready && input.is_open() => {
                     service_recording = start_service_capture(
@@ -641,28 +692,15 @@ pub fn run(
                     }
                 }
                 Effect::Finish(id) => {
-                    // The client's finish is its exact end: no tail.
-                    match capture.finish_with_tail(captured_through, Duration::ZERO) {
-                        Finish::Discard => service.complete(id, Err("capture-discarded".into())),
-                        Finish::Transcribe(mut clip) => {
-                            service.transcribing(id, clip.duration_ms());
-                            match engine.finish(
-                                clip.take_stream(),
-                                clip.take_pause_chunks(),
-                                clip.into_transcription_samples(),
-                            ) {
-                                Ok(transcript) => {
-                                    let results = service_results.clone();
-                                    thread::spawn(move || {
-                                        let result =
-                                            transcript.wait().map(|transcribed| transcribed.text);
-                                        let _ = results.send((id, result));
-                                    });
-                                }
-                                Err(error) => service.complete(id, Err(format!("{error:#}"))),
-                            }
-                        }
-                    }
+                    finish::finish_service(
+                        &mut capture,
+                        id,
+                        captured_through,
+                        &engine,
+                        &mut service,
+                        &remote_worker,
+                        &service_results,
+                    );
                     service_ended = true;
                 }
                 Effect::Cancel => service_ended = true,
@@ -735,8 +773,20 @@ pub fn run(
                     if deliberate {
                         hotkey.command_capture(Some(flavour));
                     }
-                    recording_ocr =
-                        Some(crate::dictation::ocr_capture::OcrCapture::start_for_capture());
+                    let remote = if remote_enabled {
+                        let context = crate::windows::context::hotword_context();
+                        crate::transcription::remote::RemoteCapture::start_hotkey_with_context(
+                            remote_enabled,
+                            &remote_transcription,
+                            &hotword_sources,
+                            &context,
+                        )
+                    } else {
+                        None
+                    };
+                    recording_ocr = remote
+                        .is_none()
+                        .then(crate::dictation::ocr_capture::OcrCapture::start_for_capture);
                     if audio_ready && !input.is_recovering() && !input.is_stalled() {
                         capture.start_hotkey_at(
                             occurred_at,
@@ -757,6 +807,7 @@ pub fn run(
                             return_to,
                             feedback_started,
                             true,
+                            remote,
                         );
                     } else {
                         // The microphone is not delivering yet; recording
@@ -765,7 +816,7 @@ pub fn run(
                         if input.is_recovering() || input.is_stalled() {
                             input.retry_now();
                         }
-                        phase.begin_pending(flavour, !deliberate, return_to);
+                        phase.begin_pending(flavour, !deliberate, return_to, remote);
                         input.request_open();
                         crate::feedback::prepare();
                     }
@@ -833,6 +884,7 @@ pub fn run(
                         flavour: active.flavour,
                         by_shortcut: active.by_shortcut,
                         print: print.take(),
+                        ocr: recording_ocr.take().unwrap_or_default(),
                         // Labs › Stop phrase: the phrase's own finish carries
                         // its words, which the job removes.
                         stop_phrase: finish_phrase,
@@ -850,9 +902,10 @@ pub fn run(
                             Default::default()
                         },
                         release: ReleaseWait::new(&capture, occurred_at),
-                        ocr: recording_ocr.take().unwrap_or_default(),
+                        remote: active.remote,
                     });
                 }
+
                 HotkeyAction::Cancel if phase.is_recording() => {
                     let Some(active) = phase.take_recording() else {
                         unreachable!("checked above");
@@ -860,13 +913,14 @@ pub fn run(
                     if deliberate {
                         hotkey.command_capture(None);
                     }
+
                     audio_suppressor.restore();
                     crate::feedback::retract_start();
                     if active.feedback_started {
                         crate::feedback::play(crate::feedback::Tone::Cancel);
                     }
-                    recording_ocr = None;
                     capture.cancel();
+                    recording_ocr = None;
                     if let Some(indicator) = &indicator {
                         indicator.send(crate::rune_hud::HudEvent::Cancelled);
                     }
@@ -916,9 +970,14 @@ pub fn run(
                 indicator.send(if nothing {
                     crate::rune_hud::HudEvent::JobCancelled { job_id }
                 } else if let Some(message) = failure {
+                    // Remote failures are shown once by fail() below; local ones by HudSender.
                     crate::rune_hud::HudEvent::JobFailed {
                         job_id,
-                        message: Some(message),
+                        message: if message.starts_with("Remote transcription") {
+                            None
+                        } else {
+                            Some(message)
+                        },
                     }
                 } else {
                     crate::rune_hud::HudEvent::JobCompleted { job_id }
@@ -1064,12 +1123,9 @@ pub fn run(
                         indicator.meter(&samples);
                     }
                     service.audio(&samples, Instant::now());
-                    // A client's dictation counts at once, so it streams at
-                    // once: its finish is quicker, and it has live text.
-                    capture.begin_stream(&engine);
-                    if let Some(partial) = capture.report_live_text() {
-                        service.partial(&partial);
-                    }
+                    // A client's dictation counts at once, so a local one
+                    // streams at once; a remote-pinned one is whole-clip.
+                    finish::stream_service_locally(&mut capture, &engine, &mut service);
                 }
                 if let Some(active) = phase.recording_mut() {
                     if let Some(indicator) = &indicator {
@@ -1086,7 +1142,7 @@ pub fn run(
                     }
                     // Short taps and shortcut chords never reach the model;
                     // the stream starts with the backlog once the hold counts.
-                    if active.feedback_started {
+                    if active.feedback_started && active.remote.is_none() {
                         capture.begin_stream(&engine);
                     }
                     if let Some(partial) = capture.report_live_text()
@@ -1155,11 +1211,13 @@ pub fn run(
                         // transcribed, kept in History, and copied instead of
                         // pasted. Only a capture with nothing worth keeping
                         // fails.
+                        recording_ocr = None;
                         let reads_page = capture_modes
                             .read()
                             .unwrap_or_else(|error| error.into_inner())
                             .reads_page();
-                        recording_ocr = None;
+                        // Salvages to active.remote's pinned remote backend when set,
+                        // or the local engine when None; never local fallback for remote.
                         match salvage_capture(
                             &mut capture,
                             captured_through,
@@ -1171,6 +1229,8 @@ pub fn run(
                             active.by_shortcut,
                             reads_page,
                             active.return_to,
+                            &remote_worker,
+                            active.remote,
                         )? {
                             Salvaged::Job => {
                                 next_job_id += 1;
@@ -1197,6 +1257,7 @@ pub fn run(
                 }
                 if discard_pending {
                     hotkey.command_capture(None);
+                    recording_ocr = None;
                     events.dictation(DictationPhase::Discarded, "")?;
                     if let Some(indicator) = &indicator {
                         indicator.send(crate::rune_hud::HudEvent::Discarded);
@@ -1242,6 +1303,7 @@ pub fn run(
                 // and stay released rather than killing the listener.
                 if phase.take_pending() {
                     hotkey.command_capture(None);
+                    recording_ocr = None;
                 }
                 if service.is_active() {
                     end_service_capture(
@@ -1277,7 +1339,9 @@ pub fn run(
     drop(hotkey);
     drop(input);
     drop(jobs);
-    // Accepted jobs still wait on the engine, so it stops after them.
+    // A remote request the output stage still waits on fails at once, so
+    // stopping it first keeps the join below off a network call.
+    remote_worker.stop();
     if worker.join().is_err() {
         return Err(eyre!("Windows dictation worker panicked"));
     }
@@ -1338,76 +1402,8 @@ fn resolve_device_name(query: &str) -> Result<String> {
         .ok_or_else(|| eyre!("microphone is unavailable: {query}"))
 }
 
-/// Starts a client's dictation, which counts at once (no hold threshold),
-/// and answers its start. A client that already gave up gets no recording.
-/// The capture's marker when it records.
-fn start_service_capture(
-    capture: &mut DictationCapture,
-    service: &mut ServiceDictations,
-    suppressor: &crate::windows::audio_control::AudioSuppressor,
-    indicator: Option<&crate::rune_hud::HudSender>,
-    started_at: CaptureInstant,
-    sample_rate: u32,
-) -> Option<crate::audio::capture_marker::CaptureMarker> {
-    capture.start_programmatic_at(started_at);
-    if !service.started(sample_rate) {
-        capture.cancel();
-        return None;
-    }
-    suppressor.suppress();
-    if let Some(indicator) = indicator {
-        indicator.send(crate::rune_hud::HudEvent::Started);
-    }
-    Some(crate::audio::capture_marker::CaptureMarker::new())
-}
-
-/// Drops what is left of a client's ended dictation (its finish already took
-/// the clip) and clears the HUD it showed.
-fn end_service_capture(
-    capture: &mut DictationCapture,
-    suppressor: &crate::windows::audio_control::AudioSuppressor,
-    indicator: Option<&crate::rune_hud::HudSender>,
-    recording: &mut Option<crate::audio::capture_marker::CaptureMarker>,
-) {
-    capture.cancel();
-    suppressor.restore();
-    if recording.take().is_some()
-        && let Some(indicator) = indicator
-    {
-        indicator.send(crate::rune_hud::HudEvent::Cancelled);
-    }
-}
-
-/// Logs a failed dictation or paste with the sound set's error sound.
-fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
-    crate::feedback::play(crate::feedback::Tone::Error);
-    events.dictation(DictationPhase::Failed(error.into()), "")?;
-    Ok(())
-}
-
 /// Queues a repaste of the last dictation. Its job id keeps the result
 /// queue aligned and is never announced to the HUD.
-fn submit_paste_last(
-    jobs: &SyncSender<OutputJob>,
-    events: &mut EventLog,
-    pending: &mut usize,
-    next_job_id: &mut u64,
-    job_ids: &mut std::collections::VecDeque<u64>,
-) -> Result<()> {
-    match jobs.try_send(OutputJob::PasteLast) {
-        Ok(()) => {
-            *pending += 1;
-            *next_job_id += 1;
-            job_ids.push_back(*next_job_id);
-        }
-        Err(TrySendError::Full(_)) => fail(events, "dictation output queue is full")?,
-        Err(TrySendError::Disconnected(_)) => {
-            return Err(eyre!("Windows dictation worker is unavailable"));
-        }
-    }
-    Ok(())
-}
-
 fn emit_current_state(
     events: &mut EventLog,
     recording: bool,
@@ -1422,15 +1418,6 @@ fn emit_current_state(
         VoiceState::Listening
     };
     emit_state(events, state, device)
-}
-
-fn emit_state(events: &mut EventLog, state: VoiceState, device: &str) -> Result<()> {
-    events.emit(&VoiceEvent::State {
-        timestamp_ms: now_ms(),
-        state,
-        device: device.into(),
-    })?;
-    Ok(())
 }
 
 /// This thread as the one [`wake`] unparks, until the listener returns.

@@ -14,7 +14,7 @@ use crate::app_settings::AppSettings;
 use crate::control::{
     self, CaptureReport, CaptureSnapshot, CaptureState, ControlCall, ControlCommand, ControlError,
     ControlReply, ControlResponse, FeatureReport, ListenerReport, MeetingReport, ModelReport, Pane,
-    PermissionReport, StatusReport, WindowReport, settings,
+    PermissionReport, RemoteStatusReport, StatusReport, WindowReport, settings,
 };
 use crate::desktop::host::{DesktopAction, DesktopUpdateStatus};
 use crate::desktop::onboarding::PermissionState;
@@ -225,11 +225,15 @@ impl Pump {
             ControlCommand::SettingsApply { values } => {
                 Some(reply_with(self.apply_settings(&values)))
             }
-            ControlCommand::ModelList => {
-                Some(reply_with(load().map(|settings| ControlReply::Models {
-                    models: control::model_infos(&settings.transcription),
-                })))
-            }
+            ControlCommand::ModelList => Some(reply_with(load().map(|settings| {
+                let mut models = control::model_infos(&settings.transcription);
+                if crate::app_settings::remote_transcription_enabled(&settings) {
+                    for model in &mut models {
+                        model.selected = false;
+                    }
+                }
+                ControlReply::Models { models }
+            }))),
             ControlCommand::ModelUse { model, language } => {
                 let (selection, languages) = match load().and_then(|settings| {
                     control::model_request(&settings, &model, language.as_deref())
@@ -642,13 +646,9 @@ fn listener_command(
             listener_ready(&runtime)?;
             let microphone = connected_microphone(mic.as_deref())?;
             let (print, printed) = control::PrintReply::channel();
-            // A printing start answers only when its dictation ends; a
-            // printing stop answers once the recording stopped.
-            let wait = if printing_start {
-                control::PRINT_START_WAIT
-            } else {
-                control::PRINT_WAIT
-            };
+            // A printing start waits inside the recording's bounded length; a
+            // printing stop has no deadline and waits for the transcript.
+            let wait = printing_start.then_some(control::PRINT_START_WAIT);
             match ask(&runtime, |reply| RecognitionControl::Capture {
                 action,
                 print: Some(print),
@@ -1028,6 +1028,17 @@ fn status(
     let open = window.is_visible();
     let settings = &published.settings;
     let setup = crate::desktop::onboarding::status(&settings.transcription);
+    let remote_dictation = crate::app_settings::remote_transcription_enabled(settings);
+    let readiness = crate::app_settings::remote_readiness(settings);
+    let remote = crate::app_settings::remote_dictation_available(settings).then(|| {
+        let selected = &settings.remote_transcription;
+        RemoteStatusReport {
+            backend: selected.backend,
+            model: selected.model_label(),
+            readiness,
+            use_for: selected.use_for,
+        }
+    });
     Ok(ControlReply::Status(Box::new(StatusReport {
         app_version: crate::VERSION.into(),
         pid: std::process::id(),
@@ -1067,7 +1078,11 @@ fn status(
             ready: setup.ready(),
             microphone: permission(setup.microphone),
             accessibility: permission(setup.accessibility),
-            transcription_model: setup.transcription_model,
+            transcription_model: if remote_dictation {
+                readiness.is_ready()
+            } else {
+                setup.transcription_model
+            },
         },
         window: WindowReport {
             open,
@@ -1076,6 +1091,7 @@ fn status(
         update: control::update_label(&published.update_status).into(),
         labs: crate::labs::active_names(settings),
         capabilities: crate::rune_ui::capabilities(),
+        remote,
     })))
 }
 

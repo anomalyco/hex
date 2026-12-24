@@ -45,6 +45,11 @@ pub(super) fn collect(
     hud_start: Option<SyncSender<bool>>,
 ) {
     let bundle = bundle.to_path_buf();
+    let phone = start
+        .as_ref()
+        .is_ok_and(|start| matches!(&start.target, scrawl_capture::capture::Target::Phone { .. }));
+    let remote_annotate = !clip && !phone && crate::app_settings::runtime_annotate_enabled();
+    let cancel_bridge = bridge_cancel(&words_cancel);
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let started = engine.start(start);
@@ -75,7 +80,7 @@ pub(super) fn collect(
     } else {
         Timeline::new(t0, bundle.join("audio.wav"))
     };
-    if !clip && !silent {
+    if !clip && !silent && !remote_annotate {
         timeline.roll_words(words_cancel);
     }
     // A Screenshots recording goes to its card, never the router.
@@ -124,6 +129,10 @@ pub(super) fn collect(
         }) => {
             // The screen stops now, not when the finisher gets to it.
             let mut capture = capture.stop();
+            capture.set_transcriber(Arc::new(
+                ChosenTranscriber::default()
+                    .with_annotate(!clip && !phone, Arc::clone(&cancel_bridge.cancel)),
+            ));
             let hud_finish = hud.and_then(hud::HudPendingEnd::finish);
             // Stop-time context (current tab, terminal directory) is fresher, but only for
             // the app the capture began on: a popup that took the front and closed again
@@ -204,6 +213,59 @@ fn discard_finished(bundle: PathBuf, job: FinishJob, outcomes: &SharedOutcomes) 
                 ),
             ),
         );
+    }
+}
+
+/// Owns a capture's cancel bridge watcher. Dropping it stops and joins the
+/// watcher thread without setting the remote cancel flag, so a finished
+/// capture never leaks a 10 ms polling thread for its transcriber's lifetime.
+struct CancelBridge {
+    cancel: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for CancelBridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Bridges transcribe.cpp's cooperative cancellation into the shared flag
+/// remote transcription reads; the watcher exits once the token cancels or
+/// the returned bridge drops (including on `Finish`).
+fn bridge_cancel(token: &transcribe_cpp::CancelToken) -> CancelBridge {
+    let cancel = Arc::new(AtomicBool::new(token.is_cancelled()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let weak = Arc::downgrade(&cancel);
+    let stop_watch = Arc::clone(&stop);
+    let token = token.clone();
+    let thread = match thread::Builder::new()
+        .name("capture-cancel".into())
+        .spawn(move || {
+            while !stop_watch.load(Ordering::Acquire) {
+                if token.is_cancelled() {
+                    if let Some(flag) = weak.upgrade() {
+                        flag.store(true, Ordering::Release);
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }) {
+        Ok(thread) => Some(thread),
+        Err(error) => {
+            tracing::warn!(%error, "could not start the capture cancel bridge");
+            None
+        }
+    };
+    CancelBridge {
+        cancel,
+        stop,
+        thread,
     }
 }
 

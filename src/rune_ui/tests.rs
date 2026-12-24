@@ -145,7 +145,7 @@ fn tap_option(rt: &mut Runtime<Ui>, index: usize) {
     let key = format!("option{index}");
     for _ in 0..400 {
         let option = element(rt, &key).rect;
-        let list = listbox(rt).rect;
+        let list = open_listbox(rt).rect;
         let middle = option[1] + option[3] / 2.0;
         if middle > list[1] && middle < list[1] + list[3] {
             break;
@@ -1212,11 +1212,30 @@ fn element(rt: &Runtime<Ui>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no element {key}"))
 }
 
-fn listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
+fn element_in(rt: &Runtime<Ui>, root: &str, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(key)
+                && e.path.split('/').any(|segment| segment == root)
+        })
+        .unwrap_or_else(|| panic!("no element {key} in {root}"))
+}
+
+fn has_element_in(rt: &Runtime<Ui>, root: &str, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && e.key.as_deref() == Some(key)
+            && e.path.split('/').any(|segment| segment == root)
+    })
+}
+
+fn open_listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
     rt.elements()
         .into_iter()
         .find(|e| !e.exiting && e.role == "listbox")
-        .expect("no element listbox")
+        .unwrap_or_else(|| panic!("no open listbox"))
 }
 
 /// The sidebar's items, top to bottom, with their drawn rects.
@@ -3228,6 +3247,1032 @@ fn the_transcription_picker_asks_the_service_for_a_model() {
 }
 
 #[test]
+fn local_picker_and_remote_dialog_keep_independent_selection() {
+    use crate::app_settings::RemoteTranscriptionBackend;
+    let mut rt = runtime("mac-general-console", true, PANE_SIZE);
+    assert_eq!(
+        a11y_value(&rt, "remote-dictation-control").as_deref(),
+        Some("Vision audio, OpenCode")
+    );
+    let shown = texts(&rt);
+    assert!(
+        shown.contains(&"Used for dictation and Annotate".to_owned()),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains(&"Vision audio · Used for dictation and Annotate".to_owned()),
+        "the model is not repeated in the subtitle: {shown:?}"
+    );
+
+    scroll_into_view(&mut rt, "transcription-control", "general-scroll");
+    tap(&mut rt, "transcription-control");
+    assert!(rt.state.is_modal(Modal::Picker));
+    assert!(rt.find("transcription-picker").is_some());
+    assert!(rt.find("remote-card").is_none());
+    let picker_text = texts(&rt);
+    assert_eq!(
+        picker_text.iter().filter(|text| *text == "In use").count(),
+        1,
+        "only the local model is checked in the local picker: {picker_text:?}"
+    );
+    tap(&mut rt, "close-picker");
+
+    scroll_into_view(&mut rt, "remote-dictation-control", "general-scroll");
+    tap(&mut rt, "remote-dictation-control");
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+    assert!(rt.find("remote-dictation-dialog").is_some());
+    assert!(rt.find("remote-card").is_some());
+    assert!(rt.find("transcription-picker").is_none());
+    let remote_text = texts(&rt);
+    assert_eq!(
+        remote_text.iter().filter(|text| *text == "In use").count(),
+        0,
+        "the remote dialog has no In use badge: {remote_text:?}"
+    );
+    tap(&mut rt, "close-remote-dictation");
+    assert!(!rt.state.is_modal(Modal::RemoteDictation));
+
+    let retained = rt.state.settings.transcription.clone();
+    let local = crate::transcription::models::definition(retained.model);
+    picker::choose(&mut rt.state, &local);
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Console
+    );
+    assert!(rt.state.settings.remote_transcription.use_for.dictation);
+    assert_eq!(rt.state.settings.transcription, retained);
+    assert!(sent(&rt).is_empty(), "Console starts no local preparation");
+}
+
+#[test]
+fn remote_dialog_escape_closes_overlays_before_the_sheet() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+    scroll_into_view(&mut rt, "console-model-trigger", "remote-dictation-body");
+    tap(&mut rt, "console-model-trigger");
+    assert!(rt.state.picker.remote.model_combo.is_open());
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+    assert!(!rt.state.picker.remote.model_combo.is_open());
+
+    scroll_into_view(&mut rt, "console-variant-trigger", "remote-dictation-body");
+    tap(&mut rt, "console-variant-trigger");
+    assert!(matches!(rt.state.open, Some(Menu::Pick(_))));
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+    assert!(rt.state.open.is_none());
+
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.is_modal(Modal::RemoteDictation));
+}
+
+#[test]
+fn console_screenshot_control_follows_platform_capability() {
+    let mac = runtime("mac-picker-console", true, PANE_SIZE);
+    assert!(mac.find("remote-include-screenshot").is_some());
+    assert!(mac.find("screenshot-unsupported").is_none());
+    assert!(has_element_in(
+        &mac,
+        "remote-dictation-group",
+        "remote-include-screenshot"
+    ));
+    assert!(!has_element_in(
+        &mac,
+        "remote-card",
+        "remote-include-screenshot"
+    ));
+    let mut linux = runtime("linux-picker-console", true, PANE_SIZE);
+    assert!(linux.find("remote-include-screenshot").is_some());
+    assert!(linux.find("screenshot-support").is_none());
+    assert!(linux.find("screenshot-unsupported").is_none());
+
+    linux.state.platform.remote_screenshot_unsupported = true;
+    linux.invalidate();
+    settle(&mut linux);
+    assert!(linux.find("screenshot-support").is_some());
+
+    linux.state.platform.caps.os = crate::rune_ui::platform::Os::Windows;
+    linux.state.platform.caps.remote_screenshot = false;
+    linux.invalidate();
+    settle(&mut linux);
+    assert!(linux.find("remote-include-screenshot").is_none());
+    assert!(linux.find("screenshot-support").is_none());
+    assert!(has_element_in(
+        &linux,
+        "remote-dictation-group",
+        "screenshot-unsupported-row"
+    ));
+    assert!(texts(&linux).contains(&"Automatic screenshots are unavailable on Windows".to_owned()));
+}
+
+#[test]
+fn general_remote_value_omits_the_provider_for_custom_empty_keys_and_placeholder() {
+    let mut rt = runtime("mac-general-console", true, PANE_SIZE);
+    rt.state
+        .settings
+        .remote_transcription
+        .console
+        .provider_key
+        .clear();
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "remote-dictation-control").as_deref(),
+        Some("audio-vision")
+    );
+    assert!(!has_element_in(&rt, "remote-dictation-control", "provider"));
+
+    let mut rt = runtime("mac-general-console", true, PANE_SIZE);
+    rt.state
+        .settings
+        .remote_transcription
+        .console
+        .model_id
+        .clear();
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "remote-dictation-control").as_deref(),
+        Some("Choose a model")
+    );
+    assert!(!has_element_in(&rt, "remote-dictation-control", "provider"));
+
+    let mut rt = runtime("mac-general-console", true, PANE_SIZE);
+    crate::rune_ui::picker::remote::fixture_custom(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "remote-dictation-control").as_deref(),
+        Some("gemini-helium")
+    );
+    assert!(!has_element_in(&rt, "remote-dictation-control", "provider"));
+}
+
+#[test]
+fn model_menu_groups_providers_aligns_prices_and_navigates_in_visible_order() {
+    use crate::console::{RemoteModel, RemoteModelApi, RemoteModelCost};
+    let model = |provider_key: &str, provider_name: &str, id: &str, name: &str, cost| RemoteModel {
+        provider_key: provider_key.into(),
+        provider_name: provider_name.into(),
+        model_id: id.into(),
+        name: name.into(),
+        api: RemoteModelApi::Chat,
+        image_input: false,
+        variants: Vec::new(),
+        cost,
+    };
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.picker.remote.console.models = vec![
+        model(
+            "zeta",
+            "Zeta",
+            "z1",
+            "Zeta One",
+            Some(RemoteModelCost {
+                input: Some("$1.00".into()),
+                output: Some("$2.00".into()),
+                ..RemoteModelCost::default()
+            }),
+        ),
+        model(
+            "alpha",
+            "Alpha",
+            "a1",
+            "Alpha One",
+            Some(RemoteModelCost {
+                input: Some("$1.50".into()),
+                ..RemoteModelCost::default()
+            }),
+        ),
+        model(
+            "zeta",
+            "Zeta",
+            "z2",
+            "Zeta Two",
+            Some(RemoteModelCost {
+                audio_input: Some("$0.01".into()),
+                audio_unit: Some("minute".into()),
+                ..RemoteModelCost::default()
+            }),
+        ),
+    ];
+    rt.state.settings.remote_transcription.console.provider_key = "zeta".into();
+    rt.state.settings.remote_transcription.console.model_id = "z1".into();
+    rt.invalidate();
+    settle(&mut rt);
+    scroll_into_view(&mut rt, "console-model-trigger", "remote-dictation-body");
+    tap(&mut rt, "console-model-trigger");
+
+    let mut option_rows: Vec<rune::ElementInfo> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("console-model-option-"))
+        })
+        .collect();
+    option_rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    let keys: Vec<String> = option_rows
+        .iter()
+        .map(|e| e.key.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "console-model-option-0",
+            "console-model-option-2",
+            "console-model-option-1"
+        ],
+        "provider group stays together and keeps its first-appearance order"
+    );
+    let zeta = element(&rt, "group-0");
+    let alpha = element(&rt, "group-1");
+    assert_eq!(texts_under(&rt, "group-0"), ["Zeta"]);
+    assert_eq!(texts_under(&rt, "group-1"), ["Alpha"]);
+    assert!(!zeta.focusable && !alpha.focusable);
+    assert!(zeta.rect[1] < option_rows[0].rect[1]);
+    assert!(option_rows[1].rect[1] < alpha.rect[1]);
+    assert!(alpha.rect[1] < option_rows[2].rect[1]);
+
+    let prices: Vec<(String, [f32; 4])> = [0usize, 1, 2]
+        .into_iter()
+        .map(|index| {
+            let price = element_in(&rt, &format!("console-model-option-{index}"), "pricing");
+            (price.text.unwrap_or_default(), price.rect)
+        })
+        .collect();
+    assert_eq!(prices[0].0, "$1.00 / $2.00 /M");
+    assert_eq!(prices[1].0, "$1.50 /M");
+    assert_eq!(prices[2].0, "$0.01 / min");
+    let price_right = prices[0].1[0] + prices[0].1[2];
+    for (text, rect) in &prices {
+        assert!(
+            ((rect[0] + rect[2]) - price_right).abs() <= 0.5,
+            "{text} is not right aligned: {rect:?}"
+        );
+    }
+    let checks: Vec<rune::ElementInfo> = [0usize, 1, 2]
+        .into_iter()
+        .map(|index| element_in(&rt, &format!("console-model-option-{index}"), "check"))
+        .collect();
+    for check in &checks {
+        assert!((check.rect[0] - checks[0].rect[0]).abs() <= 0.5);
+        assert!((check.rect[2] - checks[0].rect[2]).abs() <= 0.5);
+        assert!(((check.rect[0] - price_right) - 8.0).abs() <= 0.5);
+    }
+    assert!(checks[0].opacity > 0.99);
+    assert!(checks[1].opacity < 0.01);
+
+    tap(&mut rt, "group-0");
+    assert!(
+        rt.state.picker.remote.model_combo.is_open(),
+        "a provider header is not selectable"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.model_id,
+        "z1"
+    );
+
+    key(&mut rt, Key::Down, Mods::default());
+    assert_eq!(
+        rt.state.picker.remote.model_combo.active(),
+        Some("2"),
+        "ArrowDown follows the visible grouped rows"
+    );
+    key(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.model_id,
+        "z2"
+    );
+    assert!(!rt.state.picker.remote.model_combo.is_open());
+
+    scroll_into_view(&mut rt, "console-model-trigger", "remote-dictation-body");
+    tap(&mut rt, "console-model-trigger");
+    let alpha_rect = element(&rt, "console-model-option-1").rect;
+    rt.pointer_move(
+        alpha_rect[0] + alpha_rect[2] / 2.0,
+        alpha_rect[1] + alpha_rect[3] / 2.0,
+    );
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.picker.remote.model_combo.active(),
+        Some("1"),
+        "pointer hover highlights the hovered row"
+    );
+    rt.state
+        .picker
+        .remote
+        .model_combo
+        .search_mut()
+        .replace_text("alpha");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("console-model-option-1").is_some());
+    assert!(rt.find("console-model-option-0").is_none());
+    assert!(rt.find("console-model-option-2").is_none());
+    assert_eq!(texts_under(&rt, "group-0"), ["Alpha"]);
+    assert!(rt.find("group-1").is_none());
+    assert!(
+        texts(&rt).iter().any(|text| text == "$1.50 /M"),
+        "matched row keeps its compact pricing"
+    );
+
+    rt.state
+        .picker
+        .remote
+        .model_combo
+        .search_mut()
+        .replace_text("no-such-model");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("console-model-option-0").is_none());
+    assert!(rt.find("console-model-option-1").is_none());
+    let empty = element(&rt, "empty");
+    assert!(empty.rect[3] > 0.0);
+    let note = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting && e.path.contains("/empty") && e.text.as_deref() == Some("No models match")
+        })
+        .expect("empty message");
+    let empty_center = empty.rect[0] + empty.rect[2] / 2.0;
+    let note_center = note.rect[0] + note.rect[2] / 2.0;
+    assert!(
+        (empty_center - note_center).abs() <= 0.5,
+        "empty message is centered: {note:?} in {empty:?}"
+    );
+}
+
+#[test]
+fn remote_backend_switcher_moves_between_three_tabs_and_keeps_catalogs() {
+    use crate::app_settings::RemoteTranscriptionBackend;
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    let catalogue = rt.state.picker.remote.console.models.len();
+    assert!(catalogue > 0);
+    let card = element(&rt, "remote-card").rect;
+    for index in 0..3 {
+        let rect = element(&rt, &format!("remote-backend/segment{index}")).rect;
+        assert!(
+            rect[0] >= card[0] - 0.5 && rect[0] + rect[2] <= card[0] + card[2] + 0.5,
+            "segment {index} overflows the remote card: segment={rect:?} card={card:?}"
+        );
+    }
+    assert!(rt.find("remote-card").is_some());
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "$1.50 in · $7.50 out · $0.075 cached / M tokens"),
+        "model pricing shows inside the Model row: {shown:?}"
+    );
+
+    tap(&mut rt, "remote-backend/segment1");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Opencode
+    );
+    assert!(rt.find("opencode-server-row").is_some());
+    assert!(rt.find("opencode-server/segment0").is_some());
+    assert!(rt.find("opencode-server/segment1").is_some());
+    assert!(rt.find("opencode-status").is_some());
+    assert!(rt.find("opencode-remote-base-url").is_none());
+    assert_eq!(rt.state.picker.remote.console.models.len(), catalogue);
+
+    tap(&mut rt, "opencode-server/segment1");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::OpencodeRemote
+    );
+    assert!(rt.find("opencode-remote-status").is_some());
+    assert!(rt.find("opencode-remote-base-url").is_some());
+    assert!(rt.find("opencode-remote-password").is_some());
+    assert!(rt.find("opencode-status").is_none());
+    assert_eq!(rt.state.picker.remote.console.models.len(), catalogue);
+
+    // Switching away and back keeps the OpenCode tab on its last server side.
+    tap(&mut rt, "remote-backend/segment2");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Custom
+    );
+    assert!(rt.find("custom-provider-trigger").is_some());
+    assert!(
+        rt.find("custom-base-url").is_none(),
+        "brand-new Custom starts in Unpicked mode"
+    );
+    assert!(rt.find("console-account").is_none());
+    assert_eq!(rt.state.picker.remote.console.models.len(), catalogue);
+
+    tap(&mut rt, "remote-backend/segment1");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::OpencodeRemote
+    );
+    assert!(rt.find("opencode-remote-base-url").is_some());
+    assert!(rt.find("opencode-server/segment1").is_some());
+
+    tap(&mut rt, "remote-backend/segment0");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Console
+    );
+    assert!(rt.find("console-account").is_some());
+    assert!(has_element_in(&rt, "console-account", "console-balance"));
+    assert!(texts_under(&rt, "console-account").contains(&"$12.35".to_owned()));
+    assert_eq!(rt.state.picker.remote.console.models.len(), catalogue);
+
+    // Pressing the OpenCode tab while already on a server side is a no-op.
+    tap(&mut rt, "remote-backend/segment1");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::OpencodeRemote
+    );
+    tap(&mut rt, "remote-backend/segment1");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::OpencodeRemote
+    );
+}
+
+#[test]
+fn remote_use_for_toggles_route_dictation_and_annotate_separately() {
+    use crate::app_settings::RemoteTranscriptionBackend;
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Console
+    );
+    assert!(rt.state.settings.remote_transcription.use_for.dictation);
+    assert!(rt.state.settings.remote_transcription.use_for.annotate);
+    let local = rt.state.settings.transcription.clone();
+
+    scroll_into_view(&mut rt, "remote-use-dictation", "remote-dictation-body");
+    tap(&mut rt, "remote-use-dictation");
+    assert!(!rt.state.settings.remote_transcription.use_for.dictation);
+    assert!(rt.state.settings.remote_transcription.use_for.annotate);
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        RemoteTranscriptionBackend::Console
+    );
+    assert_eq!(rt.state.settings.transcription, local);
+
+    scroll_into_view(&mut rt, "remote-use-annotate", "remote-dictation-body");
+    tap(&mut rt, "remote-use-annotate");
+    assert!(!rt.state.settings.remote_transcription.use_for.annotate);
+    assert_eq!(rt.state.settings.transcription, local);
+}
+
+#[test]
+fn remote_dialog_progressive_disclosure_stages_and_header_close() {
+    use crate::app_settings::RemoteUseFor;
+    use crate::rune_ui::picker::remote::console::AuthState;
+
+    fn assert_header_close_only(rt: &Runtime<Ui>) {
+        assert!(rt.find("remote-dictation-dialog").is_some());
+        assert!(rt.find("close-remote-dictation").is_some());
+        assert!(rt.find("enable-remote-dictation").is_none());
+        assert!(
+            !rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.path.contains("/remote-dictation-dialog/footer")),
+            "the remote dialog never renders a footer"
+        );
+    }
+
+    fn in_use_count(rt: &Runtime<Ui>) -> usize {
+        texts(rt).iter().filter(|text| *text == "In use").count()
+    }
+
+    // Stage 1: neither ready nor enabled anywhere — only Card 1 and the local-only note.
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.settings.remote_transcription.use_for = RemoteUseFor::default();
+    rt.state.picker.remote.console.auth = AuthState::SignedOut;
+    rt.state.settings.remote_transcription.include_screenshot = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert_header_close_only(&rt);
+    assert!(rt.find("remote-card").is_some());
+    assert!(rt.find("remote-use-card").is_none());
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert!(rt.find("remote-local-only-note").is_some());
+    assert!(texts(&rt).contains(
+        &"Audio stays on this device until you connect a provider and turn it on.".to_owned()
+    ));
+    assert_eq!(in_use_count(&rt), 0);
+
+    // Unready while enabled: Card 2 stays so the user can switch it off.
+    rt.state.settings.remote_transcription.use_for.dictation = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert_header_close_only(&rt);
+    assert!(rt.find("remote-use-card").is_some());
+    assert!(rt.find("remote-local-only-note").is_none());
+    assert_eq!(in_use_count(&rt), 0);
+    scroll_into_view(&mut rt, "remote-use-dictation", "remote-dictation-body");
+    tap(&mut rt, "remote-use-dictation");
+    assert!(!rt.state.settings.remote_transcription.use_for.dictation);
+    assert!(
+        rt.find("remote-use-card").is_none(),
+        "switching off returns to Stage 1"
+    );
+
+    // Stage 2a: ready but off everywhere — Card 2 renders with Dictation unchecked.
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.settings.remote_transcription.use_for = RemoteUseFor::default();
+    rt.invalidate();
+    settle(&mut rt);
+    assert_header_close_only(&rt);
+    assert!(rt.find("remote-use-card").is_some());
+    assert!(rt.find("remote-local-only-note").is_none());
+    let dictation_node = super::accessibility_tests::node(&rt, "remote-use-dictation");
+    assert!(
+        !dictation_node["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|state| state.as_str() == Some("checked"))
+    );
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert_eq!(
+        in_use_count(&rt),
+        0,
+        "ready but unselected remote shows no In use badge"
+    );
+
+    // Flipping remote-use-dictation turns dictation on and reveals Screenshot.
+    scroll_into_view(&mut rt, "remote-use-dictation", "remote-dictation-body");
+    tap(&mut rt, "remote-use-dictation");
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+    assert_header_close_only(&rt);
+    assert!(rt.state.settings.remote_transcription.use_for.dictation);
+    assert!(!rt.state.settings.remote_transcription.use_for.annotate);
+    assert!(rt.find("remote-include-screenshot").is_some());
+    assert_eq!(
+        in_use_count(&rt),
+        0,
+        "ready and enabled remote shows no In use badge"
+    );
+
+    // Header close dismisses the sheet without changing any settings.
+    let before_close = rt.state.settings.clone();
+    tap(&mut rt, "close-remote-dictation");
+    assert!(!rt.state.is_modal(Modal::RemoteDictation));
+    assert_eq!(
+        rt.state.settings, before_close,
+        "closing never changes settings"
+    );
+}
+
+#[test]
+fn local_usage_summary_and_picker_scope_track_remote_routing() {
+    use crate::app_settings::{RemoteTranscriptionBackend, RemoteUseFor};
+
+    let mut rt = runtime("mac-general-console", true, PANE_SIZE);
+    rt.state.settings.capture.enabled = true;
+    for (dictation, annotate, expected) in [
+        (false, false, "Used for all speech"),
+        (
+            true,
+            false,
+            "Used for Annotate, meetings, live streams, files, and local API",
+        ),
+        (
+            false,
+            true,
+            "Used for dictation, meetings, live streams, files, and local API",
+        ),
+        (
+            true,
+            true,
+            "Used for meetings, live streams, files, and local API",
+        ),
+    ] {
+        rt.state.settings.remote_transcription.use_for = RemoteUseFor {
+            dictation,
+            annotate,
+        };
+        assert_eq!(picker::remote::local_usage_summary(&rt.state), expected);
+    }
+    rt.state.settings.remote_transcription.use_for = RemoteUseFor {
+        dictation: true,
+        annotate: false,
+    };
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        texts(&rt).contains(
+            &"Used for Annotate, meetings, live streams, files, and local API".to_owned()
+        ),
+        "General names what local speech is still used for"
+    );
+    rt.state.settings.capture.enabled = false;
+    assert_eq!(
+        picker::remote::local_usage_summary(&rt.state),
+        "Used for meetings, live streams, files, and local API",
+        "without Annotate available local speech never claims Annotate"
+    );
+    rt.state.settings.capture.enabled = true;
+
+    // Local speech picker shows the scope row when the Remote dictation lab is on.
+    scroll_into_view(&mut rt, "transcription-control", "general-scroll");
+    tap(&mut rt, "transcription-control");
+    assert!(rt.state.is_modal(Modal::Picker));
+    assert!(rt.find("picker-remote-scope").is_some());
+    assert!(rt.find("picker-remote-settings").is_some());
+    assert!(
+        texts_under(&rt, "picker-remote-scope")
+            .iter()
+            .any(|text| { text.contains("Dictation uses Vision audio") })
+    );
+    rt.state.settings.remote_transcription.use_for = RemoteUseFor {
+        dictation: true,
+        annotate: true,
+    };
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        texts_under(&rt, "picker-remote-scope")
+            .iter()
+            .any(|text| { text.contains("Dictation and Annotate use Vision audio") })
+    );
+
+    picker::show(&mut rt.state, picker::View::All);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("picker-remote-scope").is_some(),
+        "All speech models view also shows the remote scope row"
+    );
+
+    picker::show(&mut rt.state, picker::View::Compare);
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "picker-remote-settings");
+    assert!(!rt.state.is_modal(Modal::Picker));
+    assert!(rt.state.is_modal(Modal::RemoteDictation));
+
+    // With the lab off the picker draws nothing new.
+    let mut off = runtime("portal", true, PANE_SIZE);
+    off.state.settings.labs.remote_dictation = false;
+    off.state.settings.remote_transcription.backend = RemoteTranscriptionBackend::Console;
+    off.invalidate();
+    settle(&mut off);
+    scroll_into_view(&mut off, "transcription-control", "general-scroll");
+    tap(&mut off, "transcription-control");
+    assert!(off.state.is_modal(Modal::Picker));
+    assert!(off.find("picker-remote-scope").is_none());
+    assert!(off.find("picker-remote-settings").is_none());
+}
+
+#[test]
+fn custom_protocol_switch_autofills_or_keeps_the_base_url_and_hides_chat_rows() {
+    use crate::app_settings::CustomProtocol;
+    let mut rt = runtime("mac-picker-remote-custom", true, PANE_SIZE);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.protocol,
+        CustomProtocol::OpenaiChat
+    );
+    assert!(rt.find("custom-image-input").is_some());
+    assert!(rt.find("custom-variant-trigger").is_some());
+    tap(&mut rt, "custom-protocol-trigger");
+    tap_option(&mut rt, 5);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.protocol,
+        CustomProtocol::Deepgram
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "https://api.deepgram.com"
+    );
+    assert_eq!(
+        rt.state.picker.remote.custom.base_url.text,
+        "https://api.deepgram.com"
+    );
+    assert!(rt.find("custom-image-input").is_none());
+    assert!(rt.find("custom-variant-trigger").is_none());
+
+    tap(&mut rt, "custom-protocol-trigger");
+    tap_option(&mut rt, 0);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "https://api.openai.com/v1"
+    );
+
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.base_url = rune::TextEdit::new("http://localhost:1234/v1");
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "http://localhost:1234/v1"
+    );
+    tap(&mut rt, "custom-protocol-trigger");
+    tap_option(&mut rt, 2);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.protocol,
+        CustomProtocol::GoogleGemini
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "http://localhost:1234/v1"
+    );
+
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.base_url = rune::TextEdit::new("  not a url  ");
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url, "http://localhost:1234/v1",
+        "invalid Base URL drafts are not persisted to settings"
+    );
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("custom-base-url-error").is_some());
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.base_url = rune::TextEdit::new("https://example.com/v1");
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("custom-base-url-error").is_none());
+}
+
+#[test]
+fn custom_unpicked_shows_only_provider_until_chosen_or_legacy_fills_fields() {
+    use crate::app_settings::CustomTranscriptionSettings;
+    let mut rt = runtime("mac-picker-remote-custom", true, PANE_SIZE);
+    // Legacy fixture has no provider_id but non-empty model/base_url -> Manual.
+    assert!(rt.find("custom-base-url").is_some());
+    assert!(rt.find("custom-api-key").is_some());
+    assert!(rt.find("custom-model").is_some());
+    assert!(rt.find("custom-advanced").is_some());
+
+    // A brand-new Custom profile starts in Unpicked mode.
+    rt.update(|ui, _| {
+        ui.settings.remote_transcription.custom = CustomTranscriptionSettings::default();
+        ui.picker.remote.custom = Default::default();
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "custom-provider-value").as_deref(),
+        Some("Choose a provider")
+    );
+    assert!(rt.find("custom-model-trigger").is_none());
+    assert!(rt.find("custom-model").is_none());
+    assert!(rt.find("custom-api-key").is_none());
+    assert!(rt.find("custom-base-url").is_none());
+    assert!(rt.find("custom-advanced").is_none());
+
+    // Legacy non-empty fields with an empty provider_id render Manual instead.
+    rt.update(|ui, _| {
+        ui.settings.remote_transcription.custom.model_id = "llama3.2".into();
+        ui.settings.remote_transcription.custom.base_url = "http://localhost:11434/v1".into();
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("custom-base-url").is_some());
+    assert!(rt.find("custom-api-key").is_some());
+    assert!(rt.find("custom-model").is_some());
+    assert!(rt.find("custom-protocol-trigger").is_some());
+    assert!(rt.find("custom-advanced").is_some());
+
+    // An unknown saved provider_id is preserved in Manual and shown raw.
+    rt.update(|ui, _| {
+        ui.settings.remote_transcription.custom.provider_id = "my-internal-gateway".into();
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "custom-provider-value").as_deref(),
+        Some("my-internal-gateway")
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.provider_id,
+        "my-internal-gateway"
+    );
+}
+
+#[test]
+fn custom_provider_switch_isolates_api_keys_and_restores_session_draft() {
+    use crate::app_settings::CustomTranscriptionSettings;
+    let mut rt = runtime("mac-picker-remote-custom", true, PANE_SIZE);
+    rt.update(|ui, _| {
+        ui.settings.remote_transcription.custom = CustomTranscriptionSettings::default();
+        ui.picker.remote.custom = Default::default();
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+
+    // Unpicked -> OpenAI (index 0 among Popular providers).
+    tap(&mut rt, "custom-provider-trigger");
+    tap(&mut rt, "custom-provider-option-0");
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.provider_id,
+        "openai"
+    );
+    assert!(rt.find("custom-api-key").is_some());
+    assert!(
+        rt.find("custom-base-url").is_none(),
+        "Base URL lives in Advanced for Known providers"
+    );
+
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.api_key = rune::TextEdit::new("sk-openai-test".to_owned());
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    assert_eq!(
+        rt.state
+            .picker
+            .remote
+            .custom
+            .api_key_for_slot_test("openai"),
+        "sk-openai-test"
+    );
+    assert_eq!(
+        rt.state.picker.remote.custom.api_key_for_slot_test("groq"),
+        ""
+    );
+
+    // Pick gpt-6.3-astra (first catalog model) and override Base URL so both live in the draft.
+    tap(&mut rt, "custom-model-trigger");
+    tap(&mut rt, "custom-model-option-0");
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.model_id,
+        "gpt-6.3-astra"
+    );
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.base_url =
+            rune::TextEdit::new("https://openai-proxy.example/v1".to_owned());
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "https://openai-proxy.example/v1"
+    );
+
+    // Switch to Groq (index 2 among Popular providers): separate empty key, no OpenAI draft bleed.
+    tap(&mut rt, "custom-provider-trigger");
+    tap(&mut rt, "custom-provider-option-2");
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.provider_id,
+        "groq"
+    );
+    assert_eq!(rt.state.picker.remote.custom.api_key.text, "");
+    assert_eq!(rt.state.settings.remote_transcription.custom.model_id, "");
+    assert_eq!(
+        rt.state
+            .picker
+            .remote
+            .custom
+            .api_key_for_slot_test("openai"),
+        "sk-openai-test"
+    );
+
+    rt.update(|ui, _| {
+        ui.picker.remote.custom.api_key = rune::TextEdit::new("gsk-groq-test".to_owned());
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    assert_eq!(
+        rt.state.picker.remote.custom.api_key_for_slot_test("groq"),
+        "gsk-groq-test"
+    );
+
+    // Back to OpenAI: OpenAI key and session draft return, Groq key stays in Groq's slot.
+    tap(&mut rt, "custom-provider-trigger");
+    tap(&mut rt, "custom-provider-option-0");
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.provider_id,
+        "openai"
+    );
+    assert_eq!(rt.state.picker.remote.custom.api_key.text, "sk-openai-test");
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.model_id,
+        "gpt-6.3-astra"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.base_url,
+        "https://openai-proxy.example/v1"
+    );
+    assert_eq!(
+        rt.state.picker.remote.custom.api_key_for_slot_test("groq"),
+        "gsk-groq-test"
+    );
+}
+
+#[test]
+fn custom_model_free_text_option_is_first_and_keeps_exact_id() {
+    let mut rt = runtime("mac-picker-remote-custom", true, PANE_SIZE);
+    rt.update(|ui, _| {
+        ui.settings.remote_transcription.custom.provider_id = "openai".into();
+        ui.settings.remote_transcription.custom.model_id = "gpt-6.3-astra".into();
+    });
+    picker::remote::custom::sync(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+
+    scroll_into_view(&mut rt, "custom-model-trigger", "remote-dictation-body");
+    tap(&mut rt, "custom-model-trigger");
+    assert!(rt.find("custom-model-content").is_some());
+
+    let typed = "acme/my-unlisted-model:7b";
+    key(&mut rt, Key::Text(typed.to_owned()), Mods::default());
+    settle(&mut rt);
+
+    assert!(rt.find("custom-model-option-free").is_some());
+    let option_keys_by_y = |rt: &Runtime<Ui>| {
+        let mut rows: Vec<(f32, String)> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("custom-model-option-"))
+            })
+            .map(|e| (e.rect[1], e.key.unwrap_or_default()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, k)| k).collect::<Vec<_>>()
+    };
+    let keys = option_keys_by_y(&rt);
+    assert_eq!(
+        keys.first().map(String::as_str),
+        Some("custom-model-option-free"),
+        "free-text option must be first: {keys:?}"
+    );
+    // Group headers (if any match) stay below the free-text option.
+    let free_y = element(&rt, "custom-model-option-free").rect[1];
+    for e in rt.elements().into_iter().filter(|e| {
+        !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("custom-model-group-"))
+    }) {
+        assert!(e.rect[1] > free_y, "no group header above free-text row");
+    }
+
+    key(&mut rt, Key::Enter, Mods::default());
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.settings.remote_transcription.custom.model_id, typed,
+        "Enter selects the exact typed model ID"
+    );
+    assert_eq!(rt.state.picker.remote.custom.model.text, typed);
+    assert!(!rt.state.picker.remote.custom.model_combo.is_open());
+    assert_eq!(
+        a11y_value(&rt, "custom-model-value").as_deref(),
+        Some(typed),
+        "unlisted exact ID is shown on the trigger"
+    );
+
+    // Escape while a custom combo is open closes only the combo first.
+    tap(&mut rt, "custom-provider-trigger");
+    assert!(rt.state.picker.remote.custom.provider_combo.is_open());
+    assert!(picker::remote::close_overlay(&mut rt.state));
+    assert!(!rt.state.picker.remote.custom.provider_combo.is_open());
+    assert!(
+        rt.find("remote-card").is_some(),
+        "modal stays open after Escape closes combo"
+    );
+}
+
+#[test]
+fn remote_backends_respect_the_opencode_processing_policy_lock() {
+    use crate::policy::{Lock, Policy};
+    let _locked = Policy::forced_for_test(Policy::default().with(Lock::OpenCodeProcessing));
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    assert!(rt.find("remote-card").is_some());
+    assert!(rt.find("console-locked").is_some());
+    assert!(rt.find("console-account").is_none());
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Managed by your organization"),
+        "{shown:?}"
+    );
+    tap(&mut rt, "remote-backend/segment1");
+    assert!(rt.find("opencode-locked").is_some());
+    assert!(rt.find("opencode-server-row").is_none());
+    assert!(rt.find("opencode-refresh").is_none());
+    assert!(rt.find("opencode-remote-base-url").is_none());
+    assert!(rt.find("opencode-remote-refresh").is_none());
+    assert!(rt.find("console-locked").is_none());
+    tap(&mut rt, "remote-backend/segment2");
+    assert!(rt.find("custom-provider-trigger").is_some());
+    assert!(rt.find("custom-base-url").is_none());
+    assert!(rt.find("opencode-locked").is_none());
+}
+
+#[test]
 fn choosing_the_selected_installed_but_unchecked_model_checks_it() {
     use crate::transcription::models::{self, ModelRuntime};
 
@@ -3492,7 +4537,7 @@ fn the_language_menu_opens_on_its_chosen_language() {
     .position(|code| *code == "fr")
     .unwrap();
     let row = element(&rt, &format!("option{french}")).rect;
-    let list = listbox(&rt).rect;
+    let list = open_listbox(&rt).rect;
     assert!(
         row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
         "row {row:?} outside list {list:?}"
@@ -4698,6 +5743,10 @@ fn goldens() {
             "mac-translate-result",
             // Labs › Cancel in any mode: Hold's cancel row (issue 3399).
             "hold-cancel",
+            "mac-picker-console",
+            "mac-picker-console-device",
+            "mac-picker-remote-custom",
+            "mac-picker-remote-opencode-remote",
             "output",
             "modes",
             "modes-picker",

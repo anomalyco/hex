@@ -5,6 +5,8 @@ use super::*;
 
 /// How often an idle engine looks again at Labs › Free memory when idle.
 const IDLE_RECHECK: Duration = Duration::from_secs(30);
+/// How often a pending park checks whether recording has ended.
+const PARK_RECHECK: Duration = Duration::from_millis(100);
 
 /// How long the idle worker waits before its next unload check. Once the
 /// deadline has passed with the model still loaded (something records, or
@@ -23,6 +25,14 @@ impl Worker {
     /// records (a dictation or a meeting); between commands no request runs.
     pub(super) fn wait(&mut self, commands: &Receiver<Command>) -> Option<Command> {
         loop {
+            // A park requested while recording finishes as soon as recording
+            // pauses, before any further idle or model work.
+            if self.park_pending && !recording() {
+                if self.slot.model().is_some() {
+                    self.park();
+                }
+                self.park_pending = false;
+            }
             // Nothing to refresh or unload: only a command can load a model,
             // so sleep until one arrives (or the engine shuts down).
             if self.slot.model().is_none() {
@@ -30,7 +40,12 @@ impl Worker {
             }
             let Some(after) = crate::labs::unload_idle() else {
                 // Settings may turn it on meanwhile.
-                match commands.recv_timeout(IDLE_RECHECK) {
+                let wait = if self.park_pending {
+                    PARK_RECHECK
+                } else {
+                    IDLE_RECHECK
+                };
+                match commands.recv_timeout(wait) {
                     Ok(command) => return Some(command),
                     Err(RecvTimeoutError::Timeout) => {
                         // An idle tick, so a toggle change while nothing
@@ -43,7 +58,13 @@ impl Worker {
                     Err(RecvTimeoutError::Disconnected) => return None,
                 }
             };
-            match commands.recv_timeout(idle_wait(after, self.idle_since.elapsed())) {
+            let wait = idle_wait(after, self.idle_since.elapsed());
+            let wait = if self.park_pending {
+                wait.min(PARK_RECHECK)
+            } else {
+                wait
+            };
+            match commands.recv_timeout(wait) {
                 Ok(command) => return Some(command),
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) => {
@@ -60,11 +81,17 @@ impl Worker {
 
     /// Unloads a loaded GGUF model, freeing its memory, and keeps its
     /// selection to reload. Apple Speech stays: it holds no model of Hex's.
-    fn park(&mut self) {
-        let Some(selection) = self.slot.park() else {
+    pub(super) fn park(&mut self) {
+        let Some(parked) = self.slot.park() else {
             return;
         };
-        tracing::info!(model = ?selection.model, "unloaded the idle speech model");
+        let selection = if let Some(next) = self.parked_selection_override.take() {
+            self.slot = ModelSlot::parked(next.clone());
+            next
+        } else {
+            parked
+        };
+        tracing::info!(model = ?selection.model, "parked the speech model");
         // The device goes with the model: `hex status` must not keep naming it.
         self.publish_slot();
     }

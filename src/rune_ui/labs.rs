@@ -13,6 +13,7 @@ mod header;
 #[cfg(target_os = "macos")]
 mod hud_height;
 mod keys;
+mod live_text;
 mod new_settings;
 #[cfg(hex_capture)]
 pub(super) mod recording;
@@ -38,7 +39,7 @@ use super::icons::{
 };
 use super::sidebar::VOICE_FILTER_ICON;
 use super::{Pane, Ui};
-use crate::desktop::i18n::{tr, tr_fill, tr_named};
+use crate::desktop::i18n::{tr, tr_fill};
 use crate::labs::{Feature, Group};
 use keys::row_key;
 
@@ -47,6 +48,10 @@ pub(super) static LABS_ICON: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M6.25 2.5h3.5M6.75 2.5v4L3.2 12.3a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9.25 6.5v-4M4.8 10h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+#[cfg(test)]
+use live_text::live_text_note_for;
+use live_text::{live_text_note, remote_stream_note};
 
 /// Capture holds screenshots, recording, and Annotate in one pane.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
@@ -695,8 +700,16 @@ fn rows(ui: &Ui) -> Vec<Row> {
         note: live_text_note(ui),
         ..live_text
     });
-    rows.push(row(Feature::FasterLiveText, None));
-    rows.push(row(Feature::StopPhrase, None));
+    let faster = row(Feature::FasterLiveText, None);
+    rows.push(Row {
+        note: remote_stream_note(ui),
+        ..faster
+    });
+    let stop_phrase = row(Feature::StopPhrase, None);
+    rows.push(Row {
+        note: remote_stream_note(ui),
+        ..stop_phrase
+    });
     if caps.os == super::platform::Os::Linux && ui.platform.wayland {
         let live_typing = row(Feature::LiveTyping, Some(&KEYBOARD));
         // An organization's lock and its note already say why the switch is
@@ -788,6 +801,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Dev builds list every shortcut the current settings and desktop have in
     // one read-only pane while New settings window is on.
     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
+    // General's speech model picker offers remote speech sources for
+    // dictation and Annotate screen recordings.
+    rows.push(row(Feature::RemoteDictation, Some(&GLOBE)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -1133,55 +1149,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows
 }
 
-/// The Live text card's line when it can't show words: the selected model's
-/// own catalog flag, or a Linux speech engine explicitly set to the CPU
-/// (which never streams). `None` when nothing known would stop it, and for an
-/// imported model, whose streaming is only known once it loads.
-fn live_text_note(ui: &Ui) -> Option<String> {
-    let cpu_engine = ui.platform.caps.os == super::platform::Os::Linux
-        && ui.settings.transcription_device == crate::app_settings::TranscriptionDevice::Cpu;
-    live_text_note_for(
-        ui.settings.transcription.model,
-        &ui.settings.transcription.language,
-        cpu_engine,
-    )
-}
-
-/// [`live_text_note`] over the model, language, and engine choice, so its
-/// copy is tested without a window.
-fn live_text_note_for(
-    model: crate::transcription::models::TranscriptionModelId,
-    language: &str,
-    cpu_engine: bool,
-) -> Option<String> {
-    use crate::transcription::models::{MODELS, TranscriptionModelId, definition};
-    // An imported model's catalog entry says it can't stream, but its GGUF is
-    // only checked when it loads.
-    if matches!(model, TranscriptionModelId::Custom(_)) {
-        return None;
-    }
-    if definition(model).streams {
-        return cpu_engine
-            .then(|| tr("Live words need the GPU, and Speech engine is set to CPU").to_owned());
-    }
-    let streaming: Vec<&str> = MODELS
-        .iter()
-        .filter(|model| model.streams && model.available() && model.supports_language(language))
-        .map(|model| model.name.as_ref())
-        .collect();
-    match streaming.as_slice() {
-        [first, second, ..] => Some(tr_named(
-            "This speech model doesn't show live words. Pick {first} or {second}.",
-            &[("first", first), ("second", second)],
-        )),
-        [only] => Some(tr_fill(
-            "This speech model doesn't show live words. Pick {}.",
-            only,
-        )),
-        [] => Some(tr("The selected speech model doesn't show live words").to_owned()),
-    }
-}
-
 fn flip(ui: &mut Ui, lab: Lab) {
     let feature = match lab {
         Lab::Feature(feature) => feature,
@@ -1249,6 +1216,13 @@ fn flip(ui: &mut Ui, lab: Lab) {
         // Both the featured card and its normal row toggle through `flip`.
         #[cfg(all(target_os = "macos", hex_capture))]
         Feature::LocalOcr if on => super::screen_recording::request(),
+        // Cancel any in-flight Console login or catalog poll when the lab
+        // turns off, and close any open Console picker menu.
+        Feature::RemoteDictation if !on => {
+            ui.close_modal_if(super::Modal::RemoteDictation);
+            super::picker::remote::close_overlay(ui);
+            super::picker::remote::deactivate(ui);
+        }
         _ => {}
     }
 }
@@ -1591,5 +1565,18 @@ mod tests {
             .expect("a note");
         assert!(note.contains(tr("Speech engine")), "{note:?}");
         assert!(note.to_lowercase().contains("gpu"), "{note:?}");
+    }
+
+    /// Turning off the Remote dictation lab closes its settings dialog.
+    #[test]
+    fn turning_off_remote_dictation_closes_its_settings_dialog() {
+        let mut settings = crate::app_settings::AppSettings::default();
+        settings.labs.remote_dictation = true;
+        let mut ui = Ui::with(settings, super::super::Service::Fixture(Vec::new()));
+        ui.open_modal(super::super::Modal::RemoteDictation);
+        flip(&mut ui, Lab::Feature(Feature::RemoteDictation));
+        assert!(!ui.settings.labs.remote_dictation);
+        assert!(!ui.is_modal(super::super::Modal::RemoteDictation));
+        assert!(ui.open.is_none());
     }
 }

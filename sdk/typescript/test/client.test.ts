@@ -145,6 +145,7 @@ describe("Promise client", () => {
           HEX_FAKE_SERVICE_CAPTURE: "1",
           HEX_FAKE_DISCOVERY_PATH: discoveryPath,
           HEX_FAKE_FINISH_RETRY: "1",
+          HEX_FAKE_DICTATION_BACKEND: "console",
         },
       })
       try {
@@ -153,6 +154,7 @@ describe("Promise client", () => {
         const recording = await hex.dictation.start({ source: "tp7" })
         expect(recording.ownerToken).toMatch(/^hex_capture_/)
         expect(recording.sampleRate).toBe(48_000)
+        expect(recording.backend).toBe("console")
         const levelIterator = recording.levels[Symbol.asyncIterator]()
         const first = await levelIterator.next()
         expect(first).toEqual({ value: { rmsDb: -24.5, peakDb: -8 }, done: false })

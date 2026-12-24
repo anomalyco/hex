@@ -224,9 +224,19 @@ fn prepare_selection(
         ModelPreparationStage::Loading.store(stage);
         crate::transcription::speech_detector::prewarm();
         // macOS warms the model to prove it loads. Windows and Linux load it
-        // once, when the listener restarts with the new selection.
+        // once, when the listener restarts with the new selection. While
+        // remote dictation is active, skip the warm load so the local engine
+        // stays parked and holds no VRAM.
         #[cfg(target_os = "macos")]
-        warm_macos(selection)?;
+        if !crate::app_settings::runtime_enabled() {
+            warm_macos(selection)?;
+            // A remote enable may race the warm load: park again if it does.
+            if crate::app_settings::runtime_enabled()
+                && let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared()
+            {
+                engine.park();
+            }
+        }
         check_canceled()
     })()
     // The chain reaches the controller's warning and the row's reason, so a

@@ -1393,6 +1393,19 @@
       ],
       "summary": "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does.",
       "title": "Import audio from the command line"
+    },
+    {
+      "added": "2026-12-24",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "remote-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add OpenCode Console, a Custom API, local OpenCode, or Remote OpenCode as a speech backend for Dictation and Annotate",
+      "title": "Remote dictation"
     }
   ]
 }

@@ -344,7 +344,7 @@ export const makeClient = (
     })
 
   const startDictation = async (options: DictationStartOptions) => {
-    const { id, ownerToken, sampleRate } = decodeDictationStart(await json(await request("/dictations", {
+    const { id, ownerToken, sampleRate, backend } = decodeDictationStart(await json(await request("/dictations", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(options.partials === true
@@ -378,6 +378,7 @@ export const makeClient = (
       id,
       ownerToken,
       sampleRate,
+      backend,
       levels,
       audio,
       partials,

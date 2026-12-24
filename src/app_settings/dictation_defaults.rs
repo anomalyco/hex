@@ -123,6 +123,21 @@ mod tests {
         settings.transcription.language = "zh".into();
         apply_dictation_defaults(&settings);
         assert!(!crate::app_settings::clean_up_may_run_now());
+
+        // Remote captures skip tagger per capture in stage::stage; local clean_up
+        // settings globals stay unmasked so in-flight local captures still clean up.
+        settings.transcription.language = "en".into();
+        settings.labs.remote_dictation = true;
+        settings.remote_transcription.use_for.dictation = true;
+        apply_dictation_defaults(&settings);
+        assert!(clean_up_what_i_say());
+        assert_eq!(
+            crate::app_settings::clean_up_may_run_now(),
+            clean_up_may_run(&settings)
+        );
+        settings.labs.remote_dictation = false;
+        apply_dictation_defaults(&settings);
+        assert!(clean_up_what_i_say());
     }
 
     /// The cleanup model is prepared for Auto only when the Auto choice's

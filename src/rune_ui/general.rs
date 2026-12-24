@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Placement, Select, SelectAppearance};
+use rune_kit::Placement;
 
 #[cfg(target_os = "macos")]
 use super::controls::icon_button;
@@ -32,6 +32,7 @@ mod model_switch;
 pub(in crate::rune_ui) mod my_languages;
 mod page;
 mod page_v2;
+mod select;
 mod shortcuts;
 
 /// Labs › More dictation shortcuts (macOS): General's extra shortcut rows.
@@ -40,6 +41,7 @@ mod extra_shortcuts;
 
 pub(super) use self::page::{pane, shows_keep_audio};
 pub(super) use self::page_v2::{rows_v2, search_copy, search_group, v2_copy};
+pub(super) use self::select::{quiet_select, quiet_select_sized, quiet_select_width};
 pub(super) use self::shortcuts::shortcut_rows;
 
 // ---------------------------------------------------------------------------
@@ -53,6 +55,16 @@ fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 /// groups.
 fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use super::platform_settings::{SIDES, picked_side, side_binding};
+    let remote_available = crate::app_settings::remote_dictation_available(&ui.settings);
+    let remote_enabled = crate::app_settings::remote_transcription_enabled(&ui.settings);
+    let local_note = |missing: bool| {
+        let used = super::picker::remote::local_usage_summary(ui);
+        if missing {
+            format!("{} · {}", tr("Not installed"), used)
+        } else {
+            used.to_owned()
+        }
+    };
     let model = transcription_models::definition(ui.settings.transcription.model);
     let mut rows = Vec::<CardRow>::new();
     if ui.records_shortcuts() {
@@ -171,11 +183,13 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         _ => None,
     };
     let (description, control) = match (missing_model(ui), checking) {
-        (Some(_), Some(label)) => (Some((label.to_string(), p.muted())), picker_button),
+        (Some(_), Some(label)) if !remote_enabled => {
+            (Some((label.to_string(), p.muted())), picker_button)
+        }
         // Hex can't listen without the selected model: say so, with the
         // download's progress, or Download and Add model file… when none
         // runs, as after Continue without a model (#894).
-        (Some(progress), _) => {
+        (Some(progress), _) if !remote_enabled => {
             let description = match (
                 progress.downloading,
                 super::model_import::download_failure(ui),
@@ -219,6 +233,11 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
             };
             (Some(description), controls.child(picker_button))
         }
+        (Some(_), _) => (Some((local_note(true), p.muted())), picker_button),
+        (None, _) if remote_available => (
+            s::transcription_status(ui, p).or_else(|| Some((local_note(false), p.muted()))),
+            picker_button,
+        ),
         (None, _) => (s::transcription_status(ui, p), picker_button),
     };
 
@@ -233,6 +252,9 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         )
         .into(),
     );
+    if remote_available {
+        rows.push(super::picker::remote::general_row(ui, p).into());
+    }
     rows
 }
 
@@ -1380,49 +1402,6 @@ pub(super) fn pick_select(
         layer,
     )
 }
-
-/// [`pick_select`] for rows made at run time, opened as `menu`. Labels are
-/// owned so a card can build them from its own choices.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn quiet_select(
-    ui: &Ui,
-    p: Paint,
-    menu: Menu,
-    key: String,
-    name: &str,
-    labels: Vec<String>,
-    selected: usize,
-    pick: impl Fn(&mut Ui, usize) + 'static,
-    layer: &mut Vec<El>,
-) -> El {
-    let choices = labels.clone();
-    let pick = std::rc::Rc::new(pick);
-    let current = labels.get(selected).cloned().unwrap_or_default();
-    let open = ui.open == Some(menu);
-    Select::new(key.clone(), &labels)
-        .appearance(SelectAppearance::Inline)
-        .current(labels.get(selected).map(String::as_str))
-        .open(open)
-        .placement(Placement::BottomEnd)
-        .on_close(|ui: &mut Ui| ui.open = None)
-        .on_choose(move |ui: &mut Ui, value: &str, _: &mut rune::Tx| {
-            ui.open = None;
-            if let Some(index) = choices.iter().position(|label| label == value) {
-                pick(ui, index);
-            }
-        })
-        .build(p.k, layer)
-        .on_press(super::controls::revealing_press(
-            open,
-            format!("{key}-content"),
-            Some(format!("option{selected}")),
-            move |ui: &mut Ui| s::toggle_menu(ui, menu),
-        ))
-        .label(name)
-        .a11y_value(current)
-        .mr(-8.0)
-}
-
 /// The inset of an unbound shortcut's "Off" inside its button.
 const OFF_PX: f32 = 8.0;
 

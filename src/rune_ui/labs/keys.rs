@@ -148,5 +148,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::LocalOcr => "lab-local-ocr",
         Feature::KeyboardShortcuts => "lab-keyboard-shortcuts",
         Feature::RefinedNavigation => "lab-refined-navigation",
+        Feature::RemoteDictation => "lab-console-dictation",
     }
 }

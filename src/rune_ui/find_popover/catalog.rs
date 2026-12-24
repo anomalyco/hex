@@ -279,7 +279,13 @@ fn general(ui: &Ui, c: &mut Catalog) {
             .keywords("auto detect spoken languages limit");
     }
     c.add(g, "transcription", None, tr_both("Speech model"))
-        .keywords("model whisper parakeet transcription engine download");
+        .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
+    if crate::app_settings::remote_dictation_available(&ui.settings) {
+        c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
+            .keywords(
+                "remote dictation speech backend console custom api opencode readiness use route annotate screenshot context window image",
+            );
+    }
     c.add(
         g,
         crate::rune_ui::agent_card::Prompt::ALL[0].key(),

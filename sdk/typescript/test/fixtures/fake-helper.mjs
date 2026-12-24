@@ -130,7 +130,16 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
       await new Promise((resolve) => request.on("end", resolve))
       dictations.set(id, { partials: JSON.parse(Buffer.concat(chunks).toString()).partials === true })
       response.writeHead(201, { "content-type": "application/json" })
-      response.end(JSON.stringify({ id, ownerToken, sampleRate: 48_000 }))
+      response.end(JSON.stringify({
+        id,
+        ownerToken,
+        sampleRate: 48_000,
+        // Echoes a pinned backend ("local", "console", "custom", "opencode", "opencode_remote");
+        // absent reproduces a host older than the field.
+        ...(process.env.HEX_FAKE_DICTATION_BACKEND === undefined
+          ? {}
+          : { backend: process.env.HEX_FAKE_DICTATION_BACKEND }),
+      }))
       return
     }
     if (

@@ -29,6 +29,7 @@ impl Drop for RestoreLanguage {
 /// Shows `pane` as a result would, its settings view included.
 fn show(rt: &mut Runtime<Ui>, pane: Pane) {
     rt.update(move |ui, tx| {
+        ui.close_modal();
         ui.select_pane(pane, tx);
         match pane {
             Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),

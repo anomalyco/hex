@@ -1336,6 +1336,7 @@ fn a_managed_lock_saves_a_retired_yearly_stats_choice_as_dictation_stats() {
     );
     assert!(saved["labs"].get("yearly_stats").is_none());
 }
+
 /// Labs › Model switch shortcut saves both selections in one write: the saved
 /// other model becomes the one that runs, and the one that ran becomes the
 /// way back. A reload sees the same pair.

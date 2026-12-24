@@ -410,6 +410,9 @@ impl Feature {
             Self::RefinedNavigation => {
                 "Underline rail in Labs, drill-in Settings, and anchored split dividers (developer builds)"
             }
+            Self::RemoteDictation => {
+                "Add a remote speech backend option in General: OpenCode Console, a Custom API, local OpenCode, or a remote OpenCode server (every OS). Choose separately under remote_transcription.use_for whether Dictation and Annotate use it; Meetings, live streams, and file transcription stay local. Turning the lab off returns Dictation and Annotate to local speech without erasing your saved backend choice or sign-in; turning it back on restores it"
+            }
         }
     }
 }

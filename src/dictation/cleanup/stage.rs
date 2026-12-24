@@ -84,6 +84,28 @@ pub(crate) fn wanted(lab: bool, text: &str, dictation: &Dictation<'_>) -> bool {
         && !text.trim().is_empty()
 }
 
+thread_local! {
+    static CAPTURE_REMOTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct RemotePinScope(bool);
+
+impl Drop for RemotePinScope {
+    fn drop(&mut self) {
+        let _ = CAPTURE_REMOTE.try_with(|pin| pin.set(self.0));
+    }
+}
+
+/// Runs `run` with one capture's remote pin set, restoring the previous flag
+/// on return (including unwinds). Remote-pinned captures skip the local tagger
+/// even if remote dictation later turns off, and local captures still run it
+/// when remote dictation turns on mid-capture.
+pub(crate) fn for_capture<T>(remote: bool, run: impl FnOnce() -> T) -> T {
+    let previous = CAPTURE_REMOTE.with(|pin| pin.replace(remote));
+    let _scope = RemotePinScope(previous);
+    run()
+}
+
 /// The step for one dictation: the words to paste and, when Clean up what I
 /// say ran, the observation History and the live log record.
 pub(crate) fn stage(
@@ -91,6 +113,9 @@ pub(crate) fn stage(
     text: &str,
     dictation: &Dictation<'_>,
 ) -> (String, Option<ProcessingObservation>) {
+    if CAPTURE_REMOTE.with(std::cell::Cell::get) {
+        return (text.to_owned(), None);
+    }
     if !wanted(enabled, text, dictation) {
         return (text.to_owned(), skipped_on_detect(enabled, text, dictation));
     }
@@ -150,6 +175,10 @@ fn skipped_on_detect(
 /// the cleanup model downloads in the background if missing and warms on its
 /// worker thread behind the person talking.
 pub(crate) fn prepare() {
+    #[cfg(not(test))]
+    if crate::app_settings::runtime_enabled() {
+        return;
+    }
     #[cfg(not(test))]
     if crate::app_settings::clean_up_what_i_say() && crate::app_settings::clean_up_may_run_now() {
         super::v2::warm();
@@ -380,6 +409,19 @@ mod tests {
         let (text, observation) = stage(true, "Um, so we go", &dictation("en", &live));
         assert_eq!(text, "So we go");
         assert_eq!(observation.unwrap().fallback, None);
+        super::super::v2::stand_in(None);
+    }
+
+    #[test]
+    fn per_capture_remote_pin_skips_tagged_cleanup_only_for_remote_captures() {
+        let live = AtomicBool::new(false);
+        super::super::v2::stand_in(Some(Ok(&["um", "so"])));
+        let said = "Um, so we go";
+        let remote = for_capture(true, || stage(true, said, &dictation("en", &live)));
+        assert_eq!(remote, (said.to_owned(), None));
+        let local = for_capture(false, || stage(true, said, &dictation("en", &live)));
+        assert_eq!(local.0, "We go");
+        assert_eq!(stage(true, said, &dictation("en", &live)).0, "We go");
         super::super::v2::stand_in(None);
     }
 }

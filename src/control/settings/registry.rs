@@ -313,6 +313,135 @@ pub(super) const KEYS: &[Key] = &[
         "Hex records these as you switch models",
     ),
     key(
+        "remote_transcription.backend",
+        Kind::Choice(&["console", "custom", "opencode", "opencode_remote"]),
+        "The remote speech backend: OpenCode Console (the default), Custom API, local OpenCode, or remote OpenCode (with labs.remote_dictation)",
+    ),
+    key(
+        "remote_transcription.use_for.dictation",
+        Kind::Bool,
+        "Use the selected remote backend for dictation instead of local speech (with labs.remote_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.use_for.annotate",
+        Kind::Bool,
+        "Use the selected remote backend for Annotate screen captures (with labs.remote_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.console.provider_key",
+        Kind::Text,
+        "The Console provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.model_id",
+        Kind::Text,
+        "The Console model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.variant",
+        Kind::Text,
+        "The Console reasoning variant for that model (with labs.remote_dictation); empty means the model's default",
+    ),
+    key(
+        "remote_transcription.console.api",
+        Kind::Choice(&["chat", "transcription"]),
+        "The Console API the selected model uses (with labs.remote_dictation): chat or transcription",
+    ),
+    key(
+        "remote_transcription.custom.protocol",
+        Kind::Choice(&[
+            "openai-chat",
+            "openai-responses",
+            "google-gemini",
+            "openai-transcriptions",
+            "google-transcriptions",
+            "deepgram",
+            "elevenlabs",
+            "assemblyai",
+        ]),
+        "The Custom API protocol used by remote dictation (with labs.remote_dictation)",
+    ),
+    key(
+        "remote_transcription.custom.base_url",
+        Kind::Text,
+        "The Custom API base URL; empty uses the protocol's default endpoint",
+    ),
+    key(
+        "remote_transcription.custom.provider_id",
+        Kind::Text,
+        "The models.dev provider ID for Custom API key lookup and presets; empty or custom uses the manual API key slot",
+    ),
+    key(
+        "remote_transcription.custom.model_id",
+        Kind::Text,
+        "The Custom API model ID sent on the wire; empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.custom.image_input",
+        Kind::Bool,
+        "Whether the Custom API chat model accepts screenshots; on by default, ignored for transcription protocols",
+    ),
+    key(
+        "remote_transcription.custom.variant",
+        Kind::Text,
+        "The Custom API reasoning variant for chat protocols; empty means the model's default",
+    ),
+    key(
+        "remote_transcription.custom.extra_body",
+        Kind::Text,
+        "Optional JSON object merged into the Custom API request body (not accepted by Deepgram)",
+    ),
+    key(
+        "remote_transcription.opencode.provider_key",
+        Kind::Text,
+        "The local OpenCode provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.opencode.model_id",
+        Kind::Text,
+        "The local OpenCode model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.opencode.variant",
+        Kind::Text,
+        "The local OpenCode reasoning variant for that model (with labs.remote_dictation); empty means the model's default",
+    ),
+    key(
+        "remote_transcription.opencode.api",
+        Kind::Choice(&["chat", "transcription"]),
+        "The local OpenCode API the selected model uses (with labs.remote_dictation): chat or transcription",
+    ),
+    key(
+        "remote_transcription.opencode_remote.base_url",
+        Kind::Text,
+        "The remote OpenCode server base URL (http:// or https://) used by remote dictation (with labs.remote_dictation); empty means no server is configured",
+    ),
+    key(
+        "remote_transcription.opencode_remote.provider_key",
+        Kind::Text,
+        "The remote OpenCode provider key selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.opencode_remote.model_id",
+        Kind::Text,
+        "The remote OpenCode model ID selected in the Remote dictation dialog (with labs.remote_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.opencode_remote.variant",
+        Kind::Text,
+        "The remote OpenCode reasoning variant for that model (with labs.remote_dictation); empty means the model's default",
+    ),
+    key(
+        "remote_transcription.opencode_remote.api",
+        Kind::Choice(&["chat", "transcription"]),
+        "The remote OpenCode API the selected model uses (with labs.remote_dictation): chat or transcription",
+    ),
+    key(
+        "remote_transcription.include_screenshot",
+        Kind::Bool,
+        "Allow a screenshot in a remote transcription request (with labs.remote_dictation); off by default",
+    ),
+    key(
         "vocabulary_boost",
         Kind::Choice(&["off", "light", "normal", "strong"]),
         "How readily transcription swaps heard words for a vocabulary term",
@@ -418,6 +547,12 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Json,
         "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
          of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
+        "labs.remote_dictation",
+        Kind::Bool,
+        "Labs: OpenCode Console, Custom API, local OpenCode, and Remote OpenCode as speech sources \
+         for dictation and annotated screen recordings; adds the Remote dictation row in General",
     ),
     key(
         "labs.vocabulary_menu",
