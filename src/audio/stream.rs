@@ -572,9 +572,17 @@ fn report_stream_error(sender: &SyncSender<StreamError>, error: cpal::Error) {
         // the audio owner writes the burst. Real sample gaps still surface as
         // capture discontinuities.
         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied => overloads::record(),
+        // A dead ALSA stream can call back thousands of times before the
+        // audio owner closes it (#4449). The one-slot channel already folds
+        // those into one failure, so the log follows it: a failure the slot
+        // turns away is a repeat the owner is already handling.
         _ => {
-            tracing::error!(%error, "microphone stream failed");
-            let _ = sender.try_send(StreamError::Failed(error.to_string()));
+            if sender
+                .try_send(StreamError::Failed(error.to_string()))
+                .is_ok()
+            {
+                tracing::error!(%error, "microphone stream failed");
+            }
         }
     }
 }
@@ -656,6 +664,18 @@ mod tests {
             errors.try_recv().unwrap(),
             StreamError::Failed("Device sample rate changed".into())
         );
+    }
+
+    #[test]
+    fn repeated_stream_failures_reach_the_audio_owner_once() {
+        let (sender, errors) = mpsc::sync_channel(1);
+
+        for _ in 0..1_000 {
+            report_stream_error(&sender, cpal::ErrorKind::DeviceNotAvailable.into());
+        }
+
+        assert!(errors.try_recv().is_ok());
+        assert!(errors.try_recv().is_err());
     }
 
     #[test]
