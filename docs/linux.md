@@ -468,6 +468,9 @@ A microphone saved earlier under an ALSA name stays chosen and opens as before.
 While a picked microphone won't open (or Hex's stream can't be moved to it),
 System default records and Hex keeps trying the picked one every few seconds,
 warning once rather than on every try.
+The same holds when no microphone is there at all: System default is retried
+every few seconds, and the formats it refuses are warned about once, then
+logged at debug while each try fails the same way.
 This needs ALSA's default device to go through the sound server
 (`pipewire-alsa`, or PulseAudio's ALSA plugin). Without it, ALSA's default is a
 sound card (the first one, unless ALSA's configuration names another), so
