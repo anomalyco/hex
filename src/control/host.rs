@@ -646,9 +646,14 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
             use_for: selected.use_for,
         }
     });
+    // A missing or reopening microphone reads "No microphone", as on macOS.
+    let mut microphone_unavailable = false;
     let capture = if state.listener.running {
         match host.capture() {
-            Ok(snapshot) => CaptureReport::from(snapshot),
+            Ok(snapshot) => {
+                microphone_unavailable = snapshot.microphone_unavailable;
+                CaptureReport::from(snapshot)
+            }
             Err(_) => CaptureReport {
                 state: CaptureState::Unknown,
                 ..Default::default()
@@ -672,6 +677,7 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
                 .as_ref()
                 .or(state.listener.warning.as_ref())
             {
+                _ if microphone_unavailable => "No microphone".into(),
                 Some(warning) => format!("{} ({warning})", state.listener.status),
                 None => state.listener.status.to_string(),
             },
@@ -741,6 +747,7 @@ mod tests {
         service: bool,
         pending_jobs: usize,
         unresponsive: bool,
+        microphone_unavailable: bool,
         quits: Mutex<Vec<bool>>,
         dictations: Mutex<Vec<CaptureAction>>,
         chosen: Mutex<Vec<TranscriptionSelection>>,
@@ -786,7 +793,7 @@ mod tests {
                         .then_some(super::super::CaptureKind::Dictation)
                 },
                 pending_jobs: self.pending_jobs,
-                ..Default::default()
+                microphone_unavailable: self.microphone_unavailable,
             })
         }
         fn dictation(
@@ -1086,6 +1093,22 @@ mod tests {
             panic!("expected status");
         };
         assert_eq!(status.model.backend, host.backend);
+    }
+
+    #[test]
+    fn status_says_no_microphone_while_none_is_open() {
+        let status = |microphone_unavailable| {
+            let host = FakeHost {
+                microphone_unavailable,
+                ..Default::default()
+            };
+            let ControlReply::Status(status) = ask(&host, ControlCommand::Status) else {
+                panic!("expected status");
+            };
+            status.listener.status
+        };
+        assert_eq!(status(true), "No microphone");
+        assert_eq!(status(false), "Enabled");
     }
 
     #[test]
