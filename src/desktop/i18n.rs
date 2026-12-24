@@ -44,6 +44,7 @@ mod labs;
 mod last_session;
 mod local_ocr;
 mod meet_app;
+mod meet_calendar_account;
 mod meeting_audio_source;
 mod meeting_events;
 mod meeting_exclude_dictation;
@@ -441,6 +442,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         sound_server::TRANSLATIONS,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
+        meet_calendar_account::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
         recording_hud::TRANSLATIONS,

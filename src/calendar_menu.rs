@@ -257,6 +257,7 @@ mod tests {
             end_ms: (start_minute + minutes) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            account: None,
         }
     }
 
