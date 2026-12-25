@@ -162,12 +162,6 @@ fn language_of(language: &str) -> Option<&'static Language> {
         .find(|checked| primary.eq_ignore_ascii_case(checked.code))
 }
 
-/// Whether a dictation in `language` gets the pass: only languages whose
-/// words were checked against the list.
-pub(crate) fn applies_to(language: &str) -> bool {
-    language_of(language).is_some()
-}
-
 /// `text` with tech terms written the standard way when the Lab is
 /// `enabled` and the dictation's language was checked; saved vocabulary
 /// `terms` join from spoken letters too and win over the list.

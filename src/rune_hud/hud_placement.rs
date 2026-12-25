@@ -81,13 +81,12 @@ pub struct Notch {
 impl Screen {
     pub fn notch(&self) -> Option<Notch> {
         let width = self.frame.width - self.aux_left - self.aux_right;
-        (self.safe_top > 0.0 && self.aux_left > 0.0 && self.aux_right > 0.0 && width > 0.0).then(
-            || Notch {
+        (self.safe_top > 0.0 && self.aux_left > 0.0 && self.aux_right > 0.0 && width > 0.0)
+            .then_some(Notch {
                 x: self.frame.x + self.aux_left + width / 2.0,
                 width,
                 height: self.safe_top,
-            },
-        )
+            })
     }
 
     /// This screen with a notch the menu bar's height in the middle, unless
