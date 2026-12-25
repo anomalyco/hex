@@ -18,6 +18,7 @@ mod airpods_stereo;
 mod backup_microphone;
 mod bluetooth_warm;
 mod calls;
+mod capture_intro;
 mod capture_unification;
 mod chinese_output;
 mod classic_indicator;
@@ -404,6 +405,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         recording_editor::TRANSLATIONS,
         screenshots::TRANSLATIONS,
         stills::TRANSLATIONS,
+        capture_intro::TRANSLATIONS,
         capture_unification::TRANSLATIONS,
         unified_capture::TRANSLATIONS,
         routing::TRANSLATIONS,
@@ -926,6 +928,8 @@ mod tests {
         include_str!("../rune_ui/capture/after_capture.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture/annotate.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture/intro.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/mod.rs"),
         #[cfg(hex_capture)]

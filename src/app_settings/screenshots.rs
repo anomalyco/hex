@@ -149,6 +149,10 @@ pub struct ScreenshotSettings {
     /// dismissed (off until it has been shown).
     #[serde(default)]
     pub dismiss_hint_shown: bool,
+    /// Whether the Capture intro screen has been dismissed; set after clicking
+    /// Open Capture settings or taking a first capture.
+    #[serde(default)]
+    pub intro_seen: bool,
     /// Where a still screenshot opens automatically (none by default).
     pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
@@ -279,6 +283,7 @@ impl ScreenshotSettings {
             auto_close: true,
             confirm_delete: false,
             dismiss_hint_shown: false,
+            intro_seen: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
@@ -692,7 +697,20 @@ impl ScreenshotSettings {
     }
 }
 
+/// Users who already had Capture (or the retired Screenshots / Screen
+/// recording labs) enabled skip the one-time Capture intro on upgrade.
+pub(super) const CAPTURE_INTRO_SEEN_MIGRATION: &str = "capture-intro-seen";
+
 impl AppSettings {
+    /// Users who already had Capture (or the retired Screenshots / Screen
+    /// recording labs) enabled skip the one-time Capture intro on upgrade.
+    pub(super) fn migrate_capture_intro(&mut self) {
+        if !self.has_migration(CAPTURE_INTRO_SEEN_MIGRATION) {
+            self.screenshots.intro_seen |= self.labs.capture;
+            self.migrations.push(CAPTURE_INTRO_SEEN_MIGRATION.into());
+        }
+    }
+
     /// Apply the new still defaults once, keeping later choices on reload.
     pub(super) fn migrate_screenshot_defaults(&mut self) {
         // Earlier builds wrote false even when Freeze screen was never touched.
@@ -834,6 +852,43 @@ pub fn screenshot_settings() -> ScreenshotSettings {
 /// an explicit Save off choice and ignore options their backend lacks.
 fn effective_screenshot_settings(settings: ScreenshotSettings) -> ScreenshotSettings {
     settings.restore_unsupported_recording_defaults()
+}
+
+static INTRO_SEEN_KNOWN: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` once while `screenshots.intro_seen` is `false`, claiming
+/// the write so callers can persist on a background thread without locking
+/// on every subsequent capture. Always returns `false` in tests.
+#[cfg_attr(any(test, not(hex_capture)), allow(dead_code))]
+pub fn try_claim_capture_intro_seen() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    !INTRO_SEEN_KNOWN.swap(true, Ordering::AcqRel)
+}
+
+/// Marks the Capture intro as seen and saves it, for the Windows and Linux
+/// delivery threads.
+#[cfg_attr(any(test, target_os = "macos", not(hex_capture)), allow(dead_code))]
+pub fn mark_capture_intro_seen() {
+    if !try_claim_capture_intro_seen() {
+        return;
+    }
+    match AppSettings::load() {
+        Ok(mut settings) => {
+            if settings.screenshots.intro_seen {
+                return;
+            }
+            let base = settings.clone();
+            settings.screenshots.intro_seen = true;
+            if let Err(error) = base.update(&settings) {
+                tracing::warn!(%error, "could not save the Capture intro state");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not load settings to save the Capture intro state")
+        }
+    }
 }
 
 /// A change to the screenshot settings made before it's saved.
@@ -998,6 +1053,7 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .unwrap_or_else(|error| error.into_inner()) = text_hotkey
         .map(|binding| binding.keycaps().join(separator))
         .filter(|label| !label.is_empty());
+    INTRO_SEEN_KNOWN.store(settings.screenshots.intro_seen, Ordering::Release);
     apply_workflow_screenshots(settings);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -1966,6 +2022,7 @@ mod tests {
         let defaults = ScreenshotSettings::default();
         assert_eq!(defaults.stack_order, ScreenshotStackOrder::NewestFirst);
         assert!(!defaults.dismiss_hint_shown);
+        assert!(!defaults.intro_seen);
         assert_eq!(
             ScreenshotStackOrder::ALL,
             [
@@ -2008,16 +2065,20 @@ mod tests {
                 }
             );
         }
-        let saved: ScreenshotSettings =
-            serde_json::from_str(r#"{"stack_order":"oldest_first","dismiss_hint_shown":true}"#)
-                .unwrap();
+        let saved: ScreenshotSettings = serde_json::from_str(
+            r#"{"stack_order":"oldest_first","dismiss_hint_shown":true,"intro_seen":true}"#,
+        )
+        .unwrap();
         assert_eq!(saved.stack_order, ScreenshotStackOrder::OldestFirst);
         assert!(saved.dismiss_hint_shown);
+        assert!(saved.intro_seen);
         let legacy: ScreenshotSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.stack_order, ScreenshotStackOrder::NewestFirst);
         assert!(!legacy.dismiss_hint_shown);
+        assert!(!legacy.intro_seen);
         let effective = effective_screenshot_settings(saved);
         assert_eq!(effective.stack_order, ScreenshotStackOrder::OldestFirst);
         assert!(effective.dismiss_hint_shown);
+        assert!(effective.intro_seen);
     }
 }

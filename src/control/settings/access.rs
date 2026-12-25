@@ -73,6 +73,7 @@ fn recording_screenshot_key(name: &str) -> bool {
                 | "screenshots.quality"
                 | "screenshots.show_clicks"
                 | "screenshots.show_shortcuts"
+                | "screenshots.intro_seen"
         )
 }
 
@@ -430,6 +431,7 @@ mod tests {
                     "screenshots.record_hotkey",
                     "screenshots.folder",
                     "screenshots.record_microphone",
+                    "screenshots.intro_seen",
                 ] {
                     let key = keys().find(|key| key.key == name).expect(name);
                     let error = check_write(key, &env).err();

@@ -39,7 +39,18 @@ pub(super) fn request() {
 /// Restart Hex, and Allowed draws nothing. The switch stays on either way; a
 /// capture without the grant is skipped instead of attaching something else.
 pub(super) fn row(ui: &Ui, p: Paint, key: &str) -> Option<El> {
-    let kind = PermissionKind::ScreenRecording;
+    row_with_kind(ui, p, key, ButtonKind::Secondary)
+}
+
+/// Like [`row`], styled with `kind` for the primary action (`Allow` or
+/// `Restart Hex`).
+pub(in crate::rune_ui) fn row_with_kind(
+    ui: &Ui,
+    p: Paint,
+    key: &str,
+    kind: ButtonKind,
+) -> Option<El> {
+    let permission = PermissionKind::ScreenRecording;
     let (description, control, action) = match crate::capture_host::screen_access_watched() {
         ScreenAccess::Allowed => return None,
         ScreenAccess::NeedsRestart => (
@@ -48,18 +59,18 @@ pub(super) fn row(ui: &Ui, p: Paint, key: &str) -> Option<El> {
             PermissionAction::Restart,
         ),
         ScreenAccess::Off => {
-            let stale = ui.platform.stale(kind);
+            let stale = ui.platform.stale(permission);
             (
                 if stale {
                     tr("An older Hex entry can keep this off")
                 } else {
                     tr("Hex can't see your screen yet")
                 },
-                ui.platform.control_for(kind, false),
+                ui.platform.control_for(permission, false),
                 if stale {
-                    PermissionAction::ResetAndPrompt(kind)
+                    PermissionAction::ResetAndPrompt(permission)
                 } else {
-                    PermissionAction::ShowGuide(kind)
+                    PermissionAction::ShowGuide(permission)
                 },
             )
         }
@@ -73,7 +84,7 @@ pub(super) fn row(ui: &Ui, p: Paint, key: &str) -> Option<El> {
             p,
             &format!("{key}-allow"),
             control,
-            ButtonKind::Secondary,
+            kind,
             move |ui: &mut Ui| ui.ask(PlatformRequest::Permission(action)),
         ),
     ))

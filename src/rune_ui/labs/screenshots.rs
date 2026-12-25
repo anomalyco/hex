@@ -5,7 +5,7 @@ mod actions;
 mod audio;
 mod history;
 mod stills;
-mod system;
+pub(in crate::rune_ui) mod system;
 
 pub(in crate::rune_ui) use super::recording::apply_chosen_folder;
 use super::recording::folder_controls;
@@ -53,6 +53,7 @@ pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     *ui = crate::rune_ui::mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
     ui.settings.labs.capture = true;
+    ui.settings.screenshots.intro_seen = true;
     ui.settings.labs.new_settings_window = true;
     ui.pane = Pane::Capture;
 }
@@ -390,7 +391,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     changed
 }
 
-fn open_keyboard_settings() {
+pub(in crate::rune_ui) fn open_keyboard_settings() {
     crate::screenshots::system_shortcut::open_settings();
 }
 
@@ -401,6 +402,7 @@ fn screenshots_pane_runtime() -> rune::Runtime<Ui> {
     let mut ui = mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
     ui.settings.labs.capture = true;
+    ui.settings.screenshots.intro_seen = true;
     ui.pane = Pane::Capture;
     let fonts =
         rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);

@@ -228,6 +228,7 @@ define_features! {
         "screenshots.auto_close",
         "screenshots.confirm_delete",
         "screenshots.dismiss_hint_shown",
+        "screenshots.intro_seen",
         "screenshots.destination",
         "screenshots.show_clicks",
         "screenshots.show_shortcuts",

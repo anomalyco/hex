@@ -2,6 +2,7 @@
 
 mod after_capture;
 mod annotate;
+pub(in crate::rune_ui) mod intro;
 mod recording;
 #[cfg(all(target_os = "macos", hex_capture))]
 mod screenshots;
@@ -36,6 +37,39 @@ pub(in crate::rune_ui) struct Folds {
     #[cfg_attr(not(all(target_os = "macos", hex_capture)), allow(dead_code))]
     pub(in crate::rune_ui) picker_window: bool,
     pub(in crate::rune_ui) how_it_works: bool,
+    pub(in crate::rune_ui) intro_reopened: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(in crate::rune_ui) intro_mac_shortcuts: bool,
+}
+
+/// Whether the Capture pane shows its intro screen instead of settings.
+pub(in crate::rune_ui) fn intro_shown(ui: &Ui) -> bool {
+    ui.settings.capture_lab_on()
+        && (!ui.settings.screenshots.intro_seen || ui.capture_folds.intro_reopened)
+}
+
+/// Closes the Capture intro screen and marks it seen when first dismissed.
+pub(in crate::rune_ui) fn dismiss_intro(ui: &mut Ui) {
+    ui.capture_folds.intro_reopened = false;
+    ui.capture_folds.intro_mac_shortcuts = false;
+    if !ui.settings.screenshots.intro_seen {
+        ui.update(|s| s.screenshots.intro_seen = true);
+    }
+}
+
+/// Trailing header action for Capture settings while the intro is closed.
+pub(in crate::rune_ui) fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
+    if intro_shown(ui) || !ui.settings.capture_lab_on() {
+        return Vec::new();
+    }
+    let label = tr("Show intro");
+    vec![controls::quiet_button(
+        p,
+        "capture-show-intro",
+        label,
+        label,
+        |ui| ui.capture_folds.intro_reopened = true,
+    )]
 }
 
 /// Whether the Annotate pane shows its setup screen instead of settings.
@@ -66,6 +100,9 @@ pub(in crate::rune_ui) fn lab_body(p: Paint) -> El {
 /// The Capture pane: shortcuts, screenshots, screen recording, and what
 /// happens after capture.
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, _layer: &mut Vec<El>) -> El {
+    if intro_shown(ui) {
+        return intro::view(ui, p);
+    }
     let mut content = page(p, "content");
     #[cfg(all(target_os = "macos", hex_capture))]
     if ui.settings.screen_recording_on()
@@ -98,7 +135,13 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     let chosen = scrawl::folder::poll(ui);
     #[cfg(target_os = "macos")]
     let chosen = false;
-    ui.captures.poll() | chosen | super::labs::recording::poll(ui)
+    let mut changed = ui.captures.poll() | chosen | super::labs::recording::poll(ui);
+    if crate::app_settings::screenshot_settings().intro_seen && !ui.settings.screenshots.intro_seen
+    {
+        ui.settings.screenshots.intro_seen = true;
+        changed = true;
+    }
+    changed
 }
 
 /// Expands the fold containing `key` when navigating from settings search.

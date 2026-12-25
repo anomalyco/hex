@@ -21,6 +21,7 @@ pub(crate) use sources::{
 };
 
 use super::after_capture::{self, MoviePlan, MovieWrite};
+use super::mark_intro_seen;
 use super::save;
 use crate::capture_host::{ClipHandoff, ClipPresented, staging};
 use crate::rune_ui::screenshot_thumbnail::editor::clip;
@@ -318,6 +319,7 @@ fn show(
     if report.all_failed() {
         anyhow::bail!("recording was not delivered ({})", report.failed_actions());
     }
+    mark_intro_seen();
     for failure in &report.failures {
         tracing::warn!(
             artifact = %report.artifact_id,

@@ -15,6 +15,7 @@ pub(super) fn scene(ui: &mut Ui) {
         ui.captures = captures::CapturesPane::fixture();
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.capture.enabled = true;
         crate::labs::apply(&ui.settings.labs);
     }

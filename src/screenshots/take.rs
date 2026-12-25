@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::FrozenDisplay;
 #[cfg(test)]
 use super::save;
-use super::{OVERLAYS, PICKER_WINDOW, after_capture};
+use super::{OVERLAYS, PICKER_WINDOW, after_capture, mark_intro_seen};
 use crate::capture_host::CaptureTarget;
 
 fn ms(start: Instant) -> f64 {
@@ -143,6 +143,7 @@ fn deliver(
         dismiss_flash_on_err();
         anyhow::bail!("screenshot was not delivered ({})", report.failed_actions());
     }
+    mark_intro_seen();
     if flashed && !report.succeeded(after_capture::DeliveryAction::QuickAccess) {
         dismiss_flash_on_err();
     }

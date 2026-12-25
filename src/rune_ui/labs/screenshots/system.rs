@@ -114,7 +114,15 @@ fn confirm_with(
     }
 }
 
-pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
+pub(in crate::rune_ui) fn has_backup(ui: &Ui) -> bool {
+    ui.screenshot_folder.system.backup == Some(true)
+}
+
+pub(in crate::rune_ui) fn is_confirming(ui: &Ui) -> bool {
+    ui.screenshot_folder.system.confirming.is_some()
+}
+
+pub(in crate::rune_ui) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
     let state = &ui.screenshot_folder.system;
     let action = if state.backup == Some(true) {
         Action::Restore
