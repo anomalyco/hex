@@ -275,9 +275,15 @@ mod tests {
             entry(&rows, "Send and remember this site").keys,
             keys::parts(&["Shift", "Enter"])
         );
+        // Windows' keyboard hook hands the finished capsule the shortcut too
+        // (Labs › Shortcut pastes a capture); arrow keys stay macOS's.
+        assert_eq!(
+            entry(&rows, "Paste when the capsule shows Paste").gesture,
+            "Tap again"
+        );
         assert!(
             rows.iter()
-                .all(|entry| entry.action != "Paste when the capsule shows Paste")
+                .all(|entry| entry.action != "Choose directly from suggestions")
         );
 
         // Turning Annotate off removes both contexts.

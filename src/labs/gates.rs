@@ -173,7 +173,7 @@ pub fn copy_capture_zip() -> bool {
 
 /// Labs › Shortcut pastes a capture: pressing the Annotate shortcut while a
 /// finished capsule shows Paste (and no list is open) pastes, as clicking
-/// Paste does (macOS; read on every poll of the capsule).
+/// Paste does (macOS and Windows; read on every poll of the capsule).
 #[cfg_attr(not(hex_capture), allow(dead_code))]
 pub fn annotate_shortcut_pastes() -> bool {
     feature_on(Feature::AnnotateShortcutPastes)

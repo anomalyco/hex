@@ -1103,6 +1103,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Windows {
         rows.push(row(Feature::TerminalPaste, Some(&TERMINAL)));
         rows.push(row(Feature::OpenCodeInWsl, Some(&TERMINAL)));
+        // Windows's keyboard hook hands a finished capsule the capture
+        // shortcut, as macOS's session tap does.
+        #[cfg(hex_capture)]
+        if ui.platform.scrawl.is_some() {
+            rows.push(row(Feature::AnnotateShortcutPastes, Some(&KEYBOARD)));
+        }
         // Windows's keyboard hook holds a modifier-only shortcut through a
         // joining key.
         rows.push(row(Feature::HoldThroughKeys, Some(&KEYBOARD)));
