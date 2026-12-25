@@ -14,12 +14,14 @@ pkgdesc='Hex voice dictation app by Anomaly: hold a key, speak, and it types (Li
 arch=('x86_64' 'aarch64')
 url='https://github.com/anomalyco/hex'
 license=('MIT')
-# Linked: alsa-lib, gcc-libs, glibc, vulkan-icd-loader. Loaded at
-# runtime: the X11/Wayland/xkbcommon client libraries and OpenBLAS.
+# Linked: alsa-lib, glibc, libgcc (libgcc_s), libstdc++, vulkan-icd-loader
+# (Arch split gcc-libs into libgcc, libstdc++, and others, and drops it with
+# the next gcc release). Loaded at runtime: the X11/Wayland/xkbcommon client
+# libraries and OpenBLAS.
 depends=(
-  'alsa-lib' 'curl' 'gcc-libs' 'glibc' 'libx11' 'libxcb' 'libxcursor'
-  'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'openblas' 'vulkan-icd-loader'
-  'wayland'
+  'alsa-lib' 'curl' 'glibc' 'libgcc' 'libstdc++' 'libx11' 'libxcb'
+  'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'openblas'
+  'vulkan-icd-loader' 'wayland'
 )
 optdepends=(
   'wl-clipboard: paste on Wayland'
