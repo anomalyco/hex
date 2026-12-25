@@ -175,6 +175,7 @@ Settings' picker offers more, among others:
 - Qwen3-ASR 0.6B: Chinese and 29 more, and it reads your vocabulary
 - Nemotron 3.5 ASR: writes while you talk, in 27 languages
 - Granite Speech 5.0: IBM's model, seven languages, with punctuation
+- KoASR Nano 450M: Cohere 2.0 Nano, tuned for Korean mixed with English
 - one-language models: ivrit.ai Whisper for Hebrew, GigaAM v3 for Russian,
   NB-Whisper for Norwegian, KB-Whisper for Swedish, QwenCleo-ASR for Egyptian
   Arabic

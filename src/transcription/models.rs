@@ -43,6 +43,7 @@ pub enum TranscriptionModelId {
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
+    KoAsrNano450M,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -84,6 +85,7 @@ impl TranscriptionModelId {
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
+            Self::KoAsrNano450M => "koasr_nano_450m",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -127,6 +129,7 @@ impl FromStr for TranscriptionModelId {
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
+            "koasr_nano_450m" => Ok(Self::KoAsrNano450M),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -255,8 +258,9 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, KoAsrNano450M,
+        NbWhisperMedium, ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B,
+        WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -266,8 +270,14 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
-        "yue" | "ko" => &[
+        "yue" => &[
             (Qwen3Asr06B, Recommended),
+            (WhisperLargeV3Turbo, Vocabulary),
+        ],
+        // FLEURS Korean test: 4.33% CER, the KoASR card's own figure; Hex
+        // has not measured it or Qwen3-ASR in Korean (#4463).
+        "ko" => &[
+            (KoAsrNano450M, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         // FLEURS Japanese test: Granite Speech 5.0 tied Whisper turbo
@@ -1187,6 +1197,39 @@ mod tests {
     }
 
     #[test]
+    fn korean_recommends_koasr_nano_with_its_hint() {
+        use Recommendation::{Recommended, Vocabulary};
+        use TranscriptionModelId::{KoAsrNano450M, WhisperLargeV3Turbo};
+        let korean: Vec<_> = choices_for_runtime("ko")
+            .into_iter()
+            .map(|choice| (choice.model.id, choice.recommendation))
+            .collect();
+        assert_eq!(
+            korean,
+            [
+                (KoAsrNano450M, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
+        let koasr = definition(KoAsrNano450M);
+        assert_eq!(
+            koasr.language_choices(),
+            [AUTO_LANGUAGE, "en", "zh", "ja", "ko", "fr", "de"]
+        );
+        assert_eq!(koasr.runtime_language_hint("ko"), Some("ko"));
+        assert_eq!(koasr.runtime_language_hint(AUTO_LANGUAGE), None);
+        assert_eq!(koasr.auto_languages(), AutoLanguages::Pick);
+        // Its own name in the models folder, beside stock Nano's file.
+        let nano = definition(TranscriptionModelId::CohereTranscribe2Nano);
+        let (ModelRuntime::Gguf(koasr), ModelRuntime::Gguf(nano)) = (&koasr.runtime, &nano.runtime)
+        else {
+            unreachable!("both are GGUF models")
+        };
+        assert_eq!(koasr.architecture, nano.architecture);
+        assert_ne!(koasr.local_name(), nano.local_name());
+    }
+
+    #[test]
     fn an_import_offers_every_language_it_declares_by_name() {
         let import = ModelDefinition {
             languages: Cow::Borrowed(&["en", "nn", "no"]),
@@ -1529,6 +1572,7 @@ mod tests {
                 TranscriptionModelId::CohereTranscribe2Nano,
                 "cohere_transcribe_2_nano",
             ),
+            (TranscriptionModelId::KoAsrNano450M, "koasr_nano_450m"),
             (
                 TranscriptionModelId::UnderdogBark3Pro,
                 "underdog_bark_3_pro",
@@ -1677,15 +1721,13 @@ mod tests {
             routing(AUTO_LANGUAGE),
             [(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)]
         );
-        for language in ["yue", "ko"] {
-            assert_eq!(
-                routing(language),
-                [
-                    (Qwen3Asr06B, Recommended),
-                    (WhisperLargeV3Turbo, Vocabulary)
-                ]
-            );
-        }
+        assert_eq!(
+            routing("yue"),
+            [
+                (Qwen3Asr06B, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
         assert_eq!(
             routing("vi"),
             [

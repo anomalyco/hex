@@ -19,6 +19,7 @@ export const MODEL_IDS = [
   "nb_whisper_medium",
   "kb_whisper_medium",
   "granite_speech_5",
+  "koasr_nano_450m",
   "apple_speech",
 ] as const
 

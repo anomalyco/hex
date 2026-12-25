@@ -134,6 +134,7 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Say \"my clipboard\" while dictating and Hex pastes what you copied there, in quotes", "Di' \"my clipboard\" durante la dettatura e Hex incolla lì ciò che hai copiato, tra virgolette"),
     ("Cohere 2.0 in 14 languages, with auto-detect and word timing", "Cohere 2.0 in 14 lingue, con rilevamento automatico e tempi per parola"),
     ("Smaller, faster Cohere 2.0 in 14 languages", "Cohere 2.0 più piccolo e veloce in 14 lingue"),
+    ("Cohere 2.0 Nano, tuned for Korean mixed with English", "Cohere 2.0 Nano, ottimizzato per il coreano misto all'inglese"),
     ("Compositor shortcuts", "Scorciatoie del compositor"),
     ("On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit", "Sui desktop Wayland che lo supportano, come Hyprland, il desktop associa esattamente i tasti che registri, senza modificare la configurazione"),
     ("Press again to discard this dictation", "Premi di nuovo per scartare questa dettatura"),
