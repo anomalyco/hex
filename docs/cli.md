@@ -1063,7 +1063,7 @@ support this lab.
     but leaves Custom API and local speech available; `DisableLabs` closes the
     whole Lab and returns all routing to local; `DisableAnnotate` keeps Remote
     Dictation available for dictation and turns the remote Annotate route off.
-- Annotate exposes `capture.*` keys:
+- Annotate (`capture.enabled`, on by default) exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),
   `capture.transcriber`, `capture.folder`, `capture.media_days`,
@@ -1075,14 +1075,18 @@ support this lab.
   recordings, Hex's captures included, show its overlays). Capture shortcuts
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
-- Screenshots exposes `screenshots.*` keys (stills on macOS; the grouped
-  options and new still behavior are dev-build features). In macOS dev
-  builds the defaults use `control+option+command` plus a number:
-  1 for `screenshots.hotkey` (Open capture toolbar), 2 for
-  `screenshots.area_hotkey`, 3 for `screenshots.text_hotkey` (OCR),
-  4 for `screenshots.window_hotkey`, 5 for `screenshots.screen_hotkey`,
-  and 6 for `screenshots.history_hotkey`. In stable builds
-  `screenshots.hotkey` defaults to `command+shift+4`.
+- Capture (Labs › Capture, `labs.capture`, off by default) turns on
+  screenshots, OCR text copy, and screen recording with the unified capture
+  bar and 30-second auto-close cards on macOS, and screen recording on
+  Windows and Linux capture builds. Screenshots exposes `screenshots.*` keys
+  (stills on macOS; screen recording on macOS, Windows and Linux). On macOS
+  the defaults use `control+option+command` plus a number: 1 for
+  `screenshots.hotkey` (Open capture toolbar), 2 for
+  `screenshots.area_hotkey`, 3 for `screenshots.text_hotkey` (OCR), 4 for
+  `screenshots.window_hotkey`, 5 for `screenshots.screen_hotkey`, 6 for
+  `screenshots.history_hotkey`, and 7 for `screenshots.record_hotkey`. Off
+  macOS `screenshots.hotkey` defaults to `control+shift+4` and
+  `screenshots.text_hotkey` to `control+shift+2`.
   Other settings include `screenshots.folder`, `screenshots.format` (`png` or
   `jpeg`), `screenshots.jpeg_quality`, `screenshots.freeze_screen`,
   `screenshots.timer_seconds` (0, 2, 3, 5, or 10),
@@ -1105,13 +1109,10 @@ support this lab.
   stills only and never deletes saved exports. `screenshots.copy_only` (off
   by default) copies a still as image bytes only without a file,
   quick-access card, or history.
-- Labs › Screen recording (`labs.screen_recording`, macOS, Windows and Linux,
-  off by default; `hex labs on screen-recording`) is independent of
-  `labs.screenshots` and `capture.enabled`. Its shortcut is
-  `screenshots.record_hotkey`: `control+option+command+7` by default in
-  macOS dev builds, `command+shift+5` in stable macOS builds, unbound
-  by default on Windows and Linux, and `none` clears it. Start and stop
-  from the Lab card or that shortcut. Recordings save to
+- Screen recording (with Capture on; `screenshots.record_hotkey`, macOS,
+  Windows and Linux) is independent of `capture.enabled`. Its shortcut is
+  `control+option+command+7` by default on macOS, unbound by default on
+  Windows and Linux, and `none` clears it. Recordings save to
   `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and
   Linux). `screenshots.record_microphone` is `none` (None) or `default`
   (Same as dictation), plus an input device's name on macOS.
@@ -1122,17 +1123,15 @@ support this lab.
   `screenshots.record_camera_frame` chooses the camera overlay's shape:
   `circle` (default), `square`, or `portrait`. Values are trimmed and
   bounded, and `record_camera` refuses on/off words (`none`, `on`, `off`,
-  `true`, `false`) and control characters. Both keys work in stable and dev
-  builds.
-- On macOS with Screenshots and Screen recording enabled,
-  `screenshots.show_clicks` and `screenshots.show_shortcuts` control whether
-  the recording controls show the click and keyboard shortcut tiles. Both
-  default to `true`. Each effect starts off for every recording. Hiding a
-  tile turns its effect off; showing it again leaves the effect off.
-  The **Recording effects** switches apply to the current take. Turning an
-  effect off keeps its tile visible. Turning on an effect with a hidden
-  tile also saves the preference to show that tile.
-- On macOS, recording's dev-build outputs are `screenshots.record_save_file`
+  `true`, `false`) and control characters.
+- On macOS, `screenshots.show_clicks` and `screenshots.show_shortcuts`
+  control whether the recording controls show the click and keyboard
+  shortcut tiles. Both default to `true`. Each effect starts off for every
+  recording. Hiding a tile turns its effect off; showing it again leaves the
+  effect off. The **Recording effects** switches apply to the current take.
+  Turning an effect off keeps its tile visible. Turning on an effect with a
+  hidden tile also saves the preference to show that tile.
+- On macOS, recording's outputs are `screenshots.record_save_file`
   (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and
   `screenshots.record_open_editor` (off by default), with at least one
@@ -1143,8 +1142,8 @@ support this lab.
   `screenshots.record_kind`, and `screenshots.record_system_audio`.
 - On Windows and Linux, `screenshots.record_save_file` (on by default) is
   required and saves the MP4 to `screenshots.folder`;
-  `screenshots.record_copy_file` (off by default, dev builds only) copies
-  the saved movie to the clipboard after saving. Hex embeds Same as
+  `screenshots.record_copy_file` (off by default) copies the saved movie to
+  the clipboard after saving. Hex embeds Same as
   dictation audio as AAC when available, otherwise writes a matching `.wav`
   beside the MP4. Quick-access cards are not offered there, and
   `screenshots.record_open_editor`, the encoding choices above, and
@@ -1178,7 +1177,7 @@ Writable keys: `release_microphone_while_idle`,
 `labs.model_switch_shortcut`, `extra_dictation_hotkeys`, `labs.second_dictation_shortcut`,
 `labs.more_dictation_shortcuts`, `labs.standalone_special_keys`, `labs.app_model_switching`, `show_dock_icon`, `vocabulary_boost`,
 `labs.keep_microphone_open`, `labs.keep_microphone_open_seconds`,
-`labs.hud_height`, `labs.hud_bottom_gap`,
+`labs.capture`, `labs.hud_height`, `labs.hud_bottom_gap`,
 `dictation_processing.default_mode`, `dictation_processing.modes`,
 `history_retention`, `meetings.enabled`,
 `meetings.output_folder`, `meetings.summaries`, `meetings.opencode_model`,

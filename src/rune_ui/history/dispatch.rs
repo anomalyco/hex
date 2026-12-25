@@ -1,5 +1,5 @@
 //! Cross-platform wiring for the unified History, its clear label, and its
-//! search field. Refined navigation gates the unified pane off macOS.
+//! search field.
 
 use rune::El;
 use rune_kit::TextInput;
@@ -8,35 +8,25 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::search::FilledSearch;
 use crate::rune_ui::{Paint, Ui};
 
-/// Whether History draws the unified pane: always when enabled on macOS, and
-/// on Linux and Windows only behind Refined navigation.
+/// Whether History draws the unified pane.
 pub(super) fn use_unified(ui: &Ui, p: Paint) -> bool {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    let _ = p;
+    #[cfg(hex_capture)]
     {
-        let _ = p;
         ui.history.unified.enabled
-    }
-    #[cfg(all(not(target_os = "macos"), hex_capture))]
-    {
-        p.refined && ui.history.unified.enabled
     }
     #[cfg(not(hex_capture))]
     {
-        let _ = (ui, p);
+        let _ = ui;
         false
     }
 }
 
-/// Whether the window should poll unified History; off macOS this also holds
-/// it off until Refined navigation turns it on.
+/// Whether the window should poll unified History.
 pub(in crate::rune_ui) fn should_poll(ui: &Ui) -> bool {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     {
         ui.history.unified.enabled
-    }
-    #[cfg(all(not(target_os = "macos"), hex_capture))]
-    {
-        crate::labs::refined_navigation(&ui.settings.labs) && ui.history.unified.enabled
     }
     #[cfg(not(hex_capture))]
     {

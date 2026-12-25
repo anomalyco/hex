@@ -569,7 +569,7 @@ pub(super) fn load_with_cache(
     use crate::history::captures::RecordingIdentity;
     // Acquire the independent reader lease before the slower filmstrip decode.
     let (identity, sources) =
-        if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+        if crate::labs::capture() && crate::app_settings::screen_recording_on() {
             (
                 RecordingIdentity::read(&movie),
                 crate::screenshots::recording::lookup(&movie),

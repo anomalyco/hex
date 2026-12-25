@@ -31,7 +31,7 @@ pub(crate) fn started() -> bool {
         *OVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return false;
     }
-    let request = crate::labs::screenshots().then(editor::narration).flatten();
+    let request = crate::labs::capture().then(editor::narration).flatten();
     let active = request.is_some();
     *OVER.lock().unwrap_or_else(|e| e.into_inner()) = request.clone();
     if let Some(request) = request {

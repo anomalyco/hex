@@ -318,7 +318,7 @@ pub(crate) fn poll(ui: &mut Ui, clock: f64, visible: bool) -> bool {
         return changed;
     }
     let modal_open = ui.is_modal(Modal::RoutingRules);
-    let annotate_has_apps = ui.pane == Pane::Capture
+    let annotate_has_apps = ui.pane == Pane::Annotate
         && ui.settings.capture.enabled
         && !ui.settings.capture.routing.config().apps.is_empty();
     if modal_open || annotate_has_apps {

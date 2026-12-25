@@ -71,8 +71,12 @@ pub(super) enum Pane {
     /// Recorded calls and their settings, or the setup screen while off.
     Meetings,
     History,
-    /// Unified Capture: screenshots, recording, and Annotate, with its
-    /// captures list and settings switched in the header.
+    /// Annotate's switch, shortcut, retention, folder, transcriber, and
+    /// optional agent setup.
+    #[cfg(hex_capture)]
+    Annotate,
+    /// Capture's screenshots, recording, shortcuts, and after-capture
+    /// settings.
     #[cfg(hex_capture)]
     Capture,
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
@@ -94,6 +98,8 @@ impl Pane {
         Pane::Modes,
         Pane::Meetings,
         Pane::History,
+        #[cfg(hex_capture)]
+        Pane::Annotate,
         #[cfg(hex_capture)]
         Pane::Capture,
         Pane::VoiceFilter,
@@ -117,7 +123,9 @@ impl Pane {
             // On from Labs (dev builds), or while its driver is installed.
             Pane::VoiceFilter => caps.fun && fun::running(ui),
             #[cfg(hex_capture)]
-            Pane::Capture => ui.platform.scrawl.is_some(),
+            Pane::Annotate => ui.platform.scrawl.is_some(),
+            #[cfg(hex_capture)]
+            Pane::Capture => ui.platform.scrawl.is_some() && ui.settings.capture_lab_on(),
             _ => true,
         }
     }
@@ -135,6 +143,8 @@ impl Pane {
             Pane::Modes => tr("Modes"),
             Pane::History => tr("History"),
             Pane::Meetings => tr("Meetings"),
+            #[cfg(hex_capture)]
+            Pane::Annotate => tr("Annotate"),
             #[cfg(hex_capture)]
             Pane::Capture => tr("Capture"),
             Pane::VoiceFilter => tr("Voice Filter"),
@@ -155,6 +165,8 @@ impl Pane {
             Pane::History => "History",
             Pane::Meetings => "Meetings",
             #[cfg(hex_capture)]
+            Pane::Annotate => "Annotate",
+            #[cfg(hex_capture)]
             Pane::Capture => "Capture",
             Pane::VoiceFilter => "Voice Filter",
             Pane::HudLab => "HUD Lab",
@@ -172,6 +184,8 @@ impl Pane {
             Pane::History => "nav-history",
             Pane::Meetings => "nav-meetings",
             #[cfg(hex_capture)]
+            Pane::Annotate => "nav-annotate",
+            #[cfg(hex_capture)]
             Pane::Capture => "nav-capture",
             Pane::VoiceFilter => "nav-voice-filter",
             Pane::HudLab => "nav-hud-lab",
@@ -188,6 +202,8 @@ impl Pane {
             Pane::Modes => &MODES_ICON,
             Pane::History => &HISTORY_ICON,
             Pane::Meetings => &MEETINGS_ICON,
+            #[cfg(hex_capture)]
+            Pane::Annotate => &SCRAWL_ICON,
             #[cfg(hex_capture)]
             Pane::Capture => &icons::CAMERA,
             Pane::VoiceFilter => &VOICE_FILTER_ICON,
@@ -357,8 +373,6 @@ pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
     } else {
         match ui.pane {
             Pane::Meetings => super::meetings::view_switch(ui, p),
-            #[cfg(hex_capture)]
-            Pane::Capture => super::capture::view_switch(ui, p),
             _ => None,
         }
     };

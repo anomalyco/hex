@@ -12,6 +12,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
     };
     match feature {
         Feature::VoiceFilter => "lab-voice-filter",
+        Feature::Capture => "lab-capture",
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::LiveTyping => "lab-live-typing",
@@ -76,8 +77,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::GnomeMeetingCapsules => "lab-gnome-meeting-capsules",
         Feature::GnomeAnnotate => "lab-gnome-annotate",
         Feature::AnnotatePointerScreen => "lab-annotate-pointer-screen",
-        Feature::Screenshots => "lab-screenshots",
-        Feature::ScreenRecording => "lab-screen-recording",
         Feature::AnnotateReplay => "lab-annotate-replay",
         Feature::CopyCaptureZip => "lab-copy-capture-zip",
         Feature::AnnotateAgentTools => "lab-annotate-agent-tools",
@@ -112,7 +111,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::MeetingMicrophoneMute => "lab-meeting-microphone-mute",
         Feature::MeetingAudioSource => "lab-meeting-audio-source",
         Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
-        Feature::ScreenshotAutoClose => "lab-screenshot-auto-close",
         Feature::ScreenshotCopyCloses => "lab-screenshot-copy-closes",
         Feature::RecordingShiftInk => "lab-recording-shift-ink",
         Feature::HideMeetingMenuBarTimer => "lab-hide-meeting-menu-bar-timer",
@@ -121,7 +119,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::VoiceRemote => "lab-voice-remote",
         Feature::MeetingRadar => "lab-meeting-radar",
         Feature::MeetingShortcut => "lab-meeting-shortcut",
-        Feature::UnifiedCapture => "lab-unified-capture",
         Feature::ClassicIndicator => "lab-classic-indicator",
         Feature::RiseAndFallSounds => "lab-rise-and-fall-sounds",
         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",

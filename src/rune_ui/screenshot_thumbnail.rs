@@ -550,7 +550,7 @@ impl Cards {
     /// Shows the one-time notice when a saved card is first dismissed by
     /// hand, and remembers that it showed.
     fn dismiss_hint(&mut self, id: u64) -> Option<String> {
-        if self.dismiss_hint_shown || !crate::dev_build::is_dev_build() {
+        if self.dismiss_hint_shown {
             return None;
         }
         #[cfg(not(test))]
@@ -808,11 +808,16 @@ fn card_size(_shot: &Shot) -> (f32, f32) {
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
-    step(s, now, tx, crate::labs::screenshot_auto_close())
+    step(
+        s,
+        now,
+        tx,
+        crate::labs::capture() && crate::app_settings::screenshot_settings().auto_close,
+    )
 }
 
 /// One poll of the cards at `now`; `auto_close` is
-/// `labs::screenshot_auto_close`, read each poll so turning it off keeps
+/// `screenshot_settings().auto_close`, read each poll so turning it off keeps
 /// every card.
 fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;

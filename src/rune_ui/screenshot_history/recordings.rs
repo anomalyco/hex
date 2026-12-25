@@ -10,10 +10,9 @@ use std::sync::{Mutex, OnceLock};
 use super::{CaptureKey, FileStamp, Identity, Shot};
 use crate::history::captures::{self, RecordingScript, RecordingStamp, SavedRecording};
 
-/// The Screenshots Lab and private history opt-in gate the merged history.
-/// Recording references remain visible when the recording Lab is off.
+/// The private history opt-in gates the merged history.
 pub(super) fn enabled() -> bool {
-    crate::labs::screenshots() && crate::app_settings::screenshot_settings().history_enabled
+    crate::labs::capture() && crate::app_settings::screenshot_settings().history_enabled
 }
 
 fn file_stamp(stamp: RecordingStamp) -> FileStamp {

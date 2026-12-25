@@ -1,9 +1,7 @@
 //! Direct shortcuts, picker preferences and independent still and movie outputs.
 use super::*;
-use crate::app_settings::{
-    ScreenshotCorner, ScreenshotDestination, ScreenshotSettings, ScreenshotStackOrder,
-    ScreenshotToolbar,
-};
+use crate::app_settings::{ScreenshotCorner, ScreenshotStackOrder, ScreenshotToolbar};
+use crate::rune_ui::controls::value_button;
 use crate::rune_ui::{settings, shortcut_rule};
 
 pub(super) fn shortcut(ui: &Ui, p: Paint, key: &str, title: &str, target: ShortcutTarget) -> El {
@@ -134,33 +132,6 @@ pub(super) enum Media {
     Movie,
 }
 
-/// A switch or a menu can remove the last usable action. Reject the edit
-/// before saving so the control keeps showing the working configuration.
-fn output(ui: &mut Ui, media: Media, change: impl FnOnce(&mut ScreenshotSettings)) {
-    let mut s = ui.settings.screenshots.clone();
-    change(&mut s);
-    let usable = match media {
-        Media::Still => {
-            s.save_file
-                || s.copy_file
-                || s.quick_access
-                || s.destination != ScreenshotDestination::None
-        }
-        Media::Movie => {
-            s.record_save_file
-                || s.record_copy_file
-                || s.record_quick_access
-                || s.record_open_editor
-        }
-    };
-    if !usable {
-        ui.screenshot_folder.output_error = Some(media);
-        return;
-    }
-    ui.screenshot_folder.output_error = None;
-    ui.update(|settings| settings.screenshots = s);
-}
-
 pub(super) fn set_output_error(ui: &mut Ui, media: Media, on: bool) {
     if on {
         ui.screenshot_folder.output_error = Some(media);
@@ -171,88 +142,6 @@ pub(super) fn set_output_error(ui: &mut Ui, media: Media, on: bool) {
 
 pub(super) fn has_output_error(ui: &Ui, media: Media) -> bool {
     ui.screenshot_folder.output_error == Some(media)
-}
-
-pub(super) fn output_rows(ui: &Ui, p: Paint, media: Media) -> Vec<El> {
-    let s = &ui.settings.screenshots;
-    let mut rows = match media {
-        Media::Still => vec![
-            toggle_row(
-                p,
-                "screenshot-save-file",
-                tr("Save file"),
-                None,
-                s.save_file,
-                |ui| output(ui, Media::Still, |s| s.save_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "screenshot-copy-file",
-                tr("Copy file"),
-                None,
-                s.copy_file,
-                |ui| output(ui, Media::Still, |s| s.copy_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "screenshot-quick-access",
-                tr("Show quick access"),
-                None,
-                s.quick_access,
-                |ui| output(ui, Media::Still, |s| s.quick_access ^= true),
-            ),
-            choice(
-                p,
-                "screenshot-destination",
-                tr("Open automatically"),
-                s.destination,
-                ScreenshotDestination::ALL.map(|v| (v, v.id(), tr(v.name()))),
-                |ui, v| output(ui, Media::Still, |s| s.destination = v),
-            ),
-        ],
-        Media::Movie => vec![
-            toggle_row(
-                p,
-                "record-save-file",
-                tr("Save file"),
-                None,
-                s.record_save_file,
-                |ui| output(ui, Media::Movie, |s| s.record_save_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-copy-file",
-                tr("Copy file"),
-                None,
-                s.record_copy_file,
-                |ui| output(ui, Media::Movie, |s| s.record_copy_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-quick-access",
-                tr("Show quick access"),
-                None,
-                s.record_quick_access,
-                |ui| output(ui, Media::Movie, |s| s.record_quick_access ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-open-editor",
-                tr("Open video editor"),
-                None,
-                s.record_open_editor,
-                |ui| output(ui, Media::Movie, |s| s.record_open_editor ^= true),
-            ),
-        ],
-    };
-    if ui.screenshot_folder.output_error == Some(media) {
-        rows.push(note(
-            "output-error",
-            tr("Keep at least one action enabled"),
-            p.danger(),
-        ));
-    }
-    rows
 }
 
 #[test]

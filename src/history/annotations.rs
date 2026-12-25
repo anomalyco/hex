@@ -231,12 +231,14 @@ fn shared() -> MutexGuard<'static, Option<Shared>> {
 }
 
 /// The listed annotations' revision. Safe from any thread.
+#[allow(dead_code)]
 pub fn revision() -> u64 {
     REVISION.load(Ordering::Acquire)
 }
 
 /// Starts a scan of the captures folder on its own thread, unless one runs
 /// or ran in the last few seconds. Safe from any thread.
+#[allow(dead_code)]
 pub fn refresh() {
     {
         let mut shared = shared();
@@ -275,6 +277,7 @@ pub fn refresh() {
 
 /// The annotations the last scan found, newest first, matching every word
 /// of `query`. One trashed while that scan ran is left out.
+#[allow(dead_code)]
 pub fn list(query: &str) -> Vec<Annotation> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     shared()

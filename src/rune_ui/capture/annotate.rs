@@ -1,17 +1,35 @@
-//! The Annotate section of the unified Capture settings pane.
+//! The Annotate pane: its switch, shortcut, retention, folder, transcriber,
+//! how it works, and the optional Agents section.
 
 use rune::El;
 
+#[cfg(target_os = "macos")]
+use super::super::Pane;
 use super::super::Ui;
-use super::super::controls::{self, CardRow, Paint, folding, icon_toggle_row, managed_row, note};
-use super::super::platform::ScrawlView;
+use super::super::controls::{
+    self, CardRow, Paint, folding, icon_toggle_row, managed_row, note, page,
+};
 use super::super::scrawl;
 use super::super::sidebar::SCRAWL_ICON;
 use super::fold_row;
 use crate::desktop::i18n::tr;
 use crate::policy::{Lock, Policy};
 
-pub(super) fn section(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> El {
+pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    let Some(view) = ui.platform.scrawl.as_ref() else {
+        return page(p, "content");
+    };
+    if super::annotate_setup_shown(ui) {
+        return scrawl::setup::setup(ui, p, view);
+    }
+    let mut content = page(p, "content");
+    #[cfg(target_os = "macos")]
+    if let Some(permission) = scrawl::screen_recording_row(ui, p, view) {
+        content = content.child(super::options(p, vec![permission]).key("permission"));
+    }
+    if view.scrawl_running {
+        content = content.child(scrawl::scrawl_running(p, view));
+    }
     let enabled = ui.settings.capture.enabled;
     let switch = if Policy::current().locks(Lock::Annotate) {
         managed_row(p, "capture-enabled", Some(&SCRAWL_ICON), tr("Annotate"))
@@ -26,7 +44,7 @@ pub(super) fn section(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>)
             scrawl::toggle,
         )
     };
-    let mut rows: Vec<CardRow> = vec![
+    let mut top_rows: Vec<CardRow> = vec![
         switch.into(),
         folding(
             "capture-error-fold",
@@ -40,13 +58,21 @@ pub(super) fn section(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>)
         ),
     ];
     if enabled {
-        rows.extend(
-            scrawl::after_rows(ui, p, view, layer)
-                .into_iter()
-                .map(Into::into),
-        );
+        super::shortcuts::push_annotate_rows(ui, p, &mut top_rows, tr("Shortcut"));
+    }
+    content = content.child(super::options(p, top_rows).key("annotate"));
+    if enabled {
+        let mut rows: Vec<CardRow> = scrawl::after_rows(ui, p, view, layer)
+            .into_iter()
+            .map(Into::into)
+            .collect();
         #[cfg(target_os = "macos")]
-        rows.push(scrawl::transcriber_row(ui, p).into());
+        {
+            rows.push(scrawl::transcriber_row(ui, p).into());
+            if !Pane::Capture.shown(ui) {
+                rows.push(scrawl::recordings_row(ui, p).into());
+            }
+        }
         let open = ui.capture_folds.how_it_works;
         rows.push(
             fold_row(
@@ -65,6 +91,10 @@ pub(super) fn section(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>)
             Vec::new()
         };
         rows.push(folding("annotate-how-it-works-steps", steps));
+        content = content.child(controls::section(p, "annotations", tr("Annotations"), rows));
     }
-    controls::section(p, "annotate", tr("Annotate"), rows)
+    if enabled && ui.settings.labs.annotate_agent_install {
+        content = content.child(scrawl::agents_section(ui, p));
+    }
+    super::super::settings_body(p, "annotate-settings-scroll", content)
 }

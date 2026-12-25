@@ -43,8 +43,7 @@ fn leaving_a_recorder_releases_the_keyboard() {
         annotate.invalidate();
         settle(&mut annotate);
         assert!(matches!(annotate.state.capture, Capture::Listening { .. }));
-        // macOS keeps the unified Capture settings on screen: leaving the
-        // Capture pane (or opening another pane) ends listening.
+        // Leaving the Annotate pane (or opening another pane) ends listening.
         tap(&mut annotate, "nav-history");
         assert_eq!(annotate.state.capture, Capture::Idle);
     }

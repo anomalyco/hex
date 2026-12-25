@@ -281,7 +281,7 @@ impl NotesAvailability {
     }
 }
 
-/// What the Scrawl pane shows (the `capture` experiment).
+/// What the Annotate pane shows.
 #[cfg(hex_capture)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ScrawlView {
@@ -311,7 +311,7 @@ impl ScrawlView {
     }
 }
 
-/// What the Scrawl pane asks the host for.
+/// What the Annotate pane asks the host for.
 #[cfg(hex_capture)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ScrawlRequest {
@@ -420,8 +420,7 @@ pub(super) struct PlatformState {
     /// The dictation event log the Activity pane reads (`live.ndjson`);
     /// `None` where the host keeps none.
     pub(super) activity_log: Option<std::path::PathBuf>,
-    /// The Scrawl pane, while the `capture` experiment is on; `None` hides
-    /// it.
+    /// The Annotate and Capture panes' host state; `None` hides them.
     #[cfg(hex_capture)]
     pub(super) scrawl: Option<ScrawlView>,
 }
@@ -825,7 +824,7 @@ pub(super) trait NativeHost {
 pub(super) enum PlatformHost {
     /// Linux and Windows: their runtimes own everything but the practice
     /// dictation, which the window reads from the listener's event log. On
-    /// Linux the dictation host runs in this process, so Scrawl and the
+    /// Linux the dictation host runs in this process, so Annotate and the
     /// Voice Filter are asked of it directly.
     Local(super::practice::LocalPractice),
     /// Scenes and tests: requests are recorded, never performed.

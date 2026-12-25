@@ -247,8 +247,8 @@ mod imp {
                 self.view_history.setTitle(&NSString::from_str(&title));
                 self.view_history_title.replace(title);
             }
-            let shots_on = crate::labs::screenshots();
-            let rec_on = crate::labs::screen_recording();
+            let shots_on = crate::labs::capture();
+            let rec_on = crate::app_settings::screen_recording_on();
             let history_on = crate::app_settings::screenshot_settings().history_enabled;
             let revision = captures::revision();
             let copy_label = tr("Copy");

@@ -1,4 +1,4 @@
-//! The Screen recording section of the unified Capture settings pane.
+//! The Screen recording section of the Capture pane.
 
 use rune::El;
 

@@ -198,7 +198,7 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
-    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
+    Capture => labs(capture), "capture", Annotate, Everyone, EVERY, 20261215, extra: [
         "screenshots.hotkey",
         "screenshots.area_hotkey",
         "screenshots.window_hotkey",
@@ -232,9 +232,7 @@ define_features! {
         "screenshots.show_clicks",
         "screenshots.show_shortcuts",
         "screenshots.record_camera",
-        "screenshots.record_camera_frame"
-    ];
-    ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
+        "screenshots.record_camera_frame",
         "screenshots.record_hotkey",
         "screenshots.scale_to_1x",
         "screenshots.max_resolution",
@@ -292,7 +290,6 @@ define_features! {
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
-    ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     ScreenshotCopyCloses => labs(screenshot_copy_closes), "screenshot-copy-closes", Annotate, Everyone, MACOS, 20261222;
     RecordingShiftInk => labs(recording_shift_ink), "recording-shift-ink", Annotate, Everyone, MACOS, 20261223;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
@@ -301,7 +298,6 @@ define_features! {
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
     MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
-    UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
@@ -344,18 +340,6 @@ impl Feature {
     /// The group Labs lists it under. Every feature picks one.
     pub const fn group(self) -> Group {
         self.descriptor().group
-    }
-
-    /// Dev groups the screenshot controls without rewriting stable preferences.
-    pub(crate) fn card_owner(self) -> Self {
-        match self {
-            Self::UnifiedCapture | Self::ScreenshotAutoClose
-                if crate::dev_build::is_dev_build() =>
-            {
-                Self::Screenshots
-            }
-            _ => self,
-        }
     }
 
     /// The day it joined Labs, as `yyyymmdd`. Labs marks the newest as New.
@@ -404,6 +388,7 @@ impl Feature {
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
             Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
+            Self::Capture => cfg!(hex_capture),
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -414,7 +399,6 @@ impl Feature {
                     false
                 }
             }
-            Self::ScreenRecording => cfg!(hex_capture),
             _ => self.oses().contains(&Os::CURRENT),
         }
     }
@@ -445,7 +429,7 @@ impl Feature {
                 // it falls back as a fresh load would.
                 settings.normalize_double_tap_settings();
             }
-            Self::ScreenRecording =>
+            Self::Capture =>
             {
                 #[cfg(hex_capture)]
                 if self.on(settings) {

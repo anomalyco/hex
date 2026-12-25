@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::app_settings::ScreenshotSettings;
+use crate::history::captures::{CaptureDraft, CaptureKind, CaptureWord};
+use scrawl_capture::model::{RgbaFrame, ScrawlBundle};
 
 #[cfg(test)]
 mod tests;
@@ -75,7 +77,6 @@ pub(super) struct DeliveryReport {
     pub(super) audio_embedded: bool,
     pub(super) copied: bool,
     pub(super) staging_removed: bool,
-    pub(super) duration_ms: u64,
     pub(super) failures: Vec<&'static str>,
     pub(super) notes: Vec<&'static str>,
 }
@@ -99,26 +100,6 @@ pub(super) fn written(bundle: PathBuf) {
                 let settings = crate::app_settings::screenshot_settings();
                 deliver(&bundle, &settings, SystemTime::now(), platform_copy_file)
             };
-            if report.saved
-                && let Some(movie) = report.movie.as_ref()
-                && crate::labs::refined_navigation(&crate::app_settings::AppSettings::saved_labs())
-            {
-                let draft = crate::history::captures::CaptureDraft {
-                    kind: crate::history::captures::CaptureKind::Recording,
-                    file: movie.clone(),
-                    size: [0, 0],
-                    duration_ms: report.duration_ms,
-                    words: String::new(),
-                    timed: Vec::new(),
-                    thumbnail_png: Vec::new(),
-                };
-                if let Err(error) = crate::history::captures::record_durable(draft) {
-                    tracing::warn!(
-                        %error,
-                        "could not record the saved recording in capture history"
-                    );
-                }
-            }
             for code in &report.failures {
                 tracing::warn!(code = *code, "portable recording delivery failed");
             }
@@ -294,15 +275,23 @@ fn deliver(
     now: SystemTime,
     copy_file: impl FnOnce(&Path) -> bool,
 ) -> DeliveryReport {
-    deliver_with_mux(bundle, settings, now, platform_mux_audio, copy_file)
+    deliver_with_hooks(
+        bundle,
+        settings,
+        now,
+        platform_mux_audio,
+        copy_file,
+        crate::history::captures::record,
+    )
 }
 
-fn deliver_with_mux(
+fn deliver_with_hooks(
     bundle: &Path,
     settings: &ScreenshotSettings,
     now: SystemTime,
     mux_audio: impl FnOnce(&Path, &Path, &Path, i64) -> bool,
     copy_file: impl FnOnce(&Path) -> bool,
+    record_capture: impl FnOnce(CaptureDraft),
 ) -> DeliveryReport {
     let mut report = DeliveryReport::default();
     if settings.record_quick_access {
@@ -450,10 +439,12 @@ fn deliver_with_mux(
     report.movie = Some(movie_final);
     report.audio = audio_final;
     report.saved = true;
-    report.duration_ms = manifest.duration_ms;
     report.audio_embedded = audio_embedded;
     if report.audio.is_some() {
         report.notes.push(NOTE_AUDIO_SIDECAR_ONLY);
+    }
+    if let Some(movie) = report.movie.as_deref() {
+        record_capture(build_history_draft(&manifest, &directory, movie));
     }
 
     if settings.record_copy_file {
@@ -486,6 +477,97 @@ fn deliver_with_mux(
         }
     }
     report
+}
+
+fn build_history_draft(manifest: &ScrawlBundle, directory: &Path, movie: &Path) -> CaptureDraft {
+    let (width, height) = manifest.target.frame.logical_size();
+    let timed: Vec<CaptureWord> = manifest
+        .transcript
+        .words
+        .iter()
+        .map(|word| CaptureWord {
+            t0: word.t0.saturating_sub(manifest.video_offset_ms),
+            t1: word.t1.saturating_sub(manifest.video_offset_ms),
+            text: word.text.clone(),
+        })
+        .collect();
+    let words = if manifest.transcript.text.trim().is_empty() {
+        timed
+            .iter()
+            .map(|word| word.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        manifest.transcript.text.trim().to_owned()
+    };
+    CaptureDraft {
+        kind: CaptureKind::Recording,
+        file: movie.to_path_buf(),
+        size: [
+            width.round().max(0.0) as u32,
+            height.round().max(0.0) as u32,
+        ],
+        duration_ms: manifest.duration_ms,
+        words,
+        timed,
+        thumbnail_png: make_thumbnail_png(directory, manifest),
+    }
+}
+
+fn make_thumbnail_png(directory: &Path, manifest: &ScrawlBundle) -> Vec<u8> {
+    let source = manifest
+        .keyframes
+        .iter()
+        .find_map(|keyframe| safe_bundle_file(directory, &keyframe.file))
+        .or_else(|| {
+            if manifest.contact_sheet.is_empty() {
+                None
+            } else {
+                safe_bundle_file(directory, &manifest.contact_sheet)
+            }
+        });
+    let Some(source) = source else {
+        return Vec::new();
+    };
+    let Ok(bytes) = fs::read(source) else {
+        return Vec::new();
+    };
+    let Ok(png) = scrawl_capture::contact_sheet::as_png(&bytes) else {
+        return Vec::new();
+    };
+    let Ok(frame) = scrawl_capture::render::decode_png(std::io::Cursor::new(&png)) else {
+        return Vec::new();
+    };
+    if frame.width.max(frame.height) <= crate::history::captures::THUMB_PX {
+        return png;
+    }
+    let small = scale_thumbnail(frame);
+    scrawl_capture::render::encode_png(&small).unwrap_or_default()
+}
+
+/// Shrinks `frame` to fit within the history thumbnail edge, preserving its
+/// aspect ratio.
+fn scale_thumbnail(frame: RgbaFrame) -> RgbaFrame {
+    let (sw, sh) = (frame.width, frame.height);
+    let long = sw.max(sh);
+    let thumb = crate::history::captures::THUMB_PX;
+    if long <= thumb {
+        return frame;
+    }
+    let scale = f64::from(thumb) / f64::from(long);
+    let w = ((f64::from(sw) * scale).round() as u32).clamp(1, thumb);
+    let h = ((f64::from(sh) * scale).round() as u32).clamp(1, thumb);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = (u64::from(y) * u64::from(sh) / u64::from(h)) as u32;
+        for x in 0..w {
+            let sx = (u64::from(x) * u64::from(sw) / u64::from(w)) as u32;
+            let at = ((sy * sw + sx) * 4) as usize;
+            rgba.extend_from_slice(&frame.rgba[at..at + 4]);
+        }
+    }
+    RgbaFrame::new(frame.t_ms, w, h, rgba)
 }
 
 /// Resolves a bundle-relative asset without following symlinks or escaping

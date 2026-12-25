@@ -1,10 +1,10 @@
-//! The After capture section of the unified Capture settings pane: the
-//! two-column action matrix (in dev builds) plus shared footer settings.
+//! The After capture section of the Capture pane: the action matrix plus
+//! shared footer settings.
 
 use rune::{Cursor, El, col, el, row, text};
 
 use super::super::Ui;
-use super::super::controls::{self, CardRow, METRICS, Paint, note, stack, toggle_row};
+use super::super::controls::{self, CardRow, METRICS, Paint, note, stack};
 #[cfg(not(all(target_os = "macos", hex_capture)))]
 use super::super::controls::{folder_label, icon_row};
 use super::super::icons::FOLDER;
@@ -78,11 +78,13 @@ enum Action {
 }
 
 pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
-    let dev = crate::dev_build::is_dev_build();
-    let rec = ui.settings.screen_recording_on() && dev;
+    if !ui.settings.capture_lab_on() {
+        return None;
+    }
+    let rec = ui.settings.screen_recording_on();
     let mac = cfg!(all(target_os = "macos", hex_capture));
     let cols = Columns {
-        still: mac && ui.settings.labs.screenshots && dev,
+        still: mac && ui.settings.labs.capture,
         rec,
         mac_rec: mac && rec && ui.platform.caps.recording_options,
     };
@@ -91,7 +93,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
     if has_matrix {
         push_matrix(ui, p, cols, &mut rows);
     }
-    let footer = footer_rows(ui, p, dev);
+    let footer = footer_rows(ui, p);
     if !footer.is_empty() {
         if has_matrix {
             let label = tr("Files, cards & overlays");
@@ -361,27 +363,15 @@ fn matrix_checkbox(
     }
 }
 
-fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
+fn footer_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let s = &ui.settings.screenshots;
     let rec_on = ui.settings.screen_recording_on();
     let mut footer = Vec::new();
-    if !dev && !ui.platform.caps.recording_options && rec_on && !s.record_save_file {
-        footer.push(toggle_row(
-            p,
-            "record-save-file",
-            tr("Save file"),
-            None,
-            false,
-            |ui| {
-                ui.update(|settings| settings.screenshots.record_save_file = true);
-            },
-        ));
-    }
     #[cfg(all(target_os = "macos", hex_capture))]
     {
+        let stills = ui.settings.labs.capture;
         let mac_rec = rec_on && ui.platform.caps.recording_options;
-        let show_folder = (ui.settings.labs.screenshots && (!dev || (!s.copy_only && s.save_file)))
-            || (rec_on && (!dev || !ui.platform.caps.recording_options || s.record_save_file));
+        let show_folder = (stills && !s.copy_only && s.save_file) || (rec_on && s.record_save_file);
         if show_folder {
             let items = screenshots::folder_section_rows(ui, p);
             push_iconed(
@@ -392,16 +382,15 @@ fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
                 &["screenshot-folder", "record-folder"],
             );
         }
-        let show_quick = dev
-            && ((ui.settings.labs.screenshots && !s.copy_only && s.quick_access)
-                || (mac_rec && s.record_quick_access));
+        let show_quick =
+            (stills && !s.copy_only && s.quick_access) || (mac_rec && s.record_quick_access);
         if show_quick {
             footer.push(with_icon(p, &CORNER, false, screenshots::corner_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::stack_order_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::auto_close_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::confirm_delete_row(ui, p)));
         }
-        if dev && ui.settings.labs.screenshots && !s.copy_only {
+        if stills && !s.copy_only {
             let items = screenshots::history_rows(ui, p);
             push_iconed(
                 &mut footer,
@@ -411,7 +400,7 @@ fn footer_rows(ui: &Ui, p: Paint, dev: bool) -> Vec<El> {
                 &["screenshot-history-enabled"],
             );
         }
-        if ui.settings.capture.enabled || ui.settings.labs.screenshots || rec_on {
+        if stills || ui.settings.capture.enabled || rec_on {
             footer.push(scrawl::recordings_row(ui, p));
         }
     }
@@ -540,8 +529,9 @@ mod tests {
     fn copy_only_hides_still_footer_rows_including_history() {
         let mut rt = runtime("mac-screenshots");
         rt.update(|ui, _| {
-            ui.settings.labs.screenshots = true;
             ui.settings.screenshots.copy_only = true;
+            ui.settings.screenshots.record_save_file = false;
+            ui.settings.screenshots.record_quick_access = false;
         });
         rt.frame(0.0);
         rt.settle_all();

@@ -9,15 +9,15 @@ const CARDS: &str = "Screenshot thumbnails, history and pinned images";
 const EDITOR: &str = "Screenshot editor";
 
 pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
-    if !keys::is_mac(ui) {
+    if !keys::is_mac(ui) || !keys::lab_on(ui, Feature::Capture) {
         return;
     }
-    let stills = keys::lab_on(ui, Feature::Screenshots);
-    let recording = keys::lab_on(ui, Feature::ScreenRecording);
+    let stills = cfg!(hex_capture);
+    let recording = ui.settings.screen_recording_on();
     if !stills && !recording {
         return;
     }
-    let unified = stills && crate::labs::unified_picker(keys::lab_on(ui, Feature::UnifiedCapture));
+    let unified = stills;
     append_picker(ui, rows, recording, unified);
     append_cards(ui, rows, stills, recording);
     append_editor(ui, rows, stills, recording);
@@ -143,7 +143,7 @@ fn append_cards(ui: &Ui, rows: &mut Vec<Entry>, stills: bool, recording: bool) {
             ),
         ]);
     }
-    if stills && crate::dev_build::is_dev_build() && ui.settings.screenshots.history_enabled {
+    if stills && ui.settings.screenshots.history_enabled {
         rows.extend([
             Entry::new(
                 "shortcuts-screenshot-history-previous",

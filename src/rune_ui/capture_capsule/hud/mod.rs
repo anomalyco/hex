@@ -57,7 +57,7 @@ pub(crate) fn enabled() -> bool {
     }
     gate(
         true,
-        crate::labs::screenshots(),
+        crate::labs::capture(),
         crate::app_settings::screen_recording_on(),
     )
 }

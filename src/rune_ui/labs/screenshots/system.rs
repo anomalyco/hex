@@ -1,6 +1,7 @@
 //! A saved backup keeps Restore available even if the user edits a binding.
 use super::*;
 use crate::app_settings::{self, AppSettings};
+use crate::rune_ui::lists::{self, small_button};
 use crate::rune_ui::{Service, settings};
 use crate::screenshots::system_shortcut::replacement;
 use anyhow::{Result, ensure};
@@ -19,10 +20,7 @@ pub(super) struct State {
 }
 
 fn available(ui: &Ui) -> bool {
-    crate::dev_build::is_dev_build()
-        && ui.settings.labs.screenshots
-        && ui.pane == Pane::Capture
-        && !ui.labs_open
+    ui.settings.labs.capture && ui.pane == Pane::Capture && !ui.labs_open
 }
 
 pub(super) fn poll(ui: &mut Ui) -> bool {
@@ -69,7 +67,7 @@ fn apply(ui: &mut Ui, action: Action) -> Result<()> {
     let path = app_settings::path().map_err(|e| anyhow::anyhow!("{e}"))?;
     let (current, issue) =
         AppSettings::load_checked_from(&path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    ensure!(issue.is_none() && current.labs.screenshots);
+    ensure!(issue.is_none() && (action == Action::Restore || current.labs.capture));
     ensure!(replacement::has_backup() == (action == Action::Restore));
     let mut saved = None;
     let save = |candidate: &AppSettings| {
@@ -195,6 +193,16 @@ mod tests {
     use crate::rune_ui::accessibility_tests::node;
 
     #[test]
+    fn system_shortcuts_require_the_capture_lab() {
+        let mut rt = screenshots_pane_runtime();
+        rt.update(|ui, _| {
+            assert!(available(ui));
+            ui.settings.labs.capture = false;
+            assert!(!available(ui));
+        });
+    }
+
+    #[test]
     fn review_and_confirm_are_inert_in_fixtures() {
         let mut rt = screenshots_pane_runtime();
         tap(&mut rt, "capture-direct-shortcuts-fold");
@@ -224,14 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn backup_survives_reopening_the_lab_and_a_failed_restore() {
+    fn backup_survives_reopening_the_pane_and_a_failed_restore() {
         let mut rt = screenshots_pane_runtime();
         tap(&mut rt, "capture-direct-shortcuts-fold");
         let before = rt.state.settings.clone();
         rt.update(|ui, _| {
-            ui.settings.labs.screenshots = false;
+            ui.pane = crate::rune_ui::Pane::Annotate;
             poll(ui);
-            ui.settings.labs.screenshots = true;
+            ui.pane = crate::rune_ui::Pane::Capture;
             refresh(ui, || true);
         });
         rt.frame(0.0);

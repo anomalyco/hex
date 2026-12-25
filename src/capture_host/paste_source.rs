@@ -37,6 +37,7 @@ pub(crate) struct Id {
 }
 
 impl Id {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn bundle(&self) -> &Path {
         &self.dir
     }
@@ -370,6 +371,7 @@ pub(crate) fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Roots<'a> {
     #[cfg(test)]
     One(&'a Path),
@@ -390,6 +392,7 @@ impl<'a> Scope<'a> {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn in_roots(roots: &'a [PathBuf], days: Option<u32>) -> Self {
         Self {
             roots: Roots::Many(roots),
@@ -502,6 +505,7 @@ impl<'a> Scope<'a> {
             .or_else(|| inside(&bundle.contact_sheet))
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn resolve(&self, id: &Id, now: u64) -> Option<(PathBuf, ScrawlBundle)> {
         let allowed: HashSet<PathBuf> =
             self.canonical_roots().into_iter().map(|(_, c)| c).collect();

@@ -153,8 +153,7 @@ fn binding(code: u16, label: &str) -> HotkeyBinding {
 
 fn settings() -> AppSettings {
     let mut settings = AppSettings::default();
-    settings.labs.screenshots = true;
-    settings.labs.screen_recording = false;
+    settings.labs.capture = true;
     settings.screenshots.record_hotkey = None;
     settings.screenshots.hotkey = binding(22, "6");
     settings.screenshots.area_hotkey = None;
@@ -414,8 +413,8 @@ fn replace_rejects_conflicting_hex_bindings_before_any_change() {
     ] {
         let mut current = current.clone();
         if conflict == targets.toolbar {
+            current.labs.capture = true;
             current.screenshots.record_hotkey = Some(conflict);
-            current.labs.screen_recording = true;
         } else {
             current.screenshots.window_hotkey = Some(conflict);
         }
@@ -444,11 +443,11 @@ fn replace_rejects_conflicting_hex_bindings_before_any_change() {
 }
 
 #[test]
-fn replace_requires_dev_build_and_screenshots_lab() {
+fn replace_requires_capture_lab_but_not_a_dev_build() {
     let dir = TempDir::new("gates");
     let path = dir.backup();
     let mut off = settings();
-    off.labs.screenshots = false;
+    off.labs.capture = false;
     let mut platform = FakePlatform::empty();
     let (result, saved, calls) = run_replace(&mut platform, &off, &path, false);
     assert!(result.is_err());
@@ -459,19 +458,36 @@ fn replace_requires_dev_build_and_screenshots_lab() {
     assert_eq!(platform.activations, 0);
     assert!(!backup::exists(&path));
 
-    {
-        let _stable = crate::dev_build::pretend_stable();
-        let current = settings();
-        let mut platform = FakePlatform::empty();
-        let (result, saved, calls) = run_replace(&mut platform, &current, &path, false);
-        assert!(result.is_err());
-        assert!(saved.is_none());
-        assert_eq!(calls, 0);
-        assert_eq!(platform.reads, 0);
-        assert!(platform.writes.is_empty());
-        assert_eq!(platform.activations, 0);
-        assert!(!backup::exists(&path));
-    }
+    let _stable = crate::dev_build::pretend_stable();
+    let current = settings();
+    let mut platform = FakePlatform::empty();
+    let next = replaced(&mut platform, &current, &path);
+    assert_eq!(
+        next.screenshots.area_hotkey,
+        Some(Targets::new().area.clone())
+    );
+    assert!(backup::exists(&path));
+}
+
+#[test]
+fn restore_does_not_require_the_capture_lab() {
+    let dir = TempDir::new("restore-gates");
+    let path = dir.backup();
+    let current = settings();
+    let mut platform = FakePlatform::empty();
+    let next = replaced(&mut platform, &current, &path);
+    let mut off = next.clone();
+    off.labs.capture = false;
+    let mut platform = FakePlatform::empty();
+    let (result, restored, calls) = run_restore(&mut platform, &off, &path, false);
+    result.unwrap();
+    assert_eq!(calls, 1);
+    let mut expected = off.clone();
+    expected.screenshots.hotkey = current.screenshots.hotkey.clone();
+    expected.screenshots.area_hotkey = current.screenshots.area_hotkey.clone();
+    expected.screenshots.screen_hotkey = current.screenshots.screen_hotkey.clone();
+    assert_eq!(restored.unwrap(), expected);
+    assert!(!backup::exists(&path));
 }
 
 #[test]

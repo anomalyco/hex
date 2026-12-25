@@ -132,6 +132,7 @@ pub enum ScreenshotDestination {
     Pin,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl ScreenshotDestination {
     /// Every choice, in the order the window shows them.
     pub const ALL: [Self; 3] = [Self::None, Self::Markup, Self::Pin];
@@ -182,37 +183,6 @@ pub(super) fn normalize_history_days(days: u32) -> u32 {
 }
 
 impl super::ScreenshotSettings {
-    /// New screenshot and recording options are developer-build features
-    /// until graduated: stable keeps their saved values in the file but uses
-    /// the defaults at capture time.
-    pub(super) fn restore_dev_defaults(&self) -> Self {
-        let defaults = Self::stable_defaults();
-        let mut settings = self.clone();
-        settings.area_hotkey = defaults.area_hotkey;
-        settings.window_hotkey = defaults.window_hotkey;
-        settings.screen_hotkey = defaults.screen_hotkey;
-        settings.history_hotkey = defaults.history_hotkey;
-        settings.history_enabled = defaults.history_enabled;
-        settings.history_days = defaults.history_days;
-        settings.cursor_info = defaults.cursor_info;
-        settings.hide_desktop_icons = defaults.hide_desktop_icons;
-        settings.toolbar_position = defaults.toolbar_position;
-        settings.stack_corner = defaults.stack_corner;
-        settings.stack_order = defaults.stack_order;
-        settings.dismiss_hint_shown = defaults.dismiss_hint_shown;
-        settings.save_file = defaults.save_file;
-        settings.copy_file = defaults.copy_file;
-        settings.quick_access = defaults.quick_access;
-        settings.auto_close = defaults.auto_close;
-        settings.confirm_delete = defaults.confirm_delete;
-        settings.destination = defaults.destination;
-        settings.record_save_file = defaults.record_save_file;
-        settings.record_quick_access = defaults.record_quick_access;
-        settings.record_copy_file = defaults.record_copy_file;
-        settings.record_open_editor = defaults.record_open_editor;
-        settings
-    }
-
     /// Normalize the camera selection and frame shape without touching any
     /// per-take on/off state.
     fn normalized_camera(mut self) -> Self {
@@ -261,115 +231,97 @@ impl super::ScreenshotSettings {
         settings
     }
 
-    /// Apply dev-only choices at capture time without changing saved preferences.
+    /// Normalize still capture choices at capture time without changing saved
+    /// preferences.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn for_still(&self) -> Self {
-        let still = if crate::dev_build::is_dev_build() {
-            let mut still = self.clone();
-            still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
-            still.timer_seconds = super::normalize_timer_seconds(still.timer_seconds);
-            still.window_padding = still.window_padding.min(128);
-            still.history_days = normalize_history_days(still.history_days);
-            still
-        } else {
-            let defaults = Self::stable_defaults();
-            let mut still = self.restore_dev_defaults();
-            still.format = defaults.format;
-            still.jpeg_quality = defaults.jpeg_quality;
-            still.freeze_screen = defaults.freeze_screen;
-            still.timer_seconds = 0;
-            still.window_wallpaper = defaults.window_wallpaper;
-            still.window_padding = defaults.window_padding;
-            still.window_shadow = defaults.window_shadow;
-            still.copy_only = defaults.copy_only;
-            still.image_1x = defaults.image_1x;
-            still
-        };
+        let mut still = self.clone();
+        still.jpeg_quality = still.jpeg_quality.clamp(1, 100);
+        still.timer_seconds = super::normalize_timer_seconds(still.timer_seconds);
+        still.window_padding = still.window_padding.min(128);
+        still.history_days = normalize_history_days(still.history_days);
         still.normalized_camera()
     }
 }
 
 impl AppSettings {
-    /// A developer-build screenshot shortcut while it takes effect: macOS,
-    /// Labs › Screenshots on, bound, and sharing no key with another active
-    /// shortcut.
-    fn active_dev_screenshot_hotkey<'a>(
+    /// Whether Labs › Capture is on in these saved settings, without reading
+    /// the process's runtime switch bank.
+    pub fn capture_lab_on(&self) -> bool {
+        crate::labs::Feature::Capture.saved_on(self)
+    }
+
+    /// A macOS screenshot shortcut while it takes effect: Labs › Capture on,
+    /// bound, and sharing no key with another active shortcut.
+    fn active_optional_screenshot_hotkey<'a>(
         &self,
         slot: HotkeySlot,
         binding: Option<&'a HotkeyBinding>,
     ) -> Option<&'a HotkeyBinding> {
-        if !cfg!(target_os = "macos") || !crate::dev_build::is_dev_build() || !self.labs.screenshots
-        {
+        if !cfg!(target_os = "macos") || !self.labs.capture {
             return None;
         }
         binding.filter(|binding| !self.hotkey_in_use(slot, binding))
     }
 
-    /// Captures an area directly, without opening the capture toolbar
-    /// (developer builds, macOS, with Labs › Screenshots on).
+    /// Captures an area directly, without opening the capture toolbar (macOS).
     pub fn active_screenshot_area_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.active_dev_screenshot_hotkey(
+        self.active_optional_screenshot_hotkey(
             HotkeySlot::ScreenshotArea,
             self.screenshots.area_hotkey.as_ref(),
         )
     }
 
-    /// Opens a highlighted window picker (developer builds, macOS, with Labs ›
-    /// Screenshots on).
+    /// Opens a highlighted window picker (macOS).
     pub fn active_screenshot_window_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.active_dev_screenshot_hotkey(
+        self.active_optional_screenshot_hotkey(
             HotkeySlot::ScreenshotWindow,
             self.screenshots.window_hotkey.as_ref(),
         )
     }
 
-    /// Captures the display under the pointer at once (developer builds,
-    /// macOS, with Labs › Screenshots on).
+    /// Captures the display under the pointer at once (macOS).
     pub fn active_screenshot_screen_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.active_dev_screenshot_hotkey(
+        self.active_optional_screenshot_hotkey(
             HotkeySlot::ScreenshotScreen,
             self.screenshots.screen_hotkey.as_ref(),
         )
     }
 
-    /// Toggles the private screenshot history overlay (developer builds,
-    /// macOS, with Labs › Screenshots on). Works while history itself is off so
-    /// the overlay can show its disabled state.
+    /// Toggles the private screenshot history overlay (macOS). Works while
+    /// history itself is off so the overlay can show its disabled state.
     pub fn active_screenshot_history_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.active_dev_screenshot_hotkey(
+        self.active_optional_screenshot_hotkey(
             HotkeySlot::ScreenshotHistory,
             self.screenshots.history_hotkey.as_ref(),
         )
     }
 
-    /// The text shortcut while it takes effect: macOS, a dev build, the Lab
-    /// on, bound, and sharing no key with another active shortcut. Annotate
-    /// isn't needed: reading text needs no capture. A saved binding of
-    /// another shortcut keeps its key, so the text shortcut waits for a
-    /// free one.
+    /// The text shortcut while it takes effect: macOS, bound, and sharing no
+    /// key with another active shortcut. Annotate isn't needed: reading text
+    /// needs no capture. A saved binding of another shortcut keeps its key, so
+    /// the text shortcut waits for a free one.
     pub fn active_screenshot_text_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.active_dev_screenshot_hotkey(
+        self.active_optional_screenshot_hotkey(
             HotkeySlot::ScreenshotText,
             self.screenshots.text_hotkey.as_ref(),
         )
     }
 
-    /// Whether Labs › Screen recording can record: a capture build and its
-    /// own Lab on, independent of Annotate and Labs › Screenshots.
+    /// Whether screen recording can record: Labs › Capture on in a capture
+    /// build, independent of Annotate.
     pub fn screenshot_recording_available(&self) -> bool {
-        self.screen_recording_on()
+        self.capture_lab_on()
     }
 
-    /// Whether Labs › Screen recording is on: its own Lab switch on a capture
-    /// build (macOS, Windows or Linux), never inherited from Annotate or Labs
-    /// › Screenshots.
+    /// Whether screen recording is available: Labs › Capture on a capture
+    /// build (macOS, Windows or Linux), independent of Annotate.
     pub fn screen_recording_on(&self) -> bool {
-        crate::labs::Feature::ScreenRecording.saved_on(self)
+        self.capture_lab_on()
     }
 }
 
-/// The direct area shortcut while Labs › Screenshots takes it (macOS,
-/// developer builds).
+/// The direct area shortcut (macOS).
 pub fn screenshot_area_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_AREA_HOTKEY
         .get_or_init(Default::default)
@@ -377,8 +329,7 @@ pub fn screenshot_area_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// The window-picker shortcut while Labs › Screenshots takes it (macOS,
-/// developer builds).
+/// The window-picker shortcut (macOS).
 pub fn screenshot_window_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_WINDOW_HOTKEY
         .get_or_init(Default::default)
@@ -386,8 +337,7 @@ pub fn screenshot_window_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// The direct full-screen shortcut while Labs › Screenshots takes it (macOS,
-/// developer builds).
+/// The direct full-screen shortcut (macOS).
 pub fn screenshot_screen_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_SCREEN_HOTKEY
         .get_or_init(Default::default)
@@ -395,8 +345,7 @@ pub fn screenshot_screen_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// The private history overlay shortcut while Labs › Screenshots takes it
-/// (macOS, developer builds).
+/// The private history overlay shortcut (macOS).
 pub fn screenshot_history_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_HISTORY_HOTKEY
         .get_or_init(Default::default)
@@ -404,11 +353,10 @@ pub fn screenshot_history_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// Whether Labs › Screen recording is on in the running app: its own runtime
-/// gate on a capture build (macOS, Windows or Linux), independent of Annotate
-/// and Labs › Screenshots.
+/// Whether screen recording is available in the running app: Labs › Capture
+/// on a capture build (macOS, Windows or Linux).
 pub fn screen_recording_on() -> bool {
-    cfg!(hex_capture) && crate::labs::screen_recording()
+    cfg!(hex_capture) && crate::labs::capture()
 }
 
 pub(super) fn apply_workflow_screenshots(settings: &AppSettings) {

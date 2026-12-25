@@ -128,7 +128,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.screenshots` and `labs.screen_recording` (migrated once into `labs.capture`), `labs.screenshot_auto_close`, `labs.unified_capture`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -362,13 +362,10 @@ pub struct LabsSettings {
     /// On Wayland, a screen capture asks the desktop for the monitor under the
     /// pointer, and each monitor keeps its own ScreenCast choice (Linux).
     pub annotate_pointer_screen: bool,
-    /// The capture toolbar opens from a shortcut on macOS; direct capture
-    /// shortcuts, still settings and delivery live under `screenshots.*`.
-    pub screenshots: bool,
-    /// Records the screen independently of Annotate and Screenshots, with its
-    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
-    /// capture builds; Labs › Screen recording).
-    pub screen_recording: bool,
+    /// Turn on Capture: screenshots, OCR text copy, and screen recording with
+    /// the unified capture bar and 30-second auto-close cards on macOS; screen
+    /// recording on Windows and Linux (Labs › Capture, off by default).
+    pub capture: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -533,22 +530,13 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
-    /// A screenshot card left alone in the corner closes by itself after a
-    /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
-    /// screenshot cards).
-    pub screenshot_auto_close: bool,
-    /// With Screenshots on, a successful Copy in the still screenshot editor
-    /// closes the editor and dismisses the card it came from (macOS; Labs ›
-    /// Close editor after copy).
+    /// A successful Copy in the still screenshot editor closes the editor and
+    /// dismisses the card it came from (macOS; Labs › Close editor after copy).
     pub screenshot_copy_closes: bool,
-    /// With Screenshots on, holding Shift alone while a screen recording runs
-    /// draws short-lived ink as the pointer moves over the recorded area,
-    /// without a click (macOS; Labs › Draw with Shift alone).
+    /// Holding Shift alone while a screen recording runs draws short-lived
+    /// ink as the pointer moves over the recorded area, without a click
+    /// (macOS; Labs › Draw with Shift alone).
     pub recording_shift_ink: bool,
-    /// With Screenshots on, the screenshot and record shortcuts open one picker
-    /// with a capture bar, a finer crosshair, Shift to annotate, and a Trash
-    /// target while dragging a card (macOS; Labs › Unified capture).
-    pub unified_capture: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -654,6 +642,16 @@ pub struct LabsSettings {
     /// part of New settings window now. Never written.
     #[serde(skip_serializing)]
     pub sidebar_search: Option<bool>,
+    /// Retired: `labs.screenshots`, read into `capture` once by the
+    /// `capture-lab-merge` migration, since screenshots and recording are one
+    /// Capture lab now. Never written.
+    #[serde(skip_serializing)]
+    pub screenshots: Option<bool>,
+    /// Retired: `labs.screen_recording`, read into `capture` once by the
+    /// `capture-lab-merge` migration, since screenshots and recording are one
+    /// Capture lab now. Never written.
+    #[serde(skip_serializing)]
+    pub screen_recording: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
@@ -679,7 +677,24 @@ pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 /// its sidebar field is part of the one lab now.
 pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
 
+/// The retired Screenshots and Screen recording labs merged into Capture:
+/// screenshots, OCR text copy, and screen recording are one lab now.
+pub(super) const CAPTURE_LAB_MERGE_MIGRATION: &str = "capture-lab-merge";
+
 impl AppSettings {
+    /// A saved `labs.screenshots` or `labs.screen_recording` reads into
+    /// `labs.capture` once, so someone who had either on keeps Capture without
+    /// a second switch. A later choice sticks.
+    pub(super) fn migrate_capture_lab(&mut self) {
+        if !self.has_migration(CAPTURE_LAB_MERGE_MIGRATION) {
+            self.labs.capture |=
+                self.labs.screenshots == Some(true) || self.labs.screen_recording == Some(true);
+            self.migrations.push(CAPTURE_LAB_MERGE_MIGRATION.into());
+        }
+        self.labs.screenshots = None;
+        self.labs.screen_recording = None;
+    }
+
     /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
     /// someone who had the inline search on keeps it without a second
     /// switch. A later choice sticks.
@@ -875,10 +890,8 @@ impl Default for LabsSettings {
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
-            screenshot_auto_close: false,
             screenshot_copy_closes: false,
             recording_shift_ink: false,
-            unified_capture: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,
@@ -905,8 +918,7 @@ impl Default for LabsSettings {
             gnome_meeting_capsules: false,
             gnome_annotate: false,
             annotate_pointer_screen: false,
-            screenshots: false,
-            screen_recording: false,
+            capture: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,
@@ -932,6 +944,8 @@ impl Default for LabsSettings {
             expire_meeting_audio: None,
             yearly_stats: None,
             sidebar_search: None,
+            screenshots: None,
+            screen_recording: None,
         }
     }
 }

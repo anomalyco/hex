@@ -386,7 +386,7 @@ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
         }
         Destination::History => Pane::History,
         #[cfg(hex_capture)]
-        Destination::RoutingRules => Pane::Capture,
+        Destination::RoutingRules => Pane::Annotate,
     };
     ui.close_dialogs();
     if pane.shown(ui) {
@@ -401,7 +401,6 @@ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
         }
         #[cfg(hex_capture)]
         Destination::RoutingRules => {
-            ui.captures.view = scrawl::View::Settings;
             scrawl::routing_rules::open(ui);
         }
         _ => {}
@@ -809,7 +808,7 @@ impl Ui {
             Pane::History | Pane::Meetings | Pane::Activity | Pane::Modes | Pane::Output
         );
         #[cfg(hex_capture)]
-        let live_pane = live_pane || self.pane == Pane::Capture;
+        let live_pane = live_pane || matches!(self.pane, Pane::Annotate | Pane::Capture);
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
@@ -1235,7 +1234,7 @@ impl Ui {
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
-            Pane::Capture => {
+            Pane::Annotate | Pane::Capture => {
                 self.ask(platform::PlatformRequest::Scrawl(
                     platform::ScrawlRequest::Refresh,
                 ));
@@ -1544,10 +1543,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::History => history::pane(ui, p, &mut layer),
         Pane::Meetings => meetings::pane(ui, p, &mut layer),
         #[cfg(hex_capture)]
-        Pane::Capture => (
-            capture::header_actions(ui, p),
-            capture::pane(ui, p, &mut layer),
-        ),
+        Pane::Annotate => (Vec::new(), capture::annotate_pane(ui, p, &mut layer)),
+        #[cfg(hex_capture)]
+        Pane::Capture => (Vec::new(), capture::pane(ui, p, &mut layer)),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),
@@ -1559,7 +1557,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         && match ui.pane {
             Pane::Meetings => meetings::setup_shown(ui),
             #[cfg(hex_capture)]
-            Pane::Capture => capture::setup_shown(ui),
+            Pane::Annotate => capture::annotate_setup_shown(ui),
             _ => false,
         };
     let margin = tune!(p, panel_pad, 8.0);
@@ -1651,7 +1649,8 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     // Screen Recording is often switched on in System Settings, so the
     // Annotate pane reads it again as soon as Hex comes back.
     #[cfg(hex_capture)]
-    if focused && ui.pane == Pane::Capture && ui.platform.scrawl.is_some() {
+    if focused && matches!(ui.pane, Pane::Annotate | Pane::Capture) && ui.platform.scrawl.is_some()
+    {
         ui.ask(platform::PlatformRequest::Scrawl(
             platform::ScrawlRequest::Refresh,
         ));

@@ -146,8 +146,8 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
         ui.pane = Pane::Capture;
@@ -155,44 +155,42 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures-empty", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
         ui.pane = Pane::Capture;
     }),
-    // Annotate's default Annotations tab (without Labs › Screenshots).
+    // Annotate's settings with capture history fixtures loaded.
     #[cfg(hex_capture)]
     ("mac-annotate", |ui| {
         *ui = mac_fixture();
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
-        ui.pane = Pane::Capture;
+        ui.pane = Pane::Annotate;
     }),
     ("history-empty", |ui| {
         *ui = portal_fixture();
         ui.history = history::HistoryPane::fixture_empty();
         ui.pane = Pane::History;
     }),
-    // The Paste Last picker's History (macOS): dictations, annotations, screenshots
-    // and recordings in one History, with its type filter, its search, and
-    // its empty states. The unified pane has no golden: it exists only in
-    // macOS builds, and goldens render on Linux.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    // Dictations, annotations, screenshots and recordings in one History,
+    // with its type filter, its search, and its empty states.
+    #[cfg(hex_capture)]
     ("mac-history", |ui| {
         unified_history(ui);
         // The words a deliberate cancel kept: History-only, never pasted.
         ui.history.entries[2].cancelled = true;
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-filtered", |ui| {
         unified_history(ui);
         ui.history
             .unified
             .set_filter(history::unified::Filter::Annotations);
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-capture", |ui| {
         unified_history(ui);
         ui.history.selected = None;
@@ -240,7 +238,7 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.paste_preview = paste_picker::Preview::empty();
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-empty", |ui| {
         unified_history(ui);
         ui.history.entries.clear();
@@ -248,7 +246,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // A search with matches, as the store and the captures' own words
     // answer it.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-search", |ui| {
         unified_history(ui);
         ui.history.search = rune::TextEdit::new("deploy".to_string());
@@ -260,7 +258,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // A search with nothing to show: the list keeps its field and says so,
     // and no card stays open.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-search-empty", |ui| {
         unified_history(ui);
         ui.history.search = rune::TextEdit::new("quarterly budget".to_string());
@@ -1185,8 +1183,8 @@ pub(super) const SCENES: &[Scene] = &[
     // no row).
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
-        ui.settings.labs.screenshots = true;
-        ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
+        ui.settings.labs.capture = true;
+        ui.lab_store.group = Some(crate::labs::Group::Annotate);
     }),
     ("mac-translate-missing", |ui| {
         *ui = mac_fixture();
@@ -1378,10 +1376,8 @@ pub(super) const SCENES: &[Scene] = &[
 fn capture_fixture(ui: &mut Ui, expanded: bool) {
     *ui = mac_fixture();
     ui.platform.scrawl = Some(platform::ScrawlView::preview());
-    ui.settings.labs.screenshots = true;
-    ui.settings.labs.screen_recording = true;
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = true;
-    ui.captures.view = scrawl::View::Settings;
     ui.pane = Pane::Capture;
     if expanded {
         ui.capture_folds.direct_shortcuts = true;
@@ -1400,17 +1396,15 @@ fn scrawl_fixture(ui: &mut Ui, enabled: bool, adjust: fn(&mut platform::ScrawlVi
     let mut view = platform::ScrawlView::preview();
     adjust(&mut view);
     ui.platform.scrawl = Some(view);
-    ui.captures.view = scrawl::View::Settings;
-    ui.pane = Pane::Capture;
+    ui.pane = Pane::Annotate;
 }
 
-/// The Paste Last picker's History (macOS): the mixed History over fixture
-/// dictations and captures, as the pane draws it.
-#[cfg(all(target_os = "macos", hex_capture))]
+/// The mixed History over fixture dictations and captures, as the pane draws it.
+#[cfg(hex_capture)]
 fn unified_history(ui: &mut Ui) {
     *ui = mac_fixture();
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = true;
-    ui.settings.labs.screenshots = true;
     ui.history = history::HistoryPane::fixture();
     ui.history.unified.enabled = true;
     ui.history.reload(ui.settings.labs.history_stats);
@@ -1480,9 +1474,8 @@ fn recording_fixture(ui: &mut Ui, caps: platform::Capabilities) {
     *ui = fixture(DesktopShortcuts::Registered);
     ui.platform = platform::PlatformState::preview(caps);
     ui.host = platform::PlatformHost::Fixture(Vec::new());
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = false;
-    ui.settings.labs.screenshots = false;
-    ui.settings.labs.screen_recording = true;
     ui.settings.screenshots.record_hotkey = None;
     ui.settings.screenshots.folder = Some(
         if caps.os == platform::Os::Windows {

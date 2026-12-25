@@ -250,7 +250,7 @@ pub(crate) fn toggle() {
             }
             return;
         }
-        if !crate::labs::screenshots() {
+        if !crate::labs::capture() {
             return;
         }
         let displays = screens::current();
@@ -284,7 +284,7 @@ fn worker(handle: &'static Handle, epoch: u64) -> Option<SyncSender<(Shot, Actio
         .spawn(move || {
             let mut previous = None;
             loop {
-                if !crate::labs::screenshots() {
+                if !crate::labs::capture() {
                     handle.app.update(move |s, _| {
                         if s.epoch == epoch {
                             s.close();

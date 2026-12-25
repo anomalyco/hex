@@ -46,15 +46,13 @@ pub(crate) enum Purpose {
     Shot,
     Record,
     /// Read the text in a still area or the whole screen instead of saving the
-    /// picture: macOS developer builds only, offered between Record and Annotate.
+    /// picture, offered between Record and Annotate.
     Text,
 }
 
-/// Whether the bar offers [`Purpose::Text`]: developer builds only, as the
-/// Text shortcut is. The bar is macOS's, so a stable build keeps its Screenshot
-/// and Record bar exactly as it was.
+/// Whether the bar offers [`Purpose::Text`], between Record and Annotate.
 pub(crate) fn text_enabled() -> bool {
-    crate::dev_build::is_dev_build()
+    true
 }
 
 /// A choice or lifecycle signal emitted by the unified capture bar.
@@ -168,7 +166,7 @@ pub(crate) struct Controls {
 impl Controls {
     pub(crate) fn of(settings: &ScreenshotSettings) -> Self {
         Self {
-            stills: crate::labs::screenshots(),
+            stills: crate::labs::capture(),
             recording: crate::app_settings::screen_recording_on()
                 && crate::capture_host::snapshot().recording.is_none(),
             cursor_info: settings.cursor_info,

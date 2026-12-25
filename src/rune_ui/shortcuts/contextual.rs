@@ -33,13 +33,11 @@ mod tests {
         #[cfg(hex_capture)]
         {
             ui.settings.capture.enabled = true;
+            ui.settings.labs.capture = true;
         }
         ui.settings.meetings.enabled = true;
         ui.settings.paste_last_hotkey =
             Some(crate::app_settings::HotkeyBinding::paste_last_default());
-        ui.settings.labs.screenshots = true;
-        ui.settings.labs.screen_recording = true;
-        ui.settings.labs.unified_capture = true;
         ui.settings.labs.annotate_shortcut_pastes = true;
         ui.settings.labs.annotate_arrow_suggestions = true;
         ui.settings.screenshots.history_enabled = true;
@@ -332,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_contexts_follow_the_os_labs_and_history() {
+    fn screenshot_contexts_follow_the_os_and_history() {
         let mut ui = mac();
         let rows = catalogue(&ui);
         assert_eq!(
@@ -362,39 +360,31 @@ mod tests {
                 .any(|entry| entry.action == "Play or pause a recording")
         );
 
-        // A stable build hides history; without unified capture the classic
-        // recording toolbar returns, and unified capture needs its Lab.
+        // Stable builds keep the capture rows while the Capture lab is on.
         {
             let _stable = crate::dev_build::pretend_stable();
-            ui.settings.labs.unified_capture = false;
             let rows = catalogue(&ui);
             assert!(
                 rows.iter()
-                    .all(|entry| entry.action != "Close screenshot history")
+                    .any(|entry| entry.action == "Close screenshot history")
             );
             assert!(
                 rows.iter()
-                    .all(|entry| entry.action != "Switch screenshot and recording")
+                    .any(|entry| entry.action == "Switch screenshot and recording")
             );
             assert!(
                 rows.iter()
-                    .all(|entry| entry.action != "Capture the full display")
-            );
-            assert_eq!(
-                entry(&rows, "Close recording toolbar").keys,
-                ui.settings
-                    .screenshots
-                    .record_hotkey
-                    .as_ref()
-                    .expect("recording shortcut")
-                    .keycaps()
-            );
-            assert!(
-                rows.iter()
-                    .any(|entry| entry.action == "Start recording the displayed target")
+                    .any(|entry| entry.action == "Capture the full display")
             );
         }
-        ui.settings.labs.unified_capture = true;
+
+        // The Capture lab off hides every screenshot context.
+        ui.settings.labs.capture = false;
+        let rows = catalogue(&ui);
+        assert!(actions_in(&rows, "Screenshot picker and recording toolbar").is_empty());
+        assert!(actions_in(&rows, "Screenshot thumbnails, history and pinned images").is_empty());
+        assert!(actions_in(&rows, "Screenshot editor").is_empty());
+        ui.settings.labs.capture = true;
 
         // Without history, its keys are hidden.
         ui.settings.screenshots.history_enabled = false;
@@ -405,56 +395,11 @@ mod tests {
         );
         ui.settings.screenshots.history_enabled = true;
 
-        // Screen recording alone has the recording toolbar and cards, not still tools.
-        ui.settings.labs.screenshots = false;
-        let rows = catalogue(&ui);
-        assert!(
-            rows.iter()
-                .any(|entry| entry.action == "Start recording the displayed target")
-        );
-        assert!(
-            rows.iter()
-                .any(|entry| entry.action == "Close recording toolbar")
-        );
-        assert!(
-            rows.iter()
-                .all(|entry| entry.action != "Capture the full display")
-        );
-        assert!(rows.iter().all(|entry| entry.action != "Pick the pen tool"));
-        assert!(rows.iter().any(|entry| entry.action == "Copy a thumbnail"));
-
-        // Screenshots alone has the picker, cards and editor.
-        ui.settings.labs.screenshots = true;
-        ui.settings.labs.screen_recording = false;
-        let rows = catalogue(&ui);
-        assert!(
-            rows.iter()
-                .any(|entry| entry.action == "Switch area and window")
-        );
-        assert!(rows.iter().any(|entry| entry.action == "Copy a thumbnail"));
-        assert!(rows.iter().any(|entry| entry.action == "Pick the pen tool"));
-        assert!(
-            rows.iter()
-                .all(|entry| entry.action != "Start recording the displayed target")
-        );
-        assert!(
-            rows.iter()
-                .all(|entry| entry.action != "Play or pause a recording")
-        );
-
-        // Both Labs off hides every screenshot context.
-        ui.settings.labs.screenshots = false;
-        let rows = catalogue(&ui);
-        assert!(actions_in(&rows, "Screenshot picker and recording toolbar").is_empty());
-        assert!(actions_in(&rows, "Screenshot thumbnails, history and pinned images").is_empty());
-        assert!(actions_in(&rows, "Screenshot editor").is_empty());
-
         // No screenshot context exists on another OS.
-        ui.settings.labs.screenshots = true;
-        ui.settings.labs.screen_recording = true;
         ui.platform.caps = crate::rune_ui::platform::Capabilities::LINUX;
         let rows = catalogue(&ui);
         assert!(actions_in(&rows, "Screenshot picker and recording toolbar").is_empty());
+        assert!(actions_in(&rows, "Screenshot thumbnails, history and pinned images").is_empty());
         assert!(actions_in(&rows, "Screenshot editor").is_empty());
     }
 

@@ -1,9 +1,5 @@
 use super::*;
 
-fn dev_mac_defaults() -> bool {
-    cfg!(target_os = "macos") && crate::dev_build::is_dev_build()
-}
-
 #[test]
 fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     let fresh = ScreenshotSettings::default();
@@ -16,7 +12,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     assert_eq!(missing.screen_hotkey, fresh.screen_hotkey);
     assert_eq!(missing.history_hotkey, fresh.history_hotkey);
     assert!(!missing.confirm_delete);
-    if dev_mac_defaults() {
+    if cfg!(target_os = "macos") {
         assert!(missing.area_hotkey.is_some());
         assert!(missing.window_hotkey.is_some());
         assert!(missing.screen_hotkey.is_some());
@@ -29,7 +25,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     }
 
     // Saved old defaults and custom bindings stay exactly as saved, even
-    // on a dev build whose fresh defaults use different chords.
+    // on macOS whose fresh defaults use different chords.
     let old_toolbar = HotkeyBinding::screenshot_stable_default();
     let custom = HotkeyBinding {
         modifiers: HotkeyModifiers {
@@ -75,8 +71,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn macos_dev_defaults_bind_control_option_command_1_through_7() {
-    assert!(crate::dev_build::is_dev_build());
+fn macos_defaults_bind_control_option_command_1_through_7() {
     let defaults = ScreenshotSettings::default();
     let record = defaults.record_hotkey.as_ref().expect("recording");
     let text = defaults.text_hotkey.as_ref().expect("copy text");
@@ -171,41 +166,34 @@ fn macos_dev_defaults_bind_control_option_command_1_through_7() {
 }
 
 #[test]
-fn stable_and_non_mac_defaults_keep_previous_capture_shortcuts() {
-    #[cfg(target_os = "macos")]
-    let _stable = crate::dev_build::pretend_stable();
+fn non_mac_defaults_keep_previous_capture_shortcuts() {
     let defaults = ScreenshotSettings::default();
-    assert_eq!(defaults.hotkey, HotkeyBinding::screenshot_stable_default());
-    assert_eq!(defaults.hotkey, HotkeyBinding::screenshot_default());
-    assert!(defaults.area_hotkey.is_none());
-    assert!(defaults.window_hotkey.is_none());
-    assert!(defaults.screen_hotkey.is_none());
-    assert!(defaults.history_hotkey.is_none());
-    assert!(HotkeyBinding::screenshot_area_default().is_none());
-    assert!(HotkeyBinding::screenshot_window_default().is_none());
-    assert!(HotkeyBinding::screenshot_screen_default().is_none());
-    assert!(HotkeyBinding::screenshot_history_default().is_none());
     if cfg!(target_os = "macos") {
-        assert_eq!(defaults.hotkey.key.as_ref().map(|key| key.code), Some(21));
-        assert!(defaults.hotkey.modifiers.command.is_some());
-        assert!(defaults.hotkey.modifiers.shift.is_some());
-        assert_eq!(
-            defaults.record_hotkey,
-            Some(HotkeyBinding::screenshot_record_stable_default())
-        );
+        assert_eq!(defaults.hotkey, HotkeyBinding::screenshot_default());
+        assert_eq!(defaults.hotkey.key.as_ref().map(|key| key.code), Some(18));
         assert_eq!(
             defaults.record_hotkey,
             Some(HotkeyBinding::screenshot_record_default())
         );
         assert_eq!(
             defaults.text_hotkey,
-            Some(HotkeyBinding::screenshot_text_stable_default())
-        );
-        assert_eq!(
-            defaults.text_hotkey,
             Some(HotkeyBinding::screenshot_text_default())
         );
+        assert!(defaults.area_hotkey.is_some());
+        assert!(defaults.window_hotkey.is_some());
+        assert!(defaults.screen_hotkey.is_some());
+        assert!(defaults.history_hotkey.is_some());
     } else {
+        assert_eq!(defaults.hotkey, HotkeyBinding::screenshot_stable_default());
+        assert_eq!(defaults.hotkey, HotkeyBinding::screenshot_default());
+        assert!(defaults.area_hotkey.is_none());
+        assert!(defaults.window_hotkey.is_none());
+        assert!(defaults.screen_hotkey.is_none());
+        assert!(defaults.history_hotkey.is_none());
+        assert!(HotkeyBinding::screenshot_area_default().is_none());
+        assert!(HotkeyBinding::screenshot_window_default().is_none());
+        assert!(HotkeyBinding::screenshot_screen_default().is_none());
+        assert!(HotkeyBinding::screenshot_history_default().is_none());
         assert!(defaults.record_hotkey.is_none());
         assert_eq!(
             defaults.text_hotkey,
@@ -217,7 +205,7 @@ fn stable_and_non_mac_defaults_keep_previous_capture_shortcuts() {
         );
     }
 
-    // Resetting in a stable/non-Mac environment returns the same defaults.
+    // Resetting returns the same defaults.
     let mut reset = AppSettings {
         screenshots: defaults.clone(),
         ..AppSettings::default()
@@ -239,12 +227,14 @@ fn stable_and_non_mac_defaults_keep_previous_capture_shortcuts() {
 
 #[test]
 #[cfg(all(target_os = "macos", hex_capture))]
-fn dev_default_collision_waits_for_the_saved_shortcut_that_owns_the_chord() {
+fn default_collision_waits_for_the_saved_shortcut_that_owns_the_chord() {
     let mut settings = AppSettings::default();
-    let area_default = HotkeyBinding::screenshot_area_default().expect("dev area default");
+    let area_default = HotkeyBinding::screenshot_area_default().expect("mac area default");
     settings.dictation_hotkey = area_default.clone();
     settings.screenshots.area_hotkey = Some(area_default);
-    settings.labs.screenshots = true;
+    assert_eq!(settings.active_screenshot_area_hotkey(), None);
+    assert_eq!(settings.active_screenshot_hotkey(), None);
+    settings.labs.capture = true;
     assert_eq!(settings.active_screenshot_area_hotkey(), None);
     assert_eq!(
         settings.dictation_hotkey,

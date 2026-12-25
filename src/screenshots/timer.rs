@@ -201,7 +201,7 @@ fn spec() -> OverlaySpec<TimerState> {
 /// worker once `seconds` elapse, unless Escape, another picker, or the Lab
 /// being turned off cancels it first. Safe from any thread; never waits.
 pub(crate) fn start(target: CaptureTarget, seconds: u32) {
-    if !crate::labs::screenshots() {
+    if !crate::labs::capture() {
         return;
     }
     let Some(timer) = TIMER.get() else {
@@ -335,7 +335,7 @@ fn run(overlay: OverlayHandle<TimerState>, countdown: Countdown, target: Capture
     if !session().current(countdown.epoch) {
         return;
     }
-    if crate::labs::screenshots() {
+    if crate::labs::capture() {
         super::shoot(target, Instant::now());
     }
     session().retire(countdown.epoch);

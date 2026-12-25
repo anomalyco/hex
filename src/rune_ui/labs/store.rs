@@ -131,7 +131,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .iter()
         .filter(|row| !only_on || row.on)
         .filter(|row| active_group.is_none_or(|group| row.group == group))
-        .filter(|row| matches(row, query, fold, ui.platform.caps.recording_options))
+        .filter(|row| matches(row, query, fold))
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
@@ -249,21 +249,11 @@ fn search_fold() -> rune_kit::search::Fold {
 }
 
 /// Whether `row` matches a search query under Unicode and accent folding.
-fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold, options: bool) -> bool {
+fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
-        || super::super::find_popover::matches_lab(super::SearchEntry::for_card(row, options), query)
+        || super::super::find_popover::matches_lab(super::SearchEntry::for_card(row), query)
         || fold.contains(note, query)
-        // Dev folds the screenshot companions into the Screenshots card, so
-        // searching their own names finds that card too.
-        || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
-            && crate::dev_build::is_dev_build()
-            && [
-                crate::labs::Feature::ScreenshotAutoClose,
-                crate::labs::Feature::UnifiedCapture,
-            ]
-            .iter()
-            .any(|feature| fold.contains(tr(feature.title()), query)))
 }
 
 /// A heading over its cards, as far apart as a settings section's label
@@ -779,19 +769,19 @@ mod search_tests {
     fn matches_accents_sharp_s_and_turkish_i() {
         let card = row("Słownik", "Dictée au café", Some("Schriftgröße"));
         let fold = search_fold();
-        assert!(matches(&card, "slownik", fold, false));
-        assert!(matches(&card, "cafe", fold, false));
-        assert!(matches(&card, "ss", fold, false));
-        assert!(!matches(&card, "słowniki", fold, false));
+        assert!(matches(&card, "slownik", fold));
+        assert!(matches(&card, "cafe", fold));
+        assert!(matches(&card, "ss", fold));
+        assert!(!matches(&card, "słowniki", fold));
 
         let _restore = RestoreLanguage;
         crate::desktop::i18n::apply(Some("tr"));
         let tr_fold = search_fold();
         let tr_dotless = row("Işık", "Parlaklık", None);
         let tr_dotted = row("İstanbul", "Saat dilimi", None);
-        assert!(matches(&tr_dotless, "I", tr_fold, false));
-        assert!(!matches(&tr_dotted, "I", tr_fold, false));
-        assert!(matches(&tr_dotted, "İ", tr_fold, false));
-        assert!(matches(&tr_dotted, "i", tr_fold, false));
+        assert!(matches(&tr_dotless, "I", tr_fold));
+        assert!(!matches(&tr_dotted, "I", tr_fold));
+        assert!(matches(&tr_dotted, "İ", tr_fold));
+        assert!(matches(&tr_dotted, "i", tr_fold));
     }
 }

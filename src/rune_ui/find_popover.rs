@@ -295,10 +295,7 @@ fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) -> bool {
                 Pane::Shortcuts => ui.shortcuts = Default::default(),
                 Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
                 #[cfg(hex_capture)]
-                Pane::Capture => {
-                    capture::select_view(ui, scrawl::View::Settings, tx);
-                    capture::open_fold_for_key(ui, key);
-                }
+                Pane::Annotate | Pane::Capture => capture::open_fold_for_key(ui, key),
                 _ => {}
             }
             tx.scroll_into_view(key);

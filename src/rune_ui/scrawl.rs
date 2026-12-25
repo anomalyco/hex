@@ -17,7 +17,7 @@ use super::controls::{
     setting_row, step_row,
 };
 #[cfg(target_os = "macos")]
-use super::controls::{icon_toggle_row, nested, segmented};
+use super::controls::{icon_toggle_row, segmented};
 #[cfg(target_os = "macos")]
 use super::icons::WAVE;
 use super::icons::{CLOCK, FOLDER};
@@ -53,8 +53,8 @@ pub(in crate::rune_ui) fn description(ui: &Ui, enabled: bool) -> String {
 fn set_enabled(settings: &mut AppSettings, enabled: bool) -> Result<(), &'static str> {
     if enabled {
         // Judged as it will be, not as it is: a shortcut the capture
-        // shortcuts only reserve while Annotate is on (the Screenshots
-        // record shortcut among them) must still count.
+        // shortcuts only reserve while Annotate is on (the recording
+        // shortcut among them) must still count.
         let mut candidate = settings.clone();
         candidate.capture.enabled = true;
         if super::settings::conflicts(
@@ -209,7 +209,7 @@ pub(in crate::rune_ui) fn screen_recording_row(ui: &Ui, p: Paint, view: &ScrawlV
     }
     if view.screen_needs_restart {
         // macOS lets a running app use the grant only after it relaunches.
-        return Some(nested(setting_row(
+        return Some(setting_row(
             p,
             "screen-recording",
             tr("Screen Recording"),
@@ -221,13 +221,13 @@ pub(in crate::rune_ui) fn screen_recording_row(ui: &Ui, p: Paint, view: &ScrawlV
                 ButtonKind::Secondary,
                 |ui: &mut Ui, _| ui.ask(PlatformRequest::Permission(PermissionAction::Restart)),
             ),
-        )));
+        ));
     }
     if view.screen_recording {
         return None;
     }
     let stale = ui.platform.stale(PermissionKind::ScreenRecording);
-    Some(nested(setting_row(
+    Some(setting_row(
         p,
         "screen-recording",
         tr("Screen Recording"),
@@ -251,7 +251,7 @@ pub(in crate::rune_ui) fn screen_recording_row(ui: &Ui, p: Paint, view: &ScrawlV
                 ui.ask(PlatformRequest::Permission(action))
             },
         ),
-    )))
+    ))
 }
 
 /// Keep, then the folder.
@@ -703,14 +703,6 @@ pub(in crate::rune_ui) fn agents_section(ui: &Ui, p: Paint) -> El {
     )
 }
 
-/// What the Capture pane shows, picked in its header.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::rune_ui) enum View {
-    #[default]
-    Annotations,
-    Settings,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,8 +727,8 @@ mod tests {
 
     /// A record shortcut saved while Annotate was off holds its key: giving
     /// Annotate the same chord and turning it on is refused, since the
-    /// Screenshots record shortcut would otherwise go dead and Annotate's
-    /// whole-screen recording would take the chord.
+    /// recording shortcut would otherwise go dead and Annotate's whole-screen
+    /// recording would take the chord.
     #[test]
     fn annotate_will_not_take_a_saved_record_shortcut() {
         let record = crate::app_settings::HotkeyBinding {
@@ -749,7 +741,7 @@ mod tests {
         };
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
-        settings.labs.screen_recording = true;
+        settings.labs.capture = true;
         settings.screenshots.record_hotkey = Some(record.clone());
         settings.capture.hotkey = record;
         let before = serde_json::to_value(&settings).unwrap();
@@ -759,15 +751,6 @@ mod tests {
                 .contains("already in use")
         );
         assert_eq!(serde_json::to_value(&settings).unwrap(), before);
-
-        // With the Lab off, the saved record shortcut doesn't hold
-        // the key, and turning the Lab on lets the record shortcut go.
-        settings.labs.screen_recording = false;
-        set_enabled(&mut settings, true).unwrap();
-        assert!(settings.capture.enabled);
-        crate::labs::Feature::ScreenRecording.set(&mut settings, true);
-        assert_eq!(settings.screenshots.record_hotkey, None);
-        assert!(settings.capture.enabled);
     }
 
     /// The Scrawl pane drawn from `scene`, laid out headlessly.
@@ -831,8 +814,7 @@ mod tests {
         state.settings.capture.enabled = true;
         state.settings.labs.annotate_agent_install = true;
         state.platform.scrawl = Some(ScrawlView::preview());
-        state.captures.view = View::Settings;
-        state.pane = Pane::Capture;
+        state.pane = Pane::Annotate;
         state.agents.paths = Some(agent_install::Paths {
             home: home.to_path_buf(),
             ..agent_install::Paths::default()
@@ -904,9 +886,15 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn rare_settings_always_show() {
-        let rt = pane("mac-scrawl");
-        assert!(rt.find("capture-transcriber").is_some());
-        assert!(rt.find("capture-show-in-recordings").is_some());
+        let annotate = pane("mac-scrawl");
+        assert!(annotate.find("capture-transcriber").is_some());
+        // With the Capture lab off, Annotate carries the overlay switch.
+        assert!(
+            annotate.find("capture-show-in-recordings").is_some(),
+            "labs.capture off keeps the recording overlay row on Annotate"
+        );
+        let capture = capture_pane();
+        assert!(capture.find("capture-show-in-recordings").is_some());
     }
 
     #[test]
@@ -982,7 +970,7 @@ mod tests {
         let mut rt = pane("mac-scrawl");
         tap(&mut rt, "nav-general");
         tap(&mut rt, "nav-labs");
-        tap(&mut rt, "nav-capture");
+        tap(&mut rt, "nav-annotate");
         assert_eq!(
             asked(&rt),
             [PlatformRequest::Scrawl(ScrawlRequest::Refresh)]
@@ -1165,72 +1153,78 @@ mod tests {
         );
     }
 
+    fn capture_pane() -> rune::Runtime<Ui> {
+        use crate::rune_ui::{Pane, mac_fixture};
+        let mut state = mac_fixture();
+        state.platform.scrawl = Some(ScrawlView::preview());
+        state.settings.labs.capture = true;
+        state.pane = Pane::Capture;
+        render(state, (980.0, 1200.0))
+    }
+
     #[test]
     fn capture_pane_shows_annotate_settings_without_a_tab_switch() {
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut rt = pane("mac-annotate");
-        assert!(rt.find("nav-capture").is_some());
-        assert!(rt.find("nav-annotate").is_none());
+        let mut rt = pane("mac-scrawl");
+        assert!(rt.find("nav-annotate").is_some());
+        // The Capture lab off leaves only Annotate in the sidebar.
+        assert!(rt.find("nav-capture").is_none());
         assert!(rt.find("nav-captures").is_none());
         assert!(rt.find("annotate-view").is_none());
+        assert!(rt.find("capture-view").is_none());
+        assert!(rt.find("annotate-settings-scroll").is_some());
+        assert!(rt.find("capture-settings-scroll").is_none());
+        assert!(rt.find("capture-enabled").is_some());
+        assert!(rt.find("capture-shortcut").is_some());
+        assert!(rt.find("capture-retention").is_some());
         #[cfg(target_os = "macos")]
-        {
-            assert!(rt.find("capture-view").is_none());
-            assert!(rt.find("capture-settings-scroll").is_some());
-            assert!(rt.find("capture-enabled").is_some());
-            assert!(rt.find("capture-shortcut").is_some());
-            assert!(rt.find("capture-retention").is_some());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert!(rt.find("capture-view").is_some());
-            assert!(rt.find("captures-list").is_some());
-            assert!(rt.find("capture-enabled").is_none());
-            tap(&mut rt, "capture-view/segment1");
-            assert_eq!(rt.state.captures.view, View::Settings);
-            assert!(rt.find("captures-list").is_none());
-            assert!(rt.find("capture-settings-scroll").is_some());
-            assert!(rt.find("capture-enabled").is_some());
-            assert!(rt.find("capture-retention").is_some());
-        }
+        assert!(rt.find("capture-show-in-recordings").is_some());
 
-        #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut shots = pane("captures");
+        // With the Capture lab on, both panes show and the overlay switch
+        // moves to Capture.
+        rt.state.settings.labs.capture = true;
+        rt.invalidate();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("nav-annotate").is_some());
+        assert!(rt.find("nav-capture").is_some());
+        assert!(rt.find("capture-show-in-recordings").is_none());
+
+        let shots = capture_pane();
+        assert!(shots.find("nav-annotate").is_some());
         assert!(shots.find("nav-capture").is_some());
-        assert!(shots.find("nav-annotate").is_none());
         assert!(shots.find("nav-captures").is_none());
         assert!(shots.find("annotate-view").is_none());
+        assert!(shots.find("capture-view").is_none());
+        assert!(shots.find("capture-settings-scroll").is_some());
+        assert!(shots.find("capture-enabled").is_none());
+        assert!(shots.find("capture-retention").is_none());
         #[cfg(target_os = "macos")]
         {
-            assert!(shots.find("capture-view").is_none());
-            assert!(shots.find("capture-settings-scroll").is_some());
             assert!(shots.find("screenshot-format").is_some());
+            assert!(shots.find("screenshot-auto-close").is_some());
+            assert!(shots.find("capture-show-in-recordings").is_some());
         }
         #[cfg(not(target_os = "macos"))]
         {
-            assert!(shots.find("capture-view").is_some());
-            assert!(shots.find("captures-list").is_some());
-            tap(&mut shots, "capture-view/segment1");
-            assert_eq!(shots.state.captures.view, View::Settings);
-            assert!(shots.find("captures-list").is_none());
-            assert!(shots.find("capture-settings-scroll").is_some());
             assert!(shots.find("screenshot-format").is_none());
-            assert!(shots.find("capture-enabled").is_some());
+            assert!(shots.find("record-folder").is_some());
         }
         assert!(texts(&shots).iter().any(|t| t == "Capture"));
+        assert!(texts(&shots).iter().any(|t| t == "Annotate"));
         #[cfg(target_os = "macos")]
         assert!(texts(&shots).iter().any(|t| t == "Screenshots"));
-        assert!(texts(&shots).iter().any(|t| t == "Annotate"));
 
-        // Off (and Screenshots off): the setup screen stands in for settings.
+        // Off: Annotate's setup screen stands in for its settings.
         let mut off = pane("mac-scrawl-off");
         assert!(off.find("capture-view").is_none());
         assert!(off.find("capture-turn-on").is_some());
         assert!(off.find("annotate-setup").is_some());
+        assert!(off.find("annotate-settings-scroll").is_none());
         tap(&mut off, "capture-turn-on");
         assert!(off.state.settings.capture.enabled);
         assert!(off.find("annotate-setup").is_none());
         assert!(off.find("capture-enabled").is_some());
-        assert!(off.find("capture-settings-scroll").is_some());
+        assert!(off.find("annotate-settings-scroll").is_some());
     }
 }

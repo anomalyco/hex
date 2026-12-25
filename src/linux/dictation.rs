@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_recording_is_registered_only_while_its_lab_is_on() {
+    fn screen_recording_registers_only_while_capture_is_on() {
         use crate::app_settings::{HotkeyBinding, ScreenshotSettings};
         let binding = HotkeyBinding::screenshot_record_default();
         let mut settings = AppSettings {
@@ -1996,24 +1996,26 @@ mod tests {
             },
             ..AppSettings::default()
         };
-        settings.labs.screen_recording = false;
-        settings.labs.screenshots = true;
-        settings.capture.enabled = true;
-        assert!(
-            shortcuts(&settings).1.screen_recording.is_none(),
-            "the lab off registers nothing, even with Annotate and Screenshots on"
+        settings.labs.capture = false;
+        assert!(shortcuts(&settings).1.screen_recording.is_none());
+
+        settings.labs.capture = true;
+        assert_eq!(
+            shortcuts(&settings).1.screen_recording,
+            Some(LinuxHotkey::from(&binding))
         );
 
-        // Independent of Annotate and Labs › Screenshots.
-        settings.labs.screen_recording = true;
-        settings.labs.screenshots = false;
+        // Independent of Annotate.
         settings.capture.enabled = false;
         assert_eq!(
             shortcuts(&settings).1.screen_recording,
             Some(LinuxHotkey::from(&binding))
         );
 
-        settings.labs.screen_recording = false;
+        settings.labs.capture = false;
+        assert!(shortcuts(&settings).1.screen_recording.is_none());
+        settings.labs.capture = true;
+        settings.screenshots.record_hotkey = None;
         assert!(shortcuts(&settings).1.screen_recording.is_none());
     }
 

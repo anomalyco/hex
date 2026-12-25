@@ -772,7 +772,9 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         if metered || !matches!(s.surface.pres, Pres::Recording { .. }) {
             changed |= s.surface.set_metered(metered, now);
         }
-        changed |= s.surface.set_badge(crate::labs::unified_capture(), now);
+        changed |= s
+            .surface
+            .set_badge(cfg!(target_os = "macos") && crate::labs::capture(), now);
     }
     changed |= s.flow.tick(now);
     s.sound();

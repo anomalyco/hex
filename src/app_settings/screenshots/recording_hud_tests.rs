@@ -60,17 +60,15 @@ fn visibility_preferences_never_serialize_click_or_key_capture_enabled_state() {
 }
 
 #[test]
-fn effective_settings_keep_hud_visibility_in_stable_and_reset_it_off_macos() {
+fn effective_settings_keep_hud_visibility_and_reset_it_off_macos() {
     let saved = hidden_tile_visibility();
-    for dev_build in [false, true] {
-        let effective = effective_screenshot_settings(saved.clone(), dev_build);
-        if cfg!(target_os = "macos") {
-            assert!(!effective.show_clicks);
-            assert!(!effective.show_shortcuts);
-        } else {
-            assert!(effective.show_clicks);
-            assert!(effective.show_shortcuts);
-        }
+    let effective = effective_screenshot_settings(saved.clone());
+    if cfg!(target_os = "macos") {
+        assert!(!effective.show_clicks);
+        assert!(!effective.show_shortcuts);
+    } else {
+        assert!(effective.show_clicks);
+        assert!(effective.show_shortcuts);
     }
 
     let still = saved.for_still();

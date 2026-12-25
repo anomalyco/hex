@@ -26,16 +26,13 @@ impl Drop for RestoreLanguage {
     }
 }
 
-/// Shows `pane` as a result would, its settings view included.
+/// Shows `pane` as a result would.
 fn show(rt: &mut Runtime<Ui>, pane: Pane) {
     rt.update(move |ui, tx| {
         ui.close_modal();
         ui.select_pane(pane, tx);
-        match pane {
-            Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
-            #[cfg(hex_capture)]
-            Pane::Capture => capture::select_view(ui, scrawl::View::Settings, tx),
-            _ => {}
+        if pane == Pane::Meetings {
+            meetings::select_view(ui, meetings::View::Settings, tx);
         }
     });
     rt.settle_all();
@@ -199,6 +196,10 @@ fn top(all: &[Entry], query: &str) -> Option<Link> {
 #[test]
 fn capture_shortcuts_focus_their_own_recorders_without_editing() {
     let mut rt = runtime("mac-screenshots");
+    rt.state.settings.labs.capture = true;
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
     let before = rt.state.settings.clone();
     let all = entries(&rt.state);
     for (title, key, recorder, alias) in [

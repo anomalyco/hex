@@ -1,16 +1,13 @@
-//! Standalone Screen recording, independent of Annotate and the still-image Lab.
-use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
+//! Screen recording's state, shortcut row, and saves-folder chooser.
 #[cfg(not(target_os = "macos"))]
 use crate::desktop::file_dialog::Pending;
 use crate::desktop::file_dialog::{Choice, Dialog, Target};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{
-    ButtonKind, METRICS, Paint, PushSize, button_enabled, clear_shortcut_button, described_row,
-    folder_label, icon_described_row, note, segmented, setting_row, stack, toggle_row,
+    Paint, PushSize, clear_shortcut_button, described_row, icon_described_row,
 };
-use crate::rune_ui::lists::small_button;
 use crate::rune_ui::{Pane, ShortcutTarget, Ui, general::keys_button, settings};
-use rune::{El, Icon, col, row, text};
+use rune::{El, Icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 use std::path::{Path, PathBuf};
 
@@ -34,10 +31,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     };
     #[cfg(target_os = "macos")]
     let chosen = false;
-    if !ui.live()
-        || !(ui.labs_open || ui.pane == Pane::Capture)
-        || !ui.settings.screen_recording_on()
-    {
+    if !ui.live() || ui.pane != Pane::Capture || !ui.settings.screen_recording_on() {
         return chosen;
     }
     let state = &mut ui.lab_store.recording;
@@ -82,126 +76,6 @@ pub(in crate::rune_ui) fn failed(ui: &Ui) -> bool {
     ui.lab_store.recording.failed
 }
 
-pub(super) fn card(ui: &Ui, p: Paint) -> El {
-    if crate::dev_build::is_dev_build() && ui.platform.scrawl.is_some() {
-        return row()
-            .key("recording-settings-row")
-            .items_start()
-            .child(small_button(
-                p,
-                "open-recording-settings",
-                tr("Open Capture settings"),
-                |ui: &mut Ui, tx: &mut rune::Tx| {
-                    ui.select_pane(Pane::Capture, tx);
-                    super::super::capture::select_view(
-                        ui,
-                        super::super::scrawl::View::Settings,
-                        tx,
-                    );
-                },
-            ));
-    }
-    let state = &ui.lab_store.recording;
-    let s = &ui.settings.screenshots;
-    // A dev profile from macOS can have file saving disabled. Portable
-    // delivery needs a durable movie even when copying it to the clipboard.
-    let needs_save = !ui.platform.caps.recording_options && !s.record_save_file;
-    let mut rows = vec![setting_row(
-        p,
-        "screen-recording-action",
-        tr("Screen recording"),
-        None,
-        button_enabled(
-            p,
-            "toggle-screen-recording",
-            if state.active {
-                tr("Stop recording")
-            } else {
-                tr("Start recording")
-            },
-            ButtonKind::Secondary,
-            !needs_save || state.active,
-            |ui, _| toggle(ui),
-        ),
-    )];
-    if needs_save {
-        rows.push(toggle_row(
-            p,
-            "record-save-file",
-            tr("Save file"),
-            None,
-            false,
-            |ui| {
-                ui.update(|s| s.screenshots.record_save_file = true);
-            },
-        ));
-    }
-    if let Some(row) = record_shortcut_row(ui, p, tr("Shortcut"), None) {
-        rows.push(row);
-    }
-    if state.failed {
-        rows.push(note("recording-error", tr("Recording failed."), p.danger()));
-    }
-    #[cfg(target_os = "macos")]
-    if ui.platform.caps.recording_options {
-        return super::screenshots::recording_card(ui, p, rows);
-    }
-    // The portable recorder can copy dictation's timeline or omit audio.
-    let mic = usize::from(
-        !s.record_microphone
-            .eq_ignore_ascii_case(RECORD_MICROPHONE_NONE),
-    );
-    rows.push(setting_row(
-        p,
-        "record-microphone",
-        tr("Microphone"),
-        (mic == 1).then(|| {
-            tr("If audio can’t be added to the video, Hex saves it as a separate WAV file")
-        }),
-        segmented(
-            p,
-            "record-microphone-control",
-            tr("Microphone"),
-            &[tr("None"), tr("Same as dictation")],
-            mic,
-            |ui, index| {
-                ui.update(|s| {
-                    s.screenshots.record_microphone =
-                        [RECORD_MICROPHONE_NONE, RECORD_MICROPHONE_DEFAULT][index].into()
-                });
-            },
-        ),
-    ));
-    if crate::dev_build::is_dev_build() {
-        rows.push(toggle_row(
-            p,
-            "record-copy-file",
-            tr("Copy file"),
-            None,
-            s.record_copy_file,
-            |ui| {
-                ui.update(|s| s.screenshots.record_copy_file ^= true);
-            },
-        ));
-    }
-    let folder = s.folder();
-    rows.push(setting_row(
-        p,
-        "record-folder",
-        tr("Saves to"),
-        None,
-        folder_controls(p, &folder_label(&folder), folder, false),
-    ));
-    #[cfg(target_os = "macos")]
-    let error = &ui.screenshot_folder.error;
-    #[cfg(not(target_os = "macos"))]
-    let error = &state.folder.error;
-    if let Some(error) = error {
-        rows.push(note("recording-folder-error", error, p.danger()));
-    }
-    options(p, rows).key("recording")
-}
-
 pub(in crate::rune_ui) fn record_shortcut_row(
     ui: &Ui,
     p: Paint,
@@ -240,66 +114,6 @@ pub(in crate::rune_ui) fn record_shortcut_row(
     )
 }
 
-/// Both the sidebar and Labs search lead to the independent recording card.
-pub(super) fn terms(mut terms: String, advanced: bool) -> String {
-    let mut add = |term: &str| {
-        terms.push(' ');
-        terms.push_str(term);
-    };
-    add(
-        "record screen recording shortcut hotkey keybind video movie folder microphone mic input audio sound start stop",
-    );
-    for term in [
-        tr("Record screen"),
-        tr("Shortcut"),
-        tr("Clear shortcut"),
-        tr("Microphone"),
-        tr("Same as dictation"),
-        tr("Start recording"),
-        tr("Stop recording"),
-        tr("Saves to"),
-        tr("Open folder"),
-    ] {
-        add(term);
-    }
-    if !advanced || !cfg!(target_os = "macos") {
-        add("mp4 wav pointer");
-        if crate::dev_build::is_dev_build() {
-            add("copy clipboard");
-            add(tr("Copy file"));
-            add(tr("Open Capture settings"));
-        }
-        return terms;
-    }
-    add("frame rate fps codec quality resolution scale retina computer system");
-    for term in [
-        tr("Record computer audio"),
-        tr("Screen & System Audio Recording"),
-        tr("Scale Retina to 1x"),
-        tr("Max resolution"),
-        tr("Frame rate"),
-        tr("Codec"),
-        tr("Quality"),
-    ] {
-        add(term);
-    }
-    if crate::dev_build::is_dev_build() {
-        add("save file copy clipboard quick access corner editor");
-        add(tr("Open Capture settings"));
-        for term in [
-            tr("After recording"),
-            tr("Save file"),
-            tr("Copy file"),
-            tr("Show quick access"),
-            tr("Quick access corner"),
-            tr("Open video editor"),
-        ] {
-            add(term);
-        }
-    }
-    terms
-}
-
 fn record_control(ui: &Ui, p: Paint) -> El {
     let saved = ui.settings.screenshots.record_hotkey.is_some();
     let mut control = row().key("control").gap(4.0).center_y();
@@ -314,17 +128,6 @@ fn clear_record_shortcut(p: Paint) -> El {
     clear_shortcut_button(p, "clear-screenshot-record-shortcut", |ui: &mut Ui| {
         ui.update(|settings| settings.screenshots.record_hotkey = None);
     })
-}
-
-pub(super) fn options(p: Paint, rows: Vec<El>) -> El {
-    let group = col().key("rows");
-    if !p.rows_v2 {
-        return group.gap(12.0).children(rows);
-    }
-    // The Lab already insets its options. Align the shared rows to that rail.
-    group
-        .mx(-METRICS.row_px)
-        .children(stack(p, rows.into_iter().map(Into::into).collect()))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -489,11 +292,14 @@ fn open_folder(ui: &mut Ui, folder: &Path) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
-    use crate::app_settings::HotkeySlot;
-    use crate::rune_ui::accessibility_tests::{node, runtime};
+    use crate::app_settings::{HotkeySlot, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
+    use crate::desktop::host::DesktopShortcuts;
+    use crate::rune_ui::accessibility_tests::node;
+    use crate::rune_ui::platform::{Capabilities, Os, PlatformHost, PlatformState, ScrawlView};
+    use crate::rune_ui::scenes::fixture;
     use crate::rune_ui::shortcut_rule::slot_of;
 
     fn tap(rt: &mut rune::Runtime<Ui>, key: &str) {
@@ -505,21 +311,64 @@ mod tests {
         rt.frame(0.0);
     }
 
+    fn recording_ui(caps: Capabilities) -> Ui {
+        let mut ui = fixture(DesktopShortcuts::Registered);
+        ui.platform = PlatformState::preview(caps);
+        ui.host = PlatformHost::Fixture(Vec::new());
+        ui.settings.capture.enabled = false;
+        ui.settings.labs.capture = true;
+        ui.settings.screenshots.record_hotkey = None;
+        ui.settings.screenshots.folder = Some(
+            if caps.os == Os::Windows {
+                r"C:\Videos\Hex"
+            } else {
+                "/home/demo/Videos/Hex"
+            }
+            .into(),
+        );
+        ui.platform.scrawl = Some(ScrawlView::preview());
+        ui.pane = Pane::Capture;
+        ui
+    }
+
+    fn render(state: Ui) -> rune::Runtime<Ui> {
+        let env = rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let font =
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            state,
+            crate::rune_ui::view,
+            (980.0, 1200.0),
+            env,
+            font,
+        );
+        rt.poll = Some(crate::rune_ui::poll);
+        rt.on_key = Some(crate::rune_ui::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn recording_runtime(caps: Capabilities) -> rune::Runtime<Ui> {
+        render(recording_ui(caps))
+    }
+
     #[test]
     fn portable_recording_is_independent_and_names_the_current_action() {
-        let _stable = crate::dev_build::pretend_stable();
-        for scene in ["windows-labs-recording", "linux-labs-recording"] {
-            let mut rt = runtime(scene);
+        for caps in [Capabilities::WINDOWS, Capabilities::LINUX] {
+            let mut rt = recording_runtime(caps);
             for key in [
                 "screenshot-record-hotkey",
                 "choose-recording-folder",
                 "open-recording-folder",
                 "record-microphone-control",
             ] {
-                assert!(rt.find(key).is_some(), "{scene}: {key}");
+                assert!(rt.find(key).is_some(), "{key}");
             }
             for key in [
-                "lab-screenshots",
                 "codec",
                 "frame-rate",
                 "scale-to-1x",
@@ -530,14 +379,14 @@ mod tests {
                 "after-recording",
                 "screenshot-corner",
             ] {
-                assert!(rt.find(key).is_none(), "{scene}: {key}");
+                assert!(rt.find(key).is_none(), "{key}");
             }
             let action = "toggle-screen-recording";
             rt.update(|ui, _| ui.settings.screenshots.record_save_file = false);
             rt.frame(0.0);
             rt.settle_all();
             rt.frame(0.0);
-            tap(&mut rt, "record-save-file");
+            tap(&mut rt, "matrix-rec-save");
             assert!(rt.state.settings.screenshots.record_save_file);
             assert_eq!(node(&rt, action)["name"], tr("Start recording"));
             tap(&mut rt, action);
@@ -565,45 +414,23 @@ mod tests {
             rt.frame(0.0);
             tap(&mut rt, "clear-screenshot-record-shortcut");
             assert!(settings::binding(&rt.state.settings, target).is_none());
-            tap(&mut rt, "lab-screen-recording");
-            assert!(rt.find(action).is_none());
-            assert!(!rt.state.settings.capture.enabled && !rt.state.settings.labs.screenshots);
+            assert!(!rt.state.settings.capture.enabled);
         }
     }
 
     #[test]
-    fn portable_dev_recording_copies_the_movie_and_keeps_start_without_a_portal() {
-        use crate::rune_ui::scrawl::View;
-
-        let mut rt = runtime("linux-labs-recording");
-        if crate::dev_build::is_dev_build() {
-            rt.update(|ui, _| {
-                ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
-            });
-            rt.frame(0.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            assert!(rt.find("open-recording-settings").is_some());
-            tap(&mut rt, "open-recording-settings");
-            assert_eq!(rt.state.pane, Pane::Capture);
-            assert!(!rt.state.labs_open);
-            assert_eq!(
-                rt.state.captures.view,
-                View::Settings,
-                "opens the Settings segment without a second click"
-            );
-            rt.update(|ui, _| ui.settings.screenshots.record_save_file = false);
-            rt.frame(0.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            tap(&mut rt, "matrix-rec-save");
-            assert!(rt.state.settings.screenshots.record_save_file);
-            tap(&mut rt, "matrix-rec-copy");
-            assert!(rt.state.settings.screenshots.record_copy_file);
-        }
+    fn portable_recording_copies_the_movie_and_keeps_start_without_a_portal() {
+        let mut rt = recording_runtime(Capabilities::LINUX);
+        rt.update(|ui, _| ui.settings.screenshots.record_save_file = false);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "matrix-rec-save");
+        assert!(rt.state.settings.screenshots.record_save_file);
+        tap(&mut rt, "matrix-rec-copy");
+        assert!(rt.state.settings.screenshots.record_copy_file);
         rt.update(|ui, _| {
-            ui.view.as_mut().unwrap().listener.shortcuts =
-                crate::desktop::host::DesktopShortcuts::Commands
+            ui.view.as_mut().unwrap().listener.shortcuts = DesktopShortcuts::Commands
         });
         rt.frame(0.0);
         rt.settle_all();
@@ -615,8 +442,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn recording_shortcut_shows_the_portal_trigger() {
-        use crate::desktop::host::{DesktopGrantedShortcut, DesktopShortcuts};
-        let mut rt = runtime("linux-labs-recording");
+        use crate::desktop::host::DesktopGrantedShortcut;
+        let mut rt = recording_runtime(Capabilities::LINUX);
         rt.update(|ui, _| {
             ui.view.as_mut().unwrap().listener.shortcuts =
                 DesktopShortcuts::Portal(vec![DesktopGrantedShortcut {
@@ -638,7 +465,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn recording_folder_keeps_the_last_pick_on_cancel_or_failure() {
-        let mut rt = runtime("linux-labs-recording");
+        let mut rt = recording_runtime(Capabilities::LINUX);
         let ui = &mut rt.state;
         let path = std::env::temp_dir();
         assert!(apply_chosen_folder(ui, Ok(Some(path.clone()))));

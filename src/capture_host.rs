@@ -4133,10 +4133,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_host_is_absent_while_captures_are_off() {
-        // While captures are off, no host, engine, thread, or sink exists
-        // and the listener answers `feature-off`.
-        if !crate::app_settings::capture_on() {
+    fn the_host_is_absent_while_annotate_and_capture_are_off() {
+        // While Annotate and Labs › Capture are off, no host, engine, thread,
+        // or sink exists.
+        if !crate::app_settings::capture_on() && !crate::labs::capture() {
             assert!(CaptureHost::start(None, &Environment::for_test()).is_none());
         }
     }

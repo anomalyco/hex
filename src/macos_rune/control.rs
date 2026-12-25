@@ -691,10 +691,10 @@ fn listener_command(
 fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<ControlReply> {
     #[cfg(hex_capture)]
     {
-        if !crate::labs::screenshots() {
+        if !crate::labs::capture() {
             return Some(ControlReply::error(
                 "disabled",
-                "Labs › Screenshots is off; turn it on with `hex settings set labs.screenshots on`",
+                "Labs › Capture is off; turn it on with `hex settings set labs.capture on`",
             ));
         }
         if pick {

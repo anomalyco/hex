@@ -85,8 +85,8 @@ static CURRENT: RwLock<Option<Tuning>> = RwLock::new(None);
 
 pub(super) fn enabled(ui: &Ui) -> bool {
     crate::dev_build::is_local_build()
-        && Feature::Screenshots.on(&ui.settings)
-        && Feature::ScreenRecording.on(&ui.settings)
+        && Feature::Capture.on_this_os()
+        && Feature::Capture.on(&ui.settings)
 }
 
 pub(super) fn publish(ui: &Ui) {
@@ -103,19 +103,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recording_knobs_require_both_labs_in_each_layout() {
+    fn recording_knobs_require_the_capture_lab_in_each_layout() {
         let mut ui = Ui::fixture_base();
-        for screenshots in [false, true] {
-            for recording in [false, true] {
-                Feature::Screenshots.set_field(&mut ui.settings, screenshots);
-                Feature::ScreenRecording.set_field(&mut ui.settings, recording);
-                for v2 in [false, true] {
-                    let groups = super::super::groups(&ui, v2);
-                    assert_eq!(
-                        groups.iter().any(|g| g.name == GROUP.name),
-                        screenshots && recording
-                    );
-                }
+        for capture in [false, true] {
+            ui.settings.labs.capture = capture;
+            for v2 in [false, true] {
+                let has_group = || {
+                    super::super::groups(&ui, v2)
+                        .iter()
+                        .any(|group| group.name == GROUP.name)
+                };
+                assert_eq!(has_group(), capture);
+            }
+        }
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            ui.settings.labs.capture = true;
+            for v2 in [false, true] {
+                assert!(
+                    !super::super::groups(&ui, v2)
+                        .iter()
+                        .any(|group| group.name == GROUP.name)
+                );
             }
         }
     }

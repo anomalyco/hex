@@ -476,6 +476,9 @@ impl Front {
 
     /// Sets `purpose` from a click on the open unified bar.
     pub(super) fn picker_set_purpose(&mut self, purpose: Purpose) -> Option<u64> {
+        if !crate::labs::capture() {
+            return None;
+        }
         let State::PickerReady {
             id,
             intent,
@@ -496,6 +499,9 @@ impl Front {
     /// Whether the picker open or opening is Labs › Unified capture's, whose
     /// bar takes ⌘⇧4, ⌘⇧5, ⌘⇧6 and Tab.
     pub(super) fn takes_bar_keys(&self, lab: bool) -> bool {
+        if !crate::labs::capture() {
+            return false;
+        }
         match self.state {
             State::PickerReady { unified, .. } => unified,
             _ => lab,
@@ -554,17 +560,19 @@ impl Front {
         let record_allowed = *annotate || recording_available();
         intent.purpose = match intent.purpose {
             Purpose::Shot if record_allowed => Purpose::Record,
-            Purpose::Shot | Purpose::Record if crate::dev_build::is_dev_build() => Purpose::Text,
-            Purpose::Shot => return None,
+            Purpose::Shot | Purpose::Record => Purpose::Text,
             Purpose::Text => Purpose::Shot,
-            Purpose::Record => Purpose::Shot,
         };
         Some((*id, intent.purpose))
     }
 
-    /// Updates an open unified picker's `annotate` availability when settings
-    /// or recording state change; downgrades `Record -> Shot` when false.
+    /// Updates an open unified picker's recording availability when settings or
+    /// recording state change; downgrades `Record -> Shot` when false. Does
+    /// nothing while Labs › Capture is off.
     pub(super) fn reconcile_unified_annotate(&mut self, available: bool) -> Option<u64> {
+        if !crate::labs::capture() {
+            return None;
+        }
         let State::PickerReady {
             id,
             intent,
@@ -599,9 +607,7 @@ impl Front {
         match &mut self.state {
             State::PickerAsking { intent, launch, .. } => {
                 let still = matches!(intent.purpose, Purpose::Shot | Purpose::Text);
-                let unified_record = intent.purpose == Purpose::Record
-                    && crate::labs::unified_capture()
-                    && crate::labs::screenshots();
+                let unified_record = intent.purpose == Purpose::Record && crate::labs::capture();
                 if !still && !unified_record {
                     return None;
                 }
@@ -622,7 +628,7 @@ impl Front {
             } => {
                 let was_purpose = intent.purpose;
                 let was_still = matches!(was_purpose, Purpose::Shot | Purpose::Text);
-                if !was_still && (!*unified || !crate::labs::screenshots()) {
+                if !was_still && (!*unified || !crate::labs::capture()) {
                     return None;
                 }
                 intent.purpose = purpose;
@@ -812,6 +818,27 @@ mod tests {
     use super::*;
     use crate::rune_ui::capture_capsule::flow::Mode;
 
+    static CAPTURE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct CaptureLab;
+
+    impl Drop for CaptureLab {
+        fn drop(&mut self) {
+            crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        }
+    }
+
+    fn capture_on() -> (std::sync::MutexGuard<'static, ()>, CaptureLab) {
+        let lock = CAPTURE_TESTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::labs::apply(&crate::app_settings::LabsSettings {
+            capture: true,
+            ..Default::default()
+        });
+        (lock, CaptureLab)
+    }
+
     #[test]
     fn cancelled_permission_never_reopens_or_changes_a_new_pick() {
         let mut front = Front::new();
@@ -856,6 +883,7 @@ mod tests {
 
     #[test]
     fn bar_purpose_click_requires_open_unified_picker_with_annotate_available() {
+        let _capture = capture_on();
         let mut front = Front::new();
         assert_eq!(front.picker_set_purpose(Purpose::Record), None);
 
@@ -873,11 +901,12 @@ mod tests {
                 mode: RecordKind::Area,
             })
         );
-        // Open unified with annotate: switches cleanly; reconciled off blocks Record.
+        // Open unified with annotate: switches cleanly; recording stays
+        // available even when annotate is reconciled off.
         assert_eq!(front.picker_set_purpose(Purpose::Shot), Some(id));
         assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
-        assert_eq!(front.picker_set_purpose(Purpose::Record), None);
+        assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.reconcile_unified_annotate(true), Some(id));
         assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
         assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
@@ -902,6 +931,7 @@ mod tests {
     #[test]
     fn a_window_never_receives_another_apps_desktop_pixels() {
         use crate::capture_host::CaptureTarget;
+        let _capture = capture_on();
         let mut front = Front::new();
         let id = front
             .begin_picker(Purpose::Shot, RecordKind::Window)
@@ -953,6 +983,7 @@ mod tests {
 
     #[test]
     fn timer_is_opt_in_for_one_shot_and_never_delays_text_or_record() {
+        let _capture = capture_on();
         let mut front = Front::new();
         for seconds in [2, 3, 5, 10, 0] {
             let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
@@ -1047,6 +1078,7 @@ mod tests {
 
     #[test]
     fn tab_flips_the_open_unified_pickers_purpose_and_keeps_its_scope() {
+        let _capture = capture_on();
         let mut front = Front::new();
         assert_eq!(front.picker_flip(), None);
         assert!(front.takes_bar_keys(true) && !front.takes_bar_keys(false));
@@ -1062,11 +1094,11 @@ mod tests {
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
-        // When annotate becomes unavailable (recording starts), flip to Record is blocked,
-        // and once recording ends (`reconcile_unified_annotate(true)`), flip works again.
+        // Recording remains available when annotate is reconciled off.
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
-        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
         assert_eq!(front.reconcile_unified_annotate(false), None);
+        assert_eq!(front.picker_flip(), Some((id, Purpose::Text)));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Shot)));
         assert_eq!(front.reconcile_unified_annotate(true), Some(id));
         assert_eq!(front.picker_flip(), Some((id, Purpose::Record)));
@@ -1122,6 +1154,7 @@ mod tests {
 
     #[test]
     fn unified_picker_modes_purpose_reconcile_and_menu_state() {
+        let _capture = capture_on();
         assert_eq!(RecordKind::Screen.into_mode(), Mode::Screen);
         assert_eq!(RecordKind::Screen.flipped(), RecordKind::Area);
         assert_eq!(RecordKind::from_mode(Mode::Area), Some(RecordKind::Area));
@@ -1167,11 +1200,11 @@ mod tests {
             front.picker_set_mode(RecordKind::Window),
             Some((id, Purpose::Record))
         );
-        // Reconciling annotate=false downgrades unified Record -> Shot in place without closing.
+        // Reconciling annotate=false keeps unified Record in place without closing.
         assert_eq!(front.reconcile_unified_annotate(false), Some(id));
         assert!(!front.unified_ready());
         assert_eq!(front.reconcile_unified_annotate(false), None);
-        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
+        assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
         assert!(!front.is_unified());
         assert!(!front.unified_ready());
 
@@ -1419,10 +1452,7 @@ mod tests {
 
     #[test]
     fn direct_shortcuts_switch_the_picker_and_regular_launch_restores_toolbar() {
-        crate::labs::apply(&crate::app_settings::LabsSettings {
-            screenshots: true,
-            ..Default::default()
-        });
+        let _capture = capture_on();
         let mut front = Front::new();
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         front.picker_permission(id, true, true, true);
@@ -1484,6 +1514,5 @@ mod tests {
             })
         );
         assert_eq!(record.picker_launch(), Some(Launch::Direct));
-        crate::labs::apply(&crate::app_settings::LabsSettings::default());
     }
 }

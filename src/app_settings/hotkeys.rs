@@ -783,10 +783,10 @@ impl HotkeyBinding {
         binding
     }
 
-    /// Control-Option-Command plus an ANSI digit: the macOS developer-build
-    /// capture shortcut fresh settings start with. The "1".."7" key codes are
-    /// their ANSI positions, as macOS binds them on every layout.
-    fn screenshot_dev_default(code: u16, label: &str) -> Self {
+    /// Control-Option-Command plus an ANSI digit: the macOS capture shortcut
+    /// fresh settings start with. The "1".."7" key codes are their ANSI
+    /// positions, as macOS binds them on every layout.
+    fn screenshot_mac_default(code: u16, label: &str) -> Self {
         Self {
             modifiers: HotkeyModifiers {
                 control: Some(ModifierSide::Either),
@@ -801,7 +801,7 @@ impl HotkeyBinding {
         }
     }
 
-    /// The stable macOS Command-Shift default, or Control-Shift off macOS.
+    /// The Mac Command-Shift legacy default, or Control-Shift off macOS.
     fn screenshot_stable_chord(_code: u16, label: &str) -> Self {
         #[cfg(target_os = "macos")]
         let binding = Self {
@@ -827,78 +827,79 @@ impl HotkeyBinding {
         binding
     }
 
-    /// A macOS developer-build default for an optional Screenshots shortcut;
-    /// None outside macOS dev builds.
+    /// A macOS default for an optional capture shortcut; None off macOS.
     fn screenshot_optional_default(code: u16, label: &str) -> Option<Self> {
-        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
-            Some(Self::screenshot_dev_default(code, label))
+        if cfg!(target_os = "macos") {
+            Some(Self::screenshot_mac_default(code, label))
         } else {
             None
         }
     }
 
-    /// Open capture toolbar: Control-Option-Command-1 in macOS dev builds,
-    /// Command-Shift-4 in stable macOS builds (Control-Shift-4 elsewhere).
+    /// Open capture toolbar: Control-Option-Command-1 on macOS
+    /// (Control-Shift-4 elsewhere).
     pub fn screenshot_default() -> Self {
-        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
-            Self::screenshot_dev_default(18, "1")
+        if cfg!(target_os = "macos") {
+            Self::screenshot_mac_default(18, "1")
         } else {
             Self::screenshot_stable_chord(21, "4")
         }
     }
 
-    /// Stable builds' Open capture toolbar default, regardless of the
-    /// running build's dev state.
+    /// The Mac Command-Shift toolbar default, used by the unified capture
+    /// bar's annotate chord and the portable defaults.
     pub(crate) fn screenshot_stable_default() -> Self {
         Self::screenshot_stable_chord(21, "4")
     }
 
-    /// Screen recording: Control-Option-Command-7 in macOS dev builds,
-    /// Command-Shift-5 in stable macOS builds (Control-Shift-5 elsewhere).
+    /// Screen recording: Control-Option-Command-7 on macOS
+    /// (Control-Shift-5 elsewhere).
     pub fn screenshot_record_default() -> Self {
-        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
-            Self::screenshot_dev_default(26, "7")
+        if cfg!(target_os = "macos") {
+            Self::screenshot_mac_default(26, "7")
         } else {
             Self::screenshot_stable_chord(23, "5")
         }
     }
 
-    /// Stable builds' screen recording default.
+    /// The Mac Command-Shift recording default, kept for the portable
+    /// defaults.
     pub(crate) fn screenshot_record_stable_default() -> Self {
         Self::screenshot_stable_chord(23, "5")
     }
 
-    /// Copy text: Control-Option-Command-3 in macOS dev builds,
-    /// Command-Shift-2 in stable macOS builds (Control-Shift-2 elsewhere).
+    /// Copy text: Control-Option-Command-3 on macOS (Control-Shift-2
+    /// elsewhere).
     pub fn screenshot_text_default() -> Self {
-        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
-            Self::screenshot_dev_default(20, "3")
+        if cfg!(target_os = "macos") {
+            Self::screenshot_mac_default(20, "3")
         } else {
             Self::screenshot_stable_chord(19, "2")
         }
     }
 
-    /// Stable builds' copy-text default.
+    /// The Mac Command-Shift copy-text default, kept for the portable
+    /// defaults.
     pub(crate) fn screenshot_text_stable_default() -> Self {
         Self::screenshot_stable_chord(19, "2")
     }
 
-    /// Capture area: Control-Option-Command-2 only in macOS dev builds.
+    /// Capture area: Control-Option-Command-2 on macOS.
     pub fn screenshot_area_default() -> Option<Self> {
         Self::screenshot_optional_default(19, "2")
     }
 
-    /// Capture window: Control-Option-Command-4 only in macOS dev builds.
+    /// Capture window: Control-Option-Command-4 on macOS.
     pub fn screenshot_window_default() -> Option<Self> {
         Self::screenshot_optional_default(21, "4")
     }
 
-    /// Capture full screen: Control-Option-Command-5 only in macOS dev builds.
+    /// Capture full screen: Control-Option-Command-5 on macOS.
     pub fn screenshot_screen_default() -> Option<Self> {
         Self::screenshot_optional_default(23, "5")
     }
 
-    /// Screenshot history: Control-Option-Command-6 only in macOS dev builds.
+    /// Screenshot history: Control-Option-Command-6 on macOS.
     pub fn screenshot_history_default() -> Option<Self> {
         Self::screenshot_optional_default(22, "6")
     }

@@ -639,67 +639,28 @@ pub fn annotate_pointer_screen() -> bool {
     feature_on(Feature::AnnotatePointerScreen)
 }
 
-/// The capture toolbar shortcut opens capture, and the direct area/window
-/// shortcuts capture at once (macOS; read by the session tap on each key
-/// press, so nothing runs while it is off).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screenshots() -> bool {
-    feature_on(Feature::Screenshots)
-}
-
-/// Labs › Screen recording: independent screen recording, needing neither
-/// Annotate nor Labs › Screenshots (macOS, Windows and Linux capture builds;
-/// read where recording starts and stops, in the toolbar, and by settings
-/// pages and shortcuts).
+/// Labs › Capture: screenshots, OCR text copy, and screen recording with the
+/// unified capture bar and 30-second auto-close cards on macOS; screen
+/// recording on Windows and Linux (read where capture and recording start,
+/// in the toolbar, and by settings pages and shortcuts).
 #[cfg_attr(not(hex_capture), allow(dead_code))]
-pub fn screen_recording() -> bool {
-    feature_on(Feature::ScreenRecording)
+pub fn capture() -> bool {
+    feature_on(Feature::Capture)
 }
 
-/// Whether a screenshot card left alone closes by itself (macOS; read on
-/// every poll of the cards, so turning it off keeps every card from then
-/// on). Dev builds fold it into Labs › Screenshots as
-/// `screenshots.auto_close`, on by default; stable keeps Labs › Auto-close
-/// screenshot cards, off by default like every lab.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screenshot_auto_close() -> bool {
-    if Feature::ScreenshotAutoClose.card_owner() == Feature::Screenshots {
-        crate::app_settings::screenshot_settings().auto_close
-    } else {
-        feature_on(Feature::ScreenshotAutoClose)
-    }
-}
-
-/// Labs › Close editor after copy: a successful Copy in the still
-/// screenshot editor closes it and dismisses its card (macOS; read as each
-/// copy lands). Needs Labs › Screenshots, which owns the editor and cards.
+/// Labs › Close editor after copy: a successful Copy in the still screenshot
+/// editor closes it and dismisses its card (macOS; read as each copy lands).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn screenshot_copy_closes() -> bool {
-    screenshots() && feature_on(Feature::ScreenshotCopyCloses)
+    capture() && feature_on(Feature::ScreenshotCopyCloses)
 }
 
 /// Labs › Draw with Shift alone: holding Shift alone during a HUD screen
 /// recording draws timed ink as the pointer moves, without a click (macOS;
-/// read as the recording overlay publishes each scene). Needs Labs ›
-/// Screenshots, which owns the recording HUD.
+/// read as the recording overlay publishes each scene).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recording_shift_ink() -> bool {
-    screenshots() && feature_on(Feature::RecordingShiftInk)
-}
-
-/// Labs › Unified capture: one capture bar for screenshots and recordings,
-/// a finer crosshair, and Shift to annotate (macOS).
-/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards; a
-/// dev build carries it with Screenshots alone, while a stable build keeps its
-/// saved switch independent.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn unified_capture() -> bool {
-    screenshots() && unified_picker(feature_on(Feature::UnifiedCapture))
-}
-
-/// The picker and its shortcut must agree without changing the stable preference.
-pub(crate) fn unified_picker(saved: bool) -> bool {
-    saved || crate::dev_build::is_dev_build()
+    capture() && feature_on(Feature::RecordingShiftInk)
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,

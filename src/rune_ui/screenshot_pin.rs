@@ -34,7 +34,7 @@ pub(crate) fn install<S: 'static>(app: &rune::App<S>) {
         let panel = app.overlay(move || build(image, size, history));
         let handle = panel.clone();
         panel.update(move |pin, _| {
-            if !crate::labs::screenshots()
+            if !crate::labs::capture()
                 || pin.history.as_ref().is_some_and(|entry| {
                     !crate::app_settings::screenshot_settings().history_enabled
                         || !entry.attach(&handle)
@@ -58,7 +58,7 @@ fn failed() {
 /// unlinks a temporary file immediately, the worker still reads that inode.
 /// Returns whether the decode worker started.
 pub(crate) fn open(path: PathBuf) -> bool {
-    if !crate::labs::screenshots() {
+    if !crate::labs::capture() {
         return false;
     }
     let (Some(present), Ok(file)) = (PRESENT.get(), File::open(path)) else {
@@ -68,7 +68,7 @@ pub(crate) fn open(path: PathBuf) -> bool {
     if std::thread::Builder::new()
         .name("hex-screenshot-pin".into())
         .spawn(move || match decode(file) {
-            Some((image, size)) if crate::labs::screenshots() => present(image, size, None),
+            Some((image, size)) if crate::labs::capture() => present(image, size, None),
             Some(_) => {}
             None => failed(),
         })
@@ -141,7 +141,7 @@ pub(super) fn toggle_history(id: u64, path: PathBuf, on_close: fn()) -> Option<b
     };
     pins.insert(id, entry.slot.clone());
     drop(pins);
-    if !crate::labs::screenshots() || !crate::app_settings::screenshot_settings().history_enabled {
+    if !crate::labs::capture() || !crate::app_settings::screenshot_settings().history_enabled {
         return None;
     }
     let (image, size) = decode(File::open(path).ok()?)?;

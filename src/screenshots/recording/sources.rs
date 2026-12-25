@@ -200,11 +200,10 @@ impl Preserved {
     }
 }
 
-/// Both effective Labs gates must be active on macOS for source preservation.
+/// Source preservation is available on macOS capture builds with Labs ›
+/// Capture on.
 pub(crate) fn enabled() -> bool {
-    cfg!(all(target_os = "macos", hex_capture))
-        && crate::labs::screenshots()
-        && crate::labs::screen_recording()
+    cfg!(all(target_os = "macos", hex_capture)) && crate::labs::capture()
 }
 
 /// Looks up privately held sources for the movie at `movie` using its stable
@@ -1233,10 +1232,9 @@ mod tests {
 
     static SOURCE_LABS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn apply_source_labs(screenshots: bool, screen_recording: bool) {
+    fn apply_capture_lab(on: bool) {
         crate::labs::apply(&crate::app_settings::LabsSettings {
-            screenshots,
-            screen_recording,
+            capture: on,
             ..Default::default()
         });
     }
@@ -1250,12 +1248,12 @@ mod tests {
     }
 
     #[test]
-    fn both_labs_gate_lookup_before_the_in_memory_registry() {
+    fn capture_lab_gates_lookup_before_the_in_memory_registry() {
         let _lock = SOURCE_LABS
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let _reset = SourceLabsReset;
-        apply_source_labs(false, false);
+        apply_capture_lab(false);
         let base = base("labs-gate");
         let store = TempStore::open(base.join("private")).unwrap();
         let (inputs, movie) = source_inputs(&base);
@@ -1270,16 +1268,12 @@ mod tests {
             |_| panic!("no archive without durable history"),
         );
         let sources = outcome.sources.expect("temporary source lease");
-        assert!(lookup(&movie).is_none(), "labs off hides the registry");
-        apply_source_labs(true, false);
-        assert!(lookup(&movie).is_none(), "Screenshots alone is not enough");
-        apply_source_labs(false, true);
         assert!(
             lookup(&movie).is_none(),
-            "Screen recording alone is not enough"
+            "capture lab off hides the registry"
         );
-        apply_source_labs(true, true);
-        let found = lookup(&movie).expect("both labs expose active sources");
+        apply_capture_lab(true);
+        let found = lookup(&movie).expect("capture lab exposes active sources");
         assert!(Arc::ptr_eq(&sources, &found));
         drop(found);
         drop(sources);
@@ -1294,7 +1288,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let _reset = SourceLabsReset;
-        apply_source_labs(true, true);
+        apply_capture_lab(true);
         let base = base("history-off-live");
         let temp_store = TempStore::open(base.join("private")).unwrap();
         let (inputs, movie) = source_inputs(&base);
