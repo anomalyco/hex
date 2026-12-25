@@ -256,6 +256,20 @@ const COHERE_TRANSCRIBE_2_NANO_RECORD: BenchmarkRecord = BenchmarkRecord {
     ..COHERE_TRANSCRIBE_2_RECORD
 };
 
+/// The KoASR Nano 450M model card's figure for v5.1.3 on the full FLEURS
+/// Korean (`ko_kr`) test split, decoded in BF16 on an NVIDIA L4 (#4463). The
+/// model trained on FLEURS Korean's train split, so this test is in-domain.
+/// The card records no batch, timestamps, or scorer, and Hex has not run it
+/// or the Q8_0 file it downloads.
+const KOASR_NANO_RECORD: BenchmarkRecord = BenchmarkRecord {
+    dataset: Some("FLEURS test"),
+    source: Some("The model card's own figure"),
+    source_revision: Some("f052263e"),
+    utterances: Some(382),
+    hardware: Some("NVIDIA L4 (BF16)"),
+    ..BenchmarkRecord::unrecorded(ErrorMetric::Cer, 4.33, "ko")
+};
+
 const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 4.77,
     language: "en",
@@ -280,6 +294,7 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
         TranscriptionModelId::KbWhisperMedium => Some(KB_WHISPER_MEDIUM_RECORD),
         TranscriptionModelId::CohereTranscribe2 => Some(COHERE_TRANSCRIBE_2_RECORD),
         TranscriptionModelId::CohereTranscribe2Nano => Some(COHERE_TRANSCRIBE_2_NANO_RECORD),
+        TranscriptionModelId::KoAsrNano450M => Some(KOASR_NANO_RECORD),
         TranscriptionModelId::GraniteSpeech5 => Some(GRANITE_SPEECH_5_RECORD),
         // The catalog's English figures: their dataset, source, and
         // conditions were not recorded.

@@ -173,6 +173,25 @@ pub(super) const COHERE_2_NANO_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "cohere_v2",
     variant: Cow::Borrowed("cohere-transcribe-2.0-nano"),
 };
+// minpeter's KoASR Nano 450M v5.1.3 (Apache-2.0), a Korean and Korean-English
+// fine-tune of Cohere Transcribe 2.0 Nano (#4463). The file has Nano's
+// `cohere_v2` graph and its 580 F32 + 335 Q8_0 tensors at the same size, so it
+// runs on the same runtime with no engine change; Hex checked the size,
+// checksum, and header of this revision.
+pub(super) const KOASR_NANO_ARTIFACT: GgufArtifact = GgufArtifact {
+    filename: Cow::Borrowed("koasr-nano-450m-v5.1.3-Q8_0.gguf"),
+    stored_as: None,
+    revision: "f052263e538c844f503483e1acc9aaec262c75d9",
+    repository: "minpeter/koasr-nano-450m-gguf",
+    bytes: 527_797_280,
+    sha256: Cow::Borrowed("6d622caeccf1562ae0ba5a58f62c0210abed43f0be16b093015fbf25ab18c93d"),
+    architecture: "cohere_v2",
+    variant: Cow::Borrowed("koasr-nano-450m-v5.1.3"),
+};
+/// The languages KoASR Nano's card lists and measures; its file inherits
+/// Nano's 14-language table, but the fine-tune was trained and tested on
+/// these six only.
+pub(super) const KOASR_NANO_LANGUAGES: &[&str] = &["ko", "en", "ja", "zh", "de", "fr"];
 // Conway Research's Parakeet TDT v3 fine-tunes (CC-BY-4.0), converted to
 // Q8_0 with transcribe.cpp's Parakeet converter; each repository holds the
 // recipe.
