@@ -89,6 +89,7 @@ hex
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
 ├── screenshot [--pick]           Labs (macOS): capture the display under the pointer using After capture actions; print the saved path or confirm capture if no file was exported. --pick opens the picker, where the timer can be armed for one shot
+│   └── annotate <file>            Labs (macOS): open a PNG or JPEG in the screenshot editor as a new shot (below)
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now
@@ -688,7 +689,8 @@ meeting-retranscribe {id, language?} | meeting-retranscribe-cancel {id} | meetin
 meeting-import {path, title?, started_at_ms?}     path absolute; macOS
 settings-get {key?} | settings-set {key, value} | settings-apply {values}
 model-list | model-use {model, language?} | model-switch {model, language?} | model-install {model, language?} | model-cancel
-window-show {pane?} | window-hide | screenshot {action?}
+window-show {pane?} | window-hide | screenshot {pick?}
+screenshot-annotate {path}                       path absolute; Labs › Screenshots; macOS
 onboarding-reset
 history-clear | check-for-updates | launch-at-login {enabled?}
 vocabulary-list | vocabulary-add {term, sounds_like} | vocabulary-remove {term}
@@ -1105,6 +1107,13 @@ support this lab.
   stills only and never deletes saved exports. `screenshots.copy_only` (off
   by default) copies a still as image bytes only without a file,
   quick-access card, or history.
+- `hex screenshot annotate <file>` hands a PNG or JPEG to the running Hex
+  as a new still: it opens in the screenshot editor and joins private
+  history when `screenshots.history_enabled` is on, so the editor's Copy,
+  Save and Send work as on any shot. The file is only read. Save to
+  folder, Copy, and the quick-access card stay off for it whatever the
+  still outputs say, and `screenshots.copy_only` doesn't apply. Switchblade's
+  ⌘K "Annotate with Hex" on an image runs it.
 - Labs › Screen recording (`labs.screen_recording`, macOS, Windows and Linux,
   off by default; `hex labs on screen-recording`) is independent of
   `labs.screenshots` and `capture.enabled`. Its shortcut is

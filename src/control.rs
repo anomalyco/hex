@@ -120,6 +120,11 @@ pub enum ControlCommand {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pick: bool,
     },
+    /// Labs › Screenshots (macOS): the PNG or JPEG at `path` (absolute)
+    /// enters the screenshot path as a new shot and opens in the editor.
+    ScreenshotAnnotate {
+        path: std::path::PathBuf,
+    },
     MeetingRecord {
         #[serde(default)]
         title: Option<String>,
@@ -1837,6 +1842,9 @@ mod tests {
             ControlCommand::ModelSwitch,
             ControlCommand::Screenshot { pick: false },
             ControlCommand::Screenshot { pick: true },
+            ControlCommand::ScreenshotAnnotate {
+                path: "/Users/someone/Desktop/clip.png".into(),
+            },
             ControlCommand::MeetingRecord {
                 title: Some("Design sync".into()),
             },

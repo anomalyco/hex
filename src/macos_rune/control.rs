@@ -172,6 +172,7 @@ impl Pump {
                 "Transform typed text is Linux only",
             )),
             ControlCommand::Screenshot { pick } => screenshot(pick, reply),
+            ControlCommand::ScreenshotAnnotate { path } => screenshot_annotate(path, reply),
             ControlCommand::MeetingRecord { title } => self.meeting(false, title, None, reply),
             ControlCommand::MeetingStop { id } => self.meeting(true, None, id.as_deref(), reply),
             ControlCommand::MeetingMicrophone { muted, id } => {
@@ -717,6 +718,35 @@ fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<Control
     #[cfg(not(hex_capture))]
     {
         let _ = (pick, reply);
+        Some(ControlReply::error(
+            "unsupported",
+            "this build has no screenshots",
+        ))
+    }
+}
+
+fn screenshot_annotate(
+    path: std::path::PathBuf,
+    reply: &SyncSender<ControlResponse>,
+) -> Option<ControlReply> {
+    #[cfg(hex_capture)]
+    {
+        if !crate::labs::screenshots() {
+            return Some(ControlReply::error(
+                "disabled",
+                "Labs › Screenshots is off; turn it on with `hex settings set labs.screenshots on`",
+            ));
+        }
+        background(reply, move || {
+            crate::screenshots::annotate_file(&path)
+                .map(|()| ControlReply::done("Opened it in the screenshot editor"))
+                .map_err(|error| ControlError::new("failed", format!("{error:#}")))
+        });
+        None
+    }
+    #[cfg(not(hex_capture))]
+    {
+        let _ = (path, reply);
         Some(ControlReply::error(
             "unsupported",
             "this build has no screenshots",
