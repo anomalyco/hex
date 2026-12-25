@@ -23,7 +23,9 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hex's app id, named by the desktop entry the host installs (`anomaly.hex.desktop`).
 const APP_ID: &str = "anomaly.hex";
-/// How long the desktop's picker may wait for a choice.
+/// How long the desktop's picker may wait for a choice. Portals differ in
+/// which call shows it (xdg-desktop-portal-hyprland picks during
+/// `SelectSources`, others during `Start`), so both calls wait this long.
 const PICK_TIMEOUT: Duration = Duration::from_secs(120);
 const SOURCE_MONITOR: u32 = 1;
 const SOURCE_WINDOW: u32 = 2;
@@ -353,7 +355,7 @@ fn start_with(
                         }
                         (&session, options)
                     },
-                    CALL_TIMEOUT,
+                    PICK_TIMEOUT,
                     stop,
                 )
                 .await?;
