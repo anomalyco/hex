@@ -33,6 +33,7 @@ mod tests {
         #[cfg(hex_capture)]
         {
             ui.settings.capture.enabled = true;
+            ui.settings.labs.capture = true;
         }
         ui.settings.meetings.enabled = true;
         ui.settings.paste_last_hotkey =
@@ -359,7 +360,7 @@ mod tests {
                 .any(|entry| entry.action == "Play or pause a recording")
         );
 
-        // Stable builds keep the graduated screenshot and unified-capture rows.
+        // Stable builds keep the capture rows while the Capture lab is on.
         {
             let _stable = crate::dev_build::pretend_stable();
             let rows = catalogue(&ui);
@@ -376,6 +377,14 @@ mod tests {
                     .any(|entry| entry.action == "Capture the full display")
             );
         }
+
+        // The Capture lab off hides every screenshot context.
+        ui.settings.labs.capture = false;
+        let rows = catalogue(&ui);
+        assert!(actions_in(&rows, "Screenshot picker and recording toolbar").is_empty());
+        assert!(actions_in(&rows, "Screenshot thumbnails, history and pinned images").is_empty());
+        assert!(actions_in(&rows, "Screenshot editor").is_empty());
+        ui.settings.labs.capture = true;
 
         // Without history, its keys are hidden.
         ui.settings.screenshots.history_enabled = false;

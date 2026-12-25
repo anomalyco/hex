@@ -229,25 +229,25 @@ fn unknown(name: &str) -> ControlError {
     if name == "labs.screenshots" {
         return ControlError::new(
             "unknown-setting",
-            "Screenshots no longer needs a lab: screenshots are on by default on macOS now, with control+option+command+1 through 7 as the default shortcuts and screenshots.* settings for customization.",
+            "Screenshots moved into the Capture lab: turn on Capture with `hex settings set labs.capture true` or `hex labs on capture`.",
         );
     }
     if name == "labs.screen_recording" {
         return ControlError::new(
             "unknown-setting",
-            "Screen recording no longer needs a lab: screen recording is always available on macOS, Windows and Linux capture builds now.",
+            "Screen recording moved into the Capture lab: turn on Capture with `hex settings set labs.capture true` or `hex labs on capture`.",
         );
     }
     if name == "labs.screenshot_auto_close" {
         return ControlError::new(
             "unknown-setting",
-            "Auto-close screenshot cards graduated: screenshots.auto_close controls it now, on by default; set it off to keep cards open until you close them.",
+            "Auto-close screenshot cards moved into Capture: turn on Capture with `hex settings set labs.capture true` or `hex labs on capture`, and set `screenshots.auto_close`.",
         );
     }
     if name == "labs.unified_capture" {
         return ControlError::new(
             "unknown-setting",
-            "Unified capture graduated: the capture bar for screenshots and recordings is always available on macOS now.",
+            "Unified capture moved into the Capture lab: turn on Capture with `hex settings set labs.capture true` or `hex labs on capture`.",
         );
     }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
@@ -483,6 +483,18 @@ pub fn apply(
             return Err(ControlError::new(
                 "shortcut-in-use",
                 "The capture shortcut is already in use; set capture.hotkey to another \
+                 shortcut first",
+            ));
+        }
+        "labs.capture"
+            if candidate.labs.capture
+                && cfg!(target_os = "macos")
+                && candidate
+                    .hotkey_in_use(HotkeySlot::Screenshot, &candidate.screenshots.hotkey) =>
+        {
+            return Err(ControlError::new(
+                "shortcut-in-use",
+                "The capture toolbar shortcut is already in use; set screenshots.hotkey to another \
                  shortcut first",
             ));
         }
@@ -863,9 +875,9 @@ mod tests {
     }
 
     /// A saved record shortcut and Annotate's shortcut can't share a chord
-    /// while Screen recording could run, even with Annotate off. Setting
-    /// Annotate's shortcut to the record chord is refused, and so is setting
-    /// the record shortcut to Annotate's chord.
+    /// while Capture is on, even with Annotate off. Setting Annotate's
+    /// shortcut to the record chord is refused, and so is setting the record
+    /// shortcut to Annotate's chord.
     #[cfg(target_os = "macos")]
     #[test]
     fn screen_recording_and_annotate_never_share_a_shortcut() {
@@ -885,6 +897,7 @@ mod tests {
             },
             ..AppSettings::default()
         };
+        settings.labs.capture = true;
         settings.capture.hotkey = chord(
             u16::from(b's'),
             "S",
@@ -930,6 +943,7 @@ mod tests {
     fn screen_recording_shortcut_validation_and_capture_off_independence() {
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
+        settings.labs.capture = true;
         settings.screenshots.record_hotkey = None;
 
         let change = apply(
@@ -945,8 +959,7 @@ mod tests {
             Some(&record)
         );
 
-        // Screen recording is always available, so Annotate cannot take the
-        // record chord.
+        // While Capture is on, Annotate cannot take the record chord.
         let error = apply(
             &change.settings,
             "capture.hotkey",
@@ -998,6 +1011,12 @@ mod tests {
             assert_eq!(error.code, "shortcut-in-use");
             assert_eq!(annotate_on.active_screenshot_record_hotkey(), None);
         }
+
+        // With Capture off, a saved record shortcut holds no key.
+        let mut off = change.settings;
+        off.labs.capture = false;
+        assert!(!off.hotkey_in_use(HotkeySlot::Dictation, &record));
+        assert!(off.active_screenshot_record_hotkey().is_none());
     }
 
     #[test]
@@ -1025,16 +1044,18 @@ mod tests {
             error.message
         );
 
-        // An imported save-off preference keeps recording available and the
-        // shortcut inactive until Save is turned on to fix it.
+        // An imported save-off preference keeps recording available with
+        // Capture on, and the shortcut inactive until Save is turned on to
+        // fix it.
         let mut imported = settings;
+        imported.labs.capture = true;
         imported.screenshots.record_save_file = false;
         imported.screenshots.record_hotkey =
             Some(crate::app_settings::HotkeyBinding::screenshot_record_default());
         assert_eq!(
             imported.screen_recording_on(),
             cfg!(hex_capture),
-            "screen recording stays available on capture builds"
+            "screen recording is available with Capture on capture builds"
         );
         assert!(imported.active_screenshot_record_hotkey().is_none());
         let fixed = apply(&imported, "screenshots.record_save_file", "on", &rules()).unwrap();
@@ -1071,7 +1092,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn area_hotkey_conflicts_with_active_shortcuts_and_clears_with_none() {
-        let settings = AppSettings::default();
+        let mut settings = AppSettings::default();
+        settings.labs.capture = true;
 
         let error = apply(
             &settings,
@@ -1107,6 +1129,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cleared.settings.screenshots.area_hotkey, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn capture_default_collision_blocks_enabling_capture_until_free() {
+        let mut settings = AppSettings::default();
+        // A saved shortcut already owns the capture toolbar default chord.
+        settings.raw_dictation_hotkey = Some(settings.screenshots.hotkey.clone());
+        let error = apply(&settings, "labs.capture", "on", &rules()).unwrap_err();
+        assert_eq!(error.code, "shortcut-in-use");
+        settings.raw_dictation_hotkey = None;
+        let change = apply(&settings, "labs.capture", "on", &rules()).unwrap();
+        assert!(change.settings.labs.capture);
     }
 
     fn rules() -> ShortcutRules {
@@ -2044,14 +2079,19 @@ mod tests {
     fn retired_screenshot_labs_explain_themselves() {
         let settings = AppSettings::default();
         for (key, expected) in [
-            ("labs.screenshots", "on by default on macOS"),
-            ("labs.screen_recording", "always available"),
+            ("labs.screenshots", "labs.capture"),
+            ("labs.screen_recording", "labs.capture"),
             ("labs.screenshot_auto_close", "screenshots.auto_close"),
-            ("labs.unified_capture", "Unified capture graduated"),
+            ("labs.unified_capture", "labs.capture"),
         ] {
             let error = get(&settings, key).unwrap_err();
             assert_eq!(error.code, "unknown-setting", "{key}");
             assert!(error.message.contains(expected), "{key}: {}", error.message);
+            assert!(
+                error.message.contains("Capture"),
+                "{key}: {}",
+                error.message
+            );
             assert!(
                 !error.message.contains("Did you mean"),
                 "{key}: {}",

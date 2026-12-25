@@ -349,8 +349,18 @@ mod tests {
     #[test]
     fn recording_hud_visibility_settings_are_macos_only() {
         for name in NEW_KEYS {
-            assert_eq!(crate::labs::Feature::for_settings_key(name), None, "{name}");
-            if cfg!(target_os = "macos") {
+            assert_eq!(
+                crate::labs::Feature::for_settings_key(name),
+                Some(crate::labs::Feature::Capture),
+                "{name}"
+            );
+            assert!(
+                crate::labs::Feature::Capture
+                    .extra_settings_keys()
+                    .contains(&name),
+                "{name}"
+            );
+            if cfg!(target_os = "macos") && cfg!(hex_capture) {
                 assert!(unavailable(name).is_none(), "{name}");
             } else {
                 let error = unavailable(name).expect(name);
@@ -436,8 +446,18 @@ mod tests {
     #[test]
     fn camera_settings_are_macos_only() {
         for name in CAMERA_KEYS {
-            assert_eq!(crate::labs::Feature::for_settings_key(name), None, "{name}");
-            if cfg!(target_os = "macos") {
+            assert_eq!(
+                crate::labs::Feature::for_settings_key(name),
+                Some(crate::labs::Feature::Capture),
+                "{name}"
+            );
+            assert!(
+                crate::labs::Feature::Capture
+                    .extra_settings_keys()
+                    .contains(&name),
+                "{name}"
+            );
+            if cfg!(target_os = "macos") && cfg!(hex_capture) {
                 assert!(unavailable(name).is_none(), "{name}");
             } else {
                 let error = unavailable(name).expect(name);

@@ -312,7 +312,7 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
     }
 
     // Screenshots
-    if is_mac(ui) {
+    if is_mac(ui) && enabled(ui, Feature::Capture) {
         rows.push(Entry::new(
             "shortcuts-screenshot-toolbar",
             SCREENSHOTS,
@@ -375,9 +375,7 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
     }
 
     // Screen recording
-    if crate::app_settings::screen_recording_on()
-        && (is_mac(ui) || settings.screenshots.record_save_file)
-    {
+    if enabled(ui, Feature::Capture) && (is_mac(ui) || settings.screenshots.record_save_file) {
         rows.push(Entry::new(
             "shortcuts-screen-recording",
             SCREEN_RECORDING,
@@ -470,6 +468,7 @@ fn enabled(ui: &Ui, feature: Feature) -> bool {
         && feature.on(&ui.settings)
         && feature.managed().is_none()
         && match feature {
+            Feature::Capture => true,
             Feature::MoreDictationShortcuts | Feature::CapsLockDictation => is_mac(ui),
             Feature::Translate | Feature::AnnotateReplay => is_mac(ui) && feature.on_this_os(),
             Feature::TypedText => ui.platform.caps.os == Os::Linux,

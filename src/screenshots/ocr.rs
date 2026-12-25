@@ -87,7 +87,7 @@ fn show(message: Message) {
 }
 
 fn enabled() -> bool {
-    true
+    crate::labs::capture()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

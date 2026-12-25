@@ -741,6 +741,7 @@ mod tests {
         };
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
+        settings.labs.capture = true;
         settings.screenshots.record_hotkey = Some(record.clone());
         settings.capture.hotkey = record;
         let before = serde_json::to_value(&settings).unwrap();
@@ -887,7 +888,12 @@ mod tests {
     fn rare_settings_always_show() {
         let annotate = pane("mac-scrawl");
         assert!(annotate.find("capture-transcriber").is_some());
-        let capture = pane("mac-capture");
+        // With the Capture lab off, Annotate carries the overlay switch.
+        assert!(
+            annotate.find("capture-show-in-recordings").is_some(),
+            "labs.capture off keeps the recording overlay row on Annotate"
+        );
+        let capture = capture_pane();
         assert!(capture.find("capture-show-in-recordings").is_some());
     }
 
@@ -1151,6 +1157,7 @@ mod tests {
         use crate::rune_ui::{Pane, mac_fixture};
         let mut state = mac_fixture();
         state.platform.scrawl = Some(ScrawlView::preview());
+        state.settings.labs.capture = true;
         state.pane = Pane::Capture;
         render(state, (980.0, 1200.0))
     }
@@ -1160,7 +1167,8 @@ mod tests {
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut rt = pane("mac-scrawl");
         assert!(rt.find("nav-annotate").is_some());
-        assert!(rt.find("nav-capture").is_some());
+        // The Capture lab off leaves only Annotate in the sidebar.
+        assert!(rt.find("nav-capture").is_none());
         assert!(rt.find("nav-captures").is_none());
         assert!(rt.find("annotate-view").is_none());
         assert!(rt.find("capture-view").is_none());
@@ -1169,6 +1177,18 @@ mod tests {
         assert!(rt.find("capture-enabled").is_some());
         assert!(rt.find("capture-shortcut").is_some());
         assert!(rt.find("capture-retention").is_some());
+        #[cfg(target_os = "macos")]
+        assert!(rt.find("capture-show-in-recordings").is_some());
+
+        // With the Capture lab on, both panes show and the overlay switch
+        // moves to Capture.
+        rt.state.settings.labs.capture = true;
+        rt.invalidate();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("nav-annotate").is_some());
+        assert!(rt.find("nav-capture").is_some());
+        assert!(rt.find("capture-show-in-recordings").is_none());
 
         let shots = capture_pane();
         assert!(shots.find("nav-annotate").is_some());
@@ -1183,6 +1203,7 @@ mod tests {
         {
             assert!(shots.find("screenshot-format").is_some());
             assert!(shots.find("screenshot-auto-close").is_some());
+            assert!(shots.find("capture-show-in-recordings").is_some());
         }
         #[cfg(not(target_os = "macos"))]
         {

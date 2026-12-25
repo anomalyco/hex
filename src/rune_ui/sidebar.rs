@@ -123,7 +123,9 @@ impl Pane {
             // On from Labs (dev builds), or while its driver is installed.
             Pane::VoiceFilter => caps.fun && fun::running(ui),
             #[cfg(hex_capture)]
-            Pane::Annotate | Pane::Capture => ui.platform.scrawl.is_some(),
+            Pane::Annotate => ui.platform.scrawl.is_some(),
+            #[cfg(hex_capture)]
+            Pane::Capture => ui.platform.scrawl.is_some() && ui.settings.capture_lab_on(),
             _ => true,
         }
     }

@@ -13,7 +13,8 @@ impl Feature {
         matches!(self.audience(), Audience::Everyone)
             && !matches!(
                 self,
-                Self::AnnotateReplay
+                Self::Capture
+                    | Self::AnnotateReplay
                     | Self::AnnotatePointerScreen
                     | Self::CopyCaptureZip
                     | Self::AnnotateAgentTools
@@ -131,6 +132,7 @@ mod tests {
             Feature::VoiceRemote,
             Feature::MeetingRadar,
             Feature::Translate,
+            Feature::Capture,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,
             Feature::CopyCaptureZip,

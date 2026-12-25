@@ -27,17 +27,19 @@ use crate::labs::Feature;
 pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
     let mut rows: Vec<CardRow> = Vec::new();
     #[cfg(all(target_os = "macos", hex_capture))]
-    rows.push(
-        icon_row(
-            p,
-            "screenshot-shortcut",
-            &CAMERA,
-            tr("Open capture toolbar"),
-            None,
-            screenshots::capture_control(ui, p),
-        )
-        .into(),
-    );
+    if ui.settings.labs.capture {
+        rows.push(
+            icon_row(
+                p,
+                "screenshot-shortcut",
+                &CAMERA,
+                tr("Open capture toolbar"),
+                None,
+                screenshots::capture_control(ui, p),
+            )
+            .into(),
+        );
+    }
     if ui.settings.screen_recording_on()
         && let Some(shortcut) =
             recording::record_shortcut_row(ui, p, tr("Record screen"), Some(&CALL))
@@ -45,9 +47,11 @@ pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
         rows.push(shortcut.into());
     }
     #[cfg(all(target_os = "macos", hex_capture))]
-    rows.push(with_icon(p, &SCAN_TEXT, true, screenshots::text_shortcut(ui, p)).into());
+    if ui.settings.labs.capture {
+        rows.push(with_icon(p, &SCAN_TEXT, true, screenshots::text_shortcut(ui, p)).into());
+    }
     #[cfg(all(target_os = "macos", hex_capture))]
-    if crate::screenshots::system_takes_shortcut() {
+    if ui.settings.labs.capture && crate::screenshots::system_takes_shortcut() {
         rows.push(screenshots::system_shortcut_notice(p, true).into());
     }
     #[cfg(all(target_os = "macos", hex_capture))]
@@ -92,18 +96,26 @@ pub(super) fn push_annotate_rows(ui: &Ui, p: Paint, rows: &mut Vec<CardRow>, tit
 
 #[cfg(all(target_os = "macos", hex_capture))]
 fn push_direct_fold(ui: &Ui, p: Paint, rows: &mut Vec<CardRow>) {
+    let has_stills = ui.settings.labs.capture;
     let has_replay = ui.settings.capture.enabled
         && Feature::AnnotateReplay.on_this_os()
         && Feature::AnnotateReplay.on(&ui.settings);
-    let mut bound = [
-        &ui.settings.screenshots.area_hotkey,
-        &ui.settings.screenshots.window_hotkey,
-        &ui.settings.screenshots.screen_hotkey,
-        &ui.settings.screenshots.history_hotkey,
-    ]
-    .into_iter()
-    .filter(|binding| binding.is_some())
-    .count();
+    if !has_stills && !has_replay {
+        return;
+    }
+    let mut bound = 0usize;
+    if has_stills {
+        let s = &ui.settings.screenshots;
+        bound += [
+            &s.area_hotkey,
+            &s.window_hotkey,
+            &s.screen_hotkey,
+            &s.history_hotkey,
+        ]
+        .into_iter()
+        .filter(|binding| binding.is_some())
+        .count();
+    }
     if has_replay && ui.settings.capture.replay_hotkey.is_some() {
         bound += 1;
     }
@@ -122,38 +134,42 @@ fn push_direct_fold(ui: &Ui, p: Paint, rows: &mut Vec<CardRow>) {
     );
     let mut nested = Vec::new();
     if open {
-        nested.push(screenshots::shortcut_row(
-            ui,
-            p,
-            "screenshot-area-shortcut",
-            tr("Capture area"),
-            ShortcutTarget::ScreenshotArea,
-        ));
-        nested.push(screenshots::shortcut_row(
-            ui,
-            p,
-            "screenshot-window-shortcut",
-            tr("Capture window"),
-            ShortcutTarget::ScreenshotWindow,
-        ));
-        nested.push(screenshots::shortcut_row(
-            ui,
-            p,
-            "screenshot-screen-shortcut",
-            tr("Capture full screen"),
-            ShortcutTarget::ScreenshotScreen,
-        ));
-        nested.push(screenshots::shortcut_row(
-            ui,
-            p,
-            "screenshot-history-shortcut",
-            tr("Show screenshot history"),
-            ShortcutTarget::ScreenshotHistory,
-        ));
+        if has_stills {
+            nested.push(screenshots::shortcut_row(
+                ui,
+                p,
+                "screenshot-area-shortcut",
+                tr("Capture area"),
+                ShortcutTarget::ScreenshotArea,
+            ));
+            nested.push(screenshots::shortcut_row(
+                ui,
+                p,
+                "screenshot-window-shortcut",
+                tr("Capture window"),
+                ShortcutTarget::ScreenshotWindow,
+            ));
+            nested.push(screenshots::shortcut_row(
+                ui,
+                p,
+                "screenshot-screen-shortcut",
+                tr("Capture full screen"),
+                ShortcutTarget::ScreenshotScreen,
+            ));
+            nested.push(screenshots::shortcut_row(
+                ui,
+                p,
+                "screenshot-history-shortcut",
+                tr("Show screenshot history"),
+                ShortcutTarget::ScreenshotHistory,
+            ));
+        }
         if has_replay {
             nested.push(replay_shortcut_row(ui, p));
         }
-        nested.extend(screenshots::system_rows(ui, p));
+        if has_stills {
+            nested.extend(screenshots::system_rows(ui, p));
+        }
     }
     rows.push(folding("capture-direct-shortcuts", nested));
 }

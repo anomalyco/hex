@@ -74,7 +74,7 @@ fn merge_listing(
 /// newest first, with a deterministic key tie-break.
 pub(super) fn list() -> Listing {
     let settings = crate::app_settings::screenshot_settings();
-    if !settings.history_enabled {
+    if !crate::labs::capture() || !settings.history_enabled {
         return Listing::Disabled;
     }
     merge_listing(
@@ -111,7 +111,7 @@ fn resolve_private(target: &Identity, history_days: u32) -> Option<Shot> {
 /// disk. Raw: pending-removal suppression belongs to the caller.
 pub(super) fn resolve(target: &Identity) -> Option<Shot> {
     let settings = crate::app_settings::screenshot_settings();
-    if !settings.history_enabled {
+    if !crate::labs::capture() || !settings.history_enabled {
         return None;
     }
     match target.key {

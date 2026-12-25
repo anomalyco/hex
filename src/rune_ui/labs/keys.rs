@@ -12,6 +12,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
     };
     match feature {
         Feature::VoiceFilter => "lab-voice-filter",
+        Feature::Capture => "lab-capture",
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::LiveTyping => "lab-live-typing",

@@ -1072,6 +1072,12 @@ fn capture_search_tracks_visible_controls_on_each_pane() {
             .iter()
             .any(|entry| entry.link == Link::Setting(pane, key))
     };
+    // Off, the Capture lab leaves Capture's rows out of the index, and the
+    // recording-visibility row belongs to Annotate again.
+    ui.settings.labs.capture = false;
+    assert!(!has(&ui, Pane::Capture, "screenshot-window-shortcut"));
+    assert!(!has(&ui, Pane::Capture, "screenshot-history-enabled"));
+    assert!(!has(&ui, Pane::Capture, "matrix-copy"));
     assert!(has(&ui, Pane::Annotate, "capture-turn-on"));
     assert!(has(&ui, Pane::Annotate, "capture-shortcut"));
     let annotate_shortcut = entries(&ui)
@@ -1080,6 +1086,14 @@ fn capture_search_tracks_visible_controls_on_each_pane() {
         .expect("annotate shortcut");
     assert_eq!(annotate_shortcut.title, tr("Shortcut"));
 
+    // Annotate owns the visibility row while Capture is hidden.
+    ui.settings.capture.enabled = true;
+    assert!(has(&ui, Pane::Annotate, "capture-show-in-recordings"));
+    assert!(!has(&ui, Pane::Capture, "capture-show-in-recordings"));
+    // On, Capture owns those rows and Annotate no longer lends its name.
+    ui.settings.labs.capture = true;
+    assert!(!has(&ui, Pane::Annotate, "capture-show-in-recordings"));
+    assert!(has(&ui, Pane::Capture, "capture-show-in-recordings"));
     assert!(has(&ui, Pane::Capture, "screenshot-window-shortcut"));
     assert!(has(&ui, Pane::Capture, "screenshot-confirm-delete"));
     assert!(has(&ui, Pane::Capture, "matrix-copy"));
@@ -1112,6 +1126,7 @@ fn portable_recording_search_only_names_supported_controls() {
     for scene in ["linux-labs-recording", "windows-labs-recording"] {
         let mut rt = runtime(scene);
         rt.state.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+        rt.state.settings.labs.capture = true;
         let all = entries(&rt.state);
         let has = |key: &'static str| {
             all.iter()
@@ -1139,5 +1154,12 @@ fn portable_recording_search_only_names_supported_controls() {
         ] {
             assert!(!has(key), "{scene}: {key}");
         }
+        rt.state.settings.labs.capture = false;
+        assert!(
+            !entries(&rt.state)
+                .iter()
+                .any(|entry| matches!(entry.link, Link::Setting(Pane::Capture, _))),
+            "{scene}: Capture rows stay listed while its lab is off"
+        );
     }
 }

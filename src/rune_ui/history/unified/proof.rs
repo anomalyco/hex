@@ -220,6 +220,7 @@ fn walkthrough(recover: bool) {
     );
     let mut ui = window::scenes::mac_fixture();
     ui.settings.capture.enabled = true;
+    ui.settings.labs.capture = true;
     ui.pane = Destination::History;
     ui.history = HistoryPane::shared(Some(h.clone()));
     ui.history.unified.enabled = true;
@@ -290,6 +291,7 @@ fn walkthrough(recover: bool) {
 fn empty_filter_tab_keeps_rail_mounted_and_restores_all() {
     let mut ui = window::scenes::mac_fixture();
     ui.settings.capture.enabled = true;
+    ui.settings.labs.capture = true;
     ui.pane = Destination::History;
     ui.history = HistoryPane::fixture();
     ui.history.unified.enabled = true;
@@ -322,12 +324,20 @@ fn empty_filter_tab_keeps_rail_mounted_and_restores_all() {
 fn filter_rail_follows_enabled_capture_modes() {
     let mut ui = window::scenes::mac_fixture();
     ui.settings.capture.enabled = false;
+    ui.settings.labs.capture = false;
     ui.pane = Destination::History;
     ui.history = HistoryPane::fixture();
     ui.history.unified.enabled = true;
     ui.captures = captures::CapturesPane::fixture();
     let dictations = ui.history.entries.len();
     let mut rt = open_runtime(ui);
+    // The Capture lab off hides every capture tab and the rail.
+    assert!(rt.find("history-filter-rail").is_none());
+    assert!(rt.find("history-tab-screenshots").is_none());
+    assert!(rt.find("history-tab-recordings").is_none());
+    assert!(rt.find("history-tab-annotations").is_none());
+    rt.state.settings.labs.capture = true;
+    settle(&mut rt);
     assert!(rt.find("history-filter-rail").is_some());
     assert_tab(&rt, "history-tab-dictations", "Dictations", dictations);
     assert_tab(&rt, "history-tab-recordings", "Recordings", 1);

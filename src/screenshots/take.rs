@@ -101,6 +101,7 @@ fn deliver(
     let mut flashed = false;
     if !settings.copy_only
         && settings.quick_access
+        && crate::labs::capture()
         && let Some(overlays) = OVERLAYS.get()
         && let Some(rect) = shot.capture
         && (!settings.save_file || std::fs::create_dir_all(&folder).is_ok())

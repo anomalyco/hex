@@ -168,6 +168,9 @@ impl Feature {
             Self::GnomeAnnotate => {
                 "On GNOME, show Annotate's recording controls and drawing over your screen, through XWayland while XWayland is running; Esc can't stop drawing there, so use the pen button or let go of a held Annotate key"
             }
+            Self::Capture => {
+                "Turn on Capture: screenshots, OCR text copy, and screen recording with the unified capture bar and 30-second auto-close cards on macOS; screen recording on Windows and Linux (labs.capture)"
+            }
             Self::CopyCaptureZip => {
                 "A finished Annotate capture copies as one zip file, without the video or audio."
             }

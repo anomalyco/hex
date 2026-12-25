@@ -196,6 +196,10 @@ fn top(all: &[Entry], query: &str) -> Option<Link> {
 #[test]
 fn capture_shortcuts_focus_their_own_recorders_without_editing() {
     let mut rt = runtime("mac-screenshots");
+    rt.state.settings.labs.capture = true;
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
     let before = rt.state.settings.clone();
     let all = entries(&rt.state);
     for (title, key, recorder, alias) in [

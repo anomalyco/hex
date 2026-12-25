@@ -146,6 +146,7 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
@@ -154,6 +155,7 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures-empty", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
@@ -1181,6 +1183,7 @@ pub(super) const SCENES: &[Scene] = &[
     // no row).
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
+        ui.settings.labs.capture = true;
         ui.lab_store.group = Some(crate::labs::Group::Annotate);
     }),
     ("mac-translate-missing", |ui| {
@@ -1272,20 +1275,12 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = fixture(DesktopShortcuts::Registered);
         ui.platform = platform::PlatformState::preview(platform::Capabilities::WINDOWS);
         ui.host = platform::PlatformHost::Fixture(Vec::new());
-        #[cfg(hex_capture)]
-        {
-            ui.platform.scrawl = Some(platform::ScrawlView::preview());
-        }
         ui.settings.paste_with_shift = true;
         ui.labs_open = true;
     }),
     ("linux-labs", |ui| {
         *ui = portal_fixture();
         ui.platform.caps = platform::Capabilities::LINUX;
-        #[cfg(hex_capture)]
-        {
-            ui.platform.scrawl = Some(platform::ScrawlView::preview());
-        }
         ui.settings.labs.skip_pauses = true;
         ui.settings.labs.typed_text = true;
         ui.labs_open = true;
@@ -1381,6 +1376,7 @@ pub(super) const SCENES: &[Scene] = &[
 fn capture_fixture(ui: &mut Ui, expanded: bool) {
     *ui = mac_fixture();
     ui.platform.scrawl = Some(platform::ScrawlView::preview());
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = true;
     ui.pane = Pane::Capture;
     if expanded {
@@ -1407,6 +1403,7 @@ fn scrawl_fixture(ui: &mut Ui, enabled: bool, adjust: fn(&mut platform::ScrawlVi
 #[cfg(hex_capture)]
 fn unified_history(ui: &mut Ui) {
     *ui = mac_fixture();
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = true;
     ui.history = history::HistoryPane::fixture();
     ui.history.unified.enabled = true;
@@ -1477,6 +1474,7 @@ fn recording_fixture(ui: &mut Ui, caps: platform::Capabilities) {
     *ui = fixture(DesktopShortcuts::Registered);
     ui.platform = platform::PlatformState::preview(caps);
     ui.host = platform::PlatformHost::Fixture(Vec::new());
+    ui.settings.labs.capture = true;
     ui.settings.capture.enabled = false;
     ui.settings.screenshots.record_hotkey = None;
     ui.settings.screenshots.folder = Some(

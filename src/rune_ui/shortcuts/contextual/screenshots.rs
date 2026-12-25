@@ -2,17 +2,18 @@
 
 use super::super::{Entry, Ui};
 use super::keys;
+use crate::labs::Feature;
 
 const PICKER: &str = "Screenshot picker and recording toolbar";
 const CARDS: &str = "Screenshot thumbnails, history and pinned images";
 const EDITOR: &str = "Screenshot editor";
 
 pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
-    if !keys::is_mac(ui) {
+    if !keys::is_mac(ui) || !keys::lab_on(ui, Feature::Capture) {
         return;
     }
     let stills = cfg!(hex_capture);
-    let recording = crate::app_settings::screen_recording_on();
+    let recording = ui.settings.screen_recording_on();
     if !stills && !recording {
         return;
     }

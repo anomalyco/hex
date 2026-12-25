@@ -52,6 +52,7 @@ pub(in crate::rune_ui) struct FolderChoice {
 pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     *ui = crate::rune_ui::mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+    ui.settings.labs.capture = true;
     ui.settings.labs.new_settings_window = true;
     ui.pane = Pane::Capture;
 }
@@ -230,7 +231,7 @@ pub(in crate::rune_ui) fn output_error_movie(ui: &Ui) -> bool {
 pub(in crate::rune_ui) fn capture_control(ui: &Ui, p: Paint) -> El {
     let shortcut = keys_button(ui, p, ShortcutTarget::Screenshot);
     // Another Hex action may have claimed the chord.
-    if ui.settings.active_screenshot_hotkey().is_none() {
+    if ui.settings.labs.capture && ui.settings.active_screenshot_hotkey().is_none() {
         row()
             .key("control")
             .gap(8.0)
@@ -399,6 +400,7 @@ fn screenshots_pane_runtime() -> rune::Runtime<Ui> {
 
     let mut ui = mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+    ui.settings.labs.capture = true;
     ui.pane = Pane::Capture;
     let fonts =
         rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
@@ -441,14 +443,25 @@ fn screenshot_sidebar_follows_the_annotate_and_capture_panes() {
     assert!(rt.find("capture-view").is_none());
     assert!(rt.find("annotate-view").is_none());
     assert!(rt.find("capture-settings-scroll").is_some());
+    // Turning the Capture lab off hides its pane from the sidebar, while
+    // Annotate stays reachable.
     rt.update(|ui, _| {
-        ui.platform.scrawl = None;
+        ui.settings.labs.capture = false;
         assert!(crate::rune_ui::leave_hidden_pane(ui));
     });
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("nav-capture").is_none());
+    assert!(rt.find("nav-annotate").is_some());
+    assert_ne!(rt.state.pane, Pane::Capture);
+    // Without a scrawl view, neither pane shows.
+    rt.update(|ui, _| ui.platform.scrawl = None);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     assert!(rt.find("nav-capture").is_none());
     assert!(rt.find("nav-annotate").is_none());
-    assert_ne!(rt.state.pane, Pane::Capture);
     let _stable = crate::dev_build::pretend_stable();
     let stable = screenshots_pane_runtime();
     assert!(stable.find("nav-capture").is_some());

@@ -3034,6 +3034,11 @@ fn labs_lists_every_toggle_off_by_default() {
         assert!(rt.find(row).is_some(), "Labs lacks {row}");
         assert!(!on, "{row} is on");
     }
+    #[cfg(hex_capture)]
+    {
+        assert!(rt.find("lab-capture").is_some(), "Labs lacks lab-capture");
+        assert!(!rt.state.settings.labs.capture, "lab-capture is on");
+    }
     assert!(rt.find("lab-terminal-paste").is_none(), "Windows only");
 
     tap_lab(&mut rt, "lab-live-text");
@@ -4019,6 +4024,11 @@ fn labs_groups_follow_each_os() {
         assert!(
             !shown("screenshots"),
             "{scene}: screenshots graduated out of Labs"
+        );
+        assert_eq!(
+            shown(crate::labs::Feature::Capture.name()),
+            cfg!(hex_capture),
+            "{scene}: the Capture lab follows the capture build"
         );
         for id in shows {
             assert!(shown(id), "{scene} shows {id}");

@@ -812,7 +812,7 @@ fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
         s,
         now,
         tx,
-        crate::app_settings::screenshot_settings().auto_close,
+        crate::labs::capture() && crate::app_settings::screenshot_settings().auto_close,
     )
 }
 

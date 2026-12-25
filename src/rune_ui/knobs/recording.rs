@@ -5,6 +5,7 @@ use std::sync::RwLock;
 use rune::tok::space;
 
 use super::{Group, Knob, Knobs, METRICS, Ui};
+use crate::labs::Feature;
 
 const INSET: f32 = space::S3 / 2.0;
 
@@ -82,8 +83,10 @@ fn read(k: &Knobs) -> Option<Tuning> {
 
 static CURRENT: RwLock<Option<Tuning>> = RwLock::new(None);
 
-pub(super) fn enabled(_ui: &Ui) -> bool {
-    crate::dev_build::is_local_build() && crate::app_settings::screen_recording_on()
+pub(super) fn enabled(ui: &Ui) -> bool {
+    crate::dev_build::is_local_build()
+        && Feature::Capture.on_this_os()
+        && Feature::Capture.on(&ui.settings)
 }
 
 pub(super) fn publish(ui: &Ui) {
@@ -100,18 +103,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recording_knobs_show_only_on_a_local_capture_build() {
-        let ui = Ui::fixture_base();
-        for v2 in [false, true] {
-            let has_group = || {
-                super::super::groups(&ui, v2)
-                    .iter()
-                    .any(|group| group.name == GROUP.name)
-            };
-            assert!(has_group());
-            {
-                let _stable = crate::dev_build::pretend_stable();
-                assert!(!has_group());
+    fn recording_knobs_require_the_capture_lab_in_each_layout() {
+        let mut ui = Ui::fixture_base();
+        for capture in [false, true] {
+            ui.settings.labs.capture = capture;
+            for v2 in [false, true] {
+                let has_group = || {
+                    super::super::groups(&ui, v2)
+                        .iter()
+                        .any(|group| group.name == GROUP.name)
+                };
+                assert_eq!(has_group(), capture);
+            }
+        }
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            ui.settings.labs.capture = true;
+            for v2 in [false, true] {
+                assert!(
+                    !super::super::groups(&ui, v2)
+                        .iter()
+                        .any(|group| group.name == GROUP.name)
+                );
             }
         }
     }

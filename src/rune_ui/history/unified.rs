@@ -92,9 +92,12 @@ struct Sources {
 fn kind_visible(ui: &Ui, kind: Filter) -> bool {
     match kind {
         Filter::All | Filter::Dictations => true,
-        Filter::Screenshots => cfg!(target_os = "macos"),
-        Filter::Recordings => cfg!(hex_capture),
-        Filter::Annotations => ui.settings.capture.enabled || cfg!(target_os = "macos"),
+        Filter::Screenshots => cfg!(target_os = "macos") && ui.settings.capture_lab_on(),
+        Filter::Recordings => ui.settings.capture_lab_on(),
+        Filter::Annotations => {
+            ui.settings.capture.enabled
+                || (cfg!(target_os = "macos") && ui.settings.capture_lab_on())
+        }
     }
 }
 
@@ -272,8 +275,8 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     }
     let settings = &ui.settings.capture;
     let sources = Sources {
-        library: cfg!(target_os = "macos"),
-        recordings: ui.settings.screen_recording_on(),
+        library: cfg!(target_os = "macos") && ui.settings.capture_lab_on(),
+        recordings: ui.settings.capture_lab_on(),
         annotate: settings.enabled,
         roots: settings.annotation_roots(),
         days: settings.bundle_days,

@@ -198,6 +198,57 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
+    Capture => labs(capture), "capture", Annotate, Everyone, EVERY, 20261215, extra: [
+        "screenshots.hotkey",
+        "screenshots.area_hotkey",
+        "screenshots.window_hotkey",
+        "screenshots.screen_hotkey",
+        "screenshots.history_hotkey",
+        "screenshots.text_hotkey",
+        "screenshots.folder",
+        "screenshots.format",
+        "screenshots.jpeg_quality",
+        "screenshots.freeze_screen",
+        "screenshots.timer_seconds",
+        "screenshots.window_wallpaper",
+        "screenshots.window_padding",
+        "screenshots.window_shadow",
+        "screenshots.copy_only",
+        "screenshots.image_1x",
+        "screenshots.history_enabled",
+        "screenshots.history_days",
+        "screenshots.cursor_info",
+        "screenshots.hide_desktop_icons",
+        "screenshots.toolbar_position",
+        "screenshots.stack_corner",
+        "screenshots.stack_order",
+        "screenshots.save_file",
+        "screenshots.copy_file",
+        "screenshots.quick_access",
+        "screenshots.auto_close",
+        "screenshots.confirm_delete",
+        "screenshots.dismiss_hint_shown",
+        "screenshots.destination",
+        "screenshots.show_clicks",
+        "screenshots.show_shortcuts",
+        "screenshots.record_camera",
+        "screenshots.record_camera_frame",
+        "screenshots.record_hotkey",
+        "screenshots.scale_to_1x",
+        "screenshots.max_resolution",
+        "screenshots.frame_rate",
+        "screenshots.quality",
+        "screenshots.record_codec",
+        "screenshots.export_size",
+        "screenshots.export_folder",
+        "screenshots.record_kind",
+        "screenshots.record_microphone",
+        "screenshots.record_system_audio",
+        "screenshots.record_save_file",
+        "screenshots.record_quick_access",
+        "screenshots.record_copy_file",
+        "screenshots.record_open_editor"
+    ];
     AnnotateReplay => labs(annotate_replay), "annotate-replay", Annotate, Everyone, MACOS, 20261104, extra: ["capture.replay_hotkey"];
     CapsLockDictation => labs(caps_lock_dictation), "caps-lock-dictation", Shortcuts, Everyone, MACOS, 20261107, extra: ["labs.caps_lock_light"];
     OpenCodeInWsl => labs(opencode_in_wsl), "opencode-in-wsl", Output, Everyone, WINDOWS, 20261108;
@@ -337,6 +388,7 @@ impl Feature {
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
             Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
+            Self::Capture => cfg!(hex_capture),
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -376,6 +428,13 @@ impl Feature {
                 // Off, a modifier-only shortcut can't be double-tap-only, so
                 // it falls back as a fresh load would.
                 settings.normalize_double_tap_settings();
+            }
+            Self::Capture =>
+            {
+                #[cfg(hex_capture)]
+                if self.on(settings) {
+                    settings.clear_record_shortcut_sharing_capture();
+                }
             }
             // Off, no shortcut keeps a key only the feature allows.
             Self::StandaloneSpecialKeys => settings.repair_special_keys(),

@@ -448,7 +448,11 @@ pub(super) fn reveal(ui: &mut Ui, id: u64) {
 pub(super) fn confirm_delete(ui: &Ui) -> bool {
     #[cfg(all(target_os = "macos", hex_capture))]
     {
-        ui.settings.screenshots.confirm_delete
+        if ui.settings.labs.capture {
+            ui.settings.screenshots.confirm_delete
+        } else {
+            true
+        }
     }
     #[cfg(not(all(target_os = "macos", hex_capture)))]
     {
@@ -591,10 +595,13 @@ mod tests {
         ui.captures = CapturesPane::fixture();
         assert!(!ui.settings.screenshots.confirm_delete, "off by default");
 
-        // 1. Confirmation off: macOS deletes on the first click; every other
-        // build always requires two-step confirmation.
+        // 1. With the Capture lab off, macOS still always requires
+        // confirmation. With it on and confirmation off, macOS deletes on the
+        // first click; every other build always requires confirmation.
         #[cfg(all(target_os = "macos", hex_capture))]
         {
+            assert!(confirm_delete(&ui), "Capture lab off confirms");
+            ui.settings.labs.capture = true;
             assert!(!confirm_delete(&ui));
             let before = ui.captures.entries.len();
             let id = ui.captures.entries[0].id();

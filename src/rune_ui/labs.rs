@@ -585,12 +585,20 @@ impl SearchEntry {
                 "Record your screen, draw on it, and talk over it with a shortcut",
             ),
         };
+        let about = match row.lab {
+            Lab::Feature(Feature::Capture) => format!(
+                "{} capture screenshots screen recording copy text video",
+                row.about
+            )
+            .into(),
+            _ => row.about.clone(),
+        };
         SearchEntry {
             lab: row.lab,
             title: row.title,
             english,
             english_about,
-            about: row.about.clone(),
+            about,
             group: group::name(row.group),
         }
     }
@@ -636,6 +644,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         None => row(feature, icon),
     };
     let mut rows = Vec::new();
+    #[cfg(hex_capture)]
+    rows.push(row(Feature::Capture, Some(&CAMERA)));
     if caps.fun && Feature::VoiceFilter.managed().is_some() {
         rows.push(row(Feature::VoiceFilter, Some(&VOICE_FILTER_ICON)));
     } else if caps.fun {
@@ -1264,6 +1274,8 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         ),
         // Wayland reports no file drags, so its card offers the file dialog.
         Lab::Feature(Feature::DropTranscribe) => Some(super::drop_transcribe::card(p)),
+        #[cfg(hex_capture)]
+        Lab::Feature(Feature::Capture) => Some(super::capture::lab_body(p)),
         #[cfg(all(target_os = "macos", hex_capture))]
         Lab::Feature(Feature::LocalOcr) => {
             super::screen_recording::row(ui, p, "local-ocr-screen-recording")

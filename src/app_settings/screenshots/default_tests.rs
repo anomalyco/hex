@@ -233,6 +233,9 @@ fn default_collision_waits_for_the_saved_shortcut_that_owns_the_chord() {
     settings.dictation_hotkey = area_default.clone();
     settings.screenshots.area_hotkey = Some(area_default);
     assert_eq!(settings.active_screenshot_area_hotkey(), None);
+    assert_eq!(settings.active_screenshot_hotkey(), None);
+    settings.labs.capture = true;
+    assert_eq!(settings.active_screenshot_area_hotkey(), None);
     assert_eq!(
         settings.dictation_hotkey,
         HotkeyBinding::screenshot_area_default().unwrap()

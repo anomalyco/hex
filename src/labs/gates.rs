@@ -639,11 +639,20 @@ pub fn annotate_pointer_screen() -> bool {
     feature_on(Feature::AnnotatePointerScreen)
 }
 
+/// Labs › Capture: screenshots, OCR text copy, and screen recording with the
+/// unified capture bar and 30-second auto-close cards on macOS; screen
+/// recording on Windows and Linux (read where capture and recording start,
+/// in the toolbar, and by settings pages and shortcuts).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn capture() -> bool {
+    feature_on(Feature::Capture)
+}
+
 /// Labs › Close editor after copy: a successful Copy in the still screenshot
 /// editor closes it and dismisses its card (macOS; read as each copy lands).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn screenshot_copy_closes() -> bool {
-    feature_on(Feature::ScreenshotCopyCloses)
+    capture() && feature_on(Feature::ScreenshotCopyCloses)
 }
 
 /// Labs › Draw with Shift alone: holding Shift alone during a HUD screen
@@ -651,7 +660,7 @@ pub fn screenshot_copy_closes() -> bool {
 /// read as the recording overlay publishes each scene).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recording_shift_ink() -> bool {
-    feature_on(Feature::RecordingShiftInk)
+    capture() && feature_on(Feature::RecordingShiftInk)
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,

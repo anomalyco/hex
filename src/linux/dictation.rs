@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_recording_registers_when_a_binding_is_set() {
+    fn screen_recording_registers_only_while_capture_is_on() {
         use crate::app_settings::{HotkeyBinding, ScreenshotSettings};
         let binding = HotkeyBinding::screenshot_record_default();
         let mut settings = AppSettings {
@@ -1996,6 +1996,10 @@ mod tests {
             },
             ..AppSettings::default()
         };
+        settings.labs.capture = false;
+        assert!(shortcuts(&settings).1.screen_recording.is_none());
+
+        settings.labs.capture = true;
         assert_eq!(
             shortcuts(&settings).1.screen_recording,
             Some(LinuxHotkey::from(&binding))
@@ -2008,6 +2012,9 @@ mod tests {
             Some(LinuxHotkey::from(&binding))
         );
 
+        settings.labs.capture = false;
+        assert!(shortcuts(&settings).1.screen_recording.is_none());
+        settings.labs.capture = true;
         settings.screenshots.record_hotkey = None;
         assert!(shortcuts(&settings).1.screen_recording.is_none());
     }

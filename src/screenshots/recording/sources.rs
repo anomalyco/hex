@@ -200,9 +200,10 @@ impl Preserved {
     }
 }
 
-/// Source preservation is available on macOS capture builds.
+/// Source preservation is available on macOS capture builds with Labs ›
+/// Capture on.
 pub(crate) fn enabled() -> bool {
-    cfg!(all(target_os = "macos", hex_capture))
+    cfg!(all(target_os = "macos", hex_capture)) && crate::labs::capture()
 }
 
 /// Looks up privately held sources for the movie at `movie` using its stable
@@ -1229,8 +1230,30 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    static SOURCE_LABS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn apply_capture_lab(on: bool) {
+        crate::labs::apply(&crate::app_settings::LabsSettings {
+            capture: on,
+            ..Default::default()
+        });
+    }
+
+    struct SourceLabsReset;
+
+    impl Drop for SourceLabsReset {
+        fn drop(&mut self) {
+            crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        }
+    }
+
     #[test]
-    fn lookup_finds_active_sources_in_the_in_memory_registry() {
+    fn capture_lab_gates_lookup_before_the_in_memory_registry() {
+        let _lock = SOURCE_LABS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _reset = SourceLabsReset;
+        apply_capture_lab(false);
         let base = base("labs-gate");
         let store = TempStore::open(base.join("private")).unwrap();
         let (inputs, movie) = source_inputs(&base);
@@ -1245,7 +1268,12 @@ mod tests {
             |_| panic!("no archive without durable history"),
         );
         let sources = outcome.sources.expect("temporary source lease");
-        let found = lookup(&movie).expect("active sources are exposed");
+        assert!(
+            lookup(&movie).is_none(),
+            "capture lab off hides the registry"
+        );
+        apply_capture_lab(true);
+        let found = lookup(&movie).expect("capture lab exposes active sources");
         assert!(Arc::ptr_eq(&sources, &found));
         drop(found);
         drop(sources);
@@ -1256,6 +1284,11 @@ mod tests {
     fn active_archive_sources_survive_history_disable_until_the_last_reader_drops() {
         use crate::history::captures::{ArchiveRetention, RecordingSourceStore};
 
+        let _lock = SOURCE_LABS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _reset = SourceLabsReset;
+        apply_capture_lab(true);
         let base = base("history-off-live");
         let temp_store = TempStore::open(base.join("private")).unwrap();
         let (inputs, movie) = source_inputs(&base);

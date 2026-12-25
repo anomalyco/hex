@@ -166,7 +166,7 @@ pub(crate) struct Controls {
 impl Controls {
     pub(crate) fn of(settings: &ScreenshotSettings) -> Self {
         Self {
-            stills: true,
+            stills: crate::labs::capture(),
             recording: crate::app_settings::screen_recording_on()
                 && crate::capture_host::snapshot().recording.is_none(),
             cursor_info: settings.cursor_info,

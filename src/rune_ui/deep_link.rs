@@ -263,15 +263,23 @@ mod tests {
     fn capture_settings_links_open_capture_and_annotate_panes() {
         use crate::rune_ui::accessibility_tests::runtime;
 
-        for (name, expected) in [
-            ("capture", Pane::Capture),
-            ("annotate", Pane::Annotate),
+        // Annotate is its own pane and opens while the Capture lab is off.
+        let mut rt = runtime("mac-labs");
+        assert!(!rt.state.settings.labs.capture);
+        rt.update(|ui, tx| open(ui, Target::Settings("annotate".into()), tx));
+        assert_eq!(rt.state.pane, Pane::Annotate, "annotate");
+
+        // Capture and the old screenshots name need the Capture lab on.
+        for name in [
+            "capture",
             #[cfg(target_os = "macos")]
-            ("screenshots", Pane::Capture),
+            "screenshots",
         ] {
             let mut rt = runtime("mac-labs");
+            rt.state.settings.labs.capture = true;
+            rt.invalidate();
             rt.update(|ui, tx| open(ui, Target::Settings(name.into()), tx));
-            assert_eq!(rt.state.pane, expected, "{name}");
+            assert_eq!(rt.state.pane, Pane::Capture, "{name}");
         }
     }
 

@@ -78,10 +78,13 @@ enum Action {
 }
 
 pub(super) fn section(ui: &Ui, p: Paint) -> Option<El> {
+    if !ui.settings.capture_lab_on() {
+        return None;
+    }
     let rec = ui.settings.screen_recording_on();
     let mac = cfg!(all(target_os = "macos", hex_capture));
     let cols = Columns {
-        still: mac,
+        still: mac && ui.settings.labs.capture,
         rec,
         mac_rec: mac && rec && ui.platform.caps.recording_options,
     };
@@ -366,8 +369,9 @@ fn footer_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let mut footer = Vec::new();
     #[cfg(all(target_os = "macos", hex_capture))]
     {
+        let stills = ui.settings.labs.capture;
         let mac_rec = rec_on && ui.platform.caps.recording_options;
-        let show_folder = (!s.copy_only && s.save_file) || (rec_on && s.record_save_file);
+        let show_folder = (stills && !s.copy_only && s.save_file) || (rec_on && s.record_save_file);
         if show_folder {
             let items = screenshots::folder_section_rows(ui, p);
             push_iconed(
@@ -378,14 +382,15 @@ fn footer_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 &["screenshot-folder", "record-folder"],
             );
         }
-        let show_quick = (!s.copy_only && s.quick_access) || (mac_rec && s.record_quick_access);
+        let show_quick =
+            (stills && !s.copy_only && s.quick_access) || (mac_rec && s.record_quick_access);
         if show_quick {
             footer.push(with_icon(p, &CORNER, false, screenshots::corner_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::stack_order_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::auto_close_row(ui, p)));
             footer.push(indent_if_icons(p, screenshots::confirm_delete_row(ui, p)));
         }
-        if !s.copy_only {
+        if stills && !s.copy_only {
             let items = screenshots::history_rows(ui, p);
             push_iconed(
                 &mut footer,
@@ -395,7 +400,7 @@ fn footer_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 &["screenshot-history-enabled"],
             );
         }
-        if ui.settings.capture.enabled || rec_on {
+        if stills || ui.settings.capture.enabled || rec_on {
             footer.push(scrawl::recordings_row(ui, p));
         }
     }

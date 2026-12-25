@@ -12,7 +12,7 @@ use crate::history::captures::{self, RecordingScript, RecordingStamp, SavedRecor
 
 /// The private history opt-in gates the merged history.
 pub(super) fn enabled() -> bool {
-    crate::app_settings::screenshot_settings().history_enabled
+    crate::labs::capture() && crate::app_settings::screenshot_settings().history_enabled
 }
 
 fn file_stamp(stamp: RecordingStamp) -> FileStamp {

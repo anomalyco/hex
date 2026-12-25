@@ -294,6 +294,15 @@ fn ensure_macos() -> Result<()> {
     Ok(())
 }
 
+fn ensure_replace_macos(current: &AppSettings) -> Result<()> {
+    ensure_macos()?;
+    ensure!(
+        current.labs.capture,
+        "turn on Labs › Capture before replacing macOS screenshot shortcuts"
+    );
+    Ok(())
+}
+
 trait Platform {
     fn preflight(&mut self) -> Result<()>;
     fn read_entries(&mut self, ids: &[u32]) -> Result<BTreeMap<u32, Option<Value>>>;
@@ -519,7 +528,7 @@ fn replace_with(
     platform: &mut dyn Platform,
     backup_path: &Path,
 ) -> Result<()> {
-    ensure_macos()?;
+    ensure_replace_macos(current)?;
     let targets = Targets::new();
     let next = with_targets(current, &targets);
     preflight_conflicts(current, &next, &targets)?;
@@ -678,8 +687,8 @@ pub(crate) fn has_backup() -> bool {
 
 /// Replaces macOS's ⇧⌘3, ⇧⌘4, and ⇧⌘5 with Hex's full screen, direct area,
 /// and capture toolbar shortcuts, saving Hex's new bindings through `save`.
-/// Does nothing unless this is macOS, the target Hex bindings do not conflict,
-/// and no backup already exists.
+/// Does nothing unless this is macOS with Labs › Capture on, the target Hex
+/// bindings do not conflict, and no backup already exists.
 pub(crate) fn replace(
     current: &AppSettings,
     save: impl FnOnce(&AppSettings) -> anyhow::Result<()>,

@@ -245,14 +245,20 @@ impl super::ScreenshotSettings {
 }
 
 impl AppSettings {
-    /// A macOS screenshot shortcut while it takes effect: bound and sharing
-    /// no key with another active shortcut.
+    /// Whether Labs › Capture is on in these saved settings, without reading
+    /// the process's runtime switch bank.
+    pub fn capture_lab_on(&self) -> bool {
+        crate::labs::Feature::Capture.saved_on(self)
+    }
+
+    /// A macOS screenshot shortcut while it takes effect: Labs › Capture on,
+    /// bound, and sharing no key with another active shortcut.
     fn active_optional_screenshot_hotkey<'a>(
         &self,
         slot: HotkeySlot,
         binding: Option<&'a HotkeyBinding>,
     ) -> Option<&'a HotkeyBinding> {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(target_os = "macos") || !self.labs.capture {
             return None;
         }
         binding.filter(|binding| !self.hotkey_in_use(slot, binding))
@@ -302,15 +308,16 @@ impl AppSettings {
         )
     }
 
-    /// Whether screen recording can record: a capture build.
+    /// Whether screen recording can record: Labs › Capture on in a capture
+    /// build, independent of Annotate.
     pub fn screenshot_recording_available(&self) -> bool {
-        cfg!(hex_capture)
+        self.capture_lab_on()
     }
 
-    /// Whether screen recording is available: every capture build (macOS,
-    /// Windows or Linux).
+    /// Whether screen recording is available: Labs › Capture on a capture
+    /// build (macOS, Windows or Linux), independent of Annotate.
     pub fn screen_recording_on(&self) -> bool {
-        cfg!(hex_capture)
+        self.capture_lab_on()
     }
 }
 
@@ -346,10 +353,10 @@ pub fn screenshot_history_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// Whether screen recording is available in the running app: every capture
-/// build (macOS, Windows or Linux).
+/// Whether screen recording is available in the running app: Labs › Capture
+/// on a capture build (macOS, Windows or Linux).
 pub fn screen_recording_on() -> bool {
-    cfg!(hex_capture)
+    cfg!(hex_capture) && crate::labs::capture()
 }
 
 pub(super) fn apply_workflow_screenshots(settings: &AppSettings) {

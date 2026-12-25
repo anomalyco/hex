@@ -308,19 +308,19 @@ const GRADUATED: [(&str, &str); 46] = [
     ),
     (
         "screenshots",
-        "screenshots graduated: screenshots are on by default on macOS now, with control+option+command+1 through 7 as the default shortcuts; use hex settings set screenshots.* to customize",
+        "screenshots moved into capture: turn on Capture, or hex labs on capture",
     ),
     (
         "screen-recording",
-        "screen-recording graduated: screen recording is always available on macOS, Windows and Linux capture builds now; set its shortcut with hex settings set screenshots.record_hotkey",
+        "screen-recording moved into capture: turn on Capture, or hex labs on capture",
     ),
     (
         "screenshot-auto-close",
-        "screenshot-auto-close graduated: screenshot cards close by themselves after 30 seconds now; set screenshots.auto_close off to keep them open",
+        "screenshot-auto-close moved into capture: turn on Capture and toggle screenshots.auto_close, or hex labs on capture",
     ),
     (
         "unified-capture",
-        "unified-capture graduated: the unified capture bar for screenshots and recordings is always available on macOS now",
+        "unified-capture moved into capture: turn on Capture, or hex labs on capture",
     ),
 ];
 

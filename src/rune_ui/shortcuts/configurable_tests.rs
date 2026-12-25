@@ -391,6 +391,7 @@ fn extras_and_caps_lock_are_mac_only_and_numbered() {
 #[test]
 fn screenshots_and_recording_follow_platform_and_save_file() {
     let mut settings = keyed_settings();
+    settings.labs.capture = true;
     settings.screenshots.area_hotkey = Some(binding("2"));
     settings.screenshots.window_hotkey = Some(binding("4"));
     settings.screenshots.screen_hotkey = Some(binding("5"));
@@ -438,14 +439,21 @@ fn screenshots_and_recording_follow_platform_and_save_file() {
 
     // An unbound recording shortcut stays listed as Not assigned.
     settings.screenshots.record_hotkey = None;
-    let rows = catalogue(&mac(settings));
+    let rows = catalogue(&mac(settings.clone()));
     assert!(get(&rows, "Record screen").keys.is_empty());
+
+    // The Capture lab off hides both groups entirely.
+    settings.labs.capture = false;
+    let rows = catalogue(&mac(settings));
+    assert!(find(&rows, "Open capture toolbar").is_none());
+    assert!(find(&rows, "Record screen").is_none());
 }
 
 #[test]
-fn stable_builds_keep_graduated_shortcuts_and_hide_dev_only_translate() {
+fn stable_builds_keep_capture_shortcuts_and_hide_dev_only_translate() {
     let _stable = crate::dev_build::pretend_stable();
     let mut settings = keyed_settings();
+    settings.labs.capture = true;
     settings.labs.translate = true;
     settings.translate_hotkey = Some(binding("t"));
     settings.labs.more_dictation_shortcuts = true;
@@ -569,6 +577,7 @@ fn ids_are_stable_unique_and_groups_are_v3_plus_screenshots() {
     #[cfg(hex_capture)]
     {
         settings.capture.enabled = true;
+        settings.labs.capture = true;
     }
     settings.extra_dictation_hotkeys = vec![
         crate::app_settings::ExtraDictationHotkey::default(),

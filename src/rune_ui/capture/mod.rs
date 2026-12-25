@@ -10,10 +10,14 @@ mod shortcuts;
 use rune::{Cursor, El, row, text};
 use rune_theme_opencode::icons::{CHEVRON_DOWN, CHEVRON_RIGHT};
 
+#[cfg(hex_capture)]
+use super::Pane;
 use super::Ui;
 use super::controls::{self, CardRow, METRICS, Paint, page};
 #[cfg(not(target_os = "macos"))]
 use super::scrawl;
+#[cfg(hex_capture)]
+use crate::desktop::i18n::tr;
 use crate::policy::{Lock, Policy};
 
 /// Matches `rows_v2::ROW_SPACING` (`py` 10 + `copy_py` 4) so wrapped row icons
@@ -45,23 +49,43 @@ pub(in crate::rune_ui) fn annotate_pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) 
     annotate::pane(ui, p, layer)
 }
 
+/// The Capture Lab card's row that opens its settings pane.
+#[cfg(hex_capture)]
+pub(in crate::rune_ui) fn lab_body(p: Paint) -> El {
+    row()
+        .key("capture-settings-row")
+        .items_start()
+        .child(super::lists::small_button(
+            p,
+            "open-capture-settings",
+            tr("Open Capture settings"),
+            |ui: &mut Ui, tx: &mut rune::Tx| ui.select_pane(Pane::Capture, tx),
+        ))
+}
+
 /// The Capture pane: shortcuts, screenshots, screen recording, and what
 /// happens after capture.
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, _layer: &mut Vec<El>) -> El {
     let mut content = page(p, "content");
     #[cfg(all(target_os = "macos", hex_capture))]
-    if let Some(row) = super::screen_recording::row(ui, p, "capture-screen-recording") {
+    if ui.settings.screen_recording_on()
+        && let Some(row) = super::screen_recording::row(ui, p, "capture-screen-recording")
+    {
         content = content.child(options(p, vec![row]).key("permission"));
     }
     if let Some(section) = shortcuts::section(ui, p) {
         content = content.child(section);
     }
     #[cfg(all(target_os = "macos", hex_capture))]
-    {
+    if ui.settings.labs.capture {
         content = content.child(screenshots::section(ui, p));
     }
-    content = content.child(recording::section(ui, p));
-    if let Some(section) = after_capture::section(ui, p) {
+    if ui.settings.screen_recording_on() {
+        content = content.child(recording::section(ui, p));
+    }
+    if ui.settings.capture_lab_on()
+        && let Some(section) = after_capture::section(ui, p)
+    {
         content = content.child(section);
     }
     super::settings_body(p, "capture-settings-scroll", content)

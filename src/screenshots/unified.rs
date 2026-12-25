@@ -82,16 +82,17 @@ pub(super) fn stage_session(
             // The picker's record gate is recording's own availability; the
             // Annotate keycap is kept separately in `Bar::annotate`.
             let recording = recording_available();
-            let intent = match state.stage_picker(id, true, recording, delay, opening) {
-                PermissionOutcome::Allowed(intent) => intent,
-                PermissionOutcome::Stale => return None,
-                PermissionOutcome::Denied => {
-                    drop(state);
-                    tracing::warn!("could not freeze the screenshot picker displays");
-                    crate::feedback::play(crate::feedback::Tone::Error);
-                    return None;
-                }
-            };
+            let intent =
+                match state.stage_picker(id, crate::labs::capture(), recording, delay, opening) {
+                    PermissionOutcome::Allowed(intent) => intent,
+                    PermissionOutcome::Stale => return None,
+                    PermissionOutcome::Denied => {
+                        drop(state);
+                        tracing::warn!("could not freeze the screenshot picker displays");
+                        crate::feedback::play(crate::feedback::Tone::Error);
+                        return None;
+                    }
+                };
             let is_unified = state.is_unified();
             let launch = state.picker_launch().unwrap_or_default();
             super::shift::set_dragging(false);
@@ -189,10 +190,19 @@ fn sync_bar_controls(id: u64, launch: Launch) {
 /// main thread. Returns the unified session id whose microphones should load
 /// when recording just became available. Annotate and recording never gate
 /// each other; a picker with neither stills nor recording available closes.
-pub(super) fn reconcile_picker(state: &mut super::picker::Front) -> Option<u64> {
+pub(super) fn reconcile_picker(state: &mut super::picker::Front, unified_on: bool) -> Option<u64> {
     let settings = crate::app_settings::screenshot_settings();
     let controls = Controls::of(&settings);
     let available = controls.stills || controls.recording;
+    if state.is_unified() && !unified_on {
+        if let Some(id) = state.cancel_picker() {
+            super::shift::set_dragging(false);
+            dock(None);
+            super::close_session(id);
+            *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        }
+        return None;
+    }
     if state.is_unified() {
         if !available {
             if let Some(id) = state.cancel_picker() {
@@ -270,6 +280,9 @@ pub(crate) fn act(action: BarAction) {
         BarAction::Timer(armed) => super::front().arm_timer(armed),
         BarAction::Purpose(purpose) => {
             if purpose == Purpose::Record && !recording_available() {
+                return;
+            }
+            if matches!(purpose, Purpose::Shot | Purpose::Text) && !crate::labs::capture() {
                 return;
             }
             if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
@@ -375,6 +388,9 @@ pub(super) fn chord(purpose: Purpose) {
     if purpose == Purpose::Record && !can_record {
         return;
     }
+    if matches!(purpose, Purpose::Shot | Purpose::Text) && !crate::labs::capture() {
+        return;
+    }
     if purpose == Purpose::Record && crate::rune_ui::capture_capsule::hud::enabled() {
         let mode = super::front().picker_mode();
         let _ = open_hud(mode);
@@ -410,6 +426,9 @@ pub(super) fn chord(purpose: Purpose) {
 pub(super) fn flip() {
     // A recording-only picker has no purpose to flip to; a stills picker
     // flips only onto Record when recording is available.
+    if !crate::labs::capture() {
+        return;
+    }
     let mut state = super::front();
     if let Some((id, purpose)) = state.picker_flip() {
         if purpose == Purpose::Record && !recording_available() {
@@ -455,6 +474,10 @@ pub(super) fn capture_full_screen() {
         (purpose, target, timing, frozen)
     };
     if purpose == Purpose::Record && !recording_available() {
+        crate::feedback::play(crate::feedback::Tone::Error);
+        return;
+    }
+    if matches!(purpose, Purpose::Shot | Purpose::Text) && !crate::labs::capture() {
         crate::feedback::play(crate::feedback::Tone::Error);
         return;
     }
@@ -555,6 +578,17 @@ mod tests {
 
     #[test]
     fn repeated_record_chord_persists_record_kind_while_shot_and_purpose_switches_do_not() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::labs::apply(&crate::app_settings::LabsSettings::default());
+            }
+        }
+        let _reset = Reset;
+        crate::labs::apply(&crate::app_settings::LabsSettings {
+            capture: true,
+            ..Default::default()
+        });
         let mut front = Front::new();
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         front.picker_permission(id, true, true, true);
