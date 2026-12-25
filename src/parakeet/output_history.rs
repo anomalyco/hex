@@ -6,12 +6,15 @@ use crate::dictation::modes::output::{
     DeliveryInput, DeliveryOutcome, InsertPlan, InsertResult, OutputAdapter, deliver,
     resolve_paste_last,
 };
+use crate::dictation::paste_last::LastDictation;
+use crate::paste::PasteMode;
 
 /// Delivers a finished dictation. A YOLO send leaves its Return in
 /// `pending` for the output worker to press once its window ends.
 pub(super) fn deliver_completed(
     target: TranscriptionTarget,
     completed: CompletedTranscript,
+    remote_model: Option<String>,
     paste: &mut impl FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>,
     last_transcript: &mut Option<LastDictation>,
     history: Option<&History>,
@@ -34,6 +37,7 @@ pub(super) fn deliver_completed(
         inference_ms: timings.inference_ms as u64,
         total_started: timings.total_started,
         recording: completed.recording,
+        remote_model,
         allow_yolo: timings.send_gate.is_some(),
     };
     let mut adapter = MacOutputAdapter {
@@ -120,7 +124,7 @@ impl<F: FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>> OutputAdapter
         }
         // Labs › Return to app: the app the capture started in comes back
         // first. When it can't, nothing is pasted; the shared delivery policy
-        // keeps the text for Paste last dictation and skips History.
+        // records the text in History for Paste last dictation.
         if !matches!(mode, PasteMode::CopyOnly)
             && let Err(error) = crate::paste::return_to_app::bring_to_front(self.return_to)
         {
@@ -187,6 +191,7 @@ pub(super) fn record_history(
         inference_ms: completed.timings.inference_ms as u64,
         total_started: completed.timings.total_started,
         recording: completed.recording.take(),
+        remote_model: None,
         allow_yolo: completed.timings.send_gate.is_some(),
     };
     crate::dictation::modes::output::record_history(history, target, sent, &mut input)

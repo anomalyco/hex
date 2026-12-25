@@ -173,7 +173,7 @@ pub fn copy_capture_zip() -> bool {
 
 /// Labs › Shortcut pastes a capture: pressing the Annotate shortcut while a
 /// finished capsule shows Paste (and no list is open) pastes, as clicking
-/// Paste does (macOS; read on every poll of the capsule).
+/// Paste does (macOS and Windows; read on every poll of the capsule).
 #[cfg_attr(not(hex_capture), allow(dead_code))]
 pub fn annotate_shortcut_pastes() -> bool {
     feature_on(Feature::AnnotateShortcutPastes)
@@ -646,6 +646,14 @@ pub fn screenshot_copy_closes() -> bool {
     feature_on(Feature::ScreenshotCopyCloses)
 }
 
+/// Labs › Draw with Shift alone: holding Shift alone during a HUD screen
+/// recording draws timed ink as the pointer moves, without a click (macOS;
+/// read as the recording overlay publishes each scene).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn recording_shift_ink() -> bool {
+    feature_on(Feature::RecordingShiftInk)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).
@@ -693,6 +701,13 @@ pub fn calendar_menu() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hide_unanswered_invites() -> bool {
     feature_on(Feature::HideUnansweredInvites)
+}
+
+/// Google Meet calls joined from Hex name the calendar's Google account
+/// (macOS; read each time a call is opened).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn meet_calendar_account() -> bool {
+    feature_on(Feature::MeetCalendarAccount)
 }
 
 /// A physical Caps Lock press starts and stops dictation, and its light

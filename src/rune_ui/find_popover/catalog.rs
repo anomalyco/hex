@@ -105,30 +105,26 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         );
     }
     c.pane(Pane::WhatsNew, "changelog release notes updates new");
-    // General's rows by their displayed names and groups, so a result reads as
-    // the row it lands on. The older title stays as the English words it's
-    // found by.
-    for entry in &mut c.all {
-        let Link::Setting(Pane::General, key) = entry.link else {
-            continue;
-        };
-        if entry.off.is_some() {
-            continue;
-        }
-        if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
-            entry.link = Link::Setting(Pane::General, key);
-            entry.title = title.unwrap_or(entry.title);
-            if let Some(about) = about {
-                entry.about = about.into();
+    // Labs › New settings window: General's rows by the lab's names and
+    // groups, so a result reads as the row it lands on. The old title stays
+    // as the English words it's found by.
+    if general::rows_v2(ui) {
+        for entry in &mut c.all {
+            let Link::Setting(Pane::General, key) = entry.link else {
+                continue;
+            };
+            if entry.off.is_some() {
+                continue;
             }
-        }
-        if let Link::Setting(_, key) = entry.link {
-            // Rows the grouped page doesn't place (permissions, desktop
-            // commands) keep the standalone section they were added under.
-            let section = general::search_group(key);
-            let standalone = entry.section == Some(tr("Desktop shortcuts"));
-            if entry.section.is_none() || (section != tr("More") && !standalone) {
-                entry.section = Some(section);
+            if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
+                entry.link = Link::Setting(Pane::General, key);
+                entry.title = title.unwrap_or(entry.title);
+                if let Some(about) = about {
+                    entry.about = about.into();
+                }
+            }
+            if let Link::Setting(_, key) = entry.link {
+                entry.section = Some(general::search_group(key));
             }
         }
     }
@@ -271,7 +267,13 @@ fn general(ui: &Ui, c: &mut Catalog) {
             .keywords("auto detect spoken languages limit");
     }
     c.add(g, "transcription", None, tr_both("Speech model"))
-        .keywords("model whisper parakeet transcription engine download");
+        .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
+    if crate::app_settings::remote_dictation_available(&ui.settings) {
+        c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
+            .keywords(
+                "remote dictation speech backend console custom api opencode readiness use route annotate screenshot context window image",
+            );
+    }
     c.add(
         g,
         crate::rune_ui::agent_card::Prompt::ALL[0].key(),

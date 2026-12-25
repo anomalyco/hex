@@ -165,6 +165,7 @@ impl Host {
             self.hide(tx);
             return true;
         };
+        drawing::release(self, &scene, tx);
         let hud = &scene.hud;
         let display = hud.selection.display;
         let prior = self.scene.as_ref();

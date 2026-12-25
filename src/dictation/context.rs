@@ -448,7 +448,12 @@ impl ContextSnapshot {
         crate::windows::context::capture_for_meeting(canonical_bundle_id)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    pub fn capture_for_meeting(canonical_bundle_id: &str) -> Result<Self> {
+        crate::linux::meeting_page::capture_for_meeting(canonical_bundle_id)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     pub fn capture_for_meeting(_canonical_bundle_id: &str) -> Result<Self> {
         Ok(Self::default())
     }
@@ -704,6 +709,7 @@ const SCRIPTABLE_BROWSERS: &[ScriptableBrowser] = browsers![
     ("com.vivaldi.Vivaldi", "Vivaldi", Chromium),
     ("company.thebrowser.Browser", "Arc", Chromium),
     ("company.thebrowser.dia", "Dia", Chromium),
+    ("dev.serafim.fast", "Yab", Chromium),
     ("net.imput.helium", "Helium", Chromium),
     ("org.chromium.Chromium", "Chromium", Chromium),
 ];

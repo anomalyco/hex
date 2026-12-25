@@ -627,8 +627,16 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
         }) => trigger.clone(),
         _ => ui.settings.dictation_hotkey.keycaps().join("+"),
     };
-    let no_model = super::general::missing_model(ui).is_some();
+    let remote = crate::app_settings::remote_transcription_enabled(&ui.settings);
+    let remote_hint = if remote {
+        let r = super::picker::remote::readiness(ui);
+        (!r.is_ready()).then(|| tr(r.summary()).to_owned())
+    } else {
+        None
+    };
+    let no_model = !remote && super::general::missing_model(ui).is_some();
     let hint = match (running, ui.settings.shortcut_mode) {
+        _ if remote_hint.is_some() => remote_hint.unwrap_or_default(),
         _ if no_model => tr("Hex can't dictate until a speech model is installed").to_string(),
         _ if !ui.records_shortcuts() => {
             tr("Ready anywhere · Use your desktop's shortcuts to dictate").to_string()
@@ -1097,8 +1105,13 @@ pub(super) fn recorder_face(
     live: bool,
     erasable: Option<ShortcutTarget>,
 ) -> El {
-    // Keys in the other theme, as a saved shortcut's are.
-    let keys = super::controls::key_paint(p);
+    // Labs › New settings window: keys in the other theme, as a saved
+    // shortcut's are.
+    let keys = if p.rows_v2 {
+        super::controls::key_paint(p)
+    } else {
+        p
+    };
     let label_style = p.k.ty.ui_medium.lh(16.0);
     let label = |key: &str, copy: &str, color| text(copy).key(key).font(label_style).color(color);
     let face_row = |key: &str| row().key(key).h(RECORDER_HEIGHT).gap(8.0).center_y();

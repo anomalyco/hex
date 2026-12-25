@@ -41,6 +41,9 @@ private struct BridgeEvent: Codable {
     let location: String?
     let notes: String?
     let url: String?
+    /// The user's address on the event's calendar account, for joining a
+    /// Google Meet call in that account.
+    let account: String?
 }
 
 private func statusCode(_ status: EKAuthorizationStatus) -> Int32 {
@@ -204,6 +207,11 @@ public func hexCalendarEvents(_ fromMs: Double, _ toMs: Double, _ limit: Int32) 
                 let pending = !organizedBySelf && (event.attendees ?? []).contains {
                     isSelf($0) && $0.participantStatus == .pending
                 }
+                // The account's own address, else the address of the attendee
+                // EventKit marks as the user.
+                let account = own ?? attendees.first(where: { $0.isCurrentUser })
+                    .map(address)
+                    .flatMap { $0.contains("@") ? $0 : nil }
                 let others = attendees
                     .filter { !isSelf($0) && $0.participantType != .room && $0.participantType != .resource }
                     .map { $0.name ?? $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: "", options: .caseInsensitive) }
@@ -221,7 +229,8 @@ public func hexCalendarEvents(_ fromMs: Double, _ toMs: Double, _ limit: Int32) 
                     attendees: others,
                     location: event.location,
                     notes: event.notes.map { String($0.prefix(notesLimit)) },
-                    url: event.url?.absoluteString
+                    url: event.url?.absoluteString,
+                    account: account
                 )
             }
         return json(Array(events))

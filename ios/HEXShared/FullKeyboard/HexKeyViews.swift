@@ -345,18 +345,18 @@ final class HexKeyRecordingPanel: UIView {
         let wasShowingSpinner = showsSpinner
         let firstUpdate = currentPhase == nil
         currentPhase = phase
-        showsSpinner = phase == .starting || phase == .processing
+        showsSpinner = phase == .processing
         scope.phase = phase
-        // The scope, then two round buttons, ✕ and ✓; while starting (waiting for the first
-        // audio buffer) and while transcribing, ✓'s spot shows the spinner so there's one place
-        // to look and no checkmark before the mic is live, while ✕ still cancels.
+        // The scope, then two round buttons, ✕ and ✓, both there from the tap: while starting
+        // (waiting for the first audio buffer) only the dots, still at rest, say the mic isn't
+        // live yet. While transcribing, ✓'s spot shows the spinner.
         doneButton.isPrimary = true
         doneButton.isEnabled = !showsSpinner
         doneButton.accessibilityLabel = switch phase {
-        case .starting: String(localized: "Starting microphone")
         case .processing: String(localized: "Transcribing")
         default: String(localized: "Done")
         }
+        doneButton.accessibilityValue = phase == .starting ? String(localized: "Starting microphone") : nil
         if firstUpdate {
             doneButton.symbol = showsSpinner ? nil : "checkmark"
             if showsSpinner {
@@ -598,6 +598,15 @@ final class PanelKeyButton: UIControl {
 @MainActor
 final class HexStyleMenuView: UIView {
     enum Page { case styles, languages, moreLanguages, translation }
+    /// The whole menu from the Hex key, or one part of it from its tool in the bar.
+    enum Scope { case all, style, translation }
+
+    var scope: Scope = .all {
+        didSet {
+            page = scope == .translation ? .translation : .styles
+            rebuild()
+        }
+    }
 
     var palette = FullKeyboardPalette(isDark: false) { didSet { rebuild() } }
     var style: DictationStyle = .polished { didSet { rebuild() } }
@@ -729,6 +738,7 @@ final class HexStyleMenuView: UIView {
                     self?.show(page: .languages)
                 })
             }
+            if scope == .style { break }
             if let translationTarget {
                 // A switch: lit with a checkmark while on, like a picked style.
                 let on = isTranslating
@@ -804,10 +814,17 @@ final class HexStyleMenuView: UIView {
             }
         case .translation:
             // Picking a target turns translation on: that's why you'd pick one here.
-            for id in translationTargets {
+            let isOff = scope == .translation && !isTranslating
+            if scope == .translation {
+                rows.append(makeRow(title: String(localized: "Off"), selected: isOff) { [weak self] in
+                    self?.onTranslationToggle?(false)
+                })
+            }
+            let targets = translationTargets.isEmpty && scope == .translation ? [translationTarget].compactMap { $0 } : translationTargets
+            for id in targets {
                 let name = TranslationPasteChoice.name(of: id)
                 let current = translationTarget.map { Locale.Language(identifier: $0).minimalIdentifier }
-                rows.append(makeRow(title: name, selected: id == current) { [weak self] in
+                rows.append(makeRow(title: name, selected: id == current && !isOff) { [weak self] in
                     self?.onTranslationTarget?(id)
                 })
             }

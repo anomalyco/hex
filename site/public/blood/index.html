@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blood Hex — Beta</title>
+  <meta name="description" content="Hex, rewritten in Blood. 23.4 MB app, 13.9 MB binary, 7.3 ms warm transcription. Early beta for macOS on Apple silicon.">
+  <meta name="theme-color" content="#0a0a0b">
+  <meta property="og:title" content="Blood Hex — Beta">
+  <meta property="og:description" content="Hex, rewritten in Blood. 5.4× smaller app, 8.9× smaller binary, 7.3 ms warm transcription on Apple silicon.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Hex">
+  <meta property="og:url" content="https://anoma.ly/hex/blood/">
+  <meta property="og:image" content="https://anoma.ly/hex/blood/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://anoma.ly/hex/blood/og.png">
+  <link rel="canonical" href="https://anoma.ly/hex/blood/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      --bg: #0a0a0b;
+      --surface: #111113;
+      --line: rgba(255, 255, 255, 0.08);
+      --line-strong: rgba(255, 255, 255, 0.15);
+      --ink: #f4f4f5;
+      --ink-2: #a1a1aa;
+      --ink-3: #71717a;
+      --accent: #e5394b;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      color-scheme: dark;
+    }
+
+    body {
+      margin: 0;
+      padding: 0 24px;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .wrap {
+      max-width: 740px;
+      margin: 0 auto;
+      padding: 36px 0 60px;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 48px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand svg { width: 18px; height: 18px; flex: none; }
+
+    .tag {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      padding: 2px 8px;
+      line-height: 1.35;
+    }
+
+    .nav-link {
+      font-size: 13.5px;
+      color: var(--ink-2);
+      transition: color 120ms ease;
+    }
+
+    .nav-link:hover { color: var(--ink); }
+
+    /* Hero */
+    .hero { padding-bottom: 40px; }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(34px, 6vw, 46px);
+      font-weight: 650;
+      line-height: 1.06;
+      letter-spacing: -0.035em;
+    }
+
+    h1 .accent { color: var(--accent); }
+
+    .lede {
+      margin: 0 0 24px;
+      max-width: 520px;
+      font-size: 16px;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      height: 42px;
+      padding: 0 18px;
+      border-radius: 10px;
+      background: var(--ink);
+      color: #0a0a0b;
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      transition: opacity 120ms ease;
+    }
+
+    .btn:hover { opacity: 0.9; }
+    .btn:active { opacity: 0.82; }
+
+    .btn .size {
+      font-weight: 500;
+      color: rgba(10, 10, 11, 0.58);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta {
+      font-size: 13px;
+      color: var(--ink-3);
+    }
+
+    /* Before / after glass vials */
+    .rack {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+      padding: 20px 20px 18px;
+      margin-bottom: 36px;
+    }
+
+    .rack-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--ink-3);
+    }
+
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    .dot.before { background: rgba(176, 185, 198, 0.48); }
+    .dot.after { background: var(--accent); }
+
+    .vials-stage {
+      position: relative;
+    }
+
+    .vials-canvas {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .vials-fallback {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .vials {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    /* Seamless 3D WebGL2 studio stage (activated only after first frame renders) */
+    .rack.has-webgl {
+      background: #0b0b0d;
+      overflow: hidden;
+      padding-bottom: 20px;
+    }
+
+    .rack.has-webgl .rack-head {
+      position: relative;
+      z-index: 2;
+      margin-bottom: 4px;
+    }
+
+    .rack.has-webgl .vials-stage {
+      margin: 0 -20px -10px;
+      padding: 14px 20px 10px;
+      touch-action: pan-y;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .rack.has-webgl .vials-canvas { display: block; }
+    .rack.has-webgl .vials-fallback { display: none; }
+
+    .rack.has-webgl .vials { gap: 16px; }
+
+    .rack.has-webgl .specimen {
+      background: transparent;
+      border-color: transparent;
+      padding: 4px 0 2px;
+    }
+
+    .rack.has-webgl .pair {
+      gap: 10px;
+      margin-bottom: 10px;
+      padding-top: 0;
+    }
+
+    .rack.has-webgl .tube-col {
+      width: 58px;
+      gap: 12px;
+    }
+
+    .rack.has-webgl .tube-slot {
+      width: 54px;
+      height: 202px;
+    }
+
+    .rack.has-webgl .tube-num,
+    .rack.has-webgl .spec-label,
+    .rack.has-webgl .spec-delta {
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .specimen {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 14px 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.018);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+
+    .pair {
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 14px;
+      padding-top: 4px;
+    }
+
+    .tube-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tube {
+      position: relative;
+      width: 28px;
+      height: 112px;
+      border-radius: 4px 4px 14px 14px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: linear-gradient(90deg, rgba(255,255,255,0.05) 0%, rgba(255,255,255,0.01) 45%, rgba(255,255,255,0.04) 100%);
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35), 0 6px 14px rgba(0, 0, 0, 0.35);
+      overflow: hidden;
+    }
+
+    /* Subtle glass stopper / lip */
+    .tube-cap {
+      width: 32px;
+      height: 5px;
+      margin-bottom: -5px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.28), rgba(255,255,255,0.10));
+      border: 1px solid rgba(255,255,255,0.18);
+      position: relative;
+      z-index: 3;
+    }
+
+    /* Graduation ticks */
+    .tube::before {
+      content: "";
+      position: absolute;
+      inset: 14px 0 14px auto;
+      width: 6px;
+      z-index: 2;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(255, 255, 255, 0.22) 0 1px,
+        transparent 1px 16px
+      );
+      pointer-events: none;
+    }
+
+    /* Vertical specular highlight */
+    .tube::after {
+      content: "";
+      position: absolute;
+      top: 4px;
+      bottom: 8px;
+      left: 4px;
+      width: 3px;
+      border-radius: 999px;
+      z-index: 2;
+      background: linear-gradient(180deg, rgba(255,255,255,0.22), rgba(255,255,255,0.05));
+      pointer-events: none;
+    }
+
+    /* Inner chamber so 100% stops cleanly below the stopper */
+    .chamber {
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      bottom: 1px;
+      top: 12px;
+      border-radius: 0 0 12px 12px;
+      overflow: hidden;
+    }
+
+    .fill {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: var(--h, 100%);
+      border-radius: 0 0 12px 12px;
+    }
+
+    .fill.before {
+      background: linear-gradient(180deg, rgba(255,255,255,0.26) 0%, rgba(255,255,255,0.13) 100%);
+      border-top: 1px solid rgba(255, 255, 255, 0.36);
+    }
+
+    .fill.after {
+      background: linear-gradient(180deg, #ff4d5e 0%, #c81d32 55%, #7f0d1c 100%);
+      border-top: 1.5px solid #ff9aa4;
+      box-shadow: 0 -2px 10px rgba(229, 57, 75, 0.45);
+      animation: drain 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @keyframes drain {
+      from { height: 100%; }
+      to { height: var(--h); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .fill.after { animation: none; }
+    }
+
+    .tube-num {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .tube-num.now { color: var(--ink); font-weight: 600; }
+
+    .spec-label {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink);
+      line-height: 1.25;
+      margin-bottom: 2px;
+    }
+
+    .spec-delta {
+      font-size: 12px;
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .spec-delta strong {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Section headings */
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .sec-note {
+      font-size: 12px;
+      color: var(--ink-3);
+    }
+
+    /* Comparison table */
+    .table-wrap {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+      overflow: hidden;
+      margin-bottom: 28px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-variant-numeric: tabular-nums;
+    }
+
+    thead th {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-3);
+      text-align: right;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+
+    thead th:first-child { text-align: left; }
+
+    tbody tr { border-bottom: 1px solid var(--line); }
+    tbody tr:last-child { border-bottom: 0; }
+
+    tbody tr.group td {
+      padding: 11px 16px 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      background: rgba(255, 255, 255, 0.015);
+    }
+
+    tbody td {
+      padding: 9px 16px;
+      font-size: 13.5px;
+      text-align: right;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    tbody td:first-child {
+      text-align: left;
+      color: var(--ink);
+      white-space: normal;
+    }
+
+    td.rust { color: var(--ink-3); }
+    td.blood { color: var(--ink); font-weight: 600; }
+
+    td.bar-cell {
+      width: 120px;
+      padding-left: 6px;
+      padding-right: 6px;
+    }
+
+    .bar {
+      height: 5px;
+      width: 100%;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .bar > i {
+      display: block;
+      height: 100%;
+      width: var(--share, 20%);
+      border-radius: 999px;
+      background: var(--accent);
+    }
+
+    td.delta {
+      width: 72px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+
+    sup {
+      font-size: 10px;
+      color: var(--ink-3);
+      margin-left: 1px;
+    }
+
+    /* Two-column lower section */
+    .cols {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 32px;
+    }
+
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+      padding: 16px 18px;
+    }
+
+    .card h2 { margin-bottom: 3px; }
+    .card .sub {
+      font-size: 12px;
+      color: var(--ink-3);
+      margin: 0 0 10px;
+    }
+
+    .kv, .notes {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .kv li {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      padding: 6px 0;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kv li span:first-child { color: var(--ink-2); }
+    .kv li b { font-weight: 600; color: var(--ink); }
+    .kv li small { color: var(--ink-3); font-weight: 400; margin-left: 5px; font-size: 11.5px; }
+
+    .notes li {
+      padding: 7.5px 0;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      line-height: 1.48;
+      color: var(--ink-2);
+    }
+
+    .notes a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-decoration-color: var(--line-strong);
+      text-underline-offset: 3px;
+    }
+
+    .notes a:hover { text-decoration-color: var(--ink); }
+
+    /* Footnotes & footer */
+    .footnotes {
+      border-top: 1px solid var(--line);
+      padding-top: 16px;
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--ink-3);
+    }
+
+    .footnotes p { margin: 0 0 6px; }
+    .footnotes p:last-child { margin-bottom: 0; }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 24px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+    }
+
+    footer a:hover { color: var(--ink-2); }
+
+    @media (max-width: 640px) {
+      body { padding: 0 16px; }
+      .wrap { padding: 24px 0 44px; }
+      header { padding-bottom: 32px; }
+      .rack { padding: 16px 14px 14px; }
+      .vials { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .rack.has-webgl .vials-stage { margin: 0 -14px -8px; padding: 10px 14px 8px; }
+      .rack.has-webgl .vials { gap: 22px 12px; }
+      .rack.has-webgl .pair { gap: 8px; margin-bottom: 8px; }
+      .rack.has-webgl .tube-col { width: 54px; gap: 10px; }
+      .rack.has-webgl .tube-slot { width: 46px; height: 172px; }
+      .cols { grid-template-columns: 1fr; }
+      td.bar-cell, th.bar-cell { display: none; }
+      thead th, tbody td { padding-left: 12px; padding-right: 12px; font-size: 12.5px; }
+      td.delta { width: auto; font-size: 11.5px; }
+      .sec-head { flex-direction: column; gap: 2px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 2.2 20.5 7.1v9.8L12 21.8 3.5 16.9V7.1L12 2.2Z" stroke="#e5394b" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M12 7.2 16.2 9.6v4.8L12 16.8 7.8 14.4V9.6L12 7.2Z" fill="#e5394b"/>
+        </svg>
+        <span>Blood Hex</span>
+        <span class="tag" data-n="version">4.0.0-beta.5</span>
+      </div>
+      <a class="nav-link" href="https://anoma.ly/hex/">Classic Hex &nearr;</a>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1>Hex, rewritten in <span class="accent">Blood.</span></h1>
+        <p class="lede">
+          Same local voice dictation, a fraction of the size. Hold Option, speak, let go.
+          Early beta for macOS on Apple silicon.
+        </p>
+        <div class="actions">
+          <a class="btn" href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.5v7.8m0 0L4.8 7.1M8 10.3l3.2-3.2M3 13h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Download beta</span>
+            <span class="size" data-n="dmg.blood">13.1&nbsp;MB</span>
+          </a>
+          <span class="meta">macOS 15+ &middot; Apple silicon &middot; Signed &amp; notarized</span>
+        </div>
+      </section>
+
+      <section class="rack" aria-label="Before and after comparison">
+        <div class="rack-head">
+          <h2>Before &amp; after</h2>
+          <div class="legend">
+            <span><i class="dot before"></i>Rust Hex 3.9.1</span>
+            <span><i class="dot after"></i>Blood Hex</span>
+          </div>
+        </div>
+        <div class="vials-stage">
+          <canvas class="vials-canvas" aria-hidden="true"></canvas>
+          <div class="vials">
+            <div class="specimen">
+              <div class="pair">
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill before" style="--h: 100%"></div></div></div></div></div>
+                  <span class="tube-num" data-n="bundle.rust">125.4&nbsp;MB</span>
+                </div>
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill after" style="--h: 18.7%"></div></div></div></div></div>
+                  <span class="tube-num now" data-n="bundle.blood">23.4&nbsp;MB</span>
+                </div>
+              </div>
+              <div class="spec-label">App bundle</div>
+              <div class="spec-delta"><strong data-n="bundle.x">5.4&times;</strong> smaller</div>
+            </div>
+
+            <div class="specimen">
+              <div class="pair">
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill before" style="--h: 100%"></div></div></div></div></div>
+                  <span class="tube-num" data-n="binary.rust">124.1&nbsp;MB</span>
+                </div>
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill after" style="--h: 11.2%; animation-delay: 70ms"></div></div></div></div></div>
+                  <span class="tube-num now" data-n="binary.blood">13.9&nbsp;MB</span>
+                </div>
+              </div>
+              <div class="spec-label">Main binary</div>
+              <div class="spec-delta"><strong data-n="binary.x">8.9&times;</strong> smaller</div>
+            </div>
+
+            <div class="specimen">
+              <div class="pair">
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill before" style="--h: 100%"></div></div></div></div></div>
+                  <span class="tube-num" data-n="dmg.rust">49.8&nbsp;MB</span>
+                </div>
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill after" style="--h: 26.3%; animation-delay: 140ms"></div></div></div></div></div>
+                  <span class="tube-num now" data-n="dmg.blood">13.1&nbsp;MB</span>
+                </div>
+              </div>
+              <div class="spec-label">Signed DMG</div>
+              <div class="spec-delta"><strong data-n="dmg.x">3.8&times;</strong> smaller</div>
+            </div>
+
+            <div class="specimen">
+              <div class="pair">
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill before" style="--h: 100%"></div></div></div></div></div>
+                  <span class="tube-num" data-n="peak.rust">187.2&nbsp;MB</span>
+                </div>
+                <div class="tube-col">
+                  <div class="tube-slot"><div class="vials-fallback"><div class="tube-cap"></div><div class="tube"><div class="chamber"><div class="fill after" style="--h: 11.8%; animation-delay: 210ms"></div></div></div></div></div>
+                  <span class="tube-num now" data-n="peak.blood">22.1&nbsp;MB</span>
+                </div>
+              </div>
+              <div class="spec-label">Startup peak RAM</div>
+              <div class="spec-delta"><strong data-n="peak.x">8.5&times;</strong> less</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="bench-title">
+        <div class="sec-head">
+          <h2 id="bench-title">All numbers</h2>
+          <span class="sec-note">Lower is better &middot; vs. Rust Hex 3.9.1 / dev-2388</span>
+        </div>
+        <div class="table-wrap">
+          <table id="ledger">
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Rust Hex</th>
+                <th>Blood Hex</th>
+                <th class="bar-cell" aria-hidden="true"></th>
+                <th>Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="group"><td colspan="5">Size &amp; linking</td></tr>
+              <tr style="--share: 18.7%">
+                <td>App bundle</td>
+                <td class="rust" data-n="bundle.rust">125.4&nbsp;MB</td>
+                <td class="blood" data-n="bundle.blood">23.4&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="bundle.x">5.4&times;</td>
+              </tr>
+              <tr style="--share: 11.2%">
+                <td>Main binary</td>
+                <td class="rust" data-n="binary.rust">124.1&nbsp;MB</td>
+                <td class="blood" data-n="binary.blood">13.9&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="binary.x">8.9&times;</td>
+              </tr>
+              <tr style="--share: 26.3%">
+                <td>Signed DMG</td>
+                <td class="rust" data-n="dmg.rust">49.8&nbsp;MB</td>
+                <td class="blood" data-n="dmg.blood">13.1&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="dmg.x">3.8&times;</td>
+              </tr>
+              <tr style="--share: 24.9%">
+                <td>Signed update ZIP</td>
+                <td class="rust" data-n="zip.rust">48.9&nbsp;MB</td>
+                <td class="blood" data-n="zip.blood">12.2&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="zip.x">4.0&times;</td>
+              </tr>
+              <tr style="--share: 45.7%">
+                <td>Linked system libraries</td>
+                <td class="rust" data-n="libs.rust">70</td>
+                <td class="blood" data-n="libs.blood">32</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="libs.x">2.2&times;</td>
+              </tr>
+
+              <tr class="group"><td colspan="5">Memory &amp; threads (model unloaded)</td></tr>
+              <tr style="--share: 47.2%">
+                <td>Idle physical footprint</td>
+                <td class="rust" data-n="idle.rust">46.4&nbsp;MB</td>
+                <td class="blood" data-n="idle.blood">21.9&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="idle.x">2.1&times;</td>
+              </tr>
+              <tr style="--share: 11.8%">
+                <td>Startup peak RAM</td>
+                <td class="rust" data-n="peak.rust">187.2&nbsp;MB</td>
+                <td class="blood" data-n="peak.blood">22.1&nbsp;MB</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="peak.x">8.5&times;</td>
+              </tr>
+              <tr style="--share: 33.3%">
+                <td>Idle threads</td>
+                <td class="rust">28&ndash;29</td>
+                <td class="blood">9&ndash;10</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta">&minus;19</td>
+              </tr>
+
+              <tr class="group"><td colspan="5">Transcription (paired cold CLI)<sup>1</sup></td></tr>
+              <tr style="--share: 25.1%">
+                <td>11.8 s audio</td>
+                <td class="rust" data-n="clip12.rust">529.3&nbsp;ms</td>
+                <td class="blood" data-n="clip12.blood">132.9&nbsp;ms</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="clip12.x">4.0&times;</td>
+              </tr>
+              <tr style="--share: 29.6%">
+                <td>58.8 s audio</td>
+                <td class="rust" data-n="clip59.rust">831.3&nbsp;ms</td>
+                <td class="blood" data-n="clip59.blood">246.0&nbsp;ms</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="clip59.x">3.4&times;</td>
+              </tr>
+
+              <tr class="group"><td colspan="5">History search (cold CLI)<sup>2</sup></td></tr>
+              <tr style="--share: 16.3%">
+                <td>Query hit</td>
+                <td class="rust" data-n="hit.rust">103.3&nbsp;ms</td>
+                <td class="blood" data-n="hit.blood">16.8&nbsp;ms</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="hit.x">6.1&times;</td>
+              </tr>
+              <tr style="--share: 10.5%">
+                <td>Query miss</td>
+                <td class="rust" data-n="miss.rust">104.2&nbsp;ms</td>
+                <td class="blood" data-n="miss.blood">10.9&nbsp;ms</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="miss.x">9.6&times;</td>
+              </tr>
+
+              <tr class="group"><td colspan="5">Build</td></tr>
+              <tr style="--share: 15.4%">
+                <td>macOS CI release build<sup>3</sup></td>
+                <td class="rust" data-n="build.rust">351&nbsp;s</td>
+                <td class="blood" data-n="build.blood">54&nbsp;s</td>
+                <td class="bar-cell"><div class="bar"><i></i></div></td>
+                <td class="delta" data-n="build.x">6.5&times;</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="cols">
+        <div class="card">
+          <h2>Warm in-app inference</h2>
+          <p class="sub">M5 Max, Parakeet 0.6B Q8_0 (not paired with cold CLI)</p>
+          <ul class="kv">
+            <li><span>2.5 s clip</span><b>7.3&nbsp;ms<small>min 6.6</small></b></li>
+            <li><span>11.8 s clip</span><b>16.2&nbsp;ms<small>min 14.6</small></b></li>
+            <li><span>58.8 s clip</span><b>70.4&nbsp;ms<small>min 59.3</small></b></li>
+            <li><span>Streaming key-up (2.5 s)</span><b>6.9&nbsp;ms</b></li>
+            <li><span>First-launch model load</span><b>47&nbsp;ms<small>was 3.4 s</small></b></li>
+            <li><span>Model-warm GUI RAM</span><b>134.2&nbsp;MB<small>unpaired</small></b></li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Beta notes</h2>
+          <p class="sub">What to expect</p>
+          <ul class="notes">
+            <li>Runs locally on your Mac and reuses your existing Hex models folder.</li>
+            <li>Leaves your classic Hex settings and history untouched.</li>
+            <li>macOS Apple silicon only for now. Linux and Windows are in progress.</li>
+            <li>Switch back to stable 3.9.1 anytime at <a href="https://anoma.ly/hex/">anoma.ly/hex</a>.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="footnotes" aria-label="Methodology">
+        <p>
+          Measured December 2026 on Apple M5 Max with Parakeet Unified English 0.6B Q8_0 on Metal, identical transcripts
+          (also verified on M4 Pro and M2 Max). Warm-inference Metal encoder gains live in transcribe.cpp and are also
+          proposed upstream for Rust Hex.
+        </p>
+        <p>
+          <sup>1</sup> Paired CLI medians measured on 4.0.0-beta.1 (n=5 for 11.8 s, n=3 for 58.8 s); Rust Hex CLI includes ~256 ms of model prewarm.
+          <sup>2</sup> BM25 over 13,624 SQLite FTS5 rows in Blood Hex vs. 7,818 JSON rows in Rust Hex.
+          <sup>3</sup> Both uncached release builds. Blood Hex ran on a 3-vCPU runner with prebuilt transcribe.cpp; Rust Hex ran on a 6-vCPU runner and compiled transcribe.cpp from source (Rust Hex's cached non-release macOS job is 170 s).
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <span>Anomaly &middot; Blood Hex <span data-n="version">4.0.0-beta.5</span></span>
+      <a href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">Download DMG</a>
+    </footer>
+  </div>
+
+  <script type="module">
+    import { bindNumbers } from "./numbers.js"
+    import { initVials } from "./vials.js"
+    bindNumbers()
+    initVials()
+  </script>
+</body>
+</html>

@@ -81,6 +81,7 @@ pub(crate) fn start(
     if symbolic.present {
         spec = spec.icon_name(crate::linux::icons::TRAY_ICON);
     }
+    let show_control = control.clone();
     let show = move |token| {
         let activation = Activation {
             token,
@@ -92,6 +93,9 @@ pub(crate) fn start(
         rune::TrayEvent::Activate { token } => show(token),
         rune::TrayEvent::Menu(id) => match TrayCommand::from_id(&id) {
             Some(TrayCommand::Show) => show(None),
+            Some(TrayCommand::OpenRemoteDictation) => {
+                let _ = show_control.try_send(Control::ShowRemoteDictation);
+            }
             // As the window's Quit Hex: drains accepted work, then exits.
             Some(TrayCommand::Quit) => shutdown.store(true, Ordering::Release),
             Some(command) => perform(&host, &published, command),
@@ -397,7 +401,7 @@ fn perform(host: &HostHandle, published: &Published, command: TrayCommand) {
             crate::desktop::tray_menu::open_recordings_folder();
             Ok(())
         }
-        TrayCommand::Show | TrayCommand::Quit => Ok(()),
+        TrayCommand::Show | TrayCommand::Quit | TrayCommand::OpenRemoteDictation => Ok(()),
     };
     if let Err(error) = result {
         tracing::warn!(
@@ -435,6 +439,7 @@ pub(crate) fn screen_recording(settings: &AppSettings) -> Option<ScreenRecording
 pub(crate) fn view(snapshot: &HostSnapshot, dictation_audio: Option<bool>) -> TrayView {
     let desktop = &snapshot.desktop;
     TrayView {
+        remote: crate::desktop::tray_menu::remote_menu_entry_for(&snapshot.settings),
         meetings: crate::meeting::runtime::tray_state(),
         dictation_audio,
         screen_recording: screen_recording(&snapshot.settings),

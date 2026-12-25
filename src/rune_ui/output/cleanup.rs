@@ -18,6 +18,9 @@ use crate::desktop::i18n::{tr, tr_fill};
 /// a mode's own) reaches it; so does Auto on a model that reports the
 /// language it heard, for the dictations it heard as English.
 fn blocked_reason(settings: &crate::app_settings::AppSettings) -> Option<String> {
+    if crate::app_settings::remote_transcription_enabled(settings) {
+        return Some(tr("Clean up what I say only runs with local dictation").to_owned());
+    }
     if crate::app_settings::clean_up_may_run(settings) {
         return None;
     }

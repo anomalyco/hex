@@ -428,18 +428,19 @@ impl AppSettings {
             _ => {}
         }
         // Bytes first: a `Value` stores floats as f64, so building one from the
-        // struct prints an f32 such as 0.37 as 0.3700000047683716. A `Value`
-        // object is a `BTreeMap` (serde_json's `preserve_order` feature is
-        // off), so writing one sorts every object's keys alphabetically and
-        // leaves array order alone. A settings file kept in version control
-        // then changes only where a setting does.
+        // struct prints an f32 such as 0.37 as 0.3700000047683716. A dependency
+        // enables serde_json's `preserve_order` feature, so sort_keys sorts
+        // every object's keys alphabetically here and leaves array order alone.
+        // A settings file kept in version control then changes only where a
+        // setting does.
         let saved = self.as_saved(policy, original.as_deref());
         let compact = serde_json::to_vec(&*saved)?;
         let mut value: Value = serde_json::from_slice(&compact)?;
         if let Some(original) = original.as_deref() {
             let mut original: Value = serde_json::from_slice(original)?;
             let known = json(&decode_value(&mut original).0)?;
-            // These are understood migration inputs, not unknown settings.
+            // These are understood migration inputs or retired keys, not
+            // unknown settings.
             for (parent, keys) in [
                 ("", &["text_replacements"][..]),
                 ("/transcription", &["recognition_hints"][..]),
@@ -461,8 +462,6 @@ impl AppSettings {
                         "yearly_stats",
                         "sidebar_search",
                         "cohere_spellings",
-                        "new_settings_window",
-                        "new_settings_window_icons",
                         "settings_rows",
                         "settings_rows_icons",
                         "settings_rows_agents_done",
@@ -477,6 +476,7 @@ impl AppSettings {
             }
             keep_unknown(&mut value, &original, &known);
         }
+        sort_keys(&mut value);
         let bytes = serde_json::to_vec_pretty(&value)?;
         crate::durable::write(path, &bytes)?;
         Ok(())
@@ -493,6 +493,7 @@ impl AppSettings {
         saved.migrate_meeting_summaries();
         // A file from before Yearly stats merged keeps its choice too.
         saved.migrate_yearly_stats_lab();
+        saved.migrate_sidebar_search_lab();
         let mut written = self.clone();
         policy.keep_saved(&mut written, &saved);
         Cow::Owned(written)
@@ -501,6 +502,29 @@ impl AppSettings {
 
 fn json(settings: &AppSettings) -> Result<Value> {
     Ok(serde_json::from_slice(&serde_json::to_vec(settings)?)?)
+}
+
+/// `serde_json`'s `preserve_order` feature keeps struct field order in `Value`;
+/// settings.json stays sorted at every level regardless.
+pub(crate) fn sort_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            let mut sorted = serde_json::Map::new();
+            for (key, mut value) in entries {
+                sort_keys(&mut value);
+                sorted.insert(key, value);
+            }
+            *map = sorted;
+        }
+        Value::Array(values) => {
+            for value in values {
+                sort_keys(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Retain fields this build doesn't understand, including nested fields.
@@ -676,8 +700,10 @@ fn decode(data: &[u8]) -> (AppSettings, bool) {
 /// Old key names a field still reads through `#[serde(alias)]`, as
 /// (object, old key, current key). serde rejects an object holding both as a
 /// duplicate field, so the old key is dropped when the current one is there.
-const SHADOWED_ALIASES: [(&str, &str, &str); 3] = [
+const SHADOWED_ALIASES: [(&str, &str, &str); 5] = [
     ("/labs", "cohere_spellings", "vocabulary_spellings"),
+    ("/labs", "settings_rows", "new_settings_window"),
+    ("/labs", "settings_rows_icons", "new_settings_window_icons"),
     (
         "/labs",
         "settings_rows_agents_done",

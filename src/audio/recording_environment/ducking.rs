@@ -1,6 +1,6 @@
-//! The CoreAudio adapter for "Lower audio": the default output's channel
-//! volumes, or its main volume, or its virtual main volume when channels
-//! cannot be set separately.
+//! The CoreAudio adapter for "Lower audio": the default output's main
+//! volume, or its channel volumes when it has no main volume, or its virtual
+//! main volume when channels cannot be set separately.
 use std::mem::{offset_of, size_of};
 use std::ptr::NonNull;
 
@@ -46,12 +46,15 @@ struct Control {
 }
 
 impl Control {
-    /// The settable channels when every channel that reports a volume can be
-    /// set. A channel whose volume is present but unusable rules out both a
-    /// per-channel subset and the plain main volume, so only the virtual main
-    /// volume, which macOS keeps balanced, is left. Channels with no volume
-    /// property at all are skipped; with none present, the main volume and then
-    /// the virtual main volume are the fallbacks.
+    /// The main (element 0) volume when it can be set, since that is what the
+    /// volume keys change: some outputs fold the main and channel volumes into
+    /// one hardware level, so ramping the channels under a lower main volume
+    /// leaves playback louder than macOS shows. Otherwise the settable
+    /// channels, when every channel that reports a volume can be set. A channel
+    /// whose volume is present but unusable rules out both a per-channel subset
+    /// and the plain main volume, so only the virtual main volume, which macOS
+    /// keeps balanced, is left. Channels with no volume property at all are
+    /// skipped; with none present, the virtual main volume is the last resort.
     fn select(channels: u32, mut scalar: impl FnMut([u8; 4], u32) -> VolumeScalar) -> Option<Self> {
         let mut elements = Vec::new();
         let mut read_only = false;
@@ -65,13 +68,16 @@ impl Control {
         if read_only {
             return Self::master(VIRTUAL_MAIN_VOLUME, &mut scalar);
         }
+        if let Some(main) = Self::master(VOLUME, &mut scalar) {
+            return Some(main);
+        }
         if !elements.is_empty() {
             return Some(Self {
                 selector: VOLUME,
                 elements,
             });
         }
-        Self::master(VOLUME, &mut scalar).or_else(|| Self::master(VIRTUAL_MAIN_VOLUME, &mut scalar))
+        Self::master(VIRTUAL_MAIN_VOLUME, &mut scalar)
     }
 
     /// The element-0 volume of `selector`, when it can be read and set.
@@ -319,6 +325,29 @@ mod tests {
                 _ => Absent,
             }),
             None
+        );
+    }
+
+    #[test]
+    fn a_settable_main_volume_wins_over_settable_channels() {
+        // The reported USB headset: the volume keys move element 0 while
+        // channels 1 and 2 keep their own settable volumes. Ramping the
+        // channels would restore playback louder than the main volume shows.
+        assert_eq!(
+            selected(2, |selector, element| match (selector, element) {
+                (VOLUME, 0 | 1 | 2) | (VIRTUAL_MAIN_VOLUME, 0) => Settable,
+                _ => Absent,
+            }),
+            Some((VOLUME, vec![0]))
+        );
+        // A read-only main volume still leaves the channels to ramp.
+        assert_eq!(
+            selected(2, |selector, element| match (selector, element) {
+                (VOLUME, 0) => ReadOnly,
+                (VOLUME, 1 | 2) => Settable,
+                _ => Absent,
+            }),
+            Some((VOLUME, vec![1, 2]))
         );
     }
 

@@ -13,6 +13,7 @@ mod default_endpoint;
 mod devices;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) mod direct_capture;
+mod downmix;
 pub(crate) mod effect_holds;
 mod fixture;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]

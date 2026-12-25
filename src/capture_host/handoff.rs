@@ -123,8 +123,15 @@ fn run_hand_off(how: HandOff, bundle: &Path) -> anyhow::Result<()> {
 fn run_hand_off(how: HandOff, bundle: &Path) -> anyhow::Result<()> {
     match how {
         HandOff::Copy => copy_bundle(bundle),
-        HandOff::Paste => super::routing::router()
-            .run(|| scrawl_capture::handoff::paste_bundle_image_and_text(bundle)),
+        HandOff::Paste => {
+            // Labs › Shortcut pastes a capture pastes on the Annotate
+            // shortcut's key-down: its Shift, Alt, or Win, still held, would
+            // turn Ctrl+V into another shortcut (Ctrl+Shift+V pastes plain
+            // text, without the image). A click on Paste finds them up.
+            crate::windows::paste::wait_for_conflicting_modifiers();
+            super::routing::router()
+                .run(|| scrawl_capture::handoff::paste_bundle_image_and_text(bundle))
+        }
         HandOff::Inspect => inspect(bundle),
     }
 }

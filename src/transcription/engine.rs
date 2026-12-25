@@ -13,6 +13,7 @@ mod idle;
 mod model_lease;
 #[cfg(not(target_os = "macos"))]
 mod ocr;
+mod partials;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
@@ -24,6 +25,8 @@ pub(crate) use held_model::{
     HeldModel, held, timestamp_level, transcribe_clip, transcribe_clip_timed,
 };
 pub(crate) use model_lease::{dictation_transcribing, wait_for_dictation_transcription};
+pub use partials::Partial;
+pub(crate) use partials::Partials;
 pub use pause_chunks::PauseChunks;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use pause_chunks::trim_leading_silence;
@@ -184,6 +187,11 @@ pub(crate) enum Command {
     /// arrives (#3718). A parked model stays parked, and a model that ran
     /// recently skips it.
     Prewarm,
+    /// Parks a loaded model when nothing records, freeing its memory while
+    /// keeping its selection to reload on the next command.
+    Park,
+    /// Replaces the remembered selection of a parked model without loading it.
+    SetParkedSelection(crate::transcription::models::TranscriptionSelection),
     /// Work that needs the model itself, such as loading or switching it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Run(Box<dyn FnOnce(&mut Model) + Send>),
@@ -200,59 +208,6 @@ pub(crate) enum Command {
         work: Background,
     },
     Shutdown,
-}
-
-/// A live stream's text so far, as the model reports it after each feed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Partial {
-    /// The prefix the model has committed; it only grows within one stream.
-    pub stable: String,
-    /// The model's volatile hypothesis after `stable`.
-    pub tentative: String,
-}
-
-/// One stream's latest partial text, shared between the worker that
-/// publishes it and the stream's owner. Each stream has its own, so a new
-/// capture never reads an older one's text.
-#[derive(Clone, Default)]
-pub(crate) struct Partials(Arc<Mutex<Published>>);
-
-#[derive(Default)]
-struct Published {
-    /// Bumped by each change, so an owner can tell what it has not seen.
-    seq: u64,
-    partial: Option<Partial>,
-}
-
-impl Partials {
-    /// Publishes `partial`; returns whether it changed the text.
-    pub(crate) fn publish(&self, partial: Partial) -> bool {
-        let mut published = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if published.partial.as_ref() == Some(&partial) {
-            return false;
-        }
-        published.seq += 1;
-        published.partial = Some(partial);
-        true
-    }
-
-    fn latest(&self) -> Option<Partial> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .partial
-            .clone()
-    }
-
-    /// The latest partial when it is newer than `seen`, which it advances.
-    fn newer_than(&self, seen: &mut u64) -> Option<Partial> {
-        let published = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if published.seq <= *seen {
-            return None;
-        }
-        *seen = published.seq;
-        published.partial.clone()
-    }
 }
 
 /// One finish request as the worker sees it: its own cancellation, so a
@@ -298,6 +253,8 @@ pub enum Source {
     /// with the final tail chunk at release.
     Chunked,
     Offline,
+    /// A whole clip transcribed by a remote backend, never a local stream.
+    Remote,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
 }
@@ -308,6 +265,7 @@ impl Source {
             Self::Stream => "stream",
             Self::Chunked => "chunked",
             Self::Offline => "offline",
+            Self::Remote => "remote",
             Self::Fallback(_) => "fallback",
         }
     }
@@ -502,6 +460,8 @@ impl TranscriptionEngine {
             held: held.clone(),
             dictating: dictating.clone(),
             chunk_cache: None,
+            park_pending: false,
+            parked_selection_override: None,
         };
         let thread = thread::Builder::new()
             .name("transcription-engine".into())
@@ -842,6 +802,22 @@ impl TranscriptionEngine {
         }
     }
 
+    /// Parks a loaded model, freeing its memory while keeping its selection
+    /// to reload on the next command that needs it. Ignored while recording
+    /// and for Apple Speech, which holds no model weights of Hex's.
+    pub fn park(&self) {
+        let _ = self.commands.send(Command::Park);
+    }
+
+    /// Updates the remembered selection for a parked engine without loading
+    /// now; on a loaded engine, remembers `selection` for the next park.
+    pub fn set_parked_selection(
+        &self,
+        selection: crate::transcription::models::TranscriptionSelection,
+    ) {
+        let _ = self.commands.send(Command::SetParkedSelection(selection));
+    }
+
     /// Runs `work` with the model on the engine thread and waits for its
     /// result. Preparation proves a selection loads through the one thread
     /// that owns the dictation model, so the listener's later reload finds
@@ -1072,7 +1048,6 @@ fn padded_whole_clip(
 impl Drop for TranscriptionEngine {
     fn drop(&mut self) {
         self.running.stop();
-        // A live stream's sender may outlive the engine; stop explicitly.
         let _ = self.commands.send(Command::Shutdown);
         let Some(thread) = self.thread.take() else {
             return;
@@ -1101,6 +1076,11 @@ struct Worker {
     held: Held,
     dictating: Arc<AtomicBool>,
     chunk_cache: Option<pause_chunks::ChunkCache>,
+    /// A park requested while recording; retried once recording ends.
+    park_pending: bool,
+    /// Selection remembered for the next park when `SetParkedSelection`
+    /// arrives while the slot is still loaded, rather than dropping it.
+    parked_selection_override: Option<crate::transcription::models::TranscriptionSelection>,
 }
 
 /// How a live stream ended inside the worker.
@@ -1136,6 +1116,7 @@ impl Worker {
                     head_ignored,
                     screen_terms,
                 } => {
+                    self.park_pending = false;
                     self.chunk_cache = None;
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
@@ -1215,6 +1196,7 @@ impl Worker {
                 }
                 #[cfg(target_os = "macos")]
                 Command::Run(work) => {
+                    self.park_pending = false;
                     self.chunk_cache = None;
                     if let Some(model) = self.slot.model_mut() {
                         work(model);
@@ -1240,14 +1222,33 @@ impl Worker {
                         );
                     }
                 }
+                Command::Park => {
+                    if recording() {
+                        self.park_pending = true;
+                    } else {
+                        self.park_pending = false;
+                        self.park();
+                    }
+                }
+                Command::SetParkedSelection(selection) => {
+                    if matches!(self.slot, ModelSlot::Parked { .. }) {
+                        self.parked_selection_override = None;
+                        self.slot = ModelSlot::parked(selection);
+                    } else {
+                        self.parked_selection_override = Some(selection);
+                    }
+                }
                 #[cfg(not(target_os = "macos"))]
                 Command::Run(work) => {
+                    self.park_pending = false;
                     self.chunk_cache = None;
                     if let Some(model) = self.model() {
                         work(model);
                     }
                 }
                 Command::Reload { selection, reply } => {
+                    self.park_pending = false;
+                    self.parked_selection_override = None;
                     self.chunk_cache = None;
                     tracing::info!(model = ?selection.model, "replacing the speech model in place");
                     // Drop the running model first so its GPU memory is free
@@ -1270,6 +1271,14 @@ impl Worker {
                 Command::Shutdown => return,
                 // Stale input for a stream that already ended.
                 Command::Feed { .. } | Command::Cancel { .. } => {}
+            }
+            // A park requested while recording retries as soon as recording
+            // pauses, unless an explicit local command just ran above.
+            if self.park_pending && !recording() {
+                if self.slot.model().is_some() {
+                    self.park();
+                }
+                self.park_pending = false;
             }
             // Any command may load or switch the model. A parked engine has
             // no model, so it leaves the last word alone.
@@ -1559,6 +1568,7 @@ mod tests {
         assert_eq!(Source::Stream.label(), "stream");
         assert_eq!(Source::Chunked.label(), "chunked");
         assert_eq!(Source::Offline.label(), "offline");
+        assert_eq!(Source::Remote.label(), "remote");
         assert_eq!(Source::Fallback("x".into()).label(), "fallback");
     }
 

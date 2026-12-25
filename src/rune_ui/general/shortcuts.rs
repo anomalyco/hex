@@ -25,6 +25,7 @@ pub(in crate::rune_ui) fn shortcut_rows(
     // Paste last dictation's default, offered while the shortcut is
     // something else or off. Cancel's default, Escape, can't be recorded
     // (Escape ends the recorder), so Reset is how it comes back.
+    let mut default_note = None;
     let default = match target {
         ShortcutTarget::PasteLast => Some(HotkeyBinding::paste_last_default()),
         ShortcutTarget::Cancel => Some(HotkeyBinding::cancel_default()),
@@ -32,35 +33,69 @@ pub(in crate::rune_ui) fn shortcut_rows(
     };
     if let Some(default) = default {
         let current = s::binding(&ui.settings, target);
+        if !p.rows_v2 && current.is_none() {
+            default_note = Some((
+                tr_fill("Default shortcut: {}", &default.keycaps().join("+")),
+                p.muted(),
+            ));
+        }
         if current != Some(&default) {
             let key = format!("restore-{key}");
             let separator = if cfg!(target_os = "macos") { "" } else { "+" };
             let hint = tr_fill("Reset to {}", &default.keycaps().join(separator));
             let restore = move |ui: &mut Ui| s::restore_default(ui, target, default.clone());
-            let reset = rune_kit::Button::new(tr("Reset"))
-                .variant(rune_kit::ButtonVariant::GhostMuted)
-                .leading_with(|color| {
-                    rune::icon(&rune_theme_opencode::icons::RESET, controls::METRICS.icon)
-                        .color(color)
-                        .a11y_hidden()
-                })
-                .on_press(restore)
-                .build_small_push(p.k)
-                .h(KeySize::Small.height())
-                .label(tr("Reset"))
-                .description(hint.clone())
-                .help(hint)
-                .key(key);
-            control = row().gap(8.0).center_y().child(reset).child(control);
+            let reset = if p.rows_v2 {
+                rune_kit::Button::new(tr("Reset"))
+                    .variant(rune_kit::ButtonVariant::GhostMuted)
+                    .leading_with(|color| {
+                        rune::icon(&rune_theme_opencode::icons::RESET, controls::METRICS.icon)
+                            .color(color)
+                            .a11y_hidden()
+                    })
+                    .on_press(restore)
+                    .build_small_push(p.k)
+                    .h(KeySize::Small.height())
+                    .label(tr("Reset"))
+                    .description(hint.clone())
+                    .help(hint)
+                    .key(key)
+            } else {
+                quiet_button(
+                    p,
+                    &key,
+                    tr("Reset"),
+                    tr("Restore default shortcut"),
+                    restore,
+                )
+            };
+            control = row()
+                .gap(if p.rows_v2 { 8.0 } else { 6.0 })
+                .center_y()
+                .child(reset)
+                .child(control);
         }
     }
+    // While an optional shortcut records, plain ⌫ turns it off.
+    let listening =
+        matches!(ui.capture, Capture::Listening { target: active, .. } if active == target);
+    // Labs › New settings window puts a ⌫ key in the recorder instead.
+    let erase_hint = (listening && !p.rows_v2 && s::can_turn_off(target)).then(|| {
+        let erase = if cfg!(target_os = "macos") {
+            "⌫"
+        } else {
+            "Backspace"
+        };
+        (tr_fill("Press {} to turn it off", erase), p.muted())
+    });
     let mut rows: Vec<CardRow> = vec![
         icon_described_row(
             p,
             key,
             glyph,
             title,
-            s::granted(ui, p, target)
+            erase_hint
+                .or(default_note)
+                .or_else(|| s::granted(ui, p, target))
                 .or_else(|| purpose.map(|purpose| (purpose.to_string(), p.muted()))),
             control,
         )

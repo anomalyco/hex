@@ -147,7 +147,7 @@ pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
-use sidebar::{BuildKind, Pane, sidebar};
+use sidebar::{BuildKind, Pane, pane_header_rule, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
@@ -223,6 +223,12 @@ pub(crate) fn run_app(
                     Control::Show(pane) => {
                         show(Activation::default());
                         window.update(move |ui, tx| self::show(ui, destination(pane), tx));
+                    }
+                    Control::ShowRemoteDictation => {
+                        show(Activation::default());
+                        window.update(move |ui, tx| {
+                            self::show(ui, Destination::RemoteDictation, tx);
+                        });
                     }
                     Control::Hide => window.close(),
                     Control::OnboardingReset(answer) => {
@@ -341,6 +347,8 @@ pub(crate) enum Destination {
     Settings,
     /// Settings with the transcription picker open.
     Models,
+    /// Settings with Remote dictation settings open.
+    RemoteDictation,
     /// The Meetings pane, with a meeting selected when given.
     Meetings(Option<String>),
     Modes,
@@ -367,7 +375,7 @@ pub(crate) fn destination(pane: Option<crate::control::Pane>) -> Destination {
 /// Shows `destination` in the window (the caller opens it).
 pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
     let pane = match &destination {
-        Destination::Settings | Destination::Models => Pane::General,
+        Destination::Settings | Destination::Models | Destination::RemoteDictation => Pane::General,
         Destination::Meetings(_) => Pane::Meetings,
         Destination::Modes => {
             if crate::labs::Feature::ModesEditor.on(&ui.settings) {
@@ -386,6 +394,7 @@ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
     }
     match destination {
         Destination::Models => picker::open(ui),
+        Destination::RemoteDictation => picker::remote::open(ui),
         Destination::Meetings(Some(id)) => {
             ui.meetings.view = meetings::View::Recordings;
             ui.meetings.select(id);
@@ -654,6 +663,9 @@ impl Ui {
             && crate::linux::session::LinuxSession::detect().is_wayland()
             && !crate::linux::paste::wayland_offers("zwp_input_method_manager_v2");
         #[cfg(target_os = "linux")]
+        let remote_screenshot_unsupported =
+            connect.is_some() && !crate::linux::context::automatic_window_screenshot_supported();
+        #[cfg(target_os = "linux")]
         let compositor_hotkeys = connect.is_some()
             && crate::linux::session::LinuxSession::detect().is_wayland()
             && crate::linux::paste::wayland_offers("xx_hotkey_manager_v1");
@@ -664,6 +676,7 @@ impl Ui {
             ui.platform.paste = paste;
             ui.platform.clipboard_unrestorable = clipboard_unrestorable;
             ui.platform.live_typing_unsupported = live_typing_unsupported;
+            ui.platform.remote_screenshot_unsupported = remote_screenshot_unsupported;
             ui.platform.compositor_hotkeys = compositor_hotkeys;
         }
         // A mouse-button shortcut went back to its default: say so once.
@@ -1157,6 +1170,7 @@ impl Ui {
         };
         match old {
             Modal::Picker => picker::on_close(self),
+            Modal::RemoteDictation => picker::remote::on_close(self),
             Modal::Explainer => {}
             Modal::SoundSets => sound_sets::on_close(self),
             Modal::Vocabulary => vocabulary::on_close(self),
@@ -1289,6 +1303,9 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         if modal == Modal::RoutingRules && scrawl::routing_rules::close_picker(ui) {
             return true;
         }
+        if modal == Modal::RemoteDictation && picker::remote::close_overlay(ui) {
+            return true;
+        }
         let inner_menu = (modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_))))
             || (modal == Modal::Picker && ui.open == Some(Menu::Pick("picker-language")));
         if inner_menu {
@@ -1309,33 +1326,6 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
             _ => false,
         }
     }
-}
-
-/// Linux and Windows: the listing and a chosen transcript folder, from the
-/// meetings the window keeps itself.
-#[cfg(not(target_os = "macos"))]
-fn local_meetings(ui: &mut Ui) -> bool {
-    let mut changed = false;
-    if ui.pane == Pane::Meetings
-        && meetings::available(ui)
-        && let Some(listed) = ui.meetings.local.meetings()
-    {
-        ui.meetings.adopt(listed);
-        changed = true;
-    }
-    match ui.meetings.local.chosen_folder() {
-        Some(Ok(folder)) => {
-            ui.platform.meeting_folder_error = None;
-            ui.update(|settings| settings.meetings.output_folder = Some(folder));
-            changed = true;
-        }
-        Some(Err(error)) => {
-            ui.platform.meeting_folder_error = Some(error);
-            changed = true;
-        }
-        None => {}
-    }
-    changed
 }
 
 fn setup(ui: &mut Ui, waker: Waker) {
@@ -1417,6 +1407,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     {
         changed |= labs::screenshots::poll(ui);
     }
+    changed |= picker::remote::poll(ui, tx);
     changed |= drop_transcribe::poll(ui);
     changed |= found::poll(ui);
     let login_unknown = ui.platform.login_item.is_none();
@@ -1460,7 +1451,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     if matches!(ui.host, platform::PlatformHost::Local(_)) {
-        changed |= local_meetings(ui);
+        changed |= meetings::local_meetings(ui);
     }
     changed |= ui
         .activity
@@ -1521,9 +1512,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
     let refined = crate::labs::refined_navigation(&ui.settings.labs);
-    let p = Paint::window_with(dark, cx.env().scale, refined)
-        .viewport(cx.window_size())
-        .landing(find_popover::landing(ui));
+    let p = controls::settings_paint(
+        Paint::window_with(dark, cx.env().scale, refined).viewport(cx.window_size()),
+        ui,
+    )
+    .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
@@ -1580,7 +1573,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
-        panel = panel.child(sidebar::pane_header_for(ui, p, actions));
+        panel = panel
+            .child(sidebar::pane_header_for(ui, p, actions))
+            .children((!p.rows_v2).then(|| pane_header_rule(p)));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {
@@ -1601,6 +1596,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     explainer::sync_reduced_motion(ui, cx);
     match ui.modal {
         Some(Modal::Picker) => layer.extend(picker::modal(ui, p)),
+        Some(Modal::RemoteDictation) => layer.extend(picker::remote::modal(ui, p)),
         Some(Modal::Explainer) => layer.extend(explainer::modal(ui, cx, p)),
         Some(Modal::SoundSets) => layer.extend(sound_sets::modal(ui, p)),
         Some(Modal::Vocabulary) => layer.extend(vocabulary::modal(ui, p)),

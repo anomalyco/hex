@@ -210,6 +210,7 @@ extension FullKeyboardView {
         typingLog?.ui(clean ? "clipboard_history_paste_clean" : "clipboard_history_paste")
         closeClipboardPanel()
         engine.commitHangulComposition()
+        noteInsertForUndo(text, after: engine.typingContext)
         engine.forgetTextAroundKeys()
         engine.target.insertText(text)
         engine.textDidChange()

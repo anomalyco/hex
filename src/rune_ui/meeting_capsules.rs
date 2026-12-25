@@ -1449,6 +1449,7 @@ mod tests {
                 provider: crate::calendar::CallProvider::Zoom,
                 url: "https://anomaly.zoom.us/j/123456789".into(),
             }),
+            account: None,
         }
     }
 

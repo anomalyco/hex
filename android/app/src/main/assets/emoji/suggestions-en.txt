@@ -661,6 +661,8 @@ sleep	😴
 sleepy	😴
 sloth	🦥
 smile	😊
+smirk	😏
+smirking	😏
 snail	🐌
 snake	🐍
 snow	❄️
@@ -668,6 +670,7 @@ snowboarder	🏂
 snowflake	❄️
 snowman	☃️
 soap	🧼
+sob	😭
 socks	🧦
 softball	🥎
 song	🎵

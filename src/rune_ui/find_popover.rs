@@ -135,10 +135,13 @@ impl Find {
 }
 
 pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
-    // ⌘K opens the pop-up. ⌘F focuses the sidebar's field outside Labs,
-    // which keeps its own search.
-    let sidebar_find = !ui.labs_open && ui.find.local_find_allowed(e);
-    if !(e.is_command('k') || sidebar_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
+    // ⌘K opens the pop-up. ⌘F finds where Labs has no search of its own:
+    // the sidebar's field while Labs › New settings window is on, else
+    // the pop-up from General.
+    let local_find = !ui.labs_open && ui.find.local_find_allowed(e);
+    let sidebar_find = local_find && sidebar::on(ui);
+    let general_find = local_find && ui.pane == Pane::General;
+    if !(e.is_command('k') || sidebar_find || general_find) || e.mods.shift || e.mods.alt || (cfg!(target_os="macos") && e.mods.ctrl)
         || !ui.find.clear_layer.get() || ui.tour.is_some() || ui.open.is_some()
         // Rune Kit's TextInput and TextArea focus their inner `input` element.
         || matches!(ui.capture, settings::Capture::Listening { .. } | settings::Capture::Saving { .. })
@@ -154,6 +157,16 @@ pub(super) fn open_key(ui: &mut Ui, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+const TRIGGER: &str = "find-settings";
+
+fn shortcut_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    }
+}
+
 /// The sidebar field's shortcut, as OpenCode's Settings search uses.
 fn find_hint() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -165,7 +178,57 @@ fn find_hint() -> &'static str {
 
 /// Global search is available even on setup screens, where there is no pane header.
 pub(super) fn trigger(ui: &Ui, p: Paint) -> El {
-    sidebar::field(ui, p)
+    if sidebar::on(ui) {
+        return sidebar::field(ui, p);
+    }
+    let c = &p.k.c;
+    let shortcut = shortcut_hint();
+    row()
+        .key(TRIGGER)
+        .role("button")
+        .label(tr("Find a setting or lab"))
+        .description(shortcut)
+        .expanded(ui.find.open)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.border_focus)
+        .h(tune!(p, search_h, METRICS.nav_h))
+        .px(METRICS.label_gap)
+        .gap(8.0)
+        .center_y()
+        .radius(tune!(p, search_radius, corner, p.k.radius.md))
+        .fill(tune!(p, search_fill, surface, c.bg_base))
+        .border(
+            p.hair,
+            if ui.find.open {
+                c.border_focus
+            } else {
+                c.border_base
+            },
+        )
+        .hover(c.hover)
+        .press(c.pressed)
+        .on_press(|ui: &mut Ui| {
+            if ui.find.clear_layer.get() && ui.tour.is_none() && ui.open.is_none() {
+                settings::cancel_capture(ui);
+                open(ui);
+            }
+        })
+        .child(
+            icon(p.k.glyph.search, METRICS.icon)
+                .color(c.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text(tr("Search settings"))
+                .font(p.row_title())
+                .color(p.muted())
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(text(shortcut).font(p.meta()).color(p.muted()).a11y_hidden())
 }
 
 fn open(ui: &mut Ui) {

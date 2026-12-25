@@ -19,6 +19,14 @@
 //! be capitalised only where a sentence starts ("Je je"); words compare
 //! whole ("peut peut-être" stays); any punctuation other than an ellipsis
 //! followed by a space keeps both words ("De, de toute façon", "1...1").
+//!
+//! French restarts also repeat a group of two to four small words (#4432):
+//! "avant de nous les nous les envoyer" and "tout ce qui est tout ce qui
+//! est" keep one group. Every word of the group must be on a longer list
+//! that adds object pronouns, "que", "qui", "est" and the like, both groups
+//! must be separated by spaces only, and the second group must be all
+//! lowercase. Ordinary phrases with a repeated group, such as "un chat un
+//! chat" or "est fait est fait", hold an unlisted word and stay.
 
 const FRENCH: &[&str] = &[
     "le", "la", "les", "un", "une", "des", "du", "de", "au", "aux", "à", "dans", "sur", "sous",
@@ -30,14 +38,31 @@ const ENGLISH: &[&str] = &[
     "the", "a", "an", "and", "but", "or", "of", "to", "with", "we", "they", "he", "she", "you",
 ];
 
+/// The words a French group repeat may consist of: `FRENCH` plus object
+/// pronouns, relatives, and short verb forms that open a phrase.
+const FRENCH_GROUP_EXTRA: &[&str] = &[
+    "nous", "vous", "que", "qui", "ce", "ça", "se", "me", "te", "si", "est", "sont", "c'est",
+    "qu'on", "qu'il", "qu'elle", "qu'ils", "j'ai", "est-ce", "tout", "y", "en", "a", "d'un",
+    "d'une", "l'on", "ne",
+];
+
+const GROUP_MIN: usize = 2;
+const GROUP_MAX: usize = 4;
+
+fn in_french_group(word: &str) -> bool {
+    let word = word.replace('’', "'");
+    FRENCH.contains(&word.as_str()) || FRENCH_GROUP_EXTRA.contains(&word.as_str())
+}
+
 /// The function words a dictation in `language` may lose repeats of: only
 /// explicitly French or English dictations have a list.
-fn list_for(language: &str) -> Option<&'static [&'static str]> {
+/// Whether the list is French, which also gets group repeats.
+fn list_for(language: &str) -> Option<(&'static [&'static str], bool)> {
     let primary = language.trim().split(['-', '_']).next().unwrap_or_default();
     if primary.eq_ignore_ascii_case("fr") {
-        Some(FRENCH)
+        Some((FRENCH, true))
     } else if primary.eq_ignore_ascii_case("en") {
-        Some(ENGLISH)
+        Some((ENGLISH, false))
     } else {
         None
     }
@@ -50,7 +75,9 @@ pub(crate) fn strip_if(transcript: &str, language: &str, enabled: bool) -> Optio
     if !enabled {
         return None;
     }
-    list_for(language).map(|list| apply(transcript, list))
+    let (list, french) = list_for(language)?;
+    let text = apply(transcript, list);
+    Some(if french { apply_groups(&text) } else { text })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,6 +184,91 @@ fn apply(transcript: &str, list: &[&str]) -> String {
     out
 }
 
+/// The lowercase words of the `size`-word group starting at token `at`,
+/// when every word is listed and every gap inside is only spaces.
+fn group_at(tokens: &[(bool, &str)], at: usize, size: usize) -> Option<Vec<String>> {
+    let mut words = Vec::with_capacity(size);
+    for offset in 0..size {
+        let index = at + offset * 2;
+        let &(true, word) = tokens.get(index)? else {
+            return None;
+        };
+        if offset > 0 && gap_kind(tokens[index - 1].1) != Some(false) {
+            return None;
+        }
+        let lower = word.to_lowercase();
+        if !in_french_group(&lower) {
+            return None;
+        }
+        words.push(lower);
+    }
+    Some(words)
+}
+
+/// Whether the group at token `at` is said again, all lowercase, right
+/// after `group` with only spaces between.
+fn repeats_group(tokens: &[(bool, &str)], at: usize, group: &[String]) -> bool {
+    let Some(&(false, gap)) = tokens.get(at.wrapping_sub(1)) else {
+        return false;
+    };
+    gap_kind(gap) == Some(false)
+        && group_at(tokens, at, group.len()).is_some_and(|again| again == group)
+        && (0..group.len()).all(|offset| case_of(tokens[at + offset * 2].1) == Case::Lower)
+}
+
+/// Whether `group` is itself a shorter group said again ("nous nous", "de la
+/// de la"): its shortest saying is the one to collapse, and a single word
+/// is left to the stutter rule.
+fn periodic(group: &[String]) -> bool {
+    (1..group.len()).any(|period| {
+        group.len().is_multiple_of(period)
+            && group
+                .iter()
+                .enumerate()
+                .all(|(index, word)| word == &group[index % period])
+    })
+}
+
+/// `transcript` with each French group of two to four listed words said
+/// twice or more in a row after spaces down to its first saying.
+fn apply_groups(transcript: &str) -> String {
+    let tokens = tokens(transcript);
+    let mut out = String::with_capacity(transcript.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        let (is_word, text) = tokens[index];
+        let case = case_of(text);
+        let starts =
+            is_word && (case == Case::Lower || (case == Case::Capitalised && sentence_start(&out)));
+        let found = starts
+            .then(|| {
+                (GROUP_MIN..=GROUP_MAX).rev().find_map(|size| {
+                    let group = group_at(&tokens, index, size)?;
+                    let inner_lower = (1..size)
+                        .all(|offset| case_of(tokens[index + offset * 2].1) == Case::Lower);
+                    let next = index + size * 2;
+                    (inner_lower && !periodic(&group) && repeats_group(&tokens, next, &group))
+                        .then_some((size, group))
+                })
+            })
+            .flatten();
+        let Some((size, group)) = found else {
+            out.push_str(text);
+            index += 1;
+            continue;
+        };
+        let span = size * 2 - 1;
+        for &(_, part) in &tokens[index..index + span] {
+            out.push_str(part);
+        }
+        index += span;
+        while repeats_group(&tokens, index + 1, &group) {
+            index += size * 2;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::strip_if;
@@ -218,6 +330,49 @@ mod tests {
         ] {
             assert_eq!(en(said), said, "{said}");
         }
+    }
+
+    #[test]
+    fn french_group_repeats_keep_one_group() {
+        for (heard, written) in [
+            (
+                "Il faut prévenir les voisins avant de nous les nous les envoyer.",
+                "Il faut prévenir les voisins avant de nous les envoyer.",
+            ),
+            (
+                "On range tout ce qui est tout ce qui est sur la table.",
+                "On range tout ce qui est sur la table.",
+            ),
+            ("il y a il y a il y a un souci", "il y a un souci"),
+            (
+                "nous les nous les nous les nous les envoyer",
+                "nous les envoyer",
+            ),
+            ("de la de la de la de la maison", "de la maison"),
+            ("Je le je le vois", "Je le vois"),
+            ("qu’on va qu’on", "qu’on va qu’on"),
+            ("c'est que c'est que tu", "c'est que tu"),
+        ] {
+            assert_eq!(fr(heard), written, "{heard}");
+        }
+    }
+
+    #[test]
+    fn french_groups_with_real_words_names_or_punctuation_stay() {
+        for said in [
+            "appeler un chat un chat",
+            "ce qui est fait est fait",
+            "nous nous voyons",
+            "vous les, vous les avez",
+            "de la De La Soul",
+            "nous les... nous les",
+            "nous les\nnous les",
+            "nous nous nous nous",
+        ] {
+            assert_eq!(fr(said), said, "{said}");
+        }
+        assert_eq!(en("of the of the plan"), "of the of the plan");
+        assert_eq!(en("on and on and on"), "on and on and on");
     }
 
     #[test]

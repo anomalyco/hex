@@ -44,6 +44,7 @@ mod capture_host;
 mod capture_zip;
 #[cfg(target_os = "macos")]
 mod codesign;
+mod console;
 mod continuation;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 mod control;
@@ -73,6 +74,7 @@ mod meeting;
 mod microphone_activity;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod middle_mouse_dictation;
+mod models_dev;
 mod net;
 #[cfg(target_os = "macos")]
 mod parakeet;

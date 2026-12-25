@@ -185,8 +185,9 @@ fn a_saved_spelling_wins_and_saved_capital_terms_join_from_letters() {
 }
 
 #[test]
-fn off_non_english_and_empty_dictations_are_untouched() {
+fn off_unchecked_and_empty_dictations_are_untouched() {
     assert_eq!(apply_if("the a p i", "en", false, &[]), "the a p i");
+    assert_eq!(apply_if("l'api", "fr", false, &[]), "l'api");
     assert_eq!(apply_if("the a p i", "de", true, &[]), "the a p i");
     assert_eq!(apply_if("the a p i", "auto", true, &[]), "the a p i");
     assert_eq!(apply_if("the api", "en-GB", true, &[]), "the API");
@@ -220,4 +221,52 @@ fn the_fixture_cases_come_out_as_expected() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn french_dictations_spell_terms_and_keep_french_words() {
+    for (heard, written) in [
+        (
+            "Tu peux appeler l'api depuis github ?",
+            "Tu peux appeler l'API depuis GitHub ?",
+        ),
+        ("On passe par l'a p i", "On passe par l'API"),
+        ("Regarde les prs", "Regarde les PRs"),
+        (
+            "Une erreur d\u{2019}url, qu'ios refuse.",
+            "Une erreur d\u{2019}URL, qu'iOS refuse.",
+        ),
+        (
+            "Prends ceux ci, pas celui-ci.",
+            "Prends ceux ci, pas celui-ci.",
+        ),
+        (
+            "La c i passe, et la ci cd aussi.",
+            "La CI passe, et la CI/CD aussi.",
+        ),
+        ("Il y a un bug, il l'a vu.", "Il y a un bug, il l'a vu."),
+        ("Aujourd'hui l'appli marche.", "Aujourd'hui l'appli marche."),
+    ] {
+        assert_eq!(apply_if(heard, "fr-FR", true, &[]), written, "{heard}");
+    }
+}
+
+#[test]
+fn italian_dictations_spell_terms_and_keep_italian_words() {
+    for (heard, written) in [
+        ("Apri la pr su github", "Apri la PR su GitHub"),
+        ("Chiama l'a p i dall'ide.", "Chiama l'API dall'IDE."),
+        (
+            "Ci vediamo, le api fanno il miele d'api.",
+            "Ci vediamo, le api fanno il miele d'api.",
+        ),
+        ("Il server e i client", "Il server e i client"),
+    ] {
+        assert_eq!(apply_if(heard, "it", true, &[]), written, "{heard}");
+    }
+}
+
+#[test]
+fn english_keeps_apostrophe_words_whole() {
+    assert_eq!(run("l'api and d'url"), "l'api and d'url");
 }

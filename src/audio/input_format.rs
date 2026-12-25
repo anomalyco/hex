@@ -60,6 +60,77 @@ pub(super) struct StartedStream {
 /// The default-format failure last warned about, by device and error.
 static FORMAT_WARNING: RepeatWarning = RepeatWarning::new();
 
+/// The refusals of the last open that failed, by device and refusals.
+static OPEN_WARNING: RepeatWarning = RepeatWarning::new();
+
+/// One format or buffer an open attempt refused, logged once the attempt
+/// ends.
+struct Refusal {
+    message: &'static str,
+    error: String,
+    buffer: Option<BufferSize>,
+}
+
+/// The refusals of one open attempt. A microphone that stays unavailable is
+/// retried every few seconds and refuses the same ~40 formats each time, so
+/// an attempt that fails exactly like the last one logs them at debug rather
+/// than warning on every retry (#4447).
+#[derive(Default)]
+struct Refusals(Vec<Refusal>);
+
+impl Refusals {
+    fn push(&mut self, message: &'static str, error: String, buffer: Option<BufferSize>) {
+        self.0.push(Refusal {
+            message,
+            error,
+            buffer,
+        });
+    }
+
+    /// Everything refused, as one string to compare with the last attempt.
+    fn signature(&self) -> String {
+        self.0
+            .iter()
+            .map(|refusal| format!("{}|{}|{:?}", refusal.message, refusal.error, refusal.buffer))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Logs the refusals of an open that succeeded: they warn, and the next
+    /// failure warns again.
+    fn opened(self, device: &str) {
+        OPEN_WARNING.clear(device);
+        self.log(device, true);
+    }
+
+    /// Logs the refusals of an open that failed: they warn unless the last
+    /// failed open on `device` refused the same way.
+    fn failed(self, device: &str) {
+        let warn = OPEN_WARNING.first(device, &self.signature());
+        self.log(device, warn);
+    }
+
+    fn log(self, device: &str, warn: bool) {
+        for Refusal {
+            message,
+            error,
+            buffer,
+        } in self.0
+        {
+            match (warn, buffer) {
+                (true, Some(buffer)) => {
+                    tracing::warn!(error = %error, device = %device, buffer = ?buffer, "{message}")
+                }
+                (true, None) => tracing::warn!(error = %error, device = %device, "{message}"),
+                (false, Some(buffer)) => {
+                    tracing::debug!(error = %error, device = %device, buffer = ?buffer, "{message}")
+                }
+                (false, None) => tracing::debug!(error = %error, device = %device, "{message}"),
+            }
+        }
+    }
+}
+
 /// Remembers the failure last warned about, so a device that keeps failing
 /// the same way warns once; a different device or error warns again.
 struct RepeatWarning(std::sync::Mutex<Option<(String, String)>>);
@@ -114,6 +185,7 @@ pub(super) fn start_stream_with_fallback(
     renegotiate_rate: bool,
 ) -> Result<StartedStream> {
     let mut configuration_error: Option<Report> = None;
+    let mut refusals = Refusals::default();
     let supported = match device.default_input_config() {
         Ok(supported) => {
             FORMAT_WARNING.clear(device_name);
@@ -164,6 +236,7 @@ pub(super) fn start_stream_with_fallback(
     if super::direct_capture::prefers_direct(device_name) {
         match super::wasapi_capture::start(device, device_name) {
             Ok(started) => {
+                OPEN_WARNING.clear(device_name);
                 tracing::info!(
                     device = %device_name,
                     "opened the microphone through direct wasapi after digital silence"
@@ -189,24 +262,29 @@ pub(super) fn start_stream_with_fallback(
             fixed_buffer_sizes(supported.sample_rate(), supported.buffer_size()).first()
     {
         match start_stream(device, supported, period, default_name.clone()) {
-            Ok(started) => return Ok(started),
-            Err(error) => tracing::warn!(
-                error = format!("{error:#}"),
-                device = %device_name,
-                buffer = ?period,
-                "the microphone refused a short period; using its default"
+            Ok(started) => {
+                refusals.opened(device_name);
+                return Ok(started);
+            }
+            Err(error) => refusals.push(
+                "the microphone refused a short period; using its default",
+                format!("{error:#}"),
+                Some(period),
             ),
         }
     }
     let mut error = None;
     if let Some(supported) = &supported {
         match start_stream(device, supported, BufferSize::Default, default_name.clone()) {
-            Ok(started) => return Ok(started),
+            Ok(started) => {
+                refusals.opened(device_name);
+                return Ok(started);
+            }
             Err(failure) => {
-                tracing::warn!(
-                    error = format!("{failure:#}"),
-                    device = %device_name,
-                    "the microphone refused its default format; trying the others it lists"
+                refusals.push(
+                    "the microphone refused its default format; trying the others it lists",
+                    format!("{failure:#}"),
+                    None,
                 );
                 error = Some(failure);
             }
@@ -217,7 +295,10 @@ pub(super) fn start_stream_with_fallback(
     #[cfg(target_os = "windows")]
     if wasapi_error.is_none() {
         match super::wasapi_capture::start(device, device_name) {
-            Ok(started) => return Ok(started),
+            Ok(started) => {
+                refusals.opened(device_name);
+                return Ok(started);
+            }
             Err(error) => {
                 tracing::warn!(
                     error = format!("{error:#}"),
@@ -241,7 +322,7 @@ pub(super) fn start_stream_with_fallback(
                 .map(|buffer| (*supported, buffer)),
         );
     }
-    for candidate in alternative_input_configs(device, supported.as_ref()) {
+    for candidate in alternative_input_configs(device, supported.as_ref(), &mut refusals) {
         candidates.push((candidate, BufferSize::Default));
         for fixed in fixed_buffer_sizes(candidate.sample_rate(), candidate.buffer_size()) {
             candidates.push((candidate, fixed));
@@ -250,6 +331,7 @@ pub(super) fn start_stream_with_fallback(
     for (candidate, buffer_size) in candidates {
         match start_stream(device, &candidate, buffer_size, default_name.clone()) {
             Ok(started) => {
+                refusals.opened(device_name);
                 tracing::info!(
                     device = %device_name,
                     format = %describe_config(&candidate),
@@ -258,14 +340,14 @@ pub(super) fn start_stream_with_fallback(
                 );
                 return Ok(started);
             }
-            Err(error) => tracing::warn!(
-                error = format!("{error:#}"),
-                device = %device_name,
-                buffer = ?buffer_size,
-                "the microphone refused another format"
+            Err(error) => refusals.push(
+                "the microphone refused another format",
+                format!("{error:#}"),
+                Some(buffer_size),
             ),
         }
     }
+    refusals.failed(device_name);
     let error = error
         .or(configuration_error)
         .unwrap_or_else(|| eyre!("the microphone lists no format it will open"));
@@ -342,17 +424,20 @@ fn describe_config(config: &SupportedStreamConfig) -> String {
 }
 
 /// The other formats `device` lists, at the default rate where it allows
-/// it, without `default` and duplicates.
+/// it, without `default` and duplicates. A failure to list them joins the
+/// attempt's `refusals`.
 fn alternative_input_configs(
     device: &Device,
     default: Option<&SupportedStreamConfig>,
+    refusals: &mut Refusals,
 ) -> Vec<SupportedStreamConfig> {
     let ranges = match device.supported_input_configs() {
         Ok(ranges) => ranges,
         Err(error) => {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                "could not list the microphone's formats"
+            refusals.push(
+                "could not list the microphone's formats",
+                format!("{error:#}"),
+                None,
             );
             return Vec::new();
         }
@@ -569,6 +654,23 @@ mod tests {
         assert!(warning.first("Other Mic", "gone"));
         warning.clear("Other Mic");
         assert!(warning.first("Other Mic", "gone"));
+    }
+
+    #[test]
+    fn a_microphone_refusing_the_same_way_again_warns_once() {
+        let refusals = |error: &str| {
+            let mut refusals = Refusals::default();
+            refusals.push("refused", error.to_owned(), Some(BufferSize::Fixed(960)));
+            refusals.push("refused", error.to_owned(), None);
+            refusals
+        };
+        let device = "Refusal Test Mic";
+        let signature = refusals("gone").signature();
+        assert!(OPEN_WARNING.first(device, &signature));
+        assert!(!OPEN_WARNING.first(device, &refusals("gone").signature()));
+        assert!(OPEN_WARNING.first(device, &refusals("busy").signature()));
+        refusals("gone").opened(device);
+        assert!(OPEN_WARNING.first(device, &signature));
     }
 
     #[test]

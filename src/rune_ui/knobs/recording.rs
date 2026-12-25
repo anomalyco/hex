@@ -102,15 +102,17 @@ mod tests {
     #[test]
     fn recording_knobs_show_only_on_a_local_capture_build() {
         let ui = Ui::fixture_base();
-        let has_group = || {
-            super::super::groups(&ui)
-                .iter()
-                .any(|group| group.name == GROUP.name)
-        };
-        assert!(has_group());
-        {
-            let _stable = crate::dev_build::pretend_stable();
-            assert!(!has_group());
+        for v2 in [false, true] {
+            let has_group = || {
+                super::super::groups(&ui, v2)
+                    .iter()
+                    .any(|group| group.name == GROUP.name)
+            };
+            assert!(has_group());
+            {
+                let _stable = crate::dev_build::pretend_stable();
+                assert!(!has_group());
+            }
         }
     }
 

@@ -272,9 +272,15 @@ mod tests {
             entry(&rows, "Send and remember this site").keys,
             keys::parts(&["Shift", "Enter"])
         );
+        // Windows' keyboard hook hands the finished capsule the shortcut too
+        // (Labs › Shortcut pastes a capture); arrow keys stay macOS's.
+        assert_eq!(
+            entry(&rows, "Paste when the capsule shows Paste").gesture,
+            "Tap again"
+        );
         assert!(
             rows.iter()
-                .all(|entry| entry.action != "Paste when the capsule shows Paste")
+                .all(|entry| entry.action != "Choose directly from suggestions")
         );
 
         // Turning Annotate off removes both contexts.
@@ -391,6 +397,7 @@ mod tests {
     #[test]
     fn page_groups_follow_the_catalogue_order_without_unknown_tails() {
         let mut ui = mac();
+        ui.settings.labs.new_settings_window = true;
         ui.settings.labs.keyboard_shortcuts = true;
         let rows = super::super::entries(&ui);
         let mut groups: Vec<&str> = Vec::new();

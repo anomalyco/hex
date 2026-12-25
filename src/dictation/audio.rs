@@ -62,7 +62,7 @@ pub enum DictationAudioEvent {
         /// The kept clip is a recording shortcut's: transcribe and copy it
         /// instead of dropping it. A programmatic clip belongs to its owner's
         /// `/finish`. Still true with `kept` empty once the shortcut's finish
-        /// took the clip ([`DictationAudio::take_kept_hotkey`]).
+        /// took the clip ([`DictationAudio::take_kept_hotkey_for`]).
         keep_hotkey: bool,
     },
     Reopened,
@@ -168,6 +168,8 @@ enum Command {
         reply: SyncSender<Option<bool>>,
     },
     SetReleaseWhileIdle(bool),
+    /// The next hotkey capture uses remote dictation, so it must not open a local stream.
+    SetHotkeyRemote(bool),
     /// The person demonstrably cannot dictate (the display asleep, the
     /// session locked, or the Mac asleep): a warm microphone released for
     /// that reason closes at once instead of waiting out Labs › Keep mic
@@ -222,6 +224,7 @@ struct Owner {
     pending_input: PendingInputEvents,
     last_captured_through: Option<CaptureInstant>,
     engine: Option<Arc<TranscriptionEngine>>,
+    hotkey_remote: bool,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
     /// The capture pressed while the microphone was released, before its
@@ -411,6 +414,10 @@ impl DictationAudio {
         let _ = self.commands.send(Command::ReconcilePolicy);
     }
 
+    pub fn set_hotkey_remote(&self, remote: bool) {
+        let _ = self.commands.send(Command::SetHotkeyRemote(remote));
+    }
+
     pub fn recognition_generation(&self) -> u64 {
         self.state.recognition_generation.load(Ordering::Acquire)
     }
@@ -540,8 +547,11 @@ impl DictationAudio {
     /// nothing to finish takes it here, with its own target and context,
     /// before any later start makes that notification stale. The event stays
     /// queued, still reporting the loss, with `keep_hotkey` and no clip.
-    /// Near-silent audio stays in the event, which reports the failure.
-    pub fn take_kept_hotkey(&self) -> Option<DictationClip> {
+    /// Near-silent audio stays in the event for a local capture, which reports
+    /// the failure; for a remote-pinned shortcut (`remote_pinned`) it is kept
+    /// so its model can transcribe the whole clip, as in
+    /// [`DictationClip::is_near_silent_for`].
+    pub fn take_kept_hotkey_for(&self, remote_pinned: bool) -> Option<DictationClip> {
         let generation = self.capture_generation();
         let mut deferred = self
             .deferred
@@ -555,7 +565,9 @@ impl DictationAudio {
                 kept,
                 keep_hotkey: true,
             } if *capture_generation == generation
-                && kept.as_ref().is_some_and(|clip| !clip.is_near_silent()) =>
+                && kept
+                    .as_ref()
+                    .is_some_and(|clip| !clip.is_near_silent_for(remote_pinned)) =>
             {
                 kept.take()
             }
@@ -695,6 +707,7 @@ impl Owner {
             pending_input,
             last_captured_through: None,
             engine,
+            hotkey_remote: false,
             stream_opened_at,
             first_audio: FirstAudio::default(),
             discontinuity_at: None,
@@ -749,6 +762,7 @@ impl Owner {
 
     fn handle(&mut self, command: Command) -> bool {
         match command {
+            Command::SetHotkeyRemote(remote) => self.hotkey_remote = remote,
             Command::Start { at, kind, reply } => {
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
@@ -1114,6 +1128,7 @@ impl Owner {
                     }
                 ) && self.capture.is_intentional()
                     && !crate::dictation::screen_vocabulary::awaiting_read()
+                    && !self.hotkey_remote
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);
@@ -2885,13 +2900,18 @@ pub(crate) mod tests {
         }));
         assert!(matches!(finished.recv().unwrap(), Finish::Discard));
 
-        let clip = input.take_kept_hotkey().expect("the shortcut's kept clip");
+        let clip = input
+            .take_kept_hotkey_for(false)
+            .expect("the shortcut's kept clip");
         assert!(
             (295..=305).contains(&clip.duration_ms()),
             "{}",
             clip.duration_ms()
         );
-        assert!(input.take_kept_hotkey().is_none(), "taken only once");
+        assert!(
+            input.take_kept_hotkey_for(false).is_none(),
+            "taken only once"
+        );
         assert!(
             input
                 .take_loss()

@@ -223,7 +223,7 @@ final class KeyboardClipboardTests: XCTestCase {
 
         let strip = KeyboardStripView()
         strip.update(suggestions: [], showsUndo: false, statusText: nil, clipboard: .passwords(canPaste: false))
-        let chip = strip.subviews.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "Passwords" }
+        let chip = strip.words.subviews.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "Passwords" }
         XCTAssertEqual(chip?.isHidden, false)
         XCTAssertEqual(chip?.accessibilityHint, "Switches to the next keyboard, where iOS offers your saved passwords")
     }

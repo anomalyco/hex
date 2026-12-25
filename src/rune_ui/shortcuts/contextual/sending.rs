@@ -52,7 +52,7 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
         keys::parts(&["Esc"]),
         "escape esc back fold list close popover search suggestions",
     ));
-    if keys::is_mac(ui) && keys::lab_on(ui, Feature::AnnotateShortcutPastes) {
+    if keys::lab_on(ui, Feature::AnnotateShortcutPastes) {
         rows.push(Entry::new(
             "shortcuts-send-paste",
             GROUP,

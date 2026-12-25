@@ -103,8 +103,9 @@ private func respond<Content: Generable>(
     }
 }
 
-/// One plain-text pass: a cleaned or restyled transcript, with no guided
-/// structure. The answer is the model's own words, so a caller judges it
+/// One plain-text pass: a cleaned or restyled transcript, or a meeting
+/// call retried after its guided form was refused, with no guided
+/// structure. Only a plain string gets the permissive guardrails. The answer is the model's own words, so a caller judges it
 /// before using it. `temperature` lets a caller ask for more variation than
 /// the cleanup's 0.2.
 @available(macOS 26.0, *)
@@ -387,6 +388,7 @@ public func hexAppleIntelligenceText(
     _ instructions: UnsafePointer<CChar>?,
     _ prompt: UnsafePointer<CChar>?,
     _ temperature: Double,
+    _ userInitiated: Bool,
     _ timeoutMs: UInt64,
     _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> UnsafeMutablePointer<CChar>? {
@@ -395,9 +397,11 @@ public func hexAppleIntelligenceText(
         writeError(BridgeError("Apple Intelligence requires macOS 26."), to: errorOutput)
         return nil
     }
-    // Only dictation asks for plain text, and the person is waiting to paste.
+    // A dictation's pass is waited on to paste; a meeting's plain-text
+    // retry after a refused guided call is not.
     return bridgeCall(
-        instructions, prompt, timeoutMs, errorOutput, priority: .userInitiated
+        instructions, prompt, timeoutMs, errorOutput,
+        priority: userInitiated ? .userInitiated : .utility
     ) { instructions, prompt in
         let text = try await respondText(
             instructions: instructions,

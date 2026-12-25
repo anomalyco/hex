@@ -1829,6 +1829,7 @@ dependencies = [
  "arboard",
  "bitflags 2.13.2",
  "block2",
+ "bytes",
  "capture-core",
  "cc",
  "clap",
@@ -1844,6 +1845,7 @@ dependencies = [
  "ferrous-opencc",
  "flate2",
  "fs2",
+ "futures-core",
  "futures-util",
  "getrandom 0.4.3",
  "hound",
@@ -1857,6 +1859,7 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation",
+ "opencode-ai",
  "opuscule",
  "oxc_allocator",
  "oxc_ast",
@@ -1975,7 +1978,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3128,6 +3131,25 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "opencode-ai"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edaf5ded98cdbefaa9ef7f83b61dd162a2c4823603ae74c99589e90595002d26"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "openssl"
@@ -5343,6 +5365,7 @@ version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
 dependencies = [
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

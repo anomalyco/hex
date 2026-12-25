@@ -307,6 +307,8 @@ pub(crate) struct DeliveryInput {
     pub(crate) inference_ms: u64,
     pub(crate) total_started: Instant,
     pub(crate) recording: Option<Recording>,
+    /// The remote model ID that transcribed it; None for local dictations.
+    pub(crate) remote_model: Option<String>,
     /// Whether this capture was started by a shortcut and is therefore
     /// eligible for Labs › YOLO mode.
     pub(crate) allow_yolo: bool,
@@ -405,9 +407,15 @@ pub(crate) fn deliver_with_flags(
         Some(plan) => match adapter.insert(&input.text, plan) {
             Ok(result) => result,
             Err(error) => {
-                // A failed paste still keeps the text for Paste Last so the
-                // dictation isn't lost; History keeps only pasted output.
-                adapter.remember_last(LastDictation::new(input.text, signed), false);
+                // A failed paste (or Labs › Return to app not getting its app
+                // back) still keeps the finished text: History records it, so
+                // it outlives the next dictation, and Paste Last reinserts it.
+                let recorded = history
+                    .and_then(|history| record_history(history, input.target, false, &mut input));
+                adapter.remember_last(
+                    LastDictation::new(input.text, signed).kept_as(recorded),
+                    recorded.is_some(),
+                );
                 return Err(error);
             }
         },
@@ -432,8 +440,8 @@ pub(crate) fn deliver_with_flags(
     })
 }
 
-/// Records one successfully delivered dictation in History. History failures
-/// are logged and never fail the delivery that already happened.
+/// Records one finished dictation in History, delivered or kept after a
+/// failed paste. History failures are logged and never fail the delivery.
 pub(crate) fn record_history(
     history: &History,
     target: OutputTarget,
@@ -452,7 +460,10 @@ pub(crate) fn record_history(
         inference_ms: input.inference_ms,
         total_ms: input.total_started.elapsed().as_millis() as u64,
         recording: input.recording.take(),
-        model: crate::history::dictation_model(),
+        model: input
+            .remote_model
+            .clone()
+            .or_else(crate::history::dictation_model),
     };
     match history.record(draft) {
         Ok(id) => id,
@@ -546,6 +557,7 @@ mod tests {
             inference_ms: 50,
             total_started: Instant::now(),
             recording: None,
+            remote_model: None,
             allow_yolo: true,
         }
     }
@@ -953,10 +965,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_insert_remembers_signed_text_for_paste_last_and_skips_history() {
+    fn failed_insert_records_history_and_keeps_text_for_paste_last() {
         let (history, dir) = temp_history("failed-insert");
         let mut adapter = MockAdapter {
-            fail_with: Some("clipboard changed"),
+            fail_with: Some("couldn't switch back"),
             ..Default::default()
         };
 
@@ -973,16 +985,57 @@ mod tests {
         )
         .unwrap_err();
 
-        assert_eq!(error, "clipboard changed");
+        assert_eq!(error, "couldn't switch back");
+        let (last, recorded) = adapter.remembered.pop().unwrap();
+        assert!(recorded, "a failed paste is still kept in History");
+        assert_eq!(last.text(), "keep this\nSent from Hex");
+        assert!(last.standalone());
+        let entries = history.recent(5);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(Some(entries[0].id), last.entry());
+        assert_eq!(entries[0].final_text, "keep this\nSent from Hex");
+        assert_eq!(entries[0].kind, HistoryKind::Dictation);
+
+        // A later dictation that pastes doesn't take the kept one's place.
+        let mut ok = MockAdapter::default();
+        deliver_with_flags(
+            input(OutputTarget::Paste, "next one"),
+            Some(&history),
+            &mut ok,
+            None,
+            "",
+            false,
+            false,
+            false,
+            |_, _| false,
+        )
+        .unwrap();
+        assert_eq!(history.recent(5).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_insert_without_history_still_keeps_text_for_paste_last() {
+        let mut adapter = MockAdapter {
+            fail_with: Some("clipboard changed"),
+            ..Default::default()
+        };
+        deliver_with_flags(
+            input(OutputTarget::Paste, "keep this"),
+            None,
+            &mut adapter,
+            None,
+            "",
+            false,
+            false,
+            false,
+            |_, _| false,
+        )
+        .unwrap_err();
         assert_eq!(
             adapter.remembered,
-            vec![(
-                LastDictation::new("keep this\nSent from Hex".into(), true),
-                false
-            )]
+            vec![(LastDictation::new("keep this".into(), false), false)]
         );
-        assert!(history.recent(5).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

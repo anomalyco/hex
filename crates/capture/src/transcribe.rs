@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::audio::RecordedAudio;
-use crate::model::{TranscriptData, TranscriptSegment, WordTiming};
+use crate::model::{Keyframe, RgbaFrame, TranscriptData, TranscriptSegment, WordTiming};
 
 /// Keep the previous English default; Hex, not Scrawl, validates model/language support.
 pub const DEFAULT_LANGUAGE: &str = "en";
@@ -189,6 +189,14 @@ fn with_temp_wav<T>(audio: &RecordedAudio, f: impl FnOnce(&Path) -> Result<T>) -
     out
 }
 
+/// Annotated frames prepared from a capture before its narration is
+/// transcribed, for a transcriber that sends them to a model as context.
+#[derive(Clone, Default)]
+pub struct AnnotationContext {
+    pub frames: Vec<(Keyframe, RgbaFrame)>,
+    pub duration_ms: u64,
+}
+
 /// Pluggable speech-to-text engine returning words with start/end times (`WordTiming`) and an
 /// `estimated` flag (`TranscriptData::estimated`: `false` for measured word times that can cut
 /// spoken-cue keyframes, `true` when word times are estimated across speech islands).
@@ -206,6 +214,33 @@ pub trait Transcriber: Send + Sync {
         let bytes = std::fs::read(wav_path)?;
         let samples = crate::audio::decode_wav_16k(&bytes)?;
         self.transcribe(&RecordedAudio::new(samples, 16_000, 0, Vec::new()))
+    }
+
+    /// Whether the capture pipeline should render annotated frames before
+    /// transcription and pass them to the context-aware methods below.
+    fn wants_annotation_context(&self) -> bool {
+        false
+    }
+
+    /// Transcribes in-memory audio with optional annotated frames. The
+    /// default ignores the context and keeps the plain path unchanged.
+    fn transcribe_with_context(
+        &self,
+        audio: &RecordedAudio,
+        _context: Option<&AnnotationContext>,
+    ) -> Result<Option<TranscriptData>> {
+        self.transcribe(audio)
+    }
+
+    /// Transcribes a WAV file with optional annotated frames. The default
+    /// ignores the context and keeps the plain path unchanged.
+    fn transcribe_wav_with_context(
+        &self,
+        wav_path: &Path,
+        duration_ms: u64,
+        _context: Option<&AnnotationContext>,
+    ) -> Result<Option<TranscriptData>> {
+        self.transcribe_wav(wav_path, duration_ms)
     }
 }
 
@@ -271,8 +306,19 @@ pub fn transcribe_with(
     audio: Option<&RecordedAudio>,
     transcriber: &dyn Transcriber,
 ) -> TranscriptData {
+    transcribe_with_context(wav, audio, transcriber, None)
+}
+
+/// Like [`transcribe_with`], with annotated frames prepared before
+/// transcription for a context-aware host transcriber.
+pub fn transcribe_with_context(
+    wav: Option<&Path>,
+    audio: Option<&RecordedAudio>,
+    transcriber: &dyn Transcriber,
+    context: Option<&AnnotationContext>,
+) -> TranscriptData {
     if let Some(audio) = audio.filter(|a| has_audio_samples(a) && !a.is_on_disk()) {
-        let missing = match transcriber.transcribe(audio) {
+        let missing = match transcriber.transcribe_with_context(audio, context) {
             Ok(Some(transcript)) => return normalize_transcript(transcript, audio.start_offset_ms),
             Ok(None) => transcriber_unavailable(),
             Err(error) => transcriber_failed(&error),
@@ -285,7 +331,7 @@ pub fn transcribe_with(
     }
     if let Some(wav) = wav {
         let duration_ms = audio.map_or(0, RecordedAudio::duration_ms);
-        let missing = match transcriber.transcribe_wav(wav, duration_ms) {
+        let missing = match transcriber.transcribe_wav_with_context(wav, duration_ms, context) {
             Ok(Some(transcript)) => return normalize_transcript(transcript, 0),
             Ok(None) => transcriber_unavailable(),
             Err(error) => transcriber_failed(&error),

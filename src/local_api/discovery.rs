@@ -72,13 +72,14 @@ pub fn call_control(
     request: &crate::control::ControlRequest,
 ) -> Result<crate::control::ControlResponse> {
     let body = serde_json::to_vec(request)?;
-    // The app answers within the command's deadline or the server replies 504.
-    let (status, body) = post_json(
-        "/control",
-        &body,
-        request.command.deadline() + Duration::from_secs(5),
-        1024 * 1024,
-    )?;
+    // A command with a deadline answers through the app's control timeout or
+    // its transport. `dictation stop --print` has none: a remote request may
+    // take as long as its provider needs.
+    let read_timeout = request
+        .command
+        .deadline()
+        .map(|deadline| deadline + Duration::from_secs(5));
+    let (status, body) = post("/control", &body, read_timeout, 1024 * 1024)?;
     if status != 200 {
         let code = error_code(status, &body);
         bail!(match code.as_str() {
@@ -105,23 +106,32 @@ pub fn running_pid() -> Option<u32> {
     }
 }
 
+#[cfg(any(debug_assertions, target_os = "macos"))]
 pub(super) fn post_json(
     path: &str,
     body: &[u8],
     read_timeout: Duration,
     max_response: usize,
 ) -> Result<(u16, Vec<u8>)> {
-    post(path, "application/json", body, read_timeout, max_response)
+    post(path, body, Some(read_timeout), max_response)
 }
 
 fn post(
     path: &str,
-    content_type: &str,
     body: &[u8],
-    read_timeout: Duration,
+    read_timeout: Option<Duration>,
     max_response: usize,
 ) -> Result<(u16, Vec<u8>)> {
-    control_endpoint(read_discovery()?)?.post(path, content_type, body, read_timeout, max_response)
+    let endpoint = control_endpoint(read_discovery()?)?;
+    send(
+        endpoint.address,
+        &endpoint.token,
+        path,
+        "application/json",
+        body,
+        read_timeout,
+        max_response,
+    )
 }
 
 /// Where one local API answers, and the token it takes: the running Hex's,
@@ -323,7 +333,7 @@ impl Endpoint {
             path,
             content_type,
             body,
-            read_timeout,
+            Some(read_timeout),
             max_response,
         )
     }
@@ -410,12 +420,12 @@ fn send(
     path: &str,
     content_type: &str,
     body: &[u8],
-    read_timeout: Duration,
+    read_timeout: Option<Duration>,
     max_response: usize,
 ) -> Result<(u16, Vec<u8>)> {
     let mut stream = TcpStream::connect_timeout(&address, CONNECTION_TIMEOUT)
         .wrap_err("could not connect to Hex's local API")?;
-    stream.set_read_timeout(Some(read_timeout))?;
+    stream.set_read_timeout(read_timeout)?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     write!(
         stream,
@@ -950,7 +960,7 @@ mod tests {
             "/transcriptions?model=parakeet_v2",
             "audio/wav",
             &upload,
-            Duration::from_secs(10),
+            Some(Duration::from_secs(10)),
             1024 * 1024,
         )
         .unwrap();

@@ -69,10 +69,37 @@ pub struct ProgrammaticDictationResult {
     pub duration_ms: u64,
 }
 
+/// The backend a capture resolved when it started. Local is Hex's own speech
+/// model; Console, Custom, Opencode, and OpencodeRemote are the four remote
+/// backends. Deliberately independent of the platform's pinned capture type,
+/// so the API reply and SDK can name it without one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PinnedBackend {
+    Local,
+    Console,
+    Custom,
+    Opencode,
+    OpencodeRemote,
+}
+
+impl PinnedBackend {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Console => "console",
+            Self::Custom => "custom",
+            Self::Opencode => "opencode",
+            Self::OpencodeRemote => "opencode_remote",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ProgrammaticDictationStart {
     pub id: u64,
     pub sample_rate: u32,
+    /// The backend this capture pinned before its audio began.
+    pub backend: PinnedBackend,
 }
 
 #[derive(Debug)]
@@ -270,6 +297,10 @@ mod owner {
         _live_text: Option<crate::dictation::live_text::ClientDemand>,
         last_level: Option<Instant>,
         lease_deadline: Instant,
+        /// The remote backend pinned before this capture's audio began; None
+        /// is the local backend. Only the listener sets it, right after
+        /// accepting the start.
+        remote: Option<crate::transcription::remote::RemoteCapture>,
         /// The start's answer, sent once the microphone's rate is known.
         start_reply: Option<SyncSender<Result<ProgrammaticDictationStart, String>>>,
     }
@@ -286,6 +317,9 @@ mod owner {
         source: String,
         duration_ms: u64,
         replies: Vec<SyncSender<Result<ProgrammaticDictationResult, String>>>,
+        /// The start's pinned backend, moved here by Finish so only this
+        /// capture can take it.
+        remote: Option<crate::transcription::remote::RemoteCapture>,
     }
 
     /// The one dictation a local API client owns on a capture loop that
@@ -332,6 +366,37 @@ mod owner {
                 .is_some_and(|active| active.start_reply.is_some())
         }
 
+        /// Pins the backend a just-accepted start resolved, before its audio
+        /// begins. A capture without a remote pin stays local.
+        pub(crate) fn pin(&mut self, remote: Option<crate::transcription::remote::RemoteCapture>) {
+            let Some(active) = self.active.as_mut() else {
+                tracing::warn!("a dictation pin arrived without an active start");
+                return;
+            };
+            active.remote = remote;
+        }
+
+        /// The remote pin of the finishing capture `id`, taken once. A
+        /// different capture's finish takes nothing.
+        pub(crate) fn take_finish_remote(
+            &mut self,
+            id: u64,
+        ) -> Option<crate::transcription::remote::RemoteCapture> {
+            self.finishing
+                .iter_mut()
+                .find(|finishing| finishing.id == id)
+                .and_then(|finishing| finishing.remote.take())
+        }
+
+        /// Whether the recording capture is pinned to a remote backend, so
+        /// the listener must not open a local stream or prewarm a local model.
+        #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+        pub(crate) fn console_pinned(&self) -> bool {
+            self.active
+                .as_ref()
+                .is_some_and(|active| active.remote.is_some())
+        }
+
         /// Handles one control. `busy`: another capture records, so a start
         /// is refused rather than ending it.
         pub(crate) fn control(
@@ -372,6 +437,7 @@ mod owner {
                         partials,
                         last_level: None,
                         lease_deadline: now + LEASE,
+                        remote: None,
                         start_reply: Some(reply),
                     });
                     Effect::Start
@@ -449,6 +515,7 @@ mod owner {
                         source: active.source,
                         duration_ms: 0,
                         replies: vec![reply],
+                        remote: active.remote,
                     });
                     Effect::Finish(id)
                 }
@@ -500,8 +567,16 @@ mod owner {
                 return true;
             };
             let id = active.id;
+            let backend = active.remote.as_ref().map_or(
+                PinnedBackend::Local,
+                crate::transcription::remote::RemoteCapture::pinned_backend,
+            );
             if reply
-                .send(Ok(ProgrammaticDictationStart { id, sample_rate }))
+                .send(Ok(ProgrammaticDictationStart {
+                    id,
+                    sample_rate,
+                    backend,
+                }))
                 .is_ok()
             {
                 return true;
@@ -754,6 +829,66 @@ mod tests {
             owner_token: token.into(),
             reply,
         })
+    }
+
+    #[test]
+    fn a_console_pin_finishes_only_its_capture_and_is_taken_once() {
+        let mut owner = ServiceDictations::default();
+        let now = Instant::now();
+        let (_, first) = start(&mut owner, "hex_a", false, now);
+        owner.pin(Some(crate::transcription::remote::RemoteCapture::fixture()));
+        assert!(owner.started(16_000));
+        let (reply, first_answer) = mpsc::sync_channel(1);
+        assert_eq!(
+            owner.control(
+                DictationControl::Finish {
+                    id: 1,
+                    owner_token: first.owner_token.clone(),
+                    reply,
+                },
+                false,
+                now,
+            ),
+            Effect::Finish(1)
+        );
+
+        let (_, second) = start(&mut owner, "hex_b", false, now);
+        owner.pin(Some(crate::transcription::remote::RemoteCapture::fixture()));
+        assert!(owner.started(16_000));
+        let (reply, second_answer) = mpsc::sync_channel(1);
+        assert_eq!(
+            owner.control(
+                DictationControl::Finish {
+                    id: 2,
+                    owner_token: second.owner_token.clone(),
+                    reply,
+                },
+                false,
+                now,
+            ),
+            Effect::Finish(2)
+        );
+
+        assert!(
+            owner.take_finish_remote(2).is_some(),
+            "the second finish takes its own pin"
+        );
+        assert!(
+            owner.take_finish_remote(1).is_some(),
+            "a different capture still holds its pin"
+        );
+        assert!(owner.take_finish_remote(1).is_none(), "a pin is taken once");
+
+        owner.complete(1, Ok("first".into()));
+        owner.complete(2, Ok("second".into()));
+        assert_eq!(
+            first_answer.try_recv().unwrap().unwrap().transcript,
+            "first"
+        );
+        assert_eq!(
+            second_answer.try_recv().unwrap().unwrap().transcript,
+            "second"
+        );
     }
 
     #[test]

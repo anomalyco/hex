@@ -485,11 +485,14 @@ fn restore_clipboard_generation(clipboard_restore: &Arc<Mutex<ClipboardRestore>>
     }
 }
 
-/// Waits, without a deadline, until Shift, Alt, and Win are up: held, they
+/// Waits until Shift, Alt, and Win are up (see [`wait_for_modifiers`] for
+/// its limit): held, they
 /// would turn the synthesized Ctrl+V (or Ctrl+Shift+V, whose Shift Hex
 /// presses and releases itself) into a different shortcut. A held Ctrl
 /// is harmless, so the user may keep it down after finishing with a chord.
-fn wait_for_conflicting_modifiers() {
+/// An Annotate paste waits here too: Labs › Shortcut pastes a capture
+/// starts it on the Annotate shortcut's key-down, while its keys are held.
+pub(crate) fn wait_for_conflicting_modifiers() {
     wait_for_modifiers(
         MODIFIER_WAIT_LIMIT,
         || {

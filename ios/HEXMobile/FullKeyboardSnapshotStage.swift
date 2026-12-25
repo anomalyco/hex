@@ -471,22 +471,56 @@ private struct FullKeyboardFixture: UIViewRepresentable {
                 view.debugShowStyleMenu(page: .moreLanguages)
             case "translation":
                 view.debugShowStyleMenu(page: .translation)
+            case "strip-tools", "strip-tools-closed", "strip-tools-style", "strip-tools-translation":
+                // Tools in the bar (with `--experiment-bar-tools`): its arrow, the rail, and the
+                // menus of two of its tools.
+                view.keyboardDidAppear()
+                if state != "strip-tools-closed" { view.debugToggleTools() }
+                if state == "strip-tools-style" { view.debugUse(.style) }
+                if state == "strip-tools-translation" { view.debugUse(.translate) }
+            case "tools-sequence":
+                // The rail opening and closing, then turned back midway each way.
+                let slow = MotionDebug.slow
+                if slow > 1 { view.window?.layer.speed = Float(1 / slow) }
+                view.keyboardDidAppear()
+                if MotionDebug.tracing { MotionTrace.shared.start(view) }
+                let start = CACurrentMediaTime() + 3.5
+                for (seconds, mark) in [(0.3, "open"), (1.1, "close"), (1.9, "open"), (1.97, "turn back"), (2.8, "open"), (3.6, "close"), (3.67, "turn back")] {
+                    // A timer: two `asyncAfter`s this close together may fire as one.
+                    let timer = Timer(timeInterval: start + seconds * slow - CACurrentMediaTime(), repeats: false) { _ in
+                        MainActor.assumeIsolated {
+                            MotionTrace.shared.mark(mark)
+                            view.debugToggleTools()
+                        }
+                    }
+                    timer.tolerance = 0
+                    RunLoop.main.add(timer, forMode: .common)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.5 + 4.6 * slow) { MotionTrace.shared.finish() }
             case "morph":
-                // Loops idle → recording → idle so the strip morph can be screen-recorded.
-                func cycle(_ start: TimeInterval) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                // Loops idle → starting → recording → idle so the strip morph can be
+                // screen-recorded; with the tools in the bar, from their open rail.
+                @MainActor func cycle(_ start: TimeInterval) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        if view.stripView.tools != nil { view.debugToggleTools() }
+                    }
+                    @MainActor func show(_ state: KeyboardDictationState) {
                         model.configureFixture(
                             snapshot: KeyboardSnapshot(
-                                state: .recording,
+                                state: state,
                                 heartbeat: start,
                                 expiresAt: start + 15 * 60,
-                                recordingStartedAt: start - 1,
+                                recordingStartedAt: state == .recording ? start - 1 : nil,
                                 audioLevel: 0.7,
                                 loudnessDB: -30,
                                 jobID: "snap-job"
                             ),
                             now: start
                         )
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        show(.starting)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { show(.recording) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
                             model.configureFixture(snapshot: warm, now: start)
                             cycle(start)

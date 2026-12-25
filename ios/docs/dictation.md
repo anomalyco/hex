@@ -33,8 +33,8 @@ the microphone, so no orange dot shows until you dictate; the full keyboard's
 Hex key prepares only the page on touch-down. Capture starts when the tap or
 hold commits; sliding to the style menu never opens the microphone. Until the first
 real PCM audio buffer arrives, the keyboard shows a calm starting state
-(dim resting dots and a spinner in Done's spot, with ✕ active to cancel) and
-switches to active recording only once audio is flowing. iOS ends a keyboard that passes
+(dim resting dots, with ✕ and ✓ already there and working, and no spinner) and
+the dots come alive only once audio is flowing. iOS ends a keyboard that passes
 its memory limit (about 60–90 MB depending on the model), so while less is left
 than starting needs (`os_proc_available_memory`: 32 MB for the first
 dictation, 24 MB once the capture web view is loaded) Dictate and the Hex key

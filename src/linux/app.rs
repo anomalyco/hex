@@ -793,7 +793,7 @@ impl LinuxDesktopHost {
             self.status = ListenerStatus::CouldNotEnable;
             return;
         }
-        if !crate::desktop::onboarding::model_ready(&self.settings.transcription) {
+        if !self.transcription_ready() {
             if !self.check_selected_model() {
                 self.status = ListenerStatus::ModelRequired;
             }
@@ -1042,13 +1042,7 @@ impl LinuxDesktopHost {
             .listener
             .take_if(|listener| listener.worker.is_finished())
         {
-            match listener.finish() {
-                Ok(()) => self.status = ListenerStatus::Disabled,
-                Err(error) => {
-                    self.status = ListenerStatus::CouldNotEnable;
-                    self.error = Some(error);
-                }
-            }
+            self.finish_stopped_listener(listener);
         }
 
         // A check canceled while waiting (a switch or an explicit cancel)
@@ -1150,14 +1144,15 @@ impl LinuxDesktopHost {
             self.supersede_automatic();
         }
         let was_valid = self.settings_valid;
+        let was_remote = crate::app_settings::remote_transcription_enabled(&self.settings);
         self.settings = settings;
         self.settings_valid = true;
-        self.apply_output_settings();
-        if let Some(listener) = &self.listener {
-            listener.update(ListenerUpdate::Settings(Box::new(self.settings.clone())));
-        } else if self.listen_when_ready && !was_valid {
-            self.start();
+        if !was_remote && crate::app_settings::remote_transcription_enabled(&self.settings) {
+            self.cancel_transcription_preparation();
+            self.prepared_transcriber = None;
         }
+        self.apply_output_settings();
+        self.reconcile_adopted_listener(was_valid, was_remote);
     }
 
     fn capturing_hotkey(&self) -> bool {
@@ -1380,6 +1375,12 @@ impl LinuxDesktopHost {
                     matches!(listener.startup, ListenerStartup::Awaiting { .. })
                 }),
                 status: self.status,
+                last_failure: self
+                    .activity
+                    .last_failure
+                    .as_ref()
+                    .filter(|(at, _)| Some(*at) != self.dismissed_failure_at)
+                    .map(|(_, message)| message.clone()),
                 notice: crate::linux::paste::listener_warning(self.is_running()),
                 shortcuts: self
                     .listener
@@ -1392,17 +1393,7 @@ impl LinuxDesktopHost {
                     .is_some_and(|listener| listener.hotkey_status.configurable()),
                 ..DesktopListenerSnapshot::default()
             },
-            operation_error: self
-                .error
-                .clone()
-                .or_else(|| self.settings_error.clone())
-                .or_else(|| {
-                    self.activity
-                        .last_failure
-                        .as_ref()
-                        .filter(|(at, _)| Some(*at) != self.dismissed_failure_at)
-                        .map(|(_, message)| message.clone())
-                }),
+            operation_error: self.error.clone().or_else(|| self.settings_error.clone()),
             transcription: DesktopTranscriptionSnapshot {
                 downloaded_bytes: self
                     .transcription_preparation
@@ -2179,18 +2170,19 @@ mod tests {
         let mut host = host_for_edit(false);
         host.activity.last_failure = Some((10, "paste helper failed".into()));
         assert_eq!(
-            host.snapshot().operation_error.as_deref(),
+            host.snapshot().listener.last_failure.as_deref(),
             Some("paste helper failed")
         );
-        host.dispatch(DesktopAction::ClearError).unwrap();
         assert!(host.snapshot().operation_error.is_none());
+        host.dispatch(DesktopAction::ClearError).unwrap();
+        assert!(host.snapshot().listener.last_failure.is_none());
         host.activity.last_failure = Some((11, "paste helper failed".into()));
         assert_eq!(
-            host.snapshot().operation_error.as_deref(),
+            host.snapshot().listener.last_failure.as_deref(),
             Some("paste helper failed")
         );
         host.dispatch(DesktopAction::StartListening).unwrap();
-        assert!(host.snapshot().operation_error.is_none());
+        assert!(host.snapshot().listener.last_failure.is_none());
     }
 
     #[test]

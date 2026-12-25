@@ -52,6 +52,7 @@ pub(in crate::rune_ui) struct FolderChoice {
 pub(in crate::rune_ui) fn scene(ui: &mut Ui) {
     *ui = crate::rune_ui::mac_fixture();
     ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+    ui.settings.labs.new_settings_window = true;
     ui.pane = Pane::Capture;
 }
 
@@ -592,8 +593,15 @@ fn screenshot_shortcut_conflict_is_visible_until_the_chord_is_free() {
 }
 
 #[test]
-fn screenshot_settings_rows_toggle_from_the_label() {
+fn screenshot_settings_rows_toggle_from_the_label_without_icons() {
     let mut rt = screenshots_pane_runtime();
+    rt.update(|ui, _| {
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let (x, y) = rt.find("screenshot-auto-close/copy/label").unwrap();
     let before = rt.state.settings.screenshots.auto_close;
     rt.pointer_down(x, y);

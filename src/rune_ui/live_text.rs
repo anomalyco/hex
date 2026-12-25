@@ -3,9 +3,9 @@
 //! every OS. It shows while a recording has text and hides when the
 //! recording ends ([`crate::dictation::live_text`]); `rune_hud` says where the HUD is,
 //! so the plate sits just past it, on the HUD's screen. A failed dictation
-//! reuses the same plate for one line saying why, for a few seconds or until
-//! the next capture, and a long dictation's first cancel press for the line
-//! asking for a second press.
+//! reuses the same plate for a wrapped message saying why, for a few seconds
+//! or until the next capture, and a long dictation's first cancel press for
+//! the line asking for a second press.
 //!
 //! The overlay is prewarmed: macOS keeps it drawn while hidden and refreshes
 //! it before a reveal, so it never reappears with the last dictation's
@@ -28,10 +28,27 @@ use crate::transcription::engine::Partial;
 pub(crate) const SIZE: (f32, f32) = (560.0, 44.0);
 /// The plate's height inside the overlay.
 const PLATE_H: f32 = 32.0;
-/// The overlay's room around the plate, across its height.
-const PAD: f32 = (SIZE.1 - PLATE_H) / 2.0;
-/// How long a failure notice stays beside the HUD.
+/// How long a single-line failure notice stays beside the HUD.
 const FAILURE_VISIBLE: Duration = Duration::from_secs(6);
+/// The longest a multi-line failure notice stays beside the HUD.
+const FAILURE_MAX_VISIBLE: Duration = Duration::from_secs(12);
+/// Each wrapped failure line after the first adds this much reading time.
+const FAILURE_LINE_TIME: Duration = Duration::from_millis(1_500);
+/// Failure notices wrap to at most this many lines, never filling the screen.
+const FAILURE_MAX_LINES: usize = 6;
+/// The tallest the failure overlay may grow, with a little slack for line height.
+const FAILURE_MAX_HEIGHT: f32 = 168.0;
+/// The room around the plate's content vertically, as the plate hugs it.
+const PLATE_PAD_Y: f32 = 8.0;
+/// The overlay's room around the plate, across its height. Live words keep
+/// the original 44 pt window with a 32 pt plate centered inside it.
+const PAD: f32 = (SIZE.1 - PLATE_H) / 2.0;
+/// The horizontal inset between the overlay edge and the plate.
+const ROOT_PAD_X: f32 = 4.0;
+/// The plate's horizontal inset.
+const PLATE_PAD_X: f32 = 14.0;
+/// The width available to wrapped failure text inside the plate.
+const FAILURE_TEXT_W: f32 = SIZE.0 - 2.0 * ROOT_PAD_X - 2.0 * PLATE_PAD_X;
 
 #[derive(Default)]
 pub(crate) struct Plate {
@@ -125,9 +142,40 @@ pub(crate) enum Spot {
     Global { x: f32, y: f32, below: bool },
 }
 
+/// A failure message's wrapped line count, text height, and overlay height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FailureLayout {
+    lines: usize,
+    text_height: f32,
+    window_height: f32,
+}
+
+fn failure_layout(message: &str) -> FailureLayout {
+    let style = rune_theme_opencode::kit(false).ty.ui;
+    let line_height = style.line_px();
+    let (_, measured) = rune::text::measure(message, &[], style, Some(FAILURE_TEXT_W));
+    let text_height = measured
+        .min(line_height * FAILURE_MAX_LINES as f32)
+        .max(line_height);
+    let lines = ((text_height / line_height).ceil() as usize).clamp(1, FAILURE_MAX_LINES);
+    let plate_height = (text_height + 2.0 * PLATE_PAD_Y).max(PLATE_H);
+    FailureLayout {
+        lines,
+        text_height,
+        window_height: (plate_height + 2.0 * PAD).min(FAILURE_MAX_HEIGHT),
+    }
+}
+
+/// A failure notice's reading time grows with its wrapped lines, from six to
+/// twelve seconds.
+fn failure_visible(lines: usize) -> Duration {
+    let extra = FAILURE_LINE_TIME * lines.saturating_sub(1).min(u32::MAX as usize) as u32;
+    (FAILURE_VISIBLE + extra).min(FAILURE_MAX_VISIBLE)
+}
+
 impl Spot {
-    /// The overlay's placement for the plate to start at this spot.
-    fn placement(self) -> OverlayPlacement {
+    /// The overlay's placement for a plate of `height` to start at this spot.
+    fn placement(self, height: f32) -> OverlayPlacement {
         match self {
             Self::Edge(edge, margin) => OverlayPlacement::Edge {
                 edge,
@@ -137,15 +185,15 @@ impl Spot {
             },
             Self::Global { x, y, below } => OverlayPlacement::Rect {
                 x: x - SIZE.0 / 2.0,
-                y: if below { y - PAD } else { y - SIZE.1 + PAD },
+                y: if below { y - PAD } else { y - height + PAD },
                 width: SIZE.0,
-                height: SIZE.1,
+                height,
             },
         }
     }
 
-    /// Places `overlay` for the plate to start at this spot.
-    fn apply(self, overlay: &OverlayHandle<Plate>) {
+    /// Places `overlay` for a plate of `height` to start at this spot.
+    fn apply(self, overlay: &OverlayHandle<Plate>, height: f32) {
         // Off macOS the HUD is placed with `place`, which picks the display
         // again and measures from the same edge of its work area (above the
         // Windows taskbar), so the plate is placed the same way and never
@@ -155,7 +203,7 @@ impl Spot {
             overlay.place(edge, margin - PAD);
             return;
         }
-        overlay.set_placement(Some(self.placement()));
+        overlay.set_placement(Some(self.placement(height)));
     }
 }
 
@@ -205,6 +253,9 @@ pub(crate) type Place = fn() -> Spot;
 /// the last dictation's words (#1075).
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
     let spec = OverlaySpec::new("Hex live text", SIZE, view)
+        // Live words stay 560 x 44; failure plates grow to fit wrapped text.
+        .fit_content_height()
+        .max_size((SIZE.0, FAILURE_MAX_HEIGHT))
         // Placed for real each time it appears.
         .edge(ScreenEdge::Top)
         .margin(0.0)
@@ -257,7 +308,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
             if plate.failure.is_none() && !plate.shown {
                 // Placed and shown after the new words, so it appears
                 // where it belongs with them already drawn.
-                place().apply(&handle);
+                place().apply(&handle, SIZE.1);
                 handle.show();
                 plate.mark_shown(true);
             }
@@ -265,21 +316,27 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
     });
 }
 
-/// Shows `message` as a one-line notice beside the HUD for
-/// [`FAILURE_VISIBLE`], replacing any live words until it leaves or a new
+/// Shows `message` as a wrapped notice beside the HUD for a reading time
+/// based on its line count, replacing any live words until it leaves or a new
 /// capture starts.
 pub(crate) fn show_failure(message: &str) {
     let message = crate::desktop::activity::failure_explanation(message);
-    show_for(&message, FAILURE_VISIBLE);
+    let layout = failure_layout(&message);
+    show_for(
+        &message,
+        failure_visible(layout.lines),
+        layout.window_height,
+    );
 }
 
 /// Shows `message` on the same plate for `visible`, so a first cancel press
 /// says the next one discards the dictation.
 pub(crate) fn show_notice(message: String, visible: Duration) {
-    show_for(&message, visible);
+    let height = failure_layout(&message).window_height;
+    show_for(&message, visible, height);
 }
 
-fn show_for(message: &str, visible: Duration) {
+fn show_for(message: &str, visible: Duration, height: f32) {
     let (Some(overlay), Some(place)) = (LIVE.get(), PLACE.get().copied()) else {
         return;
     };
@@ -290,8 +347,8 @@ fn show_for(message: &str, visible: Duration) {
     overlay.update(move |plate, tx| {
         plate.show_failure(message);
         tx.instant();
+        place().apply(&handle, height);
         if !plate.shown {
-            place().apply(&handle);
             handle.show();
             plate.mark_shown(true);
         }
@@ -325,6 +382,11 @@ fn dismiss_notice() {
         }
         if plate.take_failure() {
             tx.instant();
+            if plate.shown
+                && let Some(place) = PLACE.get().copied()
+            {
+                place().apply(&handle, SIZE.1);
+            }
         }
         if plate.should_hide() && plate.shown {
             handle.fade_out(FADE);
@@ -382,6 +444,11 @@ fn hide_expired(deadline: Instant) {
         }
         if plate.take_failure() {
             tx.instant();
+            if plate.shown
+                && let Some(place) = PLACE.get().copied()
+            {
+                place().apply(&handle, SIZE.1);
+            }
         }
         if plate.should_hide() && plate.shown {
             handle.fade_out(FADE);
@@ -424,8 +491,8 @@ fn plate(p: &Paint, line: El) -> El {
     row()
         .key("plate")
         .h(PLATE_H)
-        .max_w(SIZE.0 - 8.0)
-        .px(14.0)
+        .max_w(SIZE.0 - 2.0 * ROOT_PAD_X)
+        .px(PLATE_PAD_X)
         .center_y()
         .radius(PLATE_H / 2.0)
         .fill(c.bg_base)
@@ -433,22 +500,41 @@ fn plate(p: &Paint, line: El) -> El {
         .child(line)
 }
 
+fn failure_plate(p: &Paint, message: &str) -> El {
+    let c = &p.k.c;
+    row()
+        .key("plate")
+        .min_h(PLATE_H)
+        .max_w(SIZE.0 - 2.0 * ROOT_PAD_X)
+        .px(PLATE_PAD_X)
+        .py(PLATE_PAD_Y)
+        .center_y()
+        .radius(PLATE_H / 2.0)
+        .fill(c.bg_base)
+        .border(p.hair, c.border_base)
+        .child(
+            text(message.to_owned())
+                .key("failure")
+                .max_w(FAILURE_TEXT_W)
+                .min_w(0.0)
+                .wrap()
+                .max_lines(FAILURE_MAX_LINES)
+                .font(p.k.ty.ui)
+                .color(p.danger()),
+        )
+}
+
 fn view(plate_state: &Plate, cx: &mut Cx<Plate>) -> El {
     let p = Paint::new(cx.system_dark(), cx.env().scale);
     let root = row()
         .key("live-text")
         .w_full()
-        .h_full()
+        .py(PAD)
         .center()
-        .px(4.0)
+        .px(ROOT_PAD_X)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if let Some(failure) = &plate_state.failure {
-        let line = text(failure.clone())
-            .key("failure")
-            .truncate()
-            .font(p.k.ty.ui)
-            .color(p.danger());
-        return root.child(plate(&p, line));
+        return root.child(failure_plate(&p, failure));
     }
     if plate_state.stable.trim().is_empty() && plate_state.tentative.trim().is_empty() {
         return root;
@@ -560,10 +646,13 @@ mod tests {
     }
 
     fn runtime_plate(plate: Plate, dark: bool) -> Runtime<Plate> {
+        let size = plate.failure.as_deref().map_or(SIZE, |message| {
+            (SIZE.0, failure_layout(message).window_height)
+        });
         let mut rt = crate::rune_ui::offscreen::runtime(
             plate,
             view,
-            SIZE,
+            size,
             rune::Env {
                 system_dark: dark,
                 scale: 2.0,
@@ -631,7 +720,7 @@ mod tests {
     #[test]
     fn a_spot_places_the_plate_just_past_the_hud() {
         assert_eq!(
-            Spot::Edge(ScreenEdge::Bottom, 50.0).placement(),
+            Spot::Edge(ScreenEdge::Bottom, 50.0).placement(SIZE.1),
             OverlayPlacement::Edge {
                 edge: ScreenEdge::Bottom,
                 margin: 50.0 - PAD,
@@ -639,22 +728,50 @@ mod tests {
                 inset: 0.0,
             }
         );
-        let rect = |below| match (Spot::Global {
+        let rect = |below, height| match (Spot::Global {
             x: 700.0,
             y: 100.0,
             below,
         })
-        .placement()
+        .placement(height)
         {
             OverlayPlacement::Rect { x, y, width, .. } => (x, y, width),
             other => panic!("{other:?}"),
         };
         // Centred on the HUD; the plate's top edge at the spot when hanging
         // below it, its bottom edge at the spot when rising above it.
-        assert_eq!(rect(true), (700.0 - SIZE.0 / 2.0, 100.0 - PAD, SIZE.0));
         assert_eq!(
-            rect(false),
+            rect(true, SIZE.1),
+            (700.0 - SIZE.0 / 2.0, 100.0 - PAD, SIZE.0)
+        );
+        let one_line = PLATE_H + 2.0 * PLATE_PAD_Y + 2.0 * PAD;
+        assert_eq!(
+            rect(false, one_line),
+            (700.0 - SIZE.0 / 2.0, 100.0 - one_line + PAD, SIZE.0)
+        );
+        let rect_live = |below| match (Spot::Global {
+            x: 700.0,
+            y: 100.0,
+            below,
+        })
+        .placement(SIZE.1)
+        {
+            OverlayPlacement::Rect { x, y, width, .. } => (x, y, width),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            rect_live(false),
             (700.0 - SIZE.0 / 2.0, 100.0 - PAD - PLATE_H, SIZE.0)
+        );
+        let multi = failure_layout("Remote transcription: one\ntwo\nthree\nfour\nfive\nsix");
+        assert!(multi.window_height > SIZE.1);
+        assert_eq!(
+            rect(false, multi.window_height),
+            (
+                700.0 - SIZE.0 / 2.0,
+                100.0 - multi.window_height + PAD,
+                SIZE.0
+            )
         );
     }
 
@@ -695,6 +812,65 @@ mod tests {
         assert!(rect(&rt, "failure").is_some());
         assert!(rect(&rt, "stable").is_none());
         assert!(rect(&rt, "tentative").is_none());
+    }
+
+    #[test]
+    fn a_long_failure_wraps_inside_its_plate_and_a_plate_hugs_its_lines() {
+        let message = "Remote transcription: OpenCode does not support /api/experimental/generate/transcription (HTTP 404). Update OpenCode or check the server URL, then try the dictation again. If the server is behind a proxy, make sure it forwards POST requests and allows the configured host.";
+        let layout = failure_layout(message);
+        assert!(
+            layout.lines > 1 && layout.lines <= FAILURE_MAX_LINES,
+            "{layout:?}"
+        );
+        let rt = runtime_plate(
+            Plate {
+                failure: Some(message.into()),
+                ..Plate::default()
+            },
+            false,
+        );
+        let [px, _, pw, ph] = rect(&rt, "plate").unwrap();
+        let [fx, _, fw, fh] = rect(&rt, "failure").unwrap();
+        assert!(
+            pw <= SIZE.0 - 2.0 * ROOT_PAD_X + 0.5,
+            "plate fits the overlay: {pw}"
+        );
+        assert!(
+            fx >= px && fx + fw <= px + pw + 0.5,
+            "text inside the plate: plate=({px},{pw}) failure=({fx},{fw})"
+        );
+        assert!(ph > PLATE_H, "plate hugs wrapped lines: {ph}");
+        assert!(
+            ph <= layout.window_height - 2.0 * PAD + 1.0,
+            "plate height {ph} vs window {}",
+            layout.window_height
+        );
+        let line = rune_theme_opencode::kit(false).ty.ui.line_px();
+        assert!(fh >= line * 1.9, "more than one line of text: {fh}");
+        assert!(
+            fh <= line * FAILURE_MAX_LINES as f32 + 1.0,
+            "capped at six lines: {fh}"
+        );
+        assert!((ph - layout.window_height).abs() <= 2.0 * PAD + 1.0);
+
+        let enormous = format!("{message} {message} {message} {message}");
+        let capped = runtime_plate(
+            Plate {
+                failure: Some(enormous.clone()),
+                ..Plate::default()
+            },
+            false,
+        );
+        let [_, _, _, ch] = rect(&capped, "failure").unwrap();
+        assert!(
+            ch <= line * FAILURE_MAX_LINES as f32 + 1.0,
+            "max_lines caps the text: {ch}"
+        );
+        let [_, _, _, ph] = rect(&capped, "plate").unwrap();
+        assert!(
+            ph <= FAILURE_MAX_HEIGHT,
+            "overlay never fills the screen: {ph}"
+        );
     }
 
     #[test]

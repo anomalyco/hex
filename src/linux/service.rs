@@ -388,6 +388,8 @@ pub(crate) enum Control {
     Activate(Activation),
     /// `hex window show`: opens the window at a pane.
     Show(Option<crate::control::Pane>),
+    /// The tray's Remote dictation row: opens Remote dictation settings.
+    ShowRemoteDictation,
     /// `hex window hide`.
     Hide,
     /// Replays the first run in the window, answering whether it opened.

@@ -585,7 +585,8 @@ fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
     if mode.post_processing.enabled
         || mode.transformations.iter().any(|id| builtin(id).is_none())
         || !mode.vocabulary.is_empty()
-        || ui.settings.clean_up_what_i_say
+        || (ui.settings.clean_up_what_i_say
+            && !crate::app_settings::remote_transcription_enabled(&ui.settings))
     {
         preview = preview.child(
             text(tr(

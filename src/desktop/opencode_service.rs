@@ -43,6 +43,8 @@ pub(crate) struct Service {
     password: Option<String>,
     /// Set when the registration lives in WSL's filesystem (Windows).
     wsl: Option<WslHome>,
+    /// The running server's reported version, when confirmed.
+    version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -288,13 +290,14 @@ fn confirm(
     cancelled: &AtomicBool,
     wsl: Option<&WslHome>,
 ) -> Result<Service, Missing> {
-    let service = Service {
+    let mut service = Service {
         address: loopback_address(&registration.url).ok_or(Missing::NotRunning)?,
         password: registration
             .password
             .clone()
             .filter(|password| !password.is_empty()),
         wsl: wsl.cloned(),
+        version: None,
     };
     #[derive(Deserialize)]
     struct Info {
@@ -315,13 +318,16 @@ fn confirm(
         return Err(Missing::NotRunning);
     }
     let info: Info = serde_json::from_slice(&response.body).map_err(|_| Missing::NotRunning)?;
-    (info.pid == registration.pid
-        && registration
+    if info.pid != registration.pid
+        || registration
             .version
             .as_ref()
-            .is_none_or(|version| *version == info.version))
-    .then_some(service)
-    .ok_or(Missing::NotRunning)
+            .is_some_and(|version| *version != info.version)
+    {
+        return Err(Missing::NotRunning);
+    }
+    service.version = Some(info.version);
+    Ok(service)
 }
 
 /// A registered `http://` URL's loopback socket; an unspecified address
@@ -373,6 +379,15 @@ impl Service {
         }
     }
 
+    /// The version the confirmed service reported on `/api/info`.
+    pub(crate) fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub(crate) fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     /// One request. `directory` scopes it to an OpenCode workspace (created
     /// when first used). HTTP error statuses return normally; transport
     /// failures, cancellation and the deadline are errors. A scoped request
@@ -385,6 +400,31 @@ impl Service {
         body: Option<&[u8]>,
         directory: Option<&Path>,
         deadline: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Response> {
+        self.request_scoped(method, path, body, directory, Some(deadline), cancelled)
+    }
+
+    /// One request with no overall deadline. Connecting still uses
+    /// [`CONNECT_DEADLINE`] and cancellation is checked while waiting.
+    pub(crate) fn request_unbounded(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        directory: Option<&Path>,
+        cancelled: &AtomicBool,
+    ) -> Result<Response> {
+        self.request_scoped(method, path, body, directory, None, cancelled)
+    }
+
+    fn request_scoped(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        directory: Option<&Path>,
+        deadline: Option<Duration>,
         cancelled: &AtomicBool,
     ) -> Result<Response> {
         let scoped = directory.is_some();
@@ -407,16 +447,19 @@ impl Service {
         path: &str,
         body: Option<&[u8]>,
         directory: Option<&Path>,
-        deadline: Duration,
+        deadline: Option<Duration>,
         cancelled: &AtomicBool,
     ) -> Result<Response> {
         let started = Instant::now();
-        let remaining = || deadline.saturating_sub(started.elapsed());
-        let check = |remaining: Duration| -> Result<()> {
+        let remaining = || deadline.map(|deadline| deadline.saturating_sub(started.elapsed()));
+        let check = |remaining: Option<Duration>| -> Result<()> {
             if cancelled.load(Ordering::Acquire) {
                 return Err(eyre!("OpenCode {path} was cancelled"));
             }
-            if remaining.is_zero() {
+            if let Some(remaining) = remaining
+                && remaining.is_zero()
+                && let Some(deadline) = deadline
+            {
                 return Err(eyre!(
                     "OpenCode {path} exceeded {} seconds",
                     deadline.as_secs()
@@ -453,9 +496,10 @@ impl Service {
             head.push_str("Content-Length: 0\r\n");
         }
         head.push_str("\r\n");
-        let mut stream =
-            TcpStream::connect_timeout(&self.address, remaining().min(CONNECT_DEADLINE))
-                .map_err(|_| eyre!(NOT_RUNNING))?;
+        let connect_timeout =
+            remaining().map_or(CONNECT_DEADLINE, |left| left.min(CONNECT_DEADLINE));
+        let mut stream = TcpStream::connect_timeout(&self.address, connect_timeout)
+            .map_err(|_| eyre!(NOT_RUNNING))?;
         // Non-blocking, so a service that stops reading or answering can't hold
         // the request past cancellation or the deadline. Returning drops the
         // stream, which closes the socket and discards anything unsent.
@@ -468,7 +512,8 @@ impl Service {
                 check(left)?;
                 match op(&mut stream) {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        if wait(&stream, interest, left.min(WAIT_SLICE))
+                        let slice = left.map_or(WAIT_SLICE, |left| left.min(WAIT_SLICE));
+                        if wait(&stream, interest, slice)
                             .wrap_err_with(|| format!("could not reach OpenCode {path}"))?
                         {
                             return Ok(Err(io::Error::new(
@@ -801,6 +846,7 @@ pub(crate) mod tests {
             address: loopback_address(url).unwrap(),
             password: Some("fixture-password".into()),
             wsl: None,
+            version: Some("2.0.0".into()),
         }
     }
 

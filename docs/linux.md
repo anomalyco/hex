@@ -146,7 +146,10 @@ hex settings set sound_effects off   # every control command (docs/cli.md)
 journalctl --user -u hex.service # diagnostics of the supervised process
 ```
 
-`hex app` is the same as `hex`, `hex start` runs `hex app --hidden` in the
+When Labs › Remote dictation is on, `hex status` adds `Local model`,
+`Remote model`, and `Use remote` lines alongside the existing listener and
+meeting fields ([docs/cli.md](cli.md)). `hex app` is the same as `hex`,
+`hex start` runs `hex app --hidden` in the
 background and waits until Hex answers, and `hex stop` is the same as
 `hex quit`; older desktop and autostart entries keep working after an update
 replaces only the executable. `hex quit` and `hex restart` refuse while a
@@ -411,7 +414,8 @@ unmanaged development Hex instead; without one it forwards to the installed Hex.
 ## Dictate
 
 Hold **Alt-Space**, speak, then release. Double-tap the shortcut to keep
-recording, and press the same chord again to finish. **Shortcut mode** picks how the shortcut
+recording (a first press held 300 ms or longer is a hold, never the first
+tap), and press the same chord again to finish. **Shortcut mode** picks how the shortcut
 triggers: **Hold or double-tap** (the default), **Hold**, **Tap** (starts and
 stops with single presses), or **Double-tap** (waits for two complete taps,
 and needs a shortcut with a key).
@@ -437,6 +441,19 @@ only with accessibility turned on: launch them with
 `~/.config/chrome-flags.conf`), or run a screen reader. Without it, the
 application rule applies. Completed dictations are kept in History.
 
+Meetings reads a browser call's page the same way, from every window of the
+browser holding the microphone (found by process, since GNOME and KDE name no
+focused window and a call often runs behind another app). A call on a known
+site (Google Meet, Teams, Zoom on the web…) is then named after it and follows
+its own choice or the default, Always record included. When the pages can't be
+read (Chrome without `--force-renderer-accessibility`), a window title can
+still name a Google Meet call ("Meet - abc-defg-hij"; Chrome's English notes
+such as "Microphone recording" are left out). Other calls in such a browser
+are offered as a "Browser call" after 20 s, as before. A Flatpak or Snap
+browser's windows may not be found, since its accessibility connection can
+belong to its sandbox's proxy rather than the browser; its calls are offered
+the same way.
+
 **Turn off the mic when not dictating** (General) releases the microphone between dictations; it then opens
 on the shortcut press without pre-roll. **While dictating** can mute the default
 output through `wpctl` (PipeWire) or `pactl` (PulseAudio), or pause playing
@@ -451,6 +468,9 @@ A microphone saved earlier under an ALSA name stays chosen and opens as before.
 While a picked microphone won't open (or Hex's stream can't be moved to it),
 System default records and Hex keeps trying the picked one every few seconds,
 warning once rather than on every try.
+The same holds when no microphone is there at all: System default is retried
+every few seconds, and the formats it refuses are warned about once, then
+logged at debug while each try fails the same way.
 This needs ALSA's default device to go through the sound server
 (`pipewire-alsa`, or PulseAudio's ALSA plugin). Without it, ALSA's default is a
 sound card (the first one, unless ALSA's configuration names another), so
@@ -655,13 +675,14 @@ find accelerator for accel id`, GNOME's shortcut daemon is holding a stale
 key. Restart it with `pkill gsd-media-keys; systemctl --user start
 org.gnome.SettingsDaemon.MediaKeys.target`.
 
-`hex dictation stop --print` stops the same way, then waits up to 60 s and
-writes the transcript to stdout instead of pasting it, after the same
-processing a paste gets. Only that command waits; the listener stops
-recording at once, so a following `start` isn't blocked. No speech exits 4
-and prints nothing; a failure, cancel, or timeout prints nothing, exits 1,
-and never pastes. History keeps the text as Printed, and Paste Last skips it.
-See `docs/cli.md`.
+`hex dictation stop --print` stops the same way, then waits for the
+transcript and writes it to stdout instead of pasting it, after the same
+processing a paste gets. Hex sets no fixed deadline for that wait, so a
+remote request may take as long as the provider needs. Only that command
+waits; the listener stops recording at once, so a following `start` isn't
+blocked. No speech exits 4 and prints nothing; a failure or cancel prints
+nothing, exits 1, and never pastes. History keeps the text as Printed, and
+Paste Last skips it. See `docs/cli.md`.
 
 The commands are safe to bind anywhere, including X11 beside the grabs. They
 talk to the running Hex and never start it: without one, or while Hex is
@@ -793,7 +814,7 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   below, and the opt-in Annotate overlays below. Transcript text travels on stdin, not command-line
   arguments.
 - Labs › Read text from screen (`hex labs on local-ocr`, off by default) is
-  the one opt-in exception: it captures only the focused window in memory as a
+  an opt-in exception: it captures only the focused window in memory as a
   bounded JPEG (long edge 1280, no upscale, no temporary file or clipboard)
   and runs local PP-OCRv6 OCR on this device without a picker, portal, or
   full-screen fallback. X11 uses `_NET_ACTIVE_WINDOW` and `XGetImage`; Sway
@@ -804,8 +825,65 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   older Sway, and unknown desktops return Unsupported. When the selected local
   model reads prompts, the OCR text joins the 500-character prompt budget with
   saved Vocabulary terms; it is recorded as `ocr_prompt` on the History entry
-  and never logged. OCR failures fail open without blocking dictation. The
+  and never logged. OCR is strictly local-only: its text is never attached to
+  remote dictation requests, which carry only canonical hotwords and optional
+  Screenshot context. OCR failures fail open without blocking dictation. The
   pinned OCR weights download on first use.
+- The Remote dictation dialog (from General's Remote dictation row) has a separate, default-off **Screenshot**
+  opt-in for one dictation, applied only when the selected remote model accepts
+  images (otherwise the request is audio-only). It captures only the focused window into
+  memory as a JPEG of at most 2 MiB, with a 1280-pixel long edge and the
+  attachment's two-second finish cap; no temporary file or clipboard entry
+  is produced, and no output/full-screen frame is captured. The user-approved
+  backend matrix is deliberately narrower than "Wayland": X11 uses
+  `_NET_ACTIVE_WINDOW` plus `XGetImage`; Sway 1.12+, river, wayfire, and labwc
+  use only their foreign-toplevel and image-copy protocols; KDE uses KWin's
+  `org.kde.KWin.ScreenShot2` active-window method.
+  Sway versions before 1.12 and compositors without those protocols return
+  Unsupported. GNOME on Wayland, Hyprland, niri, and unknown Wayland
+  desktops return Unsupported; GNOME's private Shell method is restricted to
+  trusted core components and can write a file or the clipboard, while the
+  generic portal has no non-interactive active-window target. None of these
+  paths opens a picker or falls back to a portal or a whole display. Any Empty,
+  Unsupported, PermissionDenied, TimedOut, or Failed result stops the remote
+  request instead of sending audio without the requested image. X11's and
+  Sway's backend budgets are 1.2 seconds and KDE's is 1.5 seconds, each below
+  the shared cap. Full Annotate captures use the remote backend only when
+  `remote_transcription.use_for.annotate` is on (and `DisableAnnotate` is
+  not set); when the selected model does not accept images they send
+  audio-only to the remote model, with no error and no silent local fallback.
+- Hotkey Remote Dictation always includes canonical Vocabulary terms pinned
+  at capture start from the active mode and shared Vocabulary; there is no
+  **Hotwords** switch. Linux has no Words on screen reader, so no screen terms
+  join. Local speech and Remote Dictation coexist: the language row and local
+  Speech model stay visible, and choosing a local model does not turn
+  `remote_transcription.use_for.dictation` off. Remote dictation skips Silero
+  VAD (keeping the pure-math LevelGate) and CleanupTagger; switching dictation
+  to remote parks the local engine to free VRAM and cancels in-flight local
+  preparation, while Meetings and `/streams` lazily reload it. Turning Labs ›
+  Remote dictation off returns all routing to local while preserving saved
+  remote settings. It does not change programmatic `/dictations` audio-only
+  hotwords.
+- KDE Plasma 6.7 authorizes that KWin method only for desktop entries that
+  declare `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`.
+  Packaged launchers and the direct installer's
+  `~/.local/share/applications/anomaly.hex.desktop` carry that declaration;
+  Hex's launcher repair preserves it too. Plasma 6.8 no longer requires the
+  declaration but remains compatible with it. The autostart entry does not
+  need it.
+
+  Automated coverage uses synthetic frames, pure dispatch/error-mapping tests,
+  and headless UI scenes. In one physical Sway live session, Remote Dictation
+  Screenshot captured an XWayland window's BGR888 shm frame and reached OpenCode
+  Console with HTTP 200, covering the packed 24-bit BGR888 decode path. The X11,
+  Sway, and KWin capture backends themselves predate Remote Dictation (from local
+  OCR); signed-in Remote Screenshot has not been re-verified end-to-end on KWin or
+  X11 on this branch, and macOS and Windows Remote Screenshot remain live-unverified
+  on this branch (see [windows.md](windows.md) for the earlier WGC-only Windows
+  frame check and its limits). Limits: KWin 6.8, other wlroots compositors,
+  HiDPI and multi-output, and GNOME on Wayland (Unsupported). Two windows with
+  the same `(app_id, title)` still fail closed without a request; GNOME Wayland
+  returns Unsupported without a request or portal prompt.
 - The overlay uses layer-shell. Without it (GNOME), only the HUD opens on
   XWayland as an override-redirect, click-through window that never takes
   focus. The meeting capsules take clicks, so there a call offer opens the

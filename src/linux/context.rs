@@ -105,6 +105,32 @@ fn window_capture_backend(
     WindowCaptureBackend::Unsupported
 }
 
+/// Whether silent focused-window screenshots can run on this Linux desktop.
+/// Wlroots needs every global `sway::capture` binds up front (including
+/// `zwlr_foreign_toplevel_manager_v1` for focused-window correlation); Sway
+/// 1.11 and compositors missing any of them stay hidden.
+pub(crate) fn automatic_window_screenshot_supported() -> bool {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let backend = window_capture_backend(crate::linux::session::LinuxSession::detect(), &desktops);
+    let wlroots_globals = backend == WindowCaptureBackend::Wlroots
+        && crate::linux::paste::wayland_offers_all(&[
+            "ext_foreign_toplevel_list_v1",
+            "zwlr_foreign_toplevel_manager_v1",
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_image_copy_capture_manager_v1",
+            "wl_shm",
+        ]);
+    backend_is_supported(backend, wlroots_globals)
+}
+
+fn backend_is_supported(backend: WindowCaptureBackend, wlroots_globals: bool) -> bool {
+    match backend {
+        WindowCaptureBackend::X11 | WindowCaptureBackend::Kde => true,
+        WindowCaptureBackend::Wlroots => wlroots_globals,
+        WindowCaptureBackend::Gnome | WindowCaptureBackend::Unsupported => false,
+    }
+}
+
 fn map_x11_error(
     error: crate::linux::window_capture::x11::CaptureError,
 ) -> ContextPart<ImageAttachment> {
@@ -198,9 +224,7 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
                 .map(|_| receiver)
         })
         .flatten();
-    let application = desktop_name
-        .or_else(|| window.pid.and_then(process_name))
-        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+    let application = desktop_name.or_else(|| fallback_application(&window));
     PendingContext {
         snapshot: ContextSnapshot {
             application,
@@ -211,6 +235,38 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
         read_page,
         needs_process,
     }
+}
+
+/// The focused application for choosing a capture's active mode vocabulary
+/// at the shortcut press, without an Accessibility page read or any Words on
+/// screen reader. Linux has no Words on screen support, so screen terms stay
+/// empty.
+pub(crate) fn hotword_context() -> ContextSnapshot {
+    let window = if crate::linux::session::LinuxSession::detect().is_wayland() {
+        wayland_focused_window()
+    } else {
+        x11_focused_window()
+    };
+    let Some(window) = window else {
+        return ContextSnapshot::default();
+    };
+    let desktop_name = window
+        .app_id
+        .as_deref()
+        .and_then(crate::application_catalog::desktop_application_name);
+    let application = desktop_name.or_else(|| fallback_application(&window));
+    ContextSnapshot {
+        application,
+        window_title: window.title,
+        ..Default::default()
+    }
+}
+
+fn fallback_application(window: &FocusedWindow) -> Option<String> {
+    window
+        .pid
+        .and_then(process_name)
+        .or_else(|| window.app_id.as_deref().map(str::to_lowercase))
 }
 
 fn x11_focused_window() -> Option<FocusedWindow> {

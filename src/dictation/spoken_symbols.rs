@@ -9,13 +9,17 @@
 //! a word; "arroba" works in every language. Italian words ("virgola",
 //! "punto e virgola", "due punti", …; #4059) work in Italian and "auto"
 //! dictations only, and Russian words ("запятая", "точка с запятой",
-//! "двоеточие", …; #4190) in Russian and "auto" dictations only. Matching
-//! ignores case and
-//! accents and needs word boundaries, so "commas" or "hashtags"
+//! "двоеточие", …; #4190) in Russian and "auto" dictations only, and French
+//! words ("virgule", "point-virgule", "deux points", "arobase", …; #4408)
+//! in French and "auto" dictations only, unless they name the mark ("une
+//! virgule", "deux points de vue"). Matching ignores case and accents and
+//! needs word boundaries, so "commas" or "hashtags"
 //! stay as they are. The commas, periods, and spaces a model puts around a
 //! spoken symbol go with it.
 
-use super::spoken_formatting::{fold, reads};
+use super::spoken_formatting::{
+    FRENCH_DETERMINERS, names_something, reads, word_after, word_before, words_at,
+};
 
 /// Which neighbour a symbol attaches to.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -76,12 +80,56 @@ const RUSSIAN: &[(&[&str], char, Join)] = &[
     (&["двоеточие"], ':', Join::Previous),
 ];
 
+/// The French words, read only in French and "auto" dictations, and not
+/// after a determiner ("une virgule", "le tiret").
+const FRENCH: &[(&[&str], char, Join)] = &[
+    (&["point", "d'interrogation"], '?', Join::Previous),
+    (&["point", "d'exclamation"], '!', Join::Previous),
+    (&["point-virgule"], ';', Join::Previous),
+    (&["point", "virgule"], ';', Join::Previous),
+    (&["virgule"], ',', Join::Previous),
+    (&["deux-points"], ':', Join::Previous),
+    (&["deux", "points"], ':', Join::Previous),
+    (&["tiret", "du", "bas"], '_', Join::Both),
+    (&["tiret", "bas"], '_', Join::Both),
+    (&["tiret"], '-', Join::Both),
+    (&["arobase"], '@', Join::Next),
+];
+
+/// Words before "deux points" that make it a score or a count: "les deux
+/// points", "gagné de deux points", "à deux points", "j'ai marqué deux
+/// points", "j'ai deux points", "voici deux points".
+const FRENCH_COUNTED: &[&str] = &[
+    "de", "d", "en", "a", "par", "sur", "et", "ou", "mes", "tes", "ses", "nos", "vos", "marque",
+    "gagne", "perdu", "ai", "as", "avons", "avez", "ont", "voici", "voila", "reste", "restent",
+    "manque", "manquent",
+];
+
+/// Words after "deux points" that make it a count: "deux points à aborder",
+/// "deux points en match", "deux points pour gagner", "deux points
+/// importants".
+const FRENCH_COUNT_FOLLOWERS: &[&str] = &[
+    "a",
+    "en",
+    "pour",
+    "importants",
+    "essentiels",
+    "principaux",
+    "communs",
+    "cles",
+    "forts",
+    "faibles",
+    "positifs",
+    "negatifs",
+];
+
 /// Which language-specific word lists a dictation reads.
 #[derive(Clone, Copy)]
 struct Languages {
     spanish: bool,
     italian: bool,
     russian: bool,
+    french: bool,
 }
 
 /// `transcript`, dictated in `language`, with its spoken symbols applied.
@@ -90,6 +138,7 @@ pub fn apply(transcript: &str, language: &str) -> String {
         spanish: reads(language, "es"),
         italian: reads(language, "it"),
         russian: reads(language, "ru"),
+        french: reads(language, "fr"),
     };
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
@@ -113,36 +162,38 @@ fn symbol_at(chars: &[char], start: usize, languages: Languages) -> Option<(char
     let spanish = if languages.spanish { SPANISH } else { &[] };
     let italian = if languages.italian { ITALIAN } else { &[] };
     let russian = if languages.russian { RUSSIAN } else { &[] };
-    SYMBOLS
+    let found = SYMBOLS
         .iter()
         .chain(spanish)
         .chain(italian)
         .chain(russian)
         .find_map(|(words, symbol, join)| {
-            let mut position = start;
-            for (number, word) in words.iter().enumerate() {
-                if number > 0 {
-                    let spaces = chars[position..]
-                        .iter()
-                        .take_while(|c| c.is_whitespace())
-                        .count();
-                    if spaces == 0 {
-                        return None;
-                    }
-                    position += spaces;
-                }
-                for expected in word.chars() {
-                    match chars.get(position) {
-                        Some(&c) if fold(c) == expected => position += 1,
-                        _ => return None,
-                    }
-                }
-            }
-            let word_end = chars
-                .get(position)
-                .is_none_or(|next| !next.is_alphanumeric());
-            word_end.then_some((*symbol, *join, position))
-        })
+            words_at(chars, start, words).map(|end| (*symbol, *join, end))
+        });
+    if found.is_some() || !languages.french {
+        return found;
+    }
+    // "virgule" inside "le point-virgule" is part of that word.
+    if start > 0 && chars[start - 1] == '-' {
+        return None;
+    }
+    let before = word_before(chars, start);
+    if FRENCH_DETERMINERS.contains(&before.as_str()) {
+        return None;
+    }
+    FRENCH.iter().find_map(|(words, symbol, join)| {
+        let end = words_at(chars, start, words)?;
+        // "virgule" after "point" is the rest of a "point virgule" that a
+        // determiner kept as words: "il manque un point virgule".
+        if words == &["virgule"] && before == "point" {
+            return None;
+        }
+        let counted = words.starts_with(&["deux"])
+            && (FRENCH_COUNTED.contains(&before.as_str())
+                || names_something(chars, end)
+                || FRENCH_COUNT_FOLLOWERS.contains(&word_after(chars, end).as_str()));
+        (!counted).then_some((*symbol, *join, end))
+    })
 }
 
 fn is_space(c: char) -> bool {
@@ -346,6 +397,51 @@ mod tests {
         }
         for language in ["en", "uk", "it"] {
             assert_eq!(apply_in("раз запятая два", language), "раз запятая два");
+        }
+    }
+
+    #[test]
+    fn french_words_are_read_only_in_french_and_auto_dictations() {
+        for language in ["fr", "fr-FR", "auto", ""] {
+            let apply = |text| apply_in(text, language);
+            assert_eq!(apply("bonjour virgule ça va"), "bonjour, ça va");
+            assert_eq!(apply("Bonjour, Virgule, ça va."), "Bonjour, ça va.");
+            assert_eq!(apply("oui point-virgule non"), "oui; non");
+            assert_eq!(apply("oui point virgule non"), "oui; non");
+            assert_eq!(apply("la liste deux points pommes"), "la liste: pommes");
+            assert_eq!(apply("Tu viens. Point d’interrogation."), "Tu viens?");
+            assert_eq!(apply("c'est fini point d'exclamation"), "c'est fini!");
+            assert_eq!(
+                apply("écris-moi à jean arobase maison"),
+                "écris-moi à jean @maison"
+            );
+            assert_eq!(apply("bien tiret connu"), "bien-connu");
+            assert_eq!(apply("nom tiret du bas client"), "nom_client");
+            assert_eq!(apply("nom tiret bas client"), "nom_client");
+            assert_eq!(apply("bonjour comma merci"), "bonjour, merci");
+            for text in [
+                "deux points de vue",
+                "il a gagné de deux points",
+                "nous avons deux points à aborder",
+                "j'ai marqué deux points en match",
+                "il reste deux points pour gagner",
+                "elle a perdu deux points",
+                "il manque un point virgule ici",
+                "le point virgule est rare",
+                "Voici deux points importants",
+                "j'ai deux points",
+                "les deux points sont clairs",
+                "il manque une virgule",
+                "le point-virgule est rare",
+                "un point d'interrogation",
+                "mets un tiret ici",
+                "les virgules",
+            ] {
+                assert_eq!(apply(text), text, "{language}: {text}");
+            }
+        }
+        for language in ["en", "es", "it"] {
+            assert_eq!(apply_in("oui virgule non", language), "oui virgule non");
         }
     }
 

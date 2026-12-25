@@ -4,6 +4,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Modal {
     Picker,
+    RemoteDictation,
     Explainer,
     SoundSets,
     Vocabulary,
