@@ -158,7 +158,7 @@ impl Quality {
 }
 
 fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
-    (denominator > 0).then(|| numerator as f64 / denominator as f64)
+    (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
 /// Ignore case and internal spacing, but never match a substring of a word.
