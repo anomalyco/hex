@@ -45,7 +45,7 @@ impl Snapshot {
         {
             return Some((left, right));
         }
-        let level = self.main.or_else(|| match (self.left, self.right) {
+        let level = self.main.or(match (self.left, self.right) {
             (Some(left), Some(right)) => Some((left + right) / 2.0),
             (Some(left), None) => Some(left),
             (None, Some(right)) => Some(right),
