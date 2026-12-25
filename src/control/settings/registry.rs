@@ -996,7 +996,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.annotate_shortcut_pastes",
         Kind::Bool,
-        "Labs: pressing the Annotate shortcut while a finished capture's capsule shows Paste, with no list open, pastes it into the app in front as clicking Paste does; the next press records, and a capsule with a suggestion still opens the search (macOS)",
+        "Labs: pressing the Annotate shortcut while a finished capture's capsule shows Paste, with no list open, pastes it into the app in front as clicking Paste does; the next press records, and a capsule with a suggestion still opens the search (macOS and Windows)",
     ),
     key(
         "labs.gnome_clipboard_restore",

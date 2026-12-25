@@ -518,8 +518,8 @@ pub struct LabsSettings {
     /// (Labs › Install agent skill from Annotate).
     pub annotate_agent_install: bool,
     /// Pressing the Annotate shortcut while a finished capsule shows Paste,
-    /// with no list open, pastes as clicking Paste does (macOS; Labs ›
-    /// Shortcut pastes a capture).
+    /// with no list open, pastes as clicking Paste does (macOS and Windows;
+    /// Labs › Shortcut pastes a capture).
     pub annotate_shortcut_pastes: bool,
     /// A capture's suggestions lead with the session the last capture of the
     /// same site, terminal folder or app was sent to by hand (Labs › Suggest
