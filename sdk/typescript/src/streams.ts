@@ -17,6 +17,10 @@ import type {
 /** The local API's per-request audio limit; a multiple of every sample size. */
 const MAX_AUDIO_BYTES = 256 * 1024
 const SAMPLE_RATE = 16_000
+/** `final` carries the whole transcript twice (text and segments), so it grows
+ * with the stream; streams have no length limit. 16 Mi characters is days of speech.
+ */
+const MAX_STREAM_EVENT_CHARS = 16 * 1024 * 1024
 
 const sampleFormat = (value: unknown): StreamSampleFormat | undefined =>
   value === "f32le" || value === "s16le" ? value : undefined
@@ -225,7 +229,7 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
           const event = decodeStreamEvent(value)
           push(event)
           return isTerminal(event)
-        })
+        }, MAX_STREAM_EVENT_CHARS)
       }, (event) => event.type === "partial"),
       pushSamples: async (samples, options) => {
         const bytes = encodeSamples(samples, created.sampleFormat)
