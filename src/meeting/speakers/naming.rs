@@ -35,6 +35,7 @@ use super::Speakers;
 use super::calibrate::{
     Calibration, CalibrationReading, LIVE_SETTLE_HORIZON_MS, Timing, calibrate, calibrate_settled,
 };
+use super::diarize::fuse::{self, FuseEvidence};
 #[cfg(test)]
 use super::evidence::Evidence;
 use super::evidence::{self, EvidenceReader, EvidenceUpdate, Interval};
@@ -228,6 +229,9 @@ pub(in crate::meeting) struct LiveCarryover {
     calibrated: bool,
     voice_cache: SessionVoiceCache,
     voice_history: Option<super::diarize::VoiceSpanHistory>,
+    /// Every speaker the live passes gave an id, for finalization to keep
+    /// (`Labs › Name voices from call apps`).
+    known: Speakers,
 }
 
 pub(in crate::meeting) fn kick_diarization_model_if_enabled() {
@@ -268,6 +272,29 @@ fn derive_prepared(
     voice_cache: &mut SessionVoiceCache,
     mode: CalibrationMode<'_>,
 ) -> (Named, Summary) {
+    let (named, summary, _) = derive_prepared_keeping(
+        directory_and_model,
+        entries,
+        entry_words,
+        prepared,
+        voice_cache,
+        mode,
+        false,
+    );
+    (named, summary)
+}
+
+/// [`derive_prepared`], also handing back the attributions behind the names
+/// when `keep` is set (`Labs › Name voices from call apps`).
+fn derive_prepared_keeping(
+    directory_and_model: Option<(&Path, &Path)>,
+    entries: &[TranscriptEntry],
+    entry_words: &[Vec<WordTiming>],
+    prepared: &mut PreparedEvidence,
+    voice_cache: &mut SessionVoiceCache,
+    mode: CalibrationMode<'_>,
+    keep: bool,
+) -> (Named, Summary, FuseEvidence) {
     let live_pass = matches!(mode, CalibrationMode::Live(_));
     let mic_stretches = speech(
         entries
@@ -289,6 +316,11 @@ fn derive_prepared(
     };
     let (mut resolved_entries, resolved_words, mut attributions) =
         resolve_entries_prepared(entries, entry_words, prepared, calibration);
+    let trusted = if keep {
+        attributions.clone()
+    } else {
+        Vec::new()
+    };
     if let Some(dir_and_model) = directory_and_model {
         (resolved_entries, attributions) = refine_with_voiceprints_prepared(
             dir_and_model,
@@ -303,7 +335,15 @@ fn derive_prepared(
     }
     let named = name_lines_prepared(&resolved_entries, &attributions, prepared);
     let summary = Summary::of(calibration, &attributions, &named);
-    (named, summary)
+    let evidence = if keep {
+        FuseEvidence {
+            trusted,
+            attributions,
+        }
+    } else {
+        FuseEvidence::default()
+    };
+    (named, summary, evidence)
 }
 
 #[cfg(test)]
@@ -367,7 +407,7 @@ fn named_timed(
     lab_on: bool,
     model_override: Option<&Path>,
 ) -> (Named, Option<Summary>) {
-    let (named, summary, _) = named_timed_with_holds(
+    let (named, summary, _, _) = named_timed_with_holds(
         directory,
         entries,
         entry_words,
@@ -376,6 +416,7 @@ fn named_timed(
         mode,
         lab_on,
         model_override,
+        false,
     );
     (named, summary)
 }
@@ -390,10 +431,12 @@ fn named_timed_with_holds(
     mut mode: CalibrationMode<'_>,
     lab_on: bool,
     model_override: Option<&Path>,
+    keep: bool,
 ) -> (
     Named,
     Option<Summary>,
     Vec<super::diarize::seeds::SoloFloorHold>,
+    FuseEvidence,
 ) {
     let evidence = if lab_on {
         evidence::read(directory).unwrap_or_else(|error| {
@@ -414,6 +457,7 @@ fn named_timed_with_holds(
             },
             None,
             Vec::new(),
+            FuseEvidence::default(),
         );
     }
     let mut prepared = PreparedEvidence::from_slice(&evidence);
@@ -424,16 +468,17 @@ fn named_timed_with_holds(
         .filter(|_| prepared.roster.only_remote().is_none())
         .or(auto_model.as_deref());
     let dir_and_model = resolved_model.map(|mp| (directory, mp));
-    let (named, summary) = derive_prepared(
+    let (named, summary, kept) = derive_prepared_keeping(
         dir_and_model,
         &entries,
         entry_words,
         &mut prepared,
         voice_cache,
         mode,
+        keep,
     );
     let holds = super::diarize::solo_floor_holds(&mut prepared, summary.calibration);
-    (named.keeping_ids(known), Some(summary), holds)
+    (named.keeping_ids(known), Some(summary), holds, kept)
 }
 
 /// Names a meeting's final transcript and sets the manifest's speaker
@@ -445,13 +490,14 @@ pub(in crate::meeting) fn name_transcript_timed(
     entry_words: &[Vec<WordTiming>],
     live: Option<LiveCarryover>,
 ) -> Vec<TranscriptEntry> {
-    name_transcript_with(
+    name_transcript_fused(
         directory,
         manifest,
         entries,
         entry_words,
         crate::app_settings::meeting_speaker_names(),
         crate::labs::speaker_diarization(),
+        crate::labs::speaker_voice_names(),
         None,
         live,
     )
@@ -499,17 +545,51 @@ pub(super) fn name_transcript_with(
     model_override: Option<&Path>,
     live: Option<LiveCarryover>,
 ) -> Vec<TranscriptEntry> {
+    name_transcript_fused(
+        directory,
+        manifest,
+        entries,
+        entry_words,
+        lab_on,
+        diarize_on,
+        false,
+        model_override,
+        live,
+    )
+}
+
+/// [`name_transcript_with`], where `fuse_on` (`Labs › Name voices from call
+/// apps`) also clusters voices after the call app named someone and merges
+/// the two (see [`super::diarize::fuse`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn name_transcript_fused(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
+    lab_on: bool,
+    diarize_on: bool,
+    fuse_on: bool,
+    model_override: Option<&Path>,
+    live: Option<LiveCarryover>,
+) -> Vec<TranscriptEntry> {
     let live = live
         .filter(|state| state.directory.as_deref() == Some(directory))
         .unwrap_or_default();
+    let fuse_on = fuse_on && lab_on && diarize_on;
     let mut known = manifest.speakers.clone();
+    if fuse_on {
+        fuse::reserve_live_ids(&mut known, &live.known);
+    }
+    let before = fuse::ids_of(&known);
+    let originals = fuse_on.then(|| entries.clone());
     let mut voice_cache = live.voice_cache;
     let mode = if lab_on && live.calibrated {
         CalibrationMode::FinalizeCarryover
     } else {
         CalibrationMode::Stateless
     };
-    let (named, summary, holds) = named_timed_with_holds(
+    let (named, summary, holds, kept) = named_timed_with_holds(
         directory,
         entries,
         entry_words,
@@ -518,18 +598,30 @@ pub(super) fn name_transcript_with(
         mode,
         lab_on,
         model_override,
+        fuse_on,
     );
     if let Some(summary) = summary {
         summary.log(&manifest.id, "final");
     }
-    if !named.speakers.is_empty() || !diarize_on {
+    // Nothing to fuse or promote when naming attributed every remote line and
+    // no anonymous voice waits for a name: skip the clustering entirely.
+    let originals =
+        originals.filter(|_| !named.speakers.is_empty() && !fuse::nothing_to_fuse(&named, &known));
+    if (!named.speakers.is_empty() && originals.is_none()) || !diarize_on {
         manifest.speakers = named.speakers;
         return named.entries;
     }
+    // Fusing clusters the original lines, whose word timings `entry_words`
+    // still line up with, never naming's split ones.
+    let (to_diarize, named) = match originals {
+        Some(ref originals) => (originals.clone(), Some(named)),
+        None => (named.entries, None),
+    };
+    let fresh = fuse::fresh_ids(&before, &known);
     let (diarized, ran) = super::diarize::diarize_final(
         directory,
         &manifest.id,
-        named.entries,
+        to_diarize,
         entry_words,
         &holds,
         &mut known,
@@ -540,8 +632,16 @@ pub(super) fn name_transcript_with(
     if ran {
         manifest.diarizer_version = Some(super::diarize::DIARIZER_VERSION);
     }
-    manifest.speakers = diarized.speakers;
-    diarized.entries
+    let result = match (named, originals) {
+        (Some(named), Some(originals)) => {
+            let mut fused = fuse::fuse(named, &originals, &diarized, &kept);
+            fuse::promote_voice_ids(&mut fused, &fresh, &mut known);
+            fused.named
+        }
+        _ => diarized,
+    };
+    manifest.speakers = result.speakers;
+    result.entries
 }
 
 /// The speaker table of a recording under way, on its way from the
@@ -595,6 +695,7 @@ impl LiveNames {
             calibrated: self.hysteresis.is_healthy(),
             voice_cache: self.voice_cache.into_final(self.last_healthy_bank),
             voice_history: self.live_diarizer.into_history(),
+            known: self.known,
         }
     }
 
@@ -609,12 +710,13 @@ impl LiveNames {
         entries: Vec<TranscriptEntry>,
         entry_words: &[Vec<WordTiming>],
     ) -> Vec<TranscriptEntry> {
-        self.name_timed_full(
+        self.name_timed_fused(
             directory,
             entries,
             entry_words,
             crate::app_settings::meeting_speaker_names(),
             crate::labs::speaker_diarization(),
+            crate::labs::speaker_voice_names(),
             None,
         )
     }
@@ -669,6 +771,58 @@ impl LiveNames {
         self.live_diarizer.reset();
     }
 
+    /// A live pass with Speaker names, Speaker diarization and `Labs › Name
+    /// voices from call apps` all on.
+    #[cfg(test)]
+    pub(super) fn name_fused_with_model(
+        &mut self,
+        directory: &Path,
+        entries: Vec<TranscriptEntry>,
+        entry_words: &[Vec<WordTiming>],
+        model_override: Option<&Path>,
+    ) -> Vec<TranscriptEntry> {
+        self.name_timed_fused(
+            directory,
+            entries,
+            entry_words,
+            true,
+            true,
+            true,
+            model_override,
+        )
+    }
+
+    /// Clusters the original live lines by voice next to naming's `named`
+    /// and merges the two (`Labs › Name voices from call apps`).
+    #[allow(clippy::too_many_arguments)]
+    fn fuse_live(
+        &mut self,
+        directory: &Path,
+        named: Named,
+        originals: Vec<TranscriptEntry>,
+        entry_words: &[Vec<WordTiming>],
+        holds: &[super::diarize::seeds::SoloFloorHold],
+        kept: &FuseEvidence,
+        model_override: Option<&Path>,
+    ) -> Named {
+        let before = fuse::ids_of(&self.known);
+        let named = named.keeping_ids(&mut self.known);
+        let fresh = fuse::fresh_ids(&before, &self.known);
+        let diarized = self.live_diarizer.diarize_live(
+            directory,
+            originals.clone(),
+            entry_words,
+            holds,
+            &mut self.known,
+            &mut self.voice_cache,
+            model_override,
+        );
+        let mut fused = fuse::fuse(named, &originals, &diarized, kept);
+        fuse::promote_voice_ids(&mut fused, &fresh, &mut self.known);
+        fused.named
+    }
+
+    #[cfg(test)]
     fn name_timed_full(
         &mut self,
         directory: &Path,
@@ -676,6 +830,31 @@ impl LiveNames {
         entry_words: &[Vec<WordTiming>],
         lab_on: bool,
         diarize_on: bool,
+        model_override: Option<&Path>,
+    ) -> Vec<TranscriptEntry> {
+        self.name_timed_fused(
+            directory,
+            entries,
+            entry_words,
+            lab_on,
+            diarize_on,
+            false,
+            model_override,
+        )
+    }
+
+    /// Names a live transcript. `fuse_on` (`Labs › Name voices from call
+    /// apps`) also clusters voices after the call app named someone and
+    /// merges the two (see [`super::diarize::fuse`]).
+    #[allow(clippy::too_many_arguments)]
+    fn name_timed_fused(
+        &mut self,
+        directory: &Path,
+        entries: Vec<TranscriptEntry>,
+        entry_words: &[Vec<WordTiming>],
+        lab_on: bool,
+        diarize_on: bool,
+        fuse_on: bool,
         model_override: Option<&Path>,
     ) -> Vec<TranscriptEntry> {
         if self.directory.as_deref() != Some(directory) {
@@ -727,20 +906,35 @@ impl LiveNames {
                     .filter(|_| self.prepared.roster.only_remote().is_none())
                     .or(auto_model.as_deref());
                 let dir_and_model = resolved_model.map(|mp| (directory, mp));
-                let (named, summary) = derive_prepared(
+                let fuse_on = fuse_on && diarize_on;
+                let (named, summary, kept) = derive_prepared_keeping(
                     dir_and_model,
                     &entries,
                     entry_words,
                     &mut self.prepared,
                     &mut self.voice_cache,
                     CalibrationMode::Live(&mut self.hysteresis),
+                    fuse_on,
                 );
                 if summary.calibration != Calibration::Unhealthy
                     && let Some(bank) = self.voice_cache.carried_bank()
                 {
                     self.last_healthy_bank = Some(bank);
                 }
-                if !named.speakers.is_empty() || !diarize_on {
+                if !named.speakers.is_empty() && fuse_on {
+                    let holds =
+                        super::diarize::solo_floor_holds(&mut self.prepared, summary.calibration);
+                    let fused = self.fuse_live(
+                        directory,
+                        named,
+                        entries,
+                        entry_words,
+                        &holds,
+                        &kept,
+                        model_override,
+                    );
+                    (fused, Some(summary))
+                } else if !named.speakers.is_empty() || !diarize_on {
                     self.live_diarizer.reset();
                     (named.keeping_ids(&mut self.known), Some(summary))
                 } else {

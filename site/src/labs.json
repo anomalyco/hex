@@ -1289,6 +1289,18 @@
       "title": "Speaker diarization"
     },
     {
+      "added": "2026-12-25",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "speaker-voice-names",
+      "oses": [
+        "macos",
+        "windows"
+      ],
+      "summary": "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them",
+      "title": "Name voices from call apps"
+    },
+    {
       "added": "2026-12-10",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",

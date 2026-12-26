@@ -21,6 +21,8 @@
 //! recorded (`meetings.speaker_names` on macOS and Windows), and pure-audio
 //! voice clustering on `<meeting>/system.wav` (`Labs › Speaker diarization`
 //! on macOS, Windows, and Linux) when no call-app adapter already named them.
+//! `Labs › Name voices from call apps` runs both and lets a voice cluster
+//! whose call-app-named lines agree name the rest of its lines.
 
 use std::fmt;
 use std::num::NonZeroU32;

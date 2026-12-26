@@ -291,6 +291,8 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Speaker diarization", "Sprekerherkenning"),
     ("Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device", "Onderscheid externe sprekers op stem in vergaderingstranscripten als Spreker 1, Spreker 2 enzovoort, herkend op dit apparaat"),
     ("Speaker {}", "Spreker {}"),
+    ("Name voices from call apps", "Stemmen een naam geven uit gespreksapps"),
+    ("With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them", "Geef met Sprekersnamen en Sprekerherkenning aan andere regels van een benoemde spreker met dezelfde stem diens naam in plaats van Zij"),
     ("Speaker names", "Sprekersnamen"),
     ("Read who is speaking from Slack huddles to name remote speakers in meeting transcripts", "Lees uit Slack-huddles wie er spreekt om externe sprekers in vergaderingstranscripten een naam te geven"),
     ("Start in the menu bar", "Starten in de menubalk"),

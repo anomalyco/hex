@@ -12,6 +12,7 @@
 //! `Debug`, zeroizes on drop, and writes zero biometric bytes to disk.
 
 pub(super) mod cluster;
+pub(super) mod fuse;
 pub(super) mod multiturn;
 pub(super) mod resegment;
 pub(super) mod seeds;
@@ -89,9 +90,20 @@ impl VoiceSpanHistory {
                 .map(|(_, _, spans)| total_span_ms(spans))
                 .collect();
 
+            // A cluster id a call-app participant took over (`Labs › Name
+            // voices from call apps`) now means that participant: it is never
+            // reused for an anonymous voice, which takes a fresh id instead.
+            let bound: Vec<bool> = self
+                .entries
+                .iter()
+                .map(|(id, _, _)| known.find(id).is_some_and(|s| s.key.is_some()))
+                .collect();
             let mut pairs: Vec<(u64, usize, usize)> = Vec::new();
             for (i, &c) in active_clusters.iter().enumerate() {
                 for (j, (_, _, prev_spans)) in self.entries.iter().enumerate() {
+                    if bound[j] {
+                        continue;
+                    }
                     let ov = intervals_overlap_ms(&cluster_spans[c], prev_spans);
                     let min_tot = new_totals[i].min(prev_totals[j]).max(1);
                     if ov > 0 && ov * 4 >= min_tot {
@@ -453,3 +465,6 @@ mod tests;
 
 #[cfg(test)]
 mod multiturn_tests;
+
+#[cfg(test)]
+mod fuse_e2e_tests;

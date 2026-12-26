@@ -90,6 +90,7 @@ mod sound_alike_vocabulary;
 mod sound_server;
 mod speaker_diarization;
 mod speaker_names;
+mod speaker_voice_names;
 mod start_in_menu_bar;
 mod stills;
 mod strings;
@@ -438,6 +439,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         history_actions::TRANSLATIONS,
         start_in_menu_bar::TRANSLATIONS,
         speaker_diarization::TRANSLATIONS,
+        speaker_voice_names::TRANSLATIONS,
         cleanup_language::TRANSLATIONS,
         settings::TRANSLATIONS,
         settings_search::TRANSLATIONS,

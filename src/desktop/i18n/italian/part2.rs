@@ -289,6 +289,8 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Sound-alike vocabulary", "Vocabolario per suoni simili"),
     ("Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same", "Scrive a modo tuo nomi e parole separate del tuo vocabolario quando una trascrizione li scrive in un altro modo che suona uguale"),
     ("Speaker diarization", "Diarizzazione degli interlocutori"),
+    ("Name voices from call apps", "Dai un nome alle voci dalle app di chiamata"),
+    ("With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them", "Con Nomi degli interlocutori e Diarizzazione degli interlocutori attivi, dai alle altre righe con la stessa voce di un interlocutore con nome il suo nome invece di Loro"),
     ("Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device", "Distingue per voce gli interlocutori remoti nelle trascrizioni delle riunioni come Interlocutore 1, Interlocutore 2 e così via, con il riconoscimento su questo dispositivo"),
     ("Speaker {}", "Interlocutore {}"),
     ("Speaker names", "Nomi degli interlocutori"),

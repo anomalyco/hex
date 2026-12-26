@@ -107,6 +107,14 @@ pub fn speaker_diarization() -> bool {
     feature_on(Feature::SpeakerDiarization)
 }
 
+/// Labs › Name voices from call apps: with Speaker names and Speaker
+/// diarization on, cluster voices even after the call app named someone and
+/// lend a cluster's consistent call-app name to its unnamed lines (macOS and
+/// Windows; read on live naming passes and at finalization).
+pub fn speaker_voice_names() -> bool {
+    feature_on(Feature::SpeakerVoiceNames)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer
