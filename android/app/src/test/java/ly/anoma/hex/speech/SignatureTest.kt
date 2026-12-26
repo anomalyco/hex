@@ -176,7 +176,9 @@ class FastEnglishRoutingTest {
         val dir = createTempDirectory().toFile()
         // The right size, the wrong bytes: installed by size, refused by its SHA-256.
         val file = File(dir, ModelStore.english.fileName)
-        RandomAccessFile(file, "rw").use { it.setLength(135_373_280L) }
+        assertEquals(117, ModelStore.english.megabytes)
+        assertTrue(file.name.endsWith(".tstt"))
+        RandomAccessFile(file, "rw").use { it.setLength(116_518_407L) }
         assertNotNull(ModelStore.english.installedIn(dir))
         assertEquals(null, ModelStore.english.verifiedIn(dir))
         assertFalse(file.exists())
@@ -754,7 +756,32 @@ class ModelChoiceTest {
         assertTrue(decided[0], decided[0].contains("chose faster English dictation for this phone on 2026-11-25, median 0.62"))
         assertTrue(decided[0], decided[0].contains("over the last 5 dictations counted (0.62, 0.62, 0.62, 0.62, 0.62) (threshold 0.50)"))
         assertTrue(modelChoiceLines(true, false, false, waiting, 10.0)[0].contains("debug decode scale ×10"))
-        for (line in lines + decided) for (engine in listOf("Whisper", "Parakeet", "whisper", "parakeet"))
+        for (line in lines + decided) for (engine in listOf("Whisper", "Parakeet", "whisper", "parakeet", "tstt", "TSTT"))
             assertFalse(line, line.contains(engine))
+    }
+
+    @Test fun speechLibraryRequiresEveryArmv82DotprodAndFp16HwcapBit() {
+        val all = SpeechLibrary.V82_MASK
+        assertEquals(emptySet<String>(), SpeechLibrary.missingFeatures("aarch64", all))
+        assertEquals(null, SpeechLibrary.missingFeatures("x86_64", all))
+        assertEquals(null, SpeechLibrary.missingFeatures("aarch64", null))
+        for ((name, bit) in SpeechLibrary.V82_FEATURES) {
+            assertEquals(setOf(name), SpeechLibrary.missingFeatures("aarch64", all and bit.inv()))
+        }
+    }
+
+    @Test fun speechLibraryParsesAtHwcapBeforeAtNull() {
+        fun auxv(vararg pairs: Pair<Long, Long>): ByteArray {
+            val buf = java.nio.ByteBuffer.allocate(pairs.size * 16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for ((k, v) in pairs) { buf.putLong(k); buf.putLong(v) }
+            return buf.array()
+        }
+        val mask = SpeechLibrary.V82_MASK
+        assertEquals(mask, SpeechLibrary.parseHwcap(auxv(6L to 4096L, SpeechLibrary.AT_HWCAP to mask, SpeechLibrary.AT_NULL to 0L),
+            java.nio.ByteOrder.LITTLE_ENDIAN))
+        // Entries past AT_NULL are ignored, and truncated records return null.
+        assertNull(SpeechLibrary.parseHwcap(auxv(SpeechLibrary.AT_NULL to 0L, SpeechLibrary.AT_HWCAP to mask),
+            java.nio.ByteOrder.LITTLE_ENDIAN))
+        assertNull(SpeechLibrary.parseHwcap(ByteArray(12), java.nio.ByteOrder.LITTLE_ENDIAN))
     }
 }
