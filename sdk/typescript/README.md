@@ -280,7 +280,12 @@ const { text, segments, durationMs } = await stream.finish()
 ```
 
 `pushSamples` also takes raw little-endian bytes of whole samples and splits
-large chunks into requests of at most 256 KiB. Audio renews the stream's lease
+large chunks into requests of at most 256 KiB. It copies the samples before it
+returns, so an audio callback may reuse its buffer right away. Calls that are
+not awaited still send their audio in the order they were made, and
+`heartbeat()` and `finish()` go after every push called before them; a failed
+push rejects only its own promise. `cancel()` is sent at once, even while a
+push or `finish()` is pending. Audio renews the stream's lease
 (`leaseMs`, ten seconds); while paused, call `stream.heartbeat()` every few
 seconds or the stream ends with `lease-expired`. The handle sends no
 heartbeats on its own, so finish or cancel explicitly. `events()` starts with
