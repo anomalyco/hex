@@ -42,6 +42,10 @@ targets:
       path: HEXMobile/Info.plist
       properties:
         CFBundleDisplayName: Hex
+        NSCameraUsageDescription: Hex uses the camera only to scan an OpenCode pairing QR code.
+        NSLocalNetworkUsageDescription: Hex connects to your OpenCode server on your local network when Transcribe with OpenCode is on.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         # Send feedback's report key, from the build setting (HEXMobile/Feedback.xcconfig).
         BellhopReportKey: $(BELLHOP_REPORT_KEY)
         CFBundleShortVersionString: $(MARKETING_VERSION)

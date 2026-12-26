@@ -8116,6 +8116,486 @@
           }
         }
       }
+    },
+    "Transcribe with OpenCode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 OpenCode 转录"
+          }
+        }
+      }
+    },
+    "Not on-device. Sends app dictations to your OpenCode server and bills your balance. Keyboard dictation stays on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非设备端处理。会将 Hex 应用内的听写发送到你的 OpenCode 服务器并从余额扣费。键盘内听写仍留在此 iPhone 上。"
+          }
+        }
+      }
+    },
+    "Transcribing with OpenCode · not on this iPhone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在通过 OpenCode 转录 · 非此 iPhone 设备端"
+          }
+        }
+      }
+    },
+    "Not on-device. With this on, recordings of dictations Hex’s app transcribes are sent to your OpenCode server and the speech model you pick, and billed to your OpenCode balance. Dictation inside the keyboard stays on your iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非设备端处理。开启后，Hex 应用转录的听写录音会发送到你的 OpenCode 服务器与所选语音模型，并从你的 OpenCode 余额扣费。键盘内的听写仍留在你的 iPhone 上。"
+          }
+        }
+      }
+    },
+    "Scan pairing code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扫描配对码"
+          }
+        }
+      }
+    },
+    "Paste pairing link" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴配对链接"
+          }
+        }
+      }
+    },
+    "Pairing with your computer…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在与你的电脑配对…"
+          }
+        }
+      }
+    },
+    "Pairing gives Hex access to that OpenCode server, not only speech. Hex uses it only to list speech models and transcribe dictations, and keeps the token in this iPhone’s Keychain." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对会让 Hex 获得该 OpenCode 服务器的访问权限，不仅限于语音功能。Hex 仅用它来列出语音模型和转录听写，并将令牌保存在此 iPhone 的钥匙串中。"
+          }
+        }
+      }
+    },
+    "Computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑"
+          }
+        }
+      }
+    },
+    "Pick a model below to start using OpenCode. Until then, Hex transcribes on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在下方选择模型以开始使用 OpenCode。在此之前，Hex 仍会在此 iPhone 上转录。"
+          }
+        }
+      }
+    },
+    "Forget this computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忘记此电脑"
+          }
+        }
+      }
+    },
+    "Forget this computer?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忘记此电脑？"
+          }
+        }
+      }
+    },
+    "Deletes the pairing token from this iPhone and turns off OpenCode transcription." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会从此 iPhone 删除配对令牌，并关闭 OpenCode 转录。"
+          }
+        }
+      }
+    },
+    "Loading speech models…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载语音模型…"
+          }
+        }
+      }
+    },
+    "Couldn’t reach your computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到你的电脑。"
+          }
+        }
+      }
+    },
+    "OpenCode rejected this pairing. Forget this computer and pair again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 拒绝了此配对。请忘记此电脑并重新配对。"
+          }
+        }
+      }
+    },
+    "No speech models are enabled on this OpenCode server." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 OpenCode 服务器未启用任何语音模型。"
+          }
+        }
+      }
+    },
+    "Refresh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新"
+          }
+        }
+      }
+    },
+    "Unavailable on this server" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此服务器上不可用"
+          }
+        }
+      }
+    },
+    "That isn’t an OpenCode pairing code." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这不是有效的 OpenCode 配对码。"
+          }
+        }
+      }
+    },
+    "Your clipboard doesn’t have a pairing link." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板中没有配对链接。"
+          }
+        }
+      }
+    },
+    "That isn’t an OpenCode pairing link." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这不是有效的 OpenCode 配对链接。"
+          }
+        }
+      }
+    },
+    "That pairing link doesn’t include a reachable server address." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该配对链接不包含可连接的服务器地址。"
+          }
+        }
+      }
+    },
+    "Hex couldn’t save the pairing token on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hex 无法在此 iPhone 上保存配对令牌。"
+          }
+        }
+      }
+    },
+    "Pairing gives Hex access to this OpenCode server, not only speech. Hex uses it only to list speech models and transcribe dictations, and keeps the token in this iPhone’s Keychain." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对会让 Hex 获得此 OpenCode 服务器的访问权限，不仅限于语音功能。Hex 仅用它来列出语音模型和转录听写，并将令牌保存在此 iPhone 的钥匙串中。"
+          }
+        }
+      }
+    },
+    "Not on-device. When you turn on Transcribe with OpenCode, recordings of dictations Hex’s app transcribes are sent to this server and billed to your OpenCode balance." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非设备端处理。开启“使用 OpenCode 转录”后，Hex 应用转录的听写录音会发送到此服务器，并从你的 OpenCode 余额扣费。"
+          }
+        }
+      }
+    },
+    "Pairing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在配对…"
+          }
+        }
+      }
+    },
+    "Pair" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对"
+          }
+        }
+      }
+    },
+    "Pair OpenCode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对 OpenCode"
+          }
+        }
+      }
+    },
+    "OpenCode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode"
+          }
+        }
+      }
+    },
+    "That pairing code expired or was already used. Create a new one in OpenCode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该配对码已过期或已使用。请在 OpenCode 中生成新的配对码。"
+          }
+        }
+      }
+    },
+    "Update OpenCode on your computer to pair with Hex." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请更新电脑上的 OpenCode 后再与 Hex 配对。"
+          }
+        }
+      }
+    },
+    "Hex couldn't reach your computer. Check that OpenCode is running and reachable from this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hex 无法连接到你的电脑。请检查 OpenCode 是否正在运行且可从此 iPhone 访问。"
+          }
+        }
+      }
+    },
+    "Your computer returned an unexpected response while pairing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对时电脑返回了意外响应。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. Check your OpenCode balance." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。请检查你的 OpenCode 余额。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. Pair your computer again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。请重新配对你的电脑。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. The selected model wasn't available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。所选模型不可用。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. Too many requests." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。请求过于频繁。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. Couldn't reach your computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。无法连接到你的电脑。"
+          }
+        }
+      }
+    },
+    "OpenCode couldn't transcribe the last dictation. Hex used on-device speech instead." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenCode 无法转录上一次听写。Hex 已改用设备端语音识别。"
+          }
+        }
+      }
+    },
+    "The last dictation was over 5 minutes, so Hex transcribed it on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一次听写超过 5 分钟，因此 Hex 已在此 iPhone 上完成转录。"
+          }
+        }
+      }
+    },
+    "No camera available" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无可用相机"
+          }
+        }
+      }
+    },
+    "Use Paste pairing link instead to pair your OpenCode server." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请改用“粘贴配对链接”来配对你的 OpenCode 服务器。"
+          }
+        }
+      }
+    },
+    "Point the camera at the pairing QR code in OpenCode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将相机对准 OpenCode 中的配对二维码。"
+          }
+        }
+      }
+    },
+    "Camera access is off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机权限未开启"
+          }
+        }
+      }
+    },
+    "Allow camera access in iOS Settings to scan an OpenCode pairing code, or paste a pairing link instead." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在 iOS 设置中允许访问相机以扫描 OpenCode 配对码，或改用粘贴配对链接。"
+          }
+        }
+      }
+    },
+    "Camera unavailable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机不可用"
+          }
+        }
+      }
+    },
+    "Open iOS Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 iOS 设置"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

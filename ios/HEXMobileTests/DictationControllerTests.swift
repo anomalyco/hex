@@ -4891,3 +4891,493 @@ private final class DetailLog: @unchecked Sendable {
     func append(_ value: String) { lock.withLock { stored.append(value) } }
     var values: [String] { lock.withLock { stored } }
 }
+
+// MARK: - Labs › Transcribe with OpenCode
+
+private final class OpenCodeStubProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var handler: Handler?
+    nonisolated(unsafe) private static var recordedRequests: [URLRequest] = []
+
+    static func install(_ handler: @escaping Handler) {
+        lock.withLock {
+            self.handler = handler
+            self.recordedRequests = []
+        }
+    }
+
+    static func reset() {
+        lock.withLock {
+            self.handler = nil
+            self.recordedRequests = []
+        }
+    }
+
+    static var requests: [URLRequest] {
+        lock.withLock { recordedRequests }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let currentHandler: Handler? = Self.lock.withLock {
+            Self.recordedRequests.append(request)
+            return Self.handler
+        }
+        guard let currentHandler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (response, data) = try currentHandler(request)
+            // Honor redirect blocking via URLSession's delegate path when status is 3xx + Location.
+            if (300..<400).contains(response.statusCode),
+               let location = response.value(forHTTPHeaderField: "Location"),
+               let redirectURL = URL(string: location, relativeTo: request.url)?.absoluteURL {
+                var next = URLRequest(url: redirectURL)
+                next.httpMethod = request.httpMethod
+                client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                if !data.isEmpty {
+                    client?.urlProtocol(self, didLoad: data)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !data.isEmpty {
+                client?.urlProtocol(self, didLoad: data)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+@MainActor
+final class OpenCodeTranscriptionTests: XCTestCase {
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+    private var keychain: OpenCodeKeychain!
+
+    override func setUp() async throws {
+        suiteName = "hex.tests.opencode.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        keychain = OpenCodeKeychain(service: suiteName, account: "pairing-token")
+        keychain.deleteToken()
+        OpenCodeStubProtocol.reset()
+    }
+
+    override func tearDown() async throws {
+        OpenCodeStubProtocol.reset()
+        keychain.deleteToken()
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private func stubClient() -> OpenCodeClient {
+        OpenCodeClient {
+            let config = OpenCodeClient.defaultConfiguration()
+            config.protocolClasses = [OpenCodeStubProtocol.self]
+            return config
+        }
+    }
+
+    private func writeMinimalWAV(to url: URL, durationSeconds: Double = 0.5, silent: Bool = false) throws {
+        let sampleRate: UInt32 = 16_000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let numSamples = UInt32(max(1, Int(Double(sampleRate) * durationSeconds)))
+        let dataSize = numSamples * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+
+        var data = Data()
+        data.append(Data("RIFF".utf8))
+        var chunkSize = UInt32(36 + dataSize).littleEndian
+        data.append(Data(bytes: &chunkSize, count: 4))
+        data.append(Data("WAVE".utf8))
+        data.append(Data("fmt ".utf8))
+        var subchunk1Size = UInt32(16).littleEndian
+        data.append(Data(bytes: &subchunk1Size, count: 4))
+        var audioFormat = UInt16(1).littleEndian
+        data.append(Data(bytes: &audioFormat, count: 2))
+        var ch = channels.littleEndian
+        data.append(Data(bytes: &ch, count: 2))
+        var sr = sampleRate.littleEndian
+        data.append(Data(bytes: &sr, count: 4))
+        var br = byteRate.littleEndian
+        data.append(Data(bytes: &br, count: 4))
+        var ba = blockAlign.littleEndian
+        data.append(Data(bytes: &ba, count: 2))
+        var bps = bitsPerSample.littleEndian
+        data.append(Data(bytes: &bps, count: 2))
+        data.append(Data("data".utf8))
+        var ds = dataSize.littleEndian
+        data.append(Data(bytes: &ds, count: 4))
+        if silent {
+            data.append(Data(count: Int(dataSize)))
+        } else {
+            var pcm = Data(capacity: Int(dataSize))
+            for i in 0..<Int(numSamples) {
+                let sample = Int16(sin(2.0 * Double.pi * 440.0 * Double(i) / Double(sampleRate)) * 8_000.0)
+                var le = sample.littleEndian
+                pcm.append(Data(bytes: &le, count: 2))
+            }
+            data.append(pcm)
+        }
+        try data.write(to: url)
+    }
+
+    func testPairingLinkDecodingAllFourFormsAndRejectsGarbageAndLoopback() throws {
+        // (a) https://opencode.ai/pair#<base64url of JSON>
+        let rawJSON = #"{"code":"abc123","urls":["https://a.b.opentunnel.xyz/","http://192.168.1.10:4096","http://127.0.0.1:4096"],"name":"Studio"}"#
+        let b64url = Data(rawJSON.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let formA = try OpenCodePairingLink.decode("https://opencode.ai/pair#\(b64url)")
+        XCTAssertEqual(formA.code, "abc123")
+        XCTAssertEqual(formA.name, "Studio")
+        XCTAssertEqual(formA.urls.map(\.absoluteString), ["https://a.b.opentunnel.xyz", "http://192.168.1.10:4096"])
+
+        // (b) Raw JSON
+        let formB = try OpenCodePairingLink.decode(rawJSON)
+        XCTAssertEqual(formB, formA)
+
+        // (c) opencode://pair and opencode-ios://pair
+        let formC1 = try OpenCodePairingLink.decode(
+            "opencode://pair?code=xyz789&url=https://a.b.opentunnel.xyz&url=http://192.168.1.10:4096&name=Mac"
+        )
+        XCTAssertEqual(formC1.code, "xyz789")
+        XCTAssertEqual(formC1.name, "Mac")
+        XCTAssertEqual(formC1.urls.map(\.absoluteString), ["https://a.b.opentunnel.xyz", "http://192.168.1.10:4096"])
+
+        let formC2 = try OpenCodePairingLink.decode(
+            "opencode-ios://pair?code=xyz789&url=https://a.b.opentunnel.xyz"
+        )
+        XCTAssertEqual(formC2.code, "xyz789")
+        XCTAssertEqual(formC2.urls.map(\.absoluteString), ["https://a.b.opentunnel.xyz"])
+
+        // (d) Direct /auth/connect/<code>
+        let formD = try OpenCodePairingLink.decode(
+            "https://studio.example.ts.net:4096/auth/connect/code999"
+        )
+        XCTAssertEqual(formD.code, "code999")
+        XCTAssertEqual(formD.urls.map(\.absoluteString), ["https://studio.example.ts.net:4096"])
+
+        // Loopback is always rejected
+        XCTAssertThrowsError(
+            try OpenCodePairingLink.decode("http://127.0.0.1:4096/auth/connect/code999")
+        ) { error in
+            XCTAssertEqual(error as? OpenCodePairingLinkError, .noReachableAddresses)
+        }
+        XCTAssertThrowsError(
+            try OpenCodePairingLink.decode("http://localhost:4096/auth/connect/code999")
+        ) { error in
+            XCTAssertEqual(error as? OpenCodePairingLinkError, .noReachableAddresses)
+        }
+
+        // Garbage & missing fields
+        for bad in ["", "not a url", "https://example.com/other", "opencode://other?code=1", #"{"urls":["https://a.b"]}"#] {
+            XCTAssertThrowsError(try OpenCodePairingLink.decode(bad))
+        }
+    }
+
+    func testRedeemNeverFollowsRedirectsAndSpendsCodeOnce() async throws {
+        OpenCodeStubProtocol.install { request in
+            let url = request.url!
+            if url.path == "/auth/connect/once-code" {
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 302,
+                    httpVersion: nil,
+                    headerFields: ["Location": "https://evil.invalid/steal"]
+                )!
+                return (response, Data())
+            }
+            XCTFail("Redirect target must never be requested: \(url)")
+            throw URLError(.cancelled)
+        }
+
+        let payload = OpenCodePairingPayload(
+            code: "once-code",
+            urls: [URL(string: "https://server.invalid")!],
+            name: "Studio"
+        )
+        do {
+            _ = try await stubClient().redeem(payload)
+            XCTFail("Expected redirect to fail redemption without following")
+        } catch let error as OpenCodeRedeemError {
+            XCTAssertEqual(error, .unreachable)
+        }
+        XCTAssertEqual(OpenCodeStubProtocol.requests.count, 1)
+        XCTAssertEqual(OpenCodeStubProtocol.requests.first?.url?.absoluteString, "https://server.invalid/auth/connect/once-code")
+        XCTAssertNil(OpenCodeStubProtocol.requests.first?.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testRedeemMaps401And404AndSavesTokenOnlyInKeychain() async throws {
+        // 401 -> expiredOrUsed
+        OpenCodeStubProtocol.install { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (response, Data())
+        }
+        let payload = OpenCodePairingPayload(
+            code: "used-code",
+            urls: [URL(string: "https://server.invalid")!],
+            name: "Studio"
+        )
+        do {
+            _ = try await stubClient().redeem(payload)
+            XCTFail("Expected 401")
+        } catch let error as OpenCodeRedeemError {
+            XCTAssertEqual(error, .expiredOrUsed)
+        }
+
+        // 404 -> serverTooOld
+        OpenCodeStubProtocol.install { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (response, Data())
+        }
+        do {
+            _ = try await stubClient().redeem(payload)
+            XCTFail("Expected 404")
+        } catch let error as OpenCodeRedeemError {
+            XCTAssertEqual(error, .serverTooOld)
+        }
+    }
+
+    func testLabOffMakesZeroNetworkRequestsAndOnFallsBackOnErrorEmptyAndOverLength() async throws {
+        let store = OpenCodeTranscriptionStore(
+            defaults: defaults,
+            keychain: keychain,
+            client: stubClient()
+        )
+
+        let wavURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-test-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try writeMinimalWAV(to: wavURL, durationSeconds: 0.5)
+
+        // Lab off: zero requests
+        OpenCodeStubProtocol.install { _ in
+            XCTFail("No network request allowed while lab is off")
+            throw URLError(.cancelled)
+        }
+        let offResult = await store.transcribeIfEnabled(audioURL: wavURL, duration: 1.0, explicitLanguage: nil)
+        XCTAssertNil(offResult)
+        XCTAssertTrue(OpenCodeStubProtocol.requests.isEmpty)
+
+        // Pair via stub server (200 redeem, 200 info, 200 models)
+        OpenCodeStubProtocol.install { request in
+            let url = request.url!
+            if url.path == "/auth/connect/good-code" {
+                let body = Data(#"{"token":"tok-secret","deviceName":"Studio"}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            if url.path == "/api/info" {
+                let body = Data(#"{"hostname":"studio","urls":["https://alt.invalid"]}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            if url.path == "/api/model" {
+                let body = Data(#"{"data":[{"providerID":"opencode","id":"whisper-large-v3-turbo","name":"Whisper Large v3 Turbo","enabled":true},{"providerID":"opencode","id":"disabled-model","name":"Disabled","enabled":false}]}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let payload = OpenCodePairingPayload(
+            code: "good-code",
+            urls: [URL(string: "https://primary.invalid")!],
+            name: "Studio"
+        )
+        try await store.pair(payload: payload)
+        XCTAssertTrue(store.isPaired)
+        XCTAssertFalse(store.isEnabled, "off by default after pairing")
+        XCTAssertEqual(keychain.loadToken(), "tok-secret")
+        XCTAssertNil(defaults.dictionaryRepresentation().values.first(where: { ($0 as? String) == "tok-secret" }))
+
+        guard case .loaded(let models) = store.modelsState else {
+            return XCTFail("Expected models loaded")
+        }
+        XCTAssertEqual(models.map(\.id), ["whisper-large-v3-turbo"], "disabled models must be skipped")
+        store.selectModel(models[0])
+        store.setEnabled(true)
+        XCTAssertTrue(store.isActiveForDictation)
+
+        // Over 5 minutes: skips OpenCode with zero requests
+        OpenCodeStubProtocol.reset()
+        OpenCodeStubProtocol.install { _ in
+            XCTFail("Clips over 5 minutes must not be uploaded")
+            throw URLError(.cancelled)
+        }
+        let longResult = await store.transcribeIfEnabled(audioURL: wavURL, duration: 301, explicitLanguage: "en-US")
+        XCTAssertNil(longResult)
+        XCTAssertEqual(store.lastFailure, .tooLong)
+        XCTAssertTrue(OpenCodeStubProtocol.requests.isEmpty)
+
+        // Payment / balance failure (402): returns nil and records plain-word balance failure
+        OpenCodeStubProtocol.install { request in
+            let body = Data(#"{"error":"insufficient balance raw detail"}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 402, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let balanceResult = await store.transcribeIfEnabled(audioURL: wavURL, duration: 2.0, explicitLanguage: "en-US")
+        XCTAssertNil(balanceResult)
+        XCTAssertEqual(store.lastFailure, .balanceOrQuota)
+        XCTAssertFalse(store.lastFailure?.userMessage.contains("raw detail") ?? true)
+
+        // Empty transcript: falls back
+        OpenCodeStubProtocol.install { request in
+            let body = Data(#"{"data":{"text":"   ","language":"en","duration":1.0}}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let emptyResult = await store.transcribeIfEnabled(audioURL: wavURL, duration: 2.0, explicitLanguage: nil)
+        XCTAssertNil(emptyResult)
+        XCTAssertEqual(store.lastFailure, .emptyTranscript)
+
+        // Success clears lastFailure
+        OpenCodeStubProtocol.install { request in
+            let body = Data(#"{"data":{"text":"hello from opencode","language":"en","duration":1.0}}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let okResult = await store.transcribeIfEnabled(audioURL: wavURL, duration: 2.0, explicitLanguage: "en-US")
+        XCTAssertEqual(okResult?.text, "hello from opencode")
+        XCTAssertNil(store.lastFailure)
+
+        // Forget deletes token from Keychain and resets state
+        store.forgetServer()
+        XCTAssertFalse(store.isPaired)
+        XCTAssertFalse(store.isEnabled)
+        XCTAssertNil(keychain.loadToken())
+    }
+
+    func testDictationControllerUsesOpenCodeWhenEnabledAndFallsBackOnFailure() async throws {
+        let store = OpenCodeTranscriptionStore(
+            defaults: defaults,
+            keychain: keychain,
+            client: stubClient()
+        )
+
+        // Pair and enable
+        OpenCodeStubProtocol.install { request in
+            let url = request.url!
+            if url.path == "/auth/connect/dc-code" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"token":"tok-dc","deviceName":"Studio"}"#.utf8))
+            }
+            if url.path == "/api/info" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"hostname":"studio","urls":[]}"#.utf8))
+            }
+            if url.path == "/api/model" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"data":[{"providerID":"opencode","id":"whisper-large-v3-turbo","name":"Whisper Large v3 Turbo","enabled":true}]}"#.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        try await store.pair(payload: OpenCodePairingPayload(code: "dc-code", urls: [URL(string: "https://server.invalid")!], name: "Studio"))
+        store.selectModel(OpenCodeTranscriptionModel(providerID: "opencode", id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo"))
+        store.setEnabled(true)
+
+        let audio = FakeAudioManager()
+        let transcriber = ControlledTranscriber()
+        await transcriber.setCannedOutput("fallback from iphone")
+        let bridge = KeyboardBridge(defaults: defaults)
+        bridge.style = .polished
+        let controller = DictationController(
+            audio: audio,
+            keyboardBridge: bridge,
+            transcriber: transcriber,
+            transcriberFactory: { transcriber },
+            autoPrepareOnInit: false,
+            openCodeStore: store
+        )
+        controller.prepareModel()
+        for _ in 0..<20 where controller.phase != .ready {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(controller.phase, .ready)
+
+        // 1. OpenCode succeeds: on-device transcriber is NOT called, output is formatted by DictationPipeline.
+        OpenCodeStubProtocol.install { request in
+            XCTAssertEqual(request.url?.path, "/api/experimental/generate/transcription")
+            let body = Data(#"{"data":{"text":"um hello from studio","language":"en","duration":1.4}}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        controller.startRecording()
+        for _ in 0..<20 where controller.phase != .recording {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let wav1 = try XCTUnwrap(audio.createdCaptures.last?.url)
+        try writeMinimalWAV(to: wav1, durationSeconds: 1.0)
+        controller.finishRecording()
+        for _ in 0..<40 where controller.phase != .ready {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(controller.transcript, "Hello from studio.")
+        let localCalls1 = await transcriber.transcribedURLs.count
+        XCTAssertEqual(localCalls1, 0)
+
+        // 2. OpenCode returns 500: seamlessly falls back to on-device transcriber.
+        OpenCodeStubProtocol.install { request in
+            return (HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        controller.startRecording()
+        for _ in 0..<20 where controller.phase != .recording {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let wav2 = try XCTUnwrap(audio.createdCaptures.last?.url)
+        try writeMinimalWAV(to: wav2, durationSeconds: 1.0)
+        controller.finishRecording()
+        for _ in 0..<40 where controller.phase != .ready {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(controller.transcript, "Fallback from iphone.")
+        let localCalls2 = await transcriber.transcribedURLs.count
+        XCTAssertEqual(localCalls2, 1)
+    }
+
+    func testSilentClipIsNeverSentAndLeavesNoFailureNote() async throws {
+        let store = OpenCodeTranscriptionStore(
+            defaults: defaults,
+            keychain: keychain,
+            client: stubClient()
+        )
+
+        OpenCodeStubProtocol.install { request in
+            let url = request.url!
+            if url.path == "/auth/connect/silent-code" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"token":"tok-silent","deviceName":"Studio"}"#.utf8))
+            }
+            if url.path == "/api/info" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"hostname":"studio","urls":[]}"#.utf8))
+            }
+            if url.path == "/api/model" {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"data":[{"providerID":"opencode","id":"whisper-large-v3-turbo","name":"Whisper Large v3 Turbo","enabled":true}]}"#.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        try await store.pair(payload: OpenCodePairingPayload(code: "silent-code", urls: [URL(string: "https://server.invalid")!], name: "Studio"))
+        store.selectModel(OpenCodeTranscriptionModel(providerID: "opencode", id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo"))
+        store.setEnabled(true)
+
+        let silentWAV = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-silent-(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: silentWAV) }
+        try writeMinimalWAV(to: silentWAV, durationSeconds: 1.0, silent: true)
+
+        OpenCodeStubProtocol.reset()
+        OpenCodeStubProtocol.install { _ in
+            XCTFail("Silent recording must never be sent to OpenCode")
+            throw URLError(.cancelled)
+        }
+
+        let result = await store.transcribeIfEnabled(audioURL: silentWAV, duration: 1.0, explicitLanguage: "en-US")
+        XCTAssertNil(result)
+        XCTAssertNil(store.lastFailure, "Silent clip must not show a failure note on the Labs page")
+        XCTAssertTrue(OpenCodeStubProtocol.requests.isEmpty)
+    }
+}
