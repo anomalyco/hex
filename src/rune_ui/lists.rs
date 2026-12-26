@@ -750,23 +750,20 @@ pub(super) fn row_button(
     kind: ButtonKind,
     press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
 ) -> El {
-    if p.rows_v2 && p.k.dark && kind == ButtonKind::Primary {
-        let button =
-            controls::dark_primary_button(p, key, label, 24.0, 9.0, p.k.radius.sm, true, press);
-        #[cfg(hex_live_knobs)]
-        let button = p.action(button, true);
-        return button;
-    }
     let variant = match kind {
         ButtonKind::Primary => rune_kit::ButtonVariant::Contrast,
         ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,
         ButtonKind::Danger => rune_kit::ButtonVariant::Danger,
     };
-    let button = rune_kit::Button::new(label)
-        .variant(variant)
-        .on_press(press)
-        .build_small_push(p.k)
-        .key(key);
+    let button = controls::style_primary_button(
+        p,
+        kind,
+        rune_kit::Button::new(label)
+            .variant(variant)
+            .on_press(press),
+    )
+    .build_small_push(p.k)
+    .key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, true);
     button

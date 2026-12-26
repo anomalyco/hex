@@ -1,7 +1,7 @@
 use super::Entry;
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{
-    FLAT_KEYCAP_GAP, KEY_GAP, KeySize, METRICS, Paint, flat_keycap, key_paint, keycap, setting_row,
+    FLAT_KEYCAP_GAP, KEY_GAP, KeySize, METRICS, Paint, flat_keycap, keycap, setting_row,
 };
 use rune::{El, row, text};
 
@@ -46,7 +46,6 @@ pub(super) fn view(p: Paint, entry: &Entry) -> El {
             value = value.child(hint(gesture).mr(8.0 - KEY_GAP));
             description.push(gesture);
         }
-        let paint = key_paint(p);
         for (index, key) in entry.keys.iter().enumerate() {
             let legend = match key.as_str() {
                 "Escape" | "⎋" => "Esc",
@@ -55,7 +54,7 @@ pub(super) fn view(p: Paint, entry: &Entry) -> El {
             value = value.child(if p.rows_v2 {
                 flat_keycap(p, index, tr(legend), false)
             } else {
-                keycap(paint, index, tr(legend), KeySize::Small, false)
+                keycap(p, index, tr(legend), KeySize::Small, false)
             });
             description.push(spoken(key));
         }

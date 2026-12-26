@@ -1,6 +1,6 @@
 //! Labs › New settings window: the Figma rows-v2 spacing, groups and
 //! window panel, which `Paint::rows_v2` turns on for every settings view.
-use rune::{Cursor, El, TextStyle, col, row, text};
+use rune::{El, TextStyle, col, row, text};
 
 use super::{METRICS, Paint};
 
@@ -159,11 +159,6 @@ pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
         .padding(p.hair.max(0.5) + tune!(p, panel_inset, 0.0))
 }
 
-/// Shortcut keys: the paint's own kit, so keys keep the page's contrast.
-pub(in crate::rune_ui) fn key_paint(p: Paint) -> Paint {
-    p
-}
-
 /// A page of cards. Section labels and their controls sit `row_px` in.
 pub(in crate::rune_ui) fn page(p: Paint, key: &str) -> El {
     let mut page = col().key(key).px(page_edge(p)).gap(section_gap(p));
@@ -240,40 +235,27 @@ pub(super) fn row_icon(p: Paint, glyph: &'static rune::Icon) -> El {
         .a11y_hidden()
 }
 
-/// The calmer dark-mode primary CTA: a quiet layered fill and strong hairline
-/// instead of the contrast button.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::rune_ui) fn dark_primary_button(
+/// Applies the calmer dark-mode primary skin under Labs › New settings window:
+/// a `layer_03` fill and `border_strong` hairline on the standard kit `Button`.
+pub(in crate::rune_ui) fn style_primary_button(
     p: Paint,
-    key: &str,
-    label: &str,
-    height: f32,
-    pad_x: f32,
-    radius: f32,
-    enabled: bool,
-    press: impl Fn(&mut crate::rune_ui::Ui, &mut rune::Tx) + 'static,
-) -> El {
-    let c = &p.k.c;
-    let button = row()
-        .key(key)
-        .h(height)
-        .px(pad_x)
-        .radius(radius)
-        .center()
-        .fill(c.layer_03)
-        .border(p.hair.max(0.5), c.border_strong)
-        .role("button")
-        .label(label)
-        .child(text(label).font(p.k.ty.ui_medium).color(c.text_base));
-    if !enabled {
-        return button.disabled(true).opacity(0.4).cursor(Cursor::Default);
+    kind: super::ButtonKind,
+    button: rune_kit::Button,
+) -> rune_kit::Button {
+    if !(p.rows_v2 && p.k.dark && kind == super::ButtonKind::Primary) {
+        return button;
     }
-    button
-        .hover(c.hover)
-        .press(c.pressed)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, c.border_focus)
-        .cursor(Cursor::Pointer)
-        .no_window_drag()
-        .on_press(press)
+    let k = p.k;
+    let width = p.hair.max(0.5);
+    button.skin_with(move |mut skin| {
+        skin.fill = k.c.layer_03;
+        skin.sheen = None;
+        skin.shadows.clear();
+        skin.ring = Some((width, k.c.border_strong));
+        skin.hover = k.c.hover;
+        skin.pressed = k.c.pressed;
+        skin.ink = k.c.text_base;
+        skin.icon = k.c.text_base;
+        skin
+    })
 }

@@ -19,8 +19,8 @@ pub(crate) use paint::Paint;
 pub(in crate::rune_ui) use paint::page_or_hang;
 use rows_v2::described_copy;
 pub(in crate::rune_ui) use rows_v2::{
-    CONTENT_W, ROW_PAD, VIEW_TITLE, dark_primary_button, key_paint, label_gap, page, page_edge,
-    panel_surface, row_description, row_px, row_title, section_stack, settings_paint, title_gap,
+    CONTENT_W, ROW_PAD, VIEW_TITLE, label_gap, page, page_edge, panel_surface, row_description,
+    row_px, row_title, section_stack, settings_paint, style_primary_button, title_gap,
 };
 
 use rune::{
@@ -428,10 +428,10 @@ pub(super) fn nested(row: El) -> El {
     row.pl(METRICS.row_px + METRICS.icon_lead)
 }
 
-/// A nested row under the lab, on the wider row inset.
+/// A nested row under the lab, aligned with an icon row's title rail.
 pub(in crate::rune_ui) fn nested_row(p: Paint, row: El) -> El {
     if p.rows_v2 {
-        row.pl(row_px(p) + 20.0)
+        row.pl(row_px(p) + METRICS.icon_lead)
     } else {
         nested(row)
     }
@@ -1083,21 +1083,21 @@ pub(super) fn button_enabled(
     enabled: bool,
     press: impl Fn(&mut Ui, &mut Tx) + 'static,
 ) -> El {
-    // Labs › New settings window: a quieter primary in dark mode.
-    if p.rows_v2 && p.k.dark && kind == ButtonKind::Primary {
-        return dark_primary_button(p, key, label, 28.0, 11.0, p.k.radius.md, enabled, press);
-    }
     let variant = match kind {
         ButtonKind::Primary => ButtonVariant::Contrast,
         ButtonKind::Secondary => ButtonVariant::Neutral,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
-    let button = Button::new(label)
-        .variant(variant)
-        .disabled(!enabled)
-        .on_press(press)
-        .build_push(p.k)
-        .key(key);
+    let button = style_primary_button(
+        p,
+        kind,
+        Button::new(label)
+            .variant(variant)
+            .disabled(!enabled)
+            .on_press(press),
+    )
+    .build_push(p.k)
+    .key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, false);
     button

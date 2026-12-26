@@ -399,7 +399,13 @@ pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
                 | Pane::WhatsNew => true,
                 #[cfg(hex_capture)]
                 Pane::Annotate | Pane::Capture => true,
-                Pane::Meetings => ui.meetings.view == super::meetings::View::Settings,
+                Pane::Meetings => {
+                    if super::meetings::available(ui) {
+                        ui.meetings.view == super::meetings::View::Settings
+                    } else {
+                        crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+                    }
+                }
                 _ => false,
             });
     pane_header(p, title, back, switch, actions, centered)
