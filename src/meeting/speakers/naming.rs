@@ -264,6 +264,7 @@ fn derive_with_voice(
     )
 }
 
+#[cfg(test)]
 fn derive_prepared(
     directory_and_model: Option<(&Path, &Path)>,
     entries: &[TranscriptEntry],
@@ -534,6 +535,7 @@ fn name_transcript_timed_with_model(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn name_transcript_with(
     directory: &Path,
