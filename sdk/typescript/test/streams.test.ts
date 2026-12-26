@@ -76,6 +76,27 @@ describe("live streams", () => {
     expect(() => encodeSamples(new Uint8Array(3), "f32le")).toThrowError(expect.objectContaining({ code: "request-failed" }))
   })
 
+  it("sends only a Node Buffer's own bytes, split at the limit", async () => {
+    const limit = 256 * 1024
+    const created = {
+      id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+      sampleRate: 16000, sampleFormat: "s16le", partials: true, leaseMs: 10000,
+    }
+    const sent: number[][] = []
+    const transport = (async (url, init) => {
+      if (String(url).endsWith("/streams")) return Response.json(created)
+      sent.push(Array.from(new Uint8Array(init?.body as ArrayBuffer).subarray(0, 4)).concat((init?.body as ArrayBuffer).byteLength))
+      return new Response(null, { status: 204 })
+    }) as typeof fetch
+    const stream = await makeClient(fixtureEndpoint, transport, new AbortController().signal)
+      .streams.create({ sampleFormat: "s16le" })
+    await stream.pushSamples(Buffer.from([1, 2, 3, 4]))
+    const large = Buffer.alloc(limit * 2 + 2, 7)
+    large[limit] = 9
+    await stream.pushSamples(large)
+    expect(sent).toEqual([[1, 2, 3, 4, 4], [7, 7, 7, 7, limit], [9, 7, 7, 7, limit], [7, 7, 2]])
+  })
+
   it("keeps segments and the end when partials overflow the buffer", async () => {
     const lines = [
       ...Array.from({ length: 100 }, (_, index) =>
