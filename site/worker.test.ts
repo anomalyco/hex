@@ -140,6 +140,24 @@ test("sends /hex/download/android to the newest Hex Preview APK", async () => {
   expect(response.headers.get("Cache-Control")).toBe("no-store")
 })
 
+test("sends /hex/download/<target> to the dev channel only when there is no stable release", async () => {
+  const cases: [string, () => Response, string][] = [
+    ["200", () => new Response("{}"), "stable"],
+    ["404", () => new Response("Not found", { status: 404 }), "dev"],
+    ["500", () => new Response("", { status: 500 }), "stable"],
+    ["429", () => new Response("", { status: 429 }), "stable"],
+    ["no answer", () => { throw new TypeError("network") }, "stable"],
+  ]
+  for (const [name, answer, channel] of cases) {
+    notesFetch(answer)
+    const response = await get("/hex/download/macos-arm64-dmg")
+    expect(response.status, name).toBe(302)
+    expect(response.headers.get("Location"), name).toBe(`https://anoma.ly/release/hex/desktop/${channel}/macos-arm64-dmg`)
+  }
+  notesFetch(() => new Response("", { status: 500 }))
+  expect((await get("/hex/download/dev/macos-arm64-dmg")).headers.get("Location")).toBe("https://anoma.ly/release/hex/desktop/dev/macos-arm64-dmg")
+})
+
 test("never sends the Android download outside Hex Preview's own release files", async () => {
   notesFetch(() => new Response(JSON.stringify({ apk: { url: "https://example.com/HexPreview.apk" } })))
   expect((await get("/hex/download/android")).status).toBe(502)

@@ -9,8 +9,8 @@ anoma.ly/release/hex/                      the Anomaly release service (docs/rel
                                            hex-setup-<v>-windows-<arch>.exe,
                                            hex-<v>-linux-<x64|arm64>{,.deb,.rpm}
 anoma.ly/hex                               the one site: platform-aware download (Worker hex-production-site)
-├── download/<target>                      302 to anoma.ly/release/hex/desktop/stable/<target> once stable.json
-│                                          exists, else to .../dev/<target> (the newest dev build)
+├── download/<target>                      302 to anoma.ly/release/hex/desktop/stable/<target> unless stable.json
+│                                          answers 404, then to .../dev/<target> (the newest dev build)
 ├── install-linux.sh, install-windows.ps1  installers (copied from .github/release/ at the site build)
 └── files/…                                the one owner of every release file (same Worker)
     ├── install-linux.sh, install-windows.ps1, appcast.xml  built and served with the site
