@@ -114,6 +114,8 @@ pub(super) fn written(bundle: PathBuf) {
                     staging_removed = report.staging_removed,
                     "portable recording delivered"
                 );
+                #[cfg(not(test))]
+                crate::app_settings::mark_capture_intro_seen();
             }
             super::staging::after_delivery(&bundle);
             if report.failed() {

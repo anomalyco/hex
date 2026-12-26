@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::FrozenDisplay;
+use super::{FrozenDisplay, mark_intro_seen};
 use crate::capture_host::CaptureTarget;
 use crate::screenshot_ocr::Error as VisionError;
 
@@ -552,6 +552,7 @@ impl Runtime {
                         WriteResult::Written => {
                             self.recovery.clear();
                             (ctx.notify)(Message::Copied);
+                            mark_intro_seen();
                             Outcome::Copied
                         }
                         WriteResult::Conflict => {

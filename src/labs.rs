@@ -1339,6 +1339,7 @@ mod tests {
             "screenshots.hotkey",
             "screenshots.stack_order",
             "screenshots.dismiss_hint_shown",
+            "screenshots.intro_seen",
             "screenshots.auto_close",
             "screenshots.record_hotkey",
             "screenshots.record_open_editor",
@@ -1365,7 +1366,7 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(Feature::from_name("capture"), Some(feature));
         assert_eq!(Feature::for_settings_key("labs.capture"), Some(feature));
-        assert_eq!(feature.extra_settings_keys().len(), 49);
+        assert_eq!(feature.extra_settings_keys().len(), 50);
         for key in feature.extra_settings_keys() {
             assert_eq!(Feature::for_settings_key(key), Some(feature), "{key}");
         }

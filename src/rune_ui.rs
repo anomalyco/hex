@@ -1545,7 +1545,10 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         #[cfg(hex_capture)]
         Pane::Annotate => (Vec::new(), capture::annotate_pane(ui, p, &mut layer)),
         #[cfg(hex_capture)]
-        Pane::Capture => (Vec::new(), capture::pane(ui, p, &mut layer)),
+        Pane::Capture => (
+            capture::header_actions(ui, p),
+            capture::pane(ui, p, &mut layer),
+        ),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),
@@ -1558,6 +1561,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             Pane::Meetings => meetings::setup_shown(ui),
             #[cfg(hex_capture)]
             Pane::Annotate => capture::annotate_setup_shown(ui),
+            #[cfg(hex_capture)]
+            Pane::Capture => capture::intro_shown(ui),
             _ => false,
         };
     let margin = tune!(p, panel_pad, 8.0);

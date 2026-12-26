@@ -248,6 +248,11 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Remember that the one-time notice on first dismissing a saved quick-access card has shown; off by default (macOS)",
     ),
     key(
+        "screenshots.intro_seen",
+        Kind::Bool,
+        "Whether the Capture intro screen has been dismissed; set after clicking Open Capture settings or taking a first capture (macOS, Windows, Linux)",
+    ),
+    key(
         "screenshots.destination",
         Kind::Choice(&["none", "markup", "pin"]),
         "Where a still screenshot opens automatically: none (default), markup, or pin (macOS)",
