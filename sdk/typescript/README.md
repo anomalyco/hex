@@ -285,7 +285,10 @@ large chunks into requests of at most 256 KiB. Audio renews the stream's lease
 seconds or the stream ends with `lease-expired`. The handle sends no
 heartbeats on its own, so finish or cancel explicitly. `events()` starts with
 `ready`, replays every segment so far, and ends after `final`, `error`, or
-`cancelled`; each call replaces the previous subscription, and an unread
+`cancelled`. If the response closes before one of those (Hex quit, or a newer
+`events()` call replaced this subscription), iteration throws an
+`invalid-response` `HexError` instead of ending as if complete. Each call
+replaces the previous subscription, and an unread
 partial is dropped when a newer one arrives. `finish({ process: "global" })`
 adds `processed` as `transcribe()` does. The Effect client exposes the same
 handle with `events()` as a `Stream`. See

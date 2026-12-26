@@ -102,7 +102,9 @@ Server-sent events, one JSON object per `data:` line, with `: keep-alive`
 comments every 15 s. Each subscriber gets every segment from the start, then
 live events, then the end, and the response closes. A newer subscriber
 replaces an older one. Events stay readable after the stream ends, until the
-next stream is created.
+next stream is created. A response that closes without `final`, `error`, or
+`cancelled` was replaced or cut off (Hex quit), never a complete transcript;
+the TypeScript SDK's `events()` throws `invalid-response` then.
 
 ```text
 data: {"type":"ready","id":3,"model":"parakeet_v3","language":"auto","sampleFormat":"f32le","partials":true}

@@ -150,6 +150,29 @@ describe("live streams", () => {
     }
   })
 
+  it("throws when the events response closes before the stream ends", async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+        sampleRate: 16000, sampleFormat: "f32le", partials: true, leaseMs: 10000,
+      }))
+      .mockResolvedValueOnce(new Response(
+        'data: {"type":"segment","segment":0,"startMs":0,"endMs":500,"text":"So the plan."}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      ))
+    const lifetime = new AbortController()
+    try {
+      const stream = await makeClient(fixtureEndpoint, transport, lifetime.signal).streams.create({ sampleFormat: "f32le" })
+      const seen: StreamEvent[] = []
+      await expect((async () => {
+        for await (const event of stream.events()) seen.push(event)
+      })()).rejects.toMatchObject({ code: "invalid-response" })
+      expect(seen.map((event) => event.type)).toEqual(["segment"])
+    } finally {
+      lifetime.abort()
+    }
+  })
+
   it("exposes streams through the Effect client", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { client } = yield* HexEffect.create({ ...options(), env: streamEnv })
