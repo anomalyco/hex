@@ -278,7 +278,13 @@ export interface StreamHandle {
    * throws the same way; no work occurs until iterated.
    */
   events(): AsyncIterable<StreamEvent>
-  /** Queues samples, split into requests of at most 256 KiB. Renews the lease. */
+  /**
+   * Queues samples, split into requests of at most 256 KiB. Renews the lease.
+   * The samples are copied before this returns, so the caller may reuse its buffer at once.
+   * Overlapping calls send their audio in call order, and `heartbeat` and `finish` go after
+   * every push called before them; a failed call does not block later ones. `cancel` is sent
+   * at once.
+   */
   pushSamples(samples: StreamSamples, options?: RequestOptions): Promise<void>
   /** Renews the lease while no audio is being pushed. */
   heartbeat(options?: RequestOptions): Promise<void>

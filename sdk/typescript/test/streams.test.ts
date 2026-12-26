@@ -173,6 +173,99 @@ describe("live streams", () => {
     }
   })
 
+  it("sends overlapping pushSamples calls in call order, past a failed one", async () => {
+    const limit = 256 * 1024
+    const order: string[] = []
+    const transport = (async (url, init) => {
+      if (String(url).endsWith("/streams")) {
+        return Response.json({
+          id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+          sampleRate: 16000, sampleFormat: "s16le", partials: true, leaseMs: 10000,
+        })
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const letter = String.fromCharCode(new Uint8Array(init?.body as ArrayBuffer)[0]!)
+      order.push(letter)
+      return letter === "F" ? Response.json({ error: "boom" }, { status: 500 }) : new Response(null, { status: 204 })
+    }) as typeof fetch
+    const stream = await makeClient(fixtureEndpoint, transport, new AbortController().signal)
+      .streams.create({ sampleFormat: "s16le" })
+    const results = await Promise.allSettled([
+      stream.pushSamples(new Uint8Array(limit * 2).fill(65)),
+      stream.pushSamples(new Uint8Array(limit * 2).fill(70)),
+      stream.pushSamples(new Uint8Array(limit * 2).fill(66)),
+    ])
+    expect(results.map(({ status }) => status)).toEqual(["fulfilled", "rejected", "fulfilled"])
+    expect(order.join("")).toBe("AAFBB")
+  })
+
+  it("sends a push that is not awaited before finish, from a reused buffer", async () => {
+    const sent: string[] = []
+    const transport = (async (url, init) => {
+      if (String(url).endsWith("/streams")) {
+        return Response.json({
+          id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+          sampleRate: 16000, sampleFormat: "s16le", partials: true, leaseMs: 10000,
+        })
+      }
+      const action = new URL(String(url)).pathname.split("/").pop()!
+      await new Promise((resolve) => setTimeout(resolve, action === "audio" ? 5 : 0))
+      if (action === "audio") sent.push(`audio:${new Uint8Array(init?.body as ArrayBuffer).join(",")}`)
+      else sent.push(action)
+      return action === "finish"
+        ? Response.json({ text: "", segments: [], durationMs: 0 })
+        : new Response(null, { status: 204 })
+    }) as typeof fetch
+    const stream = await makeClient(fixtureEndpoint, transport, new AbortController().signal)
+      .streams.create({ sampleFormat: "s16le" })
+    const buffer = new Uint8Array(2)
+    buffer.fill(1)
+    void stream.pushSamples(buffer)
+    buffer.fill(2)
+    void stream.pushSamples(buffer)
+    buffer.fill(3)
+    void stream.heartbeat()
+    await stream.finish()
+    expect(sent).toEqual(["audio:1,1", "audio:2,2", "heartbeat", "finish"])
+  })
+
+  it("sends cancel at once while a push and finish are pending", async () => {
+    const sent: string[] = []
+    let release!: () => void
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const transport = (async (url) => {
+      if (String(url).endsWith("/streams")) {
+        return Response.json({
+          id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+          sampleRate: 16000, sampleFormat: "s16le", partials: true, leaseMs: 10000,
+        })
+      }
+      const action = new URL(String(url)).pathname.split("/").pop()!
+      sent.push(action)
+      if (action === "audio") await stalled
+      return action === "finish"
+        ? Response.json({ text: "", segments: [], durationMs: 0 })
+        : new Response(null, { status: 204 })
+    }) as typeof fetch
+    const stream = await makeClient(fixtureEndpoint, transport, new AbortController().signal)
+      .streams.create({ sampleFormat: "s16le" })
+    let settled = false
+    const pushed = stream.pushSamples(new Uint8Array(2)).finally(() => {
+      settled = true
+    })
+    const finished = stream.finish().finally(() => {
+      settled = true
+    })
+    await stream.cancel()
+    expect(settled).toBe(false)
+    expect(sent).toEqual(["audio", "cancel"])
+    release()
+    await Promise.all([pushed, finished])
+    expect(sent).toEqual(["audio", "cancel", "finish"])
+  })
+
   it("exposes streams through the Effect client", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { client } = yield* HexEffect.create({ ...options(), env: streamEnv })

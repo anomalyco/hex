@@ -212,6 +212,21 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
         method: "POST",
         headers: { ...headers, ...init.headers },
       }, options?.signal)
+    // Audio, heartbeat, and finish run one at a time in call order, so a push that is not
+    // awaited is neither interleaved with another push nor overtaken by finish.
+    // With nothing pending, the request starts before the call returns.
+    let tail: Promise<void> = Promise.resolve()
+    let pending = 0
+    const inOrder = <A>(run: () => Promise<A>): Promise<A> => {
+      const result = pending === 0 ? run() : tail.then(run)
+      pending++
+      // A failed call rejects its own caller only; the next one still runs.
+      const settled = () => {
+        pending--
+      }
+      tail = result.then(settled, settled)
+      return result
+    }
 
     return {
       ...created,
@@ -241,22 +256,36 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
           )
         }
       }, (event) => event.type === "partial"),
-      pushSamples: async (samples, options) => {
-        const bytes = encodeSamples(samples, created.sampleFormat)
-        for (let start = 0; start < bytes.byteLength; start += MAX_AUDIO_BYTES) {
-          // Copy each chunk: a Node `Buffer` overrides `slice` to return a view of its pool, whose
-          // `.buffer` would send unrelated memory and every chunk's whole allocation.
-          const body = new Uint8Array(bytes.subarray(start, Math.min(start + MAX_AUDIO_BYTES, bytes.byteLength))).buffer
-          await post("audio", options, { headers: { "content-type": "application/octet-stream" }, body })
+      pushSamples: (samples, options) => {
+        // Cut (and so copy) every request body now: the caller may reuse its buffer once this
+        // returns, even while earlier calls are still sending.
+        let bodies: ArrayBuffer[]
+        try {
+          const bytes = encodeSamples(samples, created.sampleFormat)
+          bodies = []
+          for (let start = 0; start < bytes.byteLength; start += MAX_AUDIO_BYTES) {
+            // Copy each chunk: a Node `Buffer` overrides `slice` to return a view of its pool, whose
+            // `.buffer` would send unrelated memory and every chunk's whole allocation.
+            bodies.push(new Uint8Array(bytes.subarray(start, Math.min(start + MAX_AUDIO_BYTES, bytes.byteLength))).buffer)
+          }
+        } catch (error) {
+          return Promise.reject(error)
         }
+        return inOrder(async () => {
+          for (const body of bodies) {
+            await post("audio", options, { headers: { "content-type": "application/octet-stream" }, body })
+          }
+        })
       },
-      heartbeat: async (options) => {
+      heartbeat: (options) => inOrder(async () => {
         await post("heartbeat", options)
-      },
-      finish: async (options) => {
+      }),
+      finish: (options) => inOrder(async () => {
         const query = options?.process === undefined ? "" : `?${new URLSearchParams({ process: options.process })}`
         return decodeStreamResult(await json(await post(`finish${query}`, options)))
-      },
+      }),
+      // Cancel discards everything, so it skips the queue: it can stop a pending finish or a
+      // stalled push, and later pushes answer stream-ended.
       cancel: async (options) => {
         await post("cancel", options)
       },
