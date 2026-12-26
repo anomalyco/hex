@@ -9,8 +9,6 @@
 //      rows) with exact beta.6 values, and mirror them into index.html's `data-n` text + meta tags.
 //   2. Fill in `downloads[*].sizeMb` below (in MB, 1 decimal) for Windows and Linux, and verify
 //      `macos-arm64-dmg` (derived from `pairs.dmg.blood`).
-//   3. If `pairs.build.blood` is updated from beta.6's release.yml (runs-on: blacksmith-6vcpu-macos-26),
-//      update footnote 3 in index.html from the 4.0.0-beta.5 3-vCPU runner note to a 6-vCPU runner.
 //   4. Update `site/blood.test.ts` version assertions from "4.0.0-beta.5" to "4.0.0-beta.6".
 //   5. Re-render `site/public/blood/og.png` (1200x630).
 export const release = {
@@ -43,19 +41,19 @@ export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
     label: "Download for macOS",
-    meta: "macOS 15+ · Apple silicon · Signed & notarized",
+    meta: "macOS 15+ · Apple silicon",
     sizeMb: pairs.dmg.blood, // TODO(beta.6): currently 4.0.0-beta.5 DMG size via pairs.dmg.blood
   },
   "windows-x64-zip": {
     url: `${RELEASE_BASE}/windows-x64-zip`,
     label: "Download for Windows",
-    meta: "Windows 10/11 · x64 · Signed ZIP",
+    meta: "Windows 10/11 · x64",
     sizeMb: null, // TODO(beta.6): exact windows-x64-zip size in MB
   },
   "linux-x64-deb": {
     url: `${RELEASE_BASE}/linux-x64-deb`,
     label: "Download for Linux",
-    meta: "Linux x64 · .deb · Ubuntu 24.04+ / Debian",
+    meta: "Linux x64 · .deb",
     sizeMb: null, // TODO(beta.6): exact linux-x64-deb size in MB
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-x64-deb && sudo apt install /tmp/hex.deb`,
   },
@@ -68,7 +66,7 @@ export const downloads = {
   "linux-arm64-deb": {
     url: `${RELEASE_BASE}/linux-arm64-deb`,
     label: "Download for Linux",
-    meta: "Linux arm64 · .deb · Ubuntu 24.04+ / Debian",
+    meta: "Linux arm64 · .deb",
     sizeMb: null, // TODO(beta.6): exact linux-arm64-deb size in MB
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-arm64-deb && sudo apt install /tmp/hex.deb`,
   },
@@ -204,9 +202,9 @@ export function bindDownloads(root = document) {
     }
     if (meta) {
       if (platform === "windows-arm64") {
-        meta.textContent = "Windows 10/11 · x64 (ARM64 coming soon) · Signed ZIP"
+        meta.textContent = "Windows 10/11 · x64 (ARM64 later)"
       } else if (platform === "mac-intel") {
-        meta.textContent = "macOS 15+ · Apple silicon required · Signed & notarized"
+        meta.textContent = "macOS 15+ · Apple silicon required"
       } else {
         meta.textContent = entry.meta
       }
