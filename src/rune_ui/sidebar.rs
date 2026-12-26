@@ -270,10 +270,7 @@ pub(super) fn pane_header(
     // title starts on the card edge at every width.
     let cap = |header: El| {
         if centered {
-            header
-                .w_full()
-                .max_w(controls::CONTENT_W + controls::page_edge(p) * 2.0)
-                .self_center()
+            controls::content_column(p, header)
         } else {
             header
         }

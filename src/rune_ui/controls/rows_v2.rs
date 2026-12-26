@@ -6,7 +6,7 @@ use super::{METRICS, Paint};
 
 /// The settings page's content column width: cards and rows stay in a
 /// centred column on wider windows.
-pub(in crate::rune_ui) const CONTENT_W: f32 = 700.0;
+const CONTENT_W: f32 = 700.0;
 
 /// A settings row's horizontal padding under the lab.
 pub(in crate::rune_ui) const ROW_PAD: f32 = 20.0;
@@ -159,15 +159,21 @@ pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
         .padding(p.hair.max(0.5) + tune!(p, panel_inset, 0.0))
 }
 
+/// Caps a single-column settings strip to [`CONTENT_W`] plus its horizontal
+/// [`page_edge`] padding and centres it inside the panel under the lab.
+pub(in crate::rune_ui) fn content_column(p: Paint, el: El) -> El {
+    if p.rows_v2 {
+        el.w_full()
+            .max_w(CONTENT_W + page_edge(p) * 2.0)
+            .self_center()
+    } else {
+        el
+    }
+}
+
 /// A page of cards. Section labels and their controls sit `row_px` in.
 pub(in crate::rune_ui) fn page(p: Paint, key: &str) -> El {
-    let mut page = col().key(key).px(page_edge(p)).gap(section_gap(p));
-    if p.rows_v2 {
-        page = page
-            .w_full()
-            .max_w(CONTENT_W + page_edge(p) * 2.0)
-            .self_center();
-    }
+    let page = content_column(p, col().key(key).px(page_edge(p)).gap(section_gap(p)));
     #[cfg(hex_live_knobs)]
     let page = page.data(super::super::knobs::Part::Page {
         inset: page_edge(p),

@@ -163,7 +163,7 @@ pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
         rows.push(
             row()
                 .key("system-shortcuts-actions")
-                .px(METRICS.row_px)
+                .px(crate::rune_ui::controls::row_px(p))
                 .py(8.0)
                 .child(lists::row_button(
                     p,

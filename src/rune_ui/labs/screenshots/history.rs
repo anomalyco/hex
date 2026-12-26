@@ -107,7 +107,7 @@ fn clear_controls(ui: &Ui, p: Paint) -> El {
     };
     row()
         .key("history-clear")
-        .px(METRICS.row_px)
+        .px(crate::rune_ui::controls::row_px(p))
         .py(8.0)
         .gap(8.0)
         .center_y()
@@ -163,7 +163,7 @@ pub(super) fn retention_rows(ui: &Ui, p: Paint) -> Vec<El> {
         rows.push(
             row()
                 .key("history-confirm")
-                .px(METRICS.row_px)
+                .px(crate::rune_ui::controls::row_px(p))
                 .py(8.0)
                 .center_y()
                 .gap(8.0)

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use rune::{El, col, row, text};
 
 use super::super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, button, clear_shortcut_button, folder_label, note,
-    segmented, setting_row, toggle_row,
+    ButtonKind, DESCRIPTION, Paint, button, clear_shortcut_button, folder_label, note, segmented,
+    setting_row, toggle_row,
 };
 use super::super::general::keys_button;
 use super::super::{Pane, ShortcutTarget, Ui};
@@ -279,7 +279,7 @@ pub(in crate::rune_ui) fn system_shortcut_notice(p: Paint, inset: bool) -> El {
             |_, _| open_keyboard_settings(),
         )));
     if inset {
-        notice.px(METRICS.row_px).py(12.0)
+        notice.px(crate::rune_ui::controls::row_px(p)).py(12.0)
     } else {
         notice
     }
