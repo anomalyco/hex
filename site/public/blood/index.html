@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Blood Hex — Beta</title>
-  <meta name="description" content="Hex, rewritten in Blood. 23.4 MB app, 13.9 MB binary, 7.3 ms warm transcription. Early beta for macOS on Apple silicon.">
+  <meta name="description" content="Hex, rewritten in Blood. 23.4 MB app, 13.9 MB binary, 7.3 ms warm transcription. Early beta for macOS, Windows, and Linux.">
   <meta name="theme-color" content="#0a0a0b">
   <meta property="og:title" content="Blood Hex — Beta">
-  <meta property="og:description" content="Hex, rewritten in Blood. 5.4× smaller app, 8.9× smaller binary, 7.3 ms warm transcription on Apple silicon.">
+  <meta property="og:description" content="Hex, rewritten in Blood. 5.4× smaller app, 8.9× smaller binary, 7.3 ms warm transcription. Early beta for macOS, Windows, and Linux.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Hex">
   <meta property="og:url" content="https://anoma.ly/hex/blood/">
@@ -113,7 +113,7 @@
 
     .lede {
       margin: 0 0 24px;
-      max-width: 520px;
+      max-width: 560px;
       font-size: 16px;
       line-height: 1.55;
       color: var(--ink-2);
@@ -154,6 +154,145 @@
       font-size: 13px;
       color: var(--ink-3);
     }
+
+    .alt-downloads {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 10px;
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+    }
+
+    .alt-downloads .sep { color: rgba(255, 255, 255, 0.16); }
+
+    .alt-downloads a,
+    .footer-links a {
+      color: var(--ink-2);
+      text-decoration: underline;
+      text-decoration-color: transparent;
+      text-underline-offset: 3px;
+      transition: color 120ms ease, text-decoration-color 120ms ease;
+    }
+
+    .alt-downloads a:hover,
+    .footer-links a:hover {
+      color: var(--ink);
+      text-decoration-color: var(--line-strong);
+    }
+
+    .alt-downloads a[data-current] {
+      color: var(--ink);
+    }
+
+    .cmd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 7px 8px 7px 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      max-width: 100%;
+    }
+
+    .cmd[hidden] { display: none; }
+
+    .cmd code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-2);
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+      padding-right: 12px;
+      -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+      mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+    }
+
+    .cmd code::-webkit-scrollbar { display: none; }
+
+    .cmd button {
+      flex: none;
+      appearance: none;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: var(--sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 8px;
+      cursor: pointer;
+      transition: color 120ms ease, border-color 120ms ease;
+    }
+
+    .cmd button:hover {
+      color: var(--ink);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .platforms {
+      margin-bottom: 32px;
+    }
+
+    .platform-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .platform-list li {
+      display: grid;
+      grid-template-columns: 156px minmax(0, 1fr);
+      gap: 4px 16px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--ink-2);
+    }
+
+    .platform-list li:last-child { padding-bottom: 2px; }
+
+    .platform-name {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .platform-name small {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--ink-3);
+    }
+
+    .platform-list code.inline {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+
+    .platform-list .cmd {
+      margin-top: 8px;
+      background: var(--bg);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 10px;
+      font-size: 12px;
+    }
+
+    .footer-links .sep { color: rgba(255, 255, 255, 0.16); }
 
     /* Before / after glass vials */
     .rack {
@@ -547,7 +686,7 @@
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 14px;
-      margin-bottom: 32px;
+      margin-bottom: 14px;
     }
 
     .card {
@@ -616,9 +755,10 @@
 
     footer {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
-      align-items: center;
-      gap: 12px;
+      align-items: baseline;
+      gap: 10px 16px;
       margin-top: 24px;
       font-size: 12.5px;
       color: var(--ink-3);
@@ -638,6 +778,8 @@
       .rack.has-webgl .tube-col { width: 54px; gap: 10px; }
       .rack.has-webgl .tube-slot { width: 46px; height: 172px; }
       .cols { grid-template-columns: 1fr; }
+      .platform-list li { grid-template-columns: 1fr; gap: 3px; }
+      .platform-name small { display: inline; margin-left: 6px; }
       td.bar-cell, th.bar-cell { display: none; }
       thead th, tbody td { padding-left: 12px; padding-right: 12px; font-size: 12.5px; }
       td.delta { width: auto; font-size: 11.5px; }
@@ -654,7 +796,7 @@
           <path d="M12 7.2 16.2 9.6v4.8L12 16.8 7.8 14.4V9.6L12 7.2Z" fill="#e5394b"/>
         </svg>
         <span>Blood Hex</span>
-        <span class="tag" data-n="version">4.0.0-beta.5</span>
+        <span class="tag" data-n="version">4.0.0-beta.6</span>
       </div>
       <a class="nav-link" href="https://anoma.ly/hex/">Classic Hex &nearr;</a>
     </header>
@@ -663,18 +805,31 @@
       <section class="hero">
         <h1>Hex, rewritten in <span class="accent">Blood.</span></h1>
         <p class="lede">
-          Same local voice dictation, a fraction of the size. Hold Option, speak, let go.
-          Early beta for macOS on Apple silicon.
+          Same local voice dictation, a fraction of the size. Hold a key, speak, let go.
+          Early beta for macOS, Windows, and Linux.
         </p>
         <div class="actions">
-          <a class="btn" href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">
+          <a class="btn" data-dl-primary href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M8 2.5v7.8m0 0L4.8 7.1M8 10.3l3.2-3.2M3 13h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>Download beta</span>
-            <span class="size" data-n="dmg.blood">13.1&nbsp;MB</span>
+            <span data-dl-label>Download for macOS</span>
+            <span class="size" data-dl-size data-n="dmg.blood">13.1&nbsp;MB</span>
           </a>
-          <span class="meta">macOS 15+ &middot; Apple silicon &middot; Signed &amp; notarized</span>
+          <span class="meta" data-dl-meta>macOS 15+ &middot; Apple silicon &middot; Signed &amp; notarized</span>
+        </div>
+        <nav class="alt-downloads" aria-label="All platform downloads">
+          <a data-dl-key="macos-arm64-dmg" href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">macOS DMG</a>
+          <span class="sep" aria-hidden="true">&middot;</span>
+          <a data-dl-key="windows-x64-zip" href="https://anoma.ly/release/hex/desktop/beta/windows-x64-zip">Windows x64 ZIP</a>
+          <span class="sep" aria-hidden="true">&middot;</span>
+          <span>Linux x64 (<a data-dl-key="linux-x64-deb" href="https://anoma.ly/release/hex/desktop/beta/linux-x64-deb">.deb</a> / <a data-dl-key="linux-x64-tar" href="https://anoma.ly/release/hex/desktop/beta/linux-x64-tar">.tar.gz</a>)</span>
+          <span class="sep" aria-hidden="true">&middot;</span>
+          <span>Linux arm64 (<a data-dl-key="linux-arm64-deb" href="https://anoma.ly/release/hex/desktop/beta/linux-arm64-deb">.deb</a> / <a data-dl-key="linux-arm64-tar" href="https://anoma.ly/release/hex/desktop/beta/linux-arm64-tar">.tar.gz</a>)</span>
+        </nav>
+        <div class="cmd" data-dl-cmd hidden>
+          <code>curl -fLo /tmp/hex.deb https://anoma.ly/release/hex/desktop/beta/linux-x64-deb &amp;&amp; sudo apt install /tmp/hex.deb</code>
+          <button type="button" data-copy-cmd aria-label="Copy Linux install command">Copy</button>
         </div>
       </section>
 
@@ -755,7 +910,7 @@
       <section aria-labelledby="bench-title">
         <div class="sec-head">
           <h2 id="bench-title">All numbers</h2>
-          <span class="sec-note">Lower is better &middot; vs. Rust Hex 3.9.1 / dev-2388</span>
+          <span class="sec-note">macOS &middot; Lower is better &middot; vs. Rust Hex 3.9.1 / dev-2388</span>
         </div>
         <div class="table-wrap">
           <table id="ledger">
@@ -892,12 +1047,37 @@
           <h2>Beta notes</h2>
           <p class="sub">What to expect</p>
           <ul class="notes">
-            <li>Runs locally on your Mac and reuses your existing Hex models folder.</li>
+            <li>Runs locally on your device and reuses your existing Hex models folder.</li>
             <li>Leaves your classic Hex settings and history untouched.</li>
-            <li>macOS Apple silicon only for now. Linux and Windows are in progress.</li>
+            <li>Available for macOS, Windows, and Linux; see <a href="#platforms">platform support</a> below.</li>
             <li>Switch back to stable 3.9.1 anytime at <a href="https://anoma.ly/hex/">anoma.ly/hex</a>.</li>
           </ul>
         </div>
+      </section>
+
+      <section class="card platforms" id="platforms" aria-labelledby="platforms-title">
+        <h2 id="platforms-title">Platform support</h2>
+        <p class="sub">What ships in the current beta on each OS</p>
+        <ul class="platform-list">
+          <li>
+            <div class="platform-name">macOS<small>15+, Apple silicon</small></div>
+            <div>Signed &amp; notarized DMG and ZIP, full feature set, Metal ASR, CoreML cleanup, and auto-updates on the <code class="inline">beta</code> channel.</div>
+          </li>
+          <li>
+            <div class="platform-name">Windows<small>10/11, x64</small></div>
+            <div>Signed ZIP, Vulkan + CPU ASR, and all 41/41 overlays &amp; editors. <code class="inline">windows-arm64</code> is coming once upstream Blood ships an ARM64 compiler.</div>
+          </li>
+          <li>
+            <div class="platform-name">Linux<small>x64 &amp; arm64</small></div>
+            <div>
+              <code class="inline">.deb</code> (Ubuntu 24.04+ / Debian) and <code class="inline">.tar.gz</code>, Wayland &amp; X11, PipeWire/Pulse/ALSA, plus pure-Blood Meeting Capsule, Paste Picker, and Shot Editor. Remaining floating capture overlays are in progress as they move to pure Blood.
+              <div class="cmd">
+                <code>curl -fLo /tmp/hex.deb https://anoma.ly/release/hex/desktop/beta/linux-x64-deb &amp;&amp; sudo apt install /tmp/hex.deb</code>
+                <button type="button" data-copy-cmd aria-label="Copy Linux x64 .deb install command">Copy</button>
+              </div>
+            </div>
+          </li>
+        </ul>
       </section>
 
       <section class="footnotes" aria-label="Methodology">
@@ -909,21 +1089,30 @@
         <p>
           <sup>1</sup> Paired CLI medians measured on 4.0.0-beta.1 (n=5 for 11.8 s, n=3 for 58.8 s); Rust Hex CLI includes ~256 ms of model prewarm.
           <sup>2</sup> BM25 over 13,624 SQLite FTS5 rows in Blood Hex vs. 7,818 JSON rows in Rust Hex.
-          <sup>3</sup> Both uncached release builds. Blood Hex ran on a 3-vCPU runner with prebuilt transcribe.cpp; Rust Hex ran on a 6-vCPU runner and compiled transcribe.cpp from source (Rust Hex's cached non-release macOS job is 170 s).
+          <sup>3</sup> Both uncached release builds. Blood Hex (4.0.0-beta.5) ran on a 3-vCPU runner with prebuilt transcribe.cpp; Rust Hex ran on a 6-vCPU runner and compiled transcribe.cpp from source (Rust Hex's cached non-release macOS job is 170 s).
         </p>
       </section>
     </main>
 
     <footer>
-      <span>Anomaly &middot; Blood Hex <span data-n="version">4.0.0-beta.5</span></span>
-      <a href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">Download DMG</a>
+      <span>Anomaly &middot; Blood Hex <span data-n="version">4.0.0-beta.6</span></span>
+      <nav class="footer-links" aria-label="Footer downloads">
+        <a href="https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg">macOS DMG</a>
+        <span class="sep" aria-hidden="true">&middot;</span>
+        <a href="https://anoma.ly/release/hex/desktop/beta/windows-x64-zip">Windows x64 ZIP</a>
+        <span class="sep" aria-hidden="true">&middot;</span>
+        <span>Linux x64: <a href="https://anoma.ly/release/hex/desktop/beta/linux-x64-deb">.deb</a> / <a href="https://anoma.ly/release/hex/desktop/beta/linux-x64-tar">.tar.gz</a></span>
+        <span class="sep" aria-hidden="true">&middot;</span>
+        <span>Linux arm64: <a href="https://anoma.ly/release/hex/desktop/beta/linux-arm64-deb">.deb</a> / <a href="https://anoma.ly/release/hex/desktop/beta/linux-arm64-tar">.tar.gz</a></span>
+      </nav>
     </footer>
   </div>
 
   <script type="module">
-    import { bindNumbers } from "./numbers.js"
+    import { bindDownloads, bindNumbers } from "./numbers.js"
     import { initVials } from "./vials.js"
     bindNumbers()
+    bindDownloads()
     initVials()
   </script>
 </body>
