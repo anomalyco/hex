@@ -387,7 +387,12 @@ fn unquote_after(chars: &[char], from: usize) -> Option<(usize, usize)> {
         if matches!(chars[index], '\n' | '\r') {
             return None;
         }
-        if matches!(chars[index], '.' | '?' | '!') {
+        // A mark inside a word ("notes.txt", "3.9") is not a sentence end.
+        if matches!(chars[index], '.' | '?' | '!')
+            && !(index > from
+                && chars[index - 1].is_alphanumeric()
+                && chars.get(index + 1).is_some_and(|c| c.is_alphanumeric()))
+        {
             let close = skip(chars, index + 1, &[]);
             return (words > 0)
                 .then(|| close_at(chars, close).map(|end| (close, end)))
@@ -707,6 +712,12 @@ mod tests {
             ("Quote weekly sync end quote.", "\"weekly sync\"."),
             ("quote new line period unquote", "\"new line period\""),
             (
+                "Rename quote notes.txt unquote before sending.",
+                "Rename \"notes.txt\" before sending.",
+            ),
+            ("quote version 3.9 unquote", "\"version 3.9\""),
+            ("quote example.com end quote.", "\"example.com\"."),
+            (
                 "new line quote hello unquote period",
                 "new line \"hello\" period",
             ),
@@ -722,6 +733,7 @@ mod tests {
             "quote hello.\rEnd quote.",
             "quote hello end\rquote",
             "quote hello. A new sentence unquote",
+            "quote .NET unquote",
             "quote",
             "quote unquote",
             "quote end quote",
