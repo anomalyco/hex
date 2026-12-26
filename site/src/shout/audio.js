@@ -24,7 +24,8 @@ export class AudioEngine {
   // The context is created by the caller inside the start gesture (or later, on unmute).
   attach(context, { muted }) {
     this.muted = muted
-    if (context) this.build(context)
+    // A retried start passes the same context; build its graph only once.
+    if (context && context !== this.ctx) this.build(context)
   }
 
   // Resolves once the first replies and the interface sounds are decoded.
