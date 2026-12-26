@@ -55,6 +55,7 @@ mod meeting_pause;
 mod meeting_radar;
 mod meeting_retranscribe;
 mod meeting_shortcut;
+mod meeting_summary_long_wait;
 mod meeting_tags;
 mod meetings;
 mod menu;
@@ -419,6 +420,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         airpods_stereo::TRANSLATIONS,
         meeting_events::TRANSLATIONS,
         meeting_tags::TRANSLATIONS,
+        meeting_summary_long_wait::TRANSLATIONS,
         meeting_retranscribe::TRANSLATIONS,
         rise_and_fall::TRANSLATIONS,
         voice_remote::TRANSLATIONS,

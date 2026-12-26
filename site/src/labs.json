@@ -1189,6 +1189,19 @@
       "title": "Meeting tags"
     },
     {
+      "added": "2026-12-26",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-summary-long-wait",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Give a finished meeting's summary up to five minutes, for slower local models",
+      "title": "Wait longer for summaries"
+    },
+    {
       "added": "2026-12-08",
       "group": "output",
       "groupTitle": "Output",

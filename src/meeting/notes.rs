@@ -40,6 +40,10 @@ const LINE_CHARS: usize = 600;
 const GAP_MARKER: &str = "[…]";
 const TOTAL_DEADLINE: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Labs › Wait longer for summaries: the whole summary's budget, and no
+/// single request is cut off sooner, so a slow local model can read a long
+/// excerpt before it writes.
+const LONG_WAIT: Duration = Duration::from_secs(5 * 60);
 const TITLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DICTATION_WAIT: Duration = Duration::from_secs(30);
 const MAX_TITLE_WORDS: usize = 8;
@@ -353,7 +357,11 @@ pub(super) fn summarize_with_calendar(
         }
         calls += 1;
         let prompt = format!("{preamble}Meeting transcript:\n\n{}", excerpt.text);
-        match generate(instructions.as_str(), &prompt, remaining.min(CALL_TIMEOUT)) {
+        match generate(
+            instructions.as_str(),
+            &prompt,
+            remaining.min(call_timeout()),
+        ) {
             Ok(notes) => {
                 return Ok(Some(Summary {
                     notes: GeneratedNotes {
@@ -369,6 +377,24 @@ pub(super) fn summarize_with_calendar(
             Err(GenerationError::ContextWindow) if calls == 1 => max_chars /= 2,
             Err(error) => return Err(eyre!("{error}")),
         }
+    }
+}
+
+/// How long one notes request may run.
+fn call_timeout() -> Duration {
+    if crate::labs::meeting_summary_long_wait() {
+        LONG_WAIT
+    } else {
+        CALL_TIMEOUT
+    }
+}
+
+/// How long a finished meeting's whole summary may take.
+fn total_deadline() -> Duration {
+    if crate::labs::meeting_summary_long_wait() {
+        LONG_WAIT
+    } else {
+        TOTAL_DEADLINE
     }
 }
 
@@ -981,7 +1007,7 @@ fn summarize_with(
         manifest.calendar.as_ref(),
         &terms,
         excerpt_budget(generator::context_tokens(), FINAL_EXCERPT_CHARS),
-        started + TOTAL_DEADLINE,
+        started + total_deadline(),
         |instructions, prompt, timeout| {
             wait_for_dictation(&never);
             generate(instructions, prompt, timeout)
@@ -1088,7 +1114,7 @@ pub fn summarize_file(path: &Path, excerpt_chars: Option<usize>) -> Result<Strin
     let summary = match summarize_entries(
         &entries,
         max_chars,
-        started + TOTAL_DEADLINE,
+        started + total_deadline(),
         generator::generate_notes,
     )? {
         Some(summary) => summary,
