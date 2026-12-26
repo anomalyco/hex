@@ -272,8 +272,10 @@ export interface StreamHandle {
   readonly leaseMs: number
   /**
    * Every segment from the start, then live events, ending after `final`,
-   * `error`, or `cancelled`. Each call opens a new subscription that
-   * replaces the previous one; no work occurs until iterated.
+   * `error`, or `cancelled`. Throws an `invalid-response` `HexError` if the
+   * response closes before one of those, as when Hex quits. Each call opens a
+   * new subscription that replaces the previous one, whose iteration then
+   * throws the same way; no work occurs until iterated.
    */
   events(): AsyncIterable<StreamEvent>
   /** Queues samples, split into requests of at most 256 KiB. Renews the lease. */

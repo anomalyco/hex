@@ -218,6 +218,7 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
       // Partials are superseded by the next one; segments and the end are never dropped.
       events: () => boundedStream<StreamEvent>(64, "HEX stream event stream failed", async (push, streamSignal) => {
         const { response, signal } = await request(`${path}/events`, { headers }, streamSignal)
+        let ended = false
         await consumeSse(response, signal, "stream event", (data) => {
           if (data === "") return false
           let value: unknown
@@ -228,8 +229,17 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
           }
           const event = decodeStreamEvent(value)
           push(event)
-          return isTerminal(event)
+          ended = isTerminal(event)
+          return ended
         }, MAX_STREAM_EVENT_CHARS)
+        // Hex closed the response before the stream ended: it quit, crashed,
+        // or a newer events() subscription replaced this one.
+        if (!ended) {
+          throw new HexError(
+            "invalid-response",
+            "HEX stream events ended before final, error, or cancelled (Hex stopped or a newer events() call replaced this one)",
+          )
+        }
       }, (event) => event.type === "partial"),
       pushSamples: async (samples, options) => {
         const bytes = encodeSamples(samples, created.sampleFormat)
