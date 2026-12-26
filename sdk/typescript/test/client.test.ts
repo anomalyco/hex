@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
+import { ChildProcess } from "node:child_process"
+import { once } from "node:events"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { connect, create, HexError } from "../src/index.js"
@@ -99,6 +101,31 @@ describe("Promise client", () => {
     await host.close()
     await host.close()
     expect(processIsAlive(pid)).toBe(false)
+  })
+
+  it("retries a failed close and succeeds once the helper has exited", async () => {
+    // Announces itself, then keeps running after its lease (stdin) closes.
+    const stubborn = `console.log(JSON.stringify({ type: "ready", url: "http://127.0.0.1:1", token: "t", apiVersion: "2", pid: process.pid }))
+      process.stdin.resume(); setInterval(() => {}, 1000)`
+    const host = await create({ command: [process.execPath, "-e", stubborn], shutdownTimeoutMs: 1 })
+    const children: ChildProcess[] = []
+    // Stands in for a helper that outlives SIGKILL.
+    const kill = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess) {
+      children.push(this)
+      return true
+    })
+    try {
+      const first = host.close()
+      expect(host.close()).toBe(first)
+      await expect(first).rejects.toMatchObject({ code: "shutdown-failed" })
+    } finally {
+      kill.mockRestore()
+    }
+    const child = children[0]!
+    const exited = once(child, "exit")
+    child.kill("SIGKILL")
+    await exited
+    await expect(host.close()).resolves.toBeUndefined()
   })
 
   it("rejects an endpoint outside loopback and cleans up the child", async () => {
