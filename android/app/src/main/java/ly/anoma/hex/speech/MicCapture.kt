@@ -342,7 +342,8 @@ internal class MicCapture(
                 // Labs › Automatic listens for the language: formatted and inserted in the language it was written in.
                 val options = heard.spoken?.let(ticket.options::writtenIn) ?: ticket.options
                 when (val text = heard.text?.let { SpokenText.format(it, options) }) {
-                    null -> complete(ticket, "Couldn’t transcribe. Try again.", failed = true)
+                    null -> complete(ticket, heard.note?.takeIf { it in COMPUTER_FAILURE_NOTES } ?: "Couldn’t transcribe. Try again.",
+                        failed = true)
                     "" -> complete(ticket, "No speech heard")
                     else -> complete(ticket, dictationNote(note, heard.note), text, heard.text, options)
                 }
