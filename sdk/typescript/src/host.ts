@@ -122,11 +122,17 @@ export const startHost = async (options: Omit<CreateOptions, "model"> = {}): Pro
   const lifetime = new AbortController()
   let closed: Promise<void> | undefined
   const close = (): Promise<void> => {
-    closed ??= (async () => {
+    if (closed !== undefined) return closed
+    const attempt: Promise<void> = (async () => {
       lifetime.abort(new HexError("service-exited", "HEX host closed"))
       await stop(child, options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS)
-    })()
-    return closed
+    })().catch((error: unknown) => {
+      // Concurrent calls share this attempt; a later call checks the child again.
+      if (closed === attempt) closed = undefined
+      throw error
+    })
+    closed = attempt
+    return attempt
   }
   try {
     const line = await readHandshake(child, options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, options.signal)
