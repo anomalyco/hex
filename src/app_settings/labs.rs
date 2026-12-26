@@ -418,6 +418,11 @@ pub struct LabsSettings {
     /// audio as Speaker 1, Speaker 2, and so on, using ephemeral in-RAM
     /// embeddings that never touch disk (every OS; Labs › Speaker diarization).
     pub speaker_diarization: bool,
+    /// With Speaker names and Speaker diarization on, voice clusters still
+    /// run after the call app named someone, and a cluster whose clean named
+    /// speech is consistently one person names that person's other lines
+    /// (macOS and Windows; Labs › Name voices from call apps, issue 4473).
+    pub speaker_voice_names: bool,
     /// A meeting's computer audio records one app or one output device
     /// instead of every output (every OS; Labs › Choose meeting audio).
     pub meeting_audio_source: bool,
@@ -932,6 +937,7 @@ impl Default for LabsSettings {
             meeting_tags: false,
             meeting_retranscribe: false,
             speaker_diarization: false,
+            speaker_voice_names: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,

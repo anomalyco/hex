@@ -13,8 +13,8 @@ use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
 pub(super) const VOICE_1: u32 = 1;
 pub(super) const VOICE_2: u32 = 2;
-const VOICE_3: u32 = 3;
-const VOICE_4: u32 = 4;
+pub(super) const VOICE_3: u32 = 3;
+pub(super) const VOICE_4: u32 = 4;
 const VOICE_1_LAPTOP_MIC: u32 = 11;
 pub(super) const OVERLAP_1_2: u32 = 99;
 
@@ -55,7 +55,7 @@ pub(super) fn temp_folder(tag: &str) -> PathBuf {
     dir
 }
 
-fn base_manifest(imported: bool) -> MeetingManifest {
+pub(super) fn base_manifest(imported: bool) -> MeetingManifest {
     let mut m: MeetingManifest = serde_json::from_value(serde_json::json!({
         "schema_version": 1,
         "id": "1790000000000-diarize",

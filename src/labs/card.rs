@@ -126,6 +126,7 @@ impl Feature {
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::SpeakerDiarization => "Speaker diarization",
+            Self::SpeakerVoiceNames => "Name voices from call apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
@@ -501,6 +502,9 @@ impl Feature {
             }
             Self::SpeakerDiarization => {
                 "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
+            }
+            Self::SpeakerVoiceNames => {
+                "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them"
             }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"

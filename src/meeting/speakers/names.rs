@@ -64,7 +64,12 @@ impl Named {
                     taken[index] = true;
                     let kept = before.id.clone();
                     known.0[index].name.clone_from(&name);
-                    known.0[index].voice.clone_from(&voice);
+                    // A participant whose voice cluster took their name
+                    // (`Labs › Name voices from call apps`) keeps that
+                    // cluster reserved, so its number is never handed out.
+                    if voice.is_some() || key.is_none() {
+                        known.0[index].voice.clone_from(&voice);
+                    }
                     known.0[index].from = from;
                     kept
                 }
