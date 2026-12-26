@@ -4,12 +4,14 @@ const MAX_SSE_EVENT_CHARS = 64 * 1024
 
 /** Consume bounded SSE data events independently of transport chunk boundaries.
  * Returning true from onData ends consumption and releases the response body.
+ * `maxEventChars` bounds each line and event; it defaults to 64 Ki characters.
  */
 export const consumeSse = async (
   response: Response,
   signal: AbortSignal,
   description: string,
   onData: (data: string) => boolean | void,
+  maxEventChars = MAX_SSE_EVENT_CHARS,
 ): Promise<void> => {
   if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
     throw new HexError("invalid-response", `HEX returned an invalid ${description} content type`)
@@ -43,7 +45,7 @@ export const consumeSse = async (
       if (value.startsWith(" ")) value = value.slice(1)
       if (field === "data") {
         eventChars += value.length + 1
-        if (eventChars > MAX_SSE_EVENT_CHARS) {
+        if (eventChars > maxEventChars) {
           throw new HexError("invalid-response", `HEX ${description} event exceeded its byte limit`)
         }
         data.push(value)
@@ -75,7 +77,7 @@ export const consumeSse = async (
           if (acceptLine()) return
         } else {
           line += character
-          if (line.length > MAX_SSE_EVENT_CHARS) {
+          if (line.length > maxEventChars) {
             throw new HexError("invalid-response", `HEX ${description} line exceeded its byte limit`)
           }
         }

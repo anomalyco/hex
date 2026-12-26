@@ -106,6 +106,29 @@ describe("live streams", () => {
     }
   })
 
+  it("delivers the final of a long stream past the 64 Ki event limit", async () => {
+    // About 40 minutes of speech: 96 windows of 330 characters, carried twice.
+    const segments = Array.from({ length: 96 }, (_, segment) => ({
+      segment, startMs: segment * 25_000, endMs: (segment + 1) * 25_000, text: "x".repeat(330),
+    }))
+    const final = { type: "final", text: segments.map(({ text }) => text).join(" "), segments, durationMs: 2_400_000 }
+    const body = `data: ${JSON.stringify(final)}\n\n`
+    expect(body.length).toBeGreaterThan(64 * 1024)
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        id: 1, ownerToken: "x".repeat(32), model: "parakeet_v2", language: "en",
+        sampleRate: 16000, sampleFormat: "f32le", partials: true, leaseMs: 10000,
+      }))
+      .mockResolvedValueOnce(new Response(body, { headers: { "content-type": "text/event-stream" } }))
+    const lifetime = new AbortController()
+    try {
+      const stream = await makeClient(fixtureEndpoint, transport, lifetime.signal).streams.create({ sampleFormat: "f32le" })
+      expect(await collect(stream.events())).toEqual([final])
+    } finally {
+      lifetime.abort()
+    }
+  })
+
   it("exposes streams through the Effect client", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { client } = yield* HexEffect.create({ ...options(), env: streamEnv })
