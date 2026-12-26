@@ -66,7 +66,7 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
   const load = useCallback(() => {
     if (!engine.current) {
       const params = new URLSearchParams(location.search)
-      engine.current = import("./shout/main.js")
+      const pending: Promise<Engine | null> = import("./shout/main.js")
         .then(({ mountShout }) =>
           mountShout({
             root: root.current,
@@ -83,7 +83,13 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
           setPhase((p) => (p === "idle" ? "live" : p))
           return e
         })
-        .catch(() => null)
+        .catch(() => {
+          // Forget the failure so the next click (or preload) fetches the engine again.
+          if (engine.current === pending) engine.current = null
+          return null
+        })
+      engine.current = pending
+      return pending
     }
     return engine.current
   }, [root, canvas, head])
@@ -133,7 +139,13 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
         if (!reduced.current) root.current?.setAttribute("data-key-exploded", "")
         // A context made before the gesture is still suspended; the engine only sounds once it runs.
         if (resumed && context.current?.state !== "running") await Promise.race([resumed.catch(() => {}), new Promise((r) => setTimeout(r, 250))])
-        await e.start({ context: context.current, muted: quiet, keyRect, key })
+        try {
+          await e.start({ context: context.current, muted: quiet, keyRect, key })
+        } catch {
+          // The voice bank failed to load: bring the key back so the next click tries again.
+          root.current?.removeAttribute("data-key-exploded")
+          return setPhase("live")
+        }
         setPhase("started")
       })
     },
