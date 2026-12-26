@@ -148,7 +148,7 @@ fn matrix_header(p: Paint, cols: Columns) -> El {
     row()
         .key("matrix-header")
         .min_h(METRICS.row_h_compact)
-        .px(tune!(p, row_px, METRICS.row_px))
+        .px(controls::row_px(p))
         .pt(12.0)
         .pb(4.0)
         .gap(8.0)
@@ -250,7 +250,7 @@ fn sub_group(p: Paint, key: &'static str, label: &str, items: Vec<El>) -> CardRo
                 .key("group-label")
                 .font(p.k.ty.small_medium)
                 .color(p.faint())
-                .px(tune!(p, row_px, METRICS.row_px))
+                .px(controls::row_px(p))
                 .pt(12.0)
                 .pb(4.0),
         )
@@ -269,7 +269,7 @@ fn matrix_row(
     let described = subtitle.is_some();
     let label = text(title)
         .key("label")
-        .font(p.row_title())
+        .font(controls::row_title(p))
         .color(p.text())
         .wrap();
     let copy = col()
@@ -283,11 +283,13 @@ fn matrix_row(
         .children(subtitle.map(|line| {
             text(line)
                 .key("description")
-                .font(p.k.ty.text_xsmall)
+                .font(controls::row_description(p))
                 .color(p.muted())
                 .wrap()
         }));
-    let min_h = if described {
+    let min_h = if p.rows_v2 {
+        0.0
+    } else if described {
         METRICS.row_h_described
     } else {
         METRICS.row_h
@@ -295,8 +297,14 @@ fn matrix_row(
     row()
         .key(key)
         .min_h(min_h)
-        .px(tune!(p, row_px, METRICS.row_px))
-        .py(if described { 8.0 } else { 4.0 })
+        .px(controls::row_px(p))
+        .py(if p.rows_v2 {
+            16.0
+        } else if described {
+            8.0
+        } else {
+            4.0
+        })
         .gap(8.0)
         .center_y()
         .child(copy)

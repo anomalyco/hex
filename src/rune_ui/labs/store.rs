@@ -112,11 +112,13 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
             let title = heading(p, "new-heading", tr("New in Labs"));
             let title = if p.refined {
                 title.py(4.0)
+            } else if p.rows_v2 {
+                title.mx(0.0)
             } else {
                 title.mx(METRICS.row_px)
             };
             content = content.child(
-                section("new").child(title).child(controls::card(
+                section(p, "new").child(title).child(controls::card(
                     p,
                     "featured",
                     featured
@@ -166,7 +168,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                 continue;
             }
             let open = filtering || group::open(ui, group, &rows);
-            let mut section = section(&format!("section-{}", group.id()))
+            let mut section = section(p, &format!("section-{}", group.id()))
                 .child(group_header(p, group, open, filtering));
             if open {
                 let settings = members
@@ -258,8 +260,8 @@ fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
 
 /// A heading over its cards, as far apart as a settings section's label
 /// and card; sections sit `section_gap` apart.
-fn section(key: &str) -> El {
-    col().key(key).gap(METRICS.label_gap)
+fn section(p: Paint, key: &str) -> El {
+    col().key(key).gap(controls::label_gap(p))
 }
 
 fn heading(p: Paint, key: &str, title: &str) -> El {
@@ -281,6 +283,8 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         let header = header.role("heading").level(2).label(name);
         return if p.refined {
             header.py(4.0)
+        } else if p.rows_v2 {
+            header.mx(0.0)
         } else {
             header.mx(METRICS.row_px)
         };
@@ -307,6 +311,14 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         return row()
             .key(format!("group-{}-slot", group.id()))
             .role("none")
+            .ml(-CHIP_PX)
+            .child(header.px(CHIP_PX).py(4.0));
+    }
+    if p.rows_v2 {
+        return row()
+            .key(format!("group-{}-slot", group.id()))
+            .role("none")
+            .my(-4.0)
             .ml(-CHIP_PX)
             .child(header.px(CHIP_PX).py(4.0));
     }
@@ -397,7 +409,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
         .role("radiogroup")
         .label(tr("Category"))
         .px(CHIP_BAR_PX)
-        .pt(tune!(p, title_gap, super::super::list_detail::TITLE_GAP))
+        .pt(tune!(p, title_gap, controls::title_gap(p)))
         .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));
@@ -552,8 +564,8 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
         group = group.child(
             col()
                 .key("options")
-                .pl(METRICS.row_px + if p.icons { METRICS.icon_lead } else { 0.0 })
-                .pr(METRICS.row_px)
+                .pl(controls::row_px(p) + if p.icons { METRICS.icon_lead } else { 0.0 })
+                .pr(controls::row_px(p))
                 .pb(12.0)
                 .gap(8.0)
                 .children(entry.note.as_ref().map(|note| {
@@ -588,7 +600,7 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
-        .mx(METRICS.row_px)
+        .mx(controls::row_px(p))
         .gap(8.0)
         .center_y()
         .child(

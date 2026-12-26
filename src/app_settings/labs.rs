@@ -33,12 +33,12 @@ impl CapsLockLight {
 #[serde(rename_all = "snake_case")]
 pub enum SettingsRowsIcons {
     /// Every row that has an icon shows it.
-    #[default]
     All,
     /// Only General's groups of unlike rows (Transcription, App, Agents) keep
     /// theirs; the rest read by their heading.
     Limited,
     /// No row shows an icon.
+    #[default]
     None,
 }
 
@@ -881,7 +881,7 @@ impl Default for LabsSettings {
             sound_alike_vocabulary: false,
             only_my_languages: false,
             new_settings_window: false,
-            new_settings_window_icons: SettingsRowsIcons::All,
+            new_settings_window_icons: SettingsRowsIcons::None,
             new_settings_window_agents_done: false,
             translate: false,
             local_ocr: false,

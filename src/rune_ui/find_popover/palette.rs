@@ -168,19 +168,20 @@ fn original_index(hits: &[&Entry], hit: &Entry) -> usize {
 fn result_row(p: Paint, hit: &Entry, typed: &str, lit: bool, at: usize) -> El {
     let c = &p.k.c;
     let link = hit.link;
-    let (glyph, key) = match link {
-        Link::Lab(_) => (&labs::LABS_ICON, "nav-labs"),
-        Link::Setting(pane, ..) | Link::Pane(pane) => (pane.icon(), pane.key()),
+    let glyph = match link {
+        Link::Lab(_) => &labs::LABS_ICON,
+        Link::Setting(pane, ..) | Link::Pane(pane) => pane.icon(),
     };
-    // Labs › New settings window: each result leads with its pane's tile,
-    // as the sidebar's items do.
-    let lead = if p.rows_v2 {
-        sidebar_v2::tile(p, key, glyph)
-    } else {
-        icon(glyph, METRICS.icon)
-            .color(if lit { c.icon_accent } else { c.icon_muted })
-            .a11y_hidden()
-    };
+    // Labs › New settings window keeps the plain outline icon, lit in the
+    // base ink when active.
+    let lead = icon(glyph, METRICS.icon)
+        .color(match (p.rows_v2, lit) {
+            (true, true) => c.text_base,
+            (true, false) => c.icon_muted,
+            (false, true) => c.icon_accent,
+            (false, false) => c.icon_muted,
+        })
+        .a11y_hidden();
     let detail = hit.detail();
     let spans = rank::highlights(hit.title, typed)
         .into_iter()

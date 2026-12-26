@@ -257,13 +257,26 @@ pub(super) fn pane_header(
     back: Option<El>,
     switch: Option<El>,
     actions: Vec<El>,
+    centered: bool,
 ) -> El {
     // Labs › New settings window: the title and its controls stay where they
-    // are, and the 8 pt under them goes, so the first group starts closer.
+    // are, and the gap under them tightens, so the first group starts closer.
     let (h, top) = if p.rows_v2 {
-        (METRICS.header_h - 8.0, 8.0)
+        (METRICS.header_h - 4.0, 2.0)
     } else {
         (METRICS.header_h, 0.0)
+    };
+    // Single-column settings panes share the page's content column, so the
+    // title starts on the card edge at every width.
+    let cap = |header: El| {
+        if centered {
+            header
+                .w_full()
+                .max_w(controls::CONTENT_W + controls::page_edge(p) * 2.0)
+                .self_center()
+        } else {
+            header
+        }
     };
     let title_el = text(title)
         .key("pane-title")
@@ -314,7 +327,7 @@ pub(super) fn pane_header(
             .center_y()
             .flex_wrap()
             .children(actions);
-        return title_bar(row())
+        return cap(title_bar(row())
             .key("pane-header")
             .min_h(tune!(p, header_h, h))
             .py(10.0)
@@ -324,9 +337,9 @@ pub(super) fn pane_header(
             .justify_between()
             .center_y()
             .child(leading)
-            .child(trailing);
+            .child(trailing));
     }
-    title_bar(row())
+    cap(title_bar(row())
         .key("pane-header")
         .h(tune!(p, header_h, h))
         .pt(tune!(p, header_top, top))
@@ -336,7 +349,7 @@ pub(super) fn pane_header(
         .child(heading)
         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
-        .children(actions)
+        .children(actions))
 }
 
 /// A quiet back button for a pane opened from a list inside it.
@@ -376,7 +389,26 @@ pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
             _ => None,
         }
     };
-    pane_header(p, title, back, switch, actions)
+    let centered = p.rows_v2
+        && (ui.labs_open
+            || match ui.pane {
+                Pane::General
+                | Pane::Shortcuts
+                | Pane::Output
+                | Pane::VoiceFilter
+                | Pane::WhatsNew => true,
+                #[cfg(hex_capture)]
+                Pane::Annotate | Pane::Capture => true,
+                Pane::Meetings => {
+                    if super::meetings::available(ui) {
+                        ui.meetings.view == super::meetings::View::Settings
+                    } else {
+                        crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+                    }
+                }
+                _ => false,
+            });
+    pane_header(p, title, back, switch, actions, centered)
 }
 
 /// The hairline under the pane header, full bleed across the panel, so
@@ -423,10 +455,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
         },
     );
     let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-    // Labs › New settings window: Labs goes last, as in the design.
-    let mut tail = [labs_slot, whats_new];
+    // Labs › New settings window: Labs goes last, as in the design, with a
+    // gap above the tail.
+    let mut tail: Vec<El> = vec![labs_slot, whats_new];
     if p.rows_v2 {
         tail.reverse();
+        tail.insert(
+            0,
+            el().key("nav-tail-gap")
+                .h(sidebar_v2::TAIL_GAP)
+                .w_full()
+                .a11y_hidden(),
+        );
     }
     let nav = lists::source_list(col().key("nav"))
         .children(
@@ -885,16 +925,20 @@ fn nav_slot(
         (METRICS.nav_h, SIDEBAR_PAD, 8.0, p.k.radius.md)
     };
     let radius = tune!(p, nav_radius, corner, radius);
-    let lead = if v2 {
-        sidebar_v2::tile(p, key, glyph).key("icon")
-    } else {
-        icon(glyph, METRICS.icon)
-            .key("icon")
-            .color(if on { c.icon_accent } else { c.icon_muted })
-            .a11y_hidden()
-    };
+    // Labs › New settings window keeps the plain outline icon, lit in the
+    // base ink when selected.
+    let lead = icon(glyph, METRICS.icon)
+        .key("icon")
+        .color(match (v2, on) {
+            (true, true) => c.text_base,
+            (true, false) => c.icon_muted,
+            (false, true) => c.icon_accent,
+            (false, false) => c.icon_muted,
+        })
+        .a11y_hidden();
     let (font, ink) = match (v2, on) {
-        (true, _) => (p.row_title(), p.text()),
+        (true, true) => (p.k.ty.ui_medium.lh(16.0), c.text_base),
+        (true, false) => (p.k.ty.ui, c.text_muted),
         (false, true) => (p.item_title(true), p.text()),
         (false, false) => (p.item_title(false), p.muted()),
     };
@@ -936,7 +980,7 @@ fn nav_slot(
     col()
         .key(format!("{key}-slot"))
         .role("none")
-        .py(if v2 { 0.0 } else { NAV_ROW_GAP / 2.0 })
+        .py(NAV_ROW_GAP / 2.0)
         .hover_group()
         .press_on_down()
         .on_press(press)

@@ -17,10 +17,11 @@ use landing::landing_shade;
 pub(super) use modal::*;
 pub(crate) use paint::Paint;
 pub(in crate::rune_ui) use paint::page_or_hang;
-pub(super) use rows_v2::{
-    VIEW_TITLE, key_paint, page, page_edge, panel_surface, section_stack, settings_paint,
+use rows_v2::described_copy;
+pub(in crate::rune_ui) use rows_v2::{
+    CONTENT_W, ROW_PAD, VIEW_TITLE, label_gap, page, page_edge, panel_surface, row_description,
+    row_px, row_title, section_stack, settings_paint, style_primary_button, title_gap,
 };
-use rows_v2::{described_copy, label_gap};
 
 use rune::{
     Color, Cursor, El, LoopSpec, SpringPair, TextStyle, Transition, Tx, col, el, row, text,
@@ -357,11 +358,20 @@ pub(super) fn folds() -> Transition {
 
 fn separator(p: Paint, key: String) -> El {
     // Labs › New settings window: dividers stop on the rows' text rail.
-    let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
+    let inset = if p.rows_v2 { row_px(p) } else { 0.0 };
     el().key(key)
-        .h(p.hair)
+        .h(if p.rows_v2 { p.hair.max(0.5) } else { p.hair })
         .mx(tune!(p, divider, inset))
-        .fill(tune!(p, divider_ink, divider_color, p.k.c.border_muted))
+        .fill(tune!(
+            p,
+            divider_ink,
+            divider_color,
+            if p.rows_v2 {
+                p.k.c.border_base
+            } else {
+                p.k.c.border_muted
+            }
+        ))
         .a11y_hidden()
 }
 
@@ -418,6 +428,15 @@ pub(super) fn nested(row: El) -> El {
     row.pl(METRICS.row_px + METRICS.icon_lead)
 }
 
+/// A nested row under the lab, aligned with an icon row's title rail.
+pub(in crate::rune_ui) fn nested_row(p: Paint, row: El) -> El {
+    if p.rows_v2 {
+        row.pl(row_px(p) + METRICS.icon_lead)
+    } else {
+        nested(row)
+    }
+}
+
 /// A numbered instruction or processing step. Explanations wrap under
 /// the title, tags stay at the trailing edge.
 pub(super) fn step_row(
@@ -442,7 +461,11 @@ pub(super) fn step_row(
         .child(
             text(title)
                 .key("label")
-                .font(p.row_title())
+                .font(if p.rows_v2 {
+                    row_title(p)
+                } else {
+                    p.row_title()
+                })
                 .color(p.text())
                 .wrap()
                 .a11y_hidden(),
@@ -450,13 +473,15 @@ pub(super) fn step_row(
         .children(description.map(|copy| described_copy(p, copy, p.muted())));
     let step = row()
         .key(key)
-        .min_h(if description.is_some() {
+        .min_h(if p.rows_v2 {
+            0.0
+        } else if description.is_some() {
             METRICS.row_h_described
         } else {
             METRICS.row_h
         })
-        .px(METRICS.row_px)
-        .py(8.0)
+        .px(if p.rows_v2 { row_px(p) } else { METRICS.row_px })
+        .py(if p.rows_v2 { ROW_PAD } else { 8.0 })
         .center_y()
         .label(title)
         .child(
@@ -636,7 +661,7 @@ pub(super) fn copy_row_tagged(
     let title_text = || {
         text(title)
             .key("label")
-            .font(tune!(p, row_font, row_type, p.row_title()))
+            .font(tune!(p, row_font, row_type, row_title(p)))
             .color(tune!(p, row_ink, heading_color, p.text()))
             .shrink()
             .min_w(0.0)
@@ -668,7 +693,7 @@ pub(super) fn copy_row_tagged(
     row()
         .key(key)
         .min_h(height)
-        .px(tune!(p, row_px, m.row_px))
+        .px(row_px(p))
         .py(py)
         .gaps(8.0, 24.0)
         .center_y()
@@ -874,7 +899,11 @@ pub(super) fn select_sized(
             .on_press(press)
             .label(name)
             .a11y_value(label)
-            .mr(-METRICS.value_bleed),
+            .mr(if p.rows_v2 {
+                -4.0
+            } else {
+                -METRICS.value_bleed
+            }),
         Some(detail) => detailed_field(p, key, label, detail, open, width)
             .label(name)
             .on_press(press),
@@ -1059,12 +1088,16 @@ pub(super) fn button_enabled(
         ButtonKind::Secondary => ButtonVariant::Neutral,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
-    let button = Button::new(label)
-        .variant(variant)
-        .disabled(!enabled)
-        .on_press(press)
-        .build_push(p.k)
-        .key(key);
+    let button = style_primary_button(
+        p,
+        kind,
+        Button::new(label)
+            .variant(variant)
+            .disabled(!enabled)
+            .on_press(press),
+    )
+    .build_push(p.k)
+    .key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, false);
     button
@@ -1147,7 +1180,11 @@ pub(super) fn value_button(
         .h(24.0)
         .pl(8.0)
         .pr(4.0)
-        .mr(-METRICS.value_bleed)
+        .mr(if p.rows_v2 {
+            -4.0
+        } else {
+            -METRICS.value_bleed
+        })
         .gap(4.0)
         .center_y()
         .radius(p.k.radius.sm)

@@ -5,7 +5,7 @@ use rune::{El, row, text};
 
 use super::super::Ui;
 use super::super::controls::{
-    DESCRIPTION, METRICS, Paint, disabled_row_switch, icon_row, icon_toggle_row,
+    self, DESCRIPTION, METRICS, Paint, disabled_row_switch, icon_row, icon_toggle_row,
 };
 use super::super::icons::ERASER;
 use super::section;
@@ -80,8 +80,8 @@ pub(super) fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
     section(p, "clean-up-output", tr("Cleanup"), vec![blocked]).child(
         row()
             .key("clean-up-blocked")
-            .pl(METRICS.row_px + METRICS.icon_lead)
-            .pr(METRICS.row_px)
+            .pl(controls::row_px(p) + if p.icons { METRICS.icon_lead } else { 0.0 })
+            .pr(controls::row_px(p))
             .child(
                 text(reason)
                     .key("copy")

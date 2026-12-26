@@ -1525,7 +1525,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     // broadcast, so `match_title_bar` records this frame's theme and a window
     // subclass re-applies it after each one while a theme is forced.
     #[cfg(target_os = "windows")]
-    crate::windows::rune::match_title_bar(p.k.c.bg_deep, dark, cx.system_dark());
+    crate::windows::rune::match_title_bar(
+        if p.rows_v2 { p.k.c.page } else { p.k.c.bg_deep },
+        dark,
+        cx.system_dark(),
+    );
     // Menus and popovers mount above the page (rune-kit overlays).
     let mut layer = Vec::new();
     let (actions, body) = match ui.pane {
@@ -1589,7 +1593,12 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let window = row()
         .key("window")
         .role("none")
-        .fill(tune!(p, window_fill, surface, p.k.c.bg_deep))
+        .fill(tune!(
+            p,
+            window_fill,
+            surface,
+            if p.rows_v2 { p.k.c.page } else { p.k.c.bg_deep }
+        ))
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(sidebar(ui, p, cx))
         .child(panel);

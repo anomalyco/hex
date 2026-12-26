@@ -297,23 +297,17 @@ fn side_name(ui: &Ui) -> &'static str {
 /// button they sit in shows its hover fill where the tray was, so its edge
 /// appears only under the pointer.
 pub(super) fn shortcut_keys(p: Paint, caps: &[String]) -> El {
-    use crate::rune_ui::controls::{KEY_GAP, TRAY_PADDING};
     if !p.rows_v2 {
         let keys = caps.iter().enumerate();
         let keys = keys.map(|(index, cap)| keycap(p, index, cap, KeySize::Small, false));
         return key_tray(p, "keys", KeySize::Small, keys);
     }
-    let keys_paint = crate::rune_ui::controls::key_paint(p);
-    row()
-        .key("keys")
-        .padding(TRAY_PADDING)
-        .gap(KEY_GAP)
-        .center_y()
-        .children(
-            caps.iter()
-                .enumerate()
-                .map(|(index, cap)| keycap(keys_paint, index, cap, KeySize::Small, false)),
-        )
+    use crate::rune_ui::controls::{FLAT_KEYCAP_GAP, flat_keycap};
+    row().key("keys").gap(FLAT_KEYCAP_GAP).center_y().children(
+        caps.iter()
+            .enumerate()
+            .map(|(index, cap)| flat_keycap(p, index, cap, false)),
+    )
 }
 
 /// A shortcut button's fill while it records. Labs › New settings window
