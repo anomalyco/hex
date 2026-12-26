@@ -257,7 +257,6 @@ pub(super) fn pane_header(
     back: Option<El>,
     switch: Option<El>,
     actions: Vec<El>,
-    centered: bool,
 ) -> El {
     // Labs › New settings window: the title and its controls stay where they
     // are, and the gap under them tightens, so the first group starts closer.
@@ -265,15 +264,6 @@ pub(super) fn pane_header(
         (METRICS.header_h - 4.0, 2.0)
     } else {
         (METRICS.header_h, 0.0)
-    };
-    // Single-column settings panes share the page's content column, so the
-    // title starts on the card edge at every width.
-    let cap = |header: El| {
-        if centered {
-            controls::content_column(p, header)
-        } else {
-            header
-        }
     };
     let title_el = text(title)
         .key("pane-title")
@@ -324,7 +314,7 @@ pub(super) fn pane_header(
             .center_y()
             .flex_wrap()
             .children(actions);
-        return cap(title_bar(row())
+        return title_bar(row())
             .key("pane-header")
             .min_h(tune!(p, header_h, h))
             .py(10.0)
@@ -334,9 +324,9 @@ pub(super) fn pane_header(
             .justify_between()
             .center_y()
             .child(leading)
-            .child(trailing));
+            .child(trailing);
     }
-    cap(title_bar(row())
+    title_bar(row())
         .key("pane-header")
         .h(tune!(p, header_h, h))
         .pt(tune!(p, header_top, top))
@@ -346,7 +336,7 @@ pub(super) fn pane_header(
         .child(heading)
         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
-        .children(actions))
+        .children(actions)
 }
 
 /// A quiet back button for a pane opened from a list inside it.
@@ -386,26 +376,7 @@ pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
             _ => None,
         }
     };
-    let centered = p.rows_v2
-        && (ui.labs_open
-            || match ui.pane {
-                Pane::General
-                | Pane::Shortcuts
-                | Pane::Output
-                | Pane::VoiceFilter
-                | Pane::WhatsNew => true,
-                #[cfg(hex_capture)]
-                Pane::Annotate | Pane::Capture => true,
-                Pane::Meetings => {
-                    if super::meetings::available(ui) {
-                        ui.meetings.view == super::meetings::View::Settings
-                    } else {
-                        crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
-                    }
-                }
-                _ => false,
-            });
-    pane_header(p, title, back, switch, actions, centered)
+    pane_header(p, title, back, switch, actions)
 }
 
 /// The hairline under the pane header, full bleed across the panel, so

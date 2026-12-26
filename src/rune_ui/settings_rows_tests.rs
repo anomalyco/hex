@@ -300,17 +300,24 @@ fn a_pill_picks_the_prompt_the_finished_setup_copies() {
 }
 
 #[test]
-fn labs_bars_and_footer_align_with_the_centered_column() {
+fn labs_bars_and_footer_span_the_panel_width() {
+    let default_w = (980.0, 2400.0);
     let wide = (1100.0, 2400.0);
-    let mut refined = runtime("mac-labs-refined", wide);
+    let mut refined = runtime("mac-labs-refined", default_w);
     refined.update(|ui, _| ui.settings.labs.new_settings_window = true);
     settle(&mut refined);
+    let base_card_w = rect(&refined, "new/featured")[2];
+    refined.set_viewport(wide, 2.0);
+    settle(&mut refined);
+    let panel = rect(&refined, "panel");
     let title = rect(&refined, "pane-title");
     let rail = rect(&refined, "labs-rail");
     let heading = rect(&refined, "new-heading");
     let card = rect(&refined, "new/featured");
     let search = rect(&refined, "labs-search");
     let footer = rect(&refined, "content/footer");
+    assert!((card[2] - base_card_w - 120.0).abs() < 0.5);
+    assert!((card[0] - panel[0] - 20.5).abs() <= 0.5);
     assert_eq!(title[0], card[0]);
     assert_eq!(rail[0], card[0]);
     assert_eq!(heading[0], card[0]);

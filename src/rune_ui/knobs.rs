@@ -124,7 +124,7 @@ catalog! { v2;
         window_fill: Knob::choice("Window fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
     },
     "View container", "panel" => {
-        edge: points("Page edge", if v2 { 24.0 } else { METRICS.edge() }, 4.0, 40.0),
+        edge: points("Page edge", if v2 { 20.0 } else { METRICS.edge() }, 4.0, 40.0),
         panel_inset: points("Inner padding", 0.0, 0.0, 24.0),
         panel_fill: Knob::choice("View fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         panel_radius: corner("Panel radius"),

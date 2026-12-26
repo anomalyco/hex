@@ -364,21 +364,18 @@ fn category_rail(ui: &Ui, p: Paint, rows: &[Row]) -> El {
         gap: 14.0,
         items: &items,
     };
-    controls::content_column(
-        p,
-        col()
-            .key("labs-rail-wrap")
-            .w_full()
-            .min_w(0.0)
-            .px(controls::page_edge(p))
-            .pt(8.0)
-            .child(underline_rail(p, spec, move |ui, index, tx| {
-                if let Some(&picked) = tabs.get(index) {
-                    tx.settle();
-                    ui.lab_store.group = picked;
-                }
-            })),
-    )
+    col()
+        .key("labs-rail-wrap")
+        .w_full()
+        .min_w(0.0)
+        .px(controls::page_edge(p))
+        .pt(8.0)
+        .child(underline_rail(p, spec, move |ui, index, tx| {
+            if let Some(&picked) = tabs.get(index) {
+                tx.settle();
+                ui.lab_store.group = picked;
+            }
+        }))
 }
 
 fn group_tab_key(group: Group) -> &'static str {
@@ -412,18 +409,15 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     } else {
         CHIP_BAR_PX
     };
-    let mut bar = controls::content_column(
-        p,
-        row()
-            .key("chips")
-            .role("radiogroup")
-            .label(tr("Category"))
-            .px(bar_px)
-            .pt(tune!(p, title_gap, controls::title_gap(p)))
-            .pb(super::super::list_detail::BODY_TOP)
-            .gap(CHIP_GAP)
-            .child(chip(p, "chip-all", all, selected.is_none(), None)),
-    );
+    let mut bar = row()
+        .key("chips")
+        .role("radiogroup")
+        .label(tr("Category"))
+        .px(bar_px)
+        .pt(tune!(p, title_gap, controls::title_gap(p)))
+        .pb(super::super::list_detail::BODY_TOP)
+        .gap(CHIP_GAP)
+        .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();
     for group in Group::ALL {
         let count = rows.iter().filter(|row| row.group == group).count();

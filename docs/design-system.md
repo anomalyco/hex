@@ -183,7 +183,7 @@ panes until graduation.
   layout's sidebar field is `sidebar_v2::SEARCH_H` = `32 pt`, `r: 8`).
 - **Consistent rails and anchored split borders.** Pane title, underline
   rail, section headings, card outer edges, `list_detail`, and `lists::split`
-  align to `page_edge` (`24 pt` under Labs › New settings layout, `16 pt`
+  align to `page_edge` (`20 pt` under Labs › New settings layout, `16 pt`
   Classic; headings stay flush in the new layout). Non-empty split panes (`list_detail::body`
   in `Normal`/`Compact` and `lists::split`) open with a full-width
   `border_weak` top hairline (`split-top-rule`) so the vertical divider ends
@@ -199,7 +199,7 @@ Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 6,
 Reserve 14 pt for derived concentric capsule values and kit controls.
 Under Labs › New settings layout the pane has one edge on each side: the pane
 title, section headings, cards, fields, and toolbar actions all sit
-`page_edge` (`24 pt`) in, with `heading_inset = 0` so headings stay flush with
+`page_edge` (`20 pt`) in, with `heading_inset = 0` so headings stay flush with
 their cards. Classic keeps its 16 pt page edge with headings 16 pt inside the
 cards. A heading with an action uses that same inset at both ends. A fold
 button or chip extends past its label so the words stay aligned even on hover.
@@ -208,7 +208,7 @@ list uses the search icon's inset (10) for the text inside its selection.
 
 | Token | Value | Use |
 |---|---:|---|
-| `page_edge` / `heading_inset` | 24 / 0 (16 / 16 Classic) | Labs › New settings layout: pane title, headings, cards, fields, and toolbar actions share one 24 pt edge; headings stay flush with cards |
+| `page_edge` / `heading_inset` | 20 / 0 (16 / 16 Classic) | Labs › New settings layout: pane title, headings, cards, fields, and toolbar actions share one 20 pt edge; headings stay flush with cards |
 | `METRICS.gutter` | 32 | Modal titles and footers (Classic gutter) |
 | `METRICS.row_px` / `edge()` | 16 | Row inset inside Classic cards and the Classic page edge; `controls::row_px(p)` = `ROW_PAD` (`20`) in the new layout |
 | `controls::ROW_PAD` | 20 | Vertical padding above and below rows under Labs › New settings layout |
@@ -318,12 +318,12 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 
 | Job | Piece |
 |---|---|
-| Settings page (the gutter and the rhythm between sections) | `page` (cards on the page's edge, labels `row_px` inside Classic; in Labs › New settings layout a centred `CONTENT_W` = `700` column with labels flush with cards) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
+| Settings page (the gutter and the rhythm between sections) | `page` (cards on the page's edge filling the panel width, labels `row_px` inside Classic; in Labs › New settings layout labels stay flush with cards at `page_edge = 20`) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
 | Settings card, titled group, or group with an action | `card`, `section`, `section_with` (also in sheets). Only the leading group of essentials can go without a heading. Keep settings visible. Reserve disclosures for instructions and fine adjustments. |
 | Settings row (title, description, control) | `setting_row`, `described_row`, `link_row`, `toggle_row`. A whole-row toggle uses `pressable_row` with `row_switch`. Use `p.row_icon` for a glyph and `lists::lead_mark` for a number, app icon or dot. Output and Annotate share `step_row` for numbered steps with an optional description and tag. |
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |
-| Main, other, and destructive actions | `button(…, ButtonKind::{Primary, Secondary, Danger}, …)` in a pane header, a modal footer, or free-standing; inside a row: `lists::row_button` (24 pt, `ROW_CONTROL_H`, as tall as a row's select or value, so an action never stands taller than the choice beside it; `small_button` is its Secondary; dark-mode Primary under Labs › New settings layout uses `dark_primary_button`); icon only (with an accessible label): `icon_button` |
+| Main, other, and destructive actions | `button(…, ButtonKind::{Primary, Secondary, Danger}, …)` in a pane header, a modal footer, or free-standing; inside a row: `lists::row_button` (24 pt, `ROW_CONTROL_H`, as tall as a row's select or value, so an action never stands taller than the choice beside it; `small_button` is its Secondary; dark-mode Primary under Labs › New settings layout uses `style_primary_button` via `Button::skin_with`); icon only (with an accessible label): `icon_button` |
 | Modal shell, scrim, and transition | `modal_panel` (`ModalWidth`, title on the text rail, footer on the control rail) inside `modal_sheet` (`modal_transition` scale 0.96 + fade, `modal_scrim_transition`); a body that may outgrow a short window goes in `modal_scroll_body`, so the title and footer stay visible. For an action or status on the title line, pass `modal_header` to `modal_panel_under` |
 | Capsule destructive confirmation | `capsule_confirm` (no icon, title + detail on the 16 pt rail, Keep / Danger buttons at inset 8, hugs content) |
 | Shortcut keycaps | `keycaps` (Classic: Small keys in a recessed tray as tall as a recorder; Labs › New settings layout: compact flat 18 pt squares with a 3 pt gap, no tray); one live key that sinks when pressed: `keycap` inside `key_tray`; the recorder is `settings::hotkey_control` |
