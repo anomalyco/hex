@@ -273,6 +273,27 @@ pub(super) fn start_stream_with_fallback(
             ),
         }
     }
+    // WASAPI's default shared-mode buffer is about one device period
+    // (~20 ms). A microphone whose packets arrive in bursts, like Remote
+    // Desktop's Remote Audio, overflows it and drops 2-4% of the audio
+    // (#4500). A longer buffer only adds headroom: the callback still runs
+    // every device period, so chunks arrive as soon as before. A driver that
+    // refuses it opens with the default below.
+    #[cfg(target_os = "windows")]
+    if let Some(supported) = &supported {
+        let buffer = headroom_buffer(supported.sample_rate());
+        match start_stream(device, supported, buffer, default_name.clone()) {
+            Ok(started) => {
+                refusals.opened(device_name);
+                return Ok(started);
+            }
+            Err(error) => refusals.push(
+                "the microphone refused a longer buffer; using its default",
+                format!("{error:#}"),
+                Some(buffer),
+            ),
+        }
+    }
     let mut error = None;
     if let Some(supported) = &supported {
         match start_stream(device, supported, BufferSize::Default, default_name.clone()) {
@@ -404,6 +425,13 @@ fn fixed_buffer_sizes(rate: u32, reported: &SupportedBufferSize) -> Vec<BufferSi
         }
     }
     sizes
+}
+
+/// The buffer a Windows microphone opens with first: 200 ms at `rate`,
+/// enough to ride out Remote Audio's bursts with no lost audio (#4500).
+#[cfg(target_os = "windows")]
+fn headroom_buffer(rate: u32) -> BufferSize {
+    BufferSize::Fixed((rate / 5).max(1))
 }
 
 fn is_supported_sample_format(format: SampleFormat) -> bool {
