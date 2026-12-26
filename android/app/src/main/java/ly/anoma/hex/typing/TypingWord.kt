@@ -10,7 +10,7 @@ internal data class Correction(val original: String, val replacement: String)
 /** One slot of the suggestion strip. [Kind.Typed] keeps what was typed as typed; [Kind.Fix] is what
  * space will put in its place (shown highlighted); [Kind.Word] a completion or another reading;
  * [Kind.Next] a word that may follow, offered after a space; [Kind.Emoji] the word's own emoji
- * (Labs › Keyboard › Emoji suggestions), kept in the last slot. */
+ * (Labs › Keyboard › Emoji suggestions, or your own from Custom emoji shortcuts), kept in the last slots. */
 internal data class Suggestion(val text: String, val kind: Kind) {
     enum class Kind { Typed, Fix, Word, Next, Emoji }
 
@@ -19,24 +19,37 @@ internal data class Suggestion(val text: String, val kind: Kind) {
         const val SLOTS = 3
         /** [slots] with [emoji] appended, dropping the least likely word to make room. A null
          * [emoji] leaves [slots] exactly as they were. */
-        fun withEmoji(slots: List<Suggestion>, emoji: String?): List<Suggestion> =
-            if (emoji == null) slots else slots.take(SLOTS - 1) + Suggestion(emoji, Kind.Emoji)
+        fun withEmoji(slots: List<Suggestion>, emoji: String?): List<Suggestion> = withEmoji(slots, listOfNotNull(emoji))
+
+        /** [slots] with [emoji] after them in that order (Labs › Keyboard › Custom emoji shortcuts can give a
+         * word several), dropping the least likely words to make room. A fix always keeps a slot, so space
+         * never puts in what the strip doesn't show; an empty [emoji] leaves [slots] exactly as they were. */
+        fun withEmoji(slots: List<Suggestion>, emoji: List<String>): List<Suggestion> {
+            val fix = slots.firstOrNull { it.kind == Kind.Fix }
+            val shown = emoji.distinct().take(if (fix != null) SLOTS - 1 else SLOTS)
+            if (shown.isEmpty()) return slots
+            val words = slots.filter { it.kind != Kind.Emoji }
+            val room = SLOTS - shown.size
+            val kept = if (fix != null && fix !in words.take(room)) words.take(room - 1) + fix else words.take(room)
+            return kept + shown.map { Suggestion(it, Kind.Emoji) }
+        }
 
         /** The strip's [SLOTS] slots in display order. With a [Kind.Typed] slot they show as given,
-         * except that the emoji is padded into the last slot (so `[Typed]` plus an emoji leaves the
+         * except that the emoji are padded into the last slots (so `[Typed]` plus an emoji leaves the
          * middle empty rather than putting it there). Without one, the likeliest word takes the
-         * middle and the next the left, as Gboard and iPhone place them; the emoji keeps the last. */
+         * middle and the next the left, as Gboard and iPhone place them; the emoji keep the last,
+         * in their order, and a word takes the left before the middle once two emoji fill the right. */
         fun place(slots: List<Suggestion>): List<Suggestion?> {
             val shown = arrayOfNulls<Suggestion>(SLOTS)
-            val emoji = slots.firstOrNull { it.kind == Kind.Emoji }
+            val emoji = slots.filter { it.kind == Kind.Emoji }.take(SLOTS)
             val words = slots.filter { it.kind != Kind.Emoji }
+            val free = SLOTS - emoji.size
             if (slots.any { it.kind == Kind.Typed }) {
-                words.take(if (emoji == null) SLOTS else SLOTS - 1).forEachIndexed { i, slot -> shown[i] = slot }
+                words.take(free).forEachIndexed { i, slot -> shown[i] = slot }
             } else {
-                shown[1] = words.getOrNull(0); shown[0] = words.getOrNull(1)
-                shown[2] = words.getOrNull(2)
+                listOf(1, 0, 2).filter { it < free }.forEachIndexed { i, at -> shown[at] = words.getOrNull(i) }
             }
-            if (emoji != null) shown[2] = emoji
+            emoji.forEachIndexed { i, e -> shown[free + i] = e }
             return shown.toList()
         }
     }

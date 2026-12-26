@@ -197,6 +197,14 @@
     <string name="labs_keyboard">Keyboard</string>
     <string name="emoji_suggestions">Emoji suggestions</string>
     <string name="emoji_suggestions_detail">Show an emoji for the English word you type, such as 😊 for “smile”</string>
+    <string name="custom_emoji">Custom emoji shortcuts</string>
+    <string name="custom_emoji_detail">Pick your own emoji for a word, such as ✅ for “yes”. Typing the whole word shows them first in the strip; the word stays as typed unless you tap one</string>
+    <string name="custom_emoji_add">Add shortcut</string>
+    <string name="custom_emoji_word">Word</string>
+    <string name="custom_emoji_emoji">Emoji, in order (up to 3)</string>
+    <string name="custom_emoji_save">Save</string>
+    <string name="custom_emoji_remove">Remove</string>
+    <string name="custom_emoji_problem">Type one word and at least one emoji</string>
     <string name="signature">Signature</string>
     <string name="signature_detail">Add a line to the end of each dictation, such as “Sent from Hex”</string>
     <string name="signature_one_line">Use one line</string>

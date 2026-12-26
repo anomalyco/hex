@@ -172,6 +172,14 @@
     <string name="labs_keyboard">键盘</string>
     <string name="emoji_suggestions">表情符号建议</string>
     <string name="emoji_suggestions_detail">为输入的英文单词显示表情符号，例如输入“smile”显示 😊</string>
+    <string name="custom_emoji">自定义表情快捷方式</string>
+    <string name="custom_emoji_detail">为单词选择你自己的表情符号，例如为“yes”选择 ✅。输入完整单词时，它们会最先显示在建议栏中；除非你点按表情，否则单词保持原样</string>
+    <string name="custom_emoji_add">添加快捷方式</string>
+    <string name="custom_emoji_word">单词</string>
+    <string name="custom_emoji_emoji">表情符号，按顺序（最多 3 个）</string>
+    <string name="custom_emoji_save">保存</string>
+    <string name="custom_emoji_remove">移除</string>
+    <string name="custom_emoji_problem">请输入一个单词和至少一个表情符号</string>
     <string name="signature">签名</string>
     <string name="signature_detail">在每次听写末尾添加一行，例如“Sent from Hex”</string>
     <string name="signature_one_line">请使用一行</string>
