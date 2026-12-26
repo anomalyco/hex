@@ -17,9 +17,9 @@ mod spacing;
 
 use self::notes::notes;
 use self::spacing::{
-    capitalize_sentence_starts, capitalized_lower, collapse_horizontal_spaces, ending_sentence,
-    ends_sentence, fix_spacing_before_punctuation, lowercasing_sentence_starts, recasing_pronoun_i,
-    starts_sentence_or_item,
+    capitalize_sentence_starts, capitalized_lower, collapse_horizontal_spaces,
+    dropping_final_full_stop, ending_sentence, ends_sentence, fix_spacing_before_punctuation,
+    lowercasing_sentence_starts, recasing_pronoun_i, starts_sentence_or_item,
 };
 
 /// `raw` in `style`, for a dictation in `language` (a BCP 47 tag, or
@@ -346,11 +346,8 @@ fn casual(text: String, english: bool) -> String {
     let sentences = (0..chars.len())
         .filter(|&index| ends_sentence(&chars, index))
         .count();
-    if !message.contains('\n')
-        && sentences <= 3
-        && matches!(message.chars().last(), Some('.' | '。'))
-    {
-        message.pop();
+    if !message.contains('\n') && sentences <= 3 {
+        message = dropping_final_full_stop(&message);
     }
     message.trim().to_owned()
 }
