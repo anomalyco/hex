@@ -13,6 +13,14 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 const html = read("./index.html")
 const rendered = render()
 
+test("the headline is one h1: the two halves of the line, without the key", () => {
+  const headings = rendered.match(/<h1[\s>][\s\S]*?<\/h1>/g) ?? []
+  expect(headings).toHaveLength(1)
+  expect(headings[0]).not.toContain("<button")
+  expect(headings[0].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()).toBe("Speak. It appears.")
+  expect(headings[0]).toContain('aria-label="Speak. It appears."')
+})
+
 function textOf(markup: string): string {
   return markup
     .replace(/<[^>]+>/g, " ")
@@ -106,7 +114,7 @@ test("canonicals and the sitemap always name production, even in a dev build", (
 
 test("the landing page links the MCP page from the copy and every page from the footer", () => {
   expect(details.match(/href="\/hex\/mcp"/g)?.length).toBeGreaterThanOrEqual(2)
-  for (const href of ["/hex/changelog", "/hex/meetings/", "/hex/mcp", "/hex/iphone", "/hex/android", "https://github.com/anomalyco/hex", "/hex/llms.txt"]) {
+  for (const href of ["/hex/", "/hex/changelog", "/hex/meetings/", "/hex/mcp", "/hex/iphone", "/hex/android", "https://github.com/anomalyco/hex", "/hex/llms.txt"]) {
     expect(footer).toContain(`href="${href}"`)
   }
 })
@@ -147,7 +155,8 @@ test("the MCP page works without scripts: CSS tabs, and copy buttons only a scri
   const page = renderMcp("https://anoma.ly/hex")
   expect(page.match(/<input type="radio" name="client"/g)).toHaveLength(4)
   expect(page.match(/<input type="radio" name="client"[^>]* checked>/g)).toHaveLength(1)
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  // Copy buttons hide until the script reveals them; the nav's A does not.
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(7)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)

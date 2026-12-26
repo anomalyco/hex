@@ -3,7 +3,7 @@
 // its shortcut and paste, the requirements, and Meetings on PipeWire. Every
 // claim is checked against docs/linux.md.
 import { withBase } from "./base"
-import { about, breadcrumbs, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
+import { breadcrumbs, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"
 import { copy, COPY_SCRIPT } from "./mcp"
 
@@ -138,7 +138,6 @@ journalctl --user -u hex.service</code></pre>
 
 ${questions(QUESTIONS)}
 
-${about(LINUX_PATH)}
 </div>
 ${COPY_SCRIPT}`
 
@@ -168,6 +167,6 @@ ${COPY_SCRIPT}`
       },
     },
     body,
-    { crumb: { href: LINUX_PATH, label: "Linux" }, style: STYLE },
+    { style: STYLE },
   )
 }
