@@ -234,7 +234,9 @@ export const makeStreams = ({ request, json, boundedStream }: StreamDependencies
       pushSamples: async (samples, options) => {
         const bytes = encodeSamples(samples, created.sampleFormat)
         for (let start = 0; start < bytes.byteLength; start += MAX_AUDIO_BYTES) {
-          const body = bytes.slice(start, Math.min(start + MAX_AUDIO_BYTES, bytes.byteLength)).buffer
+          // Copy each chunk: a Node `Buffer` overrides `slice` to return a view of its pool, whose
+          // `.buffer` would send unrelated memory and every chunk's whole allocation.
+          const body = new Uint8Array(bytes.subarray(start, Math.min(start + MAX_AUDIO_BYTES, bytes.byteLength))).buffer
           await post("audio", options, { headers: { "content-type": "application/octet-stream" }, body })
         }
       },
